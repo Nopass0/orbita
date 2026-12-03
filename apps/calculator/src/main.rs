@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+mod entry_input;
+
 use calculator::{CalcError, editor::Editor};
 use orbita_sdk::println;
 
@@ -35,6 +37,6 @@ fn smoke() -> i32 {
 
 orbita_sdk::entry! {
     fn main() -> i32 {
-        smoke()
+        entry_input::from_file().unwrap_or_else(smoke)
     }
 }
