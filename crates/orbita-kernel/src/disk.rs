@@ -87,6 +87,13 @@ pub(crate) fn load_persistent_into_ram(
     let mut files = Vec::new();
     collect_disk_files(fs, disk, "/", &mut files);
     for (path, bytes) in files {
+        // OrbitaDiskFs creates file parents on write; the RAM volume doesn't.
+        // Restore them in order before restoring each persisted file.
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() && ram.create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
         let _ = ram.create_file_path(path.as_str(), &bytes);
     }
 }

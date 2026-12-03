@@ -127,6 +127,30 @@ pub struct OrbitaDiskFs {
     /// Копия битовой карты в том виде, как она лежит на диске: при
     /// сохранении пишутся только изменившиеся секторы.
     bitmap_disk: Vec<u8>,
+    // Free data sectors and the next-fit hint; neither changes the on-disk format.
+    free_count: u32,
+    alloc_cursor: usize,
+}
+
+/// Iterates little-endian bitmap words, masking bits outside `range`.
+/// Each item contains the word's absolute bit base and visible free bits.
+/// Callers supply a range within the padded bitmap; an empty range yields
+/// nothing (including an empty range in the middle of a word).
+fn bitmap_words(
+    bitmap: &[u8],
+    range: core::ops::Range<usize>,
+) -> impl Iterator<Item = (usize, u64)> + '_ {
+    let first = range.start / 64;
+    let last = if range.is_empty() { first } else { range.end.div_ceil(64) };
+    (first..last).map(move |index| {
+        let offset = index * 8;
+        let base = index * 64;
+        let lower = range.start.saturating_sub(base);
+        let upper = (range.end - base).min(64);
+        let raw = u64::from_le_bytes(bitmap[offset..offset + 8].try_into().unwrap());
+        let mask = (u64::MAX << lower) & (u64::MAX >> (64 - upper));
+        (base, raw & mask)
+    })
 }
 
 /// Why a mount failed.
@@ -234,12 +258,21 @@ impl OrbitaDiskFs {
             }
         }
 
+        if sb.data_start_block >= sb.total_blocks {
+            return Err(MountError::GeometryInvalid);
+        }
+        let data = sb.data_start_block as usize..sb.total_blocks as usize;
+        let free_count = bitmap_words(&bitmap, data)
+            .map(|(_, word)| word.count_ones())
+            .sum();
         Ok(Self {
             total_blocks: sb.total_blocks,
             data_start_block: sb.data_start_block,
             inode_table_sector: sb.inode_table_sector,
             bitmap_sector: sb.bitmap_sector,
             inodes,
+            free_count,
+            alloc_cursor: sb.data_start_block as usize,
             bitmap_disk: bitmap.clone(),
             bitmap,
         })
@@ -340,6 +373,7 @@ impl OrbitaDiskFs {
             let end = (start + BLOCK_PAYLOAD).min(data.len());
             sector[8..8 + (end - start)].copy_from_slice(&data[start..end]);
             if !device.write_sector(block, &sector) {
+                self.free_blocks(&chain);
                 return false;
             }
         }
@@ -400,10 +434,9 @@ impl OrbitaDiskFs {
         self.total_blocks
     }
 
+    /// Returns the cached number of free data sectors, without I/O.
     pub fn free_blocks_count(&self) -> u32 {
-        // The bitmap only tracks data blocks (metadata blocks are never
-        // set), so the popcount is exactly the free count.
-        self.bitmap.iter().map(|byte| byte.count_ones()).sum()
+        self.free_count
     }
 
     // -----------------------------------------------------------------
@@ -527,32 +560,57 @@ impl OrbitaDiskFs {
         ((self.used_bytes() * 100_00) / capacity) as u32
     }
 
-    /// Allocates `count` free blocks (first-fit) and marks them used.
+    /// Allocates `count` free data sectors in next-fit order.
+    ///
+    /// Returns ordered sector numbers, or `None` without changing the
+    /// bitmap if the request cannot fit. An empty allocation is a no-op.
+    /// First scans [cursor, end), then [data_start, cursor), including a
+    /// split within a bitmap word.
     fn alloc_blocks(&mut self, count: usize) -> Option<Vec<u32>> {
-        let mut found = Vec::new();
-        let mut block = self.data_start_block as usize;
-        while found.len() < count && block < self.total_blocks as usize {
-            if bit_set(&self.bitmap, block) {
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        if count > self.free_count as usize {
+            return None;
+        }
+        let start = self.data_start_block as usize;
+        let end = self.total_blocks as usize;
+        let cursor = self.alloc_cursor;
+        let mut found = Vec::with_capacity(count);
+        'search: for (base, mut word) in bitmap_words(&self.bitmap, cursor..end)
+            .chain(bitmap_words(&self.bitmap, start..cursor))
+        {
+            while word != 0 {
+                let block = base + word.trailing_zeros() as usize;
                 found.push(block as u32);
-                set_bit(&mut self.bitmap, block, false);
+                word &= word - 1;
+                if found.len() == count {
+                    break 'search;
+                }
             }
-            block += 1;
         }
-        if found.len() == count {
-            Some(found)
-        } else {
-            // Roll back partial allocations.
-            for &b in &found {
-                set_bit(&mut self.bitmap, b as usize, true);
-            }
-            None
+        if found.len() != count {
+            return None;
         }
+        for &sector in &found {
+            set_bit(&mut self.bitmap, sector as usize, false);
+        }
+        self.free_count -= count as u32;
+        let last = *found.last()? as usize;
+        self.alloc_cursor = if last + 1 < end { last + 1 } else { start };
+        Some(found)
     }
 
+    /// Marks the listed data `blocks` free, updating the count once per
+    /// sector. Out-of-range entries and already-free sectors are ignored.
     fn free_blocks(&mut self, blocks: &[u32]) {
         for &block in blocks {
-            if block >= self.data_start_block && block < self.total_blocks {
+            if block >= self.data_start_block
+                && block < self.total_blocks
+                && !bit_set(&self.bitmap, block as usize)
+            {
                 set_bit(&mut self.bitmap, block as usize, true);
+                self.free_count += 1;
             }
         }
     }
@@ -863,5 +921,53 @@ mod tests {
         OrbitaDiskFs::format(&mut disk, 1024).unwrap();
         disk.fails = true;
         assert_eq!(OrbitaDiskFs::mount(&mut disk).err(), Some(MountError::IoFailure));
+    }
+    #[test]
+    fn failed_data_write_returns_allocated_sectors() {
+        let mut disk = RamDisk::new(512);
+        OrbitaDiskFs::format(&mut disk, 512).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let free = fs.free_blocks_count();
+        disk.fails = true;
+        assert!(!fs.write_file(&mut disk, "failed", &[0; 2000]));
+        assert_eq!(fs.free_blocks_count(), free);
+        disk.fails = false;
+        assert!(fs.write_file(&mut disk, "retry", b"ok"));
+    }
+
+    #[test]
+    fn allocation_wraps_to_the_prefix_of_the_starting_word() {
+        let mut disk = RamDisk::new(512);
+        OrbitaDiskFs::format(&mut disk, 512).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let before = fs.free_blocks_count();
+        let first = fs.alloc_blocks(2).unwrap();
+        assert_eq!(first[0] as usize / 64, fs.alloc_cursor / 64);
+        fs.free_blocks(&[first[0], first[0]]);
+        assert_eq!(fs.free_blocks_count(), before - 1);
+        let available = fs.free_blocks_count() as usize;
+        let all = fs.alloc_blocks(available).unwrap();
+        assert_eq!(all.last(), Some(&first[0]));
+        assert_eq!(fs.free_blocks_count(), 0);
+        assert!(fs.alloc_blocks(1).is_none());
+        assert!(fs.alloc_blocks(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn writes_empty_files_and_counts_free_sectors_after_remount() {
+        let mut disk = RamDisk::new(512);
+        OrbitaDiskFs::format(&mut disk, 512).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let before = fs.free_blocks_count();
+        assert!(fs.write_file(&mut disk, "empty", b""));
+        assert_eq!(fs.free_blocks_count(), before);
+        assert!(fs.write_file(&mut disk, "large", &[0x5a; 2000]));
+        assert_eq!(fs.free_blocks_count(), before - 4);
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.free_blocks_count(), before - 4);
+        assert_eq!(fs.read_file(&mut disk, "empty").unwrap().len(), 0);
+        assert_eq!(fs.read_file(&mut disk, "large").unwrap(), &[0x5a; 2000]);
+        assert!(fs.delete_file(&mut disk, "large"));
+        assert_eq!(fs.free_blocks_count(), before);
     }
 }

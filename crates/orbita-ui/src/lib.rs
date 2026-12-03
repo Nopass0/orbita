@@ -47,6 +47,7 @@ pub mod gfx;
 pub mod icons;
 #[allow(missing_docs)]
 mod icons_gen;
+pub mod clipboard;
 pub mod input;
 pub mod math;
 pub mod session;

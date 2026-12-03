@@ -199,11 +199,10 @@ impl EditorApp {
                     Key::Home => self.cur.1 = 0,
                     Key::End => self.cur.1 = self.line_len(l),
                     Key::Char('v') if k.mods.ctrl => {
-                        let clip = cx.ui.clipboard.clone();
-                        self.insert(&clip);
+                        self.insert(cx.ui.clipboard.text());
                     }
                     Key::Char('c') if k.mods.ctrl => {
-                        cx.ui.clipboard = self.lines[l].clone();
+                        let _ = cx.ui.clipboard.set_text(&self.lines[l]);
                     }
                     _ => {}
                 }

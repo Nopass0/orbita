@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Exercise the actual QEMU desktop, using a newly created fixture image.
+set -euo pipefail
+
+if [[ $# != 5 ]]; then
+  echo "Usage: bash scripts/qemu-workspace.sh ESP PACKAGE_IMG OVMF_CODE OVMF_VARS_TEMPLATE OUTPUT_DIR" >&2
+  exit 2
+fi
+esp="$1"
+pkg="$2"
+code="$3"
+vars="$4"
+out="$5"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+for path in "$pkg" "$code" "$vars"; do [[ -f "$path" ]] || { echo "Missing $path" >&2; exit 2; }; done
+[[ -f "$esp/EFI/BOOT/BOOTX64.EFI" ]] || { echo "Missing guest EFI image in $esp" >&2; exit 2; }
+mkdir -p "$out"
+disk="$out/disk.img"
+serial="$out/serial.log"
+verifier="$repo/target/release/examples/gui_workflow_disk"
+if [[ ! -x "$verifier" ]]; then
+  echo "Build the verifier with: cargo build --release --locked -p orbita-build --example gui_workflow_disk" >&2
+  exit 2
+fi
+"$verifier" seed "$disk" # refuses to overwrite any existing image
+cp "$vars" "$out/vars.fd"
+qemu=("${QEMU_BIN:-qemu-system-x86_64}")
+if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
+timeout 240 python3 "$repo/scripts/gui-smoke.py" \
+  --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
+  --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 \
+  -drive "file=$disk,format=raw,if=none,id=orbitadisk" \
+  -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
+  -drive "format=raw,if=none,id=orbitapkg,file=$pkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
+  -drive "if=pflash,format=raw,readonly=on,file=$code" \
+  -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$esp" \
+  -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+  -display none -serial "file:$serial" -no-reboot

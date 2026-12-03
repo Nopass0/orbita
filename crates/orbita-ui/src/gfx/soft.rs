@@ -536,6 +536,9 @@ pub struct SoftRenderer {
     width: u32,
     height: u32,
     prev: HashMap<u64, (u32, Rect)>,
+    /// Буфер карты инстансов текущего кадра: переиспользуется между
+    /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
+    scratch: HashMap<u64, (u32, Rect)>,
     cache_key: u32,
     cache: Vec<u32>,
     blur: Vec<u32>,
@@ -565,6 +568,7 @@ impl SoftRenderer {
             width,
             height,
             prev: HashMap::new(),
+            scratch: HashMap::new(),
             cache_key: 0,
             cache: Vec::new(),
             blur: Vec::new(),
@@ -632,7 +636,10 @@ impl SoftRenderer {
         }
 
         // 2. Повреждения: инстансы, появившиеся или исчезнувшие с прошлого кадра.
-        let mut cur: HashMap<u64, (u32, Rect)> = HashMap::with_capacity(frame.instances.len());
+        // Переиспользуем карту инстансов прошлого кадра вместо новой аллокации.
+        let mut cur = core::mem::take(&mut self.scratch);
+        cur.clear();
+        cur.reserve(frame.instances.len());
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
                 if i >= s && i < e {
@@ -660,7 +667,7 @@ impl SoftRenderer {
                 }
             }
         }
-        self.prev = cur;
+        self.scratch = core::mem::replace(&mut self.prev, cur);
         self.force_full = false;
         if damage.is_empty() {
             return damage;
@@ -1307,6 +1314,34 @@ mod tests {
                         assert_eq!(got, expect, "pixel ({xi},{yi})");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn damage_maps_reuse_capacity_after_two_frames() {
+        let mut renderer = SoftRenderer::new(64, 64);
+        let mut painter = Painter::new();
+        let mut pixels = [0; 64 * 64];
+        let mut capacities = None;
+        for frame in 0..8 {
+            painter.begin_frame(64, 64, 1.0, Color::BLACK);
+            for n in 0..24 {
+                painter.rect(
+                    Rect::new((n * 2) as f32, 4.0, 1.0, 7.0),
+                    0.0,
+                    Paint::Solid(Color::WHITE),
+                );
+            }
+            painter.end_frame();
+            let damage = renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 64);
+            assert_eq!(damage.is_empty(), frame > 0);
+            if frame == 1 {
+                capacities = Some((renderer.prev.capacity(), renderer.scratch.capacity()));
+            } else if frame > 1 {
+                let (prev, scratch) = capacities.unwrap();
+                let expected = if frame % 2 == 0 { (scratch, prev) } else { (prev, scratch) };
+                assert_eq!((renderer.prev.capacity(), renderer.scratch.capacity()), expected);
             }
         }
     }
