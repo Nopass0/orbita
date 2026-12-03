@@ -530,8 +530,7 @@ impl ExplorerApp {
                 }
                 2 => self.reload(cx.sys),
                 3 => {
-                    let _ = cx.sys.exec(&format!("cd {}", self.path));
-                    cx.requests.push(Request::Open(AppKind::Terminal, None));
+                    cx.requests.push(Request::Open(AppKind::Terminal, Some(self.path.clone())));
                 }
                 _ => {}
             }

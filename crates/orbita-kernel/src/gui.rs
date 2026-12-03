@@ -99,6 +99,17 @@ impl SystemPort for KernelPort {
         ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
     }
 
+    /// Runs `line` in this window, returns command output, and preserves the
+    /// default directory. `cwd` retains any directory change by the command.
+    fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput {
+        // SAFETY: KernelRefs is single-threaded. The brief mutable references
+        // end before exec reborrows the environment to run the line.
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        let output = self.exec(line);
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        output
+    }
+
     fn cwd(&self) -> String {
         unsafe { String::from((*self.k.env).cwd()) }
     }

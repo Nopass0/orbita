@@ -224,7 +224,7 @@ impl App {
         match kind {
             AppKind::About => App::About(about::AboutApp::new()),
             AppKind::Files => App::Files(explorer::ExplorerApp::new(arg.unwrap_or("/home/user"), sys)),
-            AppKind::Terminal => App::Terminal(terminal::TerminalApp::new(sys)),
+            AppKind::Terminal => App::Terminal(terminal::TerminalApp::new_at(arg, sys)),
             AppKind::Editor => App::Editor(editor::EditorApp::new(arg, sys)),
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),

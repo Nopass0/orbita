@@ -70,7 +70,7 @@ jobs:
         run: cargo doc --no-deps --workspace --exclude orbita-kernel
 
   qemu-smoke:
-    name: QEMU boot smoke (native apps)
+    name: QEMU boot and desktop workflow
     runs-on: ubuntu-latest
     needs: [kernel-build, apps-build]
     steps:
@@ -109,6 +109,7 @@ jobs:
           [ -n "$OVMF_CODE" ] || { echo "OVMF code firmware not found"; ls -R /usr/share/OVMF /usr/share/ovmf || true; exit 1; }
           cp "$OVMF_CODE" target/qemu-firmware/edk2-x86_64-code.fd
           if [ -n "$OVMF_VARS" ]; then cp "$OVMF_VARS" target/qemu-firmware/edk2-vars.fd; else cp "$OVMF_CODE" target/qemu-firmware/edk2-vars.fd; fi
+          cp target/qemu-firmware/edk2-vars.fd target/qemu-firmware/gui-vars.fd
           ls -la target/qemu-firmware target/*.img
       - name: Boot and capture serial
         run: |
@@ -166,8 +167,20 @@ jobs:
           if [ "$BOOTS" -ne 1 ]; then echo "BOOT CYCLES: $BOOTS (expected 1)"; exit 1; fi
           if grep -aq "panic" smoke.log; then echo "PANIC FOUND"; exit 1; fi
           echo "SMOKE PASSED"
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Open a nested file, save it and run a relative script
+        run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          bash scripts/qemu-workspace.sh target/orbita-esp target/orbita-pkg.img \
+            target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
+            target/gui-workflow
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-log
-          path: smoke.log
+          path: |
+            smoke.log
+            target/gui-workflow/serial.log
+            target/gui-workflow/workspace-editor.ppm
+            target/gui-workflow/workspace-script.ppm
+            target/gui-workflow/workspace-result.json
