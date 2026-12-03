@@ -329,7 +329,10 @@ impl OrbitaDiskFs {
     }
 
     /// Writes a file (creating or replacing; parent directories are
-    /// created automatically). Frees the old chain first.
+    /// created automatically). For replacement, writes a new chain before
+    /// switching the inode, then reclaims the old chain. Needs enough free
+    /// space for the new bytes even while the previous file exists. This
+    /// ordering is not a journal or a power-loss guarantee.
     pub fn write_file<D: SectorDevice>(
         &mut self,
         device: &mut D,
@@ -340,7 +343,7 @@ impl OrbitaDiskFs {
         let Some(name) = components.last().copied() else {
             return false;
         };
-        if name.is_empty() || name.len() > 56 {
+        if name.is_empty() || name.len() > 56 || u32::try_from(data.len()).is_err() {
             return false;
         }
         let parent = if components.len() == 1 {
@@ -351,13 +354,19 @@ impl OrbitaDiskFs {
                 None => return false,
             }
         };
-        // Remove a same-named file sibling first; never replace a directory.
-        if let Some(existing) = self.child_index(parent as u32, name) {
-            if self.inodes[existing].kind == INODE_KIND_DIR {
-                return false;
+        let (slot, previous) = match self.child_index(parent as u32, name) {
+            Some(slot) if self.inodes[slot].kind == INODE_KIND_FILE => (slot, self.inodes[slot]),
+            Some(_) => return false,
+            None => {
+                let Some(slot) = self.inodes.iter().position(|i| i.valid == 0) else {
+                    return false;
+                };
+                (slot, self.inodes[slot])
             }
-            self.delete_file(device, path);
-        }
+        };
+        let Some(old_chain) = self.read_exact_chain(device, previous) else {
+            return false;
+        };
 
         let blocks_needed = data.len().div_ceil(BLOCK_PAYLOAD);
         let chain = match self.alloc_blocks(blocks_needed) {
@@ -378,13 +387,6 @@ impl OrbitaDiskFs {
             }
         }
 
-        let slot = match self.inodes.iter().position(|i| i.valid == 0) {
-            Some(slot) => slot,
-            None => {
-                self.free_blocks(&chain);
-                return false;
-            }
-        };
         let mut inode = Inode::empty();
         inode.valid = 1;
         inode.size = data.len() as u32;
@@ -392,9 +394,50 @@ impl OrbitaDiskFs {
         inode.kind = INODE_KIND_FILE;
         inode.parent = parent as u32;
         inode.set_name(name);
+        // The on-disk inode must never point to sectors still marked free.
+        if !self.flush_bitmap(device) {
+            self.free_blocks(&chain);
+            let _ = self.flush_bitmap(device);
+            return false;
+        }
         self.inodes[slot] = inode;
+        if !self.flush_inode(device, slot) {
+            self.inodes[slot] = previous;
+            // A failed device write need not be atomic. Keep both chains
+            // reserved rather than risking reuse of sectors the disk might
+            // already reference. Recovery of this leak requires a checker.
+            return false;
+        }
 
-        self.flush_bitmap(device) && self.flush_inode(device, slot)
+        self.free_blocks(&old_chain);
+        // The file is committed; failure here does not invalidate it.
+        let _ = self.flush_bitmap(device);
+        true
+    }
+
+    /// Follows exactly the expected number of data sectors for an inode.
+    ///
+    /// Rejects bad bounds, free sectors, truncated chains and loops before
+    /// changing the namespace; an empty or previously unused inode is valid.
+    fn read_exact_chain<D: SectorDevice>(&self, device: &mut D, inode: Inode) -> Option<Vec<u32>> {
+        let length = (inode.size as usize).div_ceil(BLOCK_PAYLOAD);
+        if length > (self.total_blocks - self.data_start_block) as usize {
+            return None;
+        }
+        let mut chain = Vec::new();
+        chain.try_reserve_exact(length).ok()?;
+        let mut block = inode.first_block;
+        let mut sector = [0u8; SECTOR];
+        for _ in 0..length {
+            if block < self.data_start_block || block >= self.total_blocks
+                || bit_set(&self.bitmap, block as usize) || !device.read_sector(block, &mut sector)
+            {
+                return None;
+            }
+            chain.push(block);
+            block = u32::try_from(u64::from_le_bytes(sector[..8].try_into().ok()?)).ok()?;
+        }
+        (block == 0).then_some(chain)
     }
 
     /// Deletes a file, or an empty directory, freeing its blocks.
@@ -745,6 +788,7 @@ mod tests {
     struct RamDisk {
         sectors: Vec<[u8; SECTOR]>,
         fails: bool,
+        fail_on_write: Option<u32>,
     }
 
     impl RamDisk {
@@ -752,6 +796,7 @@ mod tests {
             Self {
                 sectors: vec![[0u8; SECTOR]; sectors as usize],
                 fails: false,
+                fail_on_write: None,
             }
         }
     }
@@ -769,13 +814,51 @@ mod tests {
 
         fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
             match self.sectors.get_mut(lba as usize) {
-                Some(sector) if !self.fails => {
+                Some(sector) if !self.fails && self.fail_on_write != Some(lba) => {
                     *sector = *data;
                     true
                 }
                 _ => false,
             }
         }
+    }
+
+    #[test]
+    fn replacing_a_file_on_a_full_volume_keeps_the_old_contents() {
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/report", b"old"));
+        let fill = vec![4; fs.free_blocks_count() as usize * BLOCK_PAYLOAD];
+        assert!(fs.write_file(&mut disk, "/fill", &fill));
+        assert!(!fs.write_file(&mut disk, "/report", b"new"));
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.read_file(&mut disk, "/report").unwrap(), b"old");
+        assert!(fs.delete_file(&mut disk, "/fill"));
+        assert!(fs.write_file(&mut disk, "/report", b"new, longer than before"));
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.read_file(&mut disk, "/report").unwrap(), b"new, longer than before");
+    }
+
+    #[test]
+    fn failed_data_or_inode_write_does_not_replace_contents() {
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/report", b"old bytes"));
+        let slot = fs.resolve_index("/report").unwrap();
+        let inode_lba = fs.inode_table_sector + (slot / INODES_PER_SECTOR) as u32;
+        let available = fs.free_blocks_count();
+        disk.fail_on_write = Some(fs.alloc_cursor as u32);
+        assert!(!fs.write_file(&mut disk, "/report", b"new bytes"));
+        assert_eq!(fs.free_blocks_count(), available);
+
+        disk.fail_on_write = Some(inode_lba);
+        assert!(!fs.write_file(&mut disk, "/report", b"new bytes"));
+        assert_eq!(fs.free_blocks_count(), available - 1); // quarantine uncertain branch
+        disk.fail_on_write = None;
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.read_file(&mut disk, "/report").unwrap(), b"old bytes");
     }
 
     #[test]

@@ -314,8 +314,7 @@ mod shell_port {
         }
 
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
-            let _ = self.fs.remove_path(path);
-            self.fs.create_file_path(path, data).map_err(|e| alloc::format!("{e:?}"))
+            self.fs.replace_file_path(path, data).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn remove(&mut self, path: &str) -> Result<(), String> {

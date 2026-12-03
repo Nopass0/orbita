@@ -53,6 +53,10 @@
 
 ## Быстрый запуск
 
+Для первого запуска с флешки используйте только [Orbita Live USB](docs/live-usb.md):
+x86-64 UEFI, RAM-only, без установки и без доступа ядра к внутренним дискам.
+
+
 Для полного запуска нужны Rust nightly, QEMU, OVMF и
 [dev_manager (dm)](https://github.com/Nopass0/dev_manager).
 

@@ -133,8 +133,7 @@ impl SystemPort for KernelPort {
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
         let fs = unsafe { &mut *self.k.fs };
-        let _ = fs.remove_path(path);
-        fs.create_file_path(path, data).map_err(|e| format!("{e:?}"))
+        fs.replace_file_path(path, data).map_err(|e| format!("{e:?}"))
     }
 
     fn remove(&mut self, path: &str) -> Result<(), String> {

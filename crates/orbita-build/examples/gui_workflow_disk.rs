@@ -47,7 +47,7 @@ fn main() {
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\n"));
+            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
             assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
             image.0.sync_all().unwrap();
         }
@@ -56,7 +56,7 @@ fn main() {
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             assert_eq!(
                 fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
-                Some(&b"xorbita-workflow\n"[..]),
+                Some(&b"zxorbita-workflow\r\n"[..]),
                 "the editor did not save the expected file",
             );
             if action == "verify-editor" {
@@ -66,7 +66,7 @@ fn main() {
             for (file, expected) in [
                 ("proof.txt", DIR),
                 ("loop.txt", "beta"),
-                ("copy.txt", "xorbita-workflow\n"),
+                ("copy.txt", "zxorbita-workflow\r\n"),
             ] {
                 let got = fs
                     .read_file(&mut image, &format!("{DIR}/{file}"))

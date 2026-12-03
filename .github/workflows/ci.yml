@@ -184,3 +184,62 @@ jobs:
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
             target/gui-workflow/workspace-result.json
+
+  live-usb:
+    name: QEMU live USB (no internal writes)
+    runs-on: ubuntu-latest
+    needs: [apps-build]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-unknown-uefi
+          components: rust-src
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-pkg-image
+          path: live-input
+      - name: Build the isolated EFI and GPT/FAT32 image
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
+          ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
+          mkdir live-output
+          python3 -B scripts/make-live-usb.py \
+            --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+            --output live-output/Orbita-Live-x86_64.img | tee live-output/SHA256SUMS
+      - name: Install QEMU + OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Boot as USB, run calculator and check internal disk hashes
+        run: |
+          set -e
+          for base in /usr/share/OVMF/OVMF /usr/share/edk2/ovmf/OVMF; do
+            for suffix in _4M ''; do
+              code="${base}_CODE${suffix}.fd"
+              vars="${base}_VARS${suffix}.fd"
+              if [ -f "$code" ] && [ -f "$vars" ]; then
+                bash scripts/qemu-live-usb.sh live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/proof
+                exit
+              fi
+            done
+          done
+          echo "A matching OVMF CODE + VARS pair was not found" >&2
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-live-usb-x86_64
+          path: |
+            live-output/Orbita-Live-x86_64.img
+            live-output/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orbita-live-usb-proof
+          path: |
+            live-output/proof/serial.log
+            live-output/proof/before.sha256
+            live-output/proof/gui/result.json
+            live-output/proof/gui/live-calculator.ppm
