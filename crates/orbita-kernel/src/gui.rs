@@ -487,9 +487,9 @@ fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bo
     if !*dhcp_started {
         *dhcp_started = net.dhcp_start();
     }
-    for frame in nic.poll_rx() {
-        let _ = net.receive(&frame);
-    }
+    nic.drain_rx_with(|frame| {
+        let _ = net.receive(frame);
+    });
     if net.dhcp_bound && !*dhcp_logged {
         *dhcp_logged = true;
         println!("Orbita OS: dhcp bound ok (gui)");

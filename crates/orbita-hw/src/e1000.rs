@@ -296,33 +296,49 @@ impl E1000 {
         self.read32(REG_RDH)
     }
 
-    /// Drain every completed RX descriptor, copying frames out.
+    /// Copies completed frames to an owned vector for callers that retain them.
     pub fn poll_rx(&mut self) -> Vec<Vec<u8>> {
         let mut frames = Vec::new();
+        self.drain_rx_with(|frame| frames.push(frame.to_vec()));
+        frames
+    }
+
+    /// Calls `consume` with each completed Ethernet frame before returning its
+    /// descriptor to the NIC. The borrowed bytes are valid only during the call,
+    /// so a synchronous network stack can parse them without copying.
+    pub fn drain_rx_with(&mut self, mut consume: impl FnMut(&[u8])) {
         let head = self.read32(REG_RDH) as usize % RX_RING_LEN;
         while self.rx_tail != head {
-            let descriptor = &mut self.rx_descriptors[self.rx_tail];
-            if descriptor.status & 0x1 == 0 {
-                // Not actually done (descriptor error): recycle and stop.
+            let rx = self.rx_tail;
+            let descriptor = self.rx_descriptors.as_mut_ptr().wrapping_add(rx);
+            // SAFETY: rx is a ring index and the active descriptor is mapped
+            // for device writeback. Volatile reads observe the NIC's status.
+            let status = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*descriptor).status)) };
+            if status & 1 == 0 {
                 break;
             }
-            let length = descriptor.length as usize;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+            // SAFETY: after DD, the NIC has finished this descriptor. It
+            // remains software-owned until the RDT write below.
+            let length = unsafe {
+                core::ptr::read_volatile(core::ptr::addr_of!((*descriptor).length))
+            } as usize;
             if length > 0 && length <= MAX_FRAME {
-                let aligned = self.rx_addrs[self.rx_tail] as *const u8;
-                // SAFETY: `aligned` points into our owned, padded buffer.
-                let view = unsafe { core::slice::from_raw_parts(aligned, length) };
-                frames.push(view.to_vec());
+                let aligned = self.rx_addrs[rx] as *const u8;
+                // SAFETY: rx_addrs holds owned DMA storage of MAX_FRAME bytes.
+                // The slice does not survive the callback or descriptor return.
+                consume(unsafe { core::slice::from_raw_parts(aligned, length) });
                 self.stats.rx_frames += 1;
                 self.stats.rx_bytes += length as u64;
             } else {
                 self.stats.rx_dropped += 1;
             }
-            descriptor.status = 0;
-            let tail = self.rx_tail;
-            self.write32(REG_RDT, tail as u32);
-            self.rx_tail = (self.rx_tail + 1) % RX_RING_LEN;
+            // SAFETY: software owns this descriptor until notifying the NIC.
+            unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*descriptor).status), 0) };
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+            self.write32(REG_RDT, rx as u32);
+            self.rx_tail = (rx + 1) % RX_RING_LEN;
         }
-        frames
     }
 
     /// Transmit one frame (best effort; drops when the ring is full).
@@ -372,5 +388,49 @@ impl E1000 {
 
     fn write32(&self, offset: usize, value: u32) {
         unsafe { core::ptr::write_volatile(self.base.add(offset / 4), value) }
+    }
+}
+
+#[cfg(test)]
+mod rx_tests {
+    use super::*;
+
+    #[test]
+    fn callback_borrows_completed_frame_before_returning_the_slot() {
+        let mut mmio = vec![0u32; (REG_RDT.max(REG_RDH) / 4) + 1];
+        mmio[REG_RDH / 4] = 1;
+        let (mut buffer, _) = aligned_buffer(MAX_FRAME);
+        let address = aligned_view(&buffer);
+        let offset = address as usize - buffer.as_ptr() as usize;
+        let payload = [0x5au8; 64];
+        buffer[offset..offset + payload.len()].copy_from_slice(&payload);
+        let mut nic = E1000 {
+            base: mmio.as_mut_ptr(),
+            mac: [0; 6],
+            rx_descriptors: vec![RxDescriptor::default(); RX_RING_LEN],
+            rx_buffers: vec![buffer],
+            rx_addrs: [0; RX_RING_LEN],
+            rx_tail: 0,
+            tx_descriptors: Vec::new(),
+            tx_buffers: Vec::new(),
+            tx_addrs: [0; TX_RING_LEN],
+            tx_tail: 0,
+            tx_next_cleanup: 0,
+            stats: E1000Stats::default(),
+        };
+        nic.rx_addrs[0] = address;
+        nic.rx_descriptors[0].length = payload.len() as u16;
+        nic.rx_descriptors[0].status = 1;
+        let mut observed = 0;
+        nic.drain_rx_with(|frame| {
+            assert_eq!(frame.as_ptr() as u64, address);
+            assert_eq!(frame, &payload);
+            observed += 1;
+        });
+        assert_eq!(observed, 1);
+        assert_eq!(nic.rx_tail, 1);
+        assert_eq!(nic.rx_descriptors[0].status, 0);
+        assert_eq!(nic.stats().rx_frames, 1);
+        nic.drain_rx_with(|_| panic!("empty ring must not invoke receiver"));
     }
 }

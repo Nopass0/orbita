@@ -919,8 +919,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
                         net_stack.dhcp.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
                 }
             }
-            for frame in nic.poll_rx() {
-                for event in net_stack.receive(&frame) {
+            nic.drain_rx_with(|frame| {
+                for event in net_stack.receive(frame) {
                     match event {
                         orbita_net::StackEvent::IcmpEchoRequest { source, .. } => {
                             println!("Orbita OS: net icmp echo request from {}", source.text());
@@ -931,7 +931,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
                         _ => {}
                     }
                 }
-            }
+            });
             if net_stack.dhcp_bound && !dhcp_logged {
                 dhcp_logged = true;
                 let iface = net_stack
