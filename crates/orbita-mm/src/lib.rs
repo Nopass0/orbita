@@ -1,11 +1,14 @@
 #![no_std]
 
+mod boot_heap;
 pub mod paging;
 pub mod vm;
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 use spin::Mutex;
+
+pub use boot_heap::try_boot_heap;
 
 pub const PAGE_SIZE: usize = 4096;
 

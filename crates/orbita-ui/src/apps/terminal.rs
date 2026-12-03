@@ -1,6 +1,6 @@
 //! Терминал (`ob-term`): настоящий shell Orbita OS в окне дизайн-системы.
 //!
-//! Команды выполняет [`SystemPort::exec`](crate::system::SystemPort::exec) —
+//! Команды выполняет [`SystemPort::exec`] —
 //! тот же интерпретатор, что и в консоли ядра (пайпы, перенаправления,
 //! переменные, `if/for/while`, `sh script.sh`, `pkg`, `ping`). Дополнительно
 //! терминал понимает команды оболочки: `theme`, `wallpaper`, `accent`,

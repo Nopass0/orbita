@@ -3,10 +3,9 @@
 
 extern crate alloc;
 
-use core::fmt::Write;
 use orbita_mm::{MemoryRegion, MemoryRegionKind, PAGE_SIZE, PhysAddr};
 use orbita_platform as platform;
-use orbita_std::{String, println};
+use orbita_std::println;
 use orbita_video::{FramebufferInfo, PixelFormat};
 use uefi::boot::{self, ScopedProtocol};
 use uefi::mem::memory_map::MemoryType as UefiMemoryType;
@@ -131,8 +130,6 @@ pub(crate) fn map_memory_region(descriptor: &uefi::mem::memory_map::MemoryDescri
 }
 
 pub(crate) fn halt_with_status(status: Status) -> ! {
-    let mut message = String::new();
-    let _ = write!(&mut message, "Orbita OS halted with status {:?}", status);
-    platform::log_line(&message);
+    platform::log_line_fmt(format_args!("Orbita OS halted with status {status:?}"));
     platform::halt_forever()
 }

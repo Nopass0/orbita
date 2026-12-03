@@ -3,7 +3,7 @@
 //! [`TcpEndpoint`] pairs a connection's [`TcpControlBlock`] with its
 //! address tuple and an in-order receive buffer; the `NetworkStack`
 //! (stack.rs) owns the endpoints, demuxes segments into them and turns
-//! the state machine's [`TcpAction`]s into frames. Pure data — no I/O,
+//! the state machine's [`TcpAction`](crate::tcp_state::TcpAction)s into frames. Pure data — no I/O,
 //! fully host-testable through the stack.
 
 use crate::ipv4::Ipv4Address;

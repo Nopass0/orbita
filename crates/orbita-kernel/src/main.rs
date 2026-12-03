@@ -26,7 +26,7 @@ use orbita_hw::{
     install_bootstrap_idt, poll_ps2_data, prepare_lapic_timer, probe_local_apic, probe_smp,
     register_handler,
 };
-use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE};
+use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE, try_boot_heap};
 use orbita_net::{Ipv4Address, NetworkInterface, NetworkStack, NicDriverKind};
 use orbita_process::{OrbExecBuilder, ProcessEngine};
 use orbita_platform as platform;
@@ -59,9 +59,6 @@ use disk::*;
 use seed::*;
 use ui::*;
 use input::*;
-
-/// Страниц кучи: 256 МБ — атласы глифов/спрайтов, вершины GPU, обои.
-pub(crate) const HEAP_PAGES: usize = 65536;
 
 pub(crate) const NEBULAFS_FEATURES: &[FsFeature] = &[
     FsFeature::Journaling,
@@ -120,15 +117,14 @@ fn main() -> Status {
         ));
     }
 
-    let heap_ptr = uefi_boot::allocate_pages(
-        AllocateType::AnyPages,
-        MemoryType::LOADER_DATA,
-        HEAP_PAGES,
-    )
-    .unwrap_or_else(|_| {
+    let (heap_ptr, heap_pages) = try_boot_heap(|pages| {
+        uefi_boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()
+    })
+    .unwrap_or_else(|| {
         platform::log_line("Orbita OS: failed to allocate heap pages");
         halt_with_status(Status::OUT_OF_RESOURCES)
     });
+    platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
 
     drop(gop);
 
@@ -143,15 +139,15 @@ fn main() -> Status {
     }
 
     unsafe {
-        ALLOCATOR.init(heap_ptr, HEAP_PAGES * PAGE_SIZE);
+        ALLOCATOR.init(heap_ptr, heap_pages * PAGE_SIZE);
     }
     // Native applications execute from loader-data pages — drop NX.
     abi::disable_nx();
 
-    kernel_main(boot_info)
+    kernel_main(boot_info, heap_pages)
 }
 
-fn kernel_main(boot_info: BootInfo) -> ! {
+fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -420,7 +416,7 @@ fn kernel_main(boot_info: BootInfo) -> ! {
     abi::set_time_scale(1000 / timer_plan.quantum_hz.max(1) as u64);
     abi::set_os_summary(format!(
         "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
-        smp.logical_cpus, HEAP_PAGES
+        smp.logical_cpus, heap_pages
     ));
     let lapic_timer = prepare_lapic_timer(&local_apic, TIMER_VECTOR);
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
