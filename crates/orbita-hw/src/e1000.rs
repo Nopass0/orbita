@@ -71,6 +71,8 @@ pub struct E1000Stats {
     pub rx_dropped: u64,
     pub rx_bytes: u64,
     pub tx_frames: u64,
+    /// Frames rejected because every usable descriptor is still in flight.
+    pub tx_backpressure: u64,
     pub tx_bytes: u64,
 }
 
@@ -100,6 +102,18 @@ struct TxDescriptor {
 impl TxDescriptor {
     const CMD_EOP: u8 = 1 << 0;
     const CMD_IFCS: u8 = 1 << 1;
+    const CMD_RS: u8 = 1 << 3;
+    const STATUS_DD: u8 = 1 << 0;
+}
+
+/// Returns the next producer index for `tail`, or `None` when advancing
+/// would reach the oldest unreclaimed descriptor (`cleanup`). Both
+/// indices are within the TX ring. One slot is reserved to distinguish
+/// full from empty: for example, the last slot before cleanup cannot
+/// be submitted.
+fn tx_advance(tail: usize, cleanup: usize) -> Option<usize> {
+    let next = (tail + 1) % TX_RING_LEN;
+    (next != cleanup).then_some(next)
 }
 
 /// A poll-mode e1000 NIC bound to one controller.
@@ -325,13 +339,21 @@ impl E1000 {
         frames
     }
 
-    /// Transmit one frame (best effort; drops when the ring is full).
+    /// Tries to queue one Ethernet frame for transmission.
+    ///
+    /// Returns `false` for an empty or oversized `frame`, or when there
+    /// is no reclaimable slot. On backpressure it does not touch the
+    /// pending DMA buffers. A `true` result means queued, not delivered.
     pub fn send(&mut self, frame: &[u8]) -> bool {
         if frame.is_empty() || frame.len() > MAX_FRAME {
             return false;
         }
         self.reclaim_tx();
         let tail = self.tx_tail;
+        let Some(next) = tx_advance(tail, self.tx_next_cleanup) else {
+            self.stats.tx_backpressure = self.stats.tx_backpressure.saturating_add(1);
+            return false;
+        };
         let aligned = self.tx_addrs[tail] as *mut u8;
         // SAFETY: `aligned` points into our owned, padded buffer.
         unsafe {
@@ -341,12 +363,12 @@ impl E1000 {
         descriptor.buffer = self.tx_addrs[tail];
         descriptor.length = frame.len() as u16;
         descriptor.cso = 0;
-        descriptor.cmd = TxDescriptor::CMD_EOP | TxDescriptor::CMD_IFCS;
+        descriptor.cmd = TxDescriptor::CMD_EOP | TxDescriptor::CMD_IFCS | TxDescriptor::CMD_RS;
         descriptor.status = 0;
         descriptor.css = 0;
         descriptor.special = 0;
 
-        self.tx_tail = (tail + 1) % TX_RING_LEN;
+        self.tx_tail = next;
         // Memory barrier: descriptor writes must land before the tail bump.
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         self.write32(REG_TDT, self.tx_tail as u32);
@@ -355,13 +377,20 @@ impl E1000 {
         true
     }
 
-    /// Return completed TX descriptors to the ring.
+    /// Returns completed TX buffers to software in submission order.
+    /// Stops at the first descriptor the device has not marked done.
     fn reclaim_tx(&mut self) {
         while self.tx_next_cleanup != self.tx_tail {
-            if self.tx_descriptors[self.tx_next_cleanup].status & 0x1 == 0 {
+            // SAFETY: cleanup is always a valid ring index. Queue memory
+            // lives in self; the NIC writes back status asynchronously.
+            let status = unsafe {
+                let descriptor = self.tx_descriptors.as_ptr().add(self.tx_next_cleanup);
+                core::ptr::read_volatile(core::ptr::addr_of!((*descriptor).status))
+            };
+            if status & TxDescriptor::STATUS_DD == 0 {
                 break;
             }
-            self.tx_descriptors[self.tx_next_cleanup].status = 0;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
             self.tx_next_cleanup = (self.tx_next_cleanup + 1) % TX_RING_LEN;
         }
     }
@@ -372,5 +401,25 @@ impl E1000 {
 
     fn write32(&self, offset: usize, value: u32) {
         unsafe { core::ptr::write_volatile(self.base.add(offset / 4), value) }
+    }
+}
+
+
+#[cfg(test)]
+mod tx_tests {
+    use super::*;
+
+    #[test]
+    fn tx_ring_reserves_one_slot_and_wraps_after_reclaim() {
+        let mut tail = 0;
+        let cleanup = 0;
+        for _ in 0..TX_RING_LEN - 1 {
+            tail = tx_advance(tail, cleanup).unwrap();
+        }
+        assert_eq!(tail, TX_RING_LEN - 1);
+        assert_eq!(tx_advance(tail, cleanup), None);
+        let cleanup = 1;
+        assert_eq!(tx_advance(tail, cleanup), Some(0));
+        assert_eq!(tx_advance(0, cleanup), None);
     }
 }
