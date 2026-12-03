@@ -37,8 +37,8 @@ impl AbiStr {
     /// View the borrowed bytes as a `str` slice (kernel-validated input).
     ///
     /// # Safety
-    /// `ptr` must point to `len` initialized, readable bytes for the
-    /// duration of the call.
+    /// `ptr` must point to `len` initialized, readable UTF-8 bytes for
+    /// the duration of the call. Do not use on unvalidated guest input.
     pub unsafe fn as_str(&self) -> &str {
         unsafe {
             let bytes = core::slice::from_raw_parts(self.ptr, self.len);
@@ -192,3 +192,37 @@ impl SyscallReq {
 /// Shared contract between `orbita-build` (linker base), the kernel ELF
 /// loader and `orbita-sdk` (`RegionHeap::BASE`).
 pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
+
+
+/// Returns whether a buffer at `start` of `len` bytes fits the half-open
+/// address `region`. A zero-length buffer may end at the upper boundary,
+/// but the pointer must never be null. Length is bounded by `isize::MAX`
+/// for Rust slice construction. This checks numbers, not page mappings.
+///
+/// ```
+/// use orbita_abi::buffer_fits;
+/// assert!(buffer_fits(0x1000..0x2000, 0x1fff, 1));
+/// assert!(!buffer_fits(0x1000..0x2000, 0x1fff, 2));
+/// ```
+pub fn buffer_fits(region: core::ops::Range<u64>, start: u64, len: u64) -> bool {
+    start != 0
+        && len <= isize::MAX as u64
+        && start >= region.start
+        && start.checked_add(len).is_some_and(|end| end <= region.end)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::buffer_fits;
+
+    #[test]
+    fn buffers_handle_empty_ranges_endpoints_and_overflow() {
+        assert!(buffer_fits(16..32, 16, 16));
+        assert!(buffer_fits(16..32, 32, 0));
+        assert!(!buffer_fits(16..32, 32, 1));
+        assert!(!buffer_fits(16..32, 15, 0));
+        assert!(!buffer_fits(0..32, 0, 0));
+        assert!(!buffer_fits(16..u64::MAX, u64::MAX - 2, 4));
+        assert!(!buffer_fits(16..u64::MAX, 16, isize::MAX as u64 + 1));
+    }
+}
