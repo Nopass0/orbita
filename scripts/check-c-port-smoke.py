@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Check the trusted freestanding C fixture's package and guest serial log."""
+
+import argparse
+from pathlib import Path
+import struct
+
+PACKAGE = struct.Struct("<8sHHIII")
+EXEC_HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
+PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
+IMAGE_BASE = 0x1000_0000
+IMAGE_LIMIT = 0x1008_0000
+GUEST_MARKERS = (
+    "pkg delivery staged 4",
+    "c-sdk smoke: native freestanding C",
+    "autorun3 c-hello exit=23 ring3",
+    "gui first frame (software)",
+)
+
+
+def require(condition, message):
+    """Reject a failed fixture check with its explanation."""
+    if not condition:
+        raise ValueError(message)
+
+
+def check_package(package):
+    """Check ORBEXEC bytes, auto=0, and a static x86-64 executable in the app region."""
+    magic, version, flags, abi, manifest_len, elf_len = PACKAGE.unpack_from(package)
+    require((magic, version, flags, abi) == (b"ORBEXEC\0", 1, 0, 1), "unexpected ORBEXEC header")
+    elf_offset = PACKAGE.size + manifest_len
+    require(elf_offset + elf_len == len(package), "incorrect ORBEXEC length")
+    manifest = package[PACKAGE.size:elf_offset].splitlines()
+    for line in (b"name=c-hello", b"entry=orb_main", b"base=0x10000000", b"auto=0"):
+        require(manifest.count(line) == 1, f"incorrect manifest field: {line!r}")
+    elf = package[elf_offset:]
+    ident, kind, machine, _, entry, phoff, _, _, _, entsize, count, *_ = EXEC_HEADER.unpack_from(elf)
+    require(ident[:7] == b"\x7fELF\x02\x01\x01", "not little-endian ELF64")
+    require(kind == 2 and machine == 62, "not an x86-64 executable")
+    require(entsize == PROGRAM_HEADER.size and 0 < count <= 32, "invalid program headers")
+    require(phoff + count * entsize <= len(elf), "program headers outside the file")
+    entry_is_executable = False
+    for index in range(count):
+        kind, flags, offset, address, _, filesz, memsz, _ = PROGRAM_HEADER.unpack_from(
+            elf, phoff + index * entsize
+        )
+        require(kind not in (2, 3), "dynamic linking is not expected")
+        if kind == 1:
+            require(IMAGE_BASE <= address <= address + memsz <= IMAGE_LIMIT, "load outside app region")
+            require(filesz <= memsz and offset + filesz <= len(elf), "load outside ELF payload")
+            entry_is_executable |= bool(flags & 1 and address <= entry < address + filesz)
+    require(entry_is_executable, "entry is not backed by executable bytes")
+
+
+def check_serial(serial):
+    """Check the boot's observable C fixture behavior, including a ring-3 exit."""
+    require(serial.count("UEFI entry reached") == 1, "expected exactly one Orbita boot")
+    for marker in GUEST_MARKERS:
+        require(marker in serial, f"missing guest marker: {marker}")
+    for marker in ("[panic]", "PANIC:", "Exception Type"):
+        require(marker not in serial, f"guest reported {marker}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, help="normal C fixture package with auto=0")
+    parser.add_argument("--serial", type=Path, help="serial log from the separate C smoke image")
+    args = parser.parse_args()
+    try:
+        check_package(args.package.read_bytes())
+        if args.serial:
+            check_serial(args.serial.read_text(errors="replace"))
+    except (OSError, ValueError, struct.error) as exc:
+        parser.exit(1, f"C port smoke failed: {exc}\n")
+    print("C port smoke OK")
+
+
+if __name__ == "__main__":
+    main()

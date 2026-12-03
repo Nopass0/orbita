@@ -29,3 +29,12 @@ cargo run --release --locked -p orbita-build -- pack-all --c-smoke
 `autorun3 c-hello exit=23 ring3`. Автозапуск проверяет также
 доверенный legacy-режим; для недоверенных пакетов его не применять.
 Обычная сборка содержит только штатные приложения.
+
+Проверка пакета без автозапуска и серийного лога отдельного
+гостевого прогона:
+
+```sh
+python3 scripts/check-c-port-smoke.py target/orbita-pkg/c-hello.orbpkg --serial smoke.log
+```
+
+Проверку статического ELF можно выполнить отдельно, без `--serial`.
