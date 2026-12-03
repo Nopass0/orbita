@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use orbita_core::builtin_apps;
-use orbita_fs::{MemoryVolume, VolumeInspector};
+use orbita_fs::{DirectoryOpenOptions, FileOpenOptions, FilesystemVolume, FsError, MemoryVolume, VolumeInspector};
 
 use crate::command::{CommandArg, RedirectKind, ShellScript, SimpleCommand};
 use crate::{ParseError, ShellParser};
@@ -501,6 +501,7 @@ fn command_ls(env: &ShellEnvironment, fs: &mut MemoryVolume, target: &str) -> Co
     }
 }
 
+/// Concatenates text operands without changing their newline boundaries.
 fn command_cat(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String], stdin: &str) -> CommandResult {
     if args.is_empty() {
         return CommandResult::ok(stdin.to_string(), Some(String::from("ok")));
@@ -508,39 +509,69 @@ fn command_cat(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String], s
 
     let mut out = String::new();
     for path in args {
+        if path == "-" {
+            out.push_str(stdin);
+            continue;
+        }
         let resolved = resolve_path(env.cwd(), path);
         match fs.read_file_path(&resolved) {
-            Ok(bytes) => {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&String::from_utf8_lossy(&bytes));
-            }
+            Ok(bytes) => out.push_str(&String::from_utf8_lossy(&bytes)),
             Err(err) => {
                 return CommandResult::err(
-                    &format!("cat: {:?}", err),
+                    &format!("cat: {:?}: {:?}", path, err),
                     Some(String::from("cat failed")),
                 );
             }
         }
     }
-    if out.is_empty() {
-        out.push_str("(empty)");
-    }
     CommandResult::ok(out, Some(String::from("ok")))
 }
 
+/// Creates missing files without truncating or reading existing contents.
 fn command_touch(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
-    let Some(path) = args.first() else {
+    if args.is_empty() {
         return CommandResult::err("touch: missing path", Some(String::from("touch failed")));
-    };
-    let resolved = resolve_path(env.cwd(), path);
-    match fs.create_file_path(&resolved, b"") {
-        Ok(()) => CommandResult::ok(format!("created {resolved}"), Some(String::from("ok"))),
-        Err(err) => CommandResult::err(
-            &format!("touch: {:?}", err),
-            Some(String::from("touch failed")),
-        ),
+    }
+    for path in args {
+        let result = if path.is_empty() {
+            Err(FsError::InvalidName)
+        } else {
+            touch_path(fs, &resolve_path(env.cwd(), path), path.ends_with('/'))
+        };
+        if let Err(err) = result {
+            return CommandResult::err(
+                &format!("touch: {:?}: {:?}", path, err),
+                Some(String::from("touch failed")),
+            );
+        }
+    }
+    CommandResult::ok(String::new(), Some(String::from("ok")))
+}
+
+/// Opens a normalized path without truncation; existing directories are a
+/// no-op because the memory volume has no timestamps. A trailing slash must
+/// refer to an existing directory and never creates a regular file.
+fn touch_path(fs: &mut MemoryVolume, path: &str, directory_only: bool) -> Result<(), FsError> {
+    let mut parent = fs.root_directory()?.handle;
+    if path == "/" {
+        return Ok(());
+    }
+    let (ancestors, name) = path.rsplit_once('/').ok_or(FsError::InvalidName)?;
+    for component in ancestors.split('/').filter(|s| !s.is_empty()) {
+        parent = fs.open_directory(parent, component, DirectoryOpenOptions::default())?.handle;
+    }
+    if directory_only {
+        fs.open_directory(parent, name, DirectoryOpenOptions::default())?;
+        return Ok(());
+    }
+    match fs.open_file(parent, name, FileOpenOptions {
+        write: true,
+        create: true,
+        truncate: false,
+        ..FileOpenOptions::default()
+    }) {
+        Ok(_) | Err(FsError::IsDirectory) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -1625,4 +1656,61 @@ fn is_identifier(name: &str) -> bool {
         return false;
     }
     chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+
+#[cfg(test)]
+mod file_command_tests {
+    use super::*;
+    use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
+
+    /// Executes file commands through the actual parser, pipeline and VFS.
+    fn run(fs: &mut MemoryVolume, line: &str) -> (u32, String) {
+        let runtime = ShellRuntime::new();
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
+        env.set_cwd("/work");
+        let mut out = CapturedOutput::default();
+        runtime.execute_line(&mut env, fs, &mut out, &mut NoopShellHost, line);
+        (env.last_status(), out.text)
+    }
+
+    /// Returns a temporary RAM volume with one directory for relative operands.
+    fn volume() -> MemoryVolume {
+        let block_size = BlockSize(4096);
+        let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs
+    }
+
+    #[test]
+    fn touch_preserves_existing_bytes_and_creates_multiple_empty_files() {
+        let mut fs = volume();
+        let content = b"original\x00 bytes\r\n";
+        fs.create_file_path("/work/notes two.txt", content).unwrap();
+        let (status, out) = run(&mut fs, r#"touch "notes two.txt" new.log new-two.log . /"#);
+        assert_eq!(status, 0);
+        assert!(out.is_empty());
+        assert_eq!(fs.read_file_path("/work/notes two.txt").unwrap(), content);
+        assert!(fs.read_file_path("/work/new.log").unwrap().is_empty());
+        assert!(fs.read_file_path("/work/new-two.log").unwrap().is_empty());
+        assert_ne!(run(&mut fs, r#"touch "notes two.txt/child""#).0, 0);
+        assert_ne!(run(&mut fs, "touch missing/").0, 0);
+        assert!(fs.read_file_path("/work/missing").is_err());
+        assert_eq!(fs.read_file_path("/work/notes two.txt").unwrap(), content);
+    }
+
+    #[test]
+    fn cat_pipeline_preserves_exact_text_and_empty_input() {
+        let mut fs = volume();
+        fs.create_file_path("/work/first", "α".as_bytes()).unwrap();
+        fs.create_file_path("/work/empty", b"").unwrap();
+        fs.create_file_path("/work/second", b"beta\r\n\n").unwrap();
+        fs.create_file_path("/work/stdin", "γ".as_bytes()).unwrap();
+
+        assert_eq!(run(&mut fs, "cat first empty second - < stdin | cat > result").0, 0);
+        assert_eq!(fs.read_file_path("/work/result").unwrap(), "αbeta\r\n\nγ".as_bytes());
+        assert_eq!(run(&mut fs, "cat empty | cat > empty-result").0, 0);
+        assert!(fs.read_file_path("/work/empty-result").unwrap().is_empty());
+        assert!(run(&mut fs, "cat empty").1.is_empty());
+    }
 }

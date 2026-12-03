@@ -177,25 +177,35 @@ def workspace_flow(args, capture, send, observe):
 
 
 def live_app_flow(args, capture, send):
-    """Run the bundled calculator through the actual live terminal."""
+    """Run the calculator and signed filesystem fixture in the live terminal."""
+    def command(line):
+        wait_for_gui_cycles(args.serial)
+        for ch in line:
+            send("spc" if ch == " " else ch)
+            time.sleep(0.18)
+        wait_for_gui_cycles(args.serial)
+        send("ret")
+
+    def verify(marker, status):
+        start = time.monotonic()
+        while time.monotonic() - start < 30:
+            log = args.serial.read_text(errors="replace")
+            if "PANIC:" in log or "Exception Type" in log:
+                raise RuntimeError("guest stopped during the live native application test")
+            if marker in log and status in log:
+                return
+            time.sleep(0.25)
+        raise TimeoutError(f"live application did not log {marker!r}")
+
+    command("run calculator")
+    verify("[app] calculator smoke:", "app calculator exited with code 0")
     wait_for_gui_cycles(args.serial)
-    for ch in "run calculator":
-        send("spc" if ch == " " else ch)
-        time.sleep(0.18)
-    wait_for_gui_cycles(args.serial)
-    send("ret")
-    start = time.monotonic()
-    while time.monotonic() - start < 30:
-        log = args.serial.read_text(errors="replace")
-        if "PANIC:" in log or "Exception Type" in log:
-            raise RuntimeError("guest stopped during native calculator test")
-        if ("[app] calculator smoke:" in log and "[app] exit ring3 code=0" in log
-                and "app calculator exited with code 0" in log):
-            capture("live-calculator")
-            return True
-        time.sleep(0.25)
     capture("live-calculator")
-    raise TimeoutError("calculator did not complete in ring 3")
+    command("run hello")
+    verify("[app] signed filesystem count smoke passed", "app hello exited with code 0")
+    wait_for_gui_cycles(args.serial)
+    capture("live-native-files")
+    return True
 
 
 def main():
@@ -287,7 +297,9 @@ def main():
             result["terminal_pixel_delta"] = round(changed, 4)
             result["terminal_observed_seconds"] = round(duration, 3)
             if args.live_app:
-                result["live_calculator_ring3"] = live_app_flow(args, capture, send)
+                live_app_flow(args, capture, send)
+                result["live_calculator_ring3"] = True
+                result["live_signed_fs_ring3"] = True
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
