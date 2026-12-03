@@ -19,6 +19,12 @@ use crate::system::{DirEntry, SystemPort, format_size, join_path, parent_path};
 use crate::tokens::{motion, radius, text};
 use crate::ui::{ButtonKind, ButtonSize, CursorKind, MenuItem, id2};
 
+mod location;
+#[cfg(test)]
+mod tests;
+
+use location::Location;
+
 /// Режим отображения.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -41,6 +47,7 @@ pub struct ExplorerApp {
     scroll: f32,
     usage: (u64, u64),
     ctx_on_item: bool,
+    location: Option<Location>,
 }
 
 /// Файловая иконка по имени/типу (`fi-*`).
@@ -91,6 +98,7 @@ impl ExplorerApp {
             scroll: 0.0,
             usage: (0, 0),
             ctx_on_item: false,
+            location: None,
         };
         e.reload(sys);
         e
@@ -115,6 +123,7 @@ impl ExplorerApp {
 
     /// Переходит в каталог (с историей «назад»).
     pub fn go(&mut self, path: &str, sys: &mut dyn SystemPort) {
+        self.location = None;
         if path == self.path {
             return;
         }
@@ -149,11 +158,13 @@ impl ExplorerApp {
             if cx.ui.icon_button(id, r, *icon, false).clicked && *enabled {
                 if n == 0 {
                     if let Some(p) = self.back.pop() {
+                        self.location = None;
                         self.forward.push(core::mem::replace(&mut self.path, p));
                         self.selected = None;
                         self.reload(cx.sys);
                     }
                 } else if let Some(p) = self.forward.pop() {
+                    self.location = None;
                     self.back.push(core::mem::replace(&mut self.path, p));
                     self.selected = None;
                     self.reload(cx.sys);
@@ -219,6 +230,7 @@ impl ExplorerApp {
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
+        let body = self.location_bar(cx, body);
         let (side, rest) = body.split_left(212.0);
         let (main_area, status) = rest.split_bottom(30.0);
         let info_w = if self.selected.is_some() && main_area.w > 640.0 { 232.0 } else { 0.0 };

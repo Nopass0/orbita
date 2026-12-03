@@ -614,20 +614,11 @@ fn command_write(
     };
 
     if append {
-        return match fs.read_file_path(&resolved) {
-            Ok(mut current) => {
-                current.extend_from_slice(text.as_bytes());
-                match fs.create_file_path(&resolved, &current) {
-                    Ok(()) => CommandResult::ok(
-                        format!("appended {} bytes to {}", text.len(), resolved),
-                        Some(String::from("ok")),
-                    ),
-                    Err(err) => CommandResult::err(
-                        &format!("append: {:?}", err),
-                        Some(String::from("append failed")),
-                    ),
-                }
-            }
+        return match fs.append_file_path(&resolved, text.as_bytes(), false) {
+            Ok(()) => CommandResult::ok(
+                format!("appended {} bytes to {}", text.len(), resolved),
+                Some(String::from("ok")),
+            ),
             Err(err) => CommandResult::err(
                 &format!("append: {:?}", err),
                 Some(String::from("append failed")),
@@ -635,7 +626,7 @@ fn command_write(
         };
     }
 
-    match fs.create_file_path(&resolved, text.as_bytes()) {
+    match fs.replace_file_path(&resolved, text.as_bytes()) {
         Ok(()) => CommandResult::ok(
             format!("wrote {} bytes to {}", text.len(), resolved),
             Some(String::from("ok")),
@@ -686,7 +677,7 @@ fn command_cp(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) ->
     let src = resolve_path(env.cwd(), &args[0]);
     let dst = resolve_path(env.cwd(), &args[1]);
     match fs.read_file_path(&src) {
-        Ok(bytes) => match fs.create_file_path(&dst, &bytes) {
+        Ok(bytes) => match fs.replace_file_path(&dst, &bytes) {
             Ok(()) => CommandResult::ok(
                 format!("copied {} -> {}", src, dst),
                 Some(String::from("ok")),
@@ -1367,13 +1358,11 @@ fn apply_redirections(
         match redirect.kind {
             RedirectKind::Input => {}
             RedirectKind::Output => {
-                fs.create_file_path(&path, stdout.as_bytes())
+                fs.replace_file_path(&path, stdout.as_bytes())
                     .map_err(|err| format!("redirect > {:?}: {:?}", path, err))?;
             }
             RedirectKind::Append => {
-                let mut bytes = fs.read_file_path(&path).unwrap_or_default();
-                bytes.extend_from_slice(stdout.as_bytes());
-                fs.create_file_path(&path, &bytes)
+                fs.append_file_path(&path, stdout.as_bytes(), true)
                     .map_err(|err| format!("redirect >> {:?}: {:?}", path, err))?;
             }
         }
@@ -1680,6 +1669,29 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[test]
+    fn full_volume_leaves_old_file_intact_across_real_commands() {
+        let block_size = BlockSize(512);
+        let mut fs = MemoryVolume::new(VolumeId(1), block_size, 22, FsCapabilities { block_size, features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/notes", b"original").unwrap();
+        fs.replace_file_path("/work/payload", &[b'y'; 1024]).unwrap();
+        fs.replace_file_path("/work/fill", &[0; 512]).unwrap();
+        assert_eq!(fs.volume_stats().space.free_blocks, 0);
+        for command in ["cp payload notes", "cat payload > notes", "cat payload >> notes"] {
+            assert_ne!(run(&mut fs, command).0, 0, "{command}");
+            assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"original");
+        }
+        let too_long = "z".repeat(600);
+        assert_ne!(run(&mut fs, &alloc::format!("append notes {too_long}")).0, 0);
+        assert_ne!(run(&mut fs, &alloc::format!("write notes {too_long}")).0, 0);
+        assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"original");
+        assert_eq!(run(&mut fs, "cat > notes").0, 0);
+        assert!(fs.read_file_path("/work/notes").unwrap().is_empty());
+        assert_eq!(run(&mut fs, "echo hello >> new-note").0, 0);
+        assert_eq!(fs.read_file_path("/work/new-note").unwrap(), b"hello");
     }
 
     #[test]

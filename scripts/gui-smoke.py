@@ -123,10 +123,8 @@ def workspace_flow(args, capture, send, observe):
     send("ctrl", "shift", "n")
     observe(start, lambda d: d >= 0.04, "workspace-files", timeout=30)
     wait_for_gui_cycles(args.serial)
-    for label in ("folder", "nested", "editor"):
-        # The fixture is ordered first at all three levels. Allow the guest
-        # to consume selection before Enter, and never count highlighting a
-        # tile as evidence that the folder or editor was opened.
+    def open_first(label):
+        # Selection alone cannot prove that a folder or editor was opened.
         send("down")
         wait_for_gui_cycles(args.serial)
         selected = capture(f"selected-{label}")
@@ -134,6 +132,26 @@ def workspace_flow(args, capture, send, observe):
         observe(selected, lambda d: d >= 0.004, f"workspace-{label}", timeout=35)
         wait_for_gui_cycles(args.serial)
         capture(f"workspace-{label}")
+
+    def place_address(value):
+        send("ctrl", "l")
+        wait_for_gui_cycles(args.serial, count=1)
+        key_names = {"/": "slash", ".": "dot", " ": "spc"}
+        for char in value:
+            send(key_names.get(char, char), hold=170)
+            time.sleep(0.64)  # tolerate software-rendered TCG guest input
+        wait_for_gui_cycles(args.serial, count=1)
+        send("ret")
+        wait_for_gui_cycles(args.serial)
+
+    open_first("folder")
+    place_address("./nested space")
+    capture("workspace-nested")
+    place_address("./missing")
+    capture("workspace-invalid-address")
+    send("esc")
+    wait_for_gui_cycles(args.serial, count=1)
+    open_first("editor")
     before = disk_sync_count(args.serial)
     send("x")
     wait_for_gui_cycles(args.serial)
@@ -173,7 +191,7 @@ def workspace_flow(args, capture, send, observe):
         capture("workspace-script")
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
-            "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
+            "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
 
 
 def live_app_flow(args, capture, send):
@@ -251,9 +269,9 @@ def main():
             qmp.call("screendump", filename=str(path))
             return read_ppm(path)
 
-        def send(*names):
+        def send(*names, hold=110):
             qmp.call("send-key", keys=[{"type": "qcode", "data": name} for name in names],
-                     **{"hold-time": 110})
+                     **{"hold-time": hold})
 
         def observe(base, test, label, timeout=20):
             start = time.monotonic()

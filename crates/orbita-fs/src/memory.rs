@@ -235,6 +235,36 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Appends `contents` to a file at `path`.
+    ///
+    /// `create` allows a missing file to be created in an existing parent.
+    /// A directory returns `IsDirectory`. An allocation or capacity
+    /// failure leaves the original file bytes untouched.
+    pub fn append_file_path(&mut self, path: &str, contents: &[u8], create: bool) -> Result<(), FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let Some(inode) = self.lookup_child(parent, name)? else {
+            return if create { self.replace_file_path(path, contents) } else { Err(FsError::NotFound) };
+        };
+        let metadata = self.node(inode)?.metadata;
+        if !metadata.is_file() {
+            return Err(FsError::IsDirectory);
+        }
+        let block_size = self.geometry.block_size;
+        let size = metadata.size_bytes.checked_add(contents.len() as u64).ok_or(FsError::NoSpace)?;
+        let blocks = size.div_ceil(u64::from(block_size.0));
+        if blocks.saturating_sub(metadata.blocks) > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let node = self.node_mut(inode)?;
+        let MemoryNodeData::File(data) = &mut node.data else {
+            return Err(FsError::IsDirectory);
+        };
+        data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+        data.extend_from_slice(contents);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
     pub fn read_file_path(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         let inode = self.resolve_path(path)?;
         let metadata = self.node(inode)?.metadata;

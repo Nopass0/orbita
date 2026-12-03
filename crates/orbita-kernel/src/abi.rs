@@ -121,7 +121,7 @@ extern "sysv64" fn abi_fs_write(path: AbiStr, data: AbiStr) -> i32 {
     };
     let path = unsafe { path.as_str() };
     let data = unsafe { data.as_str() };
-    status_of(fs.create_file_path(path, data.as_bytes()))
+    status_of(fs.replace_file_path(path, data.as_bytes()))
 }
 
 extern "sysv64" fn abi_fs_list(path: AbiStr, buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
@@ -662,7 +662,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
-            status_of(fs.create_file_path(path, data)) as i64 as u64
+            status_of(fs.replace_file_path(path, data)) as i64 as u64
         }
         op::FS_DELETE => {
             let Some(fs) = abi_fs() else {
