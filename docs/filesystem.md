@@ -67,3 +67,22 @@ rejection, persistence across remount, multi-block files, delete frees
 blocks, replace reuses slots, nested directories lifecycle, delete
 rules, capacity/usage arithmetic. Live verification: the QEMU boot
 counter increments across reboots (1 → 2 → 3 …).
+
+
+## Выделение свободных блоков
+
+OrbitaFS хранит число свободных блоков в памяти и ищет следующий блок
+по карте битов от предыдущей позиции. После конца тома поиск
+возвращается к началу области данных, включая остаток первого слова.
+Формат диска не меняется. Пустой файл не занимает блок данных, а при
+ошибке записи данных выделенная цепочка снова становится свободной.
+Это не добавляет журнал или гарантию атомарной замены файла.
+
+```sh
+cargo run --release --locked -p orbita-fs --example storage_allocation_probe
+```
+
+В тесте на RAM-диске (65 536 секторов, из них 24 000 заняты тестовым
+файлом) цикл записи, чтения и удаления короткого файла ускорился
+примерно с 28,4–28,7 до 1,57–1,67 мкс. Это замер работы кода на хосте,
+не скорости SSD; совместимость загрузки проверялась отдельно в QEMU.
