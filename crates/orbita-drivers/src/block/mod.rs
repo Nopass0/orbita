@@ -4,10 +4,12 @@
 //! and attach the correct backend contract without coupling the registry to a
 //! concrete kernel driver implementation.
 
+mod ahci;
 mod candidate;
 mod pci;
 mod registry;
 
+pub use ahci::ahci_abar;
 pub use candidate::{
     BlockCandidate, BlockCandidateMatch, BlockPciClassCode, BlockPciSnapshot, BlockTransportKind,
 };

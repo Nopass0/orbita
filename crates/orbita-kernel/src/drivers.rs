@@ -12,7 +12,7 @@
 //! register the same way; see `docs/drivers.md`.
 
 use orbita_std::{String, Vec};
-use orbita_drivers::{BindReport, DeviceClass, DeviceProbe, DriverManager};
+use orbita_drivers::{BindReport, DeviceClass, DeviceProbe, DriverManager, block::ahci_abar};
 use orbita_hw::{AhciDisk, E1000, PciBarKind, enable_bus_master};
 use orbita_platform as platform;
 
@@ -63,20 +63,14 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
     }
 
     fn probe(&self, device: &DeviceProbe) -> bool {
-        if !device.is_pci_class(0x01, 0x06) {
-            return false;
-        }
-        !AhciStorageDriver::is_builtin_esp_controller(device)
+        !Self::is_builtin_esp_controller(device) && ahci_abar(device).is_some()
     }
 
     fn attach(&mut self, device: &DeviceProbe) -> Result<(), &'static str> {
-        let abar = device
-            .mmio_bars
-            .iter()
-            .flatten()
-            .copied()
-            .find(|base| *base != 0)
-            .ok_or("ahci: no MMIO BAR (ABAR) mapped")?;
+        if Self::is_builtin_esp_controller(device) {
+            return Err("ahci: firmware controller is reserved");
+        }
+        let abar = ahci_abar(device).ok_or("ahci: standard interface or BAR5 missing")?;
         platform::log_line_fmt(format_args!(
             "Orbita OS: ahci-storage found at {} abar=0x{:x}",
             device.location(),
