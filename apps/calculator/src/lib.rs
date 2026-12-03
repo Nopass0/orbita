@@ -1,6 +1,8 @@
 #![no_std]
 //! Allocation-free standard-mode integer arithmetic for the Orbita calculator.
 
+pub mod editor;
+
 /// Why the calculator could not produce a result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CalcError {

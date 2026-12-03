@@ -139,6 +139,7 @@ jobs:
           check "autorun hello exit=0"
           check "autorun sysinfo exit=0"
           check "calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled"
+          check "calculator editor smoke: append, backspace, submit and clear ok"
           check "autorun calculator exit=0"
           check "paging: cr3 switched"
           check "paging: hi-half alias ok"
