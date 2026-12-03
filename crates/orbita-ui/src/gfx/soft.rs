@@ -113,9 +113,14 @@ pub fn sd_round_rect(px: f32, py: f32, r: [f32; 4], radii: [f32; 4]) -> f32 {
     let rad = math::min(rad, math::min(hx, hy));
     let qx = math::abs(dx) - hx + rad;
     let qy = math::abs(dy) - hy + rad;
-    let ox = math::max(qx, 0.0);
-    let oy = math::max(qy, 0.0);
-    math::sqrt(ox * ox + oy * oy) + math::min(math::max(qx, qy), 0.0) - rad
+    // Only diagonal corners need a Euclidean distance. On the straight
+    // edges and inside the shape the same SDF reduces to max(qx, qy).
+    let outer = if qx > 0.0 && qy > 0.0 {
+        math::sqrt(qx * qx + qy * qy)
+    } else {
+        math::max(qx, qy)
+    };
+    outer - rad
 }
 
 #[inline]
@@ -233,7 +238,7 @@ pub fn shade(
     atlas: &Atlas,
     px: f32,
     py: f32,
-    backdrop: &dyn Fn(f32, f32) -> Px,
+    backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) -> Px {
     let kind = inst.params[0] as u32;
     match kind {
@@ -581,8 +586,10 @@ impl SoftRenderer {
                 small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
             }
         }
+        let mut horizontal = vec![[0.0; 3]; small.len()];
+        let mut column_sums = vec![[0.0; 3]; bw as usize];
         for _ in 0..3 {
-            box_blur(&mut small, bw as usize, bh as usize, 4);
+            box_blur(&mut small, &mut horizontal, &mut column_sums, bw as usize, bh as usize, 4);
         }
         self.blur = small.iter().map(|c| pack(Px { r: c[0], g: c[1], b: c[2], a: 1.0 })).collect();
         self.blur_w = bw;
@@ -626,33 +633,53 @@ pub fn rasterize_sprite(inst: &Instance, segs: &[[f32; 4]], atlas: &Atlas, x0: i
     }
 }
 
-fn box_blur(buf: &mut [[f32; 3]], w: usize, h: usize, r: usize) {
-    let mut tmp = buf.to_vec();
+fn box_blur(
+    buf: &mut [[f32; 3]],
+    horizontal: &mut [[f32; 3]],
+    column_sums: &mut [[f32; 3]],
+    w: usize,
+    h: usize,
+    r: usize,
+) {
     let k = 1.0 / (2 * r + 1) as f32;
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0f32; 3];
-            for dx in 0..=2 * r {
-                let sx = (x + dx).saturating_sub(r).min(w - 1);
-                let p = buf[y * w + sx];
-                acc[0] += p[0];
-                acc[1] += p[1];
-                acc[2] += p[2];
+    for (src, dst) in buf.chunks_exact(w).zip(horizontal.chunks_exact_mut(w)) {
+        let mut sum = src[0].map(|v| v * r as f32);
+        for x in 0..=r {
+            let value = src[x.min(w - 1)];
+            for c in 0..3 {
+                sum[c] += value[c];
             }
-            tmp[y * w + x] = [acc[0] * k, acc[1] * k, acc[2] * k];
+        }
+        for (x, out) in dst.iter_mut().enumerate() {
+            *out = sum.map(|v| v * k);
+            let enter = src[(x + r + 1).min(w - 1)];
+            let leave = src[x.saturating_sub(r)];
+            for c in 0..3 {
+                sum[c] += enter[c] - leave[c];
+            }
         }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0f32; 3];
-            for dy in 0..=2 * r {
-                let sy = (y + dy).saturating_sub(r).min(h - 1);
-                let p = tmp[sy * w + x];
-                acc[0] += p[0];
-                acc[1] += p[1];
-                acc[2] += p[2];
+    // Keep the sliding vertical sums in a row-sized buffer. Both the source
+    // and destination remain row-major instead of reading whole columns.
+    for (sum, first) in column_sums.iter_mut().zip(&horizontal[..w]) {
+        *sum = first.map(|v| v * r as f32);
+    }
+    for y in 0..=r {
+        let row = y.min(h - 1) * w;
+        for (sum, value) in column_sums.iter_mut().zip(&horizontal[row..row + w]) {
+            for c in 0..3 {
+                sum[c] += value[c];
             }
-            buf[y * w + x] = [acc[0] * k, acc[1] * k, acc[2] * k];
+        }
+    }
+    for (y, row) in buf.chunks_exact_mut(w).enumerate() {
+        let enter = (y + r + 1).min(h - 1) * w;
+        let leave = y.saturating_sub(r) * w;
+        for (x, (out, sum)) in row.iter_mut().zip(column_sums.iter_mut()).enumerate() {
+            *out = sum.map(|v| v * k);
+            for c in 0..3 {
+                sum[c] += horizontal[enter + x][c] - horizontal[leave + x][c];
+            }
         }
     }
 }
@@ -712,7 +739,7 @@ fn draw_instance(
     area: Rect,
     target: &mut [u32],
     stride: usize,
-    backdrop: &dyn Fn(f32, f32) -> Px,
+    backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) {
     let x0 = area.x as usize;
     let y0 = area.y as usize;
@@ -734,17 +761,28 @@ fn draw_instance(
         && inst.extra[3] == 0.0
         && inst.extra[0] == 0.0
         && inst.radii == [0.0; 4]
-        && inst.rect[0].fract_zero()
-        && inst.rect[1].fract_zero();
+        && inst.rect.iter().all(|v| v.fract_zero())
+        && inst.clip.iter().all(|v| v.fract_zero());
     if simple_rect {
         let c = Px::premul(inst.color0);
-        if c.a >= 0.999 {
+        if c.a <= 0.0005 {
+            return;
+        }
+        if c.a == 1.0 {
             let v = pack(c);
             for y in y0..y1 {
                 target[y * stride + x0..y * stride + x1].fill(v);
             }
-            return;
+        } else {
+            // Integral, unrounded flat tint (including the launcher dim layer):
+            // geometry coverage is exactly one at each pixel in the bounds.
+            for y in y0..y1 {
+                for pixel in &mut target[y * stride + x0..y * stride + x1] {
+                    *pixel = pack(c.over(unpack(*pixel)));
+                }
+            }
         }
+        return;
     }
     for y in y0..y1 {
         let py = y as f32 + 0.5;
@@ -860,6 +898,84 @@ mod tests {
         sr.render(p.frame(), &p.fonts.atlas, &mut buf, 32);
         assert_eq!(buf[0] & 0xffffff, 0x000000, "угол снаружи скругления");
         assert_eq!(buf[16 * 32 + 16], 0xffffffff, "центр залит");
+    }
+
+    #[test]
+    fn sdf_matches_reference_on_straight_edges_and_corners() {
+        let rect = [0.0, 0.0, 16.0, 12.0];
+        let radii = [1.0, 3.0, 4.0, 5.0];
+        for yi in -8..32 {
+            for xi in -8..40 {
+                let x = xi as f32 * 0.5;
+                let y = yi as f32 * 0.5;
+                let dx = x - 8.0;
+                let dy = y - 6.0;
+                let rad = radii[match (dx > 0.0, dy < 0.0) {
+                    (true, true) => 1,
+                    (true, false) => 2,
+                    (false, true) => 0,
+                    (false, false) => 3,
+                }];
+                let qx = math::abs(dx) - 8.0 + rad;
+                let qy = math::abs(dy) - 6.0 + rad;
+                let a = math::max(qx, 0.0);
+                let b = math::max(qy, 0.0);
+                let old = math::sqrt(a * a + b * b) + math::min(math::max(qx, qy), 0.0) - rad;
+                assert!((sd_round_rect(x, y, rect, radii) - old).abs() <= 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn sliding_blur_matches_clamped_reference() {
+        for (w, h, r) in [(1, 1, 4), (1, 7, 2), (11, 3, 0), (11, 3, 4), (17, 9, 2)] {
+            let input: Vec<[f32; 3]> = (0..w * h)
+                .map(|i| {
+                    let v = (i * 13 % 19) as f32 / 18.0;
+                    [v, 1.0 - v, v * 0.5]
+                })
+                .collect();
+            let mut output = input.clone();
+            let mut horizontal = vec![[0.0; 3]; w * h];
+            let mut sums = vec![[0.0; 3]; w];
+            box_blur(&mut output, &mut horizontal, &mut sums, w, h, r);
+            for (i, out) in output.iter().enumerate() {
+                let (x, y) = (i % w, i / w);
+                let mut expected = [0.0; 3];
+                for yy in 0..=2*r {
+                    let sy = (y + yy).saturating_sub(r).min(h - 1);
+                    for xx in 0..=2*r {
+                        let sx = (x + xx).saturating_sub(r).min(w - 1);
+                        let px = input[sy * w + sx];
+                        for c in 0..3 { expected[c] += px[c]; }
+                    }
+                }
+                let n = ((2*r+1)*(2*r+1)) as f32;
+                for c in 0..3 { assert!((out[c] - expected[c]/n).abs() < 2e-6); }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_tint_fast_path_matches_reference_and_fractional_edges() {
+        let painter = Painter::new();
+        let background = 0xff62_7792;
+        let none = |_: f32, _: f32| Px::default();
+        for width in [4.0, 3.75] {
+            let mut inst = Instance::default();
+            inst.params[0] = Kind::Rect as u32 as f32;
+            inst.rect = [0.0, 0.0, width, 2.0];
+            inst.clip = [0.0, 0.0, 4.0, 2.0];
+            inst.color0 = [0.1, 0.15, 0.21, 0.56];
+            let mut output = vec![background; 8];
+            draw_instance(&inst, &[], &painter.fonts.atlas, Rect::new(0.0, 0.0, 4.0, 2.0),
+                          &mut output, 4, &none);
+            for (i, pixel) in output.into_iter().enumerate() {
+                let (x, y) = ((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5);
+                let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
+                assert_eq!(pixel, pack(expected.over(unpack(background))));
+            }
+        }
     }
 
     #[test]
