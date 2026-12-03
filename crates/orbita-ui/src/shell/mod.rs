@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use crate::anim::Ease;
 use crate::apps::{App, AppCx, AppKind, Request};
 use crate::color::Color;
-use crate::geom::{Rect, Vec2};
+use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{Frame, Paint, Shadow};
 use crate::icons::Icon;
 use crate::input::{FrameInput, Key};
@@ -63,10 +63,6 @@ pub struct Settings {
     pub vsync: bool,
     /// «Не беспокоить» — тосты не показываются.
     pub dnd: bool,
-    /// Громкость (демо-контрол центра управления).
-    pub volume: f32,
-    /// Wi‑Fi включён (демо).
-    pub wifi: bool,
 }
 
 impl Default for Settings {
@@ -79,8 +75,6 @@ impl Default for Settings {
             show_fps: true,
             vsync: false,
             dnd: false,
-            volume: 0.62,
-            wifi: true,
         }
     }
 }
@@ -141,7 +135,7 @@ pub struct Stats {
     pub fps: f32,
     /// CPU-время кадра, мс.
     pub cpu_ms: f32,
-    /// GPU-время кадра, мс.
+    /// Время растеризации и вывода кадра, мс.
     pub gpu_ms: f32,
     /// История FPS (кольцевой буфер).
     pub history: [f32; 240],
@@ -234,20 +228,31 @@ pub struct Desktop {
     pub topbar_menu: Option<usize>,
     welcomed: bool,
     raise: Option<u64>,
+    /// Использовать облегчённое оформление лаунчера для программного растра.
+    pub software: bool,
+    last_stats_sample: Option<f64>,
     /// Время старта анимации загрузки (`None` — загрузчик завершён).
     pub intro_start: Option<f64>,
 }
 
 impl Desktop {
     /// Создаёт рабочий стол поверх порта системы.
-    pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
-        let icons = alloc::vec![
-            DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("readme.md"), path: String::from("/home/user/readme.md"), icon: Icon::FiDoc, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("hello.sh"), path: String::from("/home/user/hello.sh"), icon: Icon::FiCode, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("backup.zip"), path: String::from("/home/user/Загрузки"), icon: Icon::FiZip, is_dir: true, selected: false },
-        ];
+    pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
+        let home = "/home/user";
+        let entries = sys.list_dir(home).unwrap_or_default();
+        let icons = ["Проекты", "Документы", "readme.md", "hello.sh", "Загрузки"]
+            .iter()
+            .filter_map(|name| {
+                let entry = entries.iter().find(|entry| entry.name == *name)?;
+                Some(DesktopIcon {
+                    name: entry.name.clone(),
+                    path: crate::system::join_path(home, &entry.name),
+                    icon: crate::apps::explorer::file_icon(&entry.name, entry.is_dir),
+                    is_dir: entry.is_dir,
+                    selected: false,
+                })
+            })
+            .collect();
         Desktop {
             ui: Ui::new(),
             sys,
@@ -268,6 +273,8 @@ impl Desktop {
             topbar_menu: None,
             welcomed: false,
             raise: None,
+            software: false,
+            last_stats_sample: None,
             intro_start: None,
         }
     }
@@ -406,13 +413,14 @@ impl Desktop {
             self.start_time = Some(input.time);
         }
         self.stats.uptime = input.time - self.start_time.unwrap_or(0.0);
-        if input.fps > 0.0 {
+        if self.last_stats_sample.is_none_or(|last| input.time - last >= 0.5) {
+            self.last_stats_sample = Some(input.time);
             self.stats.fps = input.fps;
+            self.stats.cpu_ms = input.cpu_ms;
+            self.stats.gpu_ms = input.gpu_ms;
             self.stats.history[self.stats.head] = input.fps;
             self.stats.head = (self.stats.head + 1) % self.stats.history.len();
         }
-        self.stats.cpu_ms = input.cpu_ms;
-        self.stats.gpu_ms = input.gpu_ms;
         if let Some(r) = self.raise.take() {
             self.focus(r);
         }
@@ -421,7 +429,7 @@ impl Desktop {
 
         if !self.welcomed {
             self.welcomed = true;
-            if self.settings.look.animations {
+            if self.settings.look.animations && !self.software {
                 self.intro_start = Some(self.ui.now);
             }
             let info = self.sys.info();
@@ -618,7 +626,10 @@ impl Desktop {
             style.fill = bg;
         }
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
-        if max_t < 0.999 {
+        if self.software {
+            let fill = style.fill.with_alpha(1.0);
+            self.ui.p.rect_ex(r, Radii::all(rad), Paint::Solid(fill), 1.0, t.stroke_subtle);
+        } else if max_t < 0.999 {
             self.ui.p.glass(r, rad, &style, &[shadow]);
         } else {
             style.border = Color::TRANSPARENT;
@@ -809,7 +820,7 @@ impl Desktop {
             }
             "vsync" => {
                 settings.vsync = arg != "off";
-                format!("vsync: {}", if settings.vsync { "включён" } else { "выключен (без ограничения FPS)" })
+                format!("Запрос синхронизации: {}", if settings.vsync { "включён" } else { "выключен" })
             }
             "blur" => {
                 let v = arg.parse::<f32>().ok().unwrap_or(1.0);
@@ -852,4 +863,21 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
     ui.p.rect(r, if r.w > 34.0 { 12.0 } else { 10.0 }, Paint::Solid(c.with_alpha(0.18)));
     let sz = if r.w > 34.0 { 18.0 } else { 16.0 };
     ui.icon(icon, r.center_box(sz, sz), c);
+}
+
+#[cfg(all(test, feature = "system"))]
+mod tests {
+    use super::*;
+    use crate::system::ShellPort;
+
+    #[test]
+    fn default_shortcuts_match_real_home_entries() {
+        let mut sys = ShellPort::demo("test", "test");
+        sys.remove("/home/user/hello.sh").unwrap();
+        let desktop = Desktop::new(Box::new(sys));
+        assert!(!desktop.icons.iter().any(|shortcut| shortcut.name == "hello.sh"));
+        let downloads = desktop.icons.iter().find(|shortcut| shortcut.name == "Загрузки").unwrap();
+        assert_eq!(downloads.path, "/home/user/Загрузки");
+        assert!(downloads.is_dir);
+    }
 }

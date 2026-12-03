@@ -21,10 +21,12 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use orbita_fs::{MemoryVolume, VolumeInspector};
 use orbita_hw::virtio_gpu::{Resource3d, VirtioGpu};
@@ -36,12 +38,12 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
-use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
+use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock, WiredNetwork};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, sync_ram_to_disk};
+use crate::disk::{AhciSectorDisk, is_persistent_path, sync_ram_to_disk};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -63,6 +65,13 @@ struct KernelPort {
     k: KernelRefs,
     runtime: ShellRuntime,
     info: SysInfo,
+    clock: Cell<(f64, Option<WallClock>)>,
+}
+
+impl KernelPort {
+    fn new(k: KernelRefs, info: SysInfo) -> Self {
+        Self { k, runtime: ShellRuntime::new(), info, clock: Cell::new((f64::NEG_INFINITY, None)) }
+    }
 }
 
 struct Collect {
@@ -121,9 +130,26 @@ impl SystemPort for KernelPort {
     }
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
-        let fs = unsafe { &mut *self.k.fs };
-        let _ = fs.remove_path(path);
-        fs.create_file_path(path, data).map_err(|e| format!("{e:?}"))
+        let ram = unsafe { &mut *self.k.fs };
+        let previous = ram.read_file_path(path).ok();
+        ram.create_file_path(path, data).map_err(|e| format!("{e:?}"))?;
+        let path = format!("/{}", path.split('/').map(str::trim)
+            .filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/"));
+        if is_persistent_path(&path) {
+            if let Some((fs, disk, _)) = unsafe { (*self.k.disk).as_mut() } {
+                if !fs.write_file(disk, &path, data) {
+                    // The editor keeps its buffer on failure. Restore the
+                    // previous RAM entry so the next save can retry safely.
+                    if let Some(bytes) = previous {
+                        let _ = ram.create_file_path(&path, &bytes);
+                    } else {
+                        let _ = ram.remove_path(&path);
+                    }
+                    return Err(String::from("Не удалось записать на диск"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn remove(&mut self, path: &str) -> Result<(), String> {
@@ -140,27 +166,48 @@ impl SystemPort for KernelPort {
     }
 
     fn clock(&self) -> Option<WallClock> {
-        Some(read_rtc())
+        let (last_sample, clock) = self.clock.get();
+        let now = now_s();
+        if now - last_sample < 1.0 {
+            return clock;
+        }
+        let clock = read_rtc().or(clock);
+        self.clock.set((now, clock));
+        clock
     }
 
     fn network(&self) -> String {
+        self.wired_network().map_or_else(
+            || String::from("Проводной адаптер отсутствует"),
+            |net| format!("{} · {}", net.name, net.status()),
+        )
+    }
+
+    fn wired_link(&self) -> Option<bool> {
+        unsafe { (*self.k.nic).as_ref() }.map(|nic| nic.link_up())
+    }
+
+    fn wired_network(&self) -> Option<WiredNetwork> {
         let net = unsafe { &*self.k.net };
         let iface = net
             .interfaces
             .iter()
-            .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)
-            .map(|i| i.summary())
-            .unwrap_or_default();
-        if iface.is_empty() { String::from("нет сети") } else { format!("e1000 · {iface}") }
+            .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)?;
+        let link_up = self.wired_link().unwrap_or(iface.up);
+        Some(WiredNetwork {
+            name: iface.name.clone(),
+            link_up,
+            address: (iface.address.0 != [0; 4]).then(|| format!("{}/{}", iface.address.text(), iface.prefix)),
+            gateway: iface.gateway.map(|gateway| gateway.text()),
+            dhcp_bound: net.dhcp_bound,
+        })
     }
 }
 
 /// Создаёт домашнюю папку пользователя, если её ещё нет.
 ///
-/// `/home` синхронизируется на диск OrbitaFS (см. `disk::SYNCED_TREES`), но
-/// пустые каталоги при синхронизации не сохраняются — поэтому в каждой
-/// папке лежит скрытый `.keep`. Существующие файлы не перезаписываются,
-/// поэтому изменения пользователя переживают перезагрузку.
+/// `/home` синхронизируется на диск OrbitaFS (см. `disk::SYNCED_TREES`).
+/// Существующие файлы не перезаписываются.
 fn seed_home(fs: &mut MemoryVolume) {
     for d in ["Проекты", "Документы", "Загрузки", "Изображения", "Рабочий стол"] {
         let dir = format!("/home/user/{d}");
@@ -176,7 +223,10 @@ fn seed_home(fs: &mut MemoryVolume) {
 Добро пожаловать. Файлы в /home сохраняются на диск.
 ".as_bytes()),
         ("/home/user/hello.sh", b"echo \"Orbita shell\"
-for i in 1 2 3; do echo \"step $i\"; done
+for i in 1 2 3
+do
+  echo \"step $i\"
+done
 "),
         ("/home/user/Документы/план.txt", "1. Интерфейс на GPU
 2. Приложения
@@ -201,28 +251,22 @@ fn cmos(reg: u8) -> u8 {
     }
 }
 
-/// Читает часы реального времени CMOS (QEMU: `-rtc base=localtime`).
-fn read_rtc() -> WallClock {
-    while cmos(0x0A) & 0x80 != 0 {
-        core::hint::spin_loop();
+/// Читает часы CMOS. При обновлении RTC следующий кадр сможет использовать
+/// предыдущие показания без ожидания устройства.
+fn read_rtc() -> Option<WallClock> {
+    let sample = || {
+        if cmos(0x0a) & 0x80 != 0 {
+            return None;
+        }
+        let registers = [0x0b, 0x00, 0x02, 0x04, 0x07, 0x08, 0x09].map(cmos);
+        (cmos(0x0a) & 0x80 == 0).then_some(registers)
+    };
+    let registers = sample()?;
+    if sample()? != registers {
+        return None;
     }
-    let bcd = cmos(0x0B) & 0x04 == 0;
-    let conv = |v: u8| if bcd { (v & 0x0F) + (v >> 4) * 10 } else { v };
-    let minute = conv(cmos(0x02));
-    let hour_raw = cmos(0x04);
-    let pm = hour_raw & 0x80 != 0;
-    let mut hour = conv(hour_raw & 0x7F);
-    if cmos(0x0B) & 0x02 == 0 && pm {
-        hour = (hour % 12) + 12;
-    }
-    let day = conv(cmos(0x07));
-    let month = conv(cmos(0x08));
-    let year = 2000 + conv(cmos(0x09)) as i32;
-    // День недели по алгоритму Сакамото (0 = понедельник).
-    let t = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = if month < 3 { year - 1 } else { year };
-    let dow = (y + y / 4 - y / 100 + y / 400 + t[(month.max(1) - 1) as usize % 12] + day as i32) % 7; // 0 = воскресенье
-    WallClock { hour, minute, weekday: ((dow + 6) % 7) as u8, day, month }
+    let [status, _, minute, hour, day, month, year] = registers;
+    WallClock::from_cmos(status, minute, hour, day, month, year)
 }
 
 // ------------------------------------------------------------------ время
@@ -371,6 +415,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32, String)> {
 // ------------------------------------------------------------------ клавиатура
 
 /// Декодер PS/2 set 1 → события `orbita-ui` (модификаторы, раскладка RU/EN).
+#[derive(Clone, Copy)]
 struct KeyDecoder {
     ext: bool,
     mods: Modifiers,
@@ -471,6 +516,45 @@ impl KeyDecoder {
     }
 }
 
+// Буфер PS/2 мал. Считываем сканкоды и во время длинной отрисовки,
+// а интерпретируем на следующем кадре, не меняя порядок ввода.
+fn collect_scancodes(scancodes: &mut VecDeque<u8>) {
+    const CAPACITY: usize = 256;
+    for _ in 0..64 {
+        if scancodes.len() == CAPACITY {
+            break;
+        }
+        let Some(scancode) = poll_ps2_data() else { break };
+        scancodes.push_back(scancode);
+    }
+}
+
+fn keyboard_frame(decoder: &mut KeyDecoder, scancodes: &mut VecDeque<u8>, input: &mut FrameInput) {
+    let mut command = false;
+    while let Some(&scancode) = scancodes.front() {
+        let old_decoder = *decoder;
+        let keys = input.keys.len();
+        let text = input.text.len();
+        decoder.feed(scancode, &mut input.keys, &mut input.text);
+        let typed = input.text.len() != text;
+        let command_key = input.keys[keys..].iter().any(|key| key.down && !typed);
+        // Виджеты обрабатывают команды и текст раздельно. Ctrl+S, Enter
+        // и Backspace не должны обгонять уже набранные символы.
+        if (command && (command_key || typed)) || (command_key && text != 0) {
+            *decoder = old_decoder;
+            input.keys.truncate(keys);
+            input.text.truncate(text);
+            break;
+        }
+        command |= command_key;
+        scancodes.pop_front();
+    }
+    input.mods = decoder.mods;
+    if !input.text.is_empty() {
+        input.mods.ctrl = false;
+    }
+}
+
 // ------------------------------------------------------------------ сеть
 
 /// Один круг обслуживания сети (то же, что делал текстовый цикл).
@@ -500,13 +584,12 @@ pub(crate) fn run(
     k: KernelRefs,
     pci: &PciInventory,
     framebuffer: &mut Framebuffer,
-    quantum_hz: u64,
     cpus: u32,
     memory: String,
+    hostname: String,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
     splash_step(0.9, "Графика");
-    let _ = quantum_hz;
     let tsc_hz = calibrate_tsc();
     TSC_HZ.store(tsc_hz.to_bits(), core::sync::atomic::Ordering::Relaxed);
     println!("Orbita OS: tsc {} MHz", (tsc_hz / 1.0e6) as u64);
@@ -518,16 +601,16 @@ pub(crate) fn run(
         None => (framebuffer.width() as u32, framebuffer.height() as u32, String::from("UEFI GOP"), String::from("программный (CPU)")),
     };
 
-    let info = SysInfo {
-        os: String::from("Orbita OS 0.1.0"),
-        machine: String::from("x86_64 UEFI (QEMU)"),
+    let mut info = SysInfo {
+        os: format!("Orbita OS {}", env!("CARGO_PKG_VERSION")),
+        machine: String::from("x86_64 / UEFI"),
         cpus,
         memory,
-        gpu: gpu_name,
-        renderer: renderer_name.clone(),
-        hostname: String::from("orbita"),
+        gpu: String::from("UEFI GOP"),
+        renderer: String::from("Программный растр"),
+        hostname,
     };
-    let port = KernelPort { k, runtime: ShellRuntime::new(), info };
+    let port = KernelPort::new(k, info.clone());
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;
@@ -558,19 +641,31 @@ pub(crate) fn run(
         },
         None => None,
     };
+    desktop.software = gpu.is_none();
+    if gpu.is_some() {
+        info.gpu = gpu_name;
+        info.renderer = renderer_name;
+        desktop.sys = Box::new(KernelPort::new(k, info));
+    }
     splash_end();
     let (mut width, mut height) = if gpu.is_some() { (width, height) } else { (framebuffer.width() as u32, framebuffer.height() as u32) };
-    let mut soft = SoftRenderer::new(width, height);
+    let mut soft = SoftRenderer::with_half_res_wallpaper(width, height);
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
+    let mut scancodes = VecDeque::with_capacity(256);
     let mut mouse = Vec2::new(width as f32 * 0.5 / ui_scale(width, height), height as f32 * 0.5 / ui_scale(width, height));
     let mut buttons = 0u8;
     let mut fps = 0.0f32;
+    let render_start = now();
+    let mut last_update = f64::NEG_INFINITY;
+    let update_interval = if gpu.is_some() { 1.0 / 160.0 } else { 1.0 / 60.0 };
     let mut frames_in_window = 0u32;
     let mut window_start = now();
     let mut cpu_ms = 0.0f32;
     let mut gpu_ms = 0.0f32;
+    let mut cpu_sum = 0.0;
+    let mut present_sum = 0.0;
     let mut last_sync = now();
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
@@ -579,13 +674,22 @@ pub(crate) fn run(
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
+        let frame_time = now();
+        if frame_time - last_update < update_interval {
+            core::hint::spin_loop();
+            continue;
+        }
+        last_update = frame_time;
 
         // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
         if now() - last_display_check > 0.25 {
             last_display_check = now();
             if let Some((dev, r)) = gpu.as_mut() {
                 if dev.gpu.display_changed() {
-                    if let Some((w, h)) = dev.gpu.display_info().ok().and_then(|v| v.first().copied()) {
+                    if let Some((w, h)) = dev.gpu.display_info().ok()
+                        .and_then(|v| v.first().copied())
+                        .filter(|&(w, h)| w > 0 && h > 0)
+                    {
                         match r.resize(dev, w, h) {
                             Ok(()) => {
                                 println!("Orbita OS: display resized to {}x{}", w, h);
@@ -599,13 +703,9 @@ pub(crate) fn run(
             }
         }
         let scale = ui_scale(width, height);
-        let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text);
-        }
+        let mut input = FrameInput { width, height, scale, time: frame_time, ..Default::default() };
+        collect_scancodes(&mut scancodes);
+        keyboard_frame(&mut keys, &mut scancodes, &mut input);
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
             // Указатель — в логических пикселях интерфейса.
@@ -615,7 +715,6 @@ pub(crate) fn run(
         }
         input.mouse = Some(mouse);
         input.buttons = MouseButtons(buttons);
-        input.mods = keys.mods;
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
@@ -623,35 +722,58 @@ pub(crate) fn run(
         let t0 = now();
         desktop.frame(&input);
         let t1 = now();
-        match gpu.as_mut() {
+        let presented = match gpu.as_mut() {
             Some((dev, r)) => {
                 let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
                 // SAFETY: кадр не меняется до следующего Desktop::frame.
-                if let Err(e) = r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
-                    println!("Orbita OS: gpu frame error: {e}");
-                }
-                if !logged_first {
-                    logged_first = true;
-                    println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
+                match r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
+                    Err(e) => {
+                        println!("Orbita OS: gpu frame error: {e}");
+                        false
+                    }
+                    Ok(()) => {
+                        if !logged_first {
+                            logged_first = true;
+                            println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
+                        }
+                        true
+                    }
                 }
             }
             None => {
                 let frame = desktop.ui.p.frame();
-                let dmg = soft.render(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize);
+                let mut last_poll = t1;
+                let dmg = soft.render_with_poll(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize, || {
+                    let t = now();
+                    if t - last_poll >= 0.004 {
+                        collect_scancodes(&mut scancodes);
+                        last_poll = t;
+                    }
+                });
                 present_gop(framebuffer, &back, width, &dmg);
-                if !logged_first {
+                if !logged_first && !dmg.is_empty() {
                     logged_first = true;
-                    println!("Orbita OS: gui first frame (software)");
+                    println!("Orbita OS: gui first frame (software), preparation={:.2}ms raster_and_present={:.2}ms since_init={:.2}ms",
+                        (t1 - t0) * 1000.0, (now() - t1) * 1000.0, (now() - render_start) * 1000.0);
                 }
+                !dmg.is_empty()
             }
-        }
+        };
         let t2 = now();
-        cpu_ms = ((t1 - t0) * 1000.0) as f32;
-        gpu_ms = ((t2 - t1) * 1000.0) as f32;
-        frames_in_window += 1;
+        if presented {
+            frames_in_window += 1;
+            cpu_sum += (t1 - t0) * 1000.0;
+            present_sum += (t2 - t1) * 1000.0;
+        }
         if t2 - window_start >= 0.5 {
             fps = (frames_in_window as f64 / (t2 - window_start)) as f32;
+            if frames_in_window > 0 {
+                cpu_ms = (cpu_sum / frames_in_window as f64) as f32;
+                gpu_ms = (present_sum / frames_in_window as f64) as f32;
+            }
             frames_in_window = 0;
+            cpu_sum = 0.0;
+            present_sum = 0.0;
             window_start = t2;
         }
         // Изменённые файлы — на диск раз в 5 секунд.
@@ -659,7 +781,7 @@ pub(crate) fn run(
             last_sync = t2;
             let (inst, caps) = gpu.as_ref().map(|(_, r)| (r.stats.instances, r.stats.captures)).unwrap_or((0, 0));
             println!(
-                "Orbita OS: gui stats fps={:.0} cpu={:.2}ms gpu={:.2}ms instances={} captures={}",
+                "Orbita OS: gui stats fps={:.0} prepare={:.2}ms present={:.2}ms instances={} captures={}",
                 fps, cpu_ms, gpu_ms, inst, caps
             );
             unsafe {
@@ -701,28 +823,36 @@ fn present_gop(fb: &mut Framebuffer, back: &[u32], width: u32, damage: &[orbita_
             let src = &back[y * width as usize + x0..y * width as usize + x1];
             unsafe {
                 let dst = (info.base as *mut u32).add(y * stride_px + x0);
-                core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);
+                copy_bgra_row(src, dst, info.format);
             }
+        }
+    }
+}
+
+// Внутренний растр BGRA преобразуется в порядок байтов GOP.
+unsafe fn copy_bgra_row(src: &[u32], dst: *mut u32, format: orbita_video::PixelFormat) {
+    use orbita_video::PixelFormat;
+    if matches!(format, PixelFormat::Abgr | PixelFormat::Bgr) {
+        // В GOP BGR старший байт зарезервирован и не влияет на цвет.
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
+    } else {
+        for (i, &bgra) in src.iter().enumerate() {
+            let color = orbita_video::Color::rgb((bgra >> 16) as u8, (bgra >> 8) as u8, bgra as u8);
+            unsafe { dst.add(i).write(format.pack(color)) };
         }
     }
 }
 
 // ------------------------------------------------------------------ заставка
 
-/// Загрузочная заставка в стиле дизайн-системы: тёмный `surface-base`,
-/// ambient-свечение, логотип Orbita, название, этап загрузки и полоса
-/// прогресса. Рисуется программно в UEFI GOP — до того, как поднимется
-/// virtio-gpu; перерисовываются только изменившиеся области.
-pub(crate) struct Splash {
+/// Маленькая область заставки поверх однотонной заливки GOP.
+struct Splash {
     painter: orbita_ui::gfx::Painter,
     soft: SoftRenderer,
     back: Vec<u32>,
-    base: *mut u8,
-    stride_px: usize,
+    fb: orbita_video::FramebufferInfo,
     w: u32,
     h: u32,
-    progress: f32,
-    stage: String,
 }
 
 unsafe impl Send for Splash {}
@@ -730,34 +860,34 @@ unsafe impl Send for Splash {}
 static SPLASH: spin::Mutex<Option<Splash>> = spin::Mutex::new(None);
 
 impl Splash {
-    fn draw(&mut self) {
+    fn draw(&mut self, progress: f32, stage: &str) {
+        use orbita_ui::{Rect, tokens};
         use orbita_ui::gfx::Paint;
-        use orbita_ui::{Color, Rect, tokens};
         let t = tokens::DARK;
         let p = &mut self.painter;
         p.begin_frame(self.w, self.h, 1.0, t.surface_base);
         let s = p.screen;
-        // Тот же фон, что в первом кадре анимации загрузки оболочки
-        // (`shell::chrome::intro`), — переход GOP → GPU незаметен.
-        p.rect(s, 0.0, Paint::blob(0.5, 1.05, 0.7, 0.84, t.amb_blue.percent(0.6), 0.75));
-        p.rect(s, 0.0, Paint::blob(0.15, -0.05, 0.45, 0.54, t.amb_indigo.percent(0.4), 0.75));
-        p.noise(s, 0.0, 0.05);
-        let c = s.center();
-        // Тот же логотип, что в первом кадре анимации загрузки.
-        orbita_ui::shell::logo::draw(p, c, 128.0, &t, -0.45, 1.0);
-        let _ = Rect::ZERO;
-        let _ = (&self.stage, self.progress);
-        let _ = Color::WHITE;
+        let logo = (s.w * 0.42).min(s.h * 0.46);
+        orbita_ui::shell::logo::draw(p, Vec2::new(s.w * 0.5, s.h * 0.34), logo, &t, -0.45, 1.0);
+        let label = Rect::new(8.0, s.h * 0.63, s.w - 16.0, 28.0);
+        p.text_in(label, &tokens::text::BODY_MD, stage, t.ink_muted, 0.5);
+        let track = Rect::new(s.w * 0.15, s.h * 0.84, s.w * 0.70, 4.0);
+        p.rect(track, 2.0, Paint::Solid(t.stroke_subtle));
+        p.rect(Rect::new(track.x, track.y, track.w * progress.clamp(0.0, 1.0), track.h), 2.0, Paint::Solid(t.accent));
         p.end_frame();
-        let dmg = self.soft.render(p.frame(), &p.fonts.atlas, &mut self.back, self.w as usize);
-        for r in &dmg {
-            let x0 = r.x.max(0.0) as usize;
-            let x1 = (r.right() as usize).min(self.w as usize);
-            for y in (r.y.max(0.0) as usize)..(r.bottom() as usize).min(self.h as usize) {
-                let src = &self.back[y * self.w as usize + x0..y * self.w as usize + x1];
+
+        let damage = self.soft.render(p.frame(), &p.fonts.atlas, &mut self.back, self.w as usize);
+        let ox = (self.fb.width - self.w as usize) / 2;
+        let oy = (self.fb.height - self.h as usize) / 2;
+        for r in damage {
+            let x0 = r.x as usize;
+            let x1 = r.right() as usize;
+            for y in r.y as usize..r.bottom() as usize {
+                let offset = y * self.w as usize;
+                let row = &self.back[offset + x0..offset + x1];
                 unsafe {
-                    let dst = (self.base as *mut u32).add(y * self.stride_px + x0);
-                    core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);
+                    let dst = (self.fb.base as *mut u32).add((oy + y) * self.fb.stride + ox + x0);
+                    copy_bgra_row(row, dst, self.fb.format);
                 }
             }
         }
@@ -765,30 +895,27 @@ impl Splash {
 }
 
 /// Показывает заставку на GOP framebuffer (вызывается в начале загрузки).
-pub(crate) fn splash_begin(fb: &Framebuffer) {
+pub(crate) fn splash_begin(fb: &mut Framebuffer) {
+    let bg = orbita_ui::tokens::DARK.surface_base.to_bgra_u32();
+    fb.fill(orbita_video::Color::rgb((bg >> 16) as u8, (bg >> 8) as u8, bg as u8));
     let info = fb.info;
-    let (w, h) = (info.width as u32, info.height as u32);
-    let mut s = Splash {
+    let (w, h) = (info.width.min(300) as u32, info.height.min(200) as u32);
+    let mut splash = Splash {
         painter: orbita_ui::gfx::Painter::new(),
         soft: SoftRenderer::new(w, h),
         back: vec![0u32; (w * h) as usize],
-        base: info.base,
-        stride_px: info.stride, // UEFI GOP: шаг строки в пикселях
+        fb: info,
         w,
         h,
-        progress: 0.02,
-        stage: String::from("Запуск ядра"),
     };
-    s.draw();
-    *SPLASH.lock() = Some(s);
+    splash.draw(0.02, "Запуск ядра");
+    *SPLASH.lock() = Some(splash);
 }
 
-/// Обновляет этап и прогресс заставки (`0.0..=1.0`).
+/// Обновляет этап и прогресс заставки.
 pub(crate) fn splash_step(progress: f32, stage: &str) {
     if let Some(s) = SPLASH.lock().as_mut() {
-        s.progress = progress.clamp(0.0, 1.0);
-        s.stage = String::from(stage);
-        s.draw();
+        s.draw(progress, stage);
     }
 }
 

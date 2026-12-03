@@ -43,6 +43,16 @@ size and first block. Slot 0 is the immutable root directory `/`.
 Paths are hierarchical (`/etc/net/wifi.cfg`), `/`-optional, resolved
 component-wise from the root. Replacement rules: a file may not replace
 a directory; directories delete only when empty; the root is immutable.
+An overwrite stages the new data blocks before switching the inode.
+It requires free space for the replacement and leaves the previous file
+intact when new blocks cannot be allocated.
+
+At boot, the shell restores the directory structure and file contents
+from OrbitaFS into memory. The shell sync writes new and changed entries
+under `/etc`, `/home`, `/var` and `/root`. Sync retries writes that fail
+and skips passes when the RAM volume has not changed. A shell deletion
+currently applies only to the in-memory copy. Renaming a file syncs the
+new name, and the old disk entry remains until deleted through the disk API.
 
 ## System tree (seeded on first format)
 
@@ -62,8 +72,9 @@ NVMe, USB flash, RAM disks — from ATA IDENTIFY word 217 and the bus.
 
 ## Guarantees and tests
 
-Host-side unit tests (9) cover: format/mount roundtrip, unformatted
+Host-side unit tests cover format/mount roundtrip, unformatted
 rejection, persistence across remount, multi-block files, delete frees
 blocks, replace reuses slots, nested directories lifecycle, delete
-rules, capacity/usage arithmetic. Live verification: the QEMU boot
+rules, capacity/usage arithmetic, failed overwrite on a full disk, and
+restoration of nested files and empty directories. The QEMU boot
 counter increments across reboots (1 → 2 → 3 …).

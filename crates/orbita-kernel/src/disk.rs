@@ -16,10 +16,18 @@ use orbita_hw::{
 };
 use orbita_std::String;
 use crate::config::*;
+use crate::println;
 
 /// Bridges the AHCI driver into the OrbitaFS sector contract.
 pub(crate) struct AhciSectorDisk {
     pub(crate) inner: AhciDisk,
+    last_synced_revision: Option<u64>,
+}
+
+impl AhciSectorDisk {
+    pub(crate) fn new(inner: AhciDisk) -> Self {
+        Self { inner, last_synced_revision: None }
+    }
 }
 
 /// Creates the standard system tree on a fresh volume.
@@ -58,76 +66,46 @@ pub(crate) fn seed_system_layout<D: orbita_fs::diskfs::SectorDevice>(
 /// Trees that are user-writable and synced RAM -> disk.
 pub(crate) const SYNCED_TREES: &[&str] = &["/etc", "/home", "/var", "/root"];
 
-/// Recursively collects files under `path` on the persistent volume.
-pub(crate) fn collect_disk_files(
-    fs: &OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
-    path: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) {
-    let Some(entries) = fs.list_dir(path) else { return };
-    let base = if path == "/" { String::new() } else { String::from(path) };
-    for name in entries {
-        let child = format!("{}/{}", base, name);
-        if fs.is_dir(&child) {
-            collect_disk_files(fs, disk, &child, out);
-        } else if let Some(bytes) = fs.read_file(disk, &child) {
-            out.push((child.clone(), bytes));
-        }
-    }
-}
-
-/// Loads the whole persistent volume into the RAM volume so `ls`, `cat`
-/// etc. operate on the real on-disk state.
+/// Restores persistent files and directory structure into the shell volume.
 pub(crate) fn load_persistent_into_ram(
     fs: &OrbitaDiskFs,
     disk: &mut AhciSectorDisk,
     ram: &mut MemoryVolume,
 ) {
-    let mut files = Vec::new();
-    collect_disk_files(fs, disk, "/", &mut files);
-    for (path, bytes) in files {
-        let _ = ram.create_file_path(path.as_str(), &bytes);
+    if let Err(error) = fs.restore_memory(disk, ram) {
+        println!("Orbita OS: vfs restore incomplete: {error:?}");
     }
 }
 
-/// Recursively collects files under a RAM-volume directory.
-pub(crate) fn collect_ram_files(
-    ram: &mut MemoryVolume,
-    path: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) {
-    let Ok(listing) = ram.list_path(path) else { return };
-    let base = if path == "/" { String::new() } else { String::from(path) };
-    for entry in listing.entries {
-        let child = format!("{}/{}", base, entry.name);
-        if let Ok(bytes) = ram.read_file_path(child.as_str()) {
-            out.push((child.clone(), bytes));
-        }
-        collect_ram_files(ram, &child, out);
-    }
+/// True for files under a tree backed by the persistent disk.
+pub(crate) fn is_persistent_path(path: &str) -> bool {
+    SYNCED_TREES.iter().any(|tree| path.strip_prefix(tree).is_some_and(|tail| tail.starts_with('/')))
 }
 
-/// Persists changed RAM files back to OrbitaFS. Returns the number of
-/// files written.
+/// Persists changed RAM files back to OrbitaFS. Failed writes are retried
+/// by the next sync.
 pub(crate) fn sync_ram_to_disk(
     fs: &mut OrbitaDiskFs,
     disk: &mut AhciSectorDisk,
     ram: &mut MemoryVolume,
 ) -> usize {
-    let mut written = 0usize;
+    let revision = ram.revision();
+    if disk.last_synced_revision == Some(revision) {
+        return 0;
+    }
+    let mut written = 0;
+    let mut failed = false;
     for tree in SYNCED_TREES {
-        let mut files = Vec::new();
-        collect_ram_files(ram, tree, &mut files);
-        for (path, bytes) in files {
-            let unchanged = fs
-                .read_file(disk, path.as_str())
-                .map(|old| old == bytes)
-                .unwrap_or(false);
-            if !unchanged && fs.write_file(disk, path.as_str(), &bytes) {
-                written += 1;
+        match fs.sync_memory_tree(disk, ram, tree) {
+            Ok(count) => written += count,
+            Err(count) => {
+                println!("Orbita OS: vfs sync: {count} failed writes under {tree}");
+                failed = true;
             }
         }
+    }
+    if !failed {
+        disk.last_synced_revision = Some(revision);
     }
     written
 }

@@ -71,6 +71,74 @@ pub struct WallClock {
     pub month: u8,
 }
 
+impl WallClock {
+    /// Decodes a consistent CMOS RTC sample. The two-digit year denotes 2000–2099.
+    /// Status B selects binary or BCD and 12- or 24-hour encoding.
+    pub fn from_cmos(status_b: u8, minute: u8, hour: u8, day: u8, month: u8, year: u8) -> Option<Self> {
+        let decode = |v: u8| {
+            if status_b & 0x04 != 0 {
+                return Some(v);
+            }
+            let (ones, tens) = (v & 0x0f, v >> 4);
+            (ones < 10 && tens < 10).then_some(tens * 10 + ones)
+        };
+        let minute = decode(minute)?;
+        let pm = hour & 0x80 != 0;
+        let hour = decode(hour & 0x7f)?;
+        let hour = if status_b & 0x02 == 0 {
+            if !(1..=12).contains(&hour) {
+                return None;
+            }
+            hour % 12 + if pm { 12 } else { 0 }
+        } else {
+            if pm || hour > 23 {
+                return None;
+            }
+            hour
+        };
+        let (day, month, year) = (decode(day)?, decode(month)?, decode(year)?);
+        if minute > 59 || year > 99 || !(1..=12).contains(&month) {
+            return None;
+        }
+        let month_index = usize::from(month - 1);
+        let month_days = [31, if year % 4 == 0 { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if day == 0 || day > month_days[month_index] {
+            return None;
+        }
+        // Sakamoto's algorithm, shifted so that Monday is zero.
+        let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let y = 2000 + u32::from(year) - u32::from(month < 3);
+        let weekday = (y + y / 4 - y / 100 + y / 400 + offsets[month_index] + u32::from(day) + 6) % 7;
+        Some(Self { hour, minute, weekday: weekday as u8, day, month })
+    }
+}
+
+/// State of the active wired network adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiredNetwork {
+    /// Interface name.
+    pub name: String,
+    /// Whether the adapter has an active link.
+    pub link_up: bool,
+    /// Configured IPv4 address with prefix length, if assigned.
+    pub address: Option<String>,
+    /// Configured IPv4 gateway, if present.
+    pub gateway: Option<String>,
+    /// Whether the interface has obtained a DHCP lease.
+    pub dhcp_bound: bool,
+}
+
+impl WiredNetwork {
+    /// Compact status for the control center. A stale address alone cannot indicate a link.
+    pub fn status(&self) -> &str {
+        if !self.link_up {
+            "Кабель отключён"
+        } else {
+            self.address.as_deref().unwrap_or("Линия активна")
+        }
+    }
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
     /// Сведения о системе.
@@ -95,6 +163,18 @@ pub trait SystemPort {
     fn clock(&self) -> Option<WallClock>;
     /// Строка состояния сети («e1000 · 10.0.2.15», «нет сети»).
     fn network(&self) -> String;
+    /// Состояние проводного адаптера, если платформа предоставляет эти данные.
+    fn wired_network(&self) -> Option<WiredNetwork> {
+        None
+    }
+    /// Наличие активной линии для индикатора, без построения текстовой сводки.
+    fn wired_link(&self) -> Option<bool> {
+        self.wired_network().map(|net| net.link_up)
+    }
+    /// Может ли платформа применить запрос вертикальной синхронизации.
+    fn supports_vsync(&self) -> bool {
+        false
+    }
 }
 
 /// Объединяет путь каталога и имя.
@@ -421,5 +501,43 @@ impl SystemPort for NullSystem {
     }
     fn network(&self) -> String {
         String::from("нет сети")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmos_handles_noon_midnight_and_bcd() {
+        let decode = |hour| WallClock::from_cmos(0, 0x05, hour, 0x29, 0x02, 0x24).unwrap();
+        assert_eq!(decode(0x12), WallClock { hour: 0, minute: 5, weekday: 3, day: 29, month: 2 });
+        assert_eq!(decode(0x92).hour, 12);
+        assert_eq!(decode(0x81).hour, 13);
+        assert_eq!(WallClock::from_cmos(0x06, 58, 23, 3, 12, 26).unwrap().hour, 23);
+    }
+
+    #[test]
+    fn cmos_rejects_invalid_samples() {
+        assert!(WallClock::from_cmos(0x02, 0x1a, 0x12, 0x01, 0x01, 0x26).is_none());
+        assert!(WallClock::from_cmos(0x02, 0x20, 0x12, 0x29, 0x02, 0x25).is_none());
+        assert!(WallClock::from_cmos(0x06, 60, 23, 3, 12, 26).is_none());
+        assert!(WallClock::from_cmos(0, 0x20, 0x00, 0x01, 0x01, 0x26).is_none());
+    }
+
+    #[test]
+    fn wired_status_prioritizes_carrier_over_configured_address() {
+        let mut net = WiredNetwork {
+            name: String::from("eth0"),
+            link_up: false,
+            address: Some(String::from("192.0.2.2/24")),
+            gateway: None,
+            dhcp_bound: false,
+        };
+        assert_eq!(net.status(), "Кабель отключён");
+        net.link_up = true;
+        assert_eq!(net.status(), "192.0.2.2/24");
+        net.address = None;
+        assert_eq!(net.status(), "Линия активна");
     }
 }

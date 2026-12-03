@@ -15,8 +15,11 @@
 //! The on-disk format is versioned: `ORBFS1`.
 
 use alloc::string::String;
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
+
+use crate::{FsError, MemoryVolume};
 
 /// Sector size assumed throughout.
 pub const SECTOR: usize = 512;
@@ -292,11 +295,11 @@ impl OrbitaDiskFs {
             remaining -= take;
             block = next;
         }
-        Some(out)
+        (remaining == 0).then_some(out)
     }
 
-    /// Writes a file (creating or replacing; parent directories are
-    /// created automatically). Frees the old chain first.
+    /// Writes a file, creating parent directories as needed. An overwrite
+    /// stages the new data before publishing the replacement inode.
     pub fn write_file<D: SectorDevice>(
         &mut self,
         device: &mut D,
@@ -318,14 +321,18 @@ impl OrbitaDiskFs {
                 None => return false,
             }
         };
-        // Remove a same-named file sibling first; never replace a directory.
-        if let Some(existing) = self.child_index(parent as u32, name) {
-            if self.inodes[existing].kind == INODE_KIND_DIR {
-                return false;
-            }
-            self.delete_file(device, path);
-        }
-
+        let slot = match self.child_index(parent as u32, name) {
+            Some(slot) if self.inodes[slot].kind == INODE_KIND_FILE => slot,
+            Some(_) => return false,
+            None => match self.inodes.iter().position(|i| i.valid == 0) {
+                Some(slot) => slot,
+                None => return false,
+            },
+        };
+        let old_inode = self.inodes[slot];
+        let Some(old_chain) = self.read_chain(device, old_inode.first_block) else {
+            return false;
+        };
         let blocks_needed = data.len().div_ceil(BLOCK_PAYLOAD);
         let chain = match self.alloc_blocks(blocks_needed) {
             Some(chain) if chain.len() == blocks_needed => chain,
@@ -340,17 +347,11 @@ impl OrbitaDiskFs {
             let end = (start + BLOCK_PAYLOAD).min(data.len());
             sector[8..8 + (end - start)].copy_from_slice(&data[start..end]);
             if !device.write_sector(block, &sector) {
+                self.free_blocks(&chain);
                 return false;
             }
         }
 
-        let slot = match self.inodes.iter().position(|i| i.valid == 0) {
-            Some(slot) => slot,
-            None => {
-                self.free_blocks(&chain);
-                return false;
-            }
-        };
         let mut inode = Inode::empty();
         inode.valid = 1;
         inode.size = data.len() as u32;
@@ -358,9 +359,24 @@ impl OrbitaDiskFs {
         inode.kind = INODE_KIND_FILE;
         inode.parent = parent as u32;
         inode.set_name(name);
+        if !self.flush_bitmap(device) {
+            self.free_blocks(&chain);
+            let _ = self.flush_bitmap(device);
+            return false;
+        }
         self.inodes[slot] = inode;
+        if !self.flush_inode(device, slot) {
+            self.inodes[slot] = old_inode;
+            self.free_blocks(&chain);
+            let _ = self.flush_bitmap(device);
+            return false;
+        }
 
-        self.flush_bitmap(device) && self.flush_inode(device, slot)
+        // The new inode is already visible. A failed bitmap update here
+        // leaves old blocks reserved on disk until the next flush.
+        self.free_blocks(&old_chain);
+        let _ = self.flush_bitmap(device);
+        true
     }
 
     /// Deletes a file, or an empty directory, freeing its blocks.
@@ -377,23 +393,34 @@ impl OrbitaDiskFs {
         {
             return false; // directory not empty
         }
-        let mut block = inode.first_block;
-        let mut sector = [0u8; SECTOR];
-        let mut freed = Vec::new();
-        while block != 0 && freed.len() < self.total_blocks as usize {
-            if !device.read_sector(block, &mut sector) {
-                break;
-            }
-            let next = u64::from_le_bytes(sector[..8].try_into().unwrap_or([0; 8])) as u32;
-            freed.push(block);
-            if next == block {
-                break; // defensive: corrupted chain
-            }
-            block = next;
-        }
-        self.free_blocks(&freed);
+        let Some(chain) = self.read_chain(device, inode.first_block) else {
+            return false;
+        };
         self.inodes[slot] = Inode::empty();
-        self.flush_bitmap(device) && self.flush_inode(device, slot)
+        if !self.flush_inode(device, slot) {
+            self.inodes[slot] = inode;
+            return false;
+        }
+        self.free_blocks(&chain);
+        let _ = self.flush_bitmap(device);
+        true
+    }
+
+    fn read_chain<D: SectorDevice>(&self, device: &mut D, mut block: u32) -> Option<Vec<u32>> {
+        let mut sector = [0u8; SECTOR];
+        let mut chain = Vec::new();
+        while block != 0 {
+            if block < self.data_start_block
+                || block >= self.total_blocks
+                || chain.len() >= self.total_blocks as usize
+                || !device.read_sector(block, &mut sector)
+            {
+                return None;
+            }
+            chain.push(block);
+            block = u64::from_le_bytes(sector[..8].try_into().ok()?).try_into().ok()?;
+        }
+        Some(chain)
     }
 
     pub fn total_blocks(&self) -> u32 {
@@ -474,10 +501,88 @@ impl OrbitaDiskFs {
         self.ensure_dir(device, path).is_some()
     }
 
+    /// Restores the disk tree into a RAM volume, including empty directories.
+    /// Existing in-memory paths outside the disk tree are retained.
+    pub fn restore_memory<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        memory: &mut MemoryVolume,
+    ) -> Result<(), FsError> {
+        self.restore_memory_dir(device, memory, "")
+    }
+
+    fn restore_memory_dir<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        memory: &mut MemoryVolume,
+        parent: &str,
+    ) -> Result<(), FsError> {
+        let names = self.list_dir(parent).ok_or(FsError::NotDirectory)?;
+        let mut result = Ok(());
+        for name in names {
+            let path = format!("{parent}/{name}");
+            let restored = if self.is_dir(&path) {
+                memory.create_dir_all(&path)
+                    .and_then(|()| self.restore_memory_dir(device, memory, &path))
+            } else {
+                self.read_file(device, &path)
+                    .ok_or(FsError::Corrupted)
+                    .and_then(|bytes| memory.create_file_path(&path, &bytes))
+            };
+            if restored.is_err() {
+                result = restored;
+            }
+        }
+        result
+    }
+
+    /// Writes new and changed files and directories from one RAM subtree.
+    /// Returns the number of files written, or the count of failed entries.
+    pub fn sync_memory_tree<D: SectorDevice>(
+        &mut self,
+        device: &mut D,
+        memory: &mut MemoryVolume,
+        path: &str,
+    ) -> Result<usize, usize> {
+        let Ok(listing) = memory.list_path(path) else { return Ok(0) };
+        if !self.is_dir(path) && !self.create_dir(device, path) {
+            return Err(1);
+        }
+        let mut written = 0;
+        let mut failed = 0;
+        let parent = path.trim_end_matches('/');
+        for entry in listing.entries {
+            let path = format!("{parent}/{}", entry.name);
+            if entry.metadata.is_directory() {
+                match self.sync_memory_tree(device, memory, &path) {
+                    Ok(count) => written += count,
+                    Err(count) => failed += count,
+                }
+                continue;
+            }
+            let Ok(bytes) = memory.read_file_path(&path) else {
+                failed += 1;
+                continue;
+            };
+            if self.read_file(device, &path).is_some_and(|old| old == bytes) {
+                continue;
+            }
+            if self.write_file(device, &path, &bytes) {
+                written += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        if failed == 0 { Ok(written) } else { Err(failed) }
+    }
+
     /// Walks/creates the directory chain for `path`, returning its inode index.
     fn ensure_dir<D: SectorDevice>(&mut self, device: &mut D, path: &str) -> Option<usize> {
         let mut current = 0usize;
         for component in Self::split_path(path) {
+            if component.len() > 56 {
+                return None;
+            }
             match self.child_index(current as u32, component) {
                 Some(index) => {
                     if self.inodes[index].kind != INODE_KIND_DIR {
@@ -494,6 +599,7 @@ impl OrbitaDiskFs {
                     inode.set_name(component);
                     self.inodes[slot] = inode;
                     if !self.flush_inode(device, slot) {
+                        self.inodes[slot] = Inode::empty();
                         return None;
                     }
                     current = slot;
@@ -750,6 +856,51 @@ mod tests {
         let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
         assert_eq!(fs.read_file(&mut disk, "/etc/net/wifi.cfg").unwrap(), b"ssid=orbita".to_vec());
         assert_eq!(fs.list_dir("/home/user").unwrap()[0], "notes");
+    }
+
+    #[test]
+    fn ram_sync_restores_nested_scripts_and_empty_directories_after_remount() {
+        use crate::{BlockSize, FsCapabilities, VolumeId};
+
+        fn volume() -> MemoryVolume {
+            let block_size = BlockSize(4096);
+            MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities {
+                block_size,
+                features: &[],
+            })
+        }
+
+        let mut disk = RamDisk::new(2048);
+        OrbitaDiskFs::format(&mut disk, 2048).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let mut ram = volume();
+        ram.create_dir_all("/home/user/scripts/empty").unwrap();
+        let path = "/home/user/scripts/run.sh";
+        ram.create_file_path(path, b"echo old\n").unwrap();
+        assert_eq!(fs.sync_memory_tree(&mut disk, &mut ram, "/home"), Ok(1));
+        ram.create_file_path(path, b"echo saved\n").unwrap();
+        assert_eq!(fs.sync_memory_tree(&mut disk, &mut ram, "/home"), Ok(1));
+        assert_eq!(fs.sync_memory_tree(&mut disk, &mut ram, "/home"), Ok(0));
+
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let mut restored = volume();
+        fs.restore_memory(&mut disk, &mut restored).unwrap();
+        assert_eq!(restored.read_file_path(path).unwrap(), b"echo saved\n");
+        assert!(restored.list_path("/home/user/scripts/empty").unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn overwrite_without_free_blocks_keeps_previous_file() {
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/script.sh", b"echo preserved\n"));
+        let free = fs.free_blocks_count() as usize;
+        assert!(!fs.write_file(&mut disk, "/script.sh", &vec![0; (free + 1) * BLOCK_PAYLOAD]));
+        assert_eq!(fs.free_blocks_count() as usize, free);
+
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.read_file(&mut disk, "/script.sh").unwrap(), b"echo preserved\n");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Host-side groundwork for Orbita VM. This crate does not boot a guest yet.
+//! Host-side resource planning and file-backed storage for Orbita VM.
 //! The validated resource plan and bounded sparse image do not grant a guest
 //! access to host devices, physical memory or a raw disk.
 
@@ -14,7 +14,7 @@ pub const MAX_RAM_MIB: u32 = 16_384;
 pub const MAX_VCPUS: u16 = 64;
 const MIB: u64 = 1024 * 1024;
 
-/// Requested host virtualization family; none are wired to a boot path yet.
+/// Host virtualization family requested by the resource planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuBackend {
     /// Linux Kernel-based Virtual Machine (x86-64 milestone).

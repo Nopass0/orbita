@@ -8,9 +8,12 @@
 extern crate alloc;
 
 pub mod contract;
+pub mod per_cpu;
 pub mod priority;
 pub mod round_robin;
+mod runqueue;
 
 pub use contract::{ScheduleDecision, Scheduler};
+pub use per_cpu::{PerCpuScheduler, QueueError};
 pub use priority::PriorityClass;
 pub use round_robin::RoundRobinScheduler;

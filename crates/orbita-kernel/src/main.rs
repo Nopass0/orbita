@@ -155,7 +155,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
     let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
     platform::log_line("Orbita OS: drawing framebuffer scene");
     // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
-    gui::splash_begin(&framebuffer);
+    gui::splash_begin(&mut framebuffer);
     let _ = &summary;
     platform::log_line("Orbita OS: framebuffer scene ready");
 
@@ -897,13 +897,13 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
             refs,
             &pci_inventory,
             &mut framebuffer,
-            timer_plan.quantum_hz as u64,
             smp.logical_cpus as u32,
             format!(
                 "{} из {}",
                 diagnostics::format_bytes(summary.usable_memory_bytes),
                 diagnostics::format_bytes(summary.total_memory_bytes)
             ),
+            console.hostname.clone(),
         );
     }
 

@@ -40,6 +40,7 @@ pub struct ExplorerApp {
     view: View,
     scroll: f32,
     usage: (u64, u64),
+    next_refresh: f64,
     ctx_on_item: bool,
 }
 
@@ -77,6 +78,16 @@ fn kind_text(e: &DirEntry) -> &'static str {
     }
 }
 
+fn enter_directory(sys: &mut dyn SystemPort, path: &str) -> Result<(), String> {
+    let command = format!("cd '{}'", path.replace('\'', "'\\''"));
+    let out = sys.exec(&command);
+    if out.status == 0 {
+        Ok(())
+    } else {
+        Err(out.lines.join("\n"))
+    }
+}
+
 impl ExplorerApp {
     /// Открывает проводник в каталоге `path`.
     pub fn new(path: &str, sys: &mut dyn SystemPort) -> ExplorerApp {
@@ -90,6 +101,7 @@ impl ExplorerApp {
             view: View::Grid,
             scroll: 0.0,
             usage: (0, 0),
+            next_refresh: 0.0,
             ctx_on_item: false,
         };
         e.reload(sys);
@@ -99,18 +111,19 @@ impl ExplorerApp {
     fn reload(&mut self, sys: &mut dyn SystemPort) {
         match sys.list_dir(&self.path) {
             Ok(v) => {
+                self.selected = self.selected.and_then(|i| self.entries.get(i)).and_then(|selected| {
+                    v.iter().position(|entry| entry.name == selected.name && entry.is_dir == selected.is_dir)
+                });
                 self.entries = v;
                 self.error = None;
             }
             Err(err) => {
                 self.entries.clear();
                 self.error = Some(err);
+                self.selected = None;
             }
         }
         self.usage = sys.disk_usage();
-        if self.selected.map(|s| s >= self.entries.len()).unwrap_or(false) {
-            self.selected = None;
-        }
     }
 
     /// Переходит в каталог (с историей «назад»).
@@ -126,7 +139,7 @@ impl ExplorerApp {
     }
 
     fn open_entry(&mut self, i: usize, cx: &mut AppCx) {
-        let e = self.entries[i].clone();
+        let Some(e) = self.entries.get(i) else { return };
         let full = join_path(&self.path, &e.name);
         if e.is_dir {
             self.go(&full, cx.sys);
@@ -218,6 +231,15 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if cx.focused
+            && cx.ui.now >= self.next_refresh
+            && cx.ui.popup.is_none()
+            && cx.ui.input.buttons.0 == 0
+            && !cx.ui.left_released()
+        {
+            self.next_refresh = cx.ui.now + 1.0;
+            self.reload(cx.sys);
+        }
         let t = cx.ui.theme;
         let (side, rest) = body.split_left(212.0);
         let (main_area, status) = rest.split_bottom(30.0);
@@ -246,36 +268,23 @@ impl ExplorerApp {
             }
             y += 36.0;
         }
-        y += 8.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "ТЕГИ", t.ink_muted);
-        y += 24.0;
-        for (i, (label, c)) in [("Рабочие", t.accent_text), ("Архив", t.amb_teal)].iter().enumerate() {
-            let r = Rect::new(sx, y, side.w - 24.0, 32.0);
-            let id = id2(cx.id("tag"), i as u64);
-            let resp = cx.ui.interact(id, r);
-            let h = cx.ui.hover_t(id, resp.hovered);
-            cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
-            cx.ui.p.rect(Rect::new(r.x + 16.0, r.y + 12.0, 8.0, 8.0), 4.0, Paint::Solid(*c));
-            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, label, t.ink, 0.0);
-            y += 34.0;
-        }
         // Индикатор диска внизу.
         let (used, total) = self.usage;
         let dy = side.bottom() - 62.0;
         if total > 0 {
-            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
+            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Том в памяти", t.ink_muted);
             let s = format!("занято {} из {}", format_size(used), format_size(total));
             cx.ui.p.text_in(Rect::new(sx + 8.0, dy + 18.0, side.w - 40.0, 18.0), &text::BODY_SM, &s, t.ink_muted, 0.0);
             let m = Rect::new(sx + 8.0, dy + 42.0, side.w - 40.0, 6.0);
             cx.ui.p.rect(m, 3.0, Paint::Solid(t.stroke_default));
-            let frac = math::clamp(used as f32 / total as f32, 0.02, 1.0);
+            let frac = math::clamp(used as f32 / total as f32, 0.0, 1.0);
             cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.0), 3.0, Paint::linear(90.0, t.amb_blue, t.amb_cyan));
         }
         if let Some(p) = go_to {
             self.go(p, cx.sys);
         }
 
-        // Клавиатура: стрелки, Enter, Backspace, Delete.
+        // Клавиатура: стрелки, Enter, Backspace, Delete, F5.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             let keys = cx.ui.input.keys.clone();
             for k in keys.iter().filter(|k| k.down) {
@@ -293,6 +302,7 @@ impl ExplorerApp {
                         self.go(&p, cx.sys);
                     }
                     Key::Delete => self.delete_selected(cx),
+                    Key::F(5) => self.reload(cx.sys),
                     _ => {}
                 }
             }
@@ -421,7 +431,7 @@ impl ExplorerApp {
                 None => alloc::vec![
                     MenuItem::new("Новая папка", Some(Icon::IPlus)),
                     MenuItem::new("Новый файл", Some(Icon::IFile)),
-                    MenuItem::new("Обновить", Some(Icon::IRestore)),
+                    MenuItem::new("Обновить", Some(Icon::IRestore)).kbd("F5"),
                     MenuItem::new("Открыть терминал здесь", Some(Icon::ITerminal)),
                 ],
             };
@@ -513,11 +523,12 @@ impl ExplorerApp {
         } else {
             match choice {
                 0 | 1 => {
-                    let base = if choice == 0 { "Новая папка" } else { "Новый файл.txt" };
-                    let mut name = String::from(base);
+                    self.reload(cx.sys);
+                    let (base, ext) = if choice == 0 { ("Новая папка", "") } else { ("Новый файл", ".txt") };
+                    let mut name = format!("{base}{ext}");
                     let mut n = 2;
                     while self.entries.iter().any(|e| e.name == name) {
-                        name = format!("{base} {n}");
+                        name = format!("{base} {n}{ext}");
                         n += 1;
                     }
                     let full = join_path(&self.path, &name);
@@ -529,12 +540,45 @@ impl ExplorerApp {
                     self.selected = self.entries.iter().position(|e| e.name == name);
                 }
                 2 => self.reload(cx.sys),
-                3 => {
-                    let _ = cx.sys.exec(&format!("cd {}", self.path));
-                    cx.requests.push(Request::Open(AppKind::Terminal, None));
-                }
+                3 => match enter_directory(cx.sys, &self.path) {
+                    Ok(()) => cx.requests.push(Request::Open(AppKind::Terminal, None)),
+                    Err(err) => cx.notify(Notice::new("Не удалось открыть терминал", &err, Status::Danger)),
+                },
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "system"))]
+mod tests {
+    use super::*;
+    use crate::system::ShellPort;
+
+    #[test]
+    fn reload_keeps_selected_name_when_entries_reorder() {
+        let mut sys = ShellPort::demo("test", "test");
+        sys.write_file("/tmp/b", b"abc").unwrap();
+        let mut explorer = ExplorerApp::new("/tmp", &mut sys);
+        explorer.selected = Some(0);
+        sys.write_file("/tmp/a", b"").unwrap();
+        sys.write_file("/tmp/b", b"longer").unwrap();
+        explorer.reload(&mut sys);
+        assert_eq!(explorer.selected, Some(1));
+        assert_eq!(explorer.entries[1].size, 6);
+        sys.remove("/tmp/b").unwrap();
+        explorer.reload(&mut sys);
+        assert_eq!(explorer.selected, None);
+    }
+
+    #[test]
+    fn terminal_opens_exact_directory_and_reports_missing_paths() {
+        let mut sys = ShellPort::demo("test", "test");
+        let path = "/tmp/Русские папки/It's $literal; notes";
+        sys.mkdir(path).unwrap();
+        assert_eq!(enter_directory(&mut sys, path), Ok(()));
+        assert_eq!(sys.cwd(), path);
+        assert!(enter_directory(&mut sys, "/tmp/missing").is_err());
+        assert_eq!(sys.cwd(), path);
     }
 }

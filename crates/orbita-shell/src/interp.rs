@@ -25,16 +25,14 @@
 //! i=0
 //! while test $i -lt 3
 //! do
-//!     i=$((...))  # no arithmetic yet: use for-loops
+//!     i=$((i+1))
 //! done
 //! exit 0
 //! ```
 //!
-//! v1 scope (documented honestly): no arithmetic expansion, no
-//! command substitution, no functions, `until`/case not yet. Guards:
-//! loops are bounded ( [`MAX_LOOP_ITERATIONS`] ), script nesting is
-//! bounded ( [`MAX_SCRIPT_DEPTH`] ).
+//! Loop iterations and nested script and function calls are bounded.
 
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -104,16 +102,49 @@ pub fn run_script<O: ShellOutput>(
     text: &str,
     depth: usize,
 ) -> u32 {
-    if depth >= MAX_SCRIPT_DEPTH {
+    if depth.max(env.script_nesting) >= MAX_SCRIPT_DEPTH {
         output.write_line("script: nesting too deep");
         return 1;
     }
-    let lines: Vec<String> = text.lines().map(str::trim).map(String::from).collect();
+    let previous = env.script_nesting;
+    env.script_nesting = depth.max(previous) + 1;
+    env.set_last_status(0);
+    let status = run_body(runtime, env, fs, output, host, text);
+    env.script_nesting = previous;
+    env.set_last_status(status);
+    status
+}
+
+pub(crate) fn run_invocation<O: ShellOutput>(
+    runtime: &ShellRuntime,
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    output: &mut O,
+    host: &mut dyn ShellHost,
+    script: &str,
+    params: &[String],
+) -> u32 {
+    let saved = stash_positional(env, params);
+    let status = run_script(runtime, env, fs, output, host, script, 0);
+    restore_positional(env, &saved);
+    status
+}
+
+fn run_body<O: ShellOutput>(
+    runtime: &ShellRuntime,
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    output: &mut O,
+    host: &mut dyn ShellHost,
+    text: &str,
+) -> u32 {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut stack: Vec<Frame> = Vec::new();
     let mut index = 0usize;
 
     while index < lines.len() {
-        let line = lines[index].as_str();
+        let line = lines[index];
         if line.is_empty() || line.starts_with('#') {
             index += 1;
             continue;
@@ -147,14 +178,15 @@ pub fn run_script<O: ShellOutput>(
                 _ => output.write_line("script: else without if"),
             },
             Some("fi") => {
-                if stack.pop().is_none() {
+                if !matches!(stack.pop(), Some(Frame::If { .. })) {
                     output.write_line("script: fi without if");
+                    return 2;
                 }
             }
             Some("while") | Some("until") => {
                 let until = keyword == Some("until");
                 // `until` loops while the condition is FALSE.
-                let cond_ok = executing && run_cond(runtime, env, fs, output, host, rest) != until;
+                let cond_ok = executing && (run_cond(runtime, env, fs, output, host, rest) != until);
                 stack.push(Frame::While {
                     parents: executing,
                     active: cond_ok,
@@ -165,48 +197,27 @@ pub fn run_script<O: ShellOutput>(
             }
             Some("for") => {
                 // `for VAR in w1 w2 …`
-                let (var, words) = parse_for_head(env, rest);
-                if var.is_empty() {
+                let Some((var, words)) = parse_for_head(runtime, env, rest) else {
                     output.write_line("script: for expects 'for VAR in WORDS'");
-                    stack.push(Frame::For {
-                        parents: executing,
-                        var: String::new(),
-                        words: Vec::new(),
-                        next: usize::MAX,
-                        body: index + 1,
-                    });
-                } else {
-                    stack.push(Frame::For {
-                        parents: executing,
-                        var,
-                        words,
-                        next: 0,
-                        body: index + 1,
-                    });
+                    return 2;
+                };
+                let active = executing && !words.is_empty();
+                if active {
+                    env.set_var(var.clone(), words[0].clone());
                 }
-                // Enter the first iteration immediately at `done` handling;
-                // jumping forward to the frame's `done` line advances it.
-                if let Some(Frame::For { var, words, next, body, .. }) = stack.last_mut() {
-                    if *next != usize::MAX && !words.is_empty() {
-                        env.set_var(var.clone(), words[0].clone());
-                        *next = 1;
-                        let body = *body;
-                        index = body;
-                        continue;
-                    }
-                }
+                stack.push(Frame::For { parents: active, var, words, next: 1, body: index + 1 });
             }
             Some("done") => match stack.last_mut() {
                 Some(Frame::While { parents, active, cond, iterations, until }) => {
                     let parent_ok = *parents;
                     let cond_line = *cond;
                     let invert = *until;
-                    if parent_ok {
+                    if parent_ok && *active {
                         let iters = *iterations + 1;
                         *iterations = iters;
-                        if iters > MAX_LOOP_ITERATIONS {
+                        if iters >= MAX_LOOP_ITERATIONS {
                             output.write_line("script: loop iteration limit reached");
-                            stack.pop();
+                            return 1;
                         } else {
                             let cond_ok = run_line_at(
                                 runtime, env, fs, output, host, &lines, cond_line, invert,
@@ -233,37 +244,41 @@ pub fn run_script<O: ShellOutput>(
                     }
                     stack.pop();
                 }
-                _ => output.write_line("script: done without loop"),
+                _ => {
+                    output.write_line("script: done without loop");
+                    return 2;
+                }
             },
             Some("do") | Some("then") => { // structural no-ops: bodies follow
             }
             Some("break") if executing => {
                 // Pop frames until a loop frame is popped, then skip past
                 // its matching `done`.
-                while let Some(frame) = stack.pop() {
-                    if matches!(frame, Frame::While { .. } | Frame::For { .. }) {
-                        break;
-                    }
-                }
-                index = match find_matching_done(&lines, index) {
-                    Some(done) => done + 1,
-                    None => lines.len(),
+                let Some(loop_frame) = stack.iter().rposition(is_loop) else {
+                    output.write_line("script: break outside loop");
+                    return 2;
                 };
+                let Some(done) = find_matching_done(&lines, index) else {
+                    output.write_line("script: unterminated loop");
+                    return 2;
+                };
+                stack.truncate(loop_frame);
+                index = done + 1;
                 continue;
             }
             Some("continue") if executing => {
                 // Pop non-loop frames down to the nearest loop first:
                 // the loop's `done` handler must be the stack top.
-                while let Some(frame) = stack.last() {
-                    if matches!(frame, Frame::While { .. } | Frame::For { .. }) {
-                        break;
-                    }
-                    stack.pop();
-                }
-                index = match find_matching_done(&lines, index) {
-                    Some(done) => done, // let the loop's `done` logic advance
-                    None => lines.len(),
+                let Some(loop_frame) = stack.iter().rposition(is_loop) else {
+                    output.write_line("script: continue outside loop");
+                    return 2;
                 };
+                let Some(done) = find_matching_done(&lines, index) else {
+                    output.write_line("script: unterminated loop");
+                    return 2;
+                };
+                stack.truncate(loop_frame + 1);
+                index = done;
                 continue;
             }
             Some("exit") if executing => {
@@ -289,8 +304,9 @@ pub fn run_script<O: ShellOutput>(
                 });
             }
             Some("esac") => {
-                if stack.pop().is_none() {
+                if !matches!(stack.pop(), Some(Frame::Case { .. })) {
                     output.write_line("script: esac without case");
+                    return 2;
                 }
             }
             _ => {
@@ -316,6 +332,19 @@ pub fn run_script<O: ShellOutput>(
                         }
                     }
                 }
+                if let Some(name) = parse_function_head(line) {
+                    let Some(close) = lines[index + 1..].iter().position(|line| *line == "}") else {
+                        output.write_line("script: unterminated function");
+                        return 2;
+                    };
+                    let close = index + 1 + close;
+                    if executing {
+                        env.set_function(name, lines[index + 1..close].join("\n"));
+                        env.set_last_status(0);
+                    }
+                    index = close + 1;
+                    continue;
+                }
                 if executing {
                     // `case` pattern line? (`pat) body ;;` / `pat)`)
                     // `;;` closes the current case branch.
@@ -334,40 +363,6 @@ pub fn run_script<O: ShellOutput>(
                         closed_branch = true;
                     }
                     if !body.is_empty() {
-                        // Function definition: `name() {` … `}`.
-                        if let Some(name) = parse_function_head(body) {
-                            let mut collected = String::new();
-                            let mut close = index + 1;
-                            while close < lines.len() && lines[close] != "}" {
-                                collected.push_str(lines[close].as_str());
-                                collected.push('\n');
-                                close += 1;
-                            }
-                            env.set_function(name, collected);
-                            index = (close + 1).min(lines.len());
-                            continue;
-                        }
-                        // Function call: first word resolves to a body.
-                        let first = body.split_whitespace().next().unwrap_or("");
-                        if let Some(function) = env.function(first).map(str::to_string) {
-                            let params: Vec<String> = body
-                                .split_whitespace()
-                                .skip(1)
-                                .map(|w| {
-                                    crate::runtime::expand_argument(
-                                        env,
-                                        &CommandArg::new(w.to_string(), false, true),
-                                    )
-                                })
-                                .collect();
-                            let saved = stash_positional(env, &params);
-                            run_script(
-                                runtime, env, fs, output, host, &function, depth + 1,
-                            );
-                            restore_positional(env, &saved);
-                            index += 1;
-                            continue;
-                        }
                         run_cond(runtime, env, fs, output, host, body);
                     }
                     if closed_branch {
@@ -382,11 +377,8 @@ pub fn run_script<O: ShellOutput>(
     }
 
     if !stack.is_empty() {
-        // Early `return`/`exit` from nested blocks leaves frames open —
-        // only warn for real unterminated blocks at this scope's depth.
-        if !stack.is_empty() && depth == 0 {
-            output.write_line("script: unterminated block");
-        }
+        output.write_line("script: unterminated block");
+        return 2;
     }
     env.last_status()
 }
@@ -421,12 +413,12 @@ fn run_line_at<O: ShellOutput>(
     fs: &mut MemoryVolume,
     output: &mut O,
     host: &mut dyn ShellHost,
-    lines: &[String],
+    lines: &[&str],
     cond_index: usize,
     invert: bool,
 ) -> bool {
     // Returns "keep looping?": `until` inverts the condition.
-    let line = lines[cond_index].as_str();
+    let line = lines[cond_index];
     let rest = line
         .strip_prefix("while")
         .or_else(|| line.strip_prefix("until"))
@@ -438,7 +430,7 @@ fn run_line_at<O: ShellOutput>(
 
 /// Splits `keyword rest` when the line starts with a control keyword.
 fn split_keyword(line: &str) -> (Option<&str>, &str) {
-    let (first, rest) = match line.split_once(' ') {
+    let (first, rest) = match line.split_once(char::is_whitespace) {
         Some((first, rest)) => (first, rest.trim()),
         None => (line, ""),
     };
@@ -454,26 +446,42 @@ fn split_keyword(line: &str) -> (Option<&str>, &str) {
 }
 
 /// Parses `VAR in w1 w2 …` with `$var` expansion over the words.
-fn parse_for_head(env: &ShellEnvironment, rest: &str) -> (String, Vec<String>) {
-    let Some((var, words)) = rest.split_once(" in ") else {
-        return (String::new(), Vec::new());
+fn parse_for_head(
+    runtime: &ShellRuntime,
+    env: &ShellEnvironment,
+    rest: &str,
+) -> Option<(String, Vec<String>)> {
+    let (var, words) = rest.split_once(char::is_whitespace)?;
+    let words = words.trim_start();
+    let words = match words.split_once(char::is_whitespace) {
+        Some(("in", words)) => words,
+        None if words == "in" => "",
+        _ => return None,
     };
-    if var.is_empty() || !var.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
-        return (String::new(), Vec::new());
+    let mut chars = var.chars();
+    if !chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        || !chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    {
+        return None;
     }
-    let mut expanded = Vec::new();
-    for word in words.split_whitespace() {
-        expanded.push(crate::runtime::expand_argument(
-            env,
-            &CommandArg::new(word.to_string(), false, true),
-        ));
+    // Reuse the shell tokenizer so quoted items and escaped spaces survive.
+    let script = runtime.parser.parse_script(&format!("words {words}")).ok()?;
+    let [pipeline] = script.pipelines.as_slice() else { return None };
+    let [command] = pipeline.commands.as_slice() else { return None };
+    if !command.redirects.is_empty() {
+        return None;
     }
-    (var.to_string(), expanded)
+    let expanded = command.args.iter().map(|arg| crate::runtime::expand_argument(env, arg)).collect();
+    Some((var.to_string(), expanded))
 }
 
 /// Finds the `done` matching a loop body that starts at `from`
 /// (nesting-aware forward scan over control keywords).
-fn find_matching_done(lines: &[String], from: usize) -> Option<usize> {
+fn is_loop(frame: &Frame) -> bool {
+    matches!(frame, Frame::While { .. } | Frame::For { .. })
+}
+
+fn find_matching_done(lines: &[&str], from: usize) -> Option<usize> {
     let mut depth = 1usize;
     for (offset, line) in lines.iter().enumerate().skip(from + 1) {
         let line = line.trim();
@@ -482,7 +490,7 @@ fn find_matching_done(lines: &[String], from: usize) -> Option<usize> {
         }
         let (keyword, _) = split_keyword(line);
         match keyword {
-            Some("while") | Some("for") => depth += 1,
+            Some("while") | Some("until") | Some("for") => depth += 1,
             Some("done") => {
                 depth -= 1;
                 if depth == 0 {
@@ -560,7 +568,7 @@ fn restore_positional(env: &mut ShellEnvironment, saved: &[(String, Option<Strin
     for (name, value) in saved {
         match value {
             Some(text) => env.set_var(name.clone(), text.clone()),
-            None => env.set_var(name.clone(), String::new()),
+            None => env.unset_var(name),
         }
     }
 }
@@ -630,11 +638,12 @@ mod tests {
     #[test]
     fn for_loop_iterates_and_expands() {
         let (_, text, _) = fixture(
-            "for name in /etc /home /usr\ndo\n  echo dir:$name\ndone\n",
+            "folder='/two words'\nfor name in /etc /home /usr \"$folder\"\ndo\n  echo dir:$name\ndone\n",
         );
         assert!(text.contains("dir:/etc"));
         assert!(text.contains("dir:/home"));
         assert!(text.contains("dir:/usr"));
+        assert!(text.contains("dir:/two words\n"));
     }
 
     #[test]
@@ -728,6 +737,67 @@ mod tests {
         );
         assert!(text.contains("hello-world count=1"), "GOT: {text}");
         assert!(text.contains("hello-a count=2"), "GOT: {text}");
+    }
+
+    #[test]
+    fn writes_appends_and_runs_nested_scripts_with_arguments() {
+        let (_, text, status) = fixture(
+            r#"
+mkdir /tmp/scripts
+echo '#!/bin/sh' > /tmp/scripts/inner.sh
+echo 'echo inner:$1 count:$#' >> /tmp/scripts/inner.sh
+echo 'exit 7' >> /tmp/scripts/inner.sh
+touch /tmp/scripts/inner.sh
+echo 'scripts/inner.sh "$1" || echo child-exit:$?' > /tmp/outer.sh
+echo 'echo outer:$1 count:$#' >> /tmp/outer.sh
+cd /tmp
+sh outer.sh "two words" extra
+"#,
+        );
+        assert!(text.contains("inner:two words count:1\n"), "{text}");
+        assert!(text.contains("child-exit:7\n"), "{text}");
+        assert!(text.contains("outer:two words count:2\n"), "{text}");
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn guards_recursive_sources_and_resumes_shell_after_failure() {
+        let (_, text, status) = fixture(
+            "echo 'source /tmp/self.sh' > /tmp/self.sh\n. /tmp/self.sh || echo recursion-detected\necho after\n",
+        );
+        assert_eq!(text.matches("script: nesting too deep").count(), 1);
+        assert!(text.contains("recursion-detected\nafter\n"), "{text}");
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn redirect_keeps_original_directory_and_handles_failure() {
+        let (_, text, status) = fixture(
+            "echo 'cd /etc; echo saved' > /tmp/change.sh\ncd /tmp\nsh ./change.sh > result.txt\ncat /tmp/result.txt\necho data > /missing/script.sh || echo save-failed\n",
+        );
+        assert!(text.contains("saved\n"), "{text}");
+        assert!(text.contains("save-failed\n"), "{text}");
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn functions_take_quoted_arguments_and_return_status_to_pipeline() {
+        let (_, text, status) = fixture(
+            "probe() {\n  echo \"value:$1 count:$#\"\n  return 7\n}\nprobe \"two words\" || echo failed:$?\nprobe hello | grep value\n",
+        );
+        assert!(text.contains("value:two words count:1\nfailed:7\n"), "{text}");
+        assert!(text.contains("value:hello count:1\n"), "{text}");
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn skipped_for_keeps_original_variable_and_break_skips_nested_until() {
+        let (_, text, status) = fixture(
+            "x=keep\nif false\nthen\n  for x in changed\n  do\n    echo skipped\n  done\nfi\nfor x in\n do\n  echo empty\ndone\necho $x\nfor n in 1 2\ndo\n  break\n  until true\n  do\n    echo unreachable\n  done\n  echo also-unreachable\ndone\necho reached\n",
+        );
+        assert!(!text.contains("skipped") && !text.contains("empty") && !text.contains("unreachable"), "{text}");
+        assert!(text.contains("keep\nreached\n"), "{text}");
+        assert_eq!(status, 0);
     }
 
     #[test]

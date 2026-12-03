@@ -61,7 +61,7 @@ impl Section {
         match self {
             Section::Display => Icon::IDisplay,
             Section::Appearance => Icon::IPalette,
-            Section::Network => Icon::IWifi,
+            Section::Network => Icon::IGlobe,
             Section::Notifications => Icon::IBell,
             Section::Security => Icon::ILock,
             Section::Account => Icon::IUser,
@@ -280,10 +280,14 @@ impl SettingsApp {
         cx.settings.show_fps = on;
         ry += 64.0;
         divider(&mut cx.ui, g, ry);
-        row_label(&mut cx.ui, g, ry, "Вертикальная синхронизация", Some("Выключено — без ограничения частоты"));
-        let mut on = cx.settings.vsync;
-        cx.ui.toggle(cx.id("vsync"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
-        cx.settings.vsync = on;
+        if cx.sys.supports_vsync() {
+            row_label(&mut cx.ui, g, ry, "Вертикальная синхронизация", None);
+            let mut on = cx.settings.vsync;
+            cx.ui.toggle(cx.id("vsync"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
+            cx.settings.vsync = on;
+        } else {
+            row_label(&mut cx.ui, g, ry, "Вертикальная синхронизация", Some("Недоступна на этой платформе"));
+        }
         let info = cx.sys.info();
         let screen = cx.ui.screen();
         let scale = cx.ui.p.scale;
@@ -308,21 +312,28 @@ impl SettingsApp {
     fn network(&mut self, cx: &mut AppCx, a: Rect) {
         let t = cx.ui.theme;
         cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, "Сеть", t.ink);
-        let g = Rect::new(a.x, a.y + 46.0, a.w, 3.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g);
-        let mut ry = g.y + 4.0;
-        row_label(&mut cx.ui, g, ry, "Wi‑Fi", Some(if cx.settings.wifi { "Подключено к orbita-net" } else { "Выключено" }));
-        let mut on = cx.settings.wifi;
-        cx.ui.toggle(cx.id("wifi"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
-        cx.settings.wifi = on;
-        ry += 64.0;
-        divider(&mut cx.ui, g, ry);
-        row_label(&mut cx.ui, g, ry, "Проводное подключение", Some(&cx.sys.network()));
-        status_word(&mut cx.ui, Rect::new(g.right() - 200.0, ry, 184.0, 64.0), Status::Success, "ok");
-        ry += 64.0;
-        divider(&mut cx.ui, g, ry);
-        row_label(&mut cx.ui, g, ry, "Брандмауэр", Some("Входящие соединения фильтруются"));
-        status_word(&mut cx.ui, Rect::new(g.right() - 200.0, ry, 184.0, 64.0), Status::Success, "Сеть защищена");
+        if let Some(net) = cx.sys.wired_network() {
+            let rows = [
+                ("Проводной адаптер", net.name.as_str()),
+                ("Кабель", if net.link_up { "Подключён" } else { "Отключён" }),
+                ("Адрес IPv4", net.address.as_deref().unwrap_or("Не назначен")),
+                ("Шлюз IPv4", net.gateway.as_deref().unwrap_or("Не задан")),
+                ("DHCP", if net.dhcp_bound { "Адрес получен" } else { "Нет аренды" }),
+            ];
+            let g = Rect::new(a.x, a.y + 46.0, a.w, rows.len() as f32 * 64.0 + 8.0);
+            group(&mut cx.ui, g);
+            for (i, (label, value)) in rows.iter().enumerate() {
+                let y = g.y + 4.0 + i as f32 * 64.0;
+                if i > 0 {
+                    divider(&mut cx.ui, g, y);
+                }
+                row_label(&mut cx.ui, g, y, label, Some(value));
+            }
+        } else {
+            let g = Rect::new(a.x, a.y + 46.0, a.w, 72.0);
+            group(&mut cx.ui, g);
+            row_label(&mut cx.ui, g, g.y + 4.0, "Состояние сети", Some(&cx.sys.network()));
+        }
     }
 
     fn notifications(&mut self, cx: &mut AppCx, a: Rect) {
@@ -337,52 +348,29 @@ impl SettingsApp {
         cx.settings.dnd = on;
         ry += 64.0;
         divider(&mut cx.ui, g, ry);
-        row_label(&mut cx.ui, g, ry, "Проверить уведомления", Some("Все четыре статуса"));
-        let kinds = [
-            (Status::Info, "Обновление доступно", "Orbita OS 2.0 готова к установке"),
-            (Status::Success, "Копирование завершено", "128 файлов в «Проекты»"),
-            (Status::Warning, "Мало места на диске", "Осталось 6 ГБ"),
-            (Status::Danger, "Ошибка сети", "error: DHCP не ответил"),
-        ];
+        row_label(&mut cx.ui, g, ry, "Тестовое уведомление", None);
         let bw = cx.ui.button_width("Показать", ButtonSize::Md, false);
         if cx.ui.button(cx.id("notify"), Rect::new(g.right() - 16.0 - bw, ry + 14.0, bw, 36.0), "Показать", ButtonKind::Primary, ButtonSize::Md, None).clicked {
-            for (s, title, text) in kinds.iter() {
-                cx.notify(Notice::new(title, text, *s));
-            }
+            cx.notify(Notice::new("Тестовое уведомление", "Отправлено из настроек", Status::Info));
         }
-        // Кнопки всех видов — витрина компонента Button.
-        let g2 = Rect::new(a.x, g.bottom() + 16.0, a.w, 76.0);
-        group(&mut cx.ui, g2);
-        let mut bx = g2.x + 16.0;
-        for (i, (label, kind)) in [("Установить", ButtonKind::Primary), ("Отмена", ButtonKind::Neutral), ("Подробнее", ButtonKind::Ghost), ("Удалить", ButtonKind::Danger)]
-            .iter()
-            .enumerate()
-        {
-            let w = cx.ui.button_width(label, ButtonSize::Md, false);
-            cx.ui.button(id2(cx.id("demo-btn"), i as u64), Rect::new(bx, g2.y + 20.0, w, 36.0), label, *kind, ButtonSize::Md, None);
-            bx += w + 10.0;
-        }
-        let _ = Color::WHITE;
     }
 
     fn security(&mut self, cx: &mut AppCx, a: Rect) {
         let t = cx.ui.theme;
         cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, "Безопасность", t.ink);
-        attention(&mut cx.ui, Rect::new(a.x, a.y + 46.0, a.w, 104.0), "Система защищена", "Изоляция приложений в ring 3, проверка пакетов, брандмауэр");
-        let g = Rect::new(a.x, a.y + 166.0, a.w, 3.0 * 64.0 + 8.0);
+        let g = Rect::new(a.x, a.y + 46.0, a.w, 3.0 * 64.0 + 8.0);
         group(&mut cx.ui, g);
         let rows = [
-            ("Изоляция приложений", "Приложения работают в ring 3", Status::Success, "ok"),
-            ("Обновления", "Доступна версия 2.0", Status::Warning, "Требует внимания"),
-            ("Подпись пакетов", "Ещё не реализовано", Status::Danger, "error"),
+            ("Изоляция приложений", "Среда выполнения поддерживает ring 3"),
+            ("Подпись пакетов", "Проверка подписей недоступна"),
+            ("Обновления", "Служба обновлений недоступна"),
         ];
-        for (i, (title, sub, st, word)) in rows.iter().enumerate() {
+        for (i, (title, sub)) in rows.iter().enumerate() {
             let ry = g.y + 4.0 + i as f32 * 64.0;
             if i > 0 {
                 divider(&mut cx.ui, g, ry);
             }
             row_label(&mut cx.ui, g, ry, title, Some(sub));
-            status_word(&mut cx.ui, Rect::new(g.right() - 220.0, ry, 204.0, 64.0), *st, word);
         }
     }
 
@@ -393,19 +381,11 @@ impl SettingsApp {
         group(&mut cx.ui, g);
         let av = Rect::new(g.x + 20.0, g.y + 20.0, 56.0, 56.0);
         cx.ui.p.rect(av, 28.0, Paint::linear(145.0, t.amb_cyan, t.amb_indigo));
-        cx.ui.p.text_in(av, &text::TITLE_MD, "ОР", Color::WHITE, 0.5);
-        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 26.0), &text::TITLE_MD, "Пользователь Orbita", t.ink);
-        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 52.0), &text::MONO_SM, "orbita@node · /home/user", t.ink_muted);
-        let mut tx = a.x;
-        for tag in ["Администратор", "Разработчик", "Тёмная тема"] {
-            tx += cx.ui.tag(Vec2::new(tx, g.bottom() + 16.0), tag) + 8.0;
-        }
-        let mut c1 = true;
-        let mut c2 = false;
-        cx.ui.checkbox(cx.id("c1"), Vec2::new(a.x, g.bottom() + 56.0), "Входить автоматически", &mut c1);
-        cx.ui.checkbox(cx.id("c2"), Vec2::new(a.x, g.bottom() + 86.0), "Синхронизировать настройки", &mut c2);
-        cx.ui.radio(cx.id("r1"), Vec2::new(a.x + 300.0, g.bottom() + 56.0), "Локальный профиль", true);
-        cx.ui.radio(cx.id("r2"), Vec2::new(a.x + 300.0, g.bottom() + 86.0), "Сетевой профиль", false);
+        cx.ui.icon(Icon::IUser, av.center_box(28.0, 28.0), Color::WHITE);
+        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 26.0), &text::TITLE_MD, "Имя узла", t.ink);
+        let info = cx.sys.info();
+        let hostname = if info.hostname.is_empty() { "Не задано" } else { &info.hostname };
+        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 52.0), &text::MONO_SM, hostname, t.ink_muted);
     }
 }
 

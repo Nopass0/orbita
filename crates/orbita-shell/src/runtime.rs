@@ -51,6 +51,7 @@ pub struct ShellEnvironment {
     vars: BTreeMap<String, String>,
     functions: BTreeMap<String, String>,
     last_status: u32,
+    pub(crate) script_nesting: usize,
     system: ShellSystemInfo,
     active_app: String,
 }
@@ -72,6 +73,7 @@ impl ShellEnvironment {
             vars,
             functions: BTreeMap::new(),
             last_status: 0,
+            script_nesting: 0,
             system,
             active_app: String::from("terminal"),
         }
@@ -105,6 +107,10 @@ impl ShellEnvironment {
 
     pub fn set_var(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.vars.insert(name.into(), value.into());
+    }
+
+    pub(crate) fn unset_var(&mut self, name: &str) {
+        self.vars.remove(name);
     }
 
     pub fn vars(&self) -> &BTreeMap<String, String> {
@@ -235,7 +241,7 @@ impl ShellRuntime {
         script: &ShellScript,
         depth: u32,
     ) {
-        for pipeline in &script.pipelines {
+        'pipelines: for pipeline in &script.pipelines {
             // `&&` / `||` statement chaining (scripting language).
             match pipeline.connector {
                 crate::command::Connector::And if env.last_status != 0 => continue,
@@ -246,17 +252,24 @@ impl ShellRuntime {
             let last_index = pipeline.commands.len().saturating_sub(1);
             for (index, command) in pipeline.commands.iter().enumerate() {
                 let final_stage = index == last_index;
+                let outputs: Vec<_> = command.redirects.iter()
+                    .filter(|redirect| redirect.kind != RedirectKind::Input)
+                    .map(|redirect| {
+                        let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
+                        (redirect.kind, path)
+                    })
+                    .collect();
                 let result = self.execute_command_at_depth(env, fs, host, command, &stdin, depth);
                 env.last_status = result.status;
 
-                if let Err(message) = apply_redirections(env, fs, command, &result.stdout) {
+                if let Err(message) = apply_redirections(fs, &outputs, &result.stdout) {
                     output.write_line(&message);
                     output.set_status("redirection failed");
                     env.last_status = 1;
-                    return;
+                    continue 'pipelines;
                 }
 
-                if final_stage && !has_stdout_redirect(command) {
+                if final_stage && outputs.is_empty() {
                     if result.clear_screen {
                         output.clear();
                     }
@@ -264,7 +277,11 @@ impl ShellRuntime {
                     output.set_status(result.status_text.as_deref().unwrap_or("ok"));
                 }
 
-                stdin = result.stdout;
+                stdin = if outputs.is_empty() {
+                    result.stdout
+                } else {
+                    String::new()
+                };
             }
         }
     }
@@ -321,7 +338,7 @@ impl ShellRuntime {
             "mv" => command_mv(env, fs, &args),
             "cp" => command_cp(env, fs, &args),
             "df" => command_df(fs),
-            "echo" => CommandResult::ok(args.join(" "), Some(String::from("ok"))),
+            "echo" => CommandResult::ok(format!("{}\n", args.join(" ")), Some(String::from("ok"))),
             "history" => CommandResult::ok(env.history().join("\n"), Some(String::from("ok"))),
             "uname" => CommandResult::ok(env.system.uname.clone(), Some(String::from("ok"))),
             "meminfo" => command_meminfo(env, fs),
@@ -361,13 +378,10 @@ impl ShellRuntime {
             }
             "source" | "." | "sh" | "bash" => command_source(self, env, fs, host, &args),
             other => {
-                // Script execution by path (like Linux `./script.sh`):
-                // any command naming an existing file runs it as a script.
-                if let Some(path) = script_by_path(env, fs, other) {
-                    return command_source(self, env, fs, host, &[path]);
-                }
-                if let Some(result) = command_path_dispatch(env, fs, other, &args, &stdin) {
-                    result
+                if let Some(body) = env.function(other).map(str::to_string) {
+                    command_script(self, env, fs, host, &body, &args)
+                } else if other.contains('/') {
+                    command_source_path(self, env, fs, host, other, &args)
                 } else {
                     CommandResult::err(
                         &format!("unknown command: {other}"),
@@ -516,6 +530,9 @@ fn command_touch(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
         return CommandResult::err("touch: missing path", Some(String::from("touch failed")));
     };
     let resolved = resolve_path(env.cwd(), path);
+    if fs.read_file_path(&resolved).is_ok() {
+        return CommandResult::ok(String::new(), Some(String::from("ok")));
+    }
     match fs.create_file_path(&resolved, b"") {
         Ok(()) => CommandResult::ok(format!("created {resolved}"), Some(String::from("ok"))),
         Err(err) => CommandResult::err(
@@ -839,30 +856,49 @@ fn command_source(
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
-) -> CommandResult {    let Some(path) = args.first() else {
+) -> CommandResult {
+    let Some((path, params)) = args.split_first() else {
         return CommandResult::err("source: missing path", Some(String::from("source failed")));
     };
+    command_source_path(runtime, env, fs, host, path, params)
+}
+
+fn command_source_path(
+    runtime: &ShellRuntime,
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    path: &str,
+    params: &[String],
+) -> CommandResult {
     let resolved = resolve_path(env.cwd(), path);
     match fs.read_file_path(&resolved) {
-        Ok(bytes) => {
-            let script = String::from_utf8_lossy(&bytes).to_string();
-            let mut buffer = CapturedOutput::default();
-            let status = crate::interp::run_script(runtime, env, fs, &mut buffer, host, &script, 0);
-            CommandResult {
-                stdout: buffer.text,
-                status,
-                status_text: Some(if buffer.failed || status != 0 {
-                    String::from("script failed")
-                } else {
-                    String::from("ok")
-                }),
-                clear_screen: buffer.clear,
-            }
-        }
+        Ok(bytes) => match core::str::from_utf8(&bytes) {
+            Ok(script) => command_script(runtime, env, fs, host, script, params),
+            Err(_) => CommandResult::err("source: expected UTF-8 script", Some(String::from("source failed"))),
+        },
         Err(err) => CommandResult::err(
             &format!("source: {:?}", err),
             Some(String::from("source failed")),
         ),
+    }
+}
+
+fn command_script(
+    runtime: &ShellRuntime,
+    env: &mut ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    script: &str,
+    params: &[String],
+) -> CommandResult {
+    let mut buffer = CapturedOutput::default();
+    let status = crate::interp::run_invocation(runtime, env, fs, &mut buffer, host, script, params);
+    CommandResult {
+        stdout: buffer.text,
+        status,
+        status_text: Some(String::from(if status != 0 { "script failed" } else { "ok" })),
+        clear_screen: buffer.clear,
     }
 }
 
@@ -932,16 +968,6 @@ pub(crate) fn eval_test(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[S
     }
 }
 
-/// If `name` names an existing file (relative, `./x.sh` or absolute),
-/// return the resolved path — scripts run like Linux `./script.sh`.
-pub(crate) fn script_by_path(env: &ShellEnvironment, fs: &mut MemoryVolume, name: &str) -> Option<String> {
-    if !name.starts_with("./") && !name.starts_with('/') && !name.starts_with("../") {
-        return None;
-    }
-    let path = resolve_path(env.cwd(), name);
-    fs.read_file_path(&path).is_ok().then_some(path)
-}
-
 fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
     if args.is_empty() {
         return CommandResult::err("which: missing command name", Some(String::from("which failed")));
@@ -976,19 +1002,6 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
     } else {
         CommandResult::ok(out.join("\n"), Some(String::from("ok")))
     }
-}
-
-fn command_path_dispatch(
-    _env: &ShellEnvironment,
-    _fs: &mut MemoryVolume,
-    command: &str,
-    _args: &[String],
-    _stdin: &str,
-) -> Option<CommandResult> {
-    // Real native application execution is provided by the kernel process
-    // loader (`run <name>`); the shell itself no longer fakes interpreters.
-    let _ = command;
-    None
 }
 
 /// Names of every builtin command, used by `which`/`type`.
@@ -1278,20 +1291,15 @@ fn command_netcfg(fs: &mut MemoryVolume) -> CommandResult {
 struct CapturedOutput {
     text: String,
     clear: bool,
-    failed: bool,
 }
 
 impl ShellOutput for CapturedOutput {
     fn write_line(&mut self, line: &str) {
-        if !self.text.is_empty() {
-            self.text.push('\n');
-        }
         self.text.push_str(line);
+        self.text.push('\n');
     }
 
-    fn set_status(&mut self, status: &str) {
-        self.failed = status.contains("failed") || status.contains("error") || status == "false";
-    }
+    fn set_status(&mut self, _status: &str) {}
 
     fn clear(&mut self) {
         self.clear = true;
@@ -1299,31 +1307,22 @@ impl ShellOutput for CapturedOutput {
     }
 }
 
-fn has_stdout_redirect(command: &SimpleCommand) -> bool {
-    command
-        .redirects
-        .iter()
-        .any(|redirect| matches!(redirect.kind, RedirectKind::Output | RedirectKind::Append))
-}
-
 fn apply_redirections(
-    env: &ShellEnvironment,
     fs: &mut MemoryVolume,
-    command: &SimpleCommand,
+    outputs: &[(RedirectKind, String)],
     stdout: &str,
 ) -> Result<(), String> {
-    for redirect in &command.redirects {
-        let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
-        match redirect.kind {
+    for (kind, path) in outputs {
+        match kind {
             RedirectKind::Input => {}
             RedirectKind::Output => {
-                fs.create_file_path(&path, stdout.as_bytes())
+                fs.create_file_path(path, stdout.as_bytes())
                     .map_err(|err| format!("redirect > {:?}: {:?}", path, err))?;
             }
             RedirectKind::Append => {
-                let mut bytes = fs.read_file_path(&path).unwrap_or_default();
+                let mut bytes = fs.read_file_path(path).unwrap_or_default();
                 bytes.extend_from_slice(stdout.as_bytes());
-                fs.create_file_path(&path, &bytes)
+                fs.create_file_path(path, &bytes)
                     .map_err(|err| format!("redirect >> {:?}: {:?}", path, err))?;
             }
         }

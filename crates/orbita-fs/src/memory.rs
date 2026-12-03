@@ -79,6 +79,7 @@ pub struct MemoryVolume {
     superblock: Superblock,
     next_inode: u64,
     next_handle: u64,
+    revision: u64,
     nodes: BTreeMap<InodeId, MemoryNode>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
 }
@@ -139,9 +140,15 @@ impl MemoryVolume {
             },
             next_inode: 2,
             next_handle: 1,
+            revision: 0,
             nodes,
             handles: BTreeMap::new(),
         }
+    }
+
+    /// Changes when the volume's file bytes or directory entries change.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
@@ -457,6 +464,7 @@ impl FilesystemVolume for MemoryVolume {
 
         let handle = FileHandle(self.handle_for_inode(inode));
         let metadata = self.node(inode)?.metadata;
+        self.revision = self.revision.wrapping_add(1);
         Ok(OpenFileHandle {
             handle,
             inode,
@@ -494,6 +502,7 @@ impl FilesystemVolume for MemoryVolume {
 
         let handle = DirectoryHandle(self.handle_for_inode(inode));
         let metadata = self.node(inode)?.metadata;
+        self.revision = self.revision.wrapping_add(1);
         Ok(OpenDirectoryHandle {
             handle,
             inode,
@@ -539,6 +548,7 @@ impl FilesystemVolume for MemoryVolume {
             if let MemoryNodeData::File(data) = &mut node.data {
                 data.clear();
                 Self::update_file_blocks(node, block_size);
+                self.revision = self.revision.wrapping_add(1);
             }
         }
 
@@ -668,6 +678,7 @@ impl FilesystemVolume for MemoryVolume {
         }
         data[offset..offset + src.len()].copy_from_slice(src);
         Self::update_file_blocks(node, block_size);
+        self.revision = self.revision.wrapping_add(1);
         Ok(WriteResult {
             bytes_written: src.len(),
             grew,
@@ -683,6 +694,7 @@ impl FilesystemVolume for MemoryVolume {
         };
         data.resize(size as usize, 0);
         Self::update_file_blocks(node, block_size);
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -704,6 +716,7 @@ impl FilesystemVolume for MemoryVolume {
             MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
         }
         self.nodes.remove(&child_inode);
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -740,6 +753,7 @@ impl FilesystemVolume for MemoryVolume {
 
         let moved = self.node_mut(moved_inode)?;
         moved.parent = Some(new_parent_inode);
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 

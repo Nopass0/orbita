@@ -43,7 +43,7 @@ pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
         ),
         None => {
             let s = uptime as u64;
-            format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+            format!("Работает {:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
         }
     }
 }
@@ -290,20 +290,13 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.p.rect(Rect::new(bell.right() - 13.0, bell.y + 3.0, 7.0, 7.0), 3.5, Paint::Solid(t.accent_text));
     }
     rx = bell.x - 2.0;
-    let bat_text = "87%";
-    let bw = 18.0 + 8.0 + d.ui.p.measure(&text::LABEL_MD, bat_text) + 20.0;
-    let bat = Rect::new(rx - bw, cy, bw, 30.0);
-    chip(d, id("tb-bat"), bat, false);
-    d.ui.icon(Icon::IBattery, Rect::new(bat.x + 10.0, bat.y + 6.0, 18.0, 18.0), t.ink);
-    d.ui.p.text_in(Rect::new(bat.x + 36.0, bat.y, bw - 36.0, 30.0), &text::LABEL_MD, bat_text, t.ink, 0.0);
-    rx = bat.x - 2.0;
-    for (n, icon) in [(1u64, Icon::IVolume), (2, Icon::IWifi)] {
+    if let Some(link_up) = d.sys.wired_link() {
         let r = Rect::new(rx - 38.0, cy, 38.0, 30.0);
-        if chip(d, id2(id("tb-tray"), n), r, false).clicked {
+        if chip(d, id("tb-net"), r, false).clicked {
             d.center_open = !d.center_open;
         }
-        let c = if n == 2 && !d.settings.wifi { t.ink_faint } else { t.ink };
-        d.ui.icon(icon, r.center_box(18.0, 18.0), c);
+        let c = if link_up { t.ink } else { t.ink_faint };
+        d.ui.icon(Icon::IGlobe, r.center_box(18.0, 18.0), c);
         rx = r.x - 2.0;
     }
     // Счётчик FPS (моноширинный, как числа в дизайн-системе).
@@ -314,7 +307,7 @@ pub fn topbar(d: &mut Desktop) {
         if chip(d, id("tb-fps"), r, false).clicked {
             d.open(AppKind::Monitor, None);
         }
-        let good = d.stats.fps >= 160.0 || d.stats.fps == 0.0;
+        let good = d.stats.fps > 0.0;
         let c = if good { t.success } else { t.warning };
         d.ui.p.rect(Rect::new(r.x + 9.0, r.y + 12.0, 6.0, 6.0), 3.0, Paint::Solid(c));
         d.ui.p.text_in(Rect::new(r.x + 18.0, r.y, w - 18.0, 30.0), &text::MONO_SM, &s, t.ink_muted, 0.0);
@@ -507,15 +500,20 @@ fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
         _ => Paint::Linear { angle: 145.0, c0: t.amb_amber, c1: t.amb_rose, c2: t.amb_indigo, mid: 0.6 },
     };
     let rad = r.w * 0.3;
-    d.ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
+    if !d.software {
+        d.ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
+    }
     d.ui.p.rect(r, rad, paint);
-    d.ui.p.noise(r, rad, 0.14);
     let g = r.w * 0.5;
     d.ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
 }
 
-/// Лаунчер на весь экран: размытый фон, поиск-капсула, сетка 6×2.
+/// Лаунчер с поиском и сеткой приложений.
 pub fn launcher(d: &mut Desktop) {
+    let sid = id("launcher-search");
+    if !d.launcher.open && d.ui.focus == Some(sid) {
+        d.ui.focus = None;
+    }
     let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, motion::BASE + 0.06, Ease::Out);
     if k < 0.003 {
         return;
@@ -524,33 +522,42 @@ pub fn launcher(d: &mut Desktop) {
     let t = d.ui.theme;
     d.ui.layer(50_000, screen);
     d.ui.p.push_opacity(k);
-    d.ui.p.backdrop(screen, 0.0, blur::XL * math::max(d.ui.look.blur, 0.4), 1.5);
-    let dim = match t.mode {
-        ThemeMode::Dark => Color::hex(0x0b0f1c99),
-        ThemeMode::Light => Color::hex(0xffffff59),
-    };
-    d.ui.p.rect(screen, 0.0, Paint::Solid(dim));
-    d.ui.p.noise(screen, 0.0, 0.05);
-    d.ui.p.push_transform(screen.center(), 1.04 - 0.04 * k, Vec2::ZERO);
 
-    // Поиск.
-    let sw = 420.0;
-    let sr = Rect::new((screen.w - sw) * 0.5, TOPBAR_H + 40.0, sw, 42.0);
-    let sid = id("launcher-search");
+    let cols = 4;
+    let rows = LAUNCH.len().div_ceil(cols);
+    let cell_w = math::min(132.0, (screen.w - 64.0) / cols as f32);
+    let cell_h = math::clamp((screen.h - TOPBAR_H - 126.0) / rows as f32, 66.0, 96.0);
+    let panel_w = cols as f32 * cell_w + 32.0;
+    let panel_h = rows as f32 * cell_h + 82.0;
+    let panel = Rect::new((screen.w - panel_w) * 0.5, TOPBAR_H + 12.0, panel_w, panel_h);
+    if d.software {
+        // Программный путь повреждает только панель и не обрабатывает
+        // каждый пиксель экрана при изменении прозрачности лаунчера.
+        let fill = t.surface_sunken.mix(t.accent_deep, 0.20);
+        d.ui.p.rect_ex(panel, Radii::all(radius::XL), Paint::Solid(fill), 1.0, t.stroke_subtle);
+    } else {
+        d.ui.p.backdrop(screen, 0.0, blur::XL * d.ui.look.blur, 1.5);
+        let dim = match t.mode {
+            ThemeMode::Dark => Color::hex(0x0b0f1c99),
+            ThemeMode::Light => Color::hex(0xffffff59),
+        };
+        d.ui.p.rect(screen, 0.0, Paint::Solid(dim));
+    }
+
+    let sw = math::min(420.0, panel.w - 32.0);
+    let sr = Rect::new((screen.w - sw) * 0.5, panel.y + 16.0, sw, 42.0);
     d.ui.p.rect(sr, radius::PILL, Paint::Solid(t.glass_fill_strong));
     d.ui.p.stroke_rect(sr, radius::PILL, 1.0, t.stroke_subtle);
     let mut search = core::mem::take(&mut d.launcher.search);
-    d.ui.focus = Some(sid);
-    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search, "Поиск приложений и файлов", Some(Icon::ISearch));
+    if d.launcher.open {
+        d.ui.focus = Some(sid);
+    }
+    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search, "Поиск приложений", Some(Icon::ISearch));
     let q = search.text.to_lowercase();
     d.launcher.search = search;
 
-    // Сетка 6×2.
-    let cols = 6usize;
-    let cell_w = 128.0;
-    let cell_h = 120.0;
-    let gx = (screen.w - cols as f32 * cell_w) * 0.5;
-    let gy = sr.bottom() + 56.0;
+    let gx = panel.x + 16.0;
+    let gy = sr.bottom() + 12.0;
     let mut launched: Option<(AppKind, Option<&'static str>)> = None;
     let mut shown = 0usize;
     let mut first: Option<(AppKind, Option<&'static str>)> = None;
@@ -574,12 +581,13 @@ pub fn launcher(d: &mut Desktop) {
         if h > 0.01 {
             d.ui.p.rect_ex(cell, Radii::all(radius::LG), Paint::Solid(t.glass_fill_accent.fade(h)), 1.5, t.accent_line.fade(h));
         }
-        let ir = Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0);
+        let icon_size = math::min(48.0, cell.h - 23.0);
+        let ir = Rect::new(cell.center().x - icon_size * 0.5, cell.y + 4.0, icon_size, icon_size);
         launch_icon(d, e, ir);
-        let lr = Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0);
+        let lr = Rect::new(cell.x, ir.bottom() + 3.0, cell.w, 18.0);
         d.ui.p.text_in(lr, &text::LABEL_SM, e.title, t.ink, 0.5);
         d.ui.p.pop_transform();
-        if r.clicked {
+        if d.launcher.open && r.clicked {
             launched = Some((e.kind, e.arg));
         }
         if r.hovered {
@@ -590,22 +598,12 @@ pub fn launcher(d: &mut Desktop) {
         let r = Rect::new(0.0, gy + 40.0, screen.w, 24.0);
         d.ui.p.text_in(r, &text::BODY_LG, "Ничего не найдено", t.ink_muted, 0.5);
     }
-    if resp.clicked {
+    if d.launcher.open && resp.clicked {
         launched = first;
     }
-    // Индикатор страниц.
-    let py = gy + 2.0 * cell_h + 24.0;
-    for i in 0..3 {
-        let w = if i == 0 { 18.0 } else { 6.0 };
-        let x = screen.w * 0.5 - 22.0 + i as f32 * 14.0 + if i > 0 { 12.0 } else { 0.0 };
-        let c = if i == 0 { t.ink } else { t.ink_faint };
-        d.ui.p.rect(Rect::new(x, py, w, 6.0), 3.0, Paint::Solid(c));
-    }
-    d.ui.p.pop_transform();
     d.ui.p.pop_opacity();
-    // Клик мимо иконок закрывает лаунчер.
-    let bg = d.ui.interact(id("launcher-bg"), screen);
-    if bg.clicked && d.ui.hot == Some(id("launcher-bg")) {
+    // Внутри панели пустое место не закрывает лаунчер.
+    if d.launcher.open && !panel.contains(d.ui.mouse) && d.ui.interact(id("launcher-bg"), screen).clicked {
         d.launcher.open = false;
     }
     if let Some((kind, arg)) = launched {
@@ -617,7 +615,7 @@ pub fn launcher(d: &mut Desktop) {
 
 // ------------------------------------------------------------------ центр управления
 
-/// Центр управления `ob-center`: быстрые настройки, громкость, уведомления.
+/// Центр управления `ob-center`: быстрые настройки, сеть и уведомления.
 pub fn control_center(d: &mut Desktop) {
     let k = d.ui.anim(id("center"), if d.center_open { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
     if k < 0.003 {
@@ -627,7 +625,7 @@ pub fn control_center(d: &mut Desktop) {
     let t = d.ui.theme;
     let w = 340.0;
     let list_n = d.notices.len().min(4);
-    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
+    let h = 16.0 + 40.0 + 120.0 + list_n as f32 * 72.0 + if list_n == 0 { 40.0 } else { 0.0 } + 12.0;
     let r = Rect::new(screen.w - w - 12.0, TOPBAR_H + 10.0, w, h);
     d.ui.layer(60_000, r);
     d.ui.p.push_opacity(k);
@@ -650,10 +648,11 @@ pub fn control_center(d: &mut Desktop) {
     // Плитки 2×2.
     let tw = (inner.w - 8.0) * 0.5;
     let dark = d.settings.mode == ThemeMode::Dark;
+    let net = d.sys.wired_network();
     let tiles: [(Icon, &str, &str, bool); 4] = [
-        (Icon::IWifi, "Wi‑Fi", if d.settings.wifi { "orbita-net" } else { "Выкл" }, d.settings.wifi),
+        (Icon::IGlobe, "Сеть", net.as_ref().map_or("Нет адаптера", |net| net.status()), net.as_ref().is_some_and(|net| net.link_up)),
         (Icon::IBell, "Не беспокоить", if d.settings.dnd { "Вкл" } else { "Выкл" }, d.settings.dnd),
-        (Icon::ILock, "Защита", "Активна", true),
+        (Icon::ILock, "Безопасность", "Настройки", false),
         (Icon::IDisplay, "Тема", if dark { "Тёмная" } else { "Светлая" }, false),
     ];
     for (i, (icon, title, sub, on)) in tiles.iter().enumerate() {
@@ -669,10 +668,13 @@ pub fn control_center(d: &mut Desktop) {
         let st = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans500, size: 13.0, line: 16.0, tracking: 0.0 };
         d.ui.p.text(Vec2::new(tr.x + 40.0, tr.y + 9.0), &st, title, fg);
         let sm = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans400, size: 11.0, line: 14.0, tracking: 0.0 };
-        d.ui.p.text(Vec2::new(tr.x + 40.0, tr.y + 27.0), &sm, sub, t.ink_muted.mix(t.on_accent, s));
+        d.ui.p.text_in(Rect::new(tr.x + 40.0, tr.y + 27.0, tr.w - 48.0, 14.0), &sm, sub, t.ink_muted.mix(t.on_accent, s), 0.0);
         if resp.clicked {
             match i {
-                0 => d.settings.wifi = !d.settings.wifi,
+                0 => {
+                    d.open(AppKind::Settings, Some("network"));
+                    d.center_open = false;
+                }
                 1 => d.settings.dnd = !d.settings.dnd,
                 2 => {
                     d.open(AppKind::Settings, Some("security"));
@@ -682,12 +684,6 @@ pub fn control_center(d: &mut Desktop) {
         }
     }
     y += 120.0;
-    // Громкость.
-    d.ui.icon(Icon::IVolume, Rect::new(inner.x, y + 5.0, 18.0, 18.0), t.ink_muted);
-    let mut vol = d.settings.volume;
-    d.ui.slider(id("center-vol"), Rect::new(inner.x + 30.0, y + 4.0, inner.w - 34.0, 20.0), &mut vol);
-    d.settings.volume = vol;
-    y += 40.0;
     // Уведомления.
     if d.notices.is_empty() {
         d.ui.p.text_in(Rect::new(inner.x, y, inner.w, 32.0), &text::BODY_SM, "Новых уведомлений нет", t.ink_muted, 0.5);

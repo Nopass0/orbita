@@ -34,15 +34,14 @@ pub fn about_page(cx: &mut AppCx, a: Rect) {
     let theme = t;
     let logo = Rect::new(a.x, a.y + 4.0, 72.0, 72.0);
     cx.ui.p.icon(Icon::Logo, logo, t.ink, &theme, 1.0);
-    cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 10.0), &text::TITLE_LG, "Orbita OS", t.ink);
-    cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 44.0), &text::MONO_SM, "0.1.0 · x86_64 · no_std Rust", t.ink_muted);
     let info = cx.sys.info();
+    cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 18.0), &text::TITLE_LG, &info.os, t.ink);
     let rows = [
-        ("Система", info.os.clone()),
-        ("Платформа", info.machine.clone()),
-        ("Видеоадаптер", info.gpu.clone()),
-        ("Рендерер", info.renderer.clone()),
-        ("Память", info.memory.clone()),
+        ("Имя узла", info.hostname),
+        ("Платформа", info.machine),
+        ("Видеоадаптер", info.gpu),
+        ("Рендерер", info.renderer),
+        ("Память", info.memory),
         ("Сеть", cx.sys.network()),
     ];
     let g = Rect::new(a.x, a.y + 96.0, a.w, rows.len() as f32 * 44.0 + 8.0);

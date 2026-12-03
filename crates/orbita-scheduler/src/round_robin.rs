@@ -1,9 +1,8 @@
 //! Priority-aware round-robin scheduler.
 
-use alloc::collections::{BTreeMap, VecDeque};
-
 use crate::contract::{ScheduleDecision, Scheduler};
 use crate::priority::PriorityClass;
+use crate::runqueue::ReadyQueue;
 use orbita_threading::ThreadId;
 
 /// Simple scheduler that round-robins within each priority class.
@@ -11,27 +10,15 @@ use orbita_threading::ThreadId;
 /// The scheduler always prefers higher priority queues and rotates items
 /// within the selected queue to keep the policy fair.
 pub struct RoundRobinScheduler {
-    queues: BTreeMap<PriorityClass, VecDeque<ThreadId>>,
-    len: usize,
+    ready: ReadyQueue<ThreadId>,
 }
 
 impl RoundRobinScheduler {
     /// Create an empty scheduler.
     pub fn new() -> Self {
-        let mut queues = BTreeMap::new();
-        queues.insert(PriorityClass::Realtime, VecDeque::new());
-        queues.insert(PriorityClass::High, VecDeque::new());
-        queues.insert(PriorityClass::Normal, VecDeque::new());
-        queues.insert(PriorityClass::Low, VecDeque::new());
-        queues.insert(PriorityClass::Idle, VecDeque::new());
-
-        Self { queues, len: 0 }
-    }
-
-    fn queue_mut(&mut self, priority: PriorityClass) -> &mut VecDeque<ThreadId> {
-        self.queues
-            .get_mut(&priority)
-            .expect("priority queue must exist")
+        Self {
+            ready: ReadyQueue::new(),
+        }
     }
 }
 
@@ -43,28 +30,42 @@ impl Default for RoundRobinScheduler {
 
 impl Scheduler for RoundRobinScheduler {
     fn enqueue(&mut self, thread: ThreadId, priority: PriorityClass) {
-        self.queue_mut(priority).push_back(thread);
-        self.len += 1;
+        self.ready.push(thread, priority);
     }
 
     fn next(&mut self) -> ScheduleDecision {
-        for priority in [
-            PriorityClass::Realtime,
-            PriorityClass::High,
-            PriorityClass::Normal,
-            PriorityClass::Low,
-            PriorityClass::Idle,
-        ] {
-            if let Some(thread) = self.queue_mut(priority).pop_front() {
-                self.len -= 1;
-                return ScheduleDecision::run(thread);
-            }
-        }
-
-        ScheduleDecision::idle()
+        self.ready
+            .pop()
+            .map_or_else(ScheduleDecision::idle, ScheduleDecision::run)
     }
 
     fn len(&self) -> usize {
-        self.len
+        self.ready.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_policy_drains_all_priorities_and_preserves_fifo() {
+        let mut scheduler = RoundRobinScheduler::new();
+        for (id, priority) in [
+            (1, PriorityClass::Idle),
+            (2, PriorityClass::Normal),
+            (3, PriorityClass::Low),
+            (4, PriorityClass::Realtime),
+            (5, PriorityClass::High),
+            (6, PriorityClass::Normal),
+        ] {
+            scheduler.enqueue(ThreadId(id), priority);
+        }
+        assert_eq!(scheduler.len(), 6);
+        for id in [4, 5, 2, 6, 3, 1] {
+            assert_eq!(scheduler.next(), ScheduleDecision::run(ThreadId(id)));
+        }
+        assert!(scheduler.is_empty());
+        assert_eq!(scheduler.next(), ScheduleDecision::idle());
     }
 }

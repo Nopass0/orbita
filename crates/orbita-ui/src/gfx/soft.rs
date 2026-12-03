@@ -536,11 +536,15 @@ pub struct SoftRenderer {
     width: u32,
     height: u32,
     prev: HashMap<u64, (u32, Rect)>,
+    prev_order: Vec<u64>,
+    cur_order: Vec<u64>,
+    clear: u32,
     cache_key: u32,
     cache: Vec<u32>,
     blur: Vec<u32>,
     blur_w: u32,
     blur_h: u32,
+    half_res_wallpaper: bool,
     atlas_gen: u32,
     /// Принудительно перерисовать весь экран в следующем кадре.
     pub force_full: bool,
@@ -565,14 +569,27 @@ impl SoftRenderer {
             width,
             height,
             prev: HashMap::new(),
+            prev_order: Vec::new(),
+            cur_order: Vec::new(),
+            clear: 0,
             cache_key: 0,
             cache: Vec::new(),
             blur: Vec::new(),
             blur_w: 0,
             blur_h: 0,
+            half_res_wallpaper: false,
             atlas_gen: 0,
             force_full: true,
         }
+    }
+
+    /// Рендерер GOP с уменьшенным разрешением только для статичных обоев.
+    ///
+    /// Сглаживание и разрешение текста, окон и курсора остаются прежними.
+    pub fn with_half_res_wallpaper(width: u32, height: u32) -> Self {
+        let mut renderer = Self::new(width, height);
+        renderer.half_res_wallpaper = true;
+        renderer
     }
 
     /// Рисует кадр в буфер `target` (BGRA `0xAARRGGBB`, строка `stride` пикселей).
@@ -602,27 +619,48 @@ impl SoftRenderer {
     /// Возвращает `Vec<Rect>` в физических пикселях. Между вызовами сохраняйте
     /// пиксели вне этих областей или задайте `force_full` для нового буфера.
     /// Изменение размеров сбрасывает кэши; смена поколения атласа делает кадр
-    /// грязным, даже если список примитивов не поменялся.
+    /// грязным, даже если список примитивов не поменялся. Учитываются также
+    /// порядок наложения слоёв и смена цвета очистки или кэшированного фона.
     ///
     /// # Паника
     /// `target` должен вмещать `stride * frame.height` пикселей, а `stride`
     /// быть не меньше ширины кадра. Иначе запись за границей среза может вызвать панику.
     pub fn render(&mut self, frame: &Frame, atlas: &Atlas, target: &mut [u32], stride: usize) -> Vec<Rect> {
+        self.render_with_poll(frame, atlas, target, stride, || {})
+    }
+
+    /// Рисует как [Self::render] и периодически передаёт управление платформе
+    /// между небольшими полосами, чтобы опросить устройства ввода.
+    pub fn render_with_poll(
+        &mut self,
+        frame: &Frame,
+        atlas: &Atlas,
+        target: &mut [u32],
+        stride: usize,
+        mut poll: impl FnMut(),
+    ) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
+            let half_res_wallpaper = self.half_res_wallpaper;
             *self = SoftRenderer::new(frame.width, frame.height);
+            self.half_res_wallpaper = half_res_wallpaper;
         }
-        if atlas.generation != self.atlas_gen {
+        let atlas_changed = atlas.generation != self.atlas_gen;
+        if atlas_changed {
             self.atlas_gen = atlas.generation;
             self.force_full = true;
         }
         let screen = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let clear = pack(Px::premul(frame.clear));
+        let clear_changed = clear != self.clear;
+        self.clear = clear;
+        self.force_full |= clear_changed;
 
         // 1. Кэш статичного пакета (обои) + размытая копия для стекла.
         let mut cached_batch: Option<(usize, usize)> = None;
         for b in &frame.batches {
             if b.cache_key != 0 {
                 cached_batch = Some((b.start as usize, b.end as usize));
-                if b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
+                if b.cache_key != self.cache_key || clear_changed || atlas_changed {
                     self.build_cache(frame, atlas, b.start as usize, b.end as usize);
                     self.cache_key = b.cache_key;
                     self.force_full = true;
@@ -630,9 +668,15 @@ impl SoftRenderer {
                 break;
             }
         }
+        if cached_batch.is_none() && self.cache_key != 0 {
+            self.cache_key = 0;
+            self.blur.clear();
+            self.force_full = true;
+        }
 
-        // 2. Повреждения: инстансы, появившиеся или исчезнувшие с прошлого кадра.
+        // 2. Повреждения: изменение состава и порядка инстансов.
         let mut cur: HashMap<u64, (u32, Rect)> = HashMap::with_capacity(frame.instances.len());
+        self.cur_order.clear();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
                 if i >= s && i < e {
@@ -640,6 +684,7 @@ impl SoftRenderer {
                 }
             }
             let h = inst_hash(inst, &frame.segments);
+            self.cur_order.push(h);
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
             e.0 += 1;
         }
@@ -659,8 +704,25 @@ impl SoftRenderer {
                     _ => add_damage(&mut damage, *r),
                 }
             }
+            if self.prev_order != self.cur_order {
+                // Смена порядка влияет на смешивание даже при тех же
+                // инстансах. Сравниваем относительный порядок только тех,
+                // чьё количество не изменилось и чьи области ещё не отмечены.
+                let stable = |h: &&u64| {
+                    self.prev.get(*h).zip(cur.get(*h)).is_some_and(|(prev, next)| prev.0 == next.0)
+                };
+                let previous = self.prev_order.iter().filter(stable);
+                let current = self.cur_order.iter().filter(stable);
+                for (prev, next) in previous.zip(current) {
+                    if prev != next {
+                        add_damage(&mut damage, self.prev[prev].1);
+                        add_damage(&mut damage, cur[next].1);
+                    }
+                }
+            }
         }
         self.prev = cur;
+        core::mem::swap(&mut self.prev_order, &mut self.cur_order);
         self.force_full = false;
         if damage.is_empty() {
             return damage;
@@ -686,8 +748,7 @@ impl SoftRenderer {
                     target[row + x0 as usize..row + x1 as usize]
                         .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
                 } else {
-                    let c = pack(Px::premul(frame.clear));
-                    target[row + x0 as usize..row + x1 as usize].fill(c);
+                    target[row + x0 as usize..row + x1 as usize].fill(clear);
                 }
             }
             for (i, inst) in frame.instances.iter().enumerate() {
@@ -700,7 +761,17 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd);
+                poll();
+                if inst.params[0] as u32 == Kind::Path as u32 || b.h < 32.0 {
+                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd);
+                    continue;
+                }
+                let bottom = b.bottom() as usize;
+                for y in (b.y as usize..bottom).step_by(32) {
+                    let strip = Rect::new(b.x, y as f32, b.w, (bottom - y).min(32) as f32);
+                    draw_instance(inst, &frame.segments, atlas, strip, target, stride, &bd);
+                    poll();
+                }
             }
         }
         damage
@@ -713,16 +784,34 @@ impl SoftRenderer {
     /// Пример: при смене ключа обоев `render` вызывает этот метод для нового пакета.
     fn build_cache(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
         let (w, h) = (self.width, self.height);
-        self.cache = vec![pack(Px::premul(frame.clear)); (w * h) as usize];
+        let instances = &frame.instances[start..end];
+        let half_res = self.half_res_wallpaper && w > 0 && h > 0 && instances.iter().all(|inst| {
+            let kind = inst.params[0] as u32;
+            kind == Kind::Rect as u32 || kind == Kind::Path as u32 || kind == Kind::Noise as u32
+        });
+        let (rw, rh) = if half_res { (w.div_ceil(2), h.div_ceil(2)) } else { (w, h) };
+        let bg = pack(Px::premul(frame.clear));
+        let mut raster = vec![bg; (rw * rh) as usize];
         let none = |_: f32, _: f32| Px::default();
-        let full = Rect::new(0.0, 0.0, w as f32, h as f32);
-        for inst in &frame.instances[start..end] {
+        let full = Rect::new(0.0, 0.0, rw as f32, rh as f32);
+        for source in instances {
+            let scaled;
+            let inst = if half_res {
+                scaled = half_scale_wallpaper_instance(*source, w, h);
+                &scaled
+            } else {
+                source
+            };
             let b = inst_bounds(inst).intersect(&full);
             if !b.is_empty() {
-                let b = snap_out(b);
-                draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none);
+                draw_instance(inst, &frame.segments, atlas, snap_out(b), &mut raster, rw as usize, &none);
             }
         }
+        self.cache = if half_res {
+            upscale_wallpaper(&raster, rw as usize, w as usize, h as usize)
+        } else {
+            raster
+        };
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
         // (≈ гауссиан σ≈20px на исходном разрешении).
         let bw = (w / BLUR_DOWN).max(1);
@@ -754,6 +843,73 @@ impl SoftRenderer {
         self.blur_w = bw;
         self.blur_h = bh;
     }
+}
+
+// Обои состоят из фигур, линий и шума. Координаты отрезков остаются
+// локальными: масштабируется только преобразование пути в пиксели.
+fn half_scale_wallpaper_instance(mut inst: Instance, width: u32, height: u32) -> Instance {
+    inst.rect = inst.rect.map(|v| v * 0.5);
+    inst.radii = inst.radii.map(|v| v * 0.5);
+    inst.clip = inst.clip.map(|v| v * 0.5);
+    // Нечётный край попадает в последний полупиксель уменьшенной
+    // поверхности. Дорисовываем заливку до края, иначе появится шов.
+    for (axis, size) in [width, height].into_iter().enumerate() {
+        let edge = size as f32 * 0.5;
+        let limit = size.div_ceil(2) as f32;
+        if inst.clip[axis + 2] == edge {
+            inst.clip[axis + 2] = limit;
+        }
+        if inst.params[0] as u32 != Kind::Path as u32 && inst.rect[axis] + inst.rect[axis + 2] == edge {
+            inst.rect[axis + 2] = limit - inst.rect[axis];
+        }
+    }
+    inst.extra[0] *= 0.5;
+    inst.extra[2] *= 0.5;
+    inst.extra[3] *= 0.5;
+    inst.params[1] *= 0.5;
+    if inst.params[0] as u32 == Kind::Path as u32 {
+        for v in &mut inst.uv[..3] {
+            *v *= 0.5;
+        }
+    }
+    if inst.grad0[0] != 0.0 {
+        inst.grad0[1] *= 0.5;
+        inst.grad0[2] *= 0.5;
+        inst.grad1[0] *= 0.5;
+        inst.grad1[1] *= 0.5;
+    }
+    inst
+}
+
+// Интерполяция между соседями по каждой оси, без переноса между байтами BGRA.
+// Последний пиксель каждой строки/столбца повторяется на границе.
+fn upscale_wallpaper(src: &[u32], pitch: usize, w: usize, h: usize) -> Vec<u32> {
+    fn average(a: u32, b: u32) -> u32 {
+        (a & b) + (((a ^ b) & 0xfefe_fefe) >> 1)
+    }
+
+    let mut out = vec![0; w * h];
+    let rows = src.len() / pitch;
+    for (y, pair) in out.chunks_mut(w * 2).enumerate() {
+        let upper = &src[y * pitch..][..pitch];
+        let lower = &src[y.saturating_add(1).min(rows - 1) * pitch..][..pitch];
+        let (even, odd) = pair.split_at_mut(w);
+        for (x, pixels) in even.chunks_mut(2).enumerate() {
+            let next = (x + 1).min(pitch - 1);
+            pixels[0] = upper[x];
+            if let Some(p) = pixels.get_mut(1) {
+                *p = average(upper[x], upper[next]);
+            }
+        }
+        for (x, pixels) in odd.chunks_mut(2).enumerate() {
+            let next = (x + 1).min(pitch - 1);
+            pixels[0] = average(upper[x], lower[x]);
+            if let Some(p) = pixels.get_mut(1) {
+                *p = average(even[x * 2 + 1], average(lower[x], lower[next]));
+            }
+        }
+    }
+    out
 }
 
 /// Растеризует диапазон инстансов `[start, end)` кадра в буфер `w×h`
@@ -1167,6 +1323,36 @@ mod tests {
     use crate::geom::Radii;
 
     #[test]
+    fn half_resolution_wallpaper_keeps_odd_edges_and_native_foreground() {
+        let mut painter = Painter::new();
+        painter.begin_frame(7, 5, 1.0, Color::BLACK);
+        painter.begin_cached(1);
+        let blue = Color::rgb_hex(0x234567);
+        painter.rect(Rect::new(0.0, 0.0, 7.0, 5.0), 0.0, Paint::Solid(blue));
+        painter.end_cached();
+        painter.rect(Rect::new(3.0, 3.0, 1.0, 1.0), 0.0, Paint::Solid(Color::WHITE));
+        painter.end_frame();
+        let mut renderer = SoftRenderer::with_half_res_wallpaper(7, 5);
+        let mut pixels = [0; 35];
+        renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 7);
+        for (index, pixel) in pixels.iter().enumerate() {
+            let expected = if index == 24 { 0xffff_ffff } else { blue.to_bgra_u32() };
+            assert_eq!(*pixel, expected, "pixel {index}");
+        }
+        assert!(renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 7).is_empty());
+    }
+
+    #[test]
+    fn upscale_interpolates_channels_without_carry() {
+        let points = [0xff_ff_01_00, 0xff_00_00_ff, 0xff_00_ff_ff, 0xff_00_00_00];
+        let pixels = upscale_wallpaper(&points, 2, 3, 3);
+        assert_eq!(pixels[0], points[0]);
+        assert_eq!(pixels[1], 0xff_7f_00_7f);
+        assert_eq!(pixels[3], 0xff_7f_80_7f);
+        assert_eq!(pixels[8], points[3]);
+    }
+
+    #[test]
     fn path_hash_includes_segments_after_the_eighth() {
         let mut inst = Instance::default();
         inst.params[0] = Kind::Path as u32 as f32;
@@ -1326,6 +1512,64 @@ mod tests {
                 let area: f32 = dmg.iter().map(|r| r.w * r.h).sum();
                 assert!(area < 1000.0, "перерисовано слишком много: {area}");
             }
+        }
+    }
+
+    #[test]
+    fn damage_tracks_reordered_layers_with_unchanged_geometry() {
+        const SIZE: usize = 64;
+        let mut renderer = SoftRenderer::new(SIZE as u32, SIZE as u32);
+        let mut painter = Painter::new();
+        let mut pixels = [0; SIZE * SIZE];
+        let layers = [
+            (Rect::new(4.0, 4.0, 16.0, 16.0), Color::hex(0xff000099)),
+            (Rect::new(8.0, 8.0, 16.0, 16.0), Color::hex(0x0000ff99)),
+        ];
+        let mut previous = 0;
+        for order in [[0, 1], [1, 0], [1, 0]] {
+            painter.begin_frame(SIZE as u32, SIZE as u32, 1.0, Color::BLACK);
+            for index in order {
+                let (rect, color) = layers[index];
+                painter.rect(rect, 0.0, Paint::Solid(color));
+            }
+            painter.end_frame();
+            let damage = renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, SIZE);
+            let overlap = pixels[10 * SIZE + 10];
+            assert_eq!(damage.is_empty(), overlap == previous);
+            previous = overlap;
+            let mut full = SoftRenderer::new(SIZE as u32, SIZE as u32);
+            let mut expected = [0; SIZE * SIZE];
+            full.render(painter.frame(), &painter.fonts.atlas, &mut expected, SIZE);
+            assert_eq!(pixels, expected);
+        }
+    }
+
+    #[test]
+    fn damage_tracks_background_changes_with_and_without_cache() {
+        const SIZE: usize = 32;
+        let mut renderer = SoftRenderer::new(SIZE as u32, SIZE as u32);
+        let mut painter = Painter::new();
+        let mut pixels = [0; SIZE * SIZE];
+        for (clear, cached) in [
+            (Color::BLACK, true),
+            (Color::WHITE, true),
+            (Color::WHITE, false),
+            (Color::BLACK, false),
+            (Color::BLACK, true),
+        ] {
+            painter.begin_frame(SIZE as u32, SIZE as u32, 1.0, clear);
+            if cached {
+                painter.begin_cached(1);
+                painter.rect(Rect::new(4.0, 4.0, 20.0, 20.0), 0.0, Paint::Solid(Color::hex(0xff000080)));
+                painter.end_cached();
+            }
+            painter.backdrop(Rect::new(8.0, 8.0, 16.0, 16.0), 0.0, 12.0, 1.0);
+            painter.end_frame();
+            assert!(!renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, SIZE).is_empty());
+            let mut full = SoftRenderer::new(SIZE as u32, SIZE as u32);
+            let mut expected = [0; SIZE * SIZE];
+            full.render(painter.frame(), &painter.fonts.atlas, &mut expected, SIZE);
+            assert_eq!(pixels, expected);
         }
     }
 

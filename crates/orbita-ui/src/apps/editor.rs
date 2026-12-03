@@ -12,9 +12,9 @@ use crate::gfx::Paint;
 use crate::input::Key;
 use crate::math;
 use crate::shell::{Notice, Status};
-use crate::system::SystemPort;
+use crate::system::{SystemPort, parent_path};
 use crate::tokens::{radius, text};
-use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt};
+use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt, TextEdit};
 
 /// Состояние редактора.
 pub struct EditorApp {
@@ -27,15 +27,25 @@ pub struct EditorApp {
     dirty: bool,
     scroll: f32,
     message: Option<String>,
+    save_path: TextEdit,
+    text_file: bool,
 }
 
 impl EditorApp {
     /// Открывает файл (или пустой документ).
     pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> EditorApp {
         let mut message = None;
+        let mut text_file = true;
         let text = match path {
             Some(p) => match sys.read_file(p) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        text_file = false;
+                        message = Some(String::from("файл не в UTF-8"));
+                        String::new()
+                    }
+                },
                 Err(e) => {
                     message = Some(format!("новый файл ({e})"));
                     String::new()
@@ -43,11 +53,17 @@ impl EditorApp {
             },
             None => String::new(),
         };
-        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
+        let lines = text.split('\n').map(|line| String::from(line.trim_end_matches('\r'))).collect();
+        EditorApp {
+            path: path.map(String::from),
+            lines,
+            cur: (0, 0),
+            dirty: false,
+            scroll: 0.0,
+            message,
+            save_path: TextEdit::new("/home/user/"),
+            text_file,
         }
-        EditorApp { path: path.map(String::from), lines, cur: (0, 0), dirty: false, scroll: 0.0, message }
     }
 
     /// Заголовок окна: имя файла и признак изменений.
@@ -74,7 +90,8 @@ impl EditorApp {
     /// assert_eq!(e.cur, (1, 2));
     /// ```
     pub fn insert(&mut self, s: &str) {
-        for ch in s.chars() {
+        let normalized = s.replace("\r\n", "\n");
+        for ch in normalized.chars() {
             if ch == '\n' || ch == '\r' {
                 let (l, c) = self.cur;
                 let b = self.byte(l, c);
@@ -125,19 +142,36 @@ impl EditorApp {
         self.dirty = true;
     }
 
-    fn save(&mut self, cx: &mut AppCx) {
-        let path = match &self.path {
-            Some(p) => p.clone(),
-            None => {
-                let p = String::from("/home/user/Документы/без имени.txt");
-                self.path = Some(p.clone());
-                p
+    fn save_to(&mut self, sys: &mut dyn SystemPort) -> Result<String, String> {
+        if !self.text_file {
+            return Err(String::from("Редактор сохраняет только текст UTF-8"));
+        }
+        let path = if let Some(path) = &self.path {
+            path.clone()
+        } else {
+            let path = self.save_path.text.trim();
+            if path.ends_with('/') || !path.starts_with('/') {
+                return Err(String::from("Укажите полный путь с именем файла"));
             }
+            let name = path.rsplit('/').next().unwrap_or_default().trim();
+            let parent = parent_path(path);
+            if sys.list_dir(&parent)?.iter().any(|entry| entry.name == name)
+                || sys.read_file(path).is_ok()
+            {
+                return Err(String::from("Файл уже существует. Откройте его или укажите другое имя"));
+            }
+            String::from(path)
         };
         let text = self.lines.join("\n");
-        match cx.sys.write_file(&path, text.as_bytes()) {
-            Ok(()) => {
-                self.dirty = false;
+        sys.write_file(&path, text.as_bytes())?;
+        self.path = Some(path.clone());
+        self.dirty = false;
+        Ok(path)
+    }
+
+    fn save(&mut self, cx: &mut AppCx) {
+        match self.save_to(cx.sys) {
+            Ok(path) => {
                 self.message = Some(String::from("сохранено"));
                 cx.notify(Notice::new("Файл сохранён", &path, Status::Success));
             }
@@ -156,11 +190,17 @@ impl EditorApp {
         // Панель инструментов.
         let tb = Rect::new(main.x + 16.0, main.y + 2.0, main.w - 32.0, 36.0);
         let bw = cx.ui.button_width("Сохранить", ButtonSize::Sm, false);
-        if cx.ui.button(cx.id("save"), Rect::new(tb.right() - bw, tb.y + 4.0, bw, 28.0), "Сохранить", ButtonKind::Primary, ButtonSize::Sm, None).clicked {
+        let saved = cx.ui.button(cx.id("save"), Rect::new(tb.right() - bw, tb.y + 4.0, bw, 28.0), "Сохранить", ButtonKind::Primary, ButtonSize::Sm, None).clicked;
+        let path_area = Rect::new(tb.x, tb.y, tb.w - bw - 16.0, tb.h);
+        let submitted = if let Some(path) = &self.path {
+            cx.ui.p.text_in(path_area, &text::MONO_SM, &crate::apps::terminal::short_path(path), t.ink_muted, 0.0);
+            false
+        } else {
+            cx.ui.text_field(cx.id("save-path"), path_area, &mut self.save_path, "Путь нового файла", None).clicked
+        };
+        if saved || submitted {
             self.save(cx);
         }
-        let path = self.path.clone().unwrap_or_else(|| String::from("новый документ"));
-        cx.ui.p.text_in(Rect::new(tb.x, tb.y, tb.w - bw - 16.0, tb.h), &text::MONO_SM, &crate::apps::terminal::short_path(&path), t.ink_muted, 0.0);
 
         let area = Rect::new(main.x + 12.0, tb.bottom() + 6.0, main.w - 24.0, main.bottom() - tb.bottom() - 12.0);
         cx.ui.p.rect(area, radius::LG, Paint::Solid(t.surface_sunken.percent(0.5)));
@@ -170,7 +210,8 @@ impl EditorApp {
         let char_w = cx.ui.p.measure(&style, "M");
 
         // Клавиатура.
-        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
+        let old_cur = self.cur;
+        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() && self.text_file {
             let input = cx.ui.input.clone();
             for k in input.keys.iter().filter(|k| k.down) {
                 let (l, c) = self.cur;
@@ -227,10 +268,12 @@ impl EditorApp {
         let sid = cx.id("scroll");
         // Прокрутка к курсору.
         let cy = self.cur.0 as f32 * line_h;
-        if cy < self.scroll {
-            self.scroll = cy;
-        } else if cy + line_h > self.scroll + text_area.h {
-            self.scroll = cy + line_h - text_area.h;
+        if self.cur != old_cur {
+            if cy < self.scroll {
+                self.scroll = cy;
+            } else if cy + line_h > self.scroll + text_area.h {
+                self.scroll = cy + line_h - text_area.h;
+            }
         }
         let off = cx.ui.scroll(sid, text_area, content_h, &mut self.scroll);
         if resp.pressed {
@@ -277,5 +320,31 @@ impl EditorApp {
             }
         );
         cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &st, t.ink_muted, 0.0);
+    }
+}
+
+#[cfg(all(test, feature = "system"))]
+mod tests {
+    use super::*;
+    use crate::system::ShellPort;
+
+    #[test]
+    fn saves_an_unnamed_script_to_the_chosen_path_without_overwriting() {
+        let mut system = ShellPort::demo("test", "test");
+        let original = system.read_file("/home/user/readme.md").unwrap();
+        let mut editor = EditorApp::new(None, &mut system);
+        editor.insert("echo one\r\necho two\r\n");
+        editor.save_path.set("/home/user/readme.md");
+
+        assert!(editor.save_to(&mut system).is_err());
+        assert!(editor.dirty);
+        assert!(editor.path.is_none());
+        assert_eq!(system.read_file("/home/user/readme.md").unwrap(), original);
+
+        let path = "/home/user/example.sh";
+        editor.save_path.set(path);
+        assert_eq!(editor.save_to(&mut system).unwrap(), path);
+        assert!(!editor.dirty);
+        assert_eq!(system.read_file(path).unwrap(), b"echo one\necho two\n");
     }
 }

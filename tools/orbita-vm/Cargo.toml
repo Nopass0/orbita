@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Host-side VM resource planner and bounded file-backed virtual disk"
+description = "Host-side VM resource planner, bounded disk and native KVM smoke test"
 
-[dependencies]
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+kvm-bindings = "0.14.2"
+kvm-ioctls = "0.25.1"

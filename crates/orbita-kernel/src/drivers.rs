@@ -89,13 +89,13 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
         let disk = AhciDisk::probe(abar, 0)
             .map_err(|_| "ahci: port 0 probe failed")?
             .ok_or("ahci: port 0 has no disk")?;
-        self.disk = Some(AhciSectorDisk { inner: disk });
+        self.disk = Some(AhciSectorDisk::new(disk));
 
         // Port 1: the firmware ESP FAT drive (optional — the QEMU config
         // attaches it as bus 1 on the same controller).
         match AhciDisk::probe(abar, 1) {
             Ok(Some(esp)) => {
-                self.esp_disk = Some(AhciSectorDisk { inner: esp });
+                self.esp_disk = Some(AhciSectorDisk::new(esp));
                 platform::log_line("Orbita OS: ahci esp disk found on port 1");
             }
             _ => {
