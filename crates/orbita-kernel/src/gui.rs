@@ -286,6 +286,8 @@ struct VirglDevice {
     ctx: u32,
     frames_since_sync: u8,
     backing_upload_pending: bool,
+    upload_drains: u64,
+    throttle_drains: u64,
 }
 
 fn err<E: core::fmt::Debug>(e: E) -> String {
@@ -325,6 +327,11 @@ impl GpuDevice for VirglDevice {
         // Для обычных кадров ограничиваем очередь тремя кадрами.
         self.frames_since_sync = self.frames_since_sync.saturating_add(1);
         if self.backing_upload_pending || self.frames_since_sync >= 3 {
+            if self.backing_upload_pending {
+                self.upload_drains = self.upload_drains.saturating_add(1);
+            } else {
+                self.throttle_drains = self.throttle_drains.saturating_add(1);
+            }
             self.gpu.wait().map_err(err)?;
             self.frames_since_sync = 0;
             self.backing_upload_pending = false;
@@ -365,7 +372,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32, String)> {
     }
     println!("Orbita OS: virgl context ready");
     let api = String::from("virgl · OpenGL хоста");
-    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false }, w, h, api))
+    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false, upload_drains: 0, throttle_drains: 0 }, w, h, api))
 }
 
 // ------------------------------------------------------------------ клавиатура
@@ -623,17 +630,22 @@ pub(crate) fn run(
         let t0 = now();
         desktop.frame(&input);
         let t1 = now();
-        match gpu.as_mut() {
+        let updated = match gpu.as_mut() {
             Some((dev, r)) => {
                 let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
                 // SAFETY: кадр не меняется до следующего Desktop::frame.
-                if let Err(e) = r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
-                    println!("Orbita OS: gpu frame error: {e}");
-                }
-                if !logged_first {
+                let updated = match r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        println!("Orbita OS: gpu frame error: {e}");
+                        false
+                    }
+                };
+                if !logged_first && updated {
                     logged_first = true;
                     println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
                 }
+                updated
             }
             None => {
                 let frame = desktop.ui.p.frame();
@@ -643,12 +655,13 @@ pub(crate) fn run(
                     logged_first = true;
                     println!("Orbita OS: gui first frame (software)");
                 }
+                !dmg.is_empty()
             }
-        }
+        };
         let t2 = now();
         cpu_ms = ((t1 - t0) * 1000.0) as f32;
         gpu_ms = ((t2 - t1) * 1000.0) as f32;
-        frames_in_window += 1;
+        frames_in_window += u32::from(updated);
         if t2 - window_start >= 0.5 {
             fps = (frames_in_window as f64 / (t2 - window_start)) as f32;
             frames_in_window = 0;
@@ -657,11 +670,20 @@ pub(crate) fn run(
         // Изменённые файлы — на диск раз в 5 секунд.
         if t2 - last_sync > 5.0 {
             last_sync = t2;
-            let (inst, caps) = gpu.as_ref().map(|(_, r)| (r.stats.instances, r.stats.captures)).unwrap_or((0, 0));
             println!(
-                "Orbita OS: gui stats fps={:.0} cpu={:.2}ms gpu={:.2}ms instances={} captures={}",
-                fps, cpu_ms, gpu_ms, inst, caps
+                "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
+                fps, cpu_ms, gpu_ms
             );
+            if let Some((dev, r)) = gpu.as_mut() {
+                let q = dev.gpu.take_queue_stats();
+                let uploads = core::mem::take(&mut dev.upload_drains);
+                let throttles = core::mem::take(&mut dev.throttle_drains);
+                println!(
+                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={}",
+                    r.stats.encode_ms, r.stats.queue_ms, r.stats.finish_ms, r.stats.instances, r.stats.captures,
+                    q.queued, q.kicks, q.frame_drains, uploads, throttles, q.pressure_drains, q.sync_drains,
+                );
+            }
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);

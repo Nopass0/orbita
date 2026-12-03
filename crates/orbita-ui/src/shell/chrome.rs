@@ -306,16 +306,15 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.icon(icon, r.center_box(18.0, 18.0), c);
         rx = r.x - 2.0;
     }
-    // Счётчик FPS (моноширинный, как числа в дизайн-системе).
+    // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
     if d.settings.show_fps {
-        let s = format!("{:>4.0} FPS", d.stats.fps);
+        let s = format!("{:>4.0} обн/с", d.stats.fps);
         let w = d.ui.p.measure(&text::MONO_SM, &s) + 20.0;
         let r = Rect::new(rx - w, cy, w, 30.0);
         if chip(d, id("tb-fps"), r, false).clicked {
             d.open(AppKind::Monitor, None);
         }
-        let good = d.stats.fps >= 160.0 || d.stats.fps == 0.0;
-        let c = if good { t.success } else { t.warning };
+        let c = t.accent_text;
         d.ui.p.rect(Rect::new(r.x + 9.0, r.y + 12.0, 6.0, 6.0), 3.0, Paint::Solid(c));
         d.ui.p.text_in(Rect::new(r.x + 18.0, r.y, w - 18.0, 30.0), &text::MONO_SM, &s, t.ink_muted, 0.0);
     }
