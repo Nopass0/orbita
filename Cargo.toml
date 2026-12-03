@@ -25,6 +25,7 @@ members = [
     "crates/orbita-video",
     "crates/orbita-ui",
     "crates/orbita-virgl",
+    "tools/orbita-vm",
 ]
 resolver = "2"
 

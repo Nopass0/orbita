@@ -1,0 +1,9 @@
+[package]
+name = "orbita-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Host-side VM resource planner and bounded file-backed virtual disk"
+
+[dependencies]
