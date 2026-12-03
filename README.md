@@ -1,151 +1,111 @@
+<p align="center">
+  <img src="docs/media/orbita-hero.webp" alt="Orbita OS — тёмно-синяя обложка с орбитой" width="100%">
+</p>
+
 # Orbita OS
 
-Orbita — модульная `no_std` операционная система на Rust для `x86_64`
-(UEFI), построенная вокруг четырёх принципов:
+**Собственная модульная ОС на Rust для x86-64 UEFI.** Рабочий стол,
+приложения, оболочка, драйверы и файловая система развиваются в одном репозитории.
 
-1. **Максимальная скорость.** Всё написано in-tree — от аллокатора до
-   сетевого стека — чтобы ничто generic не стояло между железом и задачей.
-   Dirty-rect рендер, DMA-пути, O(1) горячие участки.
-2. **Комфорт уровня Windows.** Рендерящийся рабочий стол, мгновенный
-   отклик ввода, связный визуал — из коробки.
-3. **Модульность уровня Linux.** Малое ядро, вокруг — заменяемые модули:
-   драйверы через единый контракт, графические бэкенды через реестр,
-   приложения как пакеты.
-4. **Широкая поддержка железа.** Цель — все современные x86_64 CPU;
-   минимальный билд должен грузиться и с крошечного ESP.
+[Запуск](#быстрый-запуск) · [Тесты](#проверки-и-производительность) ·
+[Дорожная карта](docs/roadmap.md) · [История изменений](CHANGELOG.md)
 
-## Что уже работает (проверено в QEMU)
+## Рабочий стол в QEMU
 
-- **Нативные Rust-приложения** — полный конвейер:
-  ```
-  apps/examples/hello  →  cargo (x86_64-unknown-none, rust-lld)
-                      →  hello.orbpkg (ORBEXEC-контейнер)
-                      →  FAT16-образ (target/orbita-pkg.img)
-                      →  QEMU диск → ядро монтирует /pkg (свой FAT-драйвер)
-                      →  pkg install hello → run hello
-                      →  ELF-лоадер → orb_main(&ABI) → [app] …  →  exit=0
-  ```
-  Приложение пишет на «stdout» (терминал+serial), читает/пишет файлы
-  (`sys::fs`), видит сеть и ОС (`sys::net`, `sys::os`, `sys::time`) —
-  всё через версионированную C-ABI таблицу `orbita-abi`.
-  Демо `hello` и `sysinfo` запускаются автоматически на каждом буте.
-- **Сеть** — e1000 драйвер (MMIO RX/TX кольца) + живой стек:
-  ARP, ICMP (машина отвечает на ping и сама пингует `ping 10.0.2.2`),
-  IPv4/UDP/TCP parse/build, netcfg со счётчиками трафика.
-- **Драйверная платформа** — `trait Driver` (probe→attach→start),
-  динамический `DriverManager`; реальные драйверы: AHCI (2 диска),
-  PS/2, e1000.
-- **Графика** — двойная буферизация + dirty-rect; `PresentBackend`
-  трейт + реестр бэкендов (`gfx=vulkan` из `/etc/orbita.conf` подхватит
-  будущий GPU-драйвер без изменений потребителей).
-- **Файловая система** — OrbitaFS (свои inode/extents/bitmap), живой
-  конфиг, FAT12/16/32 read-only для канала доставки пакетов.
-- **Процессы** — ORBEXEC-формат, pid/fds, `ps`; нативный exec на
-  выделенном стеке (v1: ring0, identity-mapped — см. roadmap).
+<table>
+<tr>
+<td width="50%"><img src="docs/media/qemu-desktop.webp" alt="Рабочий стол Orbita: панели и док" width="100%"></td>
+<td width="50%"><img src="docs/media/qemu-launcher.webp" alt="Открытый лаунчер Orbita с поиском и приложениями" width="100%"></td>
+</tr>
+<tr>
+<td><strong>Рабочий стол</strong></td>
+<td><strong>Лаунчер, открытый клавишей Super</strong></td>
+</tr>
+</table>
 
-## Сборка и запуск (dev_manager)
+<details>
+<summary>Терминал, открытый из работающего рабочего стола</summary>
 
-Всё через [dm](https://github.com/Nopass0/dev_manager) (`dm.yaml`):
+![Терминал запущенной Orbita после Ctrl+Alt+T](docs/media/qemu-terminal.webp)
 
-```bash
-dm build        # apps → kernel → ESP → firmware
-dm start        # QEMU с hot-reload (правка → ребут)
-dm alias run    # полный rebuild + запуск
-```
+</details>
 
-Стадии: `0. apps` (orbita-build пакует приложения в FAT-образ доставки),
-`1. kernel` (x86_64-unknown-uefi), `2. esp` (+pkg-образ), `3. firmware`.
+Это кадры **запущенной Orbita** из QEMU, снятые через QMP при 1920×1080
+на программном рендерере UEFI GOP. Верхняя обложка — иллюстрация, не кадр ОС.
+[Все снимки, профиль VM и инструкция воспроизведения](docs/screenshots.md).
 
-Алиасы: `pkgbuild` (собрать приложения+образ), `appnew <name>` (скаффолд
-нового приложения), `test` (host-тесты), `doc` (rust-doc), `os`, `doctor`.
+## Что работает и что ещё в разработке
 
-### Написать своё приложение
-
-```bash
-dm alias appnew myapp          # создаст apps/myapp
-# редактируешь apps/myapp/src/main.rs:
-#   orbita_sdk::entry! { fn main() -> i32 { println!("hi"); 0 } }
-dm alias pkgbuild              # соберёт и положит в /pkg
-dm start                       # в ОС: pkg install myapp; run myapp
-```
-
-### Изнутри ОС (терминал)
-
-```
-pkg list | install <name> | remove <name> | info <name>
-run <app> [args]        ps              # нативные приложения
-ping 10.0.2.2           netcfg          # живая сеть
-ls cat write mkdir rm mv cp df …        # файлы (+пайпы, редиректы, env)
-```
-
-## Архитектура (23 крейта)
-
-| Крейт | Роль |
+| Подсистема | Проверенное состояние |
 |---|---|
-| `orbita-kernel` | UEFI-точка входа, boot, модули console/config/disk/drivers/ui/input/abi/hosts |
-| `orbita-abi` | версионированная C-ABI таблица сервисов (sysv64) |
-| `orbita-sdk` | публичное API приложений: `entry!`, `println!`, `sys::{fs,net,os,time}` |
-| `orbita-build` | хост-инструмент: сборка приложений, ORBEXEC, FAT-образ доставки |
-| `orbita-drivers` | драйверная платформа (`Driver`, `DriverManager`), PCI-классификация |
-| `orbita-hw` | AHCI, e1000, PCI, APIC/IOAPIC, PS/2, SMP-инвентаризация |
-| `orbita-net` | Ethernet/ARP/IPv4/ICMP/UDP/TCP + NetworkStack, Wi-Fi/BT модели |
-| `orbita-fs` | OrbitaFS, MemoryVolume, FAT reader + FAT writer (доставка) |
-| `orbita-mm` | frame allocator, kernel heap, `vm` (RegionMap/mmap-контракт, shm) |
-| `orbita-video` | PresentBackend-трейт + реестр, композитор, шрифты, 2D |
-| `orbita-desktop` | рендер рабочего стола (сцены, dirty-rect scopes) |
-| `orbita-process` | ORBEXEC, ProcessEngine (pid, fds) |
-| `orbita-shell` | парсер (пайпы/редиректы/env) + runtime команд, pkg |
-| `orbita-runtime/async/scheduler/threading/sync` | исполнение: cooperative executor, policy, потоки, примитивы |
-| `orbita-core/platform/proto/std/arch-x86_64` | общее состояние, serial, boot-протокол, std-фасад, asm |
+| Загрузка | x86-64 UEFI/QEMU; загрузка с 512 МиБ и 1024 МиБ проверена на моделях CPU qemu64 и Nehalem. Это не тесты физических ПК. |
+| Интерфейс | Собственный рабочий стол, лаунчер, терминал, базовые анимации и программный рендерер. Smoke-тест проверяет ввод с клавиатуры и видимое изменение кадра. В коде есть путь VirGL с программным запасным режимом; QEMU-проверки без OpenGL-хоста не подтверждают GPU-производительность. |
+| Приложения | Нативные Rust-приложения собираются в ORBEXEC и доставляются в FAT-образе. В QEMU проверены примеры hello и sysinfo в ring 3, чтение/запись файла и изоляция сбоя процесса. SDK использует версионированный ABI Orbita. |
+| Сеть и устройства | AHCI, PS/2 и e1000. В автоматической загрузке проверяются DHCP и TCP loopback; полная POSIX-совместимость из этого не следует. |
+| Диск и оболочка | OrbitaFS, чтение FAT и доставка пакетов, встроенный shell с ветвлениями, функциями, переменными, пайпами и перенаправлениями. |
 
-## Тесты и документация
+**Пока не заявляем:** полную поддержку физического железа и USB/аудио;
+запуск бинарников Windows/Linux; остальные архитектуры; полноценное
+распределение работы между ядрами (дополнительные CPU запускаются
+экспериментально); отдельный серверный профиль без GOP/GUI; стандартную
+библиотеку Rust `std` для приложений Orbita. Запуск QEMU с
+`-display none` скрывает окно хоста, а не отключает GUI гостя.
+
+## Быстрый запуск
+
+Для полного запуска нужны Rust nightly, QEMU, OVMF и
+[dev_manager (dm)](https://github.com/Nopass0/dev_manager).
 
 ```bash
-dm alias test    # cargo test --workspace --exclude orbita-kernel (~75 тестов)
-dm alias doc     # rust-doc всего workspace
+dm build        # приложения → ядро → ESP → прошивка
+dm start        # загрузка в QEMU; правки можно проверить повторным бутом
+dm alias run    # пересборка + запуск
 ```
 
-Host-тестами покрыты: сетевой стек (25), OrbitaFS+FAT раунд-трип (12),
-аллокатор и vm (8), SDK/драйверы/видео/процессы.
+Без dm можно отдельно собрать ядро и упаковать приложения. Используй
+`cargo kernel`: это алиас проекта с собственным x86-64 UEFI-таргетом,
+а не просто стандартный x86_64-unknown-uefi.
 
-## Документация
+```bash
+cargo kernel
+cargo run --release -p orbita-build -- pack-all
+```
 
-- `docs/architecture.md` — слои и правила границ
-- `docs/roadmap.md` — мастер-план: paging/user-mode, SMP, virtio-gpu→Vulkan,
-  полный TCP/сокеты, HTML/CSS+Rust UI-платформа, производительность, безопасность
-- `docs/drivers.md` — как писать драйверы
-- `docs/graphics.md` — как подменить графический бэкенд
-- `docs/abi-and-apps.md` — ABI, приложения, пакеты
+### Написать приложение
 
-## Известные ограничения v1
+```bash
+dm alias appnew myapp
+dm alias pkgbuild
+dm start
+```
 
-Приложения исполняются в ring0 (identity-mapped, отдельный стек,
-SysV-мост); паника приложения останавливает систему; AP-ядра не
-поднимаются (только инвентаризация); TCP без state machine; USB/аудио
-отсутствуют. Всё это — этапы `docs/roadmap.md`.
+В терминале Orbita: `pkg install myapp`, затем `run myapp`.
+[ABI, SDK и формат пакетов](docs/abi-and-apps.md) ·
+[Команды и скриптовый язык](docs/scripting.md).
 
-## Скриптовый язык Orbita (контракт платформы)
+## Проверки и производительность
 
-**Каждая возможность ОС должна быть управляемой из скриптов и команд
-shell'а.** Скриптовый язык — не надстройка, а контракт платформы:
+```bash
+cargo test --workspace --exclude orbita-kernel
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --exclude orbita-kernel
+cargo run --release --locked -p orbita-ui --example soft_cpu_probe
+python3 -B -m unittest discover -s scripts -p 'test_gui_smoke.py'
+```
 
-- **Команды скриптов = команды shell'а** (встроенного в базовую ОС):
-  Linux-совместимые (`ls`, `cat`, `echo`, `cd`, `pwd`, `env`, `grep`,
-  `wc`, `head`, `tail`, `test`/`[`, `sh`, `source`, `pkg`, `run`,
-  `ping`, `ps`, …) плюс расширенные Orbita (`netcfg`, `apps`,
-  `services`, `launch`, `svcrun`, `desktop`, `events`).
-- **Управление потоком** как в `sh`: `if/elif/else/fi`, `while/do/done`,
-  `for VAR in …`, `break`, `continue`, `exit N`, цепочки `&&`/`||`,
-  переменные `$VAR` с присваиванием, кавычки, пайпы `|`, редиректы
-  `>`/`>>`/`<`, комментарии `#`.
-- **Запуск файлов как в Linux**: `sh script.sh`, `./script.sh`,
-  `/etc/demo.sh` — любой путь до существующего файла исполняется как
-  скрипт.
-- **Правило для модулей**: при разработке любого модуля проверяй, что
-  его возможности манипулируемы командами и скриптами; если нет —
-  добавь команду/подкоманду (см. `docs/scripting.md`, раздел
-  «Скриптуемость модулей»).
+В последнем локальном сравнении программного растеризатора, 1920×1080,
+медиана открытия лаунчера в синтетической сцене снизилась с **226 до 156 мс**;
+p95 — с **264 до 176 мс**. В отдельной проверке живого лаунчера на
+QEMU TCG визуальный переход наблюдался через **7,7 с вместо 12,3 с**.
+Это два разных теста; ни один из них не обещает эти цифры на физическом ПК.
+[Протокол и ограничения измерений](docs/stages/stage-c-graphics.md).
 
-**Полный справочник языка и всех команд**: [`docs/scripting.md`](docs/scripting.md).
-Живое доказательство: `/etc/demo.sh` исполняется при каждом буте
-(QEMU-маркеры `script: if ok`, `script: and-ok`).
+## Для разработчиков
+
+- [Архитектура](docs/architecture.md) · [Контракт драйверов](docs/drivers.md) ·
+  [Графический бэкенд](docs/graphics.md)
+- [Активные треки с критериями приёмки](docs/quality-tracks.md) ·
+  [Статус этапов](docs/stages/) · [История изменений](CHANGELOG.md)
+- [Стиль Rustdoc, проверка документации и обновление README](docs/documentation.md)
+
+Изменения производительности сравниваем на одинаковом профиле; изменения
+интерфейса проверяем живым вводом и обновляем галерею при видимых изменениях.

@@ -4,11 +4,26 @@ const MIB: usize = 1024 * 1024;
 const PREFERRED_PAGES: usize = 256 * MIB / PAGE_SIZE;
 const FALLBACK_PAGES: usize = 128 * MIB / PAGE_SIZE;
 
-/// Try a contiguous 256 MiB boot heap, falling back to 128 MiB.
+/// Резервирует непрерывную загрузочную кучу 256 МиБ или пробует 128 МиБ.
 ///
-/// Firmware reservations may split the memory map even when total free memory
-/// exceeds 256 MiB. Returns the allocation and its actual page count; the
-/// allocator must not treat a fallback allocation as the preferred size.
+/// Прошивка может разделить карту памяти резервами, поэтому объём свободной
+/// памяти сам по себе не гарантирует наличие непрерывного блока.
+/// `allocate: impl FnMut(usize) -> Option<T>` принимает число страниц,
+/// а не байт, и возвращает дескриптор `T` при успехе. Вызовы выполняются
+/// по убыванию размера; после первого успеха резерв больше не запрашивается.
+///
+/// Возвращает `Option<(T, usize)>`: дескриптор и фактическое число страниц
+/// или `None`, если оба запроса отклонены. Инициализируя аллокатор, умножайте
+/// **фактическое** число страниц на `PAGE_SIZE`.
+///
+/// # Пример
+///
+/// ```
+/// use orbita_mm::{PAGE_SIZE, try_boot_heap};
+/// let fallback = 128 * 1024 * 1024 / PAGE_SIZE;
+/// let heap = try_boot_heap(|pages| (pages == fallback).then_some("region"));
+/// assert_eq!(heap, Some(("region", fallback)));
+/// ```
 pub fn try_boot_heap<T>(mut allocate: impl FnMut(usize) -> Option<T>) -> Option<(T, usize)> {
     [PREFERRED_PAGES, FALLBACK_PAGES]
         .into_iter()

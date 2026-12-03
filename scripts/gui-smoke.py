@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the visible Orbita launcher on a running QEMU VM over local QMP."""
+"""Exercise visible Orbita UI on a QEMU VM and optionally capture a terminal frame."""
 
 import argparse
 import json
@@ -92,6 +92,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--backend", choices=("software", "virgl"), default="software")
     parser.add_argument("--timeout", type=float, default=90.0)
+    parser.add_argument("--capture-terminal", action="store_true",
+                        help="open the terminal with Ctrl+Alt+T and capture it")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
@@ -116,8 +118,9 @@ def main():
             qmp.call("screendump", filename=str(path))
             return read_ppm(path)
 
-        def send(name):
-            qmp.call("send-key", keys=[{"type": "qcode", "data": name}], **{"hold-time": 110})
+        def send(*names):
+            qmp.call("send-key", keys=[{"type": "qcode", "data": name} for name in names],
+                     **{"hold-time": 110})
 
         def observe(base, test, label, timeout=20):
             start = time.monotonic()
@@ -144,6 +147,17 @@ def main():
             "open_observed_seconds": round(open_s, 3),
             "close_observed_seconds": round(close_s, 3),
         }
+        if args.capture_terminal:
+            # Let the close animation settle before using the desktop as the
+            # base for a second, independent keyboard-driven transition.
+            time.sleep(0.5)
+            terminal_base = capture("desktop")
+            send("ctrl", "alt", "t")
+            changed, duration = observe(terminal_base, lambda d: d >= 0.04, "terminal", timeout=30)
+            time.sleep(0.5)
+            capture("terminal")
+            result["terminal_pixel_delta"] = round(changed, 4)
+            result["terminal_observed_seconds"] = round(duration, 3)
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
