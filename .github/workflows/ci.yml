@@ -124,7 +124,7 @@ jobs:
       - name: Verify boot markers
         run: |
           set -e
-          check() { grep -aq "$1" smoke.log && echo "OK  $1" || { echo "MISSING  $1"; exit 1; }; }
+          check() { grep -aFq -- "$1" smoke.log && echo "OK  $1" || { echo "MISSING  $1"; exit 1; }; }
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
