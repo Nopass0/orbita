@@ -5,6 +5,10 @@
 
 ## Жизненный цикл приложения
 
+Схема ниже показывает исторический нативный вызов через ABI-таблицу.
+В текущем QEMU smoke дополнительно проверяется отдельный путь ring 3
+(оба автозапуска и пережитый ядром сбой процесса).
+
 ```mermaid
 sequenceDiagram
     participant Dev as Разработчик (хост)
@@ -42,7 +46,7 @@ flowchart LR
     SDK -- "косвенный вызов через таблицу" --> T
     ALLOC --> T
     T --> IMPL
-    note1["Граница будущей изоляции: приложение<br/>не линкуется с ядром"] -.-> T
+    note1["Legacy ABI: приложение<br/>не линкуется с ядром"] -.-> T
 ```
 
 
@@ -84,20 +88,21 @@ run hello → ELF-лоадер (PT_LOAD, bss-zero) → orb_main(&ABI_TABLE)
 | `report_exit` | код возврата (надёжнее rax между ABI) |
 
 Приложение не линкуется с ядром: только косвенные вызовы через таблицу —
-граница для будущей изоляции (user-mode, roadmap).
+это прямой ABI-путь. Отдельный путь ring 3 использует системные вызовы.
 
 ## SDK (`orbita-sdk`)
 
 ```rust
-#![no_std] #![no_main]
-use orbita_sdk::{println, sys::{fs, net, os, time}};
+#![no_std]
+#![no_main]
+use orbita_sdk::{println, sys::fs};
 
 orbita_sdk::entry! {
     fn main() -> i32 {
-        println!("hello {x}");            // format + alloc через ABI
-        fs::write("/home/note", b"…")?;   // файлы ОС
-        os::info(); time::now_ms();
-        net::interfaces();                 // сокеты — ABI v2 (roadmap)
+        println!("hello from Orbita");
+        if fs::write("/home/note", b"hello").is_err() {
+            return 1;
+        }
         0
     }
 }
@@ -106,7 +111,12 @@ orbita_sdk::entry! {
 Глобальный аллокатор приложения (`String`/`Vec`) ходит через
 `mem_alloc`/`mem_free` таблицы.
 
-## Исполнение (v1, честные ограничения)
+## Исполнение: старый прямой путь и ring 3
+
+В headless QEMU проверяются `autorun3 hello exit=0 ring3`,
+`autorun3 sysinfo exit=0 ring3` и `fault-kill ok=true`. Это не значит,
+что весь интерфейс Orbita SDK доступен в ring 3 и что работают готовые
+Linux/Windows программы. Ниже — ограничения прямого legacy-вызова.
 
 - ring0, identity-mapped; образ загружается в зарезервированный на старте
   регион `0x1000_0000` (1 MiB), стек — отдельные 256 KiB из kernel heap;
@@ -114,7 +124,7 @@ orbita_sdk::entry! {
   переключает стек и сохраняет rdi/rsi (см. `kernel/src/abi.rs`,
   `call_with_stack`);
 - паника приложения печатает сообщение и останавливает систему
-  (user-mode это исправит — roadmap);
+  (это ограничение legacy-пути, не проверенного ring 3);
 - `ORBITA_QEMU_EXTRA` и headless-проверка: `autorun`-приложения
   (`auto=1` в манифесте) ставятся и запускаются при каждом буте.
 
@@ -133,3 +143,5 @@ orbita_sdk::entry! {
 - **.orbpkg** — тот же ORBEXEC-контейнер, имя файла = имя пакета.
 - **FAT-доставка** — FAT16-образ, файлы в `/pkg`; читатель в ОС —
   `orbita-fs::fat` (FAT12/16/32, LFN, read-only).
+
+Для следующих языков и пакетов см. [матрицу портирования](porting-matrix.md).
