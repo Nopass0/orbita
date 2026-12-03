@@ -237,11 +237,9 @@ impl TerminalApp {
                     _ => {}
                 }
             }
-            let mut clip = core::mem::take(&mut cx.ui.clipboard);
             let mut filtered = input.clone();
             filtered.keys.retain(|k| !matches!(k.key, Key::Up | Key::Down | Key::Enter | Key::Char('l')));
-            self.input.apply(&filtered, &mut clip);
-            cx.ui.clipboard = clip;
+            self.input.apply(&filtered, &mut cx.ui.clipboard);
             cx.ui.keys_taken = true;
         }
 

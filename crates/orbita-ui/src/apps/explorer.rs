@@ -504,7 +504,8 @@ impl ExplorerApp {
                 }
                 2 => {
                     if let Some(i) = self.selected {
-                        cx.ui.clipboard = join_path(&self.path, &self.entries[i].name);
+                        let path = join_path(&self.path, &self.entries[i].name);
+                        let _ = cx.ui.clipboard.set_text(&path);
                     }
                 }
                 4 => self.delete_selected(cx),
