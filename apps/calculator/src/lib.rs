@@ -3,6 +3,9 @@
 
 pub mod editor;
 
+/// Maximum number of parenthesized groups inside one another.
+pub const MAX_GROUP_DEPTH: usize = 16;
+
 /// Why the calculator could not produce a result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CalcError {
@@ -10,19 +13,24 @@ pub enum CalcError {
     ExpectedNumber,
     /// An unsupported token or extra input followed a valid number.
     UnexpectedToken,
+    /// An opening parenthesis has no matching close.
+    UnclosedGroup,
+    /// The expression exceeded [`MAX_GROUP_DEPTH`] nested groups.
+    GroupDepth,
     /// The divisor was zero.
     DivisionByZero,
     /// A literal or intermediate result did not fit in an `i64`.
     Overflow,
 }
 
-/// Evaluates ASCII signed decimal integers with binary `+`, `-`, `*`, and `/`.
+/// Evaluates ASCII signed decimal integers with binary `+`, `-`, `*`, and `/`, and parentheses.
 ///
 /// `expression` is a borrowed UTF-8 string; only ASCII digits, operators, and
 /// ASCII whitespace are accepted. Multiplication and division bind tighter
 /// than addition and subtraction, and operators of equal precedence associate
 /// to the left. Division truncates toward zero. Unary signs attach to literals.
-/// Evaluation has linear time, constant stack usage, and does not allocate.
+/// Parentheses override precedence and may nest up to [`MAX_GROUP_DEPTH`].
+/// Evaluation takes linear time and uses a bounded stack without allocation.
 ///
 /// Returns the signed `i64` result on success.
 ///
@@ -35,22 +43,36 @@ pub enum CalcError {
 ///
 /// ```
 /// use calculator::{evaluate, CalcError};
-/// assert_eq!(evaluate("12 + 3 * -2"), Ok(6));
+/// assert_eq!(evaluate("(12 + 3) * -2"), Ok(-30));
 /// assert_eq!(evaluate("1 / 0"), Err(CalcError::DivisionByZero));
 /// ```
 pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
     let mut bytes = expression.as_bytes();
-    let mut result = product(&mut bytes)?;
+    let result = sum(&mut bytes, 0)?;
+    if bytes.is_empty() {
+        Ok(result)
+    } else {
+        Err(CalcError::UnexpectedToken)
+    }
+}
+
+/// Consumes one additive expression at `depth`, leaving an optional closing
+/// parenthesis unconsumed. Returns the checked signed result or a typed error.
+fn sum(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
+    let mut result = product(bytes, depth)?;
     loop {
-        skip_space(&mut bytes);
+        skip_space(bytes);
         let Some((&op, rest)) = bytes.split_first() else {
             return Ok(result);
         };
+        if op == b')' {
+            return Ok(result);
+        }
         if !matches!(op, b'+' | b'-') {
             return Err(CalcError::UnexpectedToken);
         }
-        bytes = rest;
-        let rhs = product(&mut bytes)?;
+        *bytes = rest;
+        let rhs = product(bytes, depth)?;
         result = match op {
             b'+' => result.checked_add(rhs),
             _ => result.checked_sub(rhs),
@@ -61,15 +83,15 @@ pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
 
 /// Consumes one multiplicative term from the remaining byte slice.
 /// Returns the term's value, leaving the next additive operator for the caller.
-fn product(bytes: &mut &[u8]) -> Result<i64, CalcError> {
-    let mut result = literal(bytes)?;
+fn product(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
+    let mut result = atom(bytes, depth)?;
     loop {
         skip_space(bytes);
         let Some((&op @ (b'*' | b'/'), rest)) = bytes.split_first() else {
             return Ok(result);
         };
         *bytes = rest;
-        let rhs = literal(bytes)?;
+        let rhs = atom(bytes, depth)?;
         result = match op {
             b'*' => result.checked_mul(rhs),
             _ if rhs == 0 => return Err(CalcError::DivisionByZero),
@@ -77,6 +99,21 @@ fn product(bytes: &mut &[u8]) -> Result<i64, CalcError> {
         }
         .ok_or(CalcError::Overflow)?;
     }
+}
+
+/// Consumes a literal or a balanced group from the remaining bytes.
+fn atom(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
+    skip_space(bytes);
+    let Some(rest) = bytes.strip_prefix(b"(") else {
+        return literal(bytes);
+    };
+    if depth >= MAX_GROUP_DEPTH {
+        return Err(CalcError::GroupDepth);
+    }
+    *bytes = rest;
+    let value = sum(bytes, depth + 1)?;
+    *bytes = bytes.strip_prefix(b")").ok_or(CalcError::UnclosedGroup)?;
+    Ok(value)
 }
 
 /// Consumes a signed decimal literal from the remaining byte slice.
@@ -120,7 +157,7 @@ fn skip_space(bytes: &mut &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CalcError::*, evaluate};
+    use super::{CalcError::*, MAX_GROUP_DEPTH, evaluate};
 
     #[test]
     fn precedence_and_associativity() {
@@ -154,8 +191,38 @@ mod tests {
     }
 
     #[test]
+    fn parentheses_override_precedence_and_propagate_errors() {
+        assert_eq!(evaluate("(8 - (3 + 2)) * (6 / 2)"), Ok(9));
+        assert_eq!(evaluate(" 2 * ( +7 - 3 ) "), Ok(8));
+        assert_eq!(evaluate("8 / (3 - 3)"), Err(DivisionByZero));
+        assert_eq!(evaluate("(9223372036854775807 + 1)"), Err(Overflow));
+        assert_eq!(evaluate("(2 + 3"), Err(UnclosedGroup));
+        assert_eq!(evaluate("(2 + 3))"), Err(UnexpectedToken));
+        assert_eq!(evaluate("(2)(3)"), Err(UnexpectedToken));
+        assert_eq!(evaluate("()"), Err(ExpectedNumber));
+    }
+
+    #[test]
+    fn parentheses_limit_is_enforced_without_allocating() {
+        let mut input = [b'('; 2 * MAX_GROUP_DEPTH + 3];
+        input[MAX_GROUP_DEPTH] = b'1';
+        input[MAX_GROUP_DEPTH + 1..].fill(b')');
+        let cap = 2 * MAX_GROUP_DEPTH + 1;
+        assert_eq!(
+            evaluate(core::str::from_utf8(&input[..cap]).unwrap()),
+            Ok(1)
+        );
+        input[MAX_GROUP_DEPTH] = b'(';
+        input[MAX_GROUP_DEPTH + 1] = b'1';
+        assert_eq!(
+            evaluate(core::str::from_utf8(&input).unwrap()),
+            Err(GroupDepth)
+        );
+    }
+
+    #[test]
     fn rejects_invalid_or_incomplete_input() {
-        for input in ["", "-", "1 +", "- 2", "2 * / 3", "２", "1 + (2)"] {
+        for input in ["", "-", "1 +", "- 2", "2 * / 3", "２"] {
             assert_eq!(evaluate(input), Err(ExpectedNumber), "{input}");
         }
         for input in ["1.0", "1 2", "1é", "1 % 2"] {
