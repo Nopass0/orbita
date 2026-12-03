@@ -156,6 +156,17 @@ enum QuoteState {
     Double,
 }
 
+/// True when `input` ends in a real semicolon and an unquoted `keyword`.
+///
+/// Quoted/escaped semicolons stay part of their word. This lets the
+/// multiline interpreter accept e.g. `test -f x; then` as an if header.
+pub(crate) fn ends_with_keyword_separator(input: &str, keyword: &str) -> bool {
+    tokenize(input).ok().is_some_and(|tokens| {
+        matches!(tokens.as_slice(), [.., Token::Separator, Token::Word(word)]
+            if word.word == keyword && !word.quoted)
+    })
+}
+
 fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let mut tokens = Vec::new();
     let mut current = String::new();

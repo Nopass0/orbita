@@ -6,11 +6,15 @@
 //!                                    and emit `<name>.orbpkg` (ORBEXEC
 //!                                    container wrapping the ELF) into
 //!                                    `target/orbita-pkg/`
+//! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
 //! - `orbita-build pack-all`       — pack every app under `apps/`
+//! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
 //! by the `dm` build; inside the OS `pkg install <name>` copies them to
 //! `/apps` and `run <name>` executes them natively.
+
+mod c_port;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,9 +31,14 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
-        Some("pack-all") => cmd_pack_all(),
+        Some("pack-c") if args.len() == 3 => {
+            let mut bundles = Vec::new();
+            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
+        }
+        Some("pack-all") if args.len() == 1 => cmd_pack_all(false),
+        Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(true),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-all>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-all [--c-smoke]>");
             std::process::exit(2);
         }
     }
@@ -204,7 +213,31 @@ fn pack_one(dir: &Path) {
 fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
     let elf_path = build_app(dir);
-    let elf = fs::read(&elf_path).unwrap_or_else(|err| {
+    pack_elf(&name, &elf_path, wants_auto_run(dir), Some("orbita-pkg"), collected);
+}
+
+/// Build C source for Orbita, then pass its ELF to the common package writer.
+/// Only the repository's explicit test fixture calls this with automatic boot.
+fn pack_c_into(name: &str, source: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
+    let elf_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
+        eprintln!("pack-c: {err}");
+        std::process::exit(1);
+    });
+    let output_subdir = (!auto).then_some("orbita-pkg");
+    pack_elf(name, &elf_path, auto, output_subdir, collected);
+}
+
+/// Read the linked ELF at `elf_path`, wrap it with package `name` and
+/// `auto` mode and append the bundle to `collected`. If `output_subdir` is
+/// supplied, also write an individual bundle below that target subdirectory.
+fn pack_elf(
+    name: &str,
+    elf_path: &Path,
+    auto: bool,
+    output_subdir: Option<&str>,
+    collected: &mut Vec<(String, Vec<u8>)>,
+) {
+    let elf = fs::read(elf_path).unwrap_or_else(|err| {
         eprintln!("pack: cannot read {elf_path:?}: {err}");
         std::process::exit(1);
     });
@@ -212,12 +245,12 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
         eprintln!("pack: {elf_path:?} is not an ELF image");
         std::process::exit(1);
     }
-    let auto = wants_auto_run(dir);
-    let bundle = build_orbexec(&name, auto, &elf);
-    let root = workspace_root();
-    let out_dir = root.join("target").join("orbita-pkg");
-    fs::create_dir_all(&out_dir).expect("mkdir target/orbita-pkg");
-    fs::write(out_dir.join(format!("{name}.orbpkg")), &bundle).expect("write orbpkg");
+    let bundle = build_orbexec(name, auto, &elf);
+    if let Some(subdir) = output_subdir {
+        let out_dir = workspace_root().join("target").join(subdir);
+        fs::create_dir_all(&out_dir).expect("mkdir package output");
+        fs::write(out_dir.join(format!("{name}.orbpkg")), &bundle).expect("write orbpkg");
+    }
     println!("packed {} (elf {} bytes, bundle {} bytes)", name, elf.len(), bundle.len());
     collected.push((format!("{name}.orbpkg"), bundle));
 }
@@ -230,7 +263,9 @@ fn cmd_pack(dir: Option<&str>) {
     pack_one(Path::new(dir));
 }
 
-fn cmd_pack_all() {
+/// Packs the Rust applications; `c_smoke` adds the trusted repository C
+/// fixture to the test delivery image. Ordinary packaging leaves it out.
+fn cmd_pack_all(c_smoke: bool) {
     let root = workspace_root();
     let apps = root.join("apps");
     // Accept both apps/<name>/Cargo.toml and apps/<category>/<name>/Cargo.toml.
@@ -260,6 +295,11 @@ fn cmd_pack_all() {
         packed += 1;
     }
 
+    if c_smoke {
+        pack_c_into("c-hello", &root.join("tests/ports/c/hello.c"), true, &mut packed_files);
+        packed += 1;
+    }
+
     // Assemble the delivery image: a plain FAT16 volume with every bundle
     // under /pkg. The kernel mounts it read-only (port-1 disk) — the same
     // mechanism works on real hardware with a second partition.
@@ -268,7 +308,8 @@ fn cmd_pack_all() {
         .map(|(name, data)| orbita_fs::fat_writer::PkgFile { name, data })
         .collect();
     let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
-    let img_path = root.join("target").join("orbita-pkg.img");
+    let image_name = if c_smoke { "orbita-c-smoke-pkg.img" } else { "orbita-pkg.img" };
+    let img_path = root.join("target").join(image_name);
     fs::write(&img_path, &image).expect("write orbita-pkg.img");
     println!(
         "packed {packed} app(s) into {} ({} bytes)",

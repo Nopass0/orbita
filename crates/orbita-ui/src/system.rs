@@ -77,6 +77,12 @@ pub trait SystemPort {
     fn info(&self) -> SysInfo;
     /// Выполнить строку shell'а.
     fn exec(&mut self, line: &str) -> ExecOutput;
+    /// Execute `line` in the absolute working directory `cwd` of one window.
+    ///
+    /// On return `cwd` contains the directory after execution (including
+    /// `cd`), and the system's default directory is unchanged. Output and
+    /// exit status are returned even for a failed command.
+    fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput;
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
     /// Содержимое каталога.
@@ -276,6 +282,13 @@ mod shell_port {
             ExecOutput { lines: out.lines, clear: out.clear, status: self.env.last_status() }
         }
 
+        fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput {
+            self.env.swap_cwd(cwd);
+            let output = self.exec(line);
+            self.env.swap_cwd(cwd);
+            output
+        }
+
         fn cwd(&self) -> String {
             String::from(self.env.cwd())
         }
@@ -394,6 +407,9 @@ impl SystemPort for NullSystem {
     }
     fn exec(&mut self, line: &str) -> ExecOutput {
         ExecOutput { lines: alloc::vec![alloc::format!("{line}: shell недоступен")], clear: false, status: 127 }
+    }
+    fn exec_at(&mut self, _cwd: &mut String, line: &str) -> ExecOutput {
+        self.exec(line)
     }
     fn cwd(&self) -> String {
         String::from("/")

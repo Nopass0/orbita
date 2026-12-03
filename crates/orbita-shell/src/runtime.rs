@@ -124,6 +124,25 @@ impl ShellEnvironment {
         self.sync_pwd();
     }
 
+    /// Exchanges the current directory with a terminal's saved directory.
+    ///
+    /// `cwd` is an owned absolute path; after the exchange it holds the
+    /// previous directory. Updates `PWD` alongside the internal directory.
+    /// Path existence must be checked by the caller when opening a session.
+    ///
+    /// ```
+    /// use orbita_shell::{ShellEnvironment, ShellSystemInfo};
+    /// let mut shell = ShellEnvironment::new(ShellSystemInfo::new("OS", "GPU", "RAM", "auto", 1));
+    /// let mut window = "/work".to_string();
+    /// shell.swap_cwd(&mut window);
+    /// assert_eq!(shell.cwd(), "/work");
+    /// assert_eq!(window, "/");
+    /// ```
+    pub fn swap_cwd(&mut self, cwd: &mut String) {
+        core::mem::swap(&mut self.cwd, cwd);
+        self.sync_pwd();
+    }
+
     fn sync_pwd(&mut self) {
         self.vars.insert(String::from("PWD"), self.cwd.clone());
     }

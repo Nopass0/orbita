@@ -1,0 +1,80 @@
+//! Seed and verify a disposable OrbitaFS image for the QEMU desktop workflow.
+use std::{
+    env,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
+
+const DIR: &str = "/home/user/!workflow/nested space";
+const SECTORS: u32 = 32768;
+const SCRIPT: &[u8] = include_bytes!("fixtures/gui-workflow.sh");
+
+struct Image(File);
+
+impl SectorDevice for Image {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.0
+            .seek(SeekFrom::Start(u64::from(lba) * SECTOR as u64))
+            .and_then(|_| self.0.read_exact(out))
+            .is_ok()
+    }
+    fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
+        self.0
+            .seek(SeekFrom::Start(u64::from(lba) * SECTOR as u64))
+            .and_then(|_| self.0.write_all(data))
+            .is_ok()
+    }
+}
+
+/// `seed` creates a new image; `verify` checks exact bytes and never writes.
+fn main() {
+    let mut args = env::args().skip(1);
+    let action = args.next().expect("seed or verify");
+    let path = args.next().expect("disk image path");
+    assert!(args.next().is_none(), "unexpected argument");
+    match action.as_str() {
+        "seed" => {
+            let mut image = Image(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .unwrap(),
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\n"));
+            assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            image.0.sync_all().unwrap();
+        }
+        "verify" | "verify-editor" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
+                Some(&b"xorbita-workflow\n"[..]),
+                "the editor did not save the expected file",
+            );
+            if action == "verify-editor" {
+                println!("Verified editor save: {DIR}/a.txt");
+                return;
+            }
+            for (file, expected) in [
+                ("proof.txt", DIR),
+                ("loop.txt", "beta"),
+                ("copy.txt", "xorbita-workflow\n"),
+            ] {
+                let got = fs
+                    .read_file(&mut image, &format!("{DIR}/{file}"))
+                    .unwrap_or_else(|| panic!("the script did not create {DIR}/{file}"));
+                assert_eq!(got, expected.as_bytes(), "wrong contents in {file}");
+            }
+            println!("Verified editor save and nested script output: {DIR}/proof.txt");
+        }
+        _ => panic!("expected seed or verify"),
+    }
+}

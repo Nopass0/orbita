@@ -519,7 +519,14 @@ impl Desktop {
                     }
                 }
                 Key::Char('t') if k.mods.ctrl && k.mods.alt => {
-                    self.open(AppKind::Terminal, None);
+                    let cwd = self.focused
+                        .and_then(|id| self.windows.iter().find(|w| w.id == id && !w.closing && !w.minimized))
+                        .and_then(|w| match &w.app {
+                            App::Files(files) => Some(files.path.clone()),
+                            App::Editor(editor) => editor.path.as_deref().map(crate::system::parent_path),
+                            _ => None,
+                        });
+                    self.open(AppKind::Terminal, cwd.as_deref());
                 }
                 Key::Char('w') if k.mods.ctrl => {
                     if let Some(f) = self.focused {

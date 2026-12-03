@@ -19,6 +19,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::clipboard::Clipboard;
 use crate::anim::{Anims, Ease};
 use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
@@ -182,15 +183,15 @@ impl TextEdit {
     /// Ctrl+A/C/X/V (через внутренний буфер обмена).
     ///
     /// ```
-    /// use orbita_ui::{FrameInput, ui::TextEdit};
+    /// use orbita_ui::{FrameInput, clipboard::Clipboard, ui::TextEdit};
     /// let mut e = TextEdit::new("ab");
-    /// let mut clip = String::new();
+    /// let mut clip = Clipboard::default();
     /// let mut i = FrameInput::default();
     /// i.text.push('c');
     /// assert!(e.apply(&i, &mut clip));
     /// assert_eq!(e.text, "abc");
     /// ```
-    pub fn apply(&mut self, input: &FrameInput, clipboard: &mut String) -> bool {
+    pub fn apply(&mut self, input: &FrameInput, clipboard: &mut Clipboard) -> bool {
         let mut changed = false;
         for k in &input.keys {
             if !k.down {
@@ -245,17 +246,33 @@ impl TextEdit {
                     self.cursor = self.len();
                 }
                 Key::Char('c') if k.mods.ctrl => {
-                    *clipboard = String::from(self.selected());
+                    let selected = self.selected();
+                    if !selected.is_empty() {
+                        let _ = clipboard.set_text(selected);
+                    }
                 }
                 Key::Char('x') if k.mods.ctrl => {
-                    *clipboard = String::from(self.selected());
-                    changed |= self.delete_selection();
+                    let selected = self.selected();
+                    if !selected.is_empty() && clipboard.set_text(selected).is_ok() {
+                        changed |= self.delete_selection();
+                    }
                 }
                 Key::Char('v') if k.mods.ctrl => {
-                    self.delete_selection();
-                    let paste: String = clipboard.chars().filter(|c| *c != '\n').collect();
-                    self.insert(&paste);
-                    changed = true;
+                    let text = clipboard.text();
+                    if !text.is_empty() {
+                        let filtered;
+                        let line = if text.chars().any(char::is_control) {
+                            filtered = text.chars().filter(|c| !c.is_control()).collect::<String>();
+                            filtered.as_str()
+                        } else {
+                            text
+                        };
+                        if !line.is_empty() {
+                            self.delete_selection();
+                            self.insert(line);
+                            changed = true;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -413,7 +430,7 @@ pub struct Ui {
     last_click: (f64, Vec2),
     double: bool,
     /// Внутренний буфер обмена.
-    pub clipboard: String,
+    pub clipboard: Clipboard,
     /// Открытое всплывающее меню.
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
@@ -450,7 +467,7 @@ impl Ui {
             hit_clip: Vec::new(),
             last_click: (-10.0, Vec2::ZERO),
             double: false,
-            clipboard: String::new(),
+            clipboard: Clipboard::default(),
             popup: None,
             popup_result: None,
             keys_taken: false,
@@ -973,9 +990,7 @@ impl Ui {
         let ty = r.y + (r.h - style.line) * 0.5;
         let area = Rect::new(x, r.y, r.right() - x - 8.0, r.h);
         if focused && !self.keys_taken {
-            let mut clip = core::mem::take(&mut self.clipboard);
-            edit.apply(&self.input, &mut clip);
-            self.clipboard = clip;
+            edit.apply(&self.input, &mut self.clipboard);
             if self.input.pressed(Key::Enter) {
                 resp.clicked = true;
             }
@@ -1299,14 +1314,40 @@ mod tests {
     #[test]
     fn text_edit_selection_and_clipboard() {
         let mut e = TextEdit::new("hello");
-        let mut clip = String::new();
+        let mut clip = Clipboard::default();
         let mut i = FrameInput::default();
         let ctrl = Modifiers { ctrl: true, ..Default::default() };
         i.keys.push(KeyEvent { key: Key::Char('a'), down: true, mods: ctrl });
         i.keys.push(KeyEvent { key: Key::Char('x'), down: true, mods: ctrl });
         e.apply(&i, &mut clip);
         assert_eq!(e.text, "");
-        assert_eq!(clip, "hello");
+        assert_eq!(clip.text(), "hello");
+    }
+
+    #[test]
+    fn rejected_cut_and_empty_paste_keep_the_selection() {
+        let mut e = TextEdit::new(&"x".repeat(crate::clipboard::MAX_TEXT_BYTES + 1));
+        let mut clip = Clipboard::default();
+        let mut i = FrameInput::default();
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        for key in [Key::Char('a'), Key::Char('x'), Key::Char('v')] {
+            i.keys.push(KeyEvent { key, down: true, mods: ctrl });
+        }
+        assert!(!e.apply(&i, &mut clip));
+        assert_eq!(e.selected().len(), crate::clipboard::MAX_TEXT_BYTES + 1);
+        assert_eq!(clip.text(), "");
+    }
+
+    #[test]
+    fn paste_into_single_line_removes_control_characters() {
+        let mut e = TextEdit::new("");
+        let mut clip = Clipboard::default();
+        clip.set_text("я\r\nб\0").unwrap();
+        let mut i = FrameInput::default();
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        i.keys.push(KeyEvent { key: Key::Char('v'), down: true, mods: ctrl });
+        assert!(e.apply(&i, &mut clip));
+        assert_eq!(e.text, "яб");
     }
 
     #[test]

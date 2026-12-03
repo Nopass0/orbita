@@ -82,6 +82,90 @@ def wait_ready(path, backend, timeout):
     raise TimeoutError(f"the guest did not reach {marker!r}")
 
 
+def disk_sync_count(path):
+    """Count guest syncs that wrote at least one file; fail on a guest crash."""
+    log = path.read_text(errors="replace")
+    if "PANIC:" in log or "Exception Type" in log:
+        raise RuntimeError("guest stopped during the desktop workflow")
+    return log.count("vfs sync wrote ")
+
+
+def wait_for_disk_sync(path, previous, timeout=20):
+    """Wait for a new persisted write after an action in the graphical guest."""
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if disk_sync_count(path) > previous:
+            return
+        time.sleep(0.25)
+    raise TimeoutError("guest did not persist a new write")
+
+
+def wait_for_gui_cycles(path, count=2, timeout=35):
+    """Wait for completed guest frames rather than assuming TCG keeps up with input."""
+    marker = "gui stats updates_per_s="
+    start = path.read_text(errors="replace").count(marker)
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        log = path.read_text(errors="replace")
+        if "PANIC:" in log or "Exception Type" in log:
+            raise RuntimeError("guest stopped while processing input")
+        if log.count(marker) >= start + count:
+            return
+        time.sleep(0.25)
+    raise TimeoutError("the guest did not finish processing input")
+
+
+def workspace_flow(args, capture, send, observe):
+    """Navigate actual windows via QMP; verify edited text and script on disk."""
+    image = args.workspace_disk
+    verifier = args.workspace_verifier
+    start = capture("workspace-desktop")
+    send("ctrl", "shift", "n")
+    observe(start, lambda d: d >= 0.04, "workspace-files", timeout=30)
+    wait_for_gui_cycles(args.serial)
+    for label in ("folder", "nested", "editor"):
+        # The fixture is ordered first at all three levels. Allow the guest
+        # to consume selection before Enter, and never count highlighting a
+        # tile as evidence that the folder or editor was opened.
+        send("down")
+        wait_for_gui_cycles(args.serial)
+        selected = capture(f"selected-{label}")
+        send("ret")
+        observe(selected, lambda d: d >= 0.004, f"workspace-{label}", timeout=35)
+        wait_for_gui_cycles(args.serial)
+        capture(f"workspace-{label}")
+    before = disk_sync_count(args.serial)
+    send("x")
+    wait_for_gui_cycles(args.serial)
+    send("ctrl", "s")
+    try:
+        wait_for_disk_sync(args.serial, before)
+    finally:
+        capture("workspace-saved")
+    subprocess.run([verifier, "verify-editor", image], check=True)
+    editor = capture("workspace-saved")
+    send("ctrl", "alt", "t")
+    observe(editor, lambda d: d >= 0.025, "workspace-terminal", timeout=30)
+    wait_for_gui_cycles(args.serial)
+    before = disk_sync_count(args.serial)
+    for key in ("s", "h", "spc", "r", "u", "n", "dot", "s", "h"):
+        send(key)
+        time.sleep(0.24)
+    wait_for_gui_cycles(args.serial)
+    send("ret")
+    try:
+        wait_for_disk_sync(args.serial, before)
+    except TimeoutError:
+        # Read-only and gives a specific error if no proof file exists.
+        subprocess.run([verifier, "verify", image], check=True)
+        raise
+    finally:
+        capture("workspace-script")
+    subprocess.run([verifier, "verify", image], check=True)
+    return {"backend": args.backend, "resolution": list(start[:2]),
+            "editor_saved": True, "terminal_nested_script": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     transport = parser.add_mutually_exclusive_group(required=True)
@@ -94,7 +178,11 @@ def main():
     parser.add_argument("--timeout", type=float, default=90.0)
     parser.add_argument("--capture-terminal", action="store_true",
                         help="open the terminal with Ctrl+Alt+T and capture it")
+    parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
+    parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
     args = parser.parse_args()
+    if (args.workspace_disk is None) != (args.workspace_verifier is None):
+        parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
     try:
@@ -132,6 +220,11 @@ def main():
             raise TimeoutError(f"{label}: observed no expected visual transition")
 
         time.sleep(1.6)
+        if args.workspace_disk is not None:
+            result = workspace_flow(args, capture, send, observe)
+            (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result))
+            return
         baseline = capture("desktop")
         send("meta_l")
         opened, open_s = observe(baseline, lambda d: d >= 0.12, "launcher")

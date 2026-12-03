@@ -25,15 +25,15 @@
 //! i=0
 //! while test $i -lt 3
 //! do
-//!     i=$((...))  # no arithmetic yet: use for-loops
+//!     i=$((i + 1))
 //! done
 //! exit 0
 //! ```
 //!
-//! v1 scope (documented honestly): no arithmetic expansion, no
-//! command substitution, no functions, `until`/case not yet. Guards:
-//! loops are bounded ( [`MAX_LOOP_ITERATIONS`] ), script nesting is
-//! bounded ( [`MAX_SCRIPT_DEPTH`] ).
+//! The script interpreter accepts block headers such as `if test -f a; then`
+//! and `for name in a b; do` on one line, with the block body on subsequent
+//! lines. Loops and script nesting are bounded ([`MAX_LOOP_ITERATIONS`],
+//! [`MAX_SCRIPT_DEPTH`]).
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -427,18 +427,14 @@ fn run_line_at<O: ShellOutput>(
 ) -> bool {
     // Returns "keep looping?": `until` inverts the condition.
     let line = lines[cond_index].as_str();
-    let rest = line
-        .strip_prefix("while")
-        .or_else(|| line.strip_prefix("until"))
-        .unwrap_or(line)
-        .trim();
+    let (_, rest) = split_keyword(line);
     let cond_ok = run_cond(runtime, env, fs, output, host, rest);
     cond_ok != invert
 }
 
 /// Splits `keyword rest` when the line starts with a control keyword.
 fn split_keyword(line: &str) -> (Option<&str>, &str) {
-    let (first, rest) = match line.split_once(' ') {
+    let (first, rest) = match line.split_once(char::is_whitespace) {
         Some((first, rest)) => (first, rest.trim()),
         None => (line, ""),
     };
@@ -447,6 +443,20 @@ fn split_keyword(line: &str) -> (Option<&str>, &str) {
         "continue", "exit", "return", "case", "esac",
     ];
     if KEYWORDS.contains(&first) {
+        let trailer = match first {
+            "if" | "elif" => Some("then"),
+            "for" | "while" | "until" => Some("do"),
+            _ => None,
+        };
+        let rest = if let (Some(word), Some((head, tail))) = (trailer, rest.rsplit_once(';')) {
+            if tail.trim() == word && crate::parser::ends_with_keyword_separator(rest, word) {
+                head.trim_end()
+            } else {
+                rest
+            }
+        } else {
+            rest
+        };
         (Some(first), rest)
     } else {
         (None, line)
@@ -605,6 +615,17 @@ mod tests {
         let status = run_script(&runtime, &mut env, &mut fs, &mut out, &mut host, script, 0);
         let text = out.text.clone();
         (out, text, status)
+    }
+
+    #[test]
+    fn header_trailers_are_supported_without_stripping_quoted_words() {
+        assert_eq!(split_keyword("if test -f a.txt; then"), (Some("if"), "test -f a.txt"));
+        assert_eq!(split_keyword("elif\ttest -d folder;then"), (Some("elif"), "test -d folder"));
+        assert_eq!(split_keyword("for x in a b; do"), (Some("for"), "x in a b"));
+        assert_eq!(split_keyword("while test 1 -lt 2; do"), (Some("while"), "test 1 -lt 2"));
+        assert_eq!(split_keyword("until test 2 -lt 1; do"), (Some("until"), "test 2 -lt 1"));
+        assert_eq!(split_keyword(r#"if test "a; then""#).1, r#"test "a; then""#);
+        assert_eq!(split_keyword(r"if test a\; then").1, r"test a\; then");
     }
 
     #[test]

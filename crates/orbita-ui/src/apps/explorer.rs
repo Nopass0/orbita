@@ -504,7 +504,8 @@ impl ExplorerApp {
                 }
                 2 => {
                     if let Some(i) = self.selected {
-                        cx.ui.clipboard = join_path(&self.path, &self.entries[i].name);
+                        let path = join_path(&self.path, &self.entries[i].name);
+                        let _ = cx.ui.clipboard.set_text(&path);
                     }
                 }
                 4 => self.delete_selected(cx),
@@ -530,8 +531,7 @@ impl ExplorerApp {
                 }
                 2 => self.reload(cx.sys),
                 3 => {
-                    let _ = cx.sys.exec(&format!("cd {}", self.path));
-                    cx.requests.push(Request::Open(AppKind::Terminal, None));
+                    cx.requests.push(Request::Open(AppKind::Terminal, Some(self.path.clone())));
                 }
                 _ => {}
             }

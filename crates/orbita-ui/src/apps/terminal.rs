@@ -89,12 +89,28 @@ pub struct TerminalApp {
 impl TerminalApp {
     /// Новый терминал с приветствием.
     pub fn new(sys: &mut dyn SystemPort) -> TerminalApp {
+        Self::new_at(None, sys)
+    }
+
+    /// Opens a terminal at the optional absolute `path`.
+    ///
+    /// `sys` provides the filesystem and default directory. Returns a new
+    /// window; a missing or invalid path is reported in its output.
+    pub fn new_at(path: Option<&str>, sys: &mut dyn SystemPort) -> TerminalApp {
         let info = sys.info();
         let mut lines = Vec::new();
         let mut push = |t: &str, tone: Tone| lines.push(Line { text: String::from(t), tone, cwd: String::new() });
         push(&format!("{} — {}", info.os, info.machine), Tone::Dim);
         push("Введите help — список команд shell'а. Команды оболочки: theme, wallpaper, accent, blur, fps, vsync, open, notify.", Tone::Dim);
         push("", Tone::Normal);
+        let cwd = match path {
+            Some(p) if p.starts_with('/') && sys.list_dir(p).is_ok() => String::from(p),
+            Some(p) => {
+                lines.push(Line { text: format!("Каталог недоступен: {p}"), tone: Tone::Error, cwd: String::new() });
+                sys.cwd()
+            }
+            None => sys.cwd(),
+        };
         TerminalApp {
             lines,
             input: TextEdit::default(),
@@ -102,7 +118,7 @@ impl TerminalApp {
             hist_pos: None,
             scroll: 0.0,
             follow: true,
-            cwd: sys.cwd(),
+            cwd,
         }
     }
 
@@ -165,7 +181,7 @@ impl TerminalApp {
             }
             _ => {}
         }
-        let out = cx_sys.exec(trimmed);
+        let out = cx_sys.exec_at(&mut self.cwd, trimmed);
         if out.clear {
             self.lines.clear();
         }
@@ -176,7 +192,6 @@ impl TerminalApp {
         if out.status != 0 && !out.clear {
             self.lines.push(Line { text: format!("exit {}", out.status), tone: Tone::Dim, cwd: String::new() });
         }
-        self.cwd = cx_sys.cwd();
         if self.lines.len() > 2000 {
             let cut = self.lines.len() - 2000;
             self.lines.drain(..cut);
@@ -237,11 +252,9 @@ impl TerminalApp {
                     _ => {}
                 }
             }
-            let mut clip = core::mem::take(&mut cx.ui.clipboard);
             let mut filtered = input.clone();
             filtered.keys.retain(|k| !matches!(k.key, Key::Up | Key::Down | Key::Enter | Key::Char('l')));
-            self.input.apply(&filtered, &mut clip);
-            cx.ui.clipboard = clip;
+            self.input.apply(&filtered, &mut cx.ui.clipboard);
             cx.ui.keys_taken = true;
         }
 
@@ -393,6 +406,35 @@ mod tests {
     use super::*;
     use crate::shell::Settings;
     use crate::system::ShellPort;
+
+    #[test]
+    fn nested_terminal_runs_relative_script_and_keeps_window_directory() {
+        const NESTED: &str = "/home/user/!workflow/nested space";
+        let mut sys = ShellPort::demo("test", "gpu");
+        sys.mkdir(NESTED).unwrap();
+        sys.write_file(&format!("{NESTED}/a.txt"), b"xorbita-workflow\n").unwrap();
+        sys.write_file(&format!("{NESTED}/run.sh"),
+            include_bytes!("../../../orbita-build/examples/fixtures/gui-workflow.sh")).unwrap();
+        let original = sys.cwd();
+        let mut first = TerminalApp::new_at(Some(NESTED), &mut sys);
+        let mut second = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut reqs = Vec::new();
+        first.run("sh run.sh", &mut sys, &mut settings, &mut reqs);
+        for (file, expected) in [("proof.txt", NESTED), ("loop.txt", "beta"), ("copy.txt", "xorbita-workflow\n")] {
+            assert_eq!(
+                sys.read_file(&format!("{NESTED}/{file}")).unwrap_or_else(|e| panic!("{file}: {e}: {:?}", first.lines)),
+                expected.as_bytes(),
+            );
+        }
+        second.run("pwd", &mut sys, &mut settings, &mut reqs);
+        assert_eq!(second.lines.last().unwrap().text, original);
+        first.run("cd ..", &mut sys, &mut settings, &mut reqs);
+        first.run("false", &mut sys, &mut settings, &mut reqs);
+        assert_eq!(first.cwd, "/home/user/!workflow");
+        assert_eq!(sys.cwd(), original);
+        assert_eq!(second.cwd, original);
+    }
 
     #[test]
     fn runs_real_shell_commands() {
