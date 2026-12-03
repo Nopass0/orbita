@@ -9,7 +9,7 @@
 | 0 — Фундамент | [stage-0-foundation.md](stage-0-foundation.md) | ✅ завершён |
 | A — Пейджинг и user-mode | [stage-a-paging-usermode.md](stage-a-paging-usermode.md) | 🔄 в работе |
 | B — SMP и планировщик | stage-b-smp.md | ⬜ не начат |
-| C — Графика (virtio-gpu→Vulkan) | stage-c-graphics.md | ⬜ не начат |
+| C — Графика (virtio-gpu→Vulkan) | [stage-c-graphics.md](stage-c-graphics.md) | 🔄 в работе |
 | D — Сеть (TCP/сокеты/DNS) | stage-d-network.md | ⬜ не начат |
 | E — Драйверы (NVMe/USB/аудио) | stage-e-drivers.md | ⬜ не начат |
 | F — UI HTML/CSS+Rust | stage-f-ui.md | ⬜ не начат |

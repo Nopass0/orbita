@@ -66,10 +66,21 @@ impl BackBuffer {
     /// Presents only `region` through a swappable [`PresentBackend`](crate::PresentBackend)
     /// (dirty-rect contract identical to [`BackBuffer::present_region`](BackBuffer::present_region)).
     pub fn present_region_to(&self, backend: &mut dyn crate::PresentBackend, region: Rect) {
+        self.submit_region_to(backend, region);
+    }
+
+    /// Returns whether a nonempty clipped region was submitted to the backend.
+    pub(crate) fn submit_region_to(
+        &self,
+        backend: &mut dyn crate::PresentBackend,
+        region: Rect,
+    ) -> bool {
         let full = Rect::new(0, 0, self.width, self.height);
-        if let Some(region) = region.intersect(full) {
-            backend.present_region(&self.pixels, self.width, region);
-        }
+        let Some(region) = region.intersect(full) else {
+            return false;
+        };
+        backend.present_region(&self.pixels, self.width, region);
+        true
     }
 
     /// Presents only `region` (clipped to both surfaces). Cursor blinks

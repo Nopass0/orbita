@@ -263,7 +263,9 @@ impl FrameCompositor {
         if self.swapchain.is_empty() {
             return;
         }
-        self.swapchain[self.acquire_index].present_region_to(self.backend.as_mut(), region);
+        if !self.swapchain[self.acquire_index].submit_region_to(self.backend.as_mut(), region) {
+            return;
+        }
         self.present_count = self.present_count.wrapping_add(1);
         self.acquire_index = (self.acquire_index + 1) % self.swapchain.len();
     }
@@ -280,8 +282,77 @@ impl FrameCompositor {
         }
     }
 
-    /// Total frames presented since construction.
+    /// Number of nonempty regions submitted to the backend since construction.
     pub const fn present_count(&self) -> u64 {
         self.present_count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+
+    type Submissions = Rc<RefCell<Vec<(usize, Rect)>>>;
+
+    struct RecordingBackend(Submissions);
+
+    impl PresentBackend for RecordingBackend {
+        fn info(&self) -> BackendInfo {
+            BackendInfo {
+                name: "recording",
+                swapchain_len: 2,
+                ..BackendInfo::software()
+            }
+        }
+
+        fn present_region(&mut self, pixels: &[Color], stride: usize, region: Rect) {
+            assert_eq!(pixels.len(), stride * 3);
+            self.0.borrow_mut().push((stride, region));
+        }
+    }
+
+    #[test]
+    fn empty_or_offscreen_damage_does_not_rotate_or_count() {
+        let calls = Submissions::default();
+        let mut compositor =
+            FrameCompositor::new(Size::new(4, 3), Box::new(RecordingBackend(calls.clone())));
+
+        for region in [
+            Rect::new(1, 1, 0, 2),
+            Rect::new(1, 1, 2, 0),
+            Rect::new(4, 0, 2, 2),
+            Rect::new(0, 3, 2, 2),
+            Rect::new(usize::MAX, usize::MAX, 3, 3),
+        ] {
+            compositor.present_region(region);
+        }
+
+        assert!(calls.borrow().is_empty());
+        assert_eq!(compositor.present_count(), 0);
+        assert_eq!(compositor.diagnostics().frame_index, 0);
+    }
+
+    #[test]
+    fn partly_visible_and_full_damage_submit_once_and_rotate() {
+        let calls = Submissions::default();
+        let mut compositor =
+            FrameCompositor::new(Size::new(4, 3), Box::new(RecordingBackend(calls.clone())));
+
+        compositor.present_region(Rect::new(3, 1, usize::MAX, 2));
+
+        assert_eq!(calls.borrow().as_slice(), &[(4, Rect::new(3, 1, 1, 2))]);
+        assert_eq!(compositor.present_count(), 1);
+        assert_eq!(compositor.diagnostics().frame_index, 1);
+
+        compositor.present_region(Rect::new(6, 2, 1, 2));
+        assert_eq!(compositor.diagnostics().frame_index, 1);
+
+        compositor.present();
+        assert_eq!(calls.borrow().len(), 2);
+        assert_eq!(calls.borrow()[1], (4, Rect::new(0, 0, 4, 3)));
+        assert_eq!(compositor.present_count(), 2);
+        assert_eq!(compositor.diagnostics().frame_index, 0);
     }
 }

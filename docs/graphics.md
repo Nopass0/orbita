@@ -24,7 +24,9 @@ Box<dyn PresentBackend>  ◄── реестр бэкендов ── register
 - `PresentBackend` (`orbita-video::PresentBackend`):
   - `info() -> BackendInfo` — имя, API, present-режим, глубина swapchain;
   - `present_region(pixels: &[Color], stride, region)` — публикация
-    готового региона (dirty-rect контракт сохраняется).
+    готового региона (dirty-rect контракт сохраняется). Пустой или полностью
+    невидимый регион не отправляется бэкенду и не меняет активный back buffer
+    или счётчик отправок. Частично видимый регион обрезается по границе буфера.
 - Реестр: `orbita_video::register_backend(BackendInfo, factory)` —
   фабрика получает `FramebufferInfo` (scanout-параметры).
 - Выбор: `/etc/orbita.conf`, ключ `gfx=<имя>` (неизвестное имя →
