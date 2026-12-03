@@ -1,16 +1,31 @@
 #![no_std]
 #![no_main]
 
-use calculator::{CalcError, evaluate};
+mod entry_input;
+
+use calculator::{CalcError, editor::Editor};
 use orbita_sdk::println;
 
-/// Runs the calculator's SDK smoke fixture with two fixed expressions.
+/// Runs the calculator's SDK smoke fixture through the shared input editor.
 ///
-/// Returns zero on successful evaluation and error handling, or one on failure.
+/// Returns zero on successful edit, evaluation, and error handling, or one on failure.
 fn smoke() -> i32 {
-    match (evaluate("42 - 2 * 3 + 4"), evaluate("7 / 0")) {
+    let mut editor = Editor::new();
+    if editor.append("42 - 2 * 3 + 5").is_err()
+        || !editor.backspace()
+        || editor.append("4").is_err()
+    {
+        return 1;
+    }
+    let corrected = editor.submit();
+    editor.clear();
+    if editor.append("7 / 0").is_err() {
+        return 1;
+    }
+    match (corrected, editor.submit()) {
         (Ok(40), Err(CalcError::DivisionByZero)) => {
             println!("calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled");
+            println!("calculator editor smoke: append, backspace, submit and clear ok");
             0
         }
         _ => {
@@ -22,6 +37,6 @@ fn smoke() -> i32 {
 
 orbita_sdk::entry! {
     fn main() -> i32 {
-        smoke()
+        entry_input::from_file().unwrap_or_else(smoke)
     }
 }
