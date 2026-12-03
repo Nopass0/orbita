@@ -198,6 +198,22 @@ impl TerminalApp {
         }
     }
 
+    /// Applies the frame's text editing to the current prompt. If Enter
+    /// arrived in the same frame, submits the resulting command (once),
+    /// rather than leaving the last characters for the next prompt.
+    fn edit_frame(&mut self, input: &crate::input::FrameInput, clipboard: &mut crate::clipboard::Clipboard) -> Option<String> {
+        let mut filtered = input.clone();
+        filtered.keys.retain(|k| !matches!(k.key, Key::Up | Key::Down | Key::Enter)
+            && !(k.key == Key::Char('l') && k.mods.ctrl));
+        self.input.apply(&filtered, clipboard);
+        if !input.pressed(Key::Enter) {
+            return None;
+        }
+        let line = core::mem::take(&mut self.input.text);
+        self.input.set("");
+        Some(line)
+    }
+
     /// Рисует терминал.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
@@ -243,18 +259,13 @@ impl TerminalApp {
                         self.follow = false;
                     }
                     Key::PageDown => self.scroll += area.h * 0.8,
-                    Key::Enter => {
-                        let line = core::mem::take(&mut self.input.text);
-                        self.input.set("");
-                        let (sys, settings, reqs) = (&mut *cx.sys, &mut *cx.settings, &mut *cx.requests);
-                        self.run(&line, sys, settings, reqs);
-                    }
                     _ => {}
                 }
             }
-            let mut filtered = input.clone();
-            filtered.keys.retain(|k| !matches!(k.key, Key::Up | Key::Down | Key::Enter | Key::Char('l')));
-            self.input.apply(&filtered, &mut cx.ui.clipboard);
+            if let Some(line) = self.edit_frame(&input, &mut cx.ui.clipboard) {
+                let (sys, settings, reqs) = (&mut *cx.sys, &mut *cx.settings, &mut *cx.requests);
+                self.run(&line, sys, settings, reqs);
+            }
             cx.ui.keys_taken = true;
         }
 
@@ -406,6 +417,20 @@ mod tests {
     use super::*;
     use crate::shell::Settings;
     use crate::system::ShellPort;
+
+    #[test]
+    fn same_frame_text_and_enter_submit_the_complete_command() {
+        let mut term = TerminalApp::new(&mut ShellPort::demo("test", "test"));
+        term.input.set("echo ");
+        let mut clip = crate::clipboard::Clipboard::default();
+        let frame = crate::input::FrameInput {
+            text: "done".into(),
+            keys: alloc::vec![crate::input::KeyEvent { key: Key::Enter, down: true, mods: Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(term.edit_frame(&frame, &mut clip).as_deref(), Some("echo done"));
+        assert_eq!(term.input.text, "");
+    }
 
     #[test]
     fn nested_terminal_runs_relative_script_and_keeps_window_directory() {

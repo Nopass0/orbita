@@ -438,6 +438,12 @@ pub(crate) fn restore_kernel_address_space() {
     }
 }
 
+/// Prepare the isolated app address space, without loading diagnostic payloads.
+#[cfg(feature = "live-usb")]
+pub(crate) fn prepare_live_apps(allocator: &mut BootstrapFrameAllocator<'_>) -> bool {
+    build_user_address_space(allocator).is_some()
+}
+
 /// Run the ring-3 roundtrip when `ring3_test=on` and the kernel owns CR3.
 pub(crate) fn maybe_ring3_selftest(
     allocator: &mut BootstrapFrameAllocator<'_>,

@@ -1,4 +1,4 @@
-//! Редактор: многострочный текст с номерами строк и сохранением `Ctrl+S`.
+//! Редактор: многострочный текст, выделение, буфер обмена и сохранение.
 
 extern crate alloc;
 
@@ -16,6 +16,9 @@ use crate::system::SystemPort;
 use crate::tokens::{radius, text};
 use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt};
 
+mod document;
+use document::{Newline, normalize_newlines};
+
 /// Состояние редактора.
 pub struct EditorApp {
     /// Путь файла (`None` — новый документ).
@@ -24,6 +27,9 @@ pub struct EditorApp {
     pub lines: Vec<String>,
     /// Курсор: (строка, символ).
     pub cur: (usize, usize),
+    anchor: Option<(usize, usize)>,
+    newline: Newline,
+    read_only: bool,
     dirty: bool,
     scroll: f32,
     message: Option<String>,
@@ -33,9 +39,17 @@ impl EditorApp {
     /// Открывает файл (или пустой документ).
     pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> EditorApp {
         let mut message = None;
+        let mut read_only = false;
         let text = match path {
             Some(p) => match sys.read_file(p) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) if !text.contains('\0') => text,
+                    _ => {
+                        message = Some(String::from("не текст UTF-8; запись отключена"));
+                        read_only = true;
+                        String::new()
+                    }
+                },
                 Err(e) => {
                     message = Some(format!("новый файл ({e})"));
                     String::new()
@@ -43,11 +57,9 @@ impl EditorApp {
             },
             None => String::new(),
         };
-        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
-        }
-        EditorApp { path: path.map(String::from), lines, cur: (0, 0), dirty: false, scroll: 0.0, message }
+        let newline = Newline::detect(&text);
+        let lines = normalize_newlines(&text).split('\n').map(String::from).collect();
+        EditorApp { path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
     }
 
     /// Заголовок окна: имя файла и признак изменений.
@@ -56,90 +68,12 @@ impl EditorApp {
         format!("{}{} — Редактор", name, if self.dirty { " •" } else { "" })
     }
 
-    fn line_len(&self, l: usize) -> usize {
-        self.lines[l].chars().count()
-    }
-
-    fn byte(&self, l: usize, c: usize) -> usize {
-        self.lines[l].char_indices().nth(c).map(|(i, _)| i).unwrap_or(self.lines[l].len())
-    }
-
-    /// Вставляет текст в позицию курсора (поддерживает `\n`).
-    ///
-    /// ```
-    /// use orbita_ui::{apps::editor::EditorApp, system::NullSystem};
-    /// let mut e = EditorApp::new(None, &mut NullSystem);
-    /// e.insert("ab\ncd");
-    /// assert_eq!(e.lines, vec!["ab".to_string(), "cd".to_string()]);
-    /// assert_eq!(e.cur, (1, 2));
-    /// ```
-    pub fn insert(&mut self, s: &str) {
-        for ch in s.chars() {
-            if ch == '\n' || ch == '\r' {
-                let (l, c) = self.cur;
-                let b = self.byte(l, c);
-                let tail = self.lines[l].split_off(b);
-                self.lines.insert(l + 1, tail);
-                self.cur = (l + 1, 0);
-            } else if !ch.is_control() || ch == '\t' {
-                let (l, c) = self.cur;
-                let b = self.byte(l, c);
-                if ch == '\t' {
-                    self.lines[l].insert_str(b, "    ");
-                    self.cur.1 += 4;
-                } else {
-                    self.lines[l].insert(b, ch);
-                    self.cur.1 += 1;
-                }
-            }
-        }
-        self.dirty = true;
-    }
-
-    fn backspace(&mut self) {
-        let (l, c) = self.cur;
-        if c > 0 {
-            let b0 = self.byte(l, c - 1);
-            let b1 = self.byte(l, c);
-            self.lines[l].replace_range(b0..b1, "");
-            self.cur.1 -= 1;
-        } else if l > 0 {
-            let line = self.lines.remove(l);
-            let len = self.line_len(l - 1);
-            self.lines[l - 1].push_str(&line);
-            self.cur = (l - 1, len);
-        }
-        self.dirty = true;
-    }
-
-    fn delete(&mut self) {
-        let (l, c) = self.cur;
-        if c < self.line_len(l) {
-            let b0 = self.byte(l, c);
-            let b1 = self.byte(l, c + 1);
-            self.lines[l].replace_range(b0..b1, "");
-        } else if l + 1 < self.lines.len() {
-            let next = self.lines.remove(l + 1);
-            self.lines[l].push_str(&next);
-        }
-        self.dirty = true;
-    }
-
+    /// Сохраняет документ и показывает результат на панели и в уведомлении.
     fn save(&mut self, cx: &mut AppCx) {
-        let path = match &self.path {
-            Some(p) => p.clone(),
-            None => {
-                let p = String::from("/home/user/Документы/без имени.txt");
-                self.path = Some(p.clone());
-                p
-            }
-        };
-        let text = self.lines.join("\n");
-        match cx.sys.write_file(&path, text.as_bytes()) {
+        match self.save_document(cx.sys) {
             Ok(()) => {
-                self.dirty = false;
                 self.message = Some(String::from("сохранено"));
-                cx.notify(Notice::new("Файл сохранён", &path, Status::Success));
+                cx.notify(Notice::new("Файл сохранён", self.path.as_deref().unwrap_or_default(), Status::Success));
             }
             Err(e) => {
                 self.message = Some(format!("error: {e}"));
@@ -172,46 +106,41 @@ impl EditorApp {
         // Клавиатура.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             let input = cx.ui.input.clone();
+            let mut save_requested = false;
             for k in input.keys.iter().filter(|k| k.down) {
-                let (l, c) = self.cur;
                 match k.key {
-                    Key::Char('s') if k.mods.ctrl => self.save(cx),
+                    Key::Char('s') if k.mods.ctrl => save_requested = true,
+                    Key::Char('a') if k.mods.ctrl => {
+                        let last = self.lines.len() - 1;
+                        self.anchor = Some((0, 0));
+                        self.cur = (last, self.line_len(last));
+                    }
+                    Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
+                    Key::Char('c' | 'x') if k.mods.ctrl => {
+                        if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
+                            self.message = Some(String::from("выделение больше 64 КиБ"));
+                        }
+                    }
                     Key::Enter => self.insert("\n"),
-                    Key::Tab => self.insert("\t"),
+                    Key::Tab => self.insert("    "),
                     Key::Backspace => self.backspace(),
                     Key::Delete => self.delete(),
-                    Key::Left => {
-                        if c > 0 {
-                            self.cur.1 -= 1;
-                        } else if l > 0 {
-                            self.cur = (l - 1, self.line_len(l - 1));
-                        }
-                    }
-                    Key::Right => {
-                        if c < self.line_len(l) {
-                            self.cur.1 += 1;
-                        } else if l + 1 < self.lines.len() {
-                            self.cur = (l + 1, 0);
-                        }
-                    }
-                    Key::Up if l > 0 => self.cur = (l - 1, c.min(self.line_len(l - 1))),
-                    Key::Down if l + 1 < self.lines.len() => self.cur = (l + 1, c.min(self.line_len(l + 1))),
-                    Key::Home => self.cur.1 = 0,
-                    Key::End => self.cur.1 = self.line_len(l),
-                    Key::Char('v') if k.mods.ctrl => {
-                        self.insert(cx.ui.clipboard.text());
-                    }
-                    Key::Char('c') if k.mods.ctrl => {
-                        let _ = cx.ui.clipboard.set_text(&self.lines[l]);
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
+                        self.navigate(k.key, k.mods.shift, k.mods.ctrl);
                     }
                     _ => {}
                 }
             }
-            if !input.text.is_empty() && !input.mods.ctrl {
+            // The platform has already filtered text when it was typed. The
+            // frame can end with Ctrl held after collecting ordinary letters.
+            if !input.text.is_empty() {
                 let typed: String = input.text.chars().filter(|c| !c.is_control()).collect();
                 if !typed.is_empty() {
                     self.insert(&typed);
                 }
+            }
+            if save_requested {
+                self.save(cx);
             }
             cx.ui.keys_taken = true;
         }
@@ -236,17 +165,29 @@ impl EditorApp {
             let m = cx.ui.mouse;
             let l = math::clamp(((m.y - text_area.y + off) / line_h) as f32, 0.0, (self.lines.len() - 1) as f32) as usize;
             let c = math::max(0.0, math::round((m.x - text_area.x) / char_w)) as usize;
-            self.cur = (l, c.min(self.line_len(l)));
+            self.move_to((l, c.min(self.line_len(l))), cx.ui.input.mods.shift);
         }
 
         cx.ui.push_clip(area, radius::LG);
         let first = (off / line_h) as usize;
         let visible = (text_area.h / line_h) as usize + 2;
+        let selection = self.selection();
         for (i, line) in self.lines.iter().enumerate().skip(first).take(visible) {
             let y = text_area.y + i as f32 * line_h - off;
             let is_cur = i == self.cur.0;
             if is_cur && cx.focused {
                 cx.ui.p.rect(Rect::new(area.x, y, area.w, line_h), Radii::ZERO, Paint::Solid(t.accent_soft.percent(0.45)));
+            }
+            if let Some(((first, from), (last, to))) = selection {
+                if i >= first && i <= last {
+                    let lo = if first == i { from } else { 0 };
+                    let hi = if last == i { to } else { line.chars().count() + 1 };
+                    if lo < hi {
+                        let x = text_area.x + lo as f32 * char_w;
+                        cx.ui.p.rect(Rect::new(x, y, (hi - lo) as f32 * char_w, line_h),
+                            Radii::ZERO, Paint::Solid(t.accent_soft.percent(0.95)));
+                    }
+                }
             }
             let num = format!("{}", i + 1);
             let nc = if is_cur { t.ink } else { t.ink_faint };
@@ -278,3 +219,6 @@ impl EditorApp {
         cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &st, t.ink_muted, 0.0);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -42,6 +42,7 @@ impl AhciStorageDriver {
     }
 
     /// Take the bound ESP FAT disk (mounted read-only as `/pkg`).
+    #[cfg(not(feature = "live-usb"))]
     pub(crate) fn take_esp_disk(&mut self) -> Option<AhciSectorDisk> {
         self.esp_disk.take()
     }
@@ -271,9 +272,11 @@ pub(crate) fn pci_probes(inventory: &orbita_hw::PciInventory) -> Vec<DeviceProbe
 
 /// Register the built-in kernel drivers and run the bind pipeline over
 /// `probes`. Returns the manager for later service access.
-pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe]) -> (DriverManager, BindReport) {
+pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) -> (DriverManager, BindReport) {
     let mut manager = DriverManager::new();
-    manager.register(orbita_std::Box::new(AhciStorageDriver::new()));
+    if allow_storage {
+        manager.register(orbita_std::Box::new(AhciStorageDriver::new()));
+    }
     manager.register(orbita_std::Box::new(Ps2KeyboardDriver::new()));
     manager.register(orbita_std::Box::new(E1000NetDriver::new()));
     let report = manager.bind_all(probes);

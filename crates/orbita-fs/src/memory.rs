@@ -195,6 +195,46 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Writes the complete `contents` to `path` without unlinking an existing
+    /// file. A rejected save leaves that file and its open handles intact.
+    ///
+    /// The parent must exist. Returns `IsDirectory` for directories and
+    /// `NoSpace` if growth exceeds the RAM volume or allocation fails.
+    /// This guarantee applies to RAM, not the later physical-disk sync.
+    pub fn replace_file_path(&mut self, path: &str, contents: &[u8]) -> Result<(), FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let existing = self.lookup_child(parent, name)?;
+        let old_blocks = if let Some(inode) = existing {
+            let node = self.node(inode)?;
+            if !node.metadata.is_file() {
+                return Err(FsError::IsDirectory);
+            }
+            node.metadata.blocks
+        } else {
+            0
+        };
+        let block_size = self.geometry.block_size;
+        let required = (contents.len() as u64).div_ceil(u64::from(block_size.0));
+        if required.saturating_sub(old_blocks) > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+
+        let mut replacement = Vec::new();
+        replacement.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+        replacement.extend_from_slice(contents);
+        let inode = match existing {
+            Some(inode) => inode,
+            None => {
+                let parent_handle = DirectoryHandle(self.handle_for_inode(parent));
+                self.create_file(parent_handle, name, FileCreateOptions::default())?.inode
+            }
+        };
+        let node = self.node_mut(inode)?;
+        node.data = MemoryNodeData::File(replacement);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
     pub fn read_file_path(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         let inode = self.resolve_path(path)?;
         let metadata = self.node(inode)?.metadata;
@@ -799,4 +839,23 @@ fn file_type_tag(file_type: FileType) -> u8 {
 fn checksum_name(name: &str) -> u32 {
     name.bytes()
         .fold(0u32, |acc, byte| acc.wrapping_mul(16777619).wrapping_add(byte as u32))
+}
+
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_save_preserves_file_and_directories() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/notes", b"important").unwrap();
+        assert_eq!(fs.replace_file_path("/work/notes", &[0; 2048]), Err(FsError::NoSpace));
+        assert_eq!(fs.replace_file_path("/work", b"overwrite"), Err(FsError::IsDirectory));
+        assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"important");
+        fs.replace_file_path("/work/notes", b"x").unwrap();
+        assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"x");
+    }
 }

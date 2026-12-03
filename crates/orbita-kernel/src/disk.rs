@@ -144,6 +144,11 @@ pub(crate) fn sync_ram_to_disk(
 pub(crate) fn init_persistent_disk(
     mut device: AhciSectorDisk,
 ) -> Option<(OrbitaDiskFs, AhciSectorDisk, u32)> {
+    // A live boot must never initialize a persistent volume, even if a
+    // future caller accidentally provides a physical storage handle.
+    if cfg!(feature = "live-usb") {
+        return None;
+    }
     let sectors = device.inner.sector_count();
 
     let mut fs = match OrbitaDiskFs::mount(&mut device) {

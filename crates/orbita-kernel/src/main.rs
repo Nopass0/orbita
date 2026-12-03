@@ -51,6 +51,10 @@ mod input;
 mod paging_setup;
 mod hosts;
 mod gui;
+#[cfg(feature = "live-usb")]
+mod live;
+
+const LIVE_USB: bool = cfg!(feature = "live-usb");
 
 use boot::*;
 use console::*;
@@ -144,10 +148,10 @@ fn main() -> Status {
     // Native applications execute from loader-data pages — drop NX.
     abi::disable_nx();
 
-    kernel_main(boot_info, heap_pages)
+    kernel_main(boot_info, heap_pages, app_region.is_ok())
 }
 
-fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
+fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -258,7 +262,10 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
     // --- Driver platform: bind registered drivers to discovered devices. ---
     let mut device_probes = drivers::pci_probes(&pci_inventory);
     device_probes.push(orbita_drivers::DeviceProbe::legacy("ps2-keyboard"));
-    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes);
+    if LIVE_USB {
+        println!("Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)");
+    }
+    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB);
     drivers::log_bind_report(&bind_report);
     println!(
         "Orbita OS: drivers registered={} bound={} failed={}",
@@ -529,18 +536,28 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
     let mut console = BootConsole::new();
 
     let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
-    let orbita_disk = driver_manager
-        .by_name_any("ahci-storage")
-        .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
-        .and_then(|driver| driver.take_disk());
-    // The ESP FAT drive (firmware boot volume) is the host→OS delivery
-    // channel: .orbpkg bundles staged by `dm` land in /pkg via read-only
-    // FAT, no kernel rebuild needed.
+    let orbita_disk = if LIVE_USB {
+        None
+    } else {
+        driver_manager
+            .by_name_any("ahci-storage")
+            .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
+            .and_then(|driver| driver.take_disk())
+    };
+    // Standard VM images use the second AHCI disk as the ESP transport.
+    // The live image instead uses read-only bytes compiled into the EFI app.
+    #[cfg(not(feature = "live-usb"))]
     let mut esp_disk = driver_manager
         .by_name_any("ahci-storage")
         .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
         .and_then(|driver| driver.take_esp_disk());
-    if let Some(esp) = esp_disk.as_mut() {
+    #[cfg(not(feature = "live-usb"))]
+    let package_device = esp_disk.as_mut().map(|disk| disk as &mut dyn orbita_fs::diskfs::SectorDevice);
+    #[cfg(feature = "live-usb")]
+    let mut embedded = live::EmbeddedPackages;
+    #[cfg(feature = "live-usb")]
+    let package_device = Some(&mut embedded as &mut dyn orbita_fs::diskfs::SectorDevice);
+    if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
@@ -558,7 +575,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
                             }
                         }
                     }
-                    println!("Orbita OS: pkg delivery staged {staged} bundle(s) from esp");
+                    let source = if LIVE_USB { "embedded live image" } else { "esp" };
+                    println!("Orbita OS: pkg delivery staged {staged} bundle(s) from {source}");
 
                     // Auto-install + run demo bundles marked auto=1 in
                     // their manifest (proves the whole native pipeline
@@ -584,6 +602,15 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
                                 continue;
                             }
                             let _ = shell_fs.create_dir_all("/apps");
+                            if LIVE_USB {
+                                // The shell resolves installed programs as .orbexec.
+                                // Never autorun a live package with kernel privileges.
+                                if let Some(stem) = entry.name.strip_suffix(".orbpkg") {
+                                    let target = alloc::format!("/apps/{stem}.orbexec");
+                                    let _ = shell_fs.create_file_path(&target, &bytes);
+                                }
+                                continue;
+                            }
                             let target = alloc::format!("/apps/{}", entry.name);
                             let _ = shell_fs.create_file_path(&target, &bytes);
                             let net_info = net_stack.summary();
@@ -620,7 +647,9 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
         }
     }
     gui::splash_step(0.55, "Файловая система");
-    println!("Orbita OS: init persistent disk");
+    if !LIVE_USB {
+        println!("Orbita OS: init persistent disk");
+    }
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
@@ -732,6 +761,29 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
             persistent_fs = Some((diskfs, disk, conf_text));
         }
         None => println!("Orbita OS: persistent disk unavailable"),
+    }
+
+    #[cfg(feature = "live-usb")]
+    if _apps_reserved {
+        // The normal mode establishes app paging after opening its persistent
+        // volume; live mode must establish it independently or disable apps.
+        let fb = framebuffer.info;
+        let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
+        for dev in pci_inventory.devices() {
+            for bar in dev.bars.iter().flatten() {
+                if bar.base >= 0x1_0000_0000 {
+                    extra.push((bar.base, bar.size.max(0x20_0000)));
+                }
+            }
+        }
+        if paging_setup::maybe_switch_cr3(
+            &mut frame_allocator, boot_info.memory_regions(),
+            Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(),
+        ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
+            println!("Orbita OS: live native applications ready (ring 3 only)");
+        } else {
+            println!("Orbita OS: live native applications disabled (ring 3 unavailable)");
+        }
     }
 
     // ------------------------------------------------------------------

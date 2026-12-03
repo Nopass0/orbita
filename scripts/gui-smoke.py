@@ -137,6 +137,16 @@ def workspace_flow(args, capture, send, observe):
     before = disk_sync_count(args.serial)
     send("x")
     wait_for_gui_cycles(args.serial)
+    # A real multiline cut/paste must round-trip the old text. Inserting
+    # "z" before pasting makes an ignored cut or paste distinguishable.
+    send("ctrl", "a")
+    time.sleep(0.30)
+    send("ctrl", "x")
+    wait_for_gui_cycles(args.serial)
+    send("z")
+    wait_for_gui_cycles(args.serial)
+    send("ctrl", "v")
+    wait_for_gui_cycles(args.serial)
     send("ctrl", "s")
     try:
         wait_for_disk_sync(args.serial, before)
@@ -163,7 +173,29 @@ def workspace_flow(args, capture, send, observe):
         capture("workspace-script")
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
-            "editor_saved": True, "terminal_nested_script": True}
+            "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
+
+
+def live_app_flow(args, capture, send):
+    """Run the bundled calculator through the actual live terminal."""
+    wait_for_gui_cycles(args.serial)
+    for ch in "run calculator":
+        send("spc" if ch == " " else ch)
+        time.sleep(0.18)
+    wait_for_gui_cycles(args.serial)
+    send("ret")
+    start = time.monotonic()
+    while time.monotonic() - start < 30:
+        log = args.serial.read_text(errors="replace")
+        if "PANIC:" in log or "Exception Type" in log:
+            raise RuntimeError("guest stopped during native calculator test")
+        if ("[app] calculator smoke:" in log and "[app] exit ring3 code=0" in log
+                and "app calculator exited with code 0" in log):
+            capture("live-calculator")
+            return True
+        time.sleep(0.25)
+    capture("live-calculator")
+    raise TimeoutError("calculator did not complete in ring 3")
 
 
 def main():
@@ -180,7 +212,10 @@ def main():
                         help="open the terminal with Ctrl+Alt+T and capture it")
     parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
+    parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
+    if args.live_app and not args.capture_terminal:
+        parser.error("--live-app requires --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -251,6 +286,8 @@ def main():
             capture("terminal")
             result["terminal_pixel_delta"] = round(changed, 4)
             result["terminal_observed_seconds"] = round(duration, 3)
+            if args.live_app:
+                result["live_calculator_ring3"] = live_app_flow(args, capture, send)
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
