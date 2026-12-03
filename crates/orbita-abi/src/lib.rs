@@ -47,7 +47,7 @@ impl AbiStr {
     }
 }
 
-/// Status codes shared by all ABI calls (0 = success).
+/// Status codes (0 = success). Some operations return their negation; see [`nr`].
 #[repr(i32)]
 pub enum AbiStatus {
     Ok = 0,
@@ -132,14 +132,28 @@ pub mod nr {
     /// Emit one stdout line: `a1` = bytes ptr, `a2` = len.
     pub const STDOUT_WRITE: u64 = 1;
     /// Read a file: `a1`/`a2` = path ptr/len, `a3` = buf, `a4` = cap.
-    /// `ret` = byte length, or negative status.
+    /// Legacy: `ret` = byte length or a positive status (ambiguous).
+    /// New callers should use [`FS_READ_SIGNED`].
     pub const FS_READ: u64 = 2;
     /// Write a file: `a1`/`a2` = path ptr/len, `a3` = data ptr, `a4` = len.
     pub const FS_WRITE: u64 = 3;
-    /// List a directory: like [`FS_READ`], entries `\n`-separated.
+    /// Legacy directory listing: like [`FS_READ`], entries `\n`-separated.
     pub const FS_LIST: u64 = 4;
     /// Delete a path: `a1`/`a2` = path ptr/len.
     pub const FS_DELETE: u64 = 5;
+    /// Read a file: `a1`/`a2` are the path pointer/length, `a3`/`a4` the buffer pointer/capacity.
+    /// A null buffer with zero capacity probes the required length. The return value is a
+    /// nonnegative byte count (including zero), or a negated [`crate::AbiStatus`].
+    /// Check [`FS_SIGNED_CAPS`] first: older kernels return a positive code for unknown ops.
+    pub const FS_READ_SIGNED: u64 = 12;
+    /// List a directory using [`FS_READ_SIGNED`]'s contract. Entries end in a newline,
+    /// and directory names are suffixed with `/`.
+    pub const FS_LIST_SIGNED: u64 = 13;
+    /// Query support for signed filesystem byte counts (no arguments).
+    /// Supported kernels return [`FS_SIGNED_V1`]; an old kernel returns positive Unsupported.
+    pub const FS_SIGNED_CAPS: u64 = 14;
+    /// The exact reply from [`FS_SIGNED_CAPS`] for the documented V1 contract.
+    pub const FS_SIGNED_V1: u64 = 0x4f52_4246_5300_0001;
     /// Monotonic milliseconds since boot. `ret` = value.
     pub const TIME_MS: u64 = 8;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.

@@ -569,13 +569,19 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         _ => {}
     }
 
+    let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
+    let count_error = |status: AbiStatus| {
+        let code = status as i64;
+        if signed_fs_count { (-code) as u64 } else { code as u64 }
+    };
+
     // Every v2 op travels through a request block in the user region.
     if !user_range_ok(a1, core::mem::size_of::<SyscallReq>() as u64) {
         orbita_platform::log_line_fmt(format_args!(
             "syscall: rejected req ptr 0x{a1:x} nr={nr} ring3={}",
             RING3_EXEC.load(Ordering::Relaxed)
         ));
-        return AbiStatus::InvalidArgument as u64;
+        return count_error(AbiStatus::InvalidArgument);
     }
     // SAFETY: the checked region stays mapped throughout the synchronous
     // syscall. All request fields accept every bit pattern. Take a local
@@ -591,41 +597,53 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             STDOUT.lock().push(String::from(text));
             0
         }
-        op::FS_READ | op::FS_LIST => {
+        op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
+        op::FS_READ | op::FS_LIST | op::FS_READ_SIGNED | op::FS_LIST_SIGNED => {
             let Some(fs) = abi_fs() else {
-                return AbiStatus::Unsupported as i64 as u64;
+                return count_error(AbiStatus::Unsupported);
             };
             // SAFETY: current app is stopped and the borrow ends before any copy out.
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
-                return AbiStatus::InvalidArgument as i64 as u64;
+                return count_error(AbiStatus::InvalidArgument);
             };
-            let bytes: Vec<u8> = if nr == op::FS_READ {
-                match fs.read_file_path(path) {
-                    Ok(bytes) => bytes,
-                    Err(_) => return AbiStatus::NotFound as i64 as u64,
-                }
+            let result = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
+                fs.read_file_path(path)
             } else {
-                match fs.list_path(path) {
-                    Ok(listing) => {
-                        let mut text = String::new();
-                        for entry in listing.entries {
-                            text.push_str(&entry.name);
-                            if entry.metadata.is_directory() {
-                                text.push('/');
-                            }
-                            text.push('\n');
+                fs.list_path(path).map(|listing| {
+                    let mut text = String::new();
+                    for entry in listing.entries {
+                        text.push_str(&entry.name);
+                        if entry.metadata.is_directory() {
+                            text.push('/');
                         }
-                        text.into_bytes()
+                        text.push('\n');
                     }
-                    Err(_) => return AbiStatus::NotFound as i64 as u64,
+                    text.into_bytes()
+                })
+            };
+            let bytes = match result {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    use orbita_fs::FsError;
+                    let status = match error {
+                        _ if !signed_fs_count => AbiStatus::NotFound,
+                        FsError::NotFound => AbiStatus::NotFound,
+                        FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
+                        | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
+                        FsError::Unsupported => AbiStatus::Unsupported,
+                        _ => AbiStatus::IoError,
+                    };
+                    return count_error(status);
                 }
             };
             if req.a3 == 0 {
-                // Probe call (no buffer): answer with the length.
+                if signed_fs_count && req.a4 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
                 return bytes.len() as u64;
             }
             if bytes.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4) {
-                return AbiStatus::BufferTooSmall as i64 as u64;
+                return count_error(AbiStatus::BufferTooSmall);
             }
             // SAFETY: validated user-range buffer of a4 bytes.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a3 as *mut u8, bytes.len()) };

@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 
 use crate::geom::Vec2;
 
+pub mod keyboard_pointer;
+
 /// Кнопки мыши (битовая маска).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MouseButtons(pub u8);

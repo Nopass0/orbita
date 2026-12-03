@@ -4,7 +4,7 @@ use calculator::{
     CalcError,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
-use orbita_sdk::abi::{self, AbiStatus, nr};
+use orbita_sdk::sys::fs::{self, FsError};
 
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
@@ -16,23 +16,17 @@ const PATH: &str = "/home/calculator.txt";
 /// For example, a file containing `9*8+7` yields `calculator: 79` and status 0.
 pub(super) fn from_file() -> Option<i32> {
     let mut bytes = [0u8; EXPRESSION_CAPACITY];
-    let length = abi::call(
-        nr::FS_READ,
-        PATH.as_ptr() as u64,
-        PATH.len() as u64,
-        bytes.as_mut_ptr() as u64,
-        bytes.len() as u64,
-    ) as i64;
-    if length == AbiStatus::NotFound as i64 {
-        return None;
-    }
-    if length == AbiStatus::BufferTooSmall as i64 {
-        orbita_sdk::println!("calculator: expression must fit in 128 bytes");
-        return Some(2);
-    }
-    let Ok(length) = usize::try_from(length) else {
-        orbita_sdk::println!("calculator: cannot read the input file");
-        return Some(2);
+    let length = match fs::read_into(PATH, &mut bytes) {
+        Ok(length) => length,
+        Err(FsError::NotFound) => return None,
+        Err(FsError::BufferTooSmall) => {
+            orbita_sdk::println!("calculator: expression must fit in 128 bytes");
+            return Some(2);
+        }
+        Err(_) => {
+            orbita_sdk::println!("calculator: cannot read the input file");
+            return Some(2);
+        }
     };
     let Some(input) = bytes
         .get(..length)

@@ -243,3 +243,4 @@ jobs:
             live-output/proof/before.sha256
             live-output/proof/gui/result.json
             live-output/proof/gui/live-calculator.ppm
+            live-output/proof/gui/live-native-files.ppm

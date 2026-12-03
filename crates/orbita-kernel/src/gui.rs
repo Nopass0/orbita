@@ -35,6 +35,7 @@ use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
+use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
 use orbita_ui::{Desktop, Vec2};
@@ -559,7 +560,7 @@ pub(crate) fn run(
         .iter()
         .find(|d| d.virtio_device_type == Some(VirtioDeviceType::Input))
         .and_then(|d| VirtioTablet::init(d).ok());
-    println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" } else { "нет (только клавиатура)" });
+    println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" });
 
     let mut gpu = match virgl {
         Some((mut dev, w, h, _)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
@@ -581,8 +582,7 @@ pub(crate) fn run(
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
-    let mut mouse = Vec2::new(width as f32 * 0.5 / ui_scale(width, height), height as f32 * 0.5 / ui_scale(width, height));
-    let mut buttons = 0u8;
+    let mut keyboard_pointer = KeyboardPointer::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -623,16 +623,16 @@ pub(crate) fn run(
             budget -= 1;
             keys.feed(sc, &mut input.keys, &mut input.text);
         }
+        input.mods = keys.mods;
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
             // Указатель — в логических пикселях интерфейса.
-            mouse = Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale);
-            buttons = s.buttons;
+            input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
+            input.buttons = MouseButtons(s.buttons);
             input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+        } else {
+            keyboard_pointer.apply(&mut input);
         }
-        input.mouse = Some(mouse);
-        input.buttons = MouseButtons(buttons);
-        input.mods = keys.mods;
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
