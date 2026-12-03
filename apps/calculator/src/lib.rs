@@ -1,0 +1,163 @@
+#![no_std]
+//! Allocation-free standard-mode integer arithmetic for the Orbita calculator.
+
+/// Why the calculator could not produce a result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CalcError {
+    /// A signed decimal integer was expected.
+    ExpectedNumber,
+    /// An unsupported token or extra input followed a valid number.
+    UnexpectedToken,
+    /// The divisor was zero.
+    DivisionByZero,
+    /// A literal or intermediate result did not fit in an `i64`.
+    Overflow,
+}
+
+/// Evaluates ASCII signed decimal integers with binary `+`, `-`, `*`, and `/`.
+///
+/// `expression` is a borrowed UTF-8 string; only ASCII digits, operators, and
+/// ASCII whitespace are accepted. Multiplication and division bind tighter
+/// than addition and subtraction, and operators of equal precedence associate
+/// to the left. Division truncates toward zero. Unary signs attach to literals.
+/// Evaluation has linear time, constant stack usage, and does not allocate.
+///
+/// Returns the signed `i64` result on success.
+///
+/// # Errors
+///
+/// Returns a [`CalcError`] for an invalid expression, division by zero, or a
+/// literal or intermediate operation outside the signed 64-bit range.
+///
+/// # Examples
+///
+/// ```
+/// use calculator::{evaluate, CalcError};
+/// assert_eq!(evaluate("12 + 3 * -2"), Ok(6));
+/// assert_eq!(evaluate("1 / 0"), Err(CalcError::DivisionByZero));
+/// ```
+pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
+    let mut bytes = expression.as_bytes();
+    let mut result = product(&mut bytes)?;
+    loop {
+        skip_space(&mut bytes);
+        let Some((&op, rest)) = bytes.split_first() else {
+            return Ok(result);
+        };
+        if !matches!(op, b'+' | b'-') {
+            return Err(CalcError::UnexpectedToken);
+        }
+        bytes = rest;
+        let rhs = product(&mut bytes)?;
+        result = match op {
+            b'+' => result.checked_add(rhs),
+            _ => result.checked_sub(rhs),
+        }
+        .ok_or(CalcError::Overflow)?;
+    }
+}
+
+/// Consumes one multiplicative term from the remaining byte slice.
+/// Returns the term's value, leaving the next additive operator for the caller.
+fn product(bytes: &mut &[u8]) -> Result<i64, CalcError> {
+    let mut result = literal(bytes)?;
+    loop {
+        skip_space(bytes);
+        let Some((&op @ (b'*' | b'/'), rest)) = bytes.split_first() else {
+            return Ok(result);
+        };
+        *bytes = rest;
+        let rhs = literal(bytes)?;
+        result = match op {
+            b'*' => result.checked_mul(rhs),
+            _ if rhs == 0 => return Err(CalcError::DivisionByZero),
+            _ => result.checked_div(rhs),
+        }
+        .ok_or(CalcError::Overflow)?;
+    }
+}
+
+/// Consumes a signed decimal literal from the remaining byte slice.
+/// Returns its value, including `i64::MIN`, or a typed parse/range error.
+fn literal(bytes: &mut &[u8]) -> Result<i64, CalcError> {
+    skip_space(bytes);
+    let negative = match bytes.split_first() {
+        Some((&sign @ (b'+' | b'-'), rest)) => {
+            *bytes = rest;
+            sign == b'-'
+        }
+        _ => false,
+    };
+    let Some(b'0'..=b'9') = bytes.first() else {
+        return Err(CalcError::ExpectedNumber);
+    };
+    let mut value = 0i64;
+    while let Some((&digit @ b'0'..=b'9', rest)) = bytes.split_first() {
+        let digit = i64::from(digit - b'0');
+        value = value
+            .checked_mul(10)
+            .and_then(|v| {
+                if negative {
+                    v.checked_sub(digit)
+                } else {
+                    v.checked_add(digit)
+                }
+            })
+            .ok_or(CalcError::Overflow)?;
+        *bytes = rest;
+    }
+    Ok(value)
+}
+
+/// Advances the mutable input byte slice past ASCII whitespace in place.
+fn skip_space(bytes: &mut &[u8]) {
+    while let Some((_, rest)) = bytes.split_first().filter(|(c, _)| c.is_ascii_whitespace()) {
+        *bytes = rest;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CalcError::*, evaluate};
+
+    #[test]
+    fn precedence_and_associativity() {
+        assert_eq!(evaluate("8 - 3 - 2"), Ok(3));
+        assert_eq!(evaluate("8 / 4 * 3"), Ok(6));
+        assert_eq!(evaluate("  42 -  2*3 + 4 "), Ok(40));
+        assert_eq!(evaluate("3 + 5 * 2 - 9 / 2"), Ok(9));
+    }
+
+    #[test]
+    fn signed_literals_and_truncation() {
+        assert_eq!(evaluate("6--2"), Ok(8));
+        assert_eq!(evaluate("-7 / +2"), Ok(-3));
+        assert_eq!(evaluate("-9223372036854775808"), Ok(i64::MIN));
+        assert_eq!(evaluate("9223372036854775807"), Ok(i64::MAX));
+    }
+
+    #[test]
+    fn checked_arithmetic() {
+        for input in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "9223372036854775807 + 1",
+            "-9223372036854775808 - 1",
+            "4611686018427387904*2",
+            "-9223372036854775808 / -1",
+        ] {
+            assert_eq!(evaluate(input), Err(Overflow), "{input}");
+        }
+        assert_eq!(evaluate("1 / -0"), Err(DivisionByZero));
+    }
+
+    #[test]
+    fn rejects_invalid_or_incomplete_input() {
+        for input in ["", "-", "1 +", "- 2", "2 * / 3", "２", "1 + (2)"] {
+            assert_eq!(evaluate(input), Err(ExpectedNumber), "{input}");
+        }
+        for input in ["1.0", "1 2", "1é", "1 % 2"] {
+            assert_eq!(evaluate(input), Err(UnexpectedToken), "{input}");
+        }
+    }
+}
