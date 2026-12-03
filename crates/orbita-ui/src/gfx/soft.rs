@@ -423,28 +423,41 @@ pub fn shade(
             if cov <= 0.0 {
                 return Px::default();
             }
-            let b = backdrop(px, py);
-            let sat = inst.extra[1];
-            let l = b.r * 0.2126 + b.g * 0.7152 + b.b * 0.0722;
-            let c = Px {
-                r: math::clamp(l + (b.r - l) * sat, 0.0, 1.0),
-                g: math::clamp(l + (b.g - l) * sat, 0.0, 1.0),
-                b: math::clamp(l + (b.b - l) * sat, 0.0, 1.0),
-                a: 1.0,
-            };
-            c.scale(cov * inst.color0[3])
+            backdrop_color(backdrop(px, py), inst.extra[1], cov * inst.color0[3])
         }
         k if k == Kind::Noise as u32 => {
             let cov = coverage(sd_round_rect(px, py, inst.rect, inst.radii));
             if cov <= 0.0 {
                 return Px::default();
             }
-            let n = hash_noise(px, py) - 0.5;
-            let a = math::abs(n) * inst.params[2] * 0.9 * cov;
-            if n > 0.0 { Px { r: a, g: a, b: a, a } } else { Px { r: 0.0, g: 0.0, b: 0.0, a } }
+            noise_color(hash_noise(px, py), inst.params[2], cov)
         }
         _ => Px::default(),
     }
+}
+
+/// Adjusts the saturation of blurred color `b` and returns premultiplied
+/// RGB with `alpha`. Both `sat` and `alpha` are floating point; for
+/// example, saturation 0 produces grayscale and alpha 1 preserves opacity.
+#[inline]
+fn backdrop_color(b: Px, sat: f32, alpha: f32) -> Px {
+    let l = b.r * 0.2126 + b.g * 0.7152 + b.b * 0.0722;
+    Px {
+        r: math::clamp(l + (b.r - l) * sat, 0.0, 1.0),
+        g: math::clamp(l + (b.g - l) * sat, 0.0, 1.0),
+        b: math::clamp(l + (b.b - l) * sat, 0.0, 1.0),
+        a: 1.0,
+    }.scale(alpha)
+}
+
+/// Maps the noise sample `sample: f32` to a black or white premultiplied
+/// color with `amount: f32` strength and `coverage: f32` geometry coverage.
+/// A sample of 0.5 produces a fully transparent source.
+#[inline]
+fn noise_color(sample: f32, amount: f32, coverage: f32) -> Px {
+    let n = sample - 0.5;
+    let a = math::abs(n) * amount * 0.9 * coverage;
+    if n > 0.0 { Px { r: a, g: a, b: a, a } } else { Px { r: 0.0, g: 0.0, b: 0.0, a } }
 }
 
 /// Покрытие отсечением инстанса в пикселе.
@@ -967,6 +980,36 @@ fn draw_instance(
         draw_stroke_splat(inst, segs, area, target, stride);
         return;
     }
+    if (kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32)
+        && fully_covered_rect(inst, area)
+    {
+        if kind == Kind::Backdrop as u32 {
+            let alpha = inst.color0[3];
+            let sat = inst.extra[1];
+            if alpha <= 0.0005 {
+                return;
+            }
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                    let src = backdrop_color(backdrop(x as f32 + 0.5, py), sat, alpha);
+                    *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
+                }
+            }
+        } else {
+            for y in y0..y1 {
+                let py = y as f32 + 0.5;
+                for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                    let src = noise_color(hash_noise(x as f32 + 0.5, py), inst.params[2], 1.0);
+                    if src.a <= 0.0005 {
+                        continue;
+                    }
+                    *dst = pack(src.over(unpack(*dst)));
+                }
+            }
+        }
+        return;
+    }
     // Быстрый путь: сплошной прямоугольник без скругления, рамки и отсечения.
     let simple_rect = kind == Kind::Rect as u32
         && inst.grad0[0] == 0.0
@@ -1014,6 +1057,28 @@ fn draw_instance(
             target[row + x] = pack(src.over(dst));
         }
     }
+}
+
+/// Returns whether every pixel center in integer-edged `area` lies
+/// at least half a pixel inside the square-edged shape and its clip.
+/// `inst` supplies geometry and clip; fractional or rounded rectangles
+/// fall back to per-pixel coverage. For example, a one-pixel integer
+/// rectangle fully covers its single pixel center.
+fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
+    if inst.radii != [0.0; 4] || inst.extra[0] != 0.0 {
+        return false;
+    }
+    // Keep half-pixel operations exact even for coordinates supplied by
+    // callers outside Painter. Normal desktop sizes are far below this cap.
+    let integral = |v: f32| math::abs(v) <= 1_048_576.0 && v.fract_zero();
+    if !inst.rect.iter().chain(&inst.clip).copied().all(integral)
+        || ![area.x, area.y, area.right(), area.bottom()].into_iter().all(integral)
+    {
+        return false;
+    }
+    let bounds = inst_bounds(inst);
+    area.x >= bounds.x && area.y >= bounds.y
+        && area.right() <= bounds.right() && area.bottom() <= bounds.bottom()
 }
 
 /// Обводка пути «разбрызгиванием» расстояний (см. `draw_instance`).
@@ -1200,6 +1265,48 @@ mod tests {
                 let (x, y) = ((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5);
                 let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
                 assert_eq!(pixel, pack(expected.over(unpack(background))));
+            }
+        }
+    }
+
+    #[test]
+    fn integral_backdrop_and_noise_match_reference_for_every_pixel() {
+        let painter = Painter::new();
+        let backdrop = |x: f32, y: f32| Px {
+            r: x / 17.0, g: y / 11.0, b: (x + y) / 23.0, a: 1.0,
+        };
+        let (stride, height) = (17, 11);
+        let area = Rect::new(2.0, 2.0, 11.0, 6.0);
+        for kind in [Kind::Backdrop, Kind::Noise] {
+            for (extent, radius) in [(15.0, 0.0), (14.75, 0.0), (15.0, 3.0)] {
+                for (alpha, sat) in [(1.0, 1.5), (0.43, 0.8), (0.0, 0.0)] {
+                    let mut inst = Instance::default();
+                    inst.params[0] = kind as u32 as f32;
+                    inst.params[2] = 0.05;
+                    inst.extra[1] = sat;
+                    inst.rect = [1.0, 1.0, extent, 8.0];
+                    inst.radii = [radius; 4];
+                    inst.clip = [2.0, 2.0, 13.0, 8.0];
+                    inst.color0[3] = alpha;
+                    assert_eq!(fully_covered_rect(&inst, area), extent == 15.0 && radius == 0.0);
+                    let initial: Vec<u32> = (0..stride * height)
+                        .map(|i| 0xff00_0000 | ((i as u32 * 123_457) & 0xff_ff_ff)).collect();
+                    let mut output = initial.clone();
+                    draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut output, stride, &backdrop);
+                    for (i, got) in output.into_iter().enumerate() {
+                        let (xi, yi) = (i % stride, i / stride);
+                        let (x, y) = (xi as f32 + 0.5, yi as f32 + 0.5);
+                        let mut expect = initial[i];
+                        if (2..13).contains(&xi) && (2..8).contains(&yi) {
+                            let src = shade(&inst, &[], &painter.fonts.atlas, x, y, &backdrop)
+                                .scale(clip_coverage(&inst, x, y));
+                            if src.a > 0.0005 {
+                                expect = pack(src.over(unpack(expect)));
+                            }
+                        }
+                        assert_eq!(got, expect, "pixel ({xi},{yi})");
+                    }
+                }
             }
         }
     }
