@@ -17,10 +17,10 @@
 //!     fn name(&self) -> &'static str { "ahci" }
 //!     fn class(&self) -> DeviceClass { DeviceClass::Storage }
 //!     fn probe(&self, dev: &DeviceProbe) -> bool {
-//!         dev.is_pci_class(0x01, 0x06) // mass storage / SATA-AHCI
+//!         orbita_drivers::block::ahci_abar(dev).is_some()
 //!     }
 //!     fn attach(&mut self, dev: &DeviceProbe) -> Result<(), &'static str> {
-//!         let abar = dev.pci_mmio_bar(5).ok_or("ahci: no ABAR")?;
+//!         let abar = orbita_drivers::block::ahci_abar(dev).ok_or("ahci: no ABAR")?;
 //!         self.disk = AhciDisk::probe(abar, 0).map_err(|_| "probe failed")?;
 //!         Ok(())
 //!     }
