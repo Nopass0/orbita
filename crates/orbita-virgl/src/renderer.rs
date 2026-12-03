@@ -192,7 +192,13 @@ pub struct GpuStats {
     pub wall_ms: f32,
     /// Время запекания спрайтов, мс.
     pub bake_ms: f32,
-    /// Время отправки и ожидания GPU, мс.
+    /// Guest time spent packing vertices and encoding commands, in ms.
+    pub encode_ms: f32,
+    /// Guest CPU time in submit and flush; descriptor pressure can block here.
+    pub queue_ms: f32,
+    /// Guest CPU time in the final kick or drain, not a display timestamp.
+    pub finish_ms: f32,
+    /// Guest wall time for submit, flush and finish together, in milliseconds.
     pub submit_ms: f32,
 }
 
@@ -617,6 +623,7 @@ impl GpuRenderer {
             dev.upload(self.res_sprites, d[0], d[1], d[2] - d[0], d[3] - d[1], ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64, SPRITE_ATLAS * 4)?;
         }
 
+        let t_encode = t();
         // 4. Вершины: 4 угла на примитив (квад расширен на 1px под сглаживание).
         let n = insts.len();
         let mut off = 0usize;
@@ -680,12 +687,17 @@ impl GpuRenderer {
             }
         }
         let t_sub = t();
+        self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
         dev.submit(&self.enc.buf)?;
         dev.present(self.res_scene, self.w, self.h)?;
         self.insts = insts;
         let _ = (&self.ibuf, &self.blit, self.res_cap);
+        let t_finish = t();
+        self.stats.queue_ms = ((t_finish - t_sub) * 1000.0) as f32;
         let r = dev.finish();
-        self.stats.submit_ms = ((t() - t_sub) * 1000.0) as f32;
+        let finished = t();
+        self.stats.finish_ms = ((finished - t_finish) * 1000.0) as f32;
+        self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
         r
     }
 }
@@ -693,7 +705,14 @@ impl GpuRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicU32, Ordering};
     use orbita_ui::{Desktop, FrameInput};
+
+    /// Advances the deterministic recorder clock by ten milliseconds per sample.
+    fn recorder_clock() -> f64 {
+        static TICKS: AtomicU32 = AtomicU32::new(0);
+        f64::from(TICKS.fetch_add(1, Ordering::Relaxed)) * 0.01
+    }
 
     /// Устройство-заглушка: считает вызовы и проверяет поток команд.
     struct Recorder {
@@ -751,6 +770,7 @@ mod tests {
         d.open(orbita_ui::apps::AppKind::Terminal, None);
         let input = FrameInput { width: 640, height: 400, scale: 1.0, time: 1.0, ..Default::default() };
         let mut r = GpuRenderer::new(&mut dev, 640, 400, &d.ui.p.fonts.atlas).unwrap();
+        r.clock = Some(recorder_clock);
         // The intro animation ends 2.2 seconds after the first frame. Jump
         // past it so the cache assertion checks a genuinely stable frame.
         for time in [1.0, 4.0, 5.0] {
@@ -763,6 +783,10 @@ mod tests {
         assert!(r.stats.instances > 50);
         assert!(r.stats.captures >= 2, "стекло окна и панелей должно снимать фон");
         assert_eq!(dev.presents, 3);
+        assert!((r.stats.encode_ms - 10.0).abs() < 0.001);
+        assert!((r.stats.queue_ms - 10.0).abs() < 0.001);
+        assert!((r.stats.finish_ms - 10.0).abs() < 0.001);
+        assert!((r.stats.submit_ms - 20.0).abs() < 0.001);
         // Иконки запекаются в первом кадре и потом берутся из кэша.
         assert_eq!(r.stats.baked, 0, "в установившемся кадре нет новых спрайтов");
     }

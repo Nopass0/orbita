@@ -102,6 +102,21 @@ fn put(out: &mut Vec<u8>, vals: &[u32]) {
     }
 }
 
+/// Counts activity on the asynchronous control queue since the last sample.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QueueStats {
+    /// Commands successfully added to the asynchronous queue.
+    pub queued: u64,
+    /// Explicit doorbell notifications without a wait.
+    pub kicks: u64,
+    /// Nonempty drains explicitly requested by the renderer.
+    pub frame_drains: u64,
+    /// Nonempty drains triggered by insufficient descriptors.
+    pub pressure_drains: u64,
+    /// Nonempty drains before a synchronous control command.
+    pub sync_drains: u64,
+}
+
 /// Драйвер virtio-gpu.
 pub struct VirtioGpu {
     pci: VirtioPci,
@@ -113,6 +128,7 @@ pub struct VirtioGpu {
     next_res: u32,
     fence: u64,
     pending: Vec<(Vec<u8>, Vec<u8>)>,
+    queue_stats: QueueStats,
     /// Последняя ошибка устройства (для диагностики).
     pub last_error: Option<u32>,
 }
@@ -137,13 +153,17 @@ impl VirtioGpu {
             next_res: 1,
             fence: 1,
             pending: Vec::new(),
+            queue_stats: QueueStats::default(),
             last_error: None,
         })
     }
 
     /// Синхронная команда с ответом заданного размера.
     fn call(&mut self, req: Vec<u8>, resp_len: usize) -> Result<Vec<u8>, GpuError> {
-        self.wait()?;
+        if !self.pending.is_empty() {
+            self.queue_stats.sync_drains = self.queue_stats.sync_drains.saturating_add(1);
+            self.drain()?;
+        }
         let mut resp = vec![0u8; resp_len.max(24)];
         self.ctrl.request(&req, &mut resp)?;
         Ok(resp)
@@ -155,25 +175,41 @@ impl VirtioGpu {
 
     /// Ставит команду в очередь без ожидания (буферы живут до [`VirtioGpu::wait`]).
     fn queue(&mut self, req: Vec<u8>) -> Result<(), GpuError> {
-        if self.ctrl.free_count() < 2 {
-            self.wait()?;
+        if self.ctrl.free_count() < 2 && !self.pending.is_empty() {
+            self.queue_stats.pressure_drains = self.queue_stats.pressure_drains.saturating_add(1);
+            self.drain()?;
         }
         let mut resp = vec![0u8; 24];
         self.ctrl.push(&[(req.as_ptr() as u64, req.len() as u32)], &[(resp.as_mut_ptr() as u64, 24)])?;
         self.pending.push((req, resp));
+        self.queue_stats.queued = self.queue_stats.queued.saturating_add(1);
         Ok(())
     }
 
-    /// Отправляет устройству накопленные команды (без ожидания).
-    pub fn kick(&self) {
+    /// Notifies the device about queued commands without waiting for completion.
+    pub fn kick(&mut self) {
+        self.queue_stats.kicks = self.queue_stats.kicks.saturating_add(1);
         self.ctrl.kick();
     }
 
-    /// Ждёт исполнения всех команд в очереди и проверяет ответы.
+    /// Returns and resets the queue counters without touching the device.
+    pub fn take_queue_stats(&mut self) -> QueueStats {
+        core::mem::take(&mut self.queue_stats)
+    }
+
+    /// Waits for current queued commands when the renderer requires it.
+    /// Returns a transport or device error if the drain cannot complete.
     pub fn wait(&mut self) -> Result<(), GpuError> {
         if self.pending.is_empty() {
             return Ok(());
         }
+        self.queue_stats.frame_drains = self.queue_stats.frame_drains.saturating_add(1);
+        self.drain()
+    }
+
+    /// Drains nonempty async submissions and releases their owned buffers
+    /// after completion. Returns a transport or device failure.
+    fn drain(&mut self) -> Result<(), GpuError> {
         self.ctrl.kick();
         self.ctrl.wait_all()?;
         for (_, resp) in self.pending.drain(..) {

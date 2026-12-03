@@ -268,13 +268,13 @@ impl SettingsApp {
         let t = cx.ui.theme;
         cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, "Экран", t.ink);
         let attn = Rect::new(a.x, a.y + 46.0, a.w, 112.0);
-        let fps = format!("{:.0} FPS", cx.stats.fps);
-        let sub = format!("Кадр: CPU {:.2} мс · GPU {:.2} мс · {} примитивов", cx.stats.cpu_ms, cx.stats.gpu_ms, cx.stats.instances);
+        let fps = format!("{:.0} обн/с", cx.stats.fps);
+        let sub = format!("Кадр: CPU {:.2} мс · рендер {:.2} мс · {} примитивов", cx.stats.cpu_ms, cx.stats.gpu_ms, cx.stats.instances);
         attention(&mut cx.ui, attn, &fps, &sub);
         let g = Rect::new(a.x, attn.bottom() + 16.0, a.w, 2.0 * 64.0 + 8.0);
         group(&mut cx.ui, g);
         let mut ry = g.y + 4.0;
-        row_label(&mut cx.ui, g, ry, "Показывать FPS", Some("Счётчик в верхней панели"));
+        row_label(&mut cx.ui, g, ry, "Показывать обновления", Some("Счётчик кадров на стороне гостя"));
         let mut on = cx.settings.show_fps;
         cx.ui.toggle(cx.id("fps"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
         cx.settings.show_fps = on;
