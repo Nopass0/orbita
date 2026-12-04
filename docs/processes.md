@@ -71,6 +71,16 @@ version rejection, full lifecycle with fds, and CPU spreading.
 
 ## SMP bring-up status (experimental)
 
+CPU diagnostics distinguish the CPUs that reached the kernel from the
+legacy CPUID package addressable-ID capacity. `sysinfo`, the desktop and
+the SDK summary show the started count (normally the single BSP). The
+boot log separately shows `package_apic_id_capacity=unknown` if the
+legacy HTT flag is clear or the capacity field is zero. A nonzero hint
+is not an inventory of enabled CPUs, and the HTT flag does not prove
+that SMT is enabled. See the [Intel instruction reference for CPUID](https://cdrdv2-public.intel.com/819710/252046-sdm-change-document.pdf#page=186).
+The process simulator keeps one placement slot in the kernel: the
+experimental AP entry parks rather than executing application work.
+
 The `smp_ap` module in `orbita-arch-x86_64` implements the full
 INIT-SIPI-SIPI path: a hand-assembled real-mode trampoline (installed
 at physical 0x8000, all addresses patched at copy time) that walks the
