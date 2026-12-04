@@ -71,7 +71,7 @@ jobs:
 
   qemu-smoke:
     name: QEMU boot and desktop workflow
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [kernel-build, apps-build]
     steps:
       - uses: actions/checkout@v4
@@ -84,10 +84,11 @@ jobs:
           name: orbita-pkg-image
           path: .
       - name: Install QEMU + OVMF
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y qemu-system-x86 ovmf
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
+          qemu-system-x86_64 --version
       - name: Assemble ESP + disk + firmware
         run: |
           set -e
@@ -188,7 +189,7 @@ jobs:
 
   live-usb:
     name: QEMU live USB (no internal writes)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [apps-build]
     steps:
       - uses: actions/checkout@v4
@@ -211,10 +212,11 @@ jobs:
             --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
             --output live-output/Orbita-Live-x86_64.img | tee live-output/SHA256SUMS
       - name: Install QEMU + OVMF
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y qemu-system-x86 ovmf
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
+          qemu-system-x86_64 --version
       - name: Boot as USB, run calculator and check internal disk hashes
         run: |
           set -e
