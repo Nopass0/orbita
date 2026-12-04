@@ -3,6 +3,7 @@ members = [
     "crates/orbita-abi",
     "crates/orbita-arch-x86_64",
     "crates/orbita-build",
+    "crates/orbita-calc",
     "crates/orbita-core",
     "crates/orbita-desktop",
     "crates/orbita-drivers",

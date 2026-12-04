@@ -23,6 +23,7 @@ use crate::system::SystemPort;
 use crate::ui::Ui;
 
 pub mod about;
+pub mod calculator;
 pub mod editor;
 pub mod explorer;
 pub mod monitor;
@@ -44,11 +45,17 @@ pub enum AppKind {
     Monitor,
     /// Настройки.
     Settings,
+    /// Оконный калькулятор.
+    Calculator,
 }
 
 impl AppKind {
-    /// Все приложения (порядок дока).
-    pub const ALL: [AppKind; 6] =
+    /// Все приложения для поиска и восстановления сессии.
+    pub const ALL: [AppKind; 7] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator];
+
+    /// Постоянные кнопки дока в их обычном порядке.
+    pub const DOCK: [AppKind; 6] =
         [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings];
 
     /// Название (существительное, как требует дизайн-система).
@@ -64,6 +71,7 @@ impl AppKind {
             AppKind::Editor => "Редактор",
             AppKind::Monitor => "Монитор",
             AppKind::Settings => "Настройки",
+            AppKind::Calculator => "Калькулятор",
         }
     }
 
@@ -76,6 +84,7 @@ impl AppKind {
             AppKind::Editor => Icon::ICode,
             AppKind::Monitor => Icon::IDisplay,
             AppKind::Settings => Icon::ITune,
+            AppKind::Calculator => Icon::IPlus,
         }
     }
 
@@ -88,6 +97,7 @@ impl AppKind {
             AppKind::Editor => "editor",
             AppKind::Monitor => "monitor",
             AppKind::Settings => "settings",
+            AppKind::Calculator => "calculator",
         }
     }
 
@@ -112,6 +122,7 @@ impl AppKind {
             AppKind::Editor => (760.0, 520.0),
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
+            AppKind::Calculator => (380.0, 400.0),
         }
     }
 }
@@ -141,6 +152,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Editor => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
         AppKind::Monitor => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
         AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
+        AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
     };
     let shadow = if dock {
         Shadow::new(0.0, 2.0, 8.0, 0.0, Color::hex(0x00000033))
@@ -214,6 +226,8 @@ pub enum App {
     Monitor(monitor::MonitorApp),
     /// Настройки.
     Settings(settings::SettingsApp),
+    /// Оконный калькулятор.
+    Calculator(calculator::CalculatorApp),
 }
 
 impl App {
@@ -228,6 +242,7 @@ impl App {
             AppKind::Editor => App::Editor(editor::EditorApp::new(arg, sys)),
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
+            AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
         }
     }
 
@@ -240,6 +255,7 @@ impl App {
             App::Editor(_) => AppKind::Editor,
             App::Monitor(_) => AppKind::Monitor,
             App::Settings(_) => AppKind::Settings,
+            App::Calculator(_) => AppKind::Calculator,
         }
     }
 
@@ -294,6 +310,7 @@ impl App {
             App::Editor(a) => a.ui(cx, body),
             App::Monitor(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),
+            App::Calculator(a) => a.ui(cx, body),
         }
     }
 

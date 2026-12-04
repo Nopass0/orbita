@@ -247,6 +247,15 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
 /// ```
 #[inline]
 pub fn seg_distance(px: f32, py: f32, s: [f32; 4]) -> f32 {
+    math::sqrt(seg_distance_squared(px, py, s))
+}
+
+/// Square of the closest-point distance from `(px, py)` to `s` (ax, ay, bx, by).
+/// A degenerate segment acts as its first endpoint. The caller can compare
+/// nonnegative distances first, then compute one square root for the winner.
+/// Example: (`2, 3`) to (`0, 0`)–(`4, 0`) has squared distance `9`.
+#[inline]
+fn seg_distance_squared(px: f32, py: f32, s: [f32; 4]) -> f32 {
     let (ax, ay, bx, by) = (s[0], s[1], s[2], s[3]);
     let (pax, pay) = (px - ax, py - ay);
     let (bax, bay) = (bx - ax, by - ay);
@@ -254,7 +263,7 @@ pub fn seg_distance(px: f32, py: f32, s: [f32; 4]) -> f32 {
     let h = if len2 > 0.0 { math::clamp((pax * bax + pay * bay) / len2, 0.0, 1.0) } else { 0.0 };
     let dx = pax - bax * h;
     let dy = pay - bay * h;
-    math::sqrt(dx * dx + dy * dy)
+    dx * dx + dy * dy
 }
 
 /// Статичный шум по координате пикселя (хеш), значение 0..1.
@@ -307,6 +316,13 @@ fn paint_at(inst: &Instance, px: f32, py: f32) -> Px {
         let span = end - mid;
         c1.mix(c2, if span > 0.0 { math::clamp((t - mid) / span, 0.0, 1.0) } else { 1.0 })
     }
+}
+
+/// Converts a squared minimum to distance. Infinity denotes no contributing
+/// segment or an overflowed squared distance, preserving the old MAX sentinel.
+#[inline]
+fn nearest_path_distance(min_squared: f32) -> f32 {
+    if min_squared == f32::INFINITY { f32::MAX } else { math::sqrt(min_squared) }
 }
 
 /// Цвет инстанса в пикселе (предумноженный), без учёта отсечения.
@@ -383,7 +399,7 @@ pub fn shade(
             let iy = (py - oy) / sc;
             let start = inst.seg[0] as usize;
             let count = inst.seg[1] as usize;
-            let mut dmin = f32::MAX;
+            let mut min_squared = f32::INFINITY;
             let mut inside = false;
             // Отрезки дальше досягаемости штриха не влияют на расстояние —
             // для обводки их можно пропустить (большой выигрыш на обоях).
@@ -396,7 +412,7 @@ pub fn shade(
                         continue;
                     }
                 }
-                dmin = math::min(dmin, seg_distance(ix, iy, *s));
+                min_squared = math::min(min_squared, seg_distance_squared(ix, iy, *s));
                 if mode > 0.5 && ((s[1] > iy) != (s[3] > iy)) {
                     let xint = s[0] + (iy - s[1]) * (s[2] - s[0]) / (s[3] - s[1]);
                     if ix < xint {
@@ -404,7 +420,9 @@ pub fn shade(
                     }
                 }
             }
-            let d = dmin * sc;
+            // The square root is monotone for nonnegative inputs, so deferring
+            // it selects the same rounded nearest distance without a root per edge.
+            let d = nearest_path_distance(min_squared) * sc;
             let soft = inst.extra[2];
             let a = if mode > 0.5 {
                 let sd = if inside { -d } else { d };
@@ -1386,5 +1404,28 @@ mod tests {
         sr.render(p.frame(), &p.fonts.atlas, &mut buf, 64);
         let c = buf[32 * 64 + 32];
         assert!((c & 0xff) > 0xe0, "стекло должно показывать синий фон, получено {c:08x}");
+    }
+}
+
+
+#[cfg(test)]
+mod nearest_path_tests {
+    use super::{math, nearest_path_distance, seg_distance, seg_distance_squared};
+
+    #[test]
+    fn min_then_sqrt_matches_root_per_edge() {
+        let segments = [
+            [0.0, 0.0, 1.25, 4.75], [1.25, 4.75, 5.0, 0.0],
+            [5.0, 0.0, 5.0, 0.0], [5.0, 0.0, 0.0, 0.0],
+        ];
+        for x in -32..32 {
+            for y in -32..32 {
+                let (x, y) = (x as f32 * 0.125, y as f32 * 0.125);
+                let old = segments.iter().fold(f32::MAX, |d, &s| math::min(d, seg_distance(x, y, s)));
+                let sq = segments.iter().fold(f32::INFINITY, |d, &s| math::min(d, seg_distance_squared(x, y, s)));
+                assert_eq!(old.to_bits(), nearest_path_distance(sq).to_bits());
+            }
+        }
+        assert_eq!(nearest_path_distance(f32::INFINITY), f32::MAX);
     }
 }

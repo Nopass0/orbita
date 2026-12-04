@@ -10,7 +10,14 @@ crates/orbita-fs/src/memory.rs      MemoryVolume: RAM-backed volume
 ```
 
 Any block device implements `SectorDevice` (`read_sector`/`write_sector`)
-and OrbitaFS runs on top — AHCI in the kernel, a RAM array in tests.
+and OrbitaFS runs on top: AHCI for the ordinary development kernel,
+a RAM array in host tests.
+
+**Use disposable virtual disks for ordinary development boots.** On
+mount failure the kernel tries to format the AHCI disk assigned to
+OrbitaFS. This is not limited to an empty disk. The separate
+[Live USB image](live-usb.md) disables internal storage and keeps session
+writes in RAM; it is not an installer.
 
 ## On-disk layout (512-byte sectors)
 
@@ -62,7 +69,7 @@ NVMe, USB flash, RAM disks — from ATA IDENTIFY word 217 and the bus.
 
 ## Guarantees and tests
 
-Host-side unit tests (9) cover: format/mount roundtrip, unformatted
+Host-side unit tests cover: format/mount roundtrip, unformatted
 rejection, persistence across remount, multi-block files, delete frees
 blocks, replace reuses slots, nested directories lifecycle, delete
 rules, capacity/usage arithmetic. Live verification: the QEMU boot
