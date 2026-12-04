@@ -3,7 +3,7 @@
 
 mod entry_input;
 
-use calculator::{CalcError, editor::Editor};
+use calculator::{CalcError, editor::Editor, evaluate_decimal};
 use orbita_sdk::println;
 
 /// Runs the calculator's SDK smoke fixture through the shared input editor.
@@ -38,6 +38,13 @@ fn smoke() -> i32 {
             println!("calculator signed group smoke: -(3 + 4) * 2 = -14");
             println!("calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled");
             println!("calculator editor smoke: append, backspace, submit and clear ok");
+            let exact = evaluate_decimal("0,1 + 0.2");
+            let long = evaluate_decimal("1 / 3");
+            if let (Ok(exact), Ok(long)) = (exact, long) {
+                println!("calculator decimal smoke: {exact}; {long}");
+            } else {
+                return 1;
+            }
             0
         }
         _ => {
