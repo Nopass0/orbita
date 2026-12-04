@@ -1,5 +1,6 @@
 #include "orbita.h"
 #include <string.h>
+#include <ctype.h>
 
 /* Exercise signed counts and full binary transfers before returning the
  * distinguished guest success exit code. Each error has a separate code. */
@@ -65,7 +66,15 @@ int orb_app_main(void) {
         strpbrk(word, "xzb") != word + 1 || strstr(word, "bab") != word + 1 ||
         strstr(word, "") != word || strstr(word, "baba!") != NULL) return 8;
     static const char search_ok[] = "c-sdk libc search: bounded bytes, strings and sets";
+    const volatile int letter = 'F', high_byte = 0xfe;
+    if (!isxdigit(letter) || !isupper(letter) || tolower(letter) != 'f' ||
+        !islower(tolower(letter)) || !isblank('\t') || isblank('\n') ||
+        !isspace('\n') || !iscntrl(0x7f) || isprint(0x7f) ||
+        !isgraph('!') || !ispunct('!') || !isalnum('0') || !isdigit('0') ||
+        isalpha(high_byte) || toupper(high_byte) != high_byte || tolower(-1) != -1) return 9;
+    static const char ctype_ok[] = "c-sdk ctype: C locale bytes and case";
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
         orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&
-        orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 ? 23 : 7;
+        orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 &&
+        orb_stdout_ascii(ctype_ok, sizeof ctype_ok - 1) == 0 ? 23 : 7;
 }
