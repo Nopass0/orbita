@@ -55,6 +55,17 @@ int orb_app_main(void) {
         return 6;
     }
 
+    static const char word[] = "ababa";
+    static const char high[] = {(char)0x80, 0};
+    if (memchr(sample, 0, sizeof sample) != sample + 1 ||
+        memchr(sample, 0xff, sizeof sample) != NULL ||
+        strcmp(high, "z") <= 0 || strncmp(word, "abacus", 3) != 0 ||
+        strchr(word, 0) != word + 5 || strrchr(word, 'b') != word + 3 ||
+        strspn(word, "ab") != 5 || strcspn(word, "x") != 5 ||
+        strpbrk(word, "xzb") != word + 1 || strstr(word, "bab") != word + 1 ||
+        strstr(word, "") != word || strstr(word, "baba!") != NULL) return 8;
+    static const char search_ok[] = "c-sdk libc search: bounded bytes, strings and sets";
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
-        orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 ? 23 : 7;
+        orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&
+        orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 ? 23 : 7;
 }

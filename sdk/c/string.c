@@ -61,3 +61,71 @@ size_t strlen(const char *text) {
     }
     return n;
 }
+
+void *memchr(const void *buf, int value, size_t count) {
+    const unsigned char *bytes = buf;
+    for (size_t i = 0; i < count; ++i) {
+        if (bytes[i] == (unsigned char)value) return (void *)(bytes + i);
+    }
+    return NULL;
+}
+
+int strcmp(const char *left, const char *right) {
+    const unsigned char *a = (const unsigned char *)left;
+    const unsigned char *b = (const unsigned char *)right;
+    while (*a == *b && *a != 0) { ++a; ++b; }
+    return (int)*a - (int)*b;
+}
+
+int strncmp(const char *left, const char *right, size_t count) {
+    const unsigned char *a = (const unsigned char *)left;
+    const unsigned char *b = (const unsigned char *)right;
+    for (size_t i = 0; i < count; ++i) {
+        if (a[i] != b[i]) return (int)a[i] - (int)b[i];
+        if (a[i] == 0) break;
+    }
+    return 0;
+}
+
+char *strchr(const char *text, int value) {
+    const char target = (char)value;
+    for (;; ++text) {
+        if (*text == target) return (char *)text;
+        if (*text == '\0') return NULL;
+    }
+}
+
+char *strrchr(const char *text, int value) {
+    const char target = (char)value;
+    const char *last = NULL;
+    for (;; ++text) {
+        if (*text == target) last = text;
+        if (*text == '\0') return (char *)last;
+    }
+}
+
+size_t strspn(const char *text, const char *accept) {
+    size_t n = 0;
+    while (text[n] != '\0' && strchr(accept, text[n]) != NULL) ++n;
+    return n;
+}
+
+size_t strcspn(const char *text, const char *reject) {
+    size_t n = 0;
+    while (text[n] != '\0' && strchr(reject, text[n]) == NULL) ++n;
+    return n;
+}
+
+char *strpbrk(const char *text, const char *accept) {
+    const char *match = text + strcspn(text, accept);
+    return *match != '\0' ? (char *)match : NULL;
+}
+
+char *strstr(const char *text, const char *needle) {
+    const size_t count = strlen(needle);
+    if (count == 0) return (char *)text;
+    for (; *text != '\0'; ++text) {
+        if (*text == *needle && strncmp(text, needle, count) == 0) return (char *)text;
+    }
+    return NULL;
+}
