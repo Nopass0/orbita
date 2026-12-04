@@ -265,6 +265,39 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Resolve a regular file by path without registering a volume handle.
+    ///
+    /// Returns its volume-local inode identity. This identity survives a rename
+    /// but does not keep an unlinked file alive. It is for trusted filesystem
+    /// consumers, not a capability to expose to applications.
+    pub fn resolve_regular_file(&self, path: &str) -> Result<InodeId, FsError> {
+        let inode = self.resolve_path(path)?;
+        if !self.node(inode)?.metadata.is_file() {
+            return Err(FsError::IsDirectory);
+        }
+        Ok(inode)
+    }
+
+    /// Borrow at most `limit` bytes from a regular file at byte `offset`.
+    ///
+    /// Returns an empty slice at or beyond EOF, including offsets that do not
+    /// fit the host's pointer width. A deleted inode returns
+    /// [`FsError::NotFound`]. The borrow allocates nothing and callers can
+    /// copy only the returned bytes into their destination.
+    pub fn regular_file_range(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        limit: usize,
+    ) -> Result<&[u8], FsError> {
+        let MemoryNodeData::File(data) = &self.node(inode)?.data else {
+            return Err(FsError::IsDirectory);
+        };
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
+        let available = &data[offset..];
+        Ok(&available[..limit.min(available.len())])
+    }
+
     pub fn read_file_path(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         let inode = self.resolve_path(path)?;
         let metadata = self.node(inode)?.metadata;
@@ -875,6 +908,34 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn file_ranges_are_bounded_and_follow_the_inode_not_the_path() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/sample", &[0, 255, 7, 0, 42]).unwrap();
+        let inode = fs.resolve_regular_file("/work/sample").unwrap();
+
+        for offset in 0..=7 {
+            for limit in 0..=7 {
+                let input: &[u8] = &[0, 255, 7, 0, 42];
+                let start = offset.min(input.len());
+                let end = (start + limit).min(input.len());
+                assert_eq!(fs.regular_file_range(inode, offset as u64, limit), Ok(&input[start..end]));
+            }
+        }
+        assert!(fs.regular_file_range(inode, u64::MAX, usize::MAX).unwrap().is_empty());
+        assert_eq!(fs.resolve_regular_file("/work"), Err(FsError::IsDirectory));
+        assert_eq!(fs.resolve_regular_file("/work/missing"), Err(FsError::NotFound));
+        fs.rename_path("/work/sample", "/work/renamed").unwrap();
+        assert_eq!(fs.resolve_regular_file("/work/renamed"), Ok(inode));
+        assert_eq!(fs.regular_file_range(inode, 1, 2).unwrap(), &[255, 7]);
+        fs.remove_path("/work/renamed").unwrap();
+        fs.replace_file_path("/work/renamed", b"other").unwrap();
+        assert_eq!(fs.regular_file_range(inode, 0, 4), Err(FsError::NotFound));
+        assert_ne!(fs.resolve_regular_file("/work/renamed"), Ok(inode));
+    }
 
     #[test]
     fn rejected_save_preserves_file_and_directories() {
