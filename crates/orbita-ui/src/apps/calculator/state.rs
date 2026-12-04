@@ -1,7 +1,7 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use orbita_calc::{CalcError, editor::{EditError, Editor}};
+use orbita_calc::{CalcError, Decimal, editor::{EditError, Editor}};
 
 use super::history::History;
 
@@ -31,7 +31,7 @@ impl State {
                 EditError::UnsupportedInput => "Недопустимый символ",
             }, true);
         }
-        match self.editor.result() {
+        match self.editor.decimal_result() {
             Some(Ok(_)) => (&self.value, false),
             Some(Err(err)) => (match err {
                 CalcError::ExpectedNumber => "Ожидается число",
@@ -62,14 +62,14 @@ impl State {
         if let Some(editor) = next {
             self.editor = editor;
             self.edit_error = None;
-            if let Some(Ok(number)) = self.editor.result() {
+            if let Some(Ok(number)) = self.editor.decimal_result() {
                 self.set_value(number);
             }
         }
     }
 
-    /// Formats `number: i64` into the reused display buffer and returns `()`.
-    fn set_value(&mut self, number: i64) {
+    /// Formats `number: Decimal` into the reused display buffer and returns `()`.
+    fn set_value(&mut self, number: Decimal) {
         self.value.clear();
         let _ = write!(self.value, "{number}");
     }
@@ -100,13 +100,13 @@ impl State {
                 }
             }
             "=" => {
-                if let Ok(number) = self.editor.submit() {
+                if let Ok(number) = self.editor.submit_decimal() {
                     self.history.record(&self.editor);
                     self.set_value(number);
                 }
             }
             "Копия" => {
-                let copy = if matches!(self.editor.result(), Some(Ok(_))) {
+                let copy = if matches!(self.editor.decimal_result(), Some(Ok(_))) {
                     self.value.as_str()
                 } else { self.editor.expression() };
                 let _ = clipboard.set_text(copy);
@@ -155,6 +155,26 @@ impl State {
 mod tests {
     use super::*;
     use crate::input::{KeyEvent, Modifiers};
+
+    #[test]
+    fn comma_button_and_paste_keep_long_decimal_result() {
+        let mut state = State::default();
+        let mut clipboard = Clipboard::default();
+        for key in ["0", ",", "1"] {
+            state.activate(key, &mut clipboard);
+        }
+        clipboard.set_text("+.123456789012345678901234").unwrap();
+        let mods = Modifiers { ctrl: true, ..Default::default() };
+        state.keyboard(&FrameInput {
+            keys: alloc::vec![KeyEvent { key: Key::Char('v'), down: true, mods }],
+            mods,
+            ..Default::default()
+        }, &mut clipboard);
+        state.activate("=", &mut clipboard);
+        assert_eq!(state.display(), ("0.223456789012345678901234", false));
+        state.activate("Копия", &mut clipboard);
+        assert_eq!(clipboard.text(), "0.223456789012345678901234");
+    }
 
     #[test]
     fn mixed_keypad_keyboard_clipboard_and_error_path() {

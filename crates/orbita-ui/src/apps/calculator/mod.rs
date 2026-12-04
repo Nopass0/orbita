@@ -48,6 +48,11 @@ impl CalculatorApp {
         let (display, keypad) = content.split_top(header + 8.0);
         let display = Rect::new(display.x, display.y, display.w, header);
         ui.p.rect(display, radius::MD, Paint::Solid(t.glass_fill_strong));
+        let decimal_width = 30.0;
+        let separator = Rect::new(display.x + 4.0, display.y + 3.0, 24.0, 20.0);
+        if ui.button(id2(scope, 22), separator, ",", ButtonKind::Neutral, ButtonSize::Sm, None).clicked {
+            self.state.activate(",", &mut ui.clipboard);
+        }
         let history_width = if show_history {
             let allowed = [self.state.has_older(), self.state.has_newer()];
             for (i, (label, enabled)) in ["Пред.", "След."].into_iter().zip(allowed).enumerate() {
@@ -66,14 +71,33 @@ impl CalculatorApp {
         } else { 0.0 };
         let expression = self.state.expression();
         // Keep the most recently typed characters visible; input is ASCII.
-        let expression_width = display.w - 16.0 - history_width;
+        let expression_width = display.w - 16.0 - history_width - decimal_width;
         let limit = (expression_width / 9.0).max(1.0) as usize;
         let tail = &expression[expression.len().saturating_sub(limit)..];
-        ui.p.text_in(Rect::new(display.x + 8.0, display.y + 4.0, expression_width, 18.0),
+        ui.p.text_in(Rect::new(display.x + 8.0 + decimal_width, display.y + 4.0, expression_width, 18.0),
             &text::MONO_SM, if tail.is_empty() { "0" } else { tail }, t.ink_muted, 1.0);
         let (value, failed) = self.state.display();
-        ui.p.text_in(Rect::new(display.x + 8.0, display.bottom() - 28.0, display.w - 16.0, 24.0),
-            if failed { &text::LABEL_SM } else { &text::TITLE_LG }, value,
+        let result_width = display.w - 16.0;
+        let mut style = if failed { text::LABEL_SM } else { text::TITLE_LG };
+        const DIGIT_WIDTH_FACTOR: f32 = 0.68;
+        const MIN_RESULT_SIZE: f32 = 8.0;
+        if !failed && !value.is_empty() {
+            style.size = style.size.min(
+                (result_width / (value.len() as f32 * DIGIT_WIDTH_FACTOR)).max(MIN_RESULT_SIZE),
+            );
+            style.line = style.line.min(24.0);
+        }
+        // Values are ASCII. Narrow windows mark any shortened display with
+        // an ellipsis; state and clipboard retain the complete decimal result.
+        let min_width = MIN_RESULT_SIZE * DIGIT_WIDTH_FACTOR;
+        let max_digits = (result_width / min_width).max(1.0) as usize;
+        let abbreviated;
+        let text_value = if !failed && value.len() > max_digits {
+            abbreviated = alloc::format!("{}…", &value[..max_digits.saturating_sub(1)]);
+            abbreviated.as_str()
+        } else { value };
+        ui.p.text_in(Rect::new(display.x + 8.0, display.bottom() - 28.0, result_width, 24.0),
+            &style, text_value,
             if failed { t.danger } else { t.ink }, 1.0);
 
         let gap = 5.0;
