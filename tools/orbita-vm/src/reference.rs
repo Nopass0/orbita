@@ -1,0 +1,396 @@
+//! Explicit QEMU/TCG reference runner, not an Orbita hypervisor.
+
+use orbita_vm::{VmPlan, disk::DiskImage};
+use std::{
+    env, fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MIB: u64 = 1024 * 1024;
+const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
+const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
+const BOOT_LOG_LIMIT: u64 = 2 * MIB;
+const EFI: &str = "target/x86_64-orbita-uefi/release/orbita-kernel.efi";
+const PKG: &str = "target/orbita-pkg.img";
+static SESSION_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Reserves a uniquely owned temporary directory; never reuses an existing one.
+struct Session(PathBuf);
+
+impl Session {
+    /// Returns a new private directory under the host's temporary root.
+    /// No caller-controlled image path is opened for writing.
+    fn create() -> io::Result<Self> {
+        let parent = env::temp_dir().canonicalize()?;
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("orbita-vm-{}-{time:x}-{id:x}", std::process::id()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove session {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// A named setup, not a caller-provided free-form QEMU command.
+struct Firmware {
+    code: PathBuf,
+    vars: PathBuf,
+}
+
+impl Firmware {
+    /// Resolves an explicit code/vars pair or a known platform pair.
+    /// Explicit values must be supplied together.
+    fn locate(root: &Path) -> Result<Self, String> {
+        match (
+            env::var_os("ORBITA_VM_OVMF_CODE"),
+            env::var_os("ORBITA_VM_OVMF_VARS"),
+        ) {
+            (Some(code), Some(vars)) => {
+                return Ok(Self {
+                    code: PathBuf::from(code),
+                    vars: PathBuf::from(vars),
+                });
+            }
+            (None, None) => (),
+            _ => return Err("set both ORBITA_VM_OVMF_CODE and ORBITA_VM_OVMF_VARS".into()),
+        }
+        let staged = root.join("target/qemu-firmware");
+        let staged = Self {
+            code: staged.join("edk2-x86_64-code.fd"),
+            vars: staged.join("edk2-vars.fd"),
+        };
+        if staged.code.is_file() && staged.vars.is_file() {
+            return Ok(staged);
+        }
+        let windows_share = env::var_os("ORBITA_QEMU_SHARE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\qemu\share"));
+        let windows = Self {
+            code: windows_share.join("edk2-x86_64-code.fd"),
+            vars: windows_share.join("edk2-i386-vars.fd"),
+        };
+        let linux = Self {
+            code: "/usr/share/OVMF/OVMF_CODE_4M.fd".into(),
+            vars: "/usr/share/OVMF/OVMF_VARS_4M.fd".into(),
+        };
+        [linux, windows]
+            .into_iter()
+            .find(|p| p.code.is_file() && p.vars.is_file())
+            .ok_or_else(|| {
+                "UEFI firmware pair not found; set ORBITA_VM_OVMF_CODE and ORBITA_VM_OVMF_VARS"
+                    .into()
+            })
+    }
+}
+
+/// Reads a regular artifact of bounded size and stages a writable copy if needed.
+/// Returns a diagnostic that names the source, never changes that source.
+fn stage_file(source: &Path, destination: &Path, limit: u64) -> Result<(), String> {
+    let action = || -> io::Result<()> {
+        let before = fs::metadata(source)?;
+        if !before.is_file() || before.len() == 0 || before.len() > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a nonempty regular file within the artifact limit",
+            ));
+        }
+        let input = fs::File::open(source)?;
+        let opened = input.metadata()?;
+        if !opened.is_file() || opened.len() != before.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "artifact changed while opening",
+            ));
+        }
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        let copied = io::copy(&mut input.take(limit + 1), &mut output)?;
+        if copied != opened.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "artifact changed while copying",
+            ));
+        }
+        Ok(())
+    };
+    action().map_err(|error| format!("could not stage {}: {error}", source.display()))
+}
+
+/// Obtains the QEMU executable; explicit relative paths are made absolute before
+/// changing the child working directory. An unqualified name still uses PATH.
+fn executable(root: &Path) -> PathBuf {
+    if let Some(value) = env::var_os("QEMU_BIN") {
+        let p = PathBuf::from(value);
+        return if p.is_relative() && p.components().count() > 1 {
+            root.join(p)
+        } else {
+            p
+        };
+    }
+    let installed = Path::new(r"C:\Program Files\qemu\qemu-system-x86_64.exe");
+    if cfg!(windows) && installed.is_file() {
+        installed.into()
+    } else {
+        "qemu-system-x86_64".into()
+    }
+}
+
+/// Builds only the two artifacts used by the reference runner in the repository.
+/// It does not invoke the dev manager hot-reload route or use its disk.
+fn build(root: &Path) -> Result<(), String> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    for args in [
+        &["kernel", "--locked"][..],
+        &[
+            "run",
+            "--release",
+            "--locked",
+            "-p",
+            "orbita-build",
+            "--",
+            "pack-all",
+        ][..],
+    ] {
+        let status = Command::new(&cargo)
+            .current_dir(root)
+            // The packer expects each nested application to use its own target directory.
+            .env_remove("CARGO_TARGET_DIR")
+            .args(args)
+            .status()
+            .map_err(|error| format!("could not launch Cargo: {error}"))?;
+        if !status.success() {
+            return Err(format!("Cargo {} failed: {status}", args[0]));
+        }
+    }
+    Ok(())
+}
+
+/// Constructs QEMU's argv. Paths visible in drive specifications are constant
+/// session-relative filenames, so commas/spaces in parent paths are not syntax.
+fn command(root: &Path, session: &Path, plan: VmPlan, smoke: bool) -> Command {
+    let mut child = Command::new(executable(root));
+    child.current_dir(session);
+    if let Some(data) = env::var_os("QEMU_DATA") {
+        child.arg("-L").arg(root.join(data));
+    }
+    child
+        .args([
+            "-name",
+            "Orbita VM reference (QEMU TCG)",
+            "-machine",
+            "q35",
+            "-accel",
+            "tcg",
+            "-cpu",
+            "qemu64",
+            "-smp",
+        ])
+        .arg(plan.vcpus.to_string())
+        .arg("-m")
+        .arg((plan.ram_bytes / MIB).to_string())
+        .args([
+            "-net",
+            "none",
+            "-monitor",
+            "none",
+            "-no-reboot",
+            "-vga",
+            "std",
+            "-device",
+            "virtio-tablet-pci",
+            "-drive",
+            "file=disk.img,format=raw,if=none,id=guestdisk",
+            "-device",
+            "ich9-ahci,id=orbita_ahci",
+            "-device",
+            "ide-hd,drive=guestdisk,bus=orbita_ahci.0",
+            "-drive",
+            "file=packages.img,format=raw,if=none,id=packages",
+            "-device",
+            "ide-hd,drive=packages,bus=orbita_ahci.1",
+            "-drive",
+            "if=pflash,format=raw,readonly=on,file=code.fd",
+            "-drive",
+            "if=pflash,format=raw,file=vars.fd",
+            "-drive",
+            "format=raw,file=fat:rw:esp",
+        ]);
+    if smoke {
+        child.args(["-display", "none", "-serial", "file:serial.log"]);
+    } else {
+        child.args(["-serial", "stdio"]);
+    }
+    child
+}
+
+/// Owns the emulator process until it has been reaped, including errors.
+struct Emulator(Child);
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// Polls a bounded serial capture until the software desktop produces a frame.
+/// On error the caller-owned process guard terminates the emulator.
+fn verify_boot(emulator: &mut Emulator, log: &Path) -> Result<(), String> {
+    let start = Instant::now();
+    while start.elapsed() < BOOT_TIMEOUT {
+        if let Ok(file) = fs::File::open(log) {
+            let mut bytes = Vec::new();
+            file.take(BOOT_LOG_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if bytes.len() as u64 > BOOT_LOG_LIMIT {
+                return Err("QEMU serial log exceeded the smoke budget".into());
+            }
+            if bytes
+                .windows(GUI_MARKER.len())
+                .any(|window| window == GUI_MARKER.as_bytes())
+            {
+                println!("guest confirmed: {GUI_MARKER}");
+                return Ok(());
+            }
+        }
+        if let Some(status) = emulator.0.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("QEMU exited before the guest marker: {status}"));
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err(format!(
+        "Orbita desktop marker did not arrive within {} seconds",
+        BOOT_TIMEOUT.as_secs()
+    ))
+}
+
+/// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
+/// `build_first` refreshes the artifacts, `smoke` stops after one software frame.
+/// No host disk, networking, GPU passthrough or native Orbita VMM is used.
+pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(), String> {
+    let root = env::current_dir().map_err(|error| error.to_string())?;
+    let firmware = Firmware::locate(&root)?;
+    let temp =
+        Session::create().map_err(|error| format!("could not create VM session: {error}"))?;
+    for (source, target) in [(firmware.code, "code.fd"), (firmware.vars, "vars.fd")] {
+        stage_file(&root.join(source), &temp.0.join(target), 32 * MIB)?;
+    }
+    if build_first {
+        build(&root)?;
+    }
+    let boot_dir = temp.0.join("esp/EFI/BOOT");
+    fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
+    stage_file(&root.join(EFI), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
+    stage_file(&root.join(PKG), &temp.0.join("packages.img"), 512 * MIB)?;
+    let disk = temp.0.join("disk.img");
+    let image = DiskImage::create_new(&disk, plan.disk_bytes)
+        .map_err(|error| format!("could not create temporary guest disk: {error}"))?;
+    println!(
+        "backend=reference-qemu-tcg vcpus={} ram_mib={} disk_bytes={}",
+        plan.vcpus,
+        plan.ram_bytes / MIB,
+        image.capacity()
+    );
+    drop(image);
+    {
+        let child = command(&root, &temp.0, plan, smoke)
+            .spawn()
+            .map_err(|error| {
+                format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
+            })?;
+        let mut emulator = Emulator(child);
+        if smoke {
+            verify_boot(&mut emulator, &temp.0.join("serial.log"))?;
+        } else {
+            let status = emulator.0.wait().map_err(|error| error.to_string())?;
+            if !status.success() {
+                return Err(format!("QEMU reference backend exited: {status}"));
+            }
+        }
+    }
+    let length = fs::metadata(&disk)
+        .map_err(|error| error.to_string())?
+        .len();
+    if length != plan.disk_bytes {
+        return Err(format!("unexpected guest disk size: {length} bytes"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbita_vm::CpuBackend;
+
+    #[test]
+    fn qemu_arguments_use_real_limits_and_only_session_storage() {
+        let root = env::current_dir().unwrap();
+        let session = root.join("staging, with spaces");
+        let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
+        let c = command(&root, &session, plan, true);
+        let args: Vec<_> = c
+            .get_args()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        for pair in [
+            ["-accel", "tcg"],
+            ["-m", "640"],
+            ["-smp", "3"],
+            ["-display", "none"],
+            ["-net", "none"],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair));
+        }
+        assert_eq!(c.get_current_dir(), Some(session.as_path()));
+        let drives: Vec<_> = args
+            .windows(2)
+            .filter(|w| w[0] == "-drive")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(drives.len(), 5);
+        assert!(drives.iter().any(|s| s.starts_with("file=disk.img,")));
+        assert!(drives.iter().any(|s| s.starts_with("file=packages.img,")));
+        assert!(drives.iter().all(|s| !s.contains("with spaces")));
+    }
+
+    #[test]
+    fn staging_refuses_large_files_and_does_not_modify_source() {
+        let temp = Session::create().unwrap();
+        let source = temp.0.join("source");
+        let dest = temp.0.join("dest");
+        fs::write(&source, b"original").unwrap();
+        assert!(stage_file(&source, &dest, 4).is_err());
+        assert!(!dest.exists());
+        stage_file(&source, &dest, 20).unwrap();
+        fs::write(&dest, b"changed").unwrap();
+        assert!(stage_file(&source, &dest, 20).is_err());
+        assert_eq!(fs::read(source).unwrap(), b"original");
+        assert_eq!(fs::read(dest).unwrap(), b"changed");
+    }
+}
