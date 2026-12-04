@@ -382,6 +382,20 @@ impl Encoder {
         }
     }
 
+    /// Encodes `words` at the given byte `offset` in buffer `res`.
+    /// Each word stands for four LE bytes. Splits writes at the same 32 KiB
+    /// boundaries as the byte-oriented method, without per-word decoding.
+    pub(crate) fn inline_write_words(&mut self, res: u32, offset: u32, words: &[u32]) {
+        const MAX_WORDS: usize = 32 * 1024 / 4;
+        for (index, chunk) in words.chunks(MAX_WORDS).enumerate() {
+            let at = offset + (index * MAX_WORDS * 4) as u32;
+            let bytes = (chunk.len() * 4) as u32;
+            self.head(ccmd::RESOURCE_INLINE_WRITE, 0, 11 + chunk.len() as u32);
+            self.buf.extend_from_slice(&[res, 0, 0, 0, 0, at, 0, 0, bytes, 1, 1]);
+            self.buf.extend_from_slice(chunk);
+        }
+    }
+
     /// Копирует область текстуры `src` в `dst` (уровень 0).
     pub fn copy_region(&mut self, dst: u32, dx: u32, dy: u32, src: u32, x: u32, y: u32, w: u32, h: u32) {
         self.head(ccmd::RESOURCE_COPY_REGION, 0, 13);
@@ -419,5 +433,24 @@ mod tests {
         }
         assert_eq!(i, e.buf.len());
         assert_eq!(n, 8);
+    }
+}
+
+
+#[cfg(test)]
+mod inline_word_tests {
+    use super::{Encoder, Vec};
+
+    #[test]
+    fn word_writes_preserve_byte_stream_at_32k_boundaries() {
+        let words: Vec<u32> = (0u32..9001).map(|n| n.wrapping_mul(0x0102_0305)).collect();
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        for n in [0, 1, 8191, 8192, 8193, 9001] {
+            let mut a = Encoder::new();
+            let mut b = Encoder::new();
+            a.inline_write(5, 16, &bytes[..n * 4]);
+            b.inline_write_words(5, 16, &words[..n]);
+            assert_eq!(a.buf, b.buf, "at {n} words");
+        }
     }
 }
