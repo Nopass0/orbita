@@ -176,6 +176,13 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
 pub enum Request {
     /// Открыть приложение (с аргументом: путь, раздел настроек).
     Open(AppKind, Option<String>),
+    /// Open a foreground terminal and execute an explicitly selected command.
+    RunInTerminal {
+        /// Absolute working directory of the new window.
+        cwd: String,
+        /// One command prepared by the requesting UI action.
+        line: String,
+    },
     /// Закрыть текущее окно.
     CloseSelf,
     /// Показать уведомление.

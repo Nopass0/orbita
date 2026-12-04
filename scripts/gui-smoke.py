@@ -194,8 +194,8 @@ def workspace_flow(args, capture, send, observe):
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
 
 
-def type_console_text(value, send):
-    """Type an ASCII shell or calculator command through actual guest key events."""
+def type_console_text(value, send, after_key=None):
+    """Type ASCII with real key events; optional after_key fences each key in the guest."""
     special = {
         " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
         "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
@@ -203,7 +203,9 @@ def type_console_text(value, send):
     }
     for ch in value:
         send(*special.get(ch, (ch,)), hold=155)
-        time.sleep(0.25)
+        time.sleep(0.25)  # Let the synthetic key release before waiting on the guest.
+        if after_key is not None:
+            after_key()
 
 
 def terminal_history_flow(args, capture, send):
@@ -343,7 +345,11 @@ def calculator_window_flow(args, capture, send):
     send("ctrl", "w")
     wait_for_gui_cycles(args.serial)
     before = disk_sync_count(args.serial)
-    type_text("echo calc:")
+    # The first input after returning to the terminal can overlap a slow
+    # redraw in TCG. Let the guest consume each key release and make paste a
+    # separate input step; the disk verifier still requires every byte.
+    type_console_text("echo calc:", send,
+                      after_key=lambda: wait_for_gui_cycles(args.serial, count=1))
     send("ctrl", "v")
     wait_for_gui_cycles(args.serial, count=1)
     type_text(" > /home/user/calc-proof.txt")
