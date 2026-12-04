@@ -1,0 +1,196 @@
+//! Bounded declarative v1 source manifests. No commands or inherited permissions.
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+const MAX_BYTES: usize = 4096;
+const KEYS: [&str; 8] = [
+    "format",
+    "name",
+    "language",
+    "source",
+    "version",
+    "target",
+    "license",
+    "permissions",
+];
+
+/// A manifest accepted by the current single-file freestanding backend.
+#[derive(Debug)]
+pub(super) struct PortManifest {
+    pub name: String,
+    pub source: PathBuf,
+}
+
+/// An invalid manifest is a user input error, not a failed compiler job.
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+/// Parses a bounded UTF-8 manifest without opening its source. All v1
+/// fields are mandatory; unknown and duplicate keys are rejected.
+fn parse(text: &str) -> io::Result<(&str, &str)> {
+    if text.len() > MAX_BYTES {
+        return Err(invalid("manifest exceeds 4096 bytes"));
+    }
+    let mut values = [None; KEYS.len()];
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("line {}: expected key=value", i + 1)))?;
+        let key = key.trim();
+        let j = KEYS
+            .iter()
+            .position(|&valid| valid == key)
+            .ok_or_else(|| invalid(format!("line {}: unknown key", i + 1)))?;
+        if values[j].replace(value.trim()).is_some() {
+            return Err(invalid(format!("line {}: repeated key {key}", i + 1)));
+        }
+    }
+    if let Some(i) = values.iter().position(Option::is_none) {
+        return Err(invalid(format!("missing {}", KEYS[i])));
+    }
+    let [
+        format,
+        name,
+        language,
+        source,
+        version,
+        target,
+        license,
+        permissions,
+    ] = values.map(Option::unwrap);
+    if format != "1" {
+        return Err(invalid("expected format=1"));
+    }
+    if !super::c_port::valid_name(name) {
+        return Err(invalid("invalid package name"));
+    }
+    if language != "c" || target != "x86_64-orbita" {
+        return Err(invalid(
+            "v1 supports only language=c and target=x86_64-orbita",
+        ));
+    }
+    if !version_ok(version) {
+        return Err(invalid("version must be three numeric components"));
+    }
+    if license.is_empty()
+        || license.len() > 64
+        || !license
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    {
+        return Err(invalid("license must be a single SPDX-style identifier"));
+    }
+    if permissions != "none" {
+        return Err(invalid("v1 requires permissions=none"));
+    }
+    if !source.ends_with(".c")
+        || source.contains(['\\', ':'])
+        || source.bytes().any(|b| b.is_ascii_control())
+        || source
+            .split('/')
+            .any(|p| p.is_empty() || matches!(p, "." | ".."))
+    {
+        return Err(invalid(
+            "source must be a relative .c path without traversal",
+        ));
+    }
+    Ok((name, source))
+}
+
+/// Checks the supported plain three-component unsigned version format.
+fn version_ok(version: &str) -> bool {
+    let fields = version.split('.');
+    fields.clone().count() == 3
+        && fields.into_iter().all(|s| {
+            !s.is_empty()
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && (s.len() == 1 || !s.starts_with('0'))
+                && s.parse::<u32>().is_ok()
+        })
+}
+
+/// Reads a regular manifest at `path` and resolves its source next to it.
+///
+/// The result contains a validated package name and an absolute regular
+/// source path. Invalid metadata, a symlink escape or an I/O failure
+/// returns an error before invoking the C compiler. This is not a sandbox
+/// for C source, compiler capabilities or headers.
+pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
+    if !path.metadata()?.is_file() {
+        return Err(invalid("expected a regular manifest file"));
+    }
+    let mut text = String::new();
+    File::open(path)?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    let (name, declared) = parse(&text)?;
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    let source = folder.join(declared).canonicalize()?;
+    if !source.starts_with(&folder) || !source.is_file() {
+        return Err(invalid(
+            "source resolves outside its manifest directory or is not regular",
+        ));
+    }
+    Ok(PortManifest {
+        name: name.into(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const GOOD: &str = include_str!("../../../tests/ports/c/hello.orbport");
+
+    #[test]
+    fn parses_trusted_fixture_and_windows_line_endings() {
+        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c"));
+        assert_eq!(
+            parse(&GOOD.replace('\n', "\r\n")).unwrap(),
+            ("c-hello", "hello.c")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_unknown_missing_and_unsupported_fields() {
+        for bad in [
+            format!("{GOOD}\nname=again"),
+            format!("{GOOD}\nscript=run-me"),
+            GOOD.replace("format=1", "format=2"),
+            GOOD.replace("version=0.1.0", "version=00.1.0"),
+            GOOD.replace("language=c", "language=c++"),
+            GOOD.replace("target=x86_64-orbita", "target=arm-orbita"),
+            GOOD.replace("permissions=none", "permissions=filesystem"),
+            GOOD.replace("license=MIT", "license=MIT OR Apache-2.0"),
+            GOOD.replace("version=0.1.0", ""),
+            " ".repeat(MAX_BYTES + 1),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rejects_nonrelative_sources() {
+        for path in [
+            "../out.c",
+            "/tmp/x.c",
+            "a/../../src.c",
+            "C:/demo.c",
+            "a\\b.c",
+            "main.cpp",
+        ] {
+            assert!(parse(&GOOD.replace("hello.c", path)).is_err(), "{path}");
+        }
+    }
+}

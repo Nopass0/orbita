@@ -7,6 +7,7 @@
 //!                                    container wrapping the ELF) into
 //!                                    `target/orbita-pkg/`
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
+//! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //!
@@ -15,6 +16,7 @@
 //! `/apps` and `run <name>` executes them natively.
 
 mod c_port;
+mod port_manifest;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,10 +37,14 @@ fn main() {
             let mut bundles = Vec::new();
             pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
         }
+        Some("pack-port") if args.len() == 2 => {
+            let mut bundles = Vec::new();
+            pack_port_into(Path::new(&args[1]), false, &mut bundles);
+        }
         Some("pack-all") if args.len() == 1 => cmd_pack_all(false),
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(true),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-all [--c-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke]>");
             std::process::exit(2);
         }
     }
@@ -216,6 +222,17 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     pack_elf(&name, &elf_path, wants_auto_run(dir), Some("orbita-pkg"), collected);
 }
 
+/// Builds a validated declarative source port. `auto` must remain false for
+/// user-supplied manifests; only the built-in test fixture passes true.
+/// Adds the resulting package to `collected`; invalid input exits with status 2.
+fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
+    let manifest = port_manifest::read(path).unwrap_or_else(|err| {
+        eprintln!("pack-port: {}: {err}", path.display());
+        std::process::exit(2);
+    });
+    pack_c_into(&manifest.name, &manifest.source, auto, collected);
+}
+
 /// Build C source for Orbita, then pass its ELF to the common package writer.
 /// Only the repository's explicit test fixture calls this with automatic boot.
 fn pack_c_into(name: &str, source: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
@@ -296,7 +313,7 @@ fn cmd_pack_all(c_smoke: bool) {
     }
 
     if c_smoke {
-        pack_c_into("c-hello", &root.join("tests/ports/c/hello.c"), true, &mut packed_files);
+        pack_port_into(&root.join("tests/ports/c/hello.orbport"), true, &mut packed_files);
         packed += 1;
     }
 
