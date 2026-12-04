@@ -32,7 +32,7 @@ out, lib, here = map(pathlib.Path, sys.argv[1:])
 target = json.loads((out / "base-target.json").read_text())
 target.update({"os": "orbita", "singlethread": True, "code-model":"small", "position-independent-executables":False, "static-position-independent-executables":False, "relocation-model":"static"})
 target["metadata"] = {"description":"Experimental x86_64 Orbita native userspace","host_tools":False,"tier":3}
-(out / "x86_64-orbita.json").write_text(json.dumps(target, indent=2)+"\n")
+(out / "orbita.json").write_text(json.dumps(target, indent=2)+"\n")
 std = lib / "std" / "src" / "sys"
 
 def add(path, needle, patch):
@@ -68,6 +68,6 @@ chmod +x "$out/rustc-orbita"
 export ORBITA_PINNED_RUSTC="$rustc_path" ORBITA_SYSROOT="$sysroot" RUSTC="$out/rustc-orbita" CARGO_TARGET_DIR="$out/target"
 unset CARGO_ENCODED_RUSTFLAGS RUSTFLAGS
 cd "$out/fixture"
-"$cargo_path" rustc --locked --release --target "$out/x86_64-orbita.json" \
+"$cargo_path" rustc --locked --release --target "$out/orbita.json" \
   -Z json-target-spec -Z build-std=std,panic_abort -Z build-std-features=compiler-builtins-mem \
   -- -Dwarnings -Zcrate-attr=feature\(restricted_std\) -Clink-arg=-T"$here/app.ld" -Clink-arg=-u_start

@@ -2,7 +2,9 @@
 
 Исходник проверочного приложения содержит обычный `fn main()`: без
 `no_std`, `no_main` или SDK-макроса. Скрипт собирает настоящую библиотеку
-Rust из `rust-src` для отдельной экспериментальной цели x86-64 Orbita.
+Rust из `rust-src` для отдельной экспериментальной цели `orbita`
+(файл `orbita.json`). Имя не меняет архитектуру: пока это только x86-64
+для приложений. Цель ядра `x86_64-orbita-uefi` отдельная и не меняется.
 Нужен nightly с коммитом `5989b83b125120725b75332ca63d15fe93c912dd`,
 `rust-src`, Python 3 и Bash. Cargo по-прежнему запускается на хосте.
 Экспериментальный флаг `restricted_std` передаёт инструмент сборки, а не
@@ -29,7 +31,7 @@ Rust из `rust-src` для отдельной экспериментально�
 tools/rust-std-experiment/build.sh target/std-proof
 cargo +nightly kernel --locked
 tools/rust-std-experiment/smoke.sh \
-  target/std-proof/target/x86_64-orbita/release/std-probe \
+  target/std-proof/target/orbita/release/std-probe \
   target/x86_64-orbita-uefi/release/orbita-kernel.efi \
   /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd \
   target/std-proof-guest
