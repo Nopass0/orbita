@@ -1,7 +1,7 @@
 //! Prototype of trusted composition-side backing storage.
 //!
-//! No kernel, guest syscall or renderer uses this module yet. The caller must
-//! obtain the session identity from the execution context, never from the app.
+//! The only kernel integration is a compile-time boot fixture. No public
+//! syscall may use this store yet. Identity comes from the trusted caller.
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;

@@ -154,6 +154,8 @@ fn main() -> Status {
 fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
+    #[cfg(feature = "resume-probe")]
+    let mut pilot_surface = None;
 
     let summary = BootSummary::from_boot_info(&boot_info);
     let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
@@ -711,11 +713,15 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                         };
                         let net_info = net_stack.summary();
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true) {
-                            Ok(run) => println!(
-                                "Orbita OS: autorun3 {} exit={} ring3",
-                                binary.name(),
-                                run.code
-                            ),
+                            Ok(run) => {
+                                #[cfg(feature = "resume-probe")]
+                                if binary.name() == "surface-pilot"
+                                    && let [record] = run.stdout.as_slice()
+                                {
+                                    pilot_surface = orbita_desktop::surface_boot_fixture::BootFixture::from_run(run.code, record);
+                                }
+                                println!("Orbita OS: autorun3 {} exit={} ring3", binary.name(), run.code);
+                            }
                             Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
                         }
                     }
@@ -956,6 +962,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 diagnostics::format_bytes(summary.usable_memory_bytes),
                 diagnostics::format_bytes(summary.total_memory_bytes)
             ),
+            #[cfg(feature = "resume-probe")]
+            pilot_surface,
         );
     }
 

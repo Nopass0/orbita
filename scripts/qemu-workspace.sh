@@ -28,6 +28,9 @@ qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 args=()
 limit=240
+if [[ "${ORBITA_GUI_SURFACE_FIXTURE:-0}" == 1 ]]; then
+  args+=(--surface-boot-fixture)
+fi
 if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
   limit=390

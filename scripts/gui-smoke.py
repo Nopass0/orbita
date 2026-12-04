@@ -395,6 +395,44 @@ def live_app_flow(args, capture, send):
     return True
 
 
+def surface_boot_fixture(serial, capture):
+    """Verify all displayed RGB bytes and the subsequent removal in GOP."""
+    def wait(marker):
+        until = time.monotonic() + 45
+        while time.monotonic() < until:
+            log = serial.read_text(errors="replace")
+            if "PANIC:" in log or "Exception Type" in log:
+                raise RuntimeError("guest stopped during the surface fixture")
+            if marker in log:
+                return log
+            time.sleep(0.1)
+        raise TimeoutError(marker)
+
+    def exact_pixels(frame):
+        w, h, rgb = frame
+        assert w >= 160 and h >= 128
+        palette = (b"\xdd\x55\x21", b"\x19\xd1\x64",
+                   b"\x16\x43\xe4", b"\xf8\x8c\x36")
+        equal = 0
+        for y in range(64, 128):
+            for x in range(64, 160):
+                tx, ty = (x - 64) // 8, (y - 64) // 8
+                sample = (y * w + x) * 3
+                index = (tx // 3 + 2 * (ty // 2)) % 4
+                equal += rgb[sample:sample + 3] == palette[index]
+        return equal
+
+    log = wait("surface-pilot: fixture tile visible in GOP composition loop")
+    assert "autorun3 surface-pilot exit=41 ring3" in log
+    assert "ring3: cooperative probe state ok=true" in log
+    drawn = exact_pixels(capture("surface-pilot-visible"))
+    assert drawn == 96 * 64, f"fixture pixels: {drawn}/6144"
+    wait("surface-pilot: reclaimed and desktop restored")
+    remaining = exact_pixels(capture("surface-pilot-reclaimed"))
+    assert remaining == 0, f"pixels still match reclaimed fixture: {remaining}"
+    return {"present_exact_pixels": drawn, "reclaimed_pixels": remaining}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     transport = parser.add_mutually_exclusive_group(required=True)
@@ -411,6 +449,8 @@ def main():
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
+    parser.add_argument("--surface-boot-fixture", action="store_true",
+                        help="verify the opt-in ring-3 package tile and GOP restoration")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
     if args.live_app and not args.capture_terminal:
@@ -455,6 +495,10 @@ def main():
                 time.sleep(0.24)
             raise TimeoutError(f"{label}: observed no expected visual transition")
 
+        if args.surface_boot_fixture:
+            fixture = surface_boot_fixture(args.serial, capture)
+            (args.output / "surface-fixture-result.json").write_text(json.dumps(fixture, indent=2) + "\n")
+            print(json.dumps(fixture))
         time.sleep(1.6)
         if args.workspace_disk is not None:
             result = workspace_flow(args, capture, send, observe)

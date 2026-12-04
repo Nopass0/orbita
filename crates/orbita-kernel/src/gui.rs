@@ -555,6 +555,8 @@ pub(crate) fn run(
     quantum_hz: u64,
     cpus: u32,
     memory: String,
+    #[cfg(feature = "resume-probe")]
+    mut pilot_surface: Option<orbita_desktop::surface_boot_fixture::BootFixture>,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
     splash_step(0.9, "Графика");
@@ -626,6 +628,8 @@ pub(crate) fn run(
     let mut dhcp_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
+    #[cfg(feature = "resume-probe")]
+    let mut pilot_first: Option<f64> = None;
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
@@ -692,9 +696,32 @@ pub(crate) fn run(
                 updated
             }
             None => {
+                #[cfg(feature = "resume-probe")]
+                let mut removed_pilot = false;
+                #[cfg(feature = "resume-probe")]
+                if pilot_first.is_some_and(|first| now() - first >= 6.0)
+                    && let Some(mut pilot) = pilot_surface.take()
+                {
+                    removed_pilot = pilot.reclaim() == 1;
+                    soft.force_full = true;
+                }
                 let frame = desktop.ui.p.frame();
                 let dmg = soft.render(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize);
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "resume-probe")]
+                if removed_pilot {
+                    println!("surface-pilot: reclaimed and desktop restored");
+                }
+                #[cfg(feature = "resume-probe")]
+                if !dmg.is_empty()
+                    && let Some(pixels) = pilot_surface.as_ref().and_then(|pilot| pilot.pixels())
+                {
+                    present_fixture(framebuffer, pixels);
+                    if pilot_first.is_none() {
+                        pilot_first = Some(now());
+                        println!("surface-pilot: fixture tile visible in GOP composition loop");
+                    }
+                }
                 if !logged_first {
                     logged_first = true;
                     println!("Orbita OS: gui first frame (software)");
@@ -751,6 +778,22 @@ fn ui_scale(w: u32, h: u32) -> f32 {
         2000..=2399 => 1.25,
         2400..=3199 => 1.5,
         _ => 2.0,
+    }
+}
+
+/// Composite the fixture's opaque BGRX tile onto a GOP test overlay
+/// without modifying the renderer's retained desktop back buffer.
+#[cfg(feature = "resume-probe")]
+fn present_fixture(fb: &mut Framebuffer, pixels: &[u8]) {
+    use orbita_desktop::surface_boot_fixture::WIDTH;
+    use orbita_video::{Color, Rect};
+    const SCALE: usize = 8;
+    for (index, rgba) in pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (index % WIDTH as usize, index / WIDTH as usize);
+        fb.fill_rect(
+            Rect::new(64 + x * SCALE, 64 + y * SCALE, SCALE, SCALE),
+            Color::rgb(rgba[2], rgba[1], rgba[0]),
+        );
     }
 }
 

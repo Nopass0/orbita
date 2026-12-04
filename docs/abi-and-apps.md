@@ -152,8 +152,36 @@ Linux/Windows программы. Ниже — ограничения прямо
 и `ring3: cooperative probe state ok=true`. Сразу после них обычные CLI
 пакеты продолжают запускаться. В обычной сборке этих меток быть не должно.
 Это не готовое SDK-окно, не вытесняющий планировщик, не переключение между
-двумя процессами и не поддержка AVX. Буферы окон и проверка доступа пока
-существуют как отдельный, невключённый в отрисовку прототип.
+двумя процессами и не поддержка AVX. Буфер поверхности подключён только
+к тестовой GOP-композиции ниже, не к обычным приложениям.
+
+### Тестовая передача картинки в GOP
+
+Отдельный Rust-пакет `surface-pilot.orbpkg` перед завершением в ring 3
+отправляет палитровую картинку 12×8 через существующий stdout SDK.
+Только ядро с `resume-probe` принимает этот загрузочный сценарий: копирует
+пиксели в ограниченный буфер, выводит фрагмент 96×64, затем освобождает
+буфер и восстанавливает рабочий стол. Пакета нет в обычном образе.
+Нового системного вызова, вывода произвольных приложений, окна или
+Vulkan здесь нет. Проверяется вывод **после завершения** фикстуры,
+а не программный интерфейс для работающих приложений.
+
+Настоящий кадр QEMU/TCG (qemu64, 4 vCPU, 512 МиБ, 1920×1080, Software/GOP, фрагмент без масштабирования):
+
+![Цветной фрагмент тестового пакета поверх рабочего стола](media/qemu-sdk-surface-fixture.webp)
+
+Проверка пикселей и сквозного сценария Проводника, редактора и терминала:
+
+```bash
+cargo +nightly kernel --locked --features resume-probe
+cargo +nightly run --release --locked -p orbita-build -- pack-all --surface-smoke
+cargo +nightly build --release --locked -p orbita-build --example gui_workflow_disk
+mkdir -p target/surface-esp/EFI/BOOT
+cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/surface-esp/EFI/BOOT/BOOTX64.EFI
+ORBITA_GUI_SURFACE_FIXTURE=1 bash scripts/qemu-workspace.sh \
+  target/surface-esp target/orbita-surface-smoke-pkg.img \
+  /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd target/surface-workflow
+```
 
 ## Хост-инструмент (`orbita-build`)
 
