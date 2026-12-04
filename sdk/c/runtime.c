@@ -21,9 +21,12 @@ _Static_assert(offsetof(struct orb_request, ret) == 40, "Orbita ABI return slot"
 
 enum {
     ORB_STDOUT_WRITE = 1, ORB_FILE_WRITE = 3, ORB_EXIT = 11,
-    ORB_FILE_READ_SIGNED = 12, ORB_FILE_SIGNED_CAPS = 14, ORB_MAX_LINE = 1024
+    ORB_FILE_READ_SIGNED = 12, ORB_FILE_SIGNED_CAPS = 14,
+    ORB_FD_CAPS = 15, ORB_FD_OPEN = 16, ORB_FD_READ = 17, ORB_FD_CLOSE = 18,
+    ORB_MAX_LINE = 1024
 };
 #define ORB_FILE_SIGNED_V1 UINT64_C(0x4f52424653000001)
+#define ORB_FD_V1 UINT64_C(0x4f52424644000001)
 
 /* Send the operation and four arguments through a stack-owned request.
  * Returns the raw 64-bit result from the Orbita gate. */
@@ -77,6 +80,33 @@ int orb_fs_write(const char *path, size_t path_len, const void *data, size_t len
     const void *buffer = len == 0 ? &empty_slot : data;
     uint64_t status = orb_call(ORB_FILE_WRITE, (uintptr_t)path, path_len, (uintptr_t)buffer, len);
     return status <= ORB_FS_INVALID_ARGUMENT ? (int)status : ORB_FS_IO_ERROR;
+}
+
+int orb_fd_available(void) {
+    return orb_call(ORB_FD_CAPS, 0, 0, 0, 0) == ORB_FD_V1;
+}
+
+int64_t orb_fd_open_read(const char *path, size_t path_len) {
+    if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
+    if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(ORB_FD_OPEN, (uintptr_t)path, path_len, 0, 0);
+    if (result > 0 || (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT)) return result;
+    return -ORB_FS_IO_ERROR;
+}
+
+int64_t orb_fd_read(uint64_t token, void *out, size_t capacity) {
+    if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
+    if ((out == NULL && capacity != 0) || capacity > 65536) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t count = (int64_t)orb_call(ORB_FD_READ, token, (uintptr_t)out, capacity, 0);
+    if ((count >= 0 && (uint64_t)count <= capacity) ||
+        (count < 0 && count >= -ORB_FS_DESCRIPTOR_LIMIT)) return count;
+    return -ORB_FS_IO_ERROR;
+}
+
+int orb_fd_close(uint64_t token) {
+    if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
+    const int64_t status = (int64_t)orb_call(ORB_FD_CLOSE, token, 0, 0, 0);
+    return status <= 0 && status >= -ORB_FS_DESCRIPTOR_LIMIT ? (int)status : -ORB_FS_IO_ERROR;
 }
 
 /* Load entry point named by ORBEXEC. In Ring 3 EXIT does not return.
