@@ -21,6 +21,7 @@
 - PCI-инвентарь отличает xHCI от EHCI и выводит назначенный BAR0 без запуска контроллера.
 
 ### SDK и портирование
+- Freestanding libc: девять операций сравнения и поиска в `<string.h>` для C/C++.
 - Serde + Postcard: профиль `no_std + alloc` с блокировкой зависимостей и QEMU ring 3.
 - C/C++ SDK предоставляет пятифункциональный `<string.h>` без libc хоста.
 - `pack-port` поддерживает первый freestanding backend C++17 для x86-64, без STL.

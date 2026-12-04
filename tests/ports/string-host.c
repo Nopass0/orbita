@@ -6,6 +6,18 @@ void *orb_test_memmove(void *, const void *, size_t);
 void *orb_test_memset(void *, int, size_t);
 int orb_test_memcmp(const void *, const void *, size_t);
 size_t orb_test_strlen(const char *);
+void *orb_test_memchr(const void *, int, size_t);
+int orb_test_strcmp(const char *, const char *);
+int orb_test_strncmp(const char *, const char *, size_t);
+char *orb_test_strchr(const char *, int);
+char *orb_test_strrchr(const char *, int);
+size_t orb_test_strspn(const char *, const char *);
+size_t orb_test_strcspn(const char *, const char *);
+char *orb_test_strpbrk(const char *, const char *);
+char *orb_test_strstr(const char *, const char *);
+
+static int sign(int n) { return (n > 0) - (n < 0); }
+
 int main(void) {
     unsigned char a[512], b[512], seed[512];
     char txt[257];
@@ -32,4 +44,35 @@ int main(void) {
         if (orb_test_strlen(txt) != n) return 7;
     }
     printf("%u overlapping/same-address move cases, 257 fill/copy/length cases\n", checks);
+    static const unsigned char alphabet[] = {'a', 'a', 'b', 0x80, 0xff, 'c', 'd'};
+    unsigned searches = 0, pairs = 0, bounded = 0;
+    for (size_t n = 0; n < 36; ++n) {
+        for (size_t i = 0; i < n; ++i) a[i] = alphabet[(i * 3 + n) % sizeof alphabet];
+        a[n] = 0;
+        const char *left = (const char *)a;
+        for (int c = -8; c <= 511; ++c) {
+            if (orb_test_memchr(a, c, n) != memchr(a, c, n) ||
+                orb_test_memchr(a, c, n + 1) != memchr(a, c, n + 1) ||
+                orb_test_strchr(left, c) != strchr(left, c) ||
+                orb_test_strrchr(left, c) != strrchr(left, c)) return 8;
+            ++searches;
+        }
+        for (size_t m = 0; m < 36; ++m) {
+            for (size_t i = 0; i < m; ++i) b[i] = alphabet[(i * 3 + m + (n != m)) % sizeof alphabet];
+            b[m] = 0;
+            const char *right = (const char *)b;
+            if (sign(orb_test_strcmp(left, right)) != sign(strcmp(left, right)) ||
+                orb_test_strspn(left, right) != strspn(left, right) ||
+                orb_test_strcspn(left, right) != strcspn(left, right) ||
+                orb_test_strpbrk(left, right) != strpbrk(left, right) ||
+                orb_test_strstr(left, right) != strstr(left, right) ||
+                orb_test_strstr(left, left + n / 2) != strstr(left, left + n / 2)) return 9;
+            ++pairs;
+            for (size_t k = 0; k <= 40; ++k) {
+                if (sign(orb_test_strncmp(left, right, k)) != sign(strncmp(left, right, k))) return 10;
+                ++bounded;
+            }
+        }
+    }
+    printf("%u byte searches, %u string pairs, %u bounded comparisons\n", searches, pairs, bounded);
 }
