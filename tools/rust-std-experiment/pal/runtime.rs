@@ -23,12 +23,13 @@ struct Request {
     ret: u64,
 }
 
-fn call(op: u64, a1: u64, a2: u64) -> u64 {
+#[unsafe(no_mangle)]
+pub extern "C" fn __orbita_request(op: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     let mut req = Request {
         op,
         a1,
         a2,
-        a3: 0,
+        a3,
         a4: 0,
         ret: 0,
     };
@@ -47,12 +48,12 @@ fn call(op: u64, a1: u64, a2: u64) -> u64 {
 /// A call is a single complete UTF-8 console record, not a byte-stream write.
 #[unsafe(no_mangle)]
 pub extern "C" fn __orbita_console_line(bytes: *const u8, len: usize) -> i32 {
-    call(1, bytes as u64, len as u64) as i32
+    __orbita_request(1, bytes as u64, len as u64, 0) as i32
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __orbita_report_exit(code: i32) -> i32 {
-    let _ = call(11, u64::from(code as u32), 0);
+    let _ = __orbita_request(11, u64::from(code as u32), 0, 0);
     code // The legacy trusted package boot path also calls the ELF entry as a normal function.
 }
 

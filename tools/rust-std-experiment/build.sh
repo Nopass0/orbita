@@ -58,6 +58,40 @@ add(std / "thread_local/mod.rs", '            target_os = "uefi",\n            t
     '            target_os = "orbita",\n')
 shutil.copyfile(here / "pal/runtime.rs", std / "alloc/orbita.rs")
 shutil.copyfile(here / "pal/stdio.rs", std / "stdio/orbita.rs")
+add(std / "fs/mod.rs", '    target_os = "uefi" => {',
+    '    target_os = "orbita" => {\n        mod orbita;\n        use orbita as imp;\n    }\n')
+fs = std / "fs"
+overlay = (fs / "unsupported.rs").read_text()
+def replace_one(source, original, replacement):
+    if source.count(original) != 1:
+        raise SystemExit(f"unexpected upstream fs anchor: {original}")
+    return source.replace(original, replacement, 1)
+overlay = replace_one(overlay, 'pub struct File(!);', 'pub struct File(crate::num::NonZeroU64);')
+overlay = replace_one(overlay, '    pub(super) nofollow: bool,', '''    read: bool,
+    write: bool,
+    append: bool,
+    truncate: bool,
+    create: bool,
+    create_new: bool,
+    pub(super) nofollow: bool,''')
+overlay = replace_one(overlay, """impl Drop for File {
+    fn drop(&mut self) {
+        self.0
+    }
+}""", '''impl Drop for File {
+    fn drop(&mut self) {
+        // SAFETY: the opaque token is owned and is consumed exactly once.
+        let _ = unsafe { __orbita_request(FD_CLOSE, self.0.get(), 0, 0) };
+    }
+}''')
+start = overlay.index('impl OpenOptions {')
+end = overlay.index('impl DirBuilder {', start)
+overlay = overlay[:start] + (here / "pal/file_read.rs").read_text() + "\n" + overlay[end:]
+start = overlay.index('impl fmt::Debug for File {')
+end = overlay.index('pub fn readdir(', start)
+second_debug = overlay.index('impl fmt::Debug for File {', start + 1)
+overlay = overlay[:second_debug] + overlay[end:]
+(fs / "orbita.rs").write_text(overlay)
 PY
 cat > "$out/rustc-orbita" <<'WRAP'
 #!/usr/bin/env bash

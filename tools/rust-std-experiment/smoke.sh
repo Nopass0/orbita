@@ -38,8 +38,10 @@ cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
 trap cleanup EXIT
 for _ in {1..96}; do
   if [[ -f serial.log ]] && grep -Fq 'Orbita OS: autorun3 std-probe exit=37 ring3' serial.log; then
-    python3 - <<'PY'
+    python3 - "$elf" <<'PY'
 from pathlib import Path
+import struct
+import sys
 
 data = Path("serial.log").read_bytes().replace(b"\r\n", b"\n")
 start = data.index(b"Orbita OS: autorun std-probe exit=37")
@@ -48,9 +50,18 @@ native = data[start:stop].splitlines()
 for line in [
     "[app] std-probe stdout: Строка Orbita".encode(),
     b"[app] std-probe stderr shared",
+    b"[app] std-probe fs: binary, EOF, NotFound, Drop",
 ]:
     assert native.count(line) == 1, f"missing or duplicated ring-3 record: {line!r}"
-print("Exact std stdout and shared stderr records, no silent stdin, exit=37 ring3")
+elf = Path(sys.argv[1]).read_bytes()
+manifest = b"name=std-probe\nentry=_start\nbase=0x10000000\nversion=0.1.0\nauto=1\n"
+bundle = b"ORBEXEC\x00\x01\x00\x00\x00\x01\x00\x00\x00" + struct.pack("<II", len(manifest), len(elf)) + manifest + elf
+value = 0xcbf29ce484222325
+for byte in bundle:
+    value = ((value ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
+line = f"[app] std-probe fs bytes: {len(bundle)}:{value:016x}".encode()
+assert native.count(line) == 1, f"missing or duplicated binary digest: {line!r}"
+print("Exact std console and binary file through EOF, descriptor cleanup, exit=37 ring3")
 PY
     sha256sum -c sources.sha
     exit 0
