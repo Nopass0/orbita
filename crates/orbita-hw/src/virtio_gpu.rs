@@ -4,7 +4,7 @@
 //! В режиме virgl гость не рисует пиксели сам: он создаёт 3D-ресурсы
 //! (текстуры, буферы) и отправляет поток команд Gallium (`SUBMIT_3D`) с
 //! шейдерами TGSI. QEMU передаёт их в virglrenderer, который исполняет их
-//! на **реальной видеокарте хоста** через OpenGL. Готовая текстура-цель
+//! через OpenGL хоста (аппаратный или программный драйвер). Готовая текстура-цель
 //! назначается scanout'ом и показывается окном QEMU (`-display sdl,gl=on`).
 //!
 //! ```mermaid
@@ -12,7 +12,7 @@
 //!     participant K as Ядро Orbita
 //!     participant Q as QEMU virtio-gpu
 //!     participant V as virglrenderer
-//!     participant G as GPU хоста (RTX)
+//!     participant G as OpenGL хоста
 //!     K->>Q: CTX_CREATE, RESOURCE_CREATE_3D, ATTACH_BACKING
 //!     K->>Q: TRANSFER_TO_HOST_3D (вершины, атласы)
 //!     K->>Q: SUBMIT_3D (шейдеры, draw_vbo)
@@ -35,6 +35,41 @@ use crate::virtio::{VirtioError, VirtioPci, Virtqueue};
 pub const VIRTIO_GPU_F_VIRGL: u64 = 1 << 0;
 /// Фича: устройство отдаёт EDID.
 pub const VIRTIO_GPU_F_EDID: u64 = 1 << 1;
+
+const VIRTIO_GPU_F_RESOURCE_BLOB: u64 = 1 << 3;
+const VIRTIO_GPU_F_CONTEXT_INIT: u64 = 1 << 4;
+const VIRTIO_GPU_CAPSET_VENUS: u32 = 4;
+/// Bound boot-time diagnostic requests even if a device reports more slots.
+pub const MAX_CAPSET_INFO_REQUESTS: u32 = 16;
+
+/// Host-advertised Venus prerequisites, not evidence of a working Vulkan backend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VenusPrerequisites {
+    /// Venus capset was not observed in the examined slots.
+    NotObserved,
+    /// A Venus capset was observed but a required transport flag was absent.
+    MissingTransport,
+    /// A Venus capset and both required transport flags were observed.
+    Advertised,
+}
+
+/// Classifies the observed Venus capset and the host's offered feature bits.
+/// It does not validate the capset payload or enable a Vulkan context.
+pub fn venus_prerequisites(offered: u64, venus_capset_observed: bool) -> VenusPrerequisites {
+    let required = VIRTIO_GPU_F_RESOURCE_BLOB | VIRTIO_GPU_F_CONTEXT_INIT;
+    if !venus_capset_observed {
+        VenusPrerequisites::NotObserved
+    } else if offered & required != required {
+        VenusPrerequisites::MissingTransport
+    } else {
+        VenusPrerequisites::Advertised
+    }
+}
+
+/// Whether the given capset identifier is Mesa's Venus wire protocol.
+pub fn is_venus_capset(id: u32) -> bool {
+    id == VIRTIO_GPU_CAPSET_VENUS
+}
 
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
@@ -121,10 +156,15 @@ pub struct QueueStats {
 pub struct VirtioGpu {
     pci: VirtioPci,
     ctrl: Virtqueue,
+    _cursor: Option<Virtqueue>,
     /// Устройство поддерживает virgl 3D.
     pub virgl: bool,
     /// Число scanout'ов (мониторов).
     pub scanouts: u32,
+    /// Feature bits offered by the device, including flags not negotiated.
+    pub offered_features: u64,
+    /// Number of capability sets advertised in the device configuration.
+    pub num_capsets: u32,
     next_res: u32,
     fence: u64,
     pending: Vec<(Vec<u8>, Vec<u8>)>,
@@ -139,17 +179,21 @@ impl VirtioGpu {
     /// Инициализирует устройство: фичи (virgl, EDID), управляющая очередь.
     pub fn init(dev: &PciDevice) -> Result<VirtioGpu, GpuError> {
         let mut pci = VirtioPci::probe(dev)?;
-        let feats = pci.negotiate(VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID)?;
+        let (offered_features, feats) = pci.negotiate_with_offer(VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID)?;
         let ctrl = pci.setup_queue(0, 256)?;
         // Очередь курсора (1) тоже включаем, но курсор рисует сама оболочка.
-        let _cursor = pci.setup_queue(1, 16).ok();
+        let cursor = pci.setup_queue(1, 16).ok();
         pci.driver_ok();
         let scanouts = pci.device_cfg_u32(8);
+        let num_capsets = pci.checked_device_cfg_u32(12).unwrap_or(0);
         Ok(VirtioGpu {
             pci,
             ctrl,
+            _cursor: cursor,
             virgl: feats & VIRTIO_GPU_F_VIRGL != 0,
             scanouts,
+            offered_features,
+            num_capsets,
             next_res: 1,
             fence: 1,
             pending: Vec::new(),
@@ -165,7 +209,16 @@ impl VirtioGpu {
             self.drain()?;
         }
         let mut resp = vec![0u8; resp_len.max(24)];
-        self.ctrl.request(&req, &mut resp)?;
+        self.ctrl.push(&[(req.as_ptr() as u64, req.len() as u32)],
+            &[(resp.as_mut_ptr() as u64, resp.len() as u32)])?;
+        self.ctrl.kick();
+        if let Err(error) = self.ctrl.wait_all() {
+            // Without a successful device reset there is no proof that DMA
+            // has stopped. Preserve these buffers instead of freeing them.
+            core::mem::forget(req);
+            core::mem::forget(resp);
+            return Err(error.into());
+        }
         Ok(resp)
     }
 
@@ -401,5 +454,22 @@ impl VirtioGpu {
             self.virgl,
             self.scanouts
         )
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn venus_requires_capset_blob_and_context_init() {
+        let caps = VIRTIO_GPU_F_RESOURCE_BLOB | VIRTIO_GPU_F_CONTEXT_INIT;
+        assert_eq!(venus_prerequisites(caps, false), VenusPrerequisites::NotObserved);
+        for incomplete in [0, VIRTIO_GPU_F_RESOURCE_BLOB, VIRTIO_GPU_F_CONTEXT_INIT] {
+            assert_eq!(venus_prerequisites(incomplete, true), VenusPrerequisites::MissingTransport);
+        }
+        assert_eq!(venus_prerequisites(caps, true), VenusPrerequisites::Advertised);
+        assert!(is_venus_capset(4));
+        assert!(![0, 1, 2, 3, 5, u32::MAX].into_iter().any(is_venus_capset));
     }
 }
