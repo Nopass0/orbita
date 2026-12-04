@@ -219,7 +219,7 @@ impl SettingsApp {
         }
         ry += 64.0;
         divider(&mut cx.ui, g1, ry);
-        row_label(&mut cx.ui, g1, ry, "Фон рабочего стола", None);
+        row_label(&mut cx.ui, g1, ry, "Фон рабочего стола", Some("PNG и живые обои"));
         let names = Wallpaper::ALL.map(Wallpaper::title);
         let sr = Rect::new(g1.right() - 16.0 - 200.0, ry + 14.0, 200.0, 36.0);
         if let Some(i) = cx.ui.select(cx.id("wp-select"), sr, &names, cx.settings.wallpaper.index()) {
@@ -243,7 +243,7 @@ impl SettingsApp {
         cx.settings.look.noise = on;
         ry += 64.0;
         divider(&mut cx.ui, g2, ry);
-        row_label(&mut cx.ui, g2, ry, "Анимации окон", Some("Плавное открытие и перенос"));
+        row_label(&mut cx.ui, g2, ry, "Анимации", Some("Окна и живые обои"));
         let mut on = cx.settings.look.animations;
         cx.ui.toggle(cx.id("anim"), Rect::new(g2.right() - 16.0 - 44.0, ry + 19.0, 44.0, 26.0), &mut on);
         cx.settings.look.animations = on;

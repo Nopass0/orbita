@@ -108,6 +108,27 @@ fn pack(p: Px) -> u32 {
     0xff00_0000 | (r << 16) | (g << 8) | b
 }
 
+/// Byte-wise source-over mapping for one constant premultiplied source.
+///
+/// Each output channel depends only on the corresponding destination channel.
+/// Build the table using the scalar blend itself so packing keeps identical
+/// rounding, saturation and the opaque output byte.
+fn tint_table(src: Px) -> [u32; 256] {
+    core::array::from_fn(|i| {
+        let byte = i as u32;
+        pack(src.over(unpack(0xff00_0000 | (byte * 0x0001_0101))))
+    })
+}
+
+/// Apply the exact RGB mapping for one opaque target pixel.
+#[inline]
+fn tint_pixel(table: &[u32; 256], dst: u32) -> u32 {
+    0xff00_0000
+        | (table[(dst >> 16) as u8 as usize] & 0x00ff_0000)
+        | (table[(dst >> 8) as u8 as usize] & 0x0000_ff00)
+        | (table[dst as u8 as usize] & 0x0000_00ff)
+}
+
 // ------------------------------------------------------------- SDF-функции
 
 /// Знаковое расстояние до скруглённого прямоугольника.
@@ -233,6 +254,54 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
         yy += step;
     }
     v
+}
+
+/// Four blur taps shared by a physical row of a software shadow.
+///
+/// The Y-dependent Gaussian and horizontal extent are independent of X.
+/// Retaining them for one row leaves the original arithmetic per pixel
+/// unchanged and allocates no per-window storage.
+struct ShadowRow {
+    center_x: f32,
+    erf_scale: f32,
+    step: f32,
+    taps: [(f32, f32); 4],
+}
+
+impl ShadowRow {
+    /// Prepares the Y taps for pixel coordinate `py`, the device rectangle
+    /// `shape`, rounded `corner` and a positive `sigma` in pixels.
+    fn new(py: f32, shape: [f32; 4], corner: f32, sigma: f32) -> Self {
+        let hx = shape[2] * 0.5;
+        let hy = shape[3] * 0.5;
+        let y = py - (shape[1] + hy);
+        let corner = math::min(corner, math::min(hx, hy));
+        let start = math::clamp(-3.0 * sigma, y - hy, y + hy);
+        let end = math::clamp(3.0 * sigma, y - hy, y + hy);
+        let step = (end - start) / 4.0;
+        let mut yy = start + step * 0.5;
+        let taps = core::array::from_fn(|_| {
+            let delta = math::min(hy - corner - math::abs(y - yy), 0.0);
+            let curved = hx - corner + math::sqrt(math::max(0.0, corner * corner - delta * delta));
+            let gaussian_y = gaussian(yy, sigma);
+            yy += step;
+            (curved, gaussian_y)
+        });
+        Self { center_x: shape[0] + hx, erf_scale: 0.707_106_77 / sigma, step, taps }
+    }
+
+    /// Returns the same coverage as `shadow_density` for pixel center `px`.
+    #[inline]
+    fn sample(&self, px: f32) -> f32 {
+        let x = px - self.center_x;
+        let mut density = 0.0;
+        for &(curved, gaussian_y) in &self.taps {
+            let a = 0.5 + 0.5 * erf2((x - curved) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + curved) * self.erf_scale);
+            density += (b - a) * gaussian_y * self.step;
+        }
+        density
+    }
 }
 
 /// Расстояние от точки до отрезка.
@@ -379,10 +448,15 @@ pub fn shade(
             }
         }
         k if k == Kind::Shadow as u32 => {
+            let el = inst.grad0;
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            // No blur integral is needed inside the element cutout. Keep
+            // the same density and blend for every partially visible pixel.
+            if mask == 0.0 {
+                return Px::default();
+            }
             let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
             let dens = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
-            let el = [inst.grad0[0], inst.grad0[1], inst.grad0[2], inst.grad0[3]];
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
             Px::premul(inst.color0).scale(dens * mask)
         }
         k if k == Kind::Glyph as u32 => {
@@ -559,6 +633,7 @@ pub struct SoftRenderer {
     scratch: HashMap<u64, (u32, Rect)>,
     /// Reusable distance grid for small strokes across damage regions and frames.
     stroke_scratch: Vec<f32>,
+    backdrop_rows: BackdropRows,
     cache_key: u32,
     cache: Vec<u32>,
     blur: Vec<u32>,
@@ -612,6 +687,7 @@ impl SoftRenderer {
             prev: HashMap::new(),
             scratch: HashMap::new(),
             stroke_scratch: Vec::new(),
+            backdrop_rows: BackdropRows::default(),
             cache_key: 0,
             cache: Vec::new(),
             blur: Vec::new(),
@@ -722,7 +798,7 @@ impl SoftRenderer {
         }
 
         // 3. Перерисовка каждой области.
-        let blur = (&self.blur, self.blur_w, self.blur_h);
+        let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
         for d in damage.iter_mut() {
@@ -750,7 +826,16 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                if inst.params[0] as u32 == Kind::Backdrop as u32
+                    && b.w >= 32.0 && b.h >= 16.0 && b.w <= 8192.0
+                    && !blur.0.is_empty() && (0.0..=1.0).contains(&inst.color0[3])
+                    && inst.rect.iter().chain(&inst.radii).chain(&inst.clip)
+                        .chain(&inst.extra[..2]).all(|v| math::abs(*v) <= 131_072.0)
+                {
+                    self.backdrop_rows.draw(inst, b, target, stride, blur);
+                } else {
+                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                }
             }
         }
         damage
@@ -787,21 +872,35 @@ impl SoftRenderer {
         let bw = (w / BLUR_DOWN).max(1);
         let bh = (h / BLUR_DOWN).max(1);
         let mut small = vec![[0f32; 3]; (bw * bh) as usize];
-        for y in 0..bh {
-            for x in 0..bw {
-                let mut acc = [0f32; 3];
-                for sy in 0..BLUR_DOWN {
-                    for sx in 0..BLUR_DOWN {
-                        let px = (x * BLUR_DOWN + sx).min(w - 1);
-                        let py = (y * BLUR_DOWN + sy).min(h - 1);
-                        let p = unpack(self.cache[(py * w + px) as usize]);
-                        acc[0] += p.r;
-                        acc[1] += p.g;
-                        acc[2] += p.b;
+        if let Some(image) = frame.bitmap_background.as_ref().filter(|image| image.is_motion())
+            && start == end
+        {
+            // Live frames have no other background primitives. Sampling a
+            // reduced image directly avoids averaging every full-screen pixel
+            // again on each animation tick; static wallpaper output is unchanged.
+            self.blur.resize(small.len(), 0);
+            image.fill_cover(&mut self.blur, bw as usize, bh as usize);
+            for (out, &pixel) in small.iter_mut().zip(&self.blur) {
+                let p = unpack(pixel);
+                *out = [p.r, p.g, p.b];
+            }
+        } else {
+            for y in 0..bh {
+                for x in 0..bw {
+                    let mut acc = [0f32; 3];
+                    for sy in 0..BLUR_DOWN {
+                        for sx in 0..BLUR_DOWN {
+                            let px = (x * BLUR_DOWN + sx).min(w - 1);
+                            let py = (y * BLUR_DOWN + sy).min(h - 1);
+                            let p = unpack(self.cache[(py * w + px) as usize]);
+                            acc[0] += p.r;
+                            acc[1] += p.g;
+                            acc[2] += p.b;
+                        }
                     }
+                    let k = 1.0 / (BLUR_DOWN * BLUR_DOWN) as f32;
+                    small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
                 }
-                let k = 1.0 / (BLUR_DOWN * BLUR_DOWN) as f32;
-                small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
             }
         }
         let mut horizontal = vec![[0.0; 3]; small.len()];
@@ -979,6 +1078,101 @@ fn sample_blur(buf: &[u32], w: u32, h: u32, x: f32, y: f32) -> Px {
     a.mix(b, ty)
 }
 
+/// Reusable horizontal interpolation of two adjacent reduced blur rows.
+///
+/// Only the current instance's pixel span is expanded. Entries are recycled
+/// as the target scanline advances, and invalidated between draw calls so a
+/// replaced wallpaper or a different damage rectangle cannot reuse samples.
+#[derive(Default)]
+struct BackdropRows {
+    first: Vec<Px>,
+    second: Vec<Px>,
+}
+
+impl BackdropRows {
+    /// Expand one reduced blur row in exactly the scalar sampler's order.
+    fn expand(source: &[u32], x0: usize, output: &mut [Px]) {
+        let last = source.len() - 1;
+        for (i, value) in output.iter_mut().enumerate() {
+            let px = (x0 + i) as f32 + 0.5;
+            let fx = math::clamp(px / BLUR_DOWN as f32 - 0.5, 0.0, last as f32);
+            let x = fx as usize;
+            *value = unpack(source[x]).mix(unpack(source[(x + 1).min(last)]), fx - x as f32);
+        }
+    }
+
+    /// Draw bounded backdrop rows into the requested damage rectangle.
+    ///
+    /// RGB operations remain horizontal mix, vertical mix, saturation, and
+    /// blend in that order. Rounded coverage and clipping use the old SDF.
+    fn draw(
+        &mut self, inst: &Instance, area: Rect, target: &mut [u32], stride: usize,
+        (source, w, h): (&[u32], u32, u32),
+    ) {
+        let (x0, y0) = (area.x as usize, area.y as usize);
+        let (x1, y1) = (area.right() as usize, area.bottom() as usize);
+        let w = w as usize;
+        let width = x1 - x0;
+        let full = fully_covered_rect(inst, area);
+        let alpha = inst.color0[3];
+        let saturation = inst.extra[1];
+        if full && alpha <= 0.0005 {
+            return;
+        }
+        self.first.resize(width, Px::default());
+        self.second.resize(width, Px::default());
+        // These keys refer only to this call's blur image and X interval.
+        let mut first_key = usize::MAX;
+        let mut second_key = usize::MAX;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let fy = math::clamp(py / BLUR_DOWN as f32 - 0.5, 0.0, (h - 1) as f32);
+            let lo = fy as usize;
+            let hi = (lo + 1).min(h as usize - 1);
+            if lo != first_key {
+                if lo == second_key {
+                    core::mem::swap(&mut self.first, &mut self.second);
+                    core::mem::swap(&mut first_key, &mut second_key);
+                } else {
+                    Self::expand(&source[lo * w..(lo + 1) * w], x0, &mut self.first);
+                    first_key = lo;
+                }
+            }
+            if hi != lo && hi != second_key {
+                Self::expand(&source[hi * w..(hi + 1) * w], x0, &mut self.second);
+                second_key = hi;
+            }
+            let ty = fy - lo as f32;
+            let right = if lo == hi { &self.first } else { &self.second };
+            let row = &mut target[y * stride + x0..y * stride + x1];
+            if full {
+                for (i, dst) in row.iter_mut().enumerate() {
+                    let color = backdrop_color(self.first[i].mix(right[i], ty), saturation, alpha);
+                    *dst = if alpha == 1.0 { pack(color) } else { pack(color.over(unpack(*dst))) };
+                }
+            } else {
+                for (i, dst) in row.iter_mut().enumerate() {
+                    let px = (x0 + i) as f32 + 0.5;
+                    let clip = clip_coverage(inst, px, py);
+                    if clip <= 0.0 {
+                        continue;
+                    }
+                    let cov = coverage(sd_round_rect(px, py, inst.rect, inst.radii));
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let color = backdrop_color(self.first[i].mix(right[i], ty), saturation, cov * alpha)
+                        .scale(clip);
+                    if color.a <= 0.0005 {
+                        continue;
+                    }
+                    *dst = pack(color.over(unpack(*dst)));
+                }
+            }
+        }
+    }
+}
+
 /// Округляет границы области наружу.
 /// Аргумент `r: Rect` может иметь дробные границы в физических пикселях.
 /// Возвращает `Rect` с целыми границами, не теряя исходное покрытие.
@@ -1082,6 +1276,32 @@ fn draw_instance(
         }
         return;
     }
+    if kind == Kind::Shadow as u32 {
+        let color = Px::premul(inst.color0);
+        if color.a <= 0.0 {
+            return;
+        }
+        let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
+        let sigma = math::max(inst.params[3], 0.5);
+        let el = inst.grad0;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let line = ShadowRow::new(py, inst.uv, corner, sigma);
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let px = x as f32 + 0.5;
+                let clip = clip_coverage(inst, px, py);
+                let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+                if clip <= 0.0 || mask == 0.0 {
+                    continue;
+                }
+                let src = color.scale(line.sample(px) * mask).scale(clip);
+                if src.a > 0.0005 {
+                    *dst = pack(src.over(unpack(*dst)));
+                }
+            }
+        }
+        return;
+    }
     // Быстрый путь: сплошной прямоугольник без скругления, рамки и отсечения.
     let simple_rect = kind == Kind::Rect as u32
         && inst.grad0[0] == 0.0
@@ -1100,6 +1320,15 @@ fn draw_instance(
             let v = pack(c);
             for y in y0..y1 {
                 target[y * stride + x0..y * stride + x1].fill(v);
+            }
+        } else if (x1 - x0).saturating_mul(y1 - y0) >= 4096 {
+            // Build at most one KiB per large constant-tint rectangle,
+            // amortized across the covered pixels. The edges stay exact.
+            let table = tint_table(c);
+            for y in y0..y1 {
+                for pixel in &mut target[y * stride + x0..y * stride + x1] {
+                    *pixel = tint_pixel(&table, *pixel);
+                }
             }
         } else {
             // Integral, unrounded flat tint (including the launcher dim layer):
@@ -1295,6 +1524,85 @@ mod tests {
     }
 
     #[test]
+    fn masked_shadow_skips_hidden_interior_without_changing_visible_coverage() {
+        let mut painter = Painter::new();
+        painter.begin_frame(96, 80, 1.0, Color::BLACK);
+        painter.shadow(
+            Rect::new(20.25, 18.75, 54.0, 38.0),
+            Radii::all(8.0),
+            crate::gfx::Shadow::new(0.0, 3.0, 12.0, -2.0, Color::hex(0x204060a0)),
+        );
+        painter.end_frame();
+        let inst = &painter.frame().instances[0];
+        let corner = inst.radii.iter().copied().fold(0.0, f32::max);
+        let sigma = math::max(inst.params[3], 0.5);
+        let backdrop = |_, _| Px::default();
+        let mut counts = [0; 3];
+        for yi in 0..160 {
+            for xi in 0..192 {
+                let x = xi as f32 * 0.5 + 0.25;
+                let y = yi as f32 * 0.5 + 0.25;
+                let mask = 1.0 - coverage(sd_round_rect(x, y, inst.grad0, inst.grad1));
+                let dens = shadow_density(x, y, inst.uv, corner, sigma);
+                let expected = Px::premul(inst.color0).scale(dens * mask);
+                let actual = shade(inst, &[], &painter.fonts.atlas, x, y, &backdrop);
+                assert_eq!(actual, expected, "shadow mismatch at {x}, {y}");
+                counts[if mask == 0.0 { 0 } else if mask == 1.0 { 2 } else { 1 }] += 1;
+            }
+        }
+        assert!(counts.iter().all(|&n| n > 0), "need inside, edge and exterior coverage");
+    }
+
+    #[test]
+    fn row_shadow_reuses_only_bit_identical_vertical_terms() {
+        for (shape, corner, sigma) in [
+            ([12.25, 14.75, 43.0, 39.0], 8.0, 4.0),
+            ([23.75, 8.5, 29.25, 42.75], 14.0, 11.0),
+            ([9.0, 9.0, 21.0, 18.0], 0.0, 0.5),
+        ] {
+            for yi in 0..80 {
+                let y = yi as f32 + 0.5;
+                let row = ShadowRow::new(y, shape, corner, sigma);
+                for xi in 0..96 {
+                    let x = xi as f32 + 0.5;
+                    assert_eq!(row.sample(x).to_bits(),
+                        shadow_density(x, y, shape, corner, sigma).to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scanline_shadow_matches_reference_blending_under_cutout_and_rounded_clip() {
+        let mut painter = Painter::new();
+        painter.begin_frame(96, 80, 1.0, Color::BLACK);
+        painter.shadow(Rect::new(20.25, 18.75, 54.0, 38.0), Radii::all(8.0),
+            crate::gfx::Shadow::new(0.0, 3.0, 12.0, -2.0, Color::hex(0x204060a0)));
+        painter.end_frame();
+        let mut inst = painter.frame().instances[0];
+        inst.clip = [8.0, 9.0, 89.0, 71.0];
+        inst.extra[0] = 7.0;
+        let area = snap_out(inst_bounds(&inst));
+        let backdrop = |_, _| Px::default();
+        let bg = 0xff18_3274;
+        let mut out = vec![bg; 96 * 80];
+        draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut out, 96,
+            &backdrop, &mut Vec::new());
+        let mut changed = 0;
+        for (i, &pixel) in out.iter().enumerate() {
+            let x = (i % 96) as f32 + 0.5;
+            let y = (i / 96) as f32 + 0.5;
+            let src = shade(&inst, &[], &painter.fonts.atlas, x, y, &backdrop)
+                .scale(clip_coverage(&inst, x, y));
+            let expected = if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() || src.a <= 0.0005 { bg }
+                else { pack(src.over(unpack(bg))) };
+            assert_eq!(pixel, expected, "bit difference at {x}, {y}");
+            changed += usize::from(pixel != bg);
+        }
+        assert!(changed > 16);
+    }
+
+    #[test]
     fn sdf_matches_reference_on_straight_edges_and_corners() {
         let rect = [0.0, 0.0, 16.0, 12.0];
         let radii = [1.0, 3.0, 4.0, 5.0];
@@ -1351,6 +1659,37 @@ mod tests {
     }
 
     #[test]
+    fn constant_tint_byte_mapping_matches_all_channels_and_large_draw() {
+        for alpha in [0.001, 0.123, 0.25, 0.5, 0.999] {
+            let src = Px::premul([0.87, 0.31, 0.006, alpha]);
+            let table = tint_table(src);
+            for i in 0..256 {
+                let byte = i as u32;
+                let dst = byte << 16 | (byte.wrapping_mul(71) & 255) << 8 | (byte.wrapping_mul(137) & 255);
+                assert_eq!(tint_pixel(&table, dst), pack(src.over(unpack(dst))));
+            }
+        }
+
+        let painter = Painter::new();
+        let (width, height) = (129, 97);
+        let mut inst = Instance::default();
+        inst.params[0] = Kind::Rect as u32 as f32;
+        inst.rect = [0.0, 0.0, width as f32, height as f32];
+        inst.clip = inst.rect;
+        inst.color0 = [0.75, 0.29, 0.13, 0.4965];
+        let mut output: Vec<u32> = (0..width * height)
+            .map(|i| (i as u32).wrapping_mul(19_333)).collect();
+        let original = output.clone();
+        let none = |_: f32, _: f32| Px::default();
+        draw_instance(&inst, &[], &painter.fonts.atlas,
+            Rect::new(0.0, 0.0, width as f32, height as f32), &mut output, width, &none, &mut Vec::new());
+        let source = Px::premul(inst.color0);
+        for (actual, dst) in output.into_iter().zip(original) {
+            assert_eq!(actual, pack(source.over(unpack(dst))));
+        }
+    }
+
+    #[test]
     fn flat_tint_fast_path_matches_reference_and_fractional_edges() {
         let painter = Painter::new();
         let background = 0xff62_7792;
@@ -1368,6 +1707,49 @@ mod tests {
                 let (x, y) = ((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5);
                 let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
                 assert_eq!(pixel, pack(expected.over(unpack(background))));
+            }
+        }
+    }
+
+    #[test]
+    fn cached_backdrop_rows_preserve_scalar_pixels_on_each_damage_range() {
+        let painter = Painter::new();
+        let (stride, height) = (59, 35);
+        let old: Vec<u32> = (0..stride * height)
+            .map(|i| 0xff00_0000 | (i as u32).wrapping_mul(49193) & 0xffffff).collect();
+        let mut scratch = BackdropRows::default();
+        for (w, h) in [(1u32, 1u32), (1, 7), (9, 1), (16, 10)] {
+            for marker in [1323u32, 73219] {
+                let blur: Vec<u32> = (0..w * h)
+                    .map(|i| i.wrapping_mul(marker).wrapping_add(marker) & 0xffffff).collect();
+                for (rect, radii, clip) in [
+                    ([0.0, 0.0, 59.0, 35.0], [0.0; 4], [0.0, 0.0, 59.0, 35.0]),
+                    ([0.125, 0.75, 52.4, 32.125], [3.5, 5.0, 1.25, 8.0],
+                     [0.25, 1.125, 55.5, 33.25]),
+                ] {
+                    for radius in [0.0, 4.25] {
+                        for alpha in [0.0, 0.0004, 0.25, 1.0] {
+                            let mut inst = Instance::default();
+                            inst.params[0] = Kind::Backdrop as u32 as f32;
+                            inst.rect = rect;
+                            inst.radii = radii;
+                            inst.clip = clip;
+                            inst.extra[0] = radius;
+                            inst.extra[1] = 1.3;
+                            inst.color0[3] = alpha;
+                            for area in [Rect::new(1.0, 2.0, 47.0, 28.0),
+                                         Rect::new(5.0, 5.0, 33.0, 26.0)] {
+                                let mut expected = old.clone();
+                                let mut actual = old.clone();
+                                let scalar = |x, y| sample_blur(&blur, w, h, x, y);
+                                draw_instance(&inst, &[], &painter.fonts.atlas, area,
+                                    &mut expected, stride, &scalar, &mut Vec::new());
+                                scratch.draw(&inst, area, &mut actual, stride, (&blur, w, h));
+                                assert_eq!(actual, expected, "{w} {h} {marker} {radius} {alpha}");
+                            }
+                        }
+                    }
+                }
             }
         }
     }

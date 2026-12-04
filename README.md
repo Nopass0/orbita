@@ -37,6 +37,9 @@
 [Живая миниатюра окна в доке](docs/screenshots.md#11-док) ·
 [Скруглённая карточка «Монитора» в VirGL](docs/screenshots.md#12-скруглённые-тени-в-virgl)
 
+[Живые обои: четыре анимированных предпросмотра](docs/wallpaper-motion.md) ·
+[Запись выбора обоев в QEMU (MP4)](docs/media/qemu-live-wallpaper-settings.mp4)
+
 <details>
 <summary>Терминал, открытый из работающего рабочего стола</summary>
 
