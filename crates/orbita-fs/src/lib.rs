@@ -22,6 +22,7 @@ mod layout;
 mod object;
 mod mount;
 mod memory;
+mod process_files;
 mod superblock;
 mod runtime;
 mod volume;
@@ -47,6 +48,7 @@ pub use layout::{
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
 pub use memory::MemoryVolume;
+pub use process_files::{ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};
 pub use layout::VolumeId;
