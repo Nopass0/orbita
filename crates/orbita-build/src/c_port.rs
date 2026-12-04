@@ -1,4 +1,4 @@
-//! Freestanding C cross-build backend for x86-64 Orbita ELF applications.
+//! Freestanding C-family cross-build backend for x86-64 Orbita ELF applications.
 
 use std::fs;
 use std::io;
@@ -68,6 +68,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-Xlinker")
         .arg(&link)
         .arg(sdk.join("runtime.c"))
+        .arg(sdk.join("string.c"))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -96,7 +97,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
-    let runtime = out_dir.join(format!("{name}-runtime.o"));
+    let units = ["runtime", "string"];
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join(format!("{name}.ld"));
     fs::write(&link, super::linker_script())?;
@@ -104,11 +105,16 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
-    let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-        .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
-        .arg(sdk.join("runtime.c")).arg("-o").arg(&runtime).status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("C SDK compilation failed: {status}")));
+    let mut objects = Vec::with_capacity(units.len());
+    for unit in units {
+        let object = out_dir.join(format!("{name}-{unit}.o"));
+        let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
+            .arg(sdk.join(format!("{unit}.c"))).arg("-o").arg(&object).status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("C SDK {unit}.c compilation failed: {status}")));
+        }
+        objects.push(object);
     }
     let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
         .args(common)
@@ -116,7 +122,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
             "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-I"])
         .arg(sdk.join("include"))
         .args(["-Xlinker", "-T", "-Xlinker"]).arg(&link)
-        .arg(&runtime).arg(source).arg("-o").arg(&output).status()?;
+        .args(objects).arg(source).arg("-o").arg(&output).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("C++ compilation/link failed: {status}")));
     }
