@@ -6,5 +6,6 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+orbita-abi = { path = "../orbita-abi" }
 orbita-core = { path = "../orbita-core" }
 orbita-video = { path = "../orbita-video" }

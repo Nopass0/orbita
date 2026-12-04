@@ -25,6 +25,8 @@
 /// Version of the ABI table layout. Applications are rejected when their
 /// compiled-in version differs from the kernel's.
 pub const ABI_VERSION: u32 = 1;
+#[doc(hidden)]
+pub mod surface_draft;
 
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
