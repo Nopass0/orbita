@@ -3,12 +3,15 @@ use core::fmt::Write;
 
 use orbita_calc::{CalcError, editor::{EditError, Editor}};
 
+use super::history::History;
+
 use crate::{clipboard::Clipboard, input::{FrameInput, Key}};
 
 /// Keyboard and keypad share this adapter; the arithmetic core is UI-free.
 #[derive(Default)]
 pub(super) struct State {
     editor: Editor,
+    history: History,
     value: String,
     edit_error: Option<EditError>,
 }
@@ -42,6 +45,44 @@ impl State {
         }
     }
 
+    /// Returns whether a previous calculation can be recalled.
+    pub(super) fn has_older(&self) -> bool {
+        self.history.has_older()
+    }
+
+    /// Returns whether a newer calculation or the saved draft can be recalled.
+    pub(super) fn has_newer(&self) -> bool {
+        self.history.has_newer()
+    }
+
+    /// Moves one history slot in the direction given by `older: bool`.
+    /// Returns `()`; when no slot exists, the editor and display are unchanged.
+    pub(super) fn recall(&mut self, older: bool) {
+        let next = if older { self.history.older(&self.editor) } else { self.history.newer() };
+        if let Some(editor) = next {
+            self.editor = editor;
+            self.edit_error = None;
+            if let Some(Ok(number)) = self.editor.result() {
+                self.set_value(number);
+            }
+        }
+    }
+
+    /// Formats `number: i64` into the reused display buffer and returns `()`.
+    fn set_value(&mut self, number: i64) {
+        self.value.clear();
+        let _ = write!(self.value, "{number}");
+    }
+
+    /// Appends `input: &str` as one atomic edit, detaching from history only
+    /// when nonempty bytes are accepted. Returns `()`; failures keep the draft.
+    fn append(&mut self, input: &str) {
+        self.edit_error = self.editor.append(input).err();
+        if self.edit_error.is_none() && !input.is_empty() {
+            self.history.detach();
+        }
+    }
+
     /// Applies one keypad action. `action: &str` is an internal button label;
     /// `clipboard: &mut Clipboard` is written only for the copy action.
     /// Returns `()`; rejected edits keep the expression and set a display error.
@@ -49,12 +90,19 @@ impl State {
     pub(super) fn activate(&mut self, action: &str, clipboard: &mut Clipboard) {
         self.edit_error = None;
         match action {
-            "C" => self.editor.clear(),
-            "⌫" => { self.editor.backspace(); }
+            "C" => {
+                self.editor.clear();
+                self.history.detach();
+            }
+            "⌫" => {
+                if self.editor.backspace() {
+                    self.history.detach();
+                }
+            }
             "=" => {
                 if let Ok(number) = self.editor.submit() {
-                    self.value.clear();
-                    let _ = write!(self.value, "{number}");
+                    self.history.record(&self.editor);
+                    self.set_value(number);
                 }
             }
             "Копия" => {
@@ -63,7 +111,7 @@ impl State {
                 } else { self.editor.expression() };
                 let _ = clipboard.set_text(copy);
             }
-            _ => self.edit_error = self.editor.append(action).err(),
+            _ => self.append(action),
         }
     }
 
@@ -72,10 +120,20 @@ impl State {
     /// Returns `()`; text is handled before Enter to preserve same-frame input.
     /// Example: Ctrl+V appends one validated clipboard edit without clearing input.
     pub(super) fn keyboard(&mut self, input: &FrameInput, clipboard: &mut Clipboard) {
+        if !input.mods.ctrl && !input.mods.alt && !input.mods.logo && input.text.is_empty() {
+            if input.pressed(Key::Up) {
+                self.recall(true);
+                return;
+            }
+            if input.pressed(Key::Down) {
+                self.recall(false);
+                return;
+            }
+        }
         if input.ctrl('v') {
-            self.edit_error = self.editor.append(clipboard.text().trim()).err();
+            self.append(clipboard.text().trim());
         } else if !input.mods.ctrl && !input.mods.alt && !input.mods.logo && !input.text.is_empty() {
-            self.edit_error = self.editor.append(input.text.trim_end_matches('=')).err();
+            self.append(input.text.trim_end_matches('='));
         }
         if input.pressed(Key::Escape) {
             self.activate("C", clipboard);
