@@ -197,6 +197,7 @@ jobs:
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
             target/gui-workflow/workspace-terminal-history.ppm
+            target/gui-workflow/workspace-terminal-search.ppm
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json

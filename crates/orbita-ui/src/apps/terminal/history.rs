@@ -62,6 +62,21 @@ impl History {
         }
     }
 
+    /// Returns the most recent index containing the exact `query`, optionally
+    /// exclusive of `before`. An empty query does not recall a command.
+    pub(super) fn rfind(&self, query: &str, before: Option<usize>) -> Option<usize> {
+        if query.is_empty() {
+            return None;
+        }
+        (0..before.unwrap_or(self.recent.len()).min(self.recent.len())).rev()
+            .find(|&i| self.recent[i].contains(query))
+    }
+
+    /// Borrows the command at `index`, or returns `None` if out of bounds.
+    pub(super) fn get(&self, index: usize) -> Option<&str> {
+        self.recent.get(index).map(String::as_str)
+    }
+
     /// Returns `()` after dropping the draft and resetting navigation.
     /// Stored commands remain available.
     pub(super) fn cancel(&mut self) {
