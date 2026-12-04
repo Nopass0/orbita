@@ -25,6 +25,7 @@ pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
 pub mod nic;
+pub mod socket_handles;
 pub mod stack;
 pub mod tcp;
 pub mod tcp_state;
