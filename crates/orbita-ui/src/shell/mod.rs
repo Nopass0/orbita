@@ -327,6 +327,8 @@ impl Desktop {
         if let Some(i) = self.windows.iter().position(|w| w.id == id) {
             let w = self.windows.remove(i);
             self.windows.push(w);
+            // Explicit focus/open supersedes a queued raise from the caller.
+            self.raise = None;
             self.focused = Some(id);
         }
     }
@@ -477,6 +479,14 @@ impl Desktop {
             match r {
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
+                }
+                Request::RunInTerminal { cwd, line } => {
+                    let id = self.open(AppKind::Terminal, Some(&cwd));
+                    if let Some(Window { app: App::Terminal(term), .. }) =
+                        self.windows.iter_mut().find(|w| w.id == id)
+                    {
+                        term.run(&line, self.sys.as_mut(), &mut self.settings, &mut self.requests);
+                    }
                 }
                 Request::CloseSelf => {
                     if let Some(f) = self.focused {
@@ -692,7 +702,8 @@ impl Desktop {
 
         // Перетаскивание за заголовок (двойной клик — развернуть).
         let drag_id = id2(base, 4);
-        let drag_area = Rect::new(bar.x, bar.y, cx - bar.x - 4.0, bar.h);
+        let drag_right = extra.filter(|r| r.w > 0.0).map_or(cx - 4.0, |r| r.x);
+        let drag_area = Rect::new(bar.x, bar.y, (drag_right - bar.x).max(0.0), bar.h);
         let mut prev = self.windows[idx].drag_prev;
         let resp = self.ui.drag_area(drag_id, drag_area, &mut prev);
         self.windows[idx].drag_prev = prev;
@@ -880,4 +891,20 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
     ui.p.rect(r, if r.w > 34.0 { 12.0 } else { 10.0 }, Paint::Solid(c.with_alpha(0.18)));
     let sz = if r.w > 34.0 { 18.0 } else { 16.0 };
     ui.icon(icon, r.center_box(sz, sz), c);
+}
+
+#[cfg(all(test, feature = "system"))]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_open_supersedes_the_callers_pending_raise() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let explorer = desktop.open(AppKind::Files, None);
+        desktop.focus_pending(explorer);
+        let editor = desktop.open(AppKind::Editor, Some("/home/user/readme.md"));
+        desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: 1.0, ..Default::default() });
+        assert_eq!(desktop.focused, Some(editor));
+        assert_eq!(desktop.windows.last().map(|w| w.id), Some(editor));
+    }
 }
