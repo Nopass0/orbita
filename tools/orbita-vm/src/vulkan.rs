@@ -312,6 +312,10 @@ pub(super) fn render(src: &str, dst: &str, input: &str, output: &str) -> Result<
         return Err(format!("expected exactly {expected} packed BGRA bytes").into());
     }
     let result = blit(src, dst, &pixels)?;
+    save_ppm(output.as_ref(), dst, &result)
+}
+
+pub(super) fn save_ppm(output: &std::path::Path, dst: (u32,u32), result: &[u8]) -> Result<(), Error> {
     let mut ppm = BufWriter::new(
         OpenOptions::new()
             .write(true)

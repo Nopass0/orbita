@@ -72,6 +72,27 @@ impl DiskImage {
         Ok(Self { file, capacity })
     }
 
+    /// Open a VM-owned image exclusively or create a sparse disk on first boot.
+    /// Reopening requires a valid OrbitaFS spanning the expected capacity.
+    pub fn open_volume(path: &Path, capacity: u64) -> io::Result<Self> {
+        validate_capacity(capacity)?;
+        let (file, fresh) = match OpenOptions::new().create_new(true).write(true).read(true).open(path) {
+            Ok(file) => (file, true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (inspect::open_image(path, true)?, false),
+            Err(e) => return Err(e),
+        };
+        file.try_lock().map_err(io::Error::from)?;
+        if fresh {
+            file.set_len(capacity)?;
+        } else {
+            let report = inspect::inspect_file(file.try_clone()?)?;
+            if report.bytes != capacity || !matches!(report.format, DiskFormat::OrbitaFs(ref meta) if u64::from(meta.total_sectors) * SECTOR_BYTES == capacity) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "expected an existing OrbitaFS volume of matching size"));
+            }
+        }
+        Ok(Self { file, capacity })
+    }
+
     /// Returns the immutable logical capacity in bytes.
     ///
     /// `&self` is the image handle. Returns `u64`, irrespective of how much

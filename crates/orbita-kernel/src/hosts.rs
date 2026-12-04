@@ -37,6 +37,8 @@ pub(crate) struct KernelShellHost<'a> {
 }
 
 impl orbita_shell::ShellHost for KernelShellHost<'_> {
+    fn vm_gpu_test(&mut self) -> Result<String, String> { crate::vm::triangle_test() }
+
     fn exec_app(
         &mut self,
         _env: &mut orbita_shell::ShellEnvironment,
@@ -44,6 +46,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         path: &str,
         _args: &[String],
     ) -> Result<(i32, String), String> {
+        if crate::vm::active() { return Err(String::from("run: ring-3 execution unavailable on this VM CPU")); }
         let bytes = fs
             .read_file_path(path)
             .map_err(|_| format!("run: cannot read {path}"))?;

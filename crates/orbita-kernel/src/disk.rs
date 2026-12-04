@@ -18,8 +18,9 @@ use orbita_std::String;
 use crate::config::*;
 
 /// Bridges the AHCI driver into the OrbitaFS sector contract.
-pub(crate) struct AhciSectorDisk {
-    pub(crate) inner: AhciDisk,
+pub(crate) enum SystemDisk {
+    Ahci(AhciDisk),
+    OrbitaVm,
 }
 
 /// Creates the standard system tree on a fresh volume.
@@ -61,7 +62,7 @@ pub(crate) const SYNCED_TREES: &[&str] = &["/etc", "/home", "/var", "/root"];
 /// Recursively collects files under `path` on the persistent volume.
 pub(crate) fn collect_disk_files(
     fs: &OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
+    disk: &mut SystemDisk,
     path: &str,
     out: &mut Vec<(String, Vec<u8>)>,
 ) {
@@ -81,7 +82,7 @@ pub(crate) fn collect_disk_files(
 /// etc. operate on the real on-disk state.
 pub(crate) fn load_persistent_into_ram(
     fs: &OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
+    disk: &mut SystemDisk,
     ram: &mut MemoryVolume,
 ) {
     let mut files = Vec::new();
@@ -119,7 +120,7 @@ pub(crate) fn collect_ram_files(
 /// files written.
 pub(crate) fn sync_ram_to_disk(
     fs: &mut OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
+    disk: &mut SystemDisk,
     ram: &mut MemoryVolume,
 ) -> usize {
     let mut written = 0usize;
@@ -142,14 +143,14 @@ pub(crate) fn sync_ram_to_disk(
 /// Mounts (or formats on first boot) OrbitaFS on the persistent disk that
 /// the `ahci-storage` driver bound during boot.
 pub(crate) fn init_persistent_disk(
-    mut device: AhciSectorDisk,
-) -> Option<(OrbitaDiskFs, AhciSectorDisk, u32)> {
+    mut device: SystemDisk,
+) -> Option<(OrbitaDiskFs, SystemDisk, u32)> {
     // A live boot must never initialize a persistent volume, even if a
     // future caller accidentally provides a physical storage handle.
     if cfg!(feature = "live-usb") {
         return None;
     }
-    let sectors = device.inner.sector_count();
+    let sectors = device.sectors();
 
     let mut fs = match OrbitaDiskFs::mount(&mut device) {
         Ok(fs) => fs,
@@ -249,5 +250,50 @@ impl BlockDevice for BootstrapRamDisk {
     fn flush(&mut self) -> Result<(), BlockDeviceError> {
         self.stats.flush_ops += 1;
         Ok(())
+    }
+}
+
+impl SystemDisk {
+    pub(crate) fn sectors(&self) -> u64 {
+        match self {
+            Self::Ahci(disk) => disk.sector_count(),
+            Self::OrbitaVm => u64::from(crate::vm::input(orbita_proto::vm::SECTORS)),
+        }
+    }
+    pub(crate) fn medium(&self) -> String {
+        match self {
+            Self::Ahci(disk) => disk.storage_kind().label(),
+            Self::OrbitaVm => String::from("orbita-vm-block"),
+        }
+    }
+}
+impl orbita_fs::diskfs::SectorDevice for SystemDisk {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+        match self { Self::Ahci(d) => d.read_sectors(lba as u64, 1, out), Self::OrbitaVm => crate::vm::transfer(lba, out, false) }
+    }
+
+    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
+        match self { Self::Ahci(d) => d.write_sectors(lba as u64, 1, data), Self::OrbitaVm => crate::vm::transfer(lba, &mut { *data }, true) }
+    }
+
+    /// Пакетное чтение: до 8 секторов одной командой AHCI.
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        let Self::Ahci(inner) = self else {
+            return out.len() % 512 == 0 && out.chunks_exact_mut(512).enumerate().all(|(i, sector)| {
+                lba.checked_add(i as u32).is_some_and(|n| self.read_sector(n, sector.try_into().unwrap()))
+            });
+        };
+        let mut at = 0usize;
+        while at < out.len() {
+            let n = ((out.len() - at) / 512).min(8);
+            if n == 0 {
+                break;
+            }
+            if !inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
+                return false;
+            }
+            at += n * 512;
+        }
+        true
     }
 }

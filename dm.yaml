@@ -82,6 +82,7 @@ linter:
   duplicates: true
 
 aliases:
+  runvm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal"
   run: "dm build && dm start --only=qemu"
   os: "dm start --only=qemu"
   doctor: "qemu-system-x86_64 --version && qemu-system-x86_64 -device help"

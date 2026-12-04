@@ -41,6 +41,7 @@ use uefi::prelude::*;
 
 mod abi;
 mod boot;
+mod vm;
 mod console;
 mod config;
 mod disk;
@@ -535,8 +536,10 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
 
     let mut console = BootConsole::new();
 
-    let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
-    let orbita_disk = if LIVE_USB {
+    let mut persistent_fs: Option<(OrbitaDiskFs, SystemDisk, String)> = None;
+    let orbita_disk = if vm::active() && !LIVE_USB {
+        Some(SystemDisk::OrbitaVm)
+    } else if LIVE_USB {
         None
     } else {
         driver_manager
@@ -695,11 +698,15 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 &conf_text,
             );
             // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
-            paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            if vm::active() {
+                println!("Orbita VM: software CPU profile, ring-3 applications unavailable");
+            } else {
+                paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            }
             // Stage-A portion 7: re-run every installed app as a ring-3
             // user process (the first autorun pass ran on ring 0 before
             // the kernel tables existed). Proves `run` isolation per boot.
-            if switched && config::wants_apps_ring3(&conf_text) {
+            if !vm::active() && switched && config::wants_apps_ring3(&conf_text) {
                 if let Ok(apps) = shell_fs.list_path("/apps") {
                     for entry in apps.entries {
                         let path = alloc::format!("/apps/{}", entry.name);
@@ -721,7 +728,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                     }
                 }
             }
-            let kind = disk.inner.storage_kind().label();
+            let kind = disk.medium();
             println!(
                 "Orbita OS: orbitafs medium={} capacity={} used={} ({}.{:02}%) boots={boots} files={} dirs={}",
                 kind,
@@ -1119,31 +1126,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     }
 }
 
-impl orbita_fs::diskfs::SectorDevice for AhciSectorDisk {
-    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
-        self.inner.read_sectors(lba as u64, 1, out)
-    }
-
-    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
-        self.inner.write_sectors(lba as u64, 1, data)
-    }
-
-    /// Пакетное чтение: до 8 секторов одной командой AHCI.
-    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        let mut at = 0usize;
-        while at < out.len() {
-            let n = ((out.len() - at) / 512).min(8);
-            if n == 0 {
-                break;
-            }
-            if !self.inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
-                return false;
-            }
-            at += n * 512;
-        }
-        true
-    }
-}
 
 /// Brings up the persistent disk: AHCI port 1 (the orbita-disk image),
 /// mounts OrbitaFS, formats on first boot, and maintains a boot counter

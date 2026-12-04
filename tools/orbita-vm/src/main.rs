@@ -24,8 +24,12 @@ mod kvm {
 
 #[cfg(feature = "vulkan")]
 mod vulkan;
+#[cfg(feature = "machine")]
+mod machine;
+#[cfg(feature = "machine")]
+mod scanout;
 
-const USAGE: &str = "orbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm render-vulkan <src-WxH> <dst-WxH> <input.bgra> <new.ppm> [feature: vulkan]\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm inspect-disk <image-path> [--orbita-fs]";
+const USAGE: &str = "orbita-vm boot <kernel.efi> <5-GiB-volume> [--frame new.ppm] [--require-gpu] [--terminal] [feature: machine]\norbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm render-vulkan <src-WxH> <dst-WxH> <input.bgra> <new.ppm> [feature: vulkan]\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm inspect-disk <image-path> [--orbita-fs]";
 
 /// Runs a single host-side subcommand.
 ///
@@ -36,6 +40,10 @@ const USAGE: &str = "orbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|w
 /// Example: `run(&["probe".into()])` reports visible host capability hints.
 fn run(args: &[String]) -> Result<(), String> {
     match args {
+        #[cfg(feature = "machine")]
+        [cmd, kernel, disk, extra @ ..] if cmd == "boot" => {
+            machine::boot(kernel.as_ref(), disk.as_ref(), machine::Options::parse(extra)?).map_err(|e| format!("Orbita VM: {e}"))
+        }
         #[cfg(feature = "vulkan")]
         [cmd, source, dest, input, output] if cmd == "render-vulkan" => {
             vulkan::render(source, dest, input, output).map_err(|error| format!("Vulkan render: {error}"))

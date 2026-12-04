@@ -3,6 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi") {
+        println!("cargo:rustc-link-arg=/export:orbita_vm_boot_v1");
+    }
     println!("cargo:rerun-if-env-changed=ORBITA_LIVE_PACKAGES");
     if env::var_os("CARGO_FEATURE_LIVE_USB").is_none() {
         return;

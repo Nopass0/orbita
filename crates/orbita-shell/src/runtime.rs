@@ -155,6 +155,10 @@ impl ShellEnvironment {
 /// Keeping this as a trait keeps `orbita-shell` a pure `no_std` library
 /// with no dependency on kernel internals.
 pub trait ShellHost {
+    /// Submit the Orbita VM graphics diagnostic and report guest-verified pixels.
+    fn vm_gpu_test(&mut self) -> Result<String, String> {
+        Err(String::from("vmgpu: requires Orbita VM"))
+    }
     /// Execute an installed native application image. Returns its exit
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
@@ -344,6 +348,10 @@ impl ShellRuntime {
             "history" => CommandResult::ok(env.history().join("\n"), Some(String::from("ok"))),
             "uname" => CommandResult::ok(env.system.uname.clone(), Some(String::from("ok"))),
             "meminfo" => command_meminfo(env, fs),
+            "vmgpu" if args.is_empty() => match host.vm_gpu_test() {
+                Ok(line) => CommandResult::ok(line, None),
+                Err(message) => CommandResult::err(&message, None),
+            },
             "gpuinfo" => CommandResult::ok(env.system.gpu.clone(), Some(String::from("ok"))),
             "apps" => command_apps(fs),
             "services" => command_services(fs),
@@ -449,7 +457,7 @@ fn help_text() -> CommandResult {
             "help  pwd  cd [path]  ls [path]  cat [path]  touch <path>",
             "mkdir <path>  write <path> <text>  append <path> <text>  rm <path>",
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
-            "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
+            "history  uname  meminfo  gpuinfo  vmgpu  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   ps                  # native Rust applications",
@@ -1042,7 +1050,7 @@ fn command_path_dispatch(
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
-        "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
+        "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "ps", "which", "type", "motd",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",

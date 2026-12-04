@@ -188,3 +188,7 @@ cargo run --release --locked -p orbita-ui --example frame_allocation_probe
   гостевой размер и сохраняет действующий кадр до готовности нового.
 - Orbita VM выводит BGRA-буфер через Vulkan blit в PPM. Тест на Lavapipe
   проверил масштабирование и все байты результата. [Режим запуска](../vm.md)
+
+## 2026-12-05 · Orbita VM
+
+Проверены две загрузки одного EFI через собственный VM-профиль, OrbitaFS 5 ГиБ, вывод PCI и Vulkan draw/readback на Mesa llvmpipe. Тест проверяет пиксели внутри и вне треугольника. Следующая проверка — аппаратный Vulkan ICD. Подробности в [описании VM](../vm.md).

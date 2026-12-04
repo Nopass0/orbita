@@ -36,7 +36,10 @@ pub struct DiskReport {
 /// Rejects symlinks at the image path, nonregular files, invalid image sizes,
 /// malformed native metadata, detected concurrent modifications and I/O errors.
 pub fn inspect_disk(path: impl AsRef<Path>) -> io::Result<DiskReport> {
-    let file = open_image(path.as_ref())?;
+    inspect_file(open_image(path.as_ref(), false)?)
+}
+
+pub(super) fn inspect_file(file: File) -> io::Result<DiskReport> {
     let before = file.metadata()?;
     let bytes = before.len();
     validate_capacity(bytes)?;
@@ -81,7 +84,7 @@ fn regular_file(kind: fs::FileType) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_image(path: &Path) -> io::Result<File> {
+pub(super) fn open_image(path: &Path, writable: bool) -> io::Result<File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 
     // Pin the directory entry without activating devices or blocking on FIFOs.
@@ -91,14 +94,14 @@ fn open_image(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)?;
     regular_file(handle.metadata()?.file_type())?;
-    File::open(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+    OpenOptions::new().read(true).write(writable).open(format!("/proc/self/fd/{}", handle.as_raw_fd()))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_image(path: &Path) -> io::Result<File> {
+pub(super) fn open_image(path: &Path, writable: bool) -> io::Result<File> {
     regular_file(fs::symlink_metadata(path)?.file_type())?;
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

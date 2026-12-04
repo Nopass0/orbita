@@ -7,8 +7,14 @@ authors.workspace = true
 description = "Host-side VM resource planner, bounded disk and native KVM smoke test"
 
 [dependencies]
+orbita-proto = { path = "../../crates/orbita-proto", optional = true }
 ash = { version = "0.38", optional = true }
+object = { version = "0.38", default-features = false, features = ["read_core", "pe", "std", "unaligned"], optional = true }
 orbita-fs = { path = "../../crates/orbita-fs" }
+unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_x86"], optional = true }
+time = { version = "0.3", optional = true }
+wgpu = { version = "26.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -19,3 +25,4 @@ kvm-ioctls = "0.25.1"
 
 [features]
 vulkan = ["dep:ash"]
+machine = ["dep:unicorn-engine", "dep:object", "dep:time", "dep:wgpu", "dep:pollster", "dep:orbita-proto", "vulkan"]

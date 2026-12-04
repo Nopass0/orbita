@@ -10,11 +10,15 @@
 use orbita_mm::{EMPTY_MEMORY_REGION, MemoryMapStatistics, MemoryRegion, summarize};
 use orbita_video::FramebufferInfo;
 
+pub mod vm;
+
 pub const MAX_MEMORY_REGIONS: usize = 256;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum PlatformKind {
     X86_64Uefi,
+    /// Direct handoff from Orbita VM.
+    OrbitaVm,
 }
 
 #[derive(Debug, Copy, Clone)]
