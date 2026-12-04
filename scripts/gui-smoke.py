@@ -199,7 +199,7 @@ def type_console_text(value, send):
     special = {
         " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
         "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
-        ">": ("shift", "dot"), "/": ("slash",), ".": ("dot",),
+        ">": ("shift", "dot"), "/": ("slash",), ".": ("dot",), ",": ("comma",),
     }
     for ch in value:
         send(*special.get(ch, (ch,)), hold=155)
@@ -312,7 +312,7 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
 
 
 def calculator_window_flow(args, capture, send):
-    """Recall the older result, paste it in a terminal and verify disk bytes."""
+    """Recall a mixed-separator decimal result and verify the exact copied bytes."""
     def type_text(value):
         type_console_text(value, send)
 
@@ -320,7 +320,7 @@ def calculator_window_flow(args, capture, send):
     wait_for_gui_cycles(args.serial, count=1)
     send("ret")
     wait_for_gui_cycles(args.serial)
-    type_text("-(3+4)*2")
+    type_text("-(3+4)*2+0,123456789012345678901234+.2")
     wait_for_gui_cycles(args.serial, count=1)
     send("ret")
     wait_for_gui_cycles(args.serial)

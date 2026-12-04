@@ -55,8 +55,8 @@ fn main() {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let result = fs.read_file(&mut image, "/home/user/calc-proof.txt").unwrap();
-            assert_eq!(&result, b"calc:-14", "calculator clipboard result mismatch");
-            println!("Verified calculator clipboard: calc:-14");
+            assert_eq!(&result, b"calc:-13.676543210987654321098766", "calculator clipboard result mismatch");
+            println!("Verified calculator clipboard: calc:-13.676543210987654321098766");
         }
         "verify-terminal-history" => {
             let mut image = Image(File::open(path).unwrap());
