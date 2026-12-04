@@ -81,6 +81,8 @@ pub const VB_POOL: usize = 128;
 pub const CHUNK_INSTANCES: usize = (32 * 1024) / (4 * VERTEX_BYTES);
 /// Сторона атласа спрайтов.
 pub const SPRITE_ATLAS: u32 = 2048;
+/// Maximum ordinary sprite scratch storage: 16 Ki pixels / 64 KiB.
+const SPRITE_SCRATCH_LIMIT: usize = 16 * 1024;
 
 // Handles объектов virgl (произвольные, уникальные в контексте).
 const H_BLEND: u32 = 1;
@@ -110,6 +112,8 @@ struct Shelf {
 
 /// Атлас спрайтов (запечённые векторные иконки и курсоры).
 struct Sprites {
+    /// Temporary contiguous raster for small paths; not part of GPU backing.
+    scratch: Vec<u32>,
     pixels: Vec<u32>,
     shelves: Vec<Shelf>,
     next_y: u32,
@@ -121,6 +125,7 @@ struct Sprites {
 impl Sprites {
     fn new() -> Sprites {
         Sprites {
+            scratch: Vec::new(),
             pixels: vec![0u32; (SPRITE_ATLAS * SPRITE_ATLAS) as usize],
             shelves: Vec::new(),
             next_y: 0,
@@ -164,6 +169,27 @@ impl Sprites {
             None => r,
             Some(d) => [d[0].min(r[0]), d[1].min(r[1]), d[2].max(r[2]), d[3].max(r[3])],
         });
+    }
+}
+
+/// Reserves exactly `len` pixels for one complete overwrite by the rasterizer.
+///
+/// `reusable` is private to the sprite cache. It lazily acquires at most
+/// `SPRITE_SCRATCH_LIMIT` pixels and does not shrink between frames.
+/// `fallback` is a caller-owned temporary used for larger sprites. Returns
+/// the prefix to rasterize without exposing stale pixels outside that prefix.
+fn prepare_sprite_scratch<'a>(
+    reusable: &'a mut Vec<u32>, fallback: &'a mut Vec<u32>, len: usize,
+) -> &'a mut [u32] {
+    if len <= SPRITE_SCRATCH_LIMIT {
+        if len > reusable.len() {
+            reusable.reserve_exact(len - reusable.len());
+            reusable.resize(len, 0);
+        }
+        &mut reusable[..len]
+    } else {
+        fallback.resize(len, 0);
+        fallback
     }
 }
 
@@ -534,8 +560,10 @@ impl GpuRenderer {
                         self.sprites.alloc(w, h)?
                     }
                 };
-                let mut tmp = vec![0u32; (w * h) as usize];
-                rasterize_sprite(&p, &frame.segments, atlas, x0, y0, w, h, &mut tmp);
+                let len = (w * h) as usize;
+                let mut fallback = Vec::new();
+                let tmp = prepare_sprite_scratch(&mut self.sprites.scratch, &mut fallback, len);
+                rasterize_sprite(&p, &frame.segments, atlas, x0, y0, w, h, tmp);
                 for row in 0..h {
                     let dst = ((pos.1 + row) * SPRITE_ATLAS + pos.0) as usize;
                     self.sprites.pixels[dst..dst + w as usize].copy_from_slice(&tmp[(row * w) as usize..((row + 1) * w) as usize]);
@@ -777,6 +805,23 @@ mod tests {
         fn finish(&mut self) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn sprite_scratch_is_reused_and_large_rasters_stay_temporary() {
+        let mut cache = Vec::new();
+        let mut temporary = Vec::new();
+        prepare_sprite_scratch(&mut cache, &mut temporary, 17).fill(7);
+        let ptr = cache.as_ptr();
+        assert_eq!(prepare_sprite_scratch(&mut cache, &mut temporary, 4), &[7; 4]);
+        assert_eq!(cache.as_ptr(), ptr);
+        assert!(temporary.is_empty());
+        assert_eq!(
+            prepare_sprite_scratch(&mut cache, &mut temporary, SPRITE_SCRATCH_LIMIT + 1).len(),
+            SPRITE_SCRATCH_LIMIT + 1,
+        );
+        assert_eq!(cache.len(), 17);
+        assert_eq!(cache.as_ptr(), ptr);
     }
 
     #[test]
