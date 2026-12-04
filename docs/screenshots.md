@@ -157,3 +157,14 @@ python3 scripts/gui-smoke.py --qmp /tmp/orbita-qmp.sock \
 с изменениями десятичного калькулятора.
 
 ![Реальный результат калькулятора Orbita с 24 дробными знаками в QEMU](media/qemu-calculator-decimal.webp)
+
+## Настройки сети: подпись Wi-Fi
+
+В госте QEMU q35/TCG, Software/GOP, 1920×1080, 4 vCPU, 512 МиБ,
+открыты «Настройки → Сеть» в тёмной и светлой темах через virtio-tablet.
+Подпись читается как `Wi-Fi` в обеих темах. Кадры обрезаны по границам
+окна без перерисовки. Это проверка надписи, не работы адаптера Wi-Fi.
+
+![Настройки сети, тёмная тема](media/qemu-settings-wifi-dark.webp)
+
+![Настройки сети, светлая тема](media/qemu-settings-wifi-light.webp)
