@@ -67,6 +67,12 @@ pub trait GpuDevice {
 
 /// Байт на вершину: 13 × vec4 float.
 pub const VERTEX_BYTES: usize = shaders::UI_ATTRS as usize * 16;
+/// A vertex is transmitted as 32-bit command words.
+const VERTEX_WORDS: usize = VERTEX_BYTES / 4;
+/// Number of command words occupied by the four vertices of one primitive.
+const QUAD_WORDS: usize = 4 * VERTEX_WORDS;
+/// Geometric coordinates occupy the first vec4 of each vertex.
+const POSITION_WORDS: usize = 4;
 /// Максимум примитивов за кадр.
 pub const MAX_INSTANCES: usize = 8192;
 /// Вершинных буферов в пуле (≈ 4900 примитивов за кадр).
@@ -218,7 +224,7 @@ pub struct GpuRenderer {
     res_vbufs: Vec<u32>,
     res_ibuf: u32,
     res_blit: u32,
-    vbuf: Vec<u8>,
+    vbuf: Vec<u32>,
     ibuf: Vec<u32>,
     blit: Vec<f32>,
     wall: Vec<u32>,
@@ -227,6 +233,8 @@ pub struct GpuRenderer {
     atlas_gen: u32,
     enc: Encoder,
     insts: Vec<Instance>,
+    /// Cached storage for one frame's ordered draw and capture ranges.
+    ranges: Vec<(usize, usize, bool)>,
     /// Статистика последнего кадра.
     pub stats: GpuStats,
     /// Снимать фон для стекла (выключено — стекло без размытия).
@@ -265,7 +273,7 @@ impl GpuRenderer {
         let res_ibuf = dev.create_resource(ResourceDesc { target: 0, format: fmt::R8_UNORM, bind: bind::INDEX_BUFFER, width: ibytes as u32, height: 1 })?;
         let res_blit = dev.create_resource(ResourceDesc { target: 0, format: fmt::R8_UNORM, bind: bind::VERTEX_BUFFER, width: 96, height: 1 })?;
 
-        let vbuf = vec![0u8; vbytes];
+        let vbuf = vec![0u32; vbytes / 4];
         let mut ibuf = vec![0u32; MAX_INSTANCES * 6];
         for i in 0..MAX_INSTANCES {
             let b = (i * 4) as u32;
@@ -329,6 +337,7 @@ impl GpuRenderer {
             atlas_gen: 0,
             enc: Encoder::new(),
             insts: Vec::new(),
+            ranges: Vec::new(),
             stats: GpuStats::default(),
             blur: true,
             clock: None,
@@ -589,7 +598,7 @@ impl GpuRenderer {
         let mut insts = core::mem::take(&mut self.insts);
         insts.clear();
         let t_bake = t();
-        let mut ranges: Vec<(usize, usize, bool)> = Vec::with_capacity(frame.batches.len() + 1);
+        self.ranges.clear();
         for b in &frame.batches {
             let start = insts.len();
             if b.cache_key != 0 {
@@ -615,8 +624,9 @@ impl GpuRenderer {
                     }
                 }
             }
-            ranges.push((start, insts.len(), b.capture != 0));
+            self.ranges.push((start, insts.len(), b.capture != 0));
         }
+        self.insts = insts;
         let _ = skip;
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
         if let Some(d) = self.sprites.dirty.take() {
@@ -625,43 +635,21 @@ impl GpuRenderer {
 
         let t_encode = t();
         // 4. Вершины: 4 угла на примитив (квад расширен на 1px под сглаживание).
-        let n = insts.len();
-        let mut off = 0usize;
-        for inst in &insts {
-            let grow = 1.0;
-            let x0 = inst.rect[0] - grow;
-            let y0 = inst.rect[1] - grow;
-            let x1 = inst.rect[0] + inst.rect[2] + grow;
-            let y1 = inst.rect[1] + inst.rect[3] + grow;
-            let fields: [&[f32; 4]; 12] = [
-                &inst.rect, &inst.radii, &inst.color0, &inst.color1, &inst.color2, &inst.border, &inst.params,
-                &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv,
-            ];
-            for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-                let v = &mut self.vbuf[off..off + VERTEX_BYTES];
-                let mut o = 0;
-                for f in [cx, cy, 0.0, 1.0] {
-                    v[o..o + 4].copy_from_slice(&f.to_le_bytes());
-                    o += 4;
-                }
-                for fld in fields {
-                    for f in fld {
-                        v[o..o + 4].copy_from_slice(&f.to_le_bytes());
-                        o += 4;
-                    }
-                }
-                off += VERTEX_BYTES;
-            }
+        let n = self.insts.len();
+        let off = n * QUAD_WORDS;
+        for (inst, quad) in self.insts.iter().zip(self.vbuf[..off].chunks_exact_mut(QUAD_WORDS)) {
+            pack_quad(inst, quad);
         }
         self.stats.instances = n;
-        self.stats.vertex_bytes = off;
+        self.stats.vertex_bytes = off * 4;
 
         // 5. Команды: очистка, пакеты (со снимками стекла), показ.
         self.enc.clear();
         self.ui_state();
         self.enc.clear_color(frame.clear);
         let mut chunk = 0usize;
-        for (start, end, capture) in ranges {
+        for index in 0..self.ranges.len() {
+            let (start, end, capture) = self.ranges[index];
             if capture && self.blur {
                 self.capture();
                 self.ui_state();
@@ -679,8 +667,8 @@ impl GpuRenderer {
                 }
                 let vb = self.res_vbufs[chunk];
                 chunk += 1;
-                let bytes = &self.vbuf[at * 4 * VERTEX_BYTES..(at + k) * 4 * VERTEX_BYTES];
-                self.enc.inline_write(vb, 0, bytes);
+                let words = &self.vbuf[at * QUAD_WORDS..(at + k) * QUAD_WORDS];
+                self.enc.inline_write_words(vb, 0, words);
                 self.enc.vertex_buffer(VERTEX_BYTES as u32, 0, vb);
                 self.enc.draw(0, (k * 6) as u32, true);
                 at += k;
@@ -690,7 +678,6 @@ impl GpuRenderer {
         self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
         dev.submit(&self.enc.buf)?;
         dev.present(self.res_scene, self.w, self.h)?;
-        self.insts = insts;
         let _ = (&self.ibuf, &self.blit, self.res_cap);
         let t_finish = t();
         self.stats.queue_ms = ((t_finish - t_sub) * 1000.0) as f32;
@@ -700,6 +687,35 @@ impl GpuRenderer {
         self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
         r
     }
+}
+
+/// Packs one primitive into a slice of exactly [`QUAD_WORDS`] wire words.
+/// The groups of four `f32` attributes are identical at all corners; only
+/// the first position vec4 differs. The returned words are the same numeric
+/// IEEE bit patterns as decoding the legacy little-endian bytes.
+fn pack_quad(inst: &Instance, quad: &mut [u32]) {
+    debug_assert_eq!(quad.len(), QUAD_WORDS);
+    let (first, rest) = quad.split_at_mut(VERTEX_WORDS);
+    let attributes = &mut first[POSITION_WORDS..];
+    let fields = [
+        &inst.rect, &inst.radii, &inst.color0, &inst.color1, &inst.color2, &inst.border,
+        &inst.params, &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv,
+    ];
+    for (slot, value) in attributes.iter_mut().zip(fields.into_iter().flatten()) {
+        *slot = value.to_bits();
+    }
+    let [x, y, w, h] = inst.rect;
+    let (x0, y0, x1, y1) = (x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0);
+    pack_position(&mut first[..POSITION_WORDS], x0, y0);
+    for (vertex, (cx, cy)) in rest.chunks_exact_mut(VERTEX_WORDS).zip([(x1, y0), (x0, y1), (x1, y1)]) {
+        vertex[POSITION_WORDS..].copy_from_slice(&first[POSITION_WORDS..]);
+        pack_position(&mut vertex[..POSITION_WORDS], cx, cy);
+    }
+}
+
+/// Writes the four `(x, y, 0, 1)` words of the vertex prefix.
+fn pack_position(dst: &mut [u32], x: f32, y: f32) {
+    dst.copy_from_slice(&[x.to_bits(), y.to_bits(), 0.0_f32.to_bits(), 1.0_f32.to_bits()]);
 }
 
 #[cfg(test)]
@@ -760,6 +776,32 @@ mod tests {
         }
         fn finish(&mut self) -> Result<(), String> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn quad_keeps_positions_and_attribute_bits_in_wire_order() {
+        let inst = Instance {
+            rect: [-4.0, 6.0, 8.0, 9.0],
+            radii: [f32::from_bits(0x7fc0_1234), -0.0, 2.0, 3.0],
+            uv: [0.1, 0.2, 0.3, 0.4],
+            ..Instance::default()
+        };
+        let mut got = [0xa5; QUAD_WORDS];
+        pack_quad(&inst, &mut got);
+        let tails = [
+            inst.rect, inst.radii, inst.color0, inst.color1, inst.color2, inst.border,
+            inst.params, inst.grad0, inst.grad1, inst.clip, inst.extra, inst.uv,
+        ];
+        for (vertex, (x, y)) in got.chunks_exact(VERTEX_WORDS).zip([
+            (-5.0_f32, 5.0_f32), (5.0, 5.0), (-5.0, 16.0), (5.0, 16.0),
+        ]) {
+            let position = [x, y, 0.0, 1.0];
+            for (word, expected) in vertex.iter()
+                .zip(position.into_iter().chain(tails.into_iter().flatten()))
+            {
+                assert_eq!(*word, expected.to_bits());
+            }
         }
     }
 
