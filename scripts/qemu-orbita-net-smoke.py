@@ -1,0 +1,185 @@
+"""Opt-in Orbita two-guest TCP smoke; never substitutes a host echo listener.
+
+Provide two independently prepared boot images. Both guests know a fresh
+128-bit run challenge and have static e1000 addresses 10.77.0.1/24 (server)
+and 10.77.0.2/24 (client). Their independent native apps must log the TCP
+events described by markers(). The server is headless; the client presents
+the desktop before starting the exchange.
+
+The host creates an anonymous Unix socket pair and only transfers its
+endpoints to QEMU. No NIC bridge, Internet adapters or host TCP listener
+are present. Tooling for provisioning the guest apps is a separate step.
+"""
+
+import argparse
+import re
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+SERVER_IP = "10.77.0.1"
+CLIENT_IP = "10.77.0.2"
+SERVER_MAC = "52:54:00:77:00:01"
+CLIENT_MAC = "52:54:00:77:00:02"
+BOOT = "Orbita OS: UEFI entry reached"
+GUI = "Orbita OS: gui first frame (software)"
+PREFIX = "ORBITA_NET_SMOKE "
+STATUSES = (
+    "Orbita OS: net-smoke app=server exit=0 ring3",
+    "Orbita OS: net-smoke app=client exit=0 ring3",
+)
+HEADLESS = "Orbita OS: net-smoke headless ready"
+MAX_SERIAL_BYTES = 2 * 1024 * 1024
+CHALLENGE = re.compile(r"[0-9a-f]{32}")
+
+
+def markers(role, challenge):
+    """Build exact serial milestones from the externally provisioned challenge."""
+    peer = CLIENT_IP if role == "server" else SERVER_IP
+    def msg(event):
+        return f"{PREFIX}role={role} event={event}"
+    packet = f" peer={peer} payload={challenge}"
+    if role == "server":
+        return (msg("listen") + f" address={SERVER_IP}", msg("receive") + packet,
+                msg("send") + packet)
+    return (msg("send") + packet, msg("receive") + packet)
+
+
+def transcript_ready(raw, role, challenge):
+    """Return true for a complete valid transcript; raise for inconsistent evidence."""
+    if len(raw) > MAX_SERIAL_BYTES:
+        raise ValueError(f"{role}: serial log exceeds limit")
+    if any(fail in raw for fail in ("PANIC:", "Exception Type", "!!! X64 Exception")):
+        raise ValueError(f"{role}: guest fault")
+    # A serial file can end in a partial line while QEMU is writing it.
+    lines = [line.strip() for line in raw.split("\n")[:-1]]
+    if lines.count(BOOT) > 1:
+        raise ValueError(f"{role}: guest rebooted")
+    observed = [(i, line) for i, line in enumerate(lines) if line.startswith(PREFIX)]
+    expected = markers(role, challenge)
+    if tuple(line for _, line in observed) != expected[:len(observed)]:
+        raise ValueError(f"{role}: invalid application event, peer, or challenge")
+    if role == "server" and any(line.startswith("Orbita OS: gui ") for line in lines):
+        raise ValueError("server: unexpected GUI in headless guest")
+    status = STATUSES[0 if role == "server" else 1]
+    app = f"Orbita OS: net-smoke app={role} "
+    exits = [(i, line) for i, line in enumerate(lines) if line.startswith(app)]
+    if any(line != status for _, line in exits) or len(exits) > 1:
+        raise ValueError(f"{role}: ambiguous or failed ring3 exit")
+    if exits and len(observed) != len(expected):
+        raise ValueError(f"{role}: exited before emitting exchange evidence")
+    stage = HEADLESS if role == "server" else GUI
+    if not (BOOT in lines and stage in lines and len(observed) == len(expected)
+            and len(exits) == 1):
+        return False
+    if not (lines.index(BOOT) < lines.index(stage) < observed[0][0]
+            and observed[-1][0] < exits[0][0]):
+        raise ValueError(f"{role}: evidence must follow boot/profile and precede exit")
+    return True
+
+
+def drive(path, options):
+    # QEMU comma-separated options escape literal commas by doubling them.
+    return f"file={str(path).replace(',', ',,')},{options}"
+
+
+def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None):
+    """Create a fresh Q35/TCG QEMU command with a single point-to-point e1000 NIC."""
+    mac = SERVER_MAC if role == "server" else CLIENT_MAC
+    command = [str(qemu), "-machine", "q35", "-accel", "tcg", "-m", "384",
+               "-smp", "1", "-netdev", f"socket,id=link,fd={fd}",
+               "-device", f"e1000,netdev=link,mac={mac}",
+               "-drive", drive(code, "if=pflash,format=raw,readonly=on"),
+               "-drive", drive(vars_image, "if=pflash,format=raw"),
+               "-drive", drive(disk, "format=raw,snapshot=on"),
+               "-display", "none", "-vga", "none" if role == "server" else "std",
+               "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot"]
+    if qemu_data is not None:
+        command += ["-L", str(qemu_data)]
+    return command
+
+
+def read_serial(log):
+    """Read a bounded serial snapshot without depending on guest-flush timing."""
+    try:
+        with log.open("rb") as stream:
+            return stream.read(MAX_SERIAL_BYTES + 1).decode("latin1")
+    except FileNotFoundError:
+        return ""
+
+
+def run(args):
+    """Launch both VMs, require the full exchange in independent logs, always reap."""
+    if not CHALLENGE.fullmatch(args.challenge):
+        raise ValueError("challenge must be 32 lowercase hex digits")
+    if args.server_disk.samefile(args.client_disk):
+        raise ValueError("provide distinct preconfigured server and client boot images")
+    if not 0 < args.timeout <= 300:
+        raise ValueError("timeout must be between 1 and 300 seconds")
+    complete = {}
+    # Empty new output prevents stale logs (including otherwise valid old tokens).
+    args.out.mkdir(parents=True, exist_ok=False)
+    deadline = time.monotonic() + args.timeout
+    guests = {}
+    try:
+        left, right = socket.socketpair()
+        with left, right:
+            for role, disk, endpoint in (("server", args.server_disk, left),
+                                         ("client", args.client_disk, right)):
+                serial = args.out / f"{role}.serial"
+                vars_copy = args.out / f"{role}.vars.fd"
+                shutil.copyfile(args.ovmf_vars, vars_copy)
+                fd = endpoint.fileno()
+                command = qemu_command(args.qemu, args.ovmf_code, vars_copy,
+                                       disk, serial, role, fd, args.qemu_data)
+                # Disk writes go to QEMU's disposable overlay, not the input.
+                with (args.out / f"{role}.qemu").open("xb") as diag:
+                    proc = subprocess.Popen(command, pass_fds=(fd,),
+                                            stdin=subprocess.DEVNULL,
+                                            stdout=diag, stderr=diag)
+                guests[role] = (proc, serial)
+
+        while time.monotonic() < deadline:
+            for role, (proc, serial) in guests.items():
+                complete[role] = transcript_ready(read_serial(serial), role, args.challenge)
+                status = proc.poll()
+                if status is not None:
+                    raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
+            if all(complete.values()):
+                return
+            time.sleep(0.1)
+        incomplete = ", ".join(role for role in guests if not complete.get(role))
+        raise TimeoutError(f"timed out waiting for {incomplete}; see {args.out}")
+    finally:
+        for proc, _ in guests.values():
+            if proc.poll() is None:
+                proc.terminate()
+        for proc, _ in guests.values():
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def main():
+    """Run the opt-in checker with separately provisioned guest images."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("qemu", "ovmf-code", "ovmf-vars", "server-disk", "client-disk", "out"):
+        parser.add_argument(f"--{flag}", type=Path, required=True)
+    parser.add_argument("--qemu-data", type=Path)
+    parser.add_argument("--challenge", required=True,
+                        help="fresh 16-byte token in lowercase hex, provisioned into both images")
+    parser.add_argument("--timeout", default=120, type=int)
+    args = parser.parse_args()
+    try:
+        run(args)
+    except (OSError, ValueError, RuntimeError) as err:
+        parser.exit(1, f"Orbita two-guest TCP smoke: {err}\n")
+    print("Orbita two-guest TCP smoke: headless server and desktop client verified")
+
+
+if __name__ == "__main__":
+    main()
