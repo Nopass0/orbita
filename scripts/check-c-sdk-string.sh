@@ -27,8 +27,14 @@ done
 "$out/ctype"
 
 "$cc" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
-  -Dstrtol=orb_test_strtol -Dstrtoul=orb_test_strtoul -Derrno=orb_test_errno \
+  -Dstrtol=orb_test_strtol -Dstrtoul=orb_test_strtoul \
   -Disspace=orb_test_isspace -c "$root/sdk/c/stdlib.c" -o "$out/stdlib.o"
 "$cc" -O2 -Wall -Wextra -Werror "$root/tests/ports/stdlib-host.c" \
-  "$out/stdlib.o" "$out/ctype.o" -o "$out/stdlib"
+  -Dstrerror=orb_test_strerror "$root/sdk/c/errno.c" "$out/stdlib.o" "$out/ctype.o" -o "$out/stdlib"
 "$out/stdlib"
+# Use fake raw ABI results to test only the adapter and preserve host libc.
+"$cc" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dstrerror=orb_test_strerror "$root/sdk/c/errno.c" "$root/sdk/c/file_errno.c" \
+  "$root/tests/ports/file-errno-host.c" -o "$out/check-file-errno"
+"$out/check-file-errno"
+printf '%s\n' 'file errno: six statuses plus unknown, positive byte counts, success preservation and strerror'

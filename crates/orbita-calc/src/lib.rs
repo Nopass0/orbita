@@ -1,7 +1,10 @@
 #![no_std]
-//! Allocation-free standard-mode integer arithmetic for the Orbita calculator.
+//! Allocation-free standard-mode arithmetic for the Orbita calculator.
 
+mod decimal;
 pub mod editor;
+
+pub use decimal::{Decimal, evaluate_decimal};
 
 /// Maximum number of parenthesized groups inside one another.
 pub const MAX_GROUP_DEPTH: usize = 16;
@@ -9,7 +12,7 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 /// Why the calculator could not produce a result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CalcError {
-    /// A signed decimal integer was expected.
+    /// A signed number was expected.
     ExpectedNumber,
     /// An unsupported token or extra input followed a valid number.
     UnexpectedToken,
@@ -19,7 +22,7 @@ pub enum CalcError {
     GroupDepth,
     /// The divisor was zero.
     DivisionByZero,
-    /// A literal or intermediate result did not fit in an `i64`.
+    /// A literal or intermediate result did not fit the selected precision.
     Overflow,
 }
 
@@ -48,8 +51,20 @@ pub enum CalcError {
 /// assert_eq!(evaluate("1 / 0"), Err(CalcError::DivisionByZero));
 /// ```
 pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
+    parse::<i64>(expression)
+}
+
+/// Numeric operations shared by the two evaluator modes.
+trait Arithmetic: Sized {
+    fn literal(bytes: &mut &[u8], negative: bool) -> Result<Self, CalcError>;
+    fn binary(self, op: u8, rhs: Self) -> Result<Self, CalcError>;
+    fn negate(self) -> Result<Self, CalcError>;
+}
+
+/// Evaluates a complete expression for the selected numeric representation.
+fn parse<N: Arithmetic>(expression: &str) -> Result<N, CalcError> {
     let mut bytes = expression.as_bytes();
-    let result = sum(&mut bytes, 0)?;
+    let result = sum::<N>(&mut bytes, 0)?;
     if bytes.is_empty() {
         Ok(result)
     } else {
@@ -59,8 +74,8 @@ pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
 
 /// Consumes one additive expression at `depth`, leaving an optional closing
 /// parenthesis unconsumed. Returns the checked signed result or a typed error.
-fn sum(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
-    let mut result = product(bytes, depth)?;
+fn sum<N: Arithmetic>(bytes: &mut &[u8], depth: usize) -> Result<N, CalcError> {
+    let mut result = product::<N>(bytes, depth)?;
     loop {
         skip_space(bytes);
         let Some((&op, rest)) = bytes.split_first() else {
@@ -73,32 +88,21 @@ fn sum(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
             return Err(CalcError::UnexpectedToken);
         }
         *bytes = rest;
-        let rhs = product(bytes, depth)?;
-        result = match op {
-            b'+' => result.checked_add(rhs),
-            _ => result.checked_sub(rhs),
-        }
-        .ok_or(CalcError::Overflow)?;
+        result = result.binary(op, product::<N>(bytes, depth)?)?;
     }
 }
 
 /// Consumes one multiplicative term from the remaining byte slice.
 /// Returns the term's value, leaving the next additive operator for the caller.
-fn product(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
-    let mut result = atom(bytes, depth)?;
+fn product<N: Arithmetic>(bytes: &mut &[u8], depth: usize) -> Result<N, CalcError> {
+    let mut result = atom::<N>(bytes, depth)?;
     loop {
         skip_space(bytes);
         let Some((&op @ (b'*' | b'/'), rest)) = bytes.split_first() else {
             return Ok(result);
         };
         *bytes = rest;
-        let rhs = atom(bytes, depth)?;
-        result = match op {
-            b'*' => result.checked_mul(rhs),
-            _ if rhs == 0 => return Err(CalcError::DivisionByZero),
-            _ => result.checked_div(rhs),
-        }
-        .ok_or(CalcError::Overflow)?;
+        result = result.binary(op, atom::<N>(bytes, depth)?)?;
     }
 }
 
@@ -106,7 +110,7 @@ fn product(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
 ///
 /// `depth` counts already open groups. Returns the value or a typed syntax,
 /// depth or range error; an explicit group negation checks for overflow.
-fn atom(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
+fn atom<N: Arithmetic>(bytes: &mut &[u8], depth: usize) -> Result<N, CalcError> {
     skip_space(bytes);
     let negative = match bytes.split_first() {
         Some((&sign @ (b'+' | b'-'), rest)) => {
@@ -117,18 +121,36 @@ fn atom(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
         _ => false,
     };
     let Some(rest) = bytes.strip_prefix(b"(") else {
-        return literal(bytes, negative);
+        return N::literal(bytes, negative);
     };
     if depth >= MAX_GROUP_DEPTH {
         return Err(CalcError::GroupDepth);
     }
     *bytes = rest;
-    let value = sum(bytes, depth + 1)?;
+    let value = sum::<N>(bytes, depth + 1)?;
     *bytes = bytes.strip_prefix(b")").ok_or(CalcError::UnclosedGroup)?;
     if negative {
-        value.checked_neg().ok_or(CalcError::Overflow)
+        value.negate()
     } else {
         Ok(value)
+    }
+}
+
+impl Arithmetic for i64 {
+    fn literal(bytes: &mut &[u8], negative: bool) -> Result<Self, CalcError> {
+        literal(bytes, negative)
+    }
+    fn binary(self, op: u8, rhs: Self) -> Result<Self, CalcError> {
+        match op {
+            b'+' => self.checked_add(rhs),
+            b'-' => self.checked_sub(rhs),
+            b'*' => self.checked_mul(rhs),
+            _ if rhs == 0 => return Err(CalcError::DivisionByZero),
+            _ => self.checked_div(rhs),
+        }.ok_or(CalcError::Overflow)
+    }
+    fn negate(self) -> Result<Self, CalcError> {
+        self.checked_neg().ok_or(CalcError::Overflow)
     }
 }
 

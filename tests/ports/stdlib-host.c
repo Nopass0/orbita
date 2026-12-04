@@ -4,7 +4,8 @@
 
 extern long orb_test_strtol(const char *, char **, int);
 extern unsigned long orb_test_strtoul(const char *, char **, int);
-extern int orb_test_errno;
+int *orb_errno_location(void);
+#define orb_test_errno (*orb_errno_location())
 
 int main(void) {
     const char *inputs[] = {"", " +", "0", "08", "0x", "0xFa.b",

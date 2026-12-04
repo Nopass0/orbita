@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-int errno;
-
 static int digit(unsigned char byte) {
     if (byte >= '0' && byte <= '9') return byte - '0';
     if (byte >= 'A' && byte <= 'Z') return byte - 'A' + 10;
