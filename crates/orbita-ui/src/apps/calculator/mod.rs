@@ -1,5 +1,6 @@
 //! Built-in calculator window using the same engine as the native SDK package.
 
+mod history;
 mod state;
 
 use self::state::State;
@@ -41,15 +42,34 @@ impl CalculatorApp {
         if content.w < 128.0 || content.h < 130.0 {
             return;
         }
-        let header = (content.h * 0.24).clamp(44.0, 88.0);
+        let show_history = content.w >= 240.0;
+        let header_min = if show_history { 60.0 } else { 44.0 };
+        let header = (content.h * 0.24).clamp(header_min, 88.0);
         let (display, keypad) = content.split_top(header + 8.0);
         let display = Rect::new(display.x, display.y, display.w, header);
         ui.p.rect(display, radius::MD, Paint::Solid(t.glass_fill_strong));
+        let history_width = if show_history {
+            let allowed = [self.state.has_older(), self.state.has_newer()];
+            for (i, (label, enabled)) in ["Пред.", "След."].into_iter().zip(allowed).enumerate() {
+                let r = Rect::new(display.right() - 121.0 + i as f32 * 58.0,
+                    display.y + 4.0, 54.0, 27.0);
+                if enabled {
+                    if ui.button(id2(scope, 20 + i as u64), r, label,
+                        ButtonKind::Neutral, ButtonSize::Sm, None).clicked {
+                        self.state.recall(i == 0);
+                    }
+                } else {
+                    ui.p.text_in(r.inset(5.0), &text::LABEL_SM, label, t.ink_muted, 1.0);
+                }
+            }
+            120.0
+        } else { 0.0 };
         let expression = self.state.expression();
         // Keep the most recently typed characters visible; input is ASCII.
-        let limit = ((display.w - 16.0) / 9.0).max(1.0) as usize;
+        let expression_width = display.w - 16.0 - history_width;
+        let limit = (expression_width / 9.0).max(1.0) as usize;
         let tail = &expression[expression.len().saturating_sub(limit)..];
-        ui.p.text_in(Rect::new(display.x + 8.0, display.y + 4.0, display.w - 16.0, 18.0),
+        ui.p.text_in(Rect::new(display.x + 8.0, display.y + 4.0, expression_width, 18.0),
             &text::MONO_SM, if tail.is_empty() { "0" } else { tail }, t.ink_muted, 1.0);
         let (value, failed) = self.state.display();
         ui.p.text_in(Rect::new(display.x + 8.0, display.bottom() - 28.0, display.w - 16.0, 24.0),

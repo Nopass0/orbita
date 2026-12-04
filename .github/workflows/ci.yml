@@ -170,7 +170,7 @@ jobs:
           if grep -aq "panic" smoke.log; then echo "PANIC FOUND"; exit 1; fi
           echo "SMOKE PASSED"
       - uses: dtolnay/rust-toolchain@nightly
-      - name: Check nested files, scripts and calculator clipboard
+      - name: Check nested files, scripts, calculator history and clipboard
         env:
           ORBITA_GUI_CALCULATOR: "1"
         run: |
@@ -188,6 +188,7 @@ jobs:
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
             target/gui-workflow/workspace-calculator.ppm
+            target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json
 
   live-usb:

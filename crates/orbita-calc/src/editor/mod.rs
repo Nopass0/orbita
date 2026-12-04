@@ -15,6 +15,7 @@ pub enum EditError {
 }
 
 /// A fixed-capacity calculator expression and its last submitted result.
+#[derive(Clone)]
 pub struct Editor {
     bytes: [u8; EXPRESSION_CAPACITY],
     len: usize,

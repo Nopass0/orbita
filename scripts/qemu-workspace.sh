@@ -30,7 +30,7 @@ args=()
 limit=240
 if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
-  limit=360
+  limit=390
 fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
