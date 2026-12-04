@@ -28,7 +28,7 @@ pub enum CalcError {
 /// `expression` is a borrowed UTF-8 string; only ASCII digits, operators, and
 /// ASCII whitespace are accepted. Multiplication and division bind tighter
 /// than addition and subtraction, and operators of equal precedence associate
-/// to the left. Division truncates toward zero. Unary signs attach to literals.
+/// to the left. Division truncates toward zero. One unary sign may precede a literal or group.
 /// Parentheses override precedence and may nest up to [`MAX_GROUP_DEPTH`].
 /// Evaluation takes linear time and uses a bounded stack without allocation.
 ///
@@ -44,6 +44,7 @@ pub enum CalcError {
 /// ```
 /// use calculator::{evaluate, CalcError};
 /// assert_eq!(evaluate("(12 + 3) * -2"), Ok(-30));
+/// assert_eq!(evaluate("6 - -(2 + 1)"), Ok(9));
 /// assert_eq!(evaluate("1 / 0"), Err(CalcError::DivisionByZero));
 /// ```
 pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
@@ -101,11 +102,22 @@ fn product(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
     }
 }
 
-/// Consumes a literal or a balanced group from the remaining bytes.
+/// Consumes one optionally signed literal or balanced group from `bytes`.
+///
+/// `depth` counts already open groups. Returns the value or a typed syntax,
+/// depth or range error; an explicit group negation checks for overflow.
 fn atom(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
     skip_space(bytes);
+    let negative = match bytes.split_first() {
+        Some((&sign @ (b'+' | b'-'), rest)) => {
+            *bytes = rest;
+            skip_space(bytes);
+            sign == b'-'
+        }
+        _ => false,
+    };
     let Some(rest) = bytes.strip_prefix(b"(") else {
-        return literal(bytes);
+        return literal(bytes, negative);
     };
     if depth >= MAX_GROUP_DEPTH {
         return Err(CalcError::GroupDepth);
@@ -113,20 +125,18 @@ fn atom(bytes: &mut &[u8], depth: usize) -> Result<i64, CalcError> {
     *bytes = rest;
     let value = sum(bytes, depth + 1)?;
     *bytes = bytes.strip_prefix(b")").ok_or(CalcError::UnclosedGroup)?;
-    Ok(value)
+    if negative {
+        value.checked_neg().ok_or(CalcError::Overflow)
+    } else {
+        Ok(value)
+    }
 }
 
-/// Consumes a signed decimal literal from the remaining byte slice.
-/// Returns its value, including `i64::MIN`, or a typed parse/range error.
-fn literal(bytes: &mut &[u8]) -> Result<i64, CalcError> {
-    skip_space(bytes);
-    let negative = match bytes.split_first() {
-        Some((&sign @ (b'+' | b'-'), rest)) => {
-            *bytes = rest;
-            sign == b'-'
-        }
-        _ => false,
-    };
+/// Consumes decimal digits from `bytes` using the parsed `negative` sign.
+///
+/// Accumulates negative literals directly to allow `i64::MIN`. Returns the
+/// signed value or a typed missing-number or range error.
+fn literal(bytes: &mut &[u8], negative: bool) -> Result<i64, CalcError> {
     let Some(b'0'..=b'9') = bytes.first() else {
         return Err(CalcError::ExpectedNumber);
     };
@@ -171,6 +181,7 @@ mod tests {
     fn signed_literals_and_truncation() {
         assert_eq!(evaluate("6--2"), Ok(8));
         assert_eq!(evaluate("-7 / +2"), Ok(-3));
+        assert_eq!(evaluate("- 2"), Ok(-2));
         assert_eq!(evaluate("-9223372036854775808"), Ok(i64::MIN));
         assert_eq!(evaluate("9223372036854775807"), Ok(i64::MAX));
     }
@@ -203,6 +214,18 @@ mod tests {
     }
 
     #[test]
+    fn signed_groups_respect_precedence_and_the_signed_boundary() {
+        assert_eq!(evaluate("-(3+4)*2"), Ok(-14));
+        assert_eq!(evaluate("6 - -(2 + 1)"), Ok(9));
+        assert_eq!(evaluate("+ (2 - (-3))"), Ok(5));
+        assert_eq!(evaluate("-(-9223372036854775808)"), Err(Overflow));
+        assert_eq!(evaluate("-9223372036854775808"), Ok(i64::MIN));
+        assert_eq!(evaluate("-(-9223372036854775807)"), Ok(i64::MAX));
+        assert_eq!(evaluate("- (2"), Err(UnclosedGroup));
+        assert_eq!(evaluate("--(2)"), Err(ExpectedNumber));
+    }
+
+    #[test]
     fn parentheses_limit_is_enforced_without_allocating() {
         let mut input = [b'('; 2 * MAX_GROUP_DEPTH + 3];
         input[MAX_GROUP_DEPTH] = b'1';
@@ -222,7 +245,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_or_incomplete_input() {
-        for input in ["", "-", "1 +", "- 2", "2 * / 3", "２"] {
+        for input in ["", "-", "1 +", "2 * / 3", "２"] {
             assert_eq!(evaluate(input), Err(ExpectedNumber), "{input}");
         }
         for input in ["1.0", "1 2", "1é", "1 % 2"] {
