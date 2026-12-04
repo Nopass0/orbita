@@ -36,11 +36,19 @@ pub enum Wallpaper {
     Alpine,
     /// PNG «Туманный лес».
     Rainforest,
+    /// Bundled animated meadow.
+    LiveMeadow,
+    /// Bundled dusk castle over a lake.
+    LiveCastle,
+    /// Bundled animated pixel-art castle over wheat.
+    LiveWheat,
+    /// Bundled animated pixel-art willow over terraces.
+    LiveWillow,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 9] = [
+    pub const ALL: [Wallpaper; 13] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -50,6 +58,10 @@ impl Wallpaper {
         Wallpaper::Flat,
         Wallpaper::Alpine,
         Wallpaper::Rainforest,
+        Wallpaper::LiveMeadow,
+        Wallpaper::LiveCastle,
+        Wallpaper::LiveWheat,
+        Wallpaper::LiveWillow,
     ];
 
     /// Название для списка выбора.
@@ -64,6 +76,10 @@ impl Wallpaper {
             Wallpaper::Flat => "Без градиента",
             Wallpaper::Alpine => "Альпийское озеро · PNG",
             Wallpaper::Rainforest => "Туманный лес · PNG",
+            Wallpaper::LiveMeadow => "Ветер в поле · живые",
+            Wallpaper::LiveCastle => "Замок в сумерках · живые",
+            Wallpaper::LiveWheat => "Пшеничный замок · живые",
+            Wallpaper::LiveWillow => "Лунная ива · живые",
         }
     }
 
@@ -84,6 +100,20 @@ impl Wallpaper {
         match self {
             Self::Alpine => Some(ALPINE),
             Self::Rainforest => Some(RAINFOREST),
+            _ => None,
+        }
+    }
+
+    /// Returns one of the four bundled OWP1 loops. No user files are parsed.
+    pub(crate) fn live_bytes(self) -> Option<&'static [u8]> {
+        macro_rules! asset {
+            ($file:literal) => { include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/live/", $file)) };
+        }
+        match self {
+            Self::LiveMeadow => Some(asset!("wind-meadow.owp")),
+            Self::LiveCastle => Some(asset!("twilight-castle.owp")),
+            Self::LiveWheat => Some(asset!("castle-wheatwind.owp")),
+            Self::LiveWillow => Some(asset!("moonlit-willow-terraces.owp")),
             _ => None,
         }
     }
@@ -191,9 +221,10 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::LiveMeadow
+        | Wallpaper::LiveCastle | Wallpaper::LiveWheat | Wallpaper::LiveWillow => {}
     }
-    if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
+    if noise_on && wp != Wallpaper::Flat && wp.png().is_none() && wp.live_bytes().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
     }
 }
@@ -261,7 +292,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
     let mut mix = |v: u32| {
         k ^= v.wrapping_add(0x7f4a_7c15).wrapping_add(k << 6).wrapping_add(k >> 2);
     };
-    for v in [wp.index() as u32, w, h, (noise_on && wp != Wallpaper::Flat && wp.png().is_none()) as u32] {
+    for v in [wp.index() as u32, w, h, (noise_on && wp != Wallpaper::Flat && wp.png().is_none() && wp.live_bytes().is_none()) as u32] {
         mix(v);
     }
     // Hash the paint inputs rather than the unrelated interactive accent.
@@ -292,7 +323,8 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::LiveMeadow
+        | Wallpaper::LiveCastle | Wallpaper::LiveWheat | Wallpaper::LiveWillow => mix_palette(None, &[t.surface_base]),
     }
     k | 1
 }

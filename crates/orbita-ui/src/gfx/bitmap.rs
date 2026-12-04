@@ -32,6 +32,7 @@ pub struct BitmapWallpaper {
     width: usize,
     height: usize,
     pixels: Vec<u32>,
+    motion: bool,
 }
 
 fn be_u32(b: &[u8]) -> u32 {
@@ -144,7 +145,20 @@ impl BitmapWallpaper {
                 0xff00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
             }));
         }
-        Ok(Self { width, height, pixels })
+        Ok(Self { width, height, pixels, motion: false })
+    }
+
+    /// Makes a motion frame from a validated, exact-sized indexed decode.
+    /// `pixels` are opaque BGRA; live frames use quick nearest sampling.
+    pub(crate) fn live_frame(width: usize, height: usize, pixels: Vec<u32>) -> Self {
+        debug_assert_eq!(width.checked_mul(height), Some(pixels.len()));
+        debug_assert!(width > 0 && height > 0);
+        Self { width, height, pixels, motion: true }
+    }
+
+    /// Whether this is a frame from a motion wallpaper bundle.
+    pub(crate) fn is_motion(&self) -> bool {
+        self.motion
     }
 
     /// Dimensions of the decoded bitmap in source pixels.
@@ -153,13 +167,36 @@ impl BitmapWallpaper {
     }
 
     /// Fills `target` (a packed BGRA buffer) by center-cropping the image
-    /// to cover `width × height`. Uses bilinear sampling; does not allocate
-    /// a second full-size scaled surface. Empty targets are left unchanged.
-    pub(super) fn fill_cover(&self, target: &mut [u32], width: usize, height: usize) {
+    /// to cover `width × height`. PNGs use bilinear sampling and live frames
+    /// use nearest-neighbor. No second full-size scaled surface is retained.
+    /// Empty targets are left unchanged.
+    pub(crate) fn fill_cover(&self, target: &mut [u32], width: usize, height: usize) {
         if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|n| n > target.len()) {
             return;
         }
         let scale = (width as f32 / self.width as f32).max(height as f32 / self.height as f32);
+        if self.motion {
+            let nearest = |p, dest, src| {
+                let (a, b, w) = sample_axis(p, dest, src, scale);
+                if w < 128 { a } else { b }
+            };
+            let xs: Vec<_> = (0..width).map(|x| nearest(x, width, self.width)).collect();
+            let mut previous = None;
+            for y in 0..height {
+                let src_y = nearest(y, height, self.height);
+                let at = y * width;
+                if previous == Some(src_y) {
+                    target.copy_within(at - width..at, at);
+                } else {
+                    let src = &self.pixels[src_y * self.width..][..self.width];
+                    for (out, &x) in target[at..at + width].iter_mut().zip(&xs) {
+                        *out = src[x];
+                    }
+                }
+                previous = Some(src_y);
+            }
+            return;
+        }
         let xs: Vec<_> = (0..width).map(|x| sample_axis(x, width, self.width, scale)).collect();
         for (y, row) in target[..width * height].chunks_exact_mut(width).enumerate() {
             let (top, bottom, wy) = sample_axis(y, height, self.height, scale);

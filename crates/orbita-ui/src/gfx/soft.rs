@@ -787,21 +787,35 @@ impl SoftRenderer {
         let bw = (w / BLUR_DOWN).max(1);
         let bh = (h / BLUR_DOWN).max(1);
         let mut small = vec![[0f32; 3]; (bw * bh) as usize];
-        for y in 0..bh {
-            for x in 0..bw {
-                let mut acc = [0f32; 3];
-                for sy in 0..BLUR_DOWN {
-                    for sx in 0..BLUR_DOWN {
-                        let px = (x * BLUR_DOWN + sx).min(w - 1);
-                        let py = (y * BLUR_DOWN + sy).min(h - 1);
-                        let p = unpack(self.cache[(py * w + px) as usize]);
-                        acc[0] += p.r;
-                        acc[1] += p.g;
-                        acc[2] += p.b;
+        if let Some(image) = frame.bitmap_background.as_ref().filter(|image| image.is_motion())
+            && start == end
+        {
+            // Live frames have no other background primitives. Sampling a
+            // reduced image directly avoids averaging every full-screen pixel
+            // again on each animation tick; static wallpaper output is unchanged.
+            self.blur.resize(small.len(), 0);
+            image.fill_cover(&mut self.blur, bw as usize, bh as usize);
+            for (out, &pixel) in small.iter_mut().zip(&self.blur) {
+                let p = unpack(pixel);
+                *out = [p.r, p.g, p.b];
+            }
+        } else {
+            for y in 0..bh {
+                for x in 0..bw {
+                    let mut acc = [0f32; 3];
+                    for sy in 0..BLUR_DOWN {
+                        for sx in 0..BLUR_DOWN {
+                            let px = (x * BLUR_DOWN + sx).min(w - 1);
+                            let py = (y * BLUR_DOWN + sy).min(h - 1);
+                            let p = unpack(self.cache[(py * w + px) as usize]);
+                            acc[0] += p.r;
+                            acc[1] += p.g;
+                            acc[2] += p.b;
+                        }
                     }
+                    let k = 1.0 / (BLUR_DOWN * BLUR_DOWN) as f32;
+                    small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
                 }
-                let k = 1.0 / (BLUR_DOWN * BLUR_DOWN) as f32;
-                small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
             }
         }
         let mut horizontal = vec![[0.0; 3]; small.len()];

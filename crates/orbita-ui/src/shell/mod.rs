@@ -39,6 +39,7 @@ pub mod chrome;
 mod dock;
 pub mod logo;
 pub mod wallpaper;
+mod wallpaper_motion;
 
 pub use wallpaper::Wallpaper;
 
@@ -212,6 +213,7 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    motion_wallpaper: wallpaper_motion::Player,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -257,6 +259,7 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            motion_wallpaper: wallpaper_motion::Player::default(),
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -441,14 +444,25 @@ impl Desktop {
 
         self.global_shortcuts();
 
-        // 1. Обои — статичный кэшируемый пакет.
+        // 1. A motion clip only refreshes the backdrop on a new decoded
+        // frame. Disabling animation freezes it on a deterministic poster.
         let theme = self.ui.theme;
-        let key = wallpaper::cache_key(&theme, self.settings.wallpaper, input.width, input.height, self.settings.look.noise);
+        let choice = self.settings.wallpaper;
+        let playing = self.settings.look.animations;
+        let motion = self.motion_wallpaper.get(choice, input.time, playing);
+        let mut key = wallpaper::cache_key(&theme, choice, input.width, input.height, self.settings.look.noise);
+        if let Some((index, _)) = &motion {
+            key = key.wrapping_add((*index as u32).wrapping_mul(0x9e37_79b2)) | 1;
+            if playing {
+                self.ui.anims.mark_active();
+            }
+        }
         self.ui.p.begin_cached(key);
-        if let Some(image) = self.bitmap_wallpaper.get(self.settings.wallpaper) {
+        let still = self.bitmap_wallpaper.get(choice);
+        if let Some(image) = motion.map(|(_, image)| image).or(still) {
             self.ui.p.bitmap_background(image);
         } else {
-            wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
+            wallpaper::draw(&mut self.ui.p, &theme, choice, screen, self.settings.look.noise);
         }
         self.ui.p.end_cached();
 
