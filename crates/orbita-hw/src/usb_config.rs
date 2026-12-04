@@ -2,6 +2,10 @@
 //!
 //! Reads descriptors only. Does not enumerate a device or program hardware.
 
+use core::num::NonZeroU8;
+
+pub(crate) const CONFIG_HEADER_LEN: usize = 9;
+
 /// Policy limit for a complete configuration snapshot, in bytes.
 pub const MAX_CONFIG_BYTES: usize = 4096;
 
@@ -33,6 +37,51 @@ pub enum ConfigError {
     EndpointCount,
     /// The alternate-zero interfaces do not match the declared index set.
     InterfaceCount,
+}
+
+/// Validated leading descriptor for a bounded configuration read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfigurationHeader {
+    total: u16,
+    interfaces: u8,
+    value: NonZeroU8,
+}
+
+impl ConfigurationHeader {
+    /// Returns the total byte count for the second control request.
+    pub const fn total_length(self) -> u16 { self.total }
+
+    /// Returns the nonzero value used by `SET_CONFIGURATION`, not its index.
+    pub const fn configuration_value(self) -> NonZeroU8 { self.value }
+}
+
+/// Validates `bytes: &[u8]` as a complete nine-byte header or the prefix of
+/// a larger response. Returns the bounded total length and selection value.
+/// Returns [`ConfigError::Header`] for a missing or invalid header,
+/// [`ConfigError::TotalLength`] for a total outside 9–4096 bytes, or
+/// [`ConfigError::InterfaceCount`] for an empty interface set.
+/// This does not validate or require the remainder of the descriptor list.
+///
+/// ```
+/// use orbita_hw::usb_config::configuration_header;
+/// let header = configuration_header(&[9, 2, 0x21, 0, 1, 3, 0, 128, 50]).unwrap();
+/// assert_eq!(header.total_length(), 33);
+/// assert_eq!(header.configuration_value().get(), 3);
+/// ```
+pub fn configuration_header(bytes: &[u8]) -> Result<ConfigurationHeader, ConfigError> {
+    if bytes.len() < CONFIG_HEADER_LEN || usize::from(bytes[0]) != CONFIG_HEADER_LEN || bytes[1] != 2 {
+        return Err(ConfigError::Header);
+    }
+    let value = NonZeroU8::new(bytes[5]).ok_or(ConfigError::Header)?;
+    let total = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if !(CONFIG_HEADER_LEN..=MAX_CONFIG_BYTES).contains(&usize::from(total)) {
+        return Err(ConfigError::TotalLength);
+    }
+    let interfaces = bytes[4];
+    if interfaces == 0 {
+        return Err(ConfigError::InterfaceCount);
+    }
+    Ok(ConfigurationHeader { total, interfaces, value })
 }
 
 struct Interface {
@@ -77,21 +126,17 @@ impl Interface {
 /// assert_eq!(select_boot_keyboard(&bytes).unwrap().unwrap().endpoint_address, 0x81);
 /// ```
 pub fn select_boot_keyboard(bytes: &[u8]) -> Result<Option<BootKeyboardInterface>, ConfigError> {
-    if bytes.len() < 9 || bytes[0] != 9 || bytes[1] != 2 || bytes[5] == 0 {
-        return Err(ConfigError::Header);
-    }
-    let total = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
-    if total != bytes.len() || total > MAX_CONFIG_BYTES {
+    let header = configuration_header(bytes)?;
+    if usize::from(header.total_length()) != bytes.len() {
         return Err(ConfigError::TotalLength);
     }
-    let interface_count = usize::from(bytes[4]);
-    if interface_count == 0 { return Err(ConfigError::InterfaceCount); }
+    let interface_count = usize::from(header.interfaces);
     let mut seen_zero = [false; 256];
     let mut zero_count = 0usize;
-    let value = bytes[5];
+    let value = header.configuration_value().get();
     let mut first = None;
     let mut current: Option<Interface> = None;
-    let mut remaining = &bytes[9..];
+    let mut remaining = &bytes[CONFIG_HEADER_LEN..];
     while !remaining.is_empty() {
         let len = usize::from(remaining[0]);
         if len < 2 || len > remaining.len() {

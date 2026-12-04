@@ -14,6 +14,7 @@ GUEST_MARKERS = (
     "pkg delivery staged 4",
     "c-sdk smoke: native freestanding C",
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
+    "c-sdk string smoke: copy, overlapping move, fill and compare",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )
@@ -22,6 +23,7 @@ GUEST_MARKERS = (
 CPP_MARKERS = (
     "pkg delivery staged 4",
     "cpp-sdk smoke: template and binary file",
+    "cpp-sdk string smoke: C linkage",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",
 )

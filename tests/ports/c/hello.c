@@ -1,10 +1,12 @@
 #include "orbita.h"
+#include <string.h>
 
 /* Exercise signed counts and full binary transfers before returning the
  * distinguished guest success exit code. Each error has a separate code. */
 int orb_app_main(void) {
     static const char line[] = "c-sdk smoke: native freestanding C";
     static const char files_ok[] = "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing";
+    static const char strings_ok[] = "c-sdk string smoke: copy, overlapping move, fill and compare";
     static const char path[] = "/home/c-sdk-roundtrip.bin";
     static const char missing[] = "/home/c-sdk-absent-fixture.bin";
     static const unsigned char sample[] = {0x41, 0x00, 0xfe, 0x0a};
@@ -31,5 +33,28 @@ int orb_app_main(void) {
         return 4;
     }
 
-    return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 ? 23 : 5;
+    unsigned char shifted[] = {1, 2, 3, 4, 5};
+    static const unsigned char right[] = {1, 1, 2, 3, 4};
+    static const unsigned char left[] = {1, 2, 3, 4, 4};
+    if (memmove(shifted + 1, shifted, 4) != shifted + 1 ||
+        memcmp(shifted, right, sizeof right) != 0 ||
+        memmove(shifted, shifted + 1, 4) != shifted ||
+        memcmp(shifted, left, sizeof left) != 0 ||
+        memmove(shifted, shifted, sizeof shifted) != shifted) {
+        return 5;
+    }
+    if (memset(shifted + 1, 0x1ff, 3) != shifted + 1 ||
+        shifted[0] != 1 || shifted[4] != 4 || shifted[1] != 0xff ||
+        shifted[2] != 0xff || shifted[3] != 0xff ||
+        memcpy(result, sample, sizeof sample) != result ||
+        memcmp(result, sample, sizeof sample) != 0 ||
+        memcmp(shifted + 1, sample, 1) <= 0 ||
+        memcmp(sample, shifted + 1, 1) >= 0 ||
+        memcmp(result, shifted, 0) != 0 || strlen("") != 0 ||
+        strlen(line) != sizeof line - 1) {
+        return 6;
+    }
+
+    return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
+        orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 ? 23 : 7;
 }

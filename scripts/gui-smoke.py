@@ -194,18 +194,52 @@ def workspace_flow(args, capture, send, observe):
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
 
 
-def calculator_window_flow(args, capture, send):
-    """Recall the older result, paste it in a terminal and verify disk bytes."""
+def type_console_text(value, send):
+    """Type an ASCII shell or calculator command through actual guest key events."""
     special = {
         " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
         "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
         ">": ("shift", "dot"), "/": ("slash",), ".": ("dot",),
     }
+    for ch in value:
+        send(*special.get(ch, (ch,)), hold=155)
+        time.sleep(0.25)
 
-    def type_text(text):
-        for ch in text:
-            send(*special.get(ch, (ch,)), hold=155)
-            time.sleep(0.25)
+
+def terminal_history_flow(args, capture, send):
+    """Prove which command Up selected and which draft Down restored, on disk."""
+    before = disk_sync_count(args.serial)
+    type_console_text("echo draft > draft.txt", send)
+    wait_for_gui_cycles(args.serial, count=1)
+    send("up")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ctrl", "a")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ctrl", "c")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("down")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    wait_for_disk_sync(args.serial, before)
+    before = disk_sync_count(args.serial)
+    type_console_text("echo ", send)
+    send("ctrl", "v")
+    wait_for_gui_cycles(args.serial, count=1)
+    type_console_text(" > recall.txt", send)
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    try:
+        wait_for_disk_sync(args.serial, before)
+    finally:
+        capture("workspace-terminal-history")
+    subprocess.run([args.workspace_verifier, "verify-terminal-history", args.workspace_disk], check=True)
+    return True
+
+
+def calculator_window_flow(args, capture, send):
+    """Recall the older result, paste it in a terminal and verify disk bytes."""
+    def type_text(value):
+        type_console_text(value, send)
 
     type_text("open calculator")
     wait_for_gui_cycles(args.serial, count=1)
@@ -294,6 +328,7 @@ def main():
                         help="open the terminal with Ctrl+Alt+T and capture it")
     parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
+    parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
@@ -301,8 +336,8 @@ def main():
         parser.error("--live-app requires --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
-    if args.workspace_calculator and args.workspace_disk is None:
-        parser.error("--workspace-calculator requires the workspace disk and verifier")
+    if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
+        parser.error("workspace extensions require the workspace disk and verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
     try:
@@ -342,6 +377,8 @@ def main():
         time.sleep(1.6)
         if args.workspace_disk is not None:
             result = workspace_flow(args, capture, send, observe)
+            if args.workspace_terminal_history:
+                result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]

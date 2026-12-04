@@ -32,6 +32,10 @@ if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
   limit=390
 fi
+if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
+  args+=(--workspace-terminal-history)
+  limit=$((limit + 60))
+fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
   --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 \
