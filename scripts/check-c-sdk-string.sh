@@ -25,3 +25,10 @@ done
   "${flags[@]}" -c "$root/sdk/c/ctype.c" -o "$out/ctype.o"
 "$cc" -O2 -Wall -Wextra -Werror "$root/tests/ports/ctype-host.c" "$out/ctype.o" -o "$out/ctype"
 "$out/ctype"
+
+# Use fake raw ABI results to test only the adapter and preserve host libc.
+"$cc" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dstrerror=orb_test_strerror "$root/sdk/c/errno.c" "$root/sdk/c/file_errno.c" \
+  "$root/tests/ports/file-errno-host.c" -o "$out/check-file-errno"
+"$out/check-file-errno"
+printf '%s\n' 'file errno: six statuses plus unknown, positive byte counts, success preservation and strerror'

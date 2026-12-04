@@ -17,6 +17,8 @@ void *memset(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+/* Returns a pointer to static C-locale text. Do not modify its bytes. */
+char *strerror(int error);
 
 /* Compare terminated strings as unsigned bytes, at most count for strncmp. */
 int strcmp(const char *left, const char *right);
