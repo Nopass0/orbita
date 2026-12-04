@@ -655,6 +655,19 @@ impl SoftRenderer {
     /// `target` должен вмещать `stride * frame.height` пикселей, а `stride`
     /// быть не меньше ширины кадра. Иначе запись за границей среза может вызвать панику.
     pub fn render(&mut self, frame: &Frame, atlas: &Atlas, target: &mut [u32], stride: usize) -> Vec<Rect> {
+        self.render_with_poll(frame, atlas, target, stride, || {})
+    }
+
+    /// Рисует как [Self::render] и периодически передаёт управление платформе
+    /// между небольшими полосами, чтобы опросить устройства ввода.
+    pub fn render_with_poll(
+        &mut self,
+        frame: &Frame,
+        atlas: &Atlas,
+        target: &mut [u32],
+        stride: usize,
+        mut poll: impl FnMut(),
+    ) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
             *self = SoftRenderer::new(frame.width, frame.height);
         }
@@ -750,7 +763,17 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                poll();
+                if inst.params[0] as u32 == Kind::Path as u32 || b.h < 32.0 {
+                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                    continue;
+                }
+                let bottom = b.bottom() as usize;
+                for y in (b.y as usize..bottom).step_by(32) {
+                    let strip = Rect::new(b.x, y as f32, b.w, (bottom - y).min(32) as f32);
+                    draw_instance(inst, &frame.segments, atlas, strip, target, stride, &bd, &mut self.stroke_scratch);
+                    poll();
+                }
             }
         }
         damage

@@ -21,6 +21,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -432,6 +433,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
 // ------------------------------------------------------------------ клавиатура
 
 /// Декодер PS/2 set 1 → события `orbita-ui` (модификаторы, раскладка RU/EN).
+#[derive(Clone, Copy)]
 struct KeyDecoder {
     ext: bool,
     mods: Modifiers,
@@ -532,6 +534,45 @@ impl KeyDecoder {
     }
 }
 
+// Буфер PS/2 мал. Считываем сканкоды и во время длинной отрисовки,
+// а интерпретируем на следующем кадре, не меняя порядок ввода.
+fn collect_scancodes(scancodes: &mut VecDeque<u8>) {
+    const CAPACITY: usize = 256;
+    for _ in 0..64 {
+        if scancodes.len() == CAPACITY {
+            break;
+        }
+        let Some(scancode) = poll_ps2_data() else { break };
+        scancodes.push_back(scancode);
+    }
+}
+
+fn keyboard_frame(decoder: &mut KeyDecoder, scancodes: &mut VecDeque<u8>, input: &mut FrameInput) {
+    let mut command = false;
+    while let Some(&scancode) = scancodes.front() {
+        let old_decoder = *decoder;
+        let keys = input.keys.len();
+        let text = input.text.len();
+        decoder.feed(scancode, &mut input.keys, &mut input.text);
+        let typed = input.text.len() != text;
+        let command_key = input.keys[keys..].iter().any(|key| key.down && !typed);
+        // Виджеты обрабатывают команды и текст раздельно. Ctrl+S, Enter
+        // и Backspace не должны обгонять уже набранные символы.
+        if (command && (command_key || typed)) || (command_key && text != 0) {
+            *decoder = old_decoder;
+            input.keys.truncate(keys);
+            input.text.truncate(text);
+            break;
+        }
+        command |= command_key;
+        scancodes.pop_front();
+    }
+    input.mods = decoder.mods;
+    if !input.text.is_empty() {
+        input.mods.ctrl = false;
+    }
+}
+
 // ------------------------------------------------------------------ сеть
 
 /// Один круг обслуживания сети (то же, что делал текстовый цикл).
@@ -624,6 +665,7 @@ pub(crate) fn run(
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
+    let mut scancodes = VecDeque::with_capacity(256);
     let mut keyboard_pointer = KeyboardPointer::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
@@ -668,13 +710,8 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text);
-        }
-        input.mods = keys.mods;
+        collect_scancodes(&mut scancodes);
+        keyboard_frame(&mut keys, &mut scancodes, &mut input);
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
             // Указатель — в логических пикселях интерфейса.
@@ -712,7 +749,14 @@ pub(crate) fn run(
             }
             None => {
                 let frame = desktop.ui.p.frame();
-                let dmg = soft.render(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize);
+                let mut last_poll = t1;
+                let dmg = soft.render_with_poll(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize, || {
+                    let t = now();
+                    if t - last_poll >= 0.004 {
+                        collect_scancodes(&mut scancodes);
+                        last_poll = t;
+                    }
+                });
                 present_gop(framebuffer, &back, width, &dmg);
                 if !logged_first {
                     logged_first = true;
