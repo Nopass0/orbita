@@ -183,6 +183,38 @@ ORBITA_GUI_SURFACE_FIXTURE=1 bash scripts/qemu-workspace.sh \
   /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd target/surface-workflow
 ```
 
+### Показ кадра до завершения пакета
+
+В отдельной сборке `surface-live-probe` одна доверенная фикстура отдаёт
+управление после передачи пикселей, но до завершения `main`. Ядро
+показывает фрагмент в цикле GOP, затем продолжает ту же функцию в прежнем
+отображении памяти и освобождает фрагмент. Принимается только ELF,
+побайтово совпадающий с образцом, заданным при сборке. Пока фикстура
+приостановлена, оболочка не принимает пользовательский ввод, чтобы не
+запустить другой процесс в общей области. Этот режим требует загрузки
+без старта дополнительных ядер, не включается в обычном или Live USB
+образе и не добавляет оконный syscall, Vulkan, переключение процессов
+или доступ к произвольному выводу приложения.
+
+```bash
+cargo +nightly run --release --locked -p orbita-build -- pack-all --surface-smoke
+export ORBITA_SURFACE_FIXTURE_ELF="$PWD/tests/ports/rust/surface-pilot/target/x86_64-unknown-none/release/surface-pilot"
+cargo +nightly kernel --locked --features surface-live-probe
+cargo +nightly build --release --locked -p orbita-build --example gui_workflow_disk
+mkdir -p target/surface-live-esp/EFI/BOOT
+cp target/x86_64-orbita-uefi/release/orbita-kernel.efi target/surface-live-esp/EFI/BOOT/BOOTX64.EFI
+QEMU_CPUS=1 ORBITA_GUI_SURFACE_LIVE=1 bash scripts/qemu-workspace.sh \
+  target/surface-live-esp target/orbita-surface-smoke-pkg.img \
+  /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd target/surface-live-workflow
+```
+
+Сценарий требует кадр до выхода, отметку о продолжении и завершении
+с кодом 41, а затем отсутствие всех пикселей фикстуры после очистки.
+Кадр снят через QMP до продолжения программы: QEMU qemu64/1 vCPU,
+512 МиБ, Software/GOP, 1920×1080, показан фрагмент без масштабирования.
+
+![Фрагмент GOP, пока тестовое приложение приостановлено](media/qemu-sdk-surface-live.webp)
+
 ## Хост-инструмент (`orbita-build`)
 
 - `orbita-build new <name>` — скаффолд приложения (или `dm alias appnew`);

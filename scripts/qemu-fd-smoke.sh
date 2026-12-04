@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Check two separate ring-3 processes in a single temporary QEMU VM.
+set -euo pipefail
+if [[ $# != 5 ]]; then
+    echo "Usage: bash scripts/qemu-fd-smoke.sh EFI PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT" >&2
+    exit 2
+fi
+efi="$(realpath "$1")"; packages="$(realpath "$2")"
+code="$(realpath "$3")"; vars="$(realpath "$4")"
+mkdir "$5"; out="$(realpath "$5")"
+mkdir -p "$out/esp/EFI/BOOT"
+cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
+cp "$packages" "$out/pkgs.img"
+cp "$vars" "$out/vars.fd"
+printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
+truncate -s 16M "$out/disk.img"
+sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
+qemu=("${QEMU_BIN:-qemu-system-x86_64}")
+if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
+"${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 \
+  -drive "file=$out/disk.img,format=raw,if=none,id=orbitadisk" -device ich9-ahci,id=orbita_ahci \
+  -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
+  -drive "file=$out/pkgs.img,format=raw,if=none,id=orbitapkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
+  -drive "if=pflash,format=raw,readonly=on,file=$code" \
+  -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$out/esp" \
+  -display none -monitor none -serial "file:$out/serial.log" -net none -no-reboot > "$out/qemu.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+for _ in {1..100}; do
+    if ! kill -0 "$pid" 2>/dev/null; then cat "$out/qemu.log" >&2; break; fi
+    if grep -Fq 'autorun3 cpp-hello exit=' "$out/serial.log" 2>/dev/null; then break; fi
+    sleep .5
+done
+python3 - "$out/serial.log" <<'PY'
+from pathlib import Path
+from sys import argv
+
+log = Path(argv[1]).read_text(errors="replace")
+expected = [
+    "c-sdk fd: exact chunks, EOF and descriptor limit",
+    "autorun3 c-hello exit=23 ring3",
+    "cpp-sdk fd: fresh chunk and EOF",
+    "cpp-sdk fd: prior process token rejected and slots reclaimed",
+    "autorun3 cpp-hello exit=27 ring3",
+]
+for marker in expected:
+    assert log.count(marker) == 1, (marker, log[-5000:])
+assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected)
+assert "PANIC:" not in log
+print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
+PY
+sha256sum -c "$out/sources.sha"

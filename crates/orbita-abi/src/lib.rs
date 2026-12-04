@@ -63,6 +63,10 @@ pub enum AbiStatus {
     Unsupported = 4,
     /// Malformed argument (invalid path, bad handle...).
     InvalidArgument = 5,
+    /// Read descriptor does not belong to the current session or is closed.
+    BadDescriptor = 6,
+    /// The current session cannot open another descriptor.
+    DescriptorLimit = 7,
 }
 
 /// The Orbita application ABI table.
@@ -156,6 +160,20 @@ pub mod nr {
     pub const FS_SIGNED_CAPS: u64 = 14;
     /// The exact reply from [`FS_SIGNED_CAPS`] for the documented V1 contract.
     pub const FS_SIGNED_V1: u64 = 0x4f52_4246_5300_0001;
+    /// Query the exact V1 read-descriptor contract, with no arguments.
+    pub const FS_FD_CAPS: u64 = 15;
+    /// Open UTF-8 path `a1`/`a2` for reading; `a3` flags and `a4` must be zero.
+    /// Returns a positive session-local token or a negated status.
+    pub const FS_FD_OPEN: u64 = 16;
+    /// Read from token `a1` into `a2` for at most `a3` bytes with `a4` zero.
+    /// Returns actual count, zero at EOF, or a negated status.
+    pub const FS_FD_READ: u64 = 17;
+    /// Close token `a1`; unused arguments must be zero. Zero or negated status.
+    pub const FS_FD_CLOSE: u64 = 18;
+    /// Exact feature response for read-only session-local descriptors.
+    pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
+    /// Maximum capacity of a single read through a V1 descriptor.
+    pub const FS_FD_READ_MAX: u64 = 64 * 1024;
     /// Monotonic milliseconds since boot. `ret` = value.
     pub const TIME_MS: u64 = 8;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.

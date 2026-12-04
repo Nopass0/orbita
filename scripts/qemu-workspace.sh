@@ -28,7 +28,9 @@ qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 args=()
 limit=240
-if [[ "${ORBITA_GUI_SURFACE_FIXTURE:-0}" == 1 ]]; then
+if [[ "${ORBITA_GUI_SURFACE_LIVE:-0}" == 1 ]]; then
+  args+=(--surface-live-fixture)
+elif [[ "${ORBITA_GUI_SURFACE_FIXTURE:-0}" == 1 ]]; then
   args+=(--surface-boot-fixture)
 fi
 if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
@@ -41,7 +43,7 @@ if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
 fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
-  --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 \
+  --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp "${QEMU_CPUS:-4}" \
   -drive "file=$disk,format=raw,if=none,id=orbitadisk" \
   -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
   -drive "format=raw,if=none,id=orbitapkg,file=$pkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \

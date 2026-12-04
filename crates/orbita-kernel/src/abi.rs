@@ -22,8 +22,11 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
-use orbita_fs::MemoryVolume;
+use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
 use orbita_std::format;
+
+#[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+pub(crate) mod surface_live;
 
 /// Disable the firmware's NX policy: UEFI maps loader-data pages (where
 /// native applications are loaded) as non-executable. After
@@ -62,6 +65,7 @@ pub(crate) fn set_os_summary(summary: String) {
 // --- ABI globals (valid for the duration of one application run) ----------
 
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
+static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STDOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OS_INFO: Mutex<String> = Mutex::new(String::new());
 static NET_INFO: Mutex<String> = Mutex::new(String::new());
@@ -365,6 +369,7 @@ pub(crate) fn exec_native(
         // Per-process address space (stage A, roadmap A.2/A.3): run under
         // the user CR3 — the app sees only its USER region; restore the
         // kernel CR3 on exit/kill.
+        READ_DESCRIPTORS.lock().clear();
         crate::paging_setup::enter_user_address_space();
         RING3_EXEC.store(true, Ordering::Relaxed);
         // SAFETY: the ELF was loaded into the USER-mapped region; the
@@ -375,6 +380,8 @@ pub(crate) fn exec_native(
         };
         RING3_EXEC.store(false, Ordering::Relaxed);
         crate::paging_setup::restore_kernel_address_space();
+        // The same return path handles explicit exit and a killed guest.
+        READ_DESCRIPTORS.lock().clear();
         if code == orbita_arch_x86_64::syscall::FAULT_KILL_SENTINEL {
             // User-mode fault killed the process: conventional
             // "killed by signal 11" exit code, the kernel continues.
@@ -549,6 +556,19 @@ unsafe fn user_text<'a>(address: u64, bytes: u64) -> Option<&'a str> {
     core::str::from_utf8(source).ok()
 }
 
+/// Map read-descriptor failures onto the additive signed syscall status space.
+fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
+    match error {
+        ReadDescriptorError::BadDescriptor => AbiStatus::BadDescriptor,
+        ReadDescriptorError::Limit => AbiStatus::DescriptorLimit,
+        ReadDescriptorError::Filesystem(FsError::NotFound) => AbiStatus::NotFound,
+        ReadDescriptorError::Filesystem(FsError::Unsupported) => AbiStatus::Unsupported,
+        ReadDescriptorError::Filesystem(FsError::InvalidPath | FsError::InvalidName
+            | FsError::NameTooLong | FsError::IsDirectory | FsError::NotDirectory) => AbiStatus::InvalidArgument,
+        ReadDescriptorError::Filesystem(_) => AbiStatus::IoError,
+    }
+}
+
 /// The kernel syscall dispatcher (registered into the arch gate).
 pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     use orbita_abi::nr as op;
@@ -570,9 +590,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
-        if signed_fs_count { (-code) as u64 } else { code as u64 }
+        if signed_result { (-code) as u64 } else { code as u64 }
     };
 
     // Every v2 op travels through a request block in the user region.
@@ -598,6 +619,53 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             0
         }
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
+        op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
+        op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if nr == op::FS_FD_CLOSE {
+                if req.a2 != 0 || req.a3 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                return READ_DESCRIPTORS.lock().close(req.a1)
+                    .map_or_else(|error| count_error(read_descriptor_status(error)), |()| 0);
+            }
+            let Some(volume) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            if nr == op::FS_FD_OPEN {
+                if req.a3 != 0 {
+                    return count_error(AbiStatus::Unsupported);
+                }
+                if !(1..=4096).contains(&req.a2) {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                // SAFETY: the synchronous guest cannot mutate its checked path.
+                let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                    return count_error(AbiStatus::InvalidArgument);
+                };
+                return READ_DESCRIPTORS.lock().open(volume, path)
+                    .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
+            }
+            if req.a3 > op::FS_FD_READ_MAX || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let bytes = match READ_DESCRIPTORS.lock().read(volume, req.a1, req.a3 as usize) {
+                Ok(bytes) => bytes,
+                Err(error) => return count_error(read_descriptor_status(error)),
+            };
+            if !bytes.is_empty() {
+                // SAFETY: the entire nonempty destination was range checked above.
+                // Bytes are owned by the kernel volume; the guest is stopped and
+                // the destination cannot overlap the kernel-owned source.
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
+            }
+            bytes.len() as u64
+        }
         op::FS_READ | op::FS_LIST | op::FS_READ_SIGNED | op::FS_LIST_SIGNED => {
             let Some(fs) = abi_fs() else {
                 return count_error(AbiStatus::Unsupported);
@@ -624,7 +692,6 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let bytes = match result {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    use orbita_fs::FsError;
                     let status = match error {
                         _ if !signed_fs_count => AbiStatus::NotFound,
                         FsError::NotFound => AbiStatus::NotFound,

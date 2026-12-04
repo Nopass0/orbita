@@ -33,6 +33,12 @@ impl BootFixture {
     /// allocation failure. The fixture cannot choose its handle or owner.
     pub fn from_run(code: i32, record: &str) -> Option<Self> {
         if code != 41 { return None; }
+        Self::from_record(record)
+    }
+
+    /// Decode the same bounded test record supplied by a suspended trusted
+    /// fixture. Owning/suspending the fixture is the caller's responsibility.
+    pub fn from_record(record: &str) -> Option<Self> {
         let indices = record.strip_prefix(PREFIX)?.as_bytes();
         if indices.len() != PIXELS { return None; }
         let mut staging = [0u8; PIXELS * 4];

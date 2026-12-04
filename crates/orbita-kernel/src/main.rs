@@ -538,6 +538,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     let mut console = BootConsole::new();
 
     let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    let mut probe_single_cpu = true;
     let orbita_disk = if LIVE_USB {
         None
     } else {
@@ -711,6 +713,11 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                         let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
                             continue;
                         };
+                        // The live probe owns this one fixture for the GUI loop.
+                        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+                        if binary.name() == "surface-pilot" {
+                            continue;
+                        }
                         let net_info = net_stack.summary();
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true) {
                             Ok(run) => {
@@ -751,6 +758,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     // AP bring-up is config-gated (experimental on OVMF/QEMU): enable
     // with  in /etc/orbita.conf. See docs/processes.md.
     let smp_enabled = persistent_conf_flag("smp");
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    { probe_single_cpu = !smp_enabled; }
     if smp_enabled {
         let cores_online = orbita_arch_x86_64::smp_ap::bring_up_aps(
             smp.logical_cpus as u32,
@@ -951,6 +960,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             nic: &mut live_nic,
             disk: &mut persistent_fs,
         };
+        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+        let probe_single_cpu = probe_single_cpu && orbita_arch_x86_64::smp_ap::online_cores() == 1;
         gui::run(
             refs,
             &pci_inventory,
@@ -964,6 +975,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             ),
             #[cfg(feature = "resume-probe")]
             pilot_surface,
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            probe_single_cpu,
         );
     }
 

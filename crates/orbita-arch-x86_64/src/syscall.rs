@@ -558,6 +558,17 @@ pub mod resume_probe {
         frame.ok()
     }
 
+    /// Discard a suspended test when the caller cannot resume its mapping.
+    ///
+    /// # Safety
+    /// No CPU or syscall path may be executing the probe; the exclusive
+    /// owner of the single test context must be calling this method.
+    pub unsafe fn discard_suspension() {
+        if unsafe { addr_of!(orbita_probe_state).read_volatile() } == 2 {
+            unsafe { addr_of_mut!(orbita_probe_state).write_volatile(0); }
+        }
+    }
+
     /// Resume the fixture once and return its normal or fault exit result.
     ///
     /// # Safety

@@ -21,6 +21,12 @@ fn run_fixture() -> i32 {
     }
     let Ok(record) = core::str::from_utf8(&record) else { return 1 };
     orbita_sdk::println!("surface-pilot-v1:{record}");
+    // This is an opt-in diagnostic understood only by the test kernel
+    // while armed. Reuse the SDK's register and request-block convention.
+    let status = orbita_sdk::abi::call(0x1002, 0, 0, 0, 0);
+    if status == 0 {
+        orbita_sdk::println!("surface-live-pilot: guest resumed its original main");
+    }
     41
 }
 

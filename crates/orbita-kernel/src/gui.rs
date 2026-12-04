@@ -557,6 +557,8 @@ pub(crate) fn run(
     memory: String,
     #[cfg(feature = "resume-probe")]
     mut pilot_surface: Option<orbita_desktop::surface_boot_fixture::BootFixture>,
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    single_boot_cpu: bool,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
     splash_step(0.9, "Графика");
@@ -630,6 +632,17 @@ pub(crate) fn run(
     let mut last_display_check = now();
     #[cfg(feature = "resume-probe")]
     let mut pilot_first: Option<f64> = None;
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    let mut live_lease = if single_boot_cpu && gpu.is_none() {
+        // SAFETY: the desktop has exclusive access to this boot-local volume
+        // here, before processing input or calling its SystemPort.
+        crate::abi::surface_live::start(unsafe { &*k.fs }).map(|(lease, surface)| {
+            pilot_surface = Some(surface);
+            lease
+        })
+    } else {
+        None
+    };
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
@@ -654,21 +667,29 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text);
-        }
-        input.mods = keys.mods;
-        if let Some(t) = tablet.as_mut() {
-            let s = t.poll();
-            // Указатель — в логических пикселях интерфейса.
-            input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
-            input.buttons = MouseButtons(s.buttons);
-            input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
-        } else {
-            keyboard_pointer.apply(&mut input);
+        let accept_input = {
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            { live_lease.is_none() }
+            #[cfg(not(all(feature = "surface-live-probe", not(feature = "live-usb"))))]
+            { true }
+        };
+        if accept_input {
+            let mut budget = 64;
+            while budget > 0 {
+                let Some(sc) = poll_ps2_data() else { break };
+                budget -= 1;
+                keys.feed(sc, &mut input.keys, &mut input.text);
+            }
+            input.mods = keys.mods;
+            if let Some(t) = tablet.as_mut() {
+                let s = t.poll();
+                // Указатель — в логических пикселях интерфейса.
+                input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
+                input.buttons = MouseButtons(s.buttons);
+                input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+            } else {
+                keyboard_pointer.apply(&mut input);
+            }
         }
         input.fps = fps;
         input.cpu_ms = cpu_ms;
@@ -702,6 +723,11 @@ pub(crate) fn run(
                 if pilot_first.is_some_and(|first| now() - first >= 6.0)
                     && let Some(mut pilot) = pilot_surface.take()
                 {
+                    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+                    if let Some(mut lease) = live_lease.take() {
+                        let exit = lease.resume();
+                        println!("surface-live-pilot: host observed exit={exit:?}");
+                    }
                     removed_pilot = pilot.reclaim() == 1;
                     soft.force_full = true;
                 }
