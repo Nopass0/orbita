@@ -15,6 +15,7 @@
 #![no_std]
 #![warn(missing_docs)]
 
+pub mod display;
 pub mod encoder;
 pub mod renderer;
 pub mod shaders;

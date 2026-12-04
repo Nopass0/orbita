@@ -30,9 +30,8 @@
 //! exit 0
 //! ```
 //!
-//! The script interpreter accepts block headers such as `if test -f a; then`
-//! and `for name in a b; do` on one line, with the block body on subsequent
-//! lines. Loops and script nesting are bounded ([`MAX_LOOP_ITERATIONS`],
+//! The script interpreter accepts semicolon-separated bodies, such as
+//! `for name in a b; do echo "$name"; done`. Loops and script nesting are bounded ([`MAX_LOOP_ITERATIONS`],
 //! [`MAX_SCRIPT_DEPTH`]).
 
 use alloc::string::{String, ToString};
@@ -108,12 +107,12 @@ pub fn run_script<O: ShellOutput>(
         output.write_line("script: nesting too deep");
         return 1;
     }
-    let lines: Vec<String> = text.lines().map(str::trim).map(String::from).collect();
+    let lines = split_statements(text);
     let mut stack: Vec<Frame> = Vec::new();
     let mut index = 0usize;
 
     while index < lines.len() {
-        let line = lines[index].as_str();
+        let line = lines[index];
         if line.is_empty() || line.starts_with('#') {
             index += 1;
             continue;
@@ -339,7 +338,7 @@ pub fn run_script<O: ShellOutput>(
                             let mut collected = String::new();
                             let mut close = index + 1;
                             while close < lines.len() && lines[close] != "}" {
-                                collected.push_str(lines[close].as_str());
+                                collected.push_str(lines[close]);
                                 collected.push('\n');
                                 close += 1;
                             }
@@ -421,15 +420,58 @@ fn run_line_at<O: ShellOutput>(
     fs: &mut MemoryVolume,
     output: &mut O,
     host: &mut dyn ShellHost,
-    lines: &[String],
+    lines: &[&str],
     cond_index: usize,
     invert: bool,
 ) -> bool {
     // Returns "keep looping?": `until` inverts the condition.
-    let line = lines[cond_index].as_str();
+    let line = lines[cond_index];
     let (_, rest) = split_keyword(line);
     let cond_ok = run_cond(runtime, env, fs, output, host, rest);
     cond_ok != invert
+}
+
+fn split_statements(text: &str) -> Vec<&str> {
+    fn push_statement<'a>(lines: &mut Vec<&'a str>, statement: &'a str) {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            return;
+        }
+        if let Some((word @ ("do" | "then" | "else"), body)) = statement.split_once(char::is_whitespace) {
+            lines.push(word);
+            lines.push(body.trim());
+        } else {
+            lines.push(statement);
+        }
+    }
+
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if !line.contains(';') {
+            push_statement(&mut lines, line);
+            continue;
+        }
+        let Ok(offsets) = crate::parser::semicolon_offsets(line) else {
+            // The ordinary parser reports invalid quoting when executed.
+            push_statement(&mut lines, line);
+            continue;
+        };
+        let mut separators = offsets.into_iter().peekable();
+        let mut start = 0;
+        while let Some(offset) = separators.next() {
+            if separators.peek() == Some(&(offset + 1)) {
+                // A case terminator belongs to the preceding branch.
+                let _ = separators.next();
+                push_statement(&mut lines, &line[start..offset + 2]);
+                start = offset + 2;
+            } else {
+                push_statement(&mut lines, &line[start..offset]);
+                start = offset + 1;
+            }
+        }
+        push_statement(&mut lines, &line[start..]);
+    }
+    lines
 }
 
 /// Splits `keyword rest` when the line starts with a control keyword.
@@ -443,20 +485,6 @@ fn split_keyword(line: &str) -> (Option<&str>, &str) {
         "continue", "exit", "return", "case", "esac",
     ];
     if KEYWORDS.contains(&first) {
-        let trailer = match first {
-            "if" | "elif" => Some("then"),
-            "for" | "while" | "until" => Some("do"),
-            _ => None,
-        };
-        let rest = if let (Some(word), Some((head, tail))) = (trailer, rest.rsplit_once(';')) {
-            if tail.trim() == word && crate::parser::ends_with_keyword_separator(rest, word) {
-                head.trim_end()
-            } else {
-                rest
-            }
-        } else {
-            rest
-        };
         (Some(first), rest)
     } else {
         (None, line)
@@ -483,7 +511,7 @@ fn parse_for_head(env: &ShellEnvironment, rest: &str) -> (String, Vec<String>) {
 
 /// Finds the `done` matching a loop body that starts at `from`
 /// (nesting-aware forward scan over control keywords).
-fn find_matching_done(lines: &[String], from: usize) -> Option<usize> {
+fn find_matching_done(lines: &[&str], from: usize) -> Option<usize> {
     let mut depth = 1usize;
     for (offset, line) in lines.iter().enumerate().skip(from + 1) {
         let line = line.trim();
@@ -618,14 +646,23 @@ mod tests {
     }
 
     #[test]
-    fn header_trailers_are_supported_without_stripping_quoted_words() {
-        assert_eq!(split_keyword("if test -f a.txt; then"), (Some("if"), "test -f a.txt"));
-        assert_eq!(split_keyword("elif\ttest -d folder;then"), (Some("elif"), "test -d folder"));
-        assert_eq!(split_keyword("for x in a b; do"), (Some("for"), "x in a b"));
-        assert_eq!(split_keyword("while test 1 -lt 2; do"), (Some("while"), "test 1 -lt 2"));
-        assert_eq!(split_keyword("until test 2 -lt 1; do"), (Some("until"), "test 2 -lt 1"));
-        assert_eq!(split_keyword(r#"if test "a; then""#).1, r#"test "a; then""#);
-        assert_eq!(split_keyword(r"if test a\; then").1, r"test a\; then");
+    fn legacy_hello_script_runs_inline_loop() {
+        let (_, text, status) = fixture("echo \"Orbita shell\"\nfor i in 1 2 3; do echo \"step $i\"; done\n");
+        assert_eq!(status, 0);
+        assert_eq!(text, "Orbita shell\nstep 1\nstep 2\nstep 3\n");
+    }
+
+    #[test]
+    fn inline_compounds_respect_quoted_and_escaped_semicolons() {
+        let (_, text, status) = fixture(
+            r#"if test "two;words" = 'two;words'; then echo a\;b; else echo bad; fi; echo after"#,
+        );
+        assert_eq!(status, 0);
+        assert_eq!(text, "a;b\nafter\n");
+        assert_eq!(
+            split_statements("echo $(echo one; echo two); echo three # ; echo ignored"),
+            ["echo $(echo one; echo two)", "echo three # ; echo ignored"],
+        );
     }
 
     #[test]

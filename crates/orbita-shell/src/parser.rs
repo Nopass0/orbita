@@ -115,7 +115,7 @@ impl ShellParser {
                         _ => Connector::Or,
                     };
                 }
-                Token::Separator => {
+                Token::Separator(_) => {
                     finish_pipeline!();
                     pending_connector = Connector::Always;
                 }
@@ -146,7 +146,7 @@ enum Token {
     Pipe,
     AndAnd,
     OrOr,
-    Separator,
+    Separator(usize),
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -156,14 +156,14 @@ enum QuoteState {
     Double,
 }
 
-/// True when `input` ends in a real semicolon and an unquoted `keyword`.
-///
-/// Quoted/escaped semicolons stay part of their word. This lets the
-/// multiline interpreter accept e.g. `test -f x; then` as an if header.
-pub(crate) fn ends_with_keyword_separator(input: &str, keyword: &str) -> bool {
-    tokenize(input).ok().is_some_and(|tokens| {
-        matches!(tokens.as_slice(), [.., Token::Separator, Token::Word(word)]
-            if word.word == keyword && !word.quoted)
+// Keep source offsets so the multiline interpreter can split compound
+// statements without retokenizing quoted or escaped separators.
+pub(crate) fn semicolon_offsets(input: &str) -> Result<Vec<usize>, ParseError> {
+    tokenize(input).map(|tokens| {
+        tokens.into_iter().filter_map(|token| match token {
+            Token::Separator(offset) if input.as_bytes()[offset] == b';' => Some(offset),
+            _ => None,
+        }).collect()
     })
 }
 
@@ -174,9 +174,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let mut escaped = false;
     let mut quoted = false;
     let mut expand = false;
-    let mut chars = input.chars().peekable();
+    let mut chars = input.char_indices().peekable();
 
-    while let Some(ch) = chars.next() {
+    while let Some((offset, ch)) = chars.next() {
         if escaped {
             current.push(ch);
             escaped = false;
@@ -211,25 +211,25 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
         }
 
         match ch {
-            '$' if matches!(chars.clone().next(), Some('(')) => {
+            '$' if matches!(chars.peek(), Some((_, '('))) => {
                 // `$( … )` and `$(( … ))` stay ONE word (spaces, `<`, `>`
                 // inside belong to the expansion): consume through the
                 // balanced closing paren(s) into the current word.
                 current.push('$');
                 let _ = chars.next(); // '('
                 current.push('(');
-                if matches!(chars.peek(), Some('(')) {
+                if matches!(chars.peek(), Some((_, '('))) {
                     // Arithmetic: close on the matching `))`.
                     let _ = chars.next();
                     current.push('(');
                     let mut depth = 0i32;
                     let mut closed = false;
-                    while let Some(next) = chars.next() {
+                    while let Some((_, next)) = chars.next() {
                         match next {
                             '(' => depth += 1,
                             ')' => {
                                 if depth == 0 {
-                                    if matches!(chars.peek(), Some(')')) {
+                                    if matches!(chars.peek(), Some((_, ')'))) {
                                         let _ = chars.next();
                                         current.push_str("))");
                                         closed = true;
@@ -249,7 +249,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 } else {
                     // Command substitution: close on the balanced `)`.
                     let mut depth = 1i32;
-                    while let Some(next) = chars.next() {
+                    while let Some((_, next)) = chars.next() {
                         match next {
                             '(' => depth += 1,
                             ')' => {
@@ -281,11 +281,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             ' ' | '\t' | '\r' => flush_word(&mut tokens, &mut current, &mut quoted, &mut expand),
             '\n' | ';' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
-                tokens.push(Token::Separator);
+                tokens.push(Token::Separator(offset));
             }
             '|' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
-                if matches!(chars.peek(), Some('|')) {
+                if matches!(chars.peek(), Some((_, '|'))) {
                     let _ = chars.next();
                     tokens.push(Token::OrOr);
                 } else {
@@ -294,13 +294,13 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             }
             '&' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
-                if matches!(chars.peek(), Some('&')) {
+                if matches!(chars.peek(), Some((_, '&'))) {
                     let _ = chars.next();
                     tokens.push(Token::AndAnd);
                 } else {
                     // Single `&` (background) is not supported: treat it as
                     // a statement separator so scripts degrade sanely.
-                    tokens.push(Token::Separator);
+                    tokens.push(Token::Separator(offset));
                 }
             }
             '<' => {
@@ -309,7 +309,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
             }
             '>' => {
                 flush_word(&mut tokens, &mut current, &mut quoted, &mut expand);
-                if matches!(chars.peek(), Some('>')) {
+                if matches!(chars.peek(), Some((_, '>'))) {
                     let _ = chars.next();
                     tokens.push(Token::Redirect(RedirectKind::Append));
                 } else {
@@ -317,9 +317,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
                 }
             }
             '#' if current.is_empty() => {
-                for next in chars.by_ref() {
+                for (offset, next) in chars.by_ref() {
                     if next == '\n' {
-                        tokens.push(Token::Separator);
+                        tokens.push(Token::Separator(offset));
                         break;
                     }
                 }

@@ -40,6 +40,7 @@ use orbita_ui::input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
+use orbita_virgl::display::{ResizeRequest, fit_scanout};
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
 use crate::disk::{AhciSectorDisk, sync_ram_to_disk};
@@ -375,7 +376,10 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32, String)> {
         }
     }
     println!("Orbita OS: virgl capsets {:?}", capsets);
-    let (w, h) = gpu.display_info().ok().and_then(|v| v.first().copied()).unwrap_or((1280, 800));
+    let (w, h) = gpu.display_info().ok()
+        .and_then(|v| v.first().copied())
+        .and_then(|(w, h)| fit_scanout(w, h))
+        .unwrap_or((1280, 800));
     println!("Orbita OS: virgl display {}x{}", w, h);
     if let Err(e) = gpu.ctx_create(1, "orbita-ui") {
         println!("Orbita OS: virgl ctx_create failed: {e:?}");
@@ -593,24 +597,33 @@ pub(crate) fn run(
     let mut dhcp_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
+    let mut display_request = ResizeRequest::default();
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
 
-        // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
-        if now() - last_display_check > 0.25 {
-            last_display_check = now();
-            if let Some((dev, r)) = gpu.as_mut() {
+        if let Some((dev, r)) = gpu.as_mut() {
+            let time = now();
+            if time - last_display_check >= 0.05 {
+                last_display_check = time;
                 if dev.gpu.display_changed() {
-                    if let Some((w, h)) = dev.gpu.display_info().ok().and_then(|v| v.first().copied()) {
-                        match r.resize(dev, w, h) {
-                            Ok(()) => {
-                                println!("Orbita OS: display resized to {}x{}", w, h);
-                                width = w;
-                                height = h;
-                            }
-                            Err(e) => println!("Orbita OS: resize failed: {e}"),
+                    match dev.gpu.display_info() {
+                        Ok(displays) => display_request.update(
+                            displays.first().and_then(|&(w, h)| fit_scanout(w, h)),
+                            time,
+                        ),
+                        Err(error) => println!("Orbita OS: display query failed: {error:?}"),
+                    }
+                }
+            }
+            if let Some((w, h)) = display_request.take_ready(time) {
+                if (w, h) != r.size() {
+                    match r.resize(dev, w, h) {
+                        Ok(()) => {
+                            println!("Orbita OS: display resize requested {}x{}", w, h);
+                            (width, height) = r.size();
                         }
+                        Err(e) => println!("Orbita OS: resize failed: {e}"),
                     }
                 }
             }
@@ -648,6 +661,7 @@ pub(crate) fn run(
                     Ok(()) => true,
                     Err(e) => {
                         println!("Orbita OS: gpu frame error: {e}");
+                        (width, height) = r.size();
                         false
                     }
                 };

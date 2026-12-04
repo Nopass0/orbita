@@ -61,8 +61,13 @@ pub trait GpuDevice {
     fn set_scanout(&mut self, res: u32, w: u32, h: u32) -> Result<(), String>;
     /// Ставит в очередь показ ресурса на экране.
     fn present(&mut self, res: u32, w: u32, h: u32) -> Result<(), String>;
-    /// Ждёт исполнения всего поставленного.
+    /// Advances a regular frame. An asynchronous device may kick the queue.
     fn finish(&mut self) -> Result<(), String>;
+    /// Drains the queue and reports device errors before a target handoff or
+    /// releasing guest memory that has been attached as backing.
+    fn wait(&mut self) -> Result<(), String> {
+        self.finish()
+    }
 }
 
 /// Байт на вершину: 13 × vec4 float.
@@ -103,6 +108,9 @@ const H_VIEW_WALL: u32 = 33;
 const H_VIEW_CAP: u32 = 34;
 const H_VIEW_PYR: u32 = 35; // + 0..2
 const H_SAMP_LINEAR: u32 = 40;
+// Disjoint object handles allow preparing the candidate without touching
+// the framebuffer, surfaces and sampler views used by the visible scene.
+const TARGET_HANDLE_STEP: u32 = 64;
 
 struct Shelf {
     y: u32,
@@ -202,11 +210,69 @@ fn hash_f32s(h: &mut u64, vals: &[f32]) {
 
 /// Ресурсы, зависящие от размера экрана.
 struct Targets {
-    scene: u32,
+    scanout: Scanout,
     cap: u32,
     pyr: [u32; 3],
     wall_res: u32,
     wall: Vec<u32>,
+    wall_key: u32,
+    object_offset: u32,
+    objects_allocated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Scanout {
+    res: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Scanout {
+    fn set(self, dev: &mut dyn GpuDevice) -> Result<(), String> {
+        dev.set_scanout(self.res, self.w, self.h)
+    }
+
+    fn present(self, dev: &mut dyn GpuDevice) -> Result<(), String> {
+        dev.present(self.res, self.w, self.h)
+    }
+}
+
+impl Targets {
+    fn handle(&self, base: u32) -> u32 {
+        base + self.object_offset
+    }
+
+    /// Release objects before their resources. A failing unref leaves the
+    /// resource ID and its attached guest allocation available for retry.
+    fn release(&mut self, dev: &mut dyn GpuDevice) -> bool {
+        if self.objects_allocated {
+            let mut enc = Encoder::new();
+            enc.destroy_object(obj::SURFACE, self.handle(H_SURF_SCENE));
+            for i in 0..3 {
+                enc.destroy_object(obj::SURFACE, self.handle(H_SURF_PYR + i));
+                enc.destroy_object(obj::SAMPLER_VIEW, self.handle(H_VIEW_PYR + i));
+            }
+            enc.destroy_object(obj::SAMPLER_VIEW, self.handle(H_VIEW_CAP));
+            enc.destroy_object(obj::SAMPLER_VIEW, self.handle(H_VIEW_WALL));
+            if dev.submit(&enc.buf).and_then(|()| dev.wait()).is_err() {
+                return false;
+            }
+            self.objects_allocated = false;
+        }
+
+        let [p0, p1, p2] = &mut self.pyr;
+        let mut all_released = true;
+        for res in [&mut self.scanout.res, &mut self.cap, p0, p1, p2, &mut self.wall_res] {
+            if *res != 0 {
+                if dev.destroy_resource(*res).is_ok() {
+                    *res = 0;
+                } else {
+                    all_released = false;
+                }
+            }
+        }
+        all_released
+    }
 }
 
 /// Статистика последнего кадра.
@@ -236,14 +302,14 @@ pub struct GpuStats {
 
 /// Рендерер интерфейса на GPU через virgl.
 pub struct GpuRenderer {
-    w: u32,
-    h: u32,
-    res_scene: u32,
-    res_cap: u32,
-    /// Уровни пирамиды размытия (1/2, 1/4, 1/8) — держим id для диагностики.
-    #[allow(dead_code)]
-    res_pyr: [u32; 3],
-    res_wall: u32,
+    targets: Targets,
+    // Last confirmed handoff. While it differs from targets.scanout, the
+    // old resource stays alive and visible.
+    visible: Option<Scanout>,
+    retired: Vec<Targets>,
+    next_target_offset: u32,
+    scanout_uncertain: bool,
+    wait_after_error: bool,
     res_atlas: u32,
     res_sprites: u32,
     /// Пул вершинных буферов по 32 КиБ: каждая порция кадра — в свой буфер.
@@ -253,10 +319,8 @@ pub struct GpuRenderer {
     vbuf: Vec<u32>,
     ibuf: Vec<u32>,
     blit: Vec<f32>,
-    wall: Vec<u32>,
-    wall_key: u32,
     sprites: Sprites,
-    atlas_gen: u32,
+    atlas_gen: Option<u32>,
     enc: Encoder,
     insts: Vec<Instance>,
     /// Cached storage for one frame's ordered draw and capture ranges.
@@ -269,10 +333,6 @@ pub struct GpuRenderer {
     pub clock: Option<fn() -> f64>,
 }
 
-fn map_err(e: String) -> String {
-    e
-}
-
 impl GpuRenderer {
     /// Создаёт ресурсы и объекты состояния на GPU.
     ///
@@ -280,8 +340,18 @@ impl GpuRenderer {
     /// становится хранилищем текстуры атласа — без копий).
     pub fn new(dev: &mut dyn GpuDevice, w: u32, h: u32, atlas: &Atlas) -> Result<GpuRenderer, String> {
         let tex = |format, bind, w, h| ResourceDesc { target: 2, format, bind, width: w, height: h };
-        let t = Self::create_targets(dev, w, h)?;
-        let (res_scene, res_cap, res_pyr, res_wall, wall) = (t.scene, t.cap, t.pyr, t.wall_res, t.wall);
+        let mut retired = Vec::new();
+        let targets = match Self::create_targets(dev, w, h, 0, &mut retired) {
+            Ok(targets) => targets,
+            Err(error) => {
+                // A transport failure can leave attached guest memory on
+                // the device. This constructor has no owner to retry it.
+                if !retired.is_empty() {
+                    core::mem::forget(retired);
+                }
+                return Err(error);
+            }
+        };
         let res_atlas = dev.create_resource(tex(fmt::R8_UNORM, bind::SAMPLER_VIEW, ATLAS_SIZE, ATLAS_SIZE))?;
         let res_sprites = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, bind::SAMPLER_VIEW, SPRITE_ATLAS, SPRITE_ATLAS))?;
         let vbytes = MAX_INSTANCES * 4 * VERTEX_BYTES;
@@ -329,26 +399,21 @@ impl GpuRenderer {
         e.shader(H_FS_UI, SHADER_FRAGMENT, &shaders::ui_fragment());
         e.shader(H_VS_BLIT, SHADER_VERTEX, &shaders::blit_vertex());
         e.shader(H_FS_DOWN, SHADER_FRAGMENT, &shaders::downsample_fragment());
-        Self::encode_target_objects(&mut e, res_scene, res_cap, res_pyr, res_wall);
         e.sampler_view(H_VIEW_ATLAS, res_atlas, fmt::R8_UNORM);
         e.sampler_view(H_VIEW_SPRITES, res_sprites, fmt::B8G8R8A8_UNORM);
         e.sampler_state(H_SAMP_LINEAR, true);
         e.bind_object(obj::RASTERIZER, H_RAST);
         e.bind_object(obj::DSA, H_DSA);
-        e.framebuffer(H_SURF_SCENE);
-        e.viewport(w as f32, h as f32);
-        e.clear_color([0.12, 0.12, 0.12, 1.0]);
         dev.submit(&e.buf)?;
-        dev.finish().map_err(map_err)?;
-        dev.set_scanout(res_scene, w, h)?;
+        dev.wait()?;
 
         Ok(GpuRenderer {
-            w,
-            h,
-            res_scene,
-            res_cap,
-            res_pyr,
-            res_wall,
+            targets,
+            visible: None,
+            retired,
+            next_target_offset: TARGET_HANDLE_STEP,
+            scanout_uncertain: false,
+            wait_after_error: false,
             res_atlas,
             res_sprites,
             res_vbufs,
@@ -357,10 +422,8 @@ impl GpuRenderer {
             vbuf,
             ibuf,
             blit,
-            wall,
-            wall_key: 0,
             sprites,
-            atlas_gen: 0,
+            atlas_gen: None,
             enc: Encoder::new(),
             insts: Vec::new(),
             ranges: Vec::new(),
@@ -370,86 +433,136 @@ impl GpuRenderer {
         })
     }
 
-    /// Создаёт ресурсы, зависящие от размера экрана: сцену (scanout),
-    /// копию для стекла, пирамиду 1/2·1/4·1/8 и текстуру обоев.
-    fn create_targets(dev: &mut dyn GpuDevice, w: u32, h: u32) -> Result<Targets, String> {
+    /// Allocates a complete target set without disturbing the visible one.
+    fn create_targets(
+        dev: &mut dyn GpuDevice,
+        w: u32,
+        h: u32,
+        object_offset: u32,
+        retired: &mut Vec<Targets>,
+    ) -> Result<Targets, String> {
         let tex = |format, bind, w, h| ResourceDesc { target: 2, format, bind, width: w, height: h };
         let rt = bind::RENDER_TARGET | bind::SAMPLER_VIEW;
-        let scene = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt | bind::SCANOUT, w, h))?;
-        let cap = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, w, h))?;
-        let mut pyr = [0u32; 3];
-        for (i, r) in pyr.iter_mut().enumerate() {
-            let k = 2u32 << i;
-            *r = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, (w / k).max(1), (h / k).max(1)))?;
+        let pixels = w.checked_mul(h).filter(|&n| n != 0)
+            .ok_or_else(|| String::from("invalid VirGL target dimensions"))?;
+        let bytes = pixels.checked_mul(4)
+            .ok_or_else(|| String::from("VirGL target backing exceeds the device limit"))?;
+        let mut wall = Vec::new();
+        wall.try_reserve_exact(pixels as usize)
+            .map_err(|_| String::from("could not reserve VirGL wallpaper backing"))?;
+        wall.resize(pixels as usize, 0);
+        let mut t = Targets {
+            scanout: Scanout { res: 0, w, h },
+            cap: 0,
+            pyr: [0; 3],
+            wall_res: 0,
+            wall,
+            wall_key: 0,
+            object_offset,
+            objects_allocated: false,
+        };
+        let prepare = |dev: &mut dyn GpuDevice, t: &mut Targets| -> Result<(), String> {
+            t.scanout.res = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt | bind::SCANOUT, w, h))?;
+            t.cap = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, w, h))?;
+            for (i, resource) in t.pyr.iter_mut().enumerate() {
+                let scale = 2u32 << i;
+                *resource = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, (w / scale).max(1), (h / scale).max(1)))?;
+            }
+            t.wall_res = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, bind::SAMPLER_VIEW, w, h))?;
+            dev.attach_backing(t.wall_res, t.wall.as_ptr() as u64, bytes)?;
+            let mut e = Encoder::new();
+            e.surface(t.handle(H_SURF_SCENE), t.scanout.res, fmt::B8G8R8A8_UNORM);
+            for (i, &pyr) in t.pyr.iter().enumerate() {
+                e.surface(t.handle(H_SURF_PYR + i as u32), pyr, fmt::B8G8R8A8_UNORM);
+                e.sampler_view(t.handle(H_VIEW_PYR + i as u32), pyr, fmt::B8G8R8A8_UNORM);
+            }
+            e.sampler_view(t.handle(H_VIEW_WALL), t.wall_res, fmt::B8G8R8A8_UNORM);
+            e.sampler_view(t.handle(H_VIEW_CAP), t.cap, fmt::B8G8R8A8_UNORM);
+            // If a queued submit fails, the driver might already have
+            // created some objects. Release all of the handles on rollback.
+            t.objects_allocated = true;
+            dev.submit(&e.buf)?;
+            dev.wait()
+        };
+        if let Err(error) = prepare(dev, &mut t) {
+            if !t.release(dev) {
+                retired.push(t);
+            }
+            return Err(error);
         }
-        let wall_res = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, bind::SAMPLER_VIEW, w, h))?;
-        let wall = vec![0u32; (w * h) as usize];
-        dev.attach_backing(wall_res, wall.as_ptr() as u64, (wall.len() * 4) as u32)?;
-        Ok(Targets { scene, cap, pyr, wall_res, wall })
+        Ok(t)
     }
 
-    /// Поверхности и представления для ресурсов-целей.
-    fn encode_target_objects(e: &mut Encoder, scene: u32, cap: u32, pyr: [u32; 3], wall: u32) {
-        e.surface(H_SURF_SCENE, scene, fmt::B8G8R8A8_UNORM);
-        for i in 0..3 {
-            e.surface(H_SURF_PYR + i as u32, pyr[i], fmt::B8G8R8A8_UNORM);
-            e.sampler_view(H_VIEW_PYR + i as u32, pyr[i], fmt::B8G8R8A8_UNORM);
-        }
-        e.sampler_view(H_VIEW_WALL, wall, fmt::B8G8R8A8_UNORM);
-        e.sampler_view(H_VIEW_CAP, cap, fmt::B8G8R8A8_UNORM);
-    }
-
-    /// Меняет разрешение: пересоздаёт цели рендера и назначает новый scanout.
-    ///
-    /// Вызывается, когда окно QEMU (или монитор) сменило размер.
+    /// Prepares targets for a new display size. The existing scanout stays
+    /// installed until the first frame at the new size has finished rendering.
     pub fn resize(&mut self, dev: &mut dyn GpuDevice, w: u32, h: u32) -> Result<(), String> {
-        if (w, h) == (self.w, self.h) || w == 0 || h == 0 {
+        if (w, h) == self.size() || w == 0 || h == 0 {
             return Ok(());
         }
-        let t = Self::create_targets(dev, w, h)?;
-        let mut e = Encoder::new();
-        e.destroy_object(obj::SURFACE, H_SURF_SCENE);
-        for i in 0..3 {
-            e.destroy_object(obj::SURFACE, H_SURF_PYR + i);
-            e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_PYR + i);
+        if self.scanout_uncertain {
+            return Err(String::from("VirGL scanout handoff needs a successful frame before resizing again"));
         }
-        e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_WALL);
-        e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_CAP);
-        Self::encode_target_objects(&mut e, t.scene, t.cap, t.pyr, t.wall_res);
-        dev.submit(&e.buf)?;
-        dev.finish()?;
-        dev.set_scanout(t.scene, w, h)?;
-        for old in [self.res_scene, self.res_cap, self.res_pyr[0], self.res_pyr[1], self.res_pyr[2], self.res_wall] {
-            let _ = dev.destroy_resource(old);
+        self.release_retired(dev);
+        if self.retired.iter().any(|t| self.visible != Some(t.scanout)) {
+            return Err(String::from("VirGL resize resource cleanup failed"));
         }
-        self.res_scene = t.scene;
-        self.res_cap = t.cap;
-        self.res_pyr = t.pyr;
-        self.res_wall = t.wall_res;
-        self.wall = t.wall;
-        self.wall_key = 0;
-        self.w = w;
-        self.h = h;
+        let offset = self.next_target_offset;
+        self.next_target_offset = offset.checked_add(TARGET_HANDLE_STEP)
+            .ok_or_else(|| String::from("VirGL target handles exhausted"))?;
+        let t = Self::create_targets(dev, w, h, offset, &mut self.retired)?;
+        let old = core::mem::replace(&mut self.targets, t);
+        self.retired.push(old);
+        self.release_retired(dev);
         Ok(())
     }
 
-    /// Размер экрана.
+    /// Размер целей рендера. Отображаемый кадр может ещё иметь старый размер.
     pub fn size(&self) -> (u32, u32) {
-        (self.w, self.h)
+        let Scanout { w, h, .. } = self.targets.scanout;
+        (w, h)
+    }
+
+    fn release_retired(&mut self, dev: &mut dyn GpuDevice) {
+        if !self.scanout_uncertain {
+            self.retired.retain_mut(|t| self.visible == Some(t.scanout) || !t.release(dev));
+        }
+    }
+
+    fn handoff(&mut self, dev: &mut dyn GpuDevice) -> Result<(), String> {
+        // Keep the old framebuffer visible through render submission and
+        // fence completion, even when regular frames only kick the queue.
+        dev.wait()?;
+        let next = self.targets.scanout;
+        let result = next.set(dev).and_then(|()| next.present(dev)).and_then(|()| dev.wait());
+        if let Err(error) = result {
+            // A failed flip may already have reached the host. Reinstall the
+            // previous scanout and retain both backing allocations on error.
+            self.scanout_uncertain = match self.visible {
+                Some(old) => old.set(dev).and_then(|()| old.present(dev)).and_then(|()| dev.wait()).is_err(),
+                None => true,
+            };
+            return Err(error);
+        }
+        self.visible = Some(next);
+        self.scanout_uncertain = false;
+        self.release_retired(dev);
+        Ok(())
     }
 
     /// Состояние для отрисовки примитивов интерфейса в сцену.
     fn ui_state(&mut self) {
-        let (w, h) = (self.w as f32, self.h as f32);
+        let (width, height) = self.size();
+        let (w, h) = (width as f32, height as f32);
+        let t = &self.targets;
         let e = &mut self.enc;
-        e.framebuffer(H_SURF_SCENE);
+        e.framebuffer(t.handle(H_SURF_SCENE));
         e.viewport(w, h);
         e.bind_object(obj::BLEND, H_BLEND);
         e.bind_object(obj::VERTEX_ELEMENTS, H_VE_UI);
         e.bind_shader(H_VS_UI, SHADER_VERTEX);
         e.bind_shader(H_FS_UI, SHADER_FRAGMENT);
         e.index_buffer(self.res_ibuf);
-        e.set_sampler_views(SHADER_FRAGMENT, 0, &[H_VIEW_ATLAS, H_VIEW_SPRITES, H_VIEW_PYR + 2, H_VIEW_WALL]);
+        e.set_sampler_views(SHADER_FRAGMENT, 0, &[H_VIEW_ATLAS, H_VIEW_SPRITES, t.handle(H_VIEW_PYR + 2), t.handle(H_VIEW_WALL)]);
         e.bind_sampler_states(SHADER_FRAGMENT, 0, &[H_SAMP_LINEAR; 4]);
         e.constants(SHADER_VERTEX, &[2.0 / w, 2.0 / h, -1.0, -1.0]);
         e.constants(SHADER_FRAGMENT, &[1.0 / w, 1.0 / h, 8.0 / w, 8.0 / h]);
@@ -457,26 +570,27 @@ impl GpuRenderer {
 
     /// Снимок сцены и пирамида размытия 1/2 → 1/4 → 1/8.
     fn capture(&mut self) {
-        let (w, h) = (self.w, self.h);
+        let (w, h) = self.size();
+        let t = &self.targets;
         let e = &mut self.enc;
-        e.copy_region(self.res_cap, 0, 0, self.res_scene, 0, 0, w, h);
+        e.copy_region(t.cap, 0, 0, t.scanout.res, 0, 0, w, h);
         e.bind_object(obj::BLEND, H_BLEND_COPY);
         e.bind_object(obj::VERTEX_ELEMENTS, H_VE_BLIT);
         e.bind_shader(H_VS_BLIT, SHADER_VERTEX);
         e.bind_shader(H_FS_DOWN, SHADER_FRAGMENT);
         e.vertex_buffer(16, 0, self.res_blit);
         e.bind_sampler_states(SHADER_FRAGMENT, 0, &[H_SAMP_LINEAR]);
-        let mut src_view = H_VIEW_CAP;
+        let mut src_view = t.handle(H_VIEW_CAP);
         let (mut sw, mut sh) = (w, h);
         for i in 0..3u32 {
             let k = 2u32 << i;
             let (dw, dh) = ((w / k).max(1), (h / k).max(1));
-            e.framebuffer(H_SURF_PYR + i);
+            e.framebuffer(t.handle(H_SURF_PYR + i));
             e.viewport(dw as f32, dh as f32);
             e.set_sampler_views(SHADER_FRAGMENT, 0, &[src_view]);
             e.constants(SHADER_FRAGMENT, &[1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0]);
             e.draw(0, 6, false);
-            src_view = H_VIEW_PYR + i;
+            src_view = t.handle(H_VIEW_PYR + i);
             sw = dw;
             sh = dh;
         }
@@ -591,21 +705,39 @@ impl GpuRenderer {
     ///
     /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
     pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
+        if self.wait_after_error {
+            // The previous attempt may still be reading attached guest
+            // memory. Wait before touching the wallpaper or atlas again.
+            dev.wait()?;
+            self.wait_after_error = false;
+        }
+        let result = self.render_frame(dev, frame, atlas);
+        if result.is_err() {
+            self.wait_after_error = true;
+            self.targets.wall_key = 0;
+            self.atlas_gen = None;
+            self.sprites.mark(0, 0, SPRITE_ATLAS, SPRITE_ATLAS);
+        }
+        result
+    }
+
+    fn render_frame(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
         self.stats = GpuStats::default();
         let clk = self.clock;
         let t = || clk.map(|f| f()).unwrap_or(0.0);
         let t_wall = t();
-        let full = [0.0, 0.0, self.w as f32, self.h as f32];
+        let (w, h) = self.size();
+        let full = [0.0, 0.0, w as f32, h as f32];
 
         // 1. Статичный пакет (обои) → текстура, только при смене ключа.
         let mut skip: Option<(usize, usize)> = None;
         for b in &frame.batches {
             if b.cache_key != 0 {
                 skip = Some((b.start as usize, b.end as usize));
-                if b.cache_key != self.wall_key {
-                    rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.wall, self.w, self.h);
-                    dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4)?;
-                    self.wall_key = b.cache_key;
+                if b.cache_key != self.targets.wall_key {
+                    rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.targets.wall, w, h);
+                    dev.upload(self.targets.wall_res, 0, 0, w, h, 0, w * 4)?;
+                    self.targets.wall_key = b.cache_key;
                 }
                 break;
             }
@@ -613,10 +745,10 @@ impl GpuRenderer {
         self.stats.wall_ms = ((t() - t_wall) * 1000.0) as f32;
 
         // 2. Атлас глифов: только грязная область.
-        let gen_changed = atlas.generation != self.atlas_gen;
+        let gen_changed = Some(atlas.generation) != self.atlas_gen;
         let dirty = atlas.take_dirty();
         if gen_changed {
-            self.atlas_gen = atlas.generation;
+            self.atlas_gen = Some(atlas.generation);
             dev.upload(self.res_atlas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, ATLAS_SIZE)?;
         } else if let Some(d) = dirty {
             dev.upload(self.res_atlas, d[0], d[1], d[2] - d[0], d[3] - d[1], (d[1] * ATLAS_SIZE + d[0]) as u64, ATLAS_SIZE)?;
@@ -635,7 +767,7 @@ impl GpuRenderer {
                 img.uv = [0.0, 0.0, 1.0, 1.0];
                 img.color0 = [1.0; 4];
                 img.params[0] = 6.0;
-                img.clip = [0.0, 0.0, self.w as f32, self.h as f32];
+                img.clip = full;
                 img.extra[1] = 1.0;
                 insts.push(img);
             } else {
@@ -705,11 +837,15 @@ impl GpuRenderer {
         let t_sub = t();
         self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
         dev.submit(&self.enc.buf)?;
-        dev.present(self.res_scene, self.w, self.h)?;
-        let _ = (&self.ibuf, &self.blit, self.res_cap);
+        let scanout = self.targets.scanout;
+        let handoff = self.visible != Some(scanout) || self.scanout_uncertain;
+        if !handoff {
+            scanout.present(dev)?;
+        }
+        let _ = (&self.ibuf, &self.blit);
         let t_finish = t();
         self.stats.queue_ms = ((t_finish - t_sub) * 1000.0) as f32;
-        let r = dev.finish();
+        let r = if handoff { self.handoff(dev) } else { dev.finish() };
         let finished = t();
         self.stats.finish_ms = ((finished - t_finish) * 1000.0) as f32;
         self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
