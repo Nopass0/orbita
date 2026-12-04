@@ -31,7 +31,7 @@ result=0
 timeout 240 python3 "$here/gui-smoke.py" --serial "$out/serial.log" --output "$out/gui" --backend software --capture-terminal --live-app --qemu \
   "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-768M}" -smp 4 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd" \
-  -device qemu-xhci,id=xhci -drive "file=$image,format=raw,if=none,readonly=on,id=live" \
+  -device qemu-xhci,id=xhci -device usb-ehci,id=ehci -drive "file=$image,format=raw,if=none,readonly=on,id=live" \
   -device usb-storage,bus=xhci.0,drive=live,bootindex=1 \
   -drive "file=$out/internal-sata.raw,format=raw,if=none,id=sata" -device ide-hd,drive=sata,bus=ide.0 \
   -drive "file=$out/internal-nvme.raw,format=raw,if=none,id=nv" -device nvme,drive=nv,serial=orbita-guard \
@@ -39,6 +39,10 @@ timeout 240 python3 "$here/gui-smoke.py" --serial "$out/serial.log" --output "$o
   -boot strict=on -no-reboot || result=$?
 (cd "$out" && sha256sum -c before.sha256) || result=1
 grep -aFq 'Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)' "$out/serial.log" || result=1
+# Assert exactly one xHCI observation with the separate EHCI present.
+[[ $(grep -acF '  pci xhci ' "$out/serial.log" || true) == 1 ]] || result=1
+grep -aEq 'pci xhci [0-9a-f:]+\.[0-7] 1b36:000d mmio64 BAR0=0x[1-9a-f][0-9a-f]* \(inventory only\)' "$out/serial.log" || result=1
+[[ $(grep -acF 'class=usb-controller (0c:03)' "$out/serial.log" || true) == 2 ]] || result=1
 if grep -aEi 'driver ahci-storage bound|orbitafs medium=|vfs sync wrote|PANIC:|Exception Type' "$out/serial.log"; then
   echo "Unexpected physical storage access or crash" >&2
   result=1

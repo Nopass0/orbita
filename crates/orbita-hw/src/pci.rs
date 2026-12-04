@@ -4,6 +4,9 @@ use core::fmt::Write;
 
 use orbita_arch_x86_64::io::Port;
 
+mod xhci;
+pub use xhci::{XhciPciProbe, is_xhci_class, probe_xhci_pci};
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct PciVendorId(pub u16);
 
