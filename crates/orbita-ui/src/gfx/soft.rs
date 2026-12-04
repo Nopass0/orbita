@@ -235,6 +235,54 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
     v
 }
 
+/// Four blur taps shared by a physical row of a software shadow.
+///
+/// The Y-dependent Gaussian and horizontal extent are independent of X.
+/// Retaining them for one row leaves the original arithmetic per pixel
+/// unchanged and allocates no per-window storage.
+struct ShadowRow {
+    center_x: f32,
+    erf_scale: f32,
+    step: f32,
+    taps: [(f32, f32); 4],
+}
+
+impl ShadowRow {
+    /// Prepares the Y taps for pixel coordinate `py`, the device rectangle
+    /// `shape`, rounded `corner` and a positive `sigma` in pixels.
+    fn new(py: f32, shape: [f32; 4], corner: f32, sigma: f32) -> Self {
+        let hx = shape[2] * 0.5;
+        let hy = shape[3] * 0.5;
+        let y = py - (shape[1] + hy);
+        let corner = math::min(corner, math::min(hx, hy));
+        let start = math::clamp(-3.0 * sigma, y - hy, y + hy);
+        let end = math::clamp(3.0 * sigma, y - hy, y + hy);
+        let step = (end - start) / 4.0;
+        let mut yy = start + step * 0.5;
+        let taps = core::array::from_fn(|_| {
+            let delta = math::min(hy - corner - math::abs(y - yy), 0.0);
+            let curved = hx - corner + math::sqrt(math::max(0.0, corner * corner - delta * delta));
+            let gaussian_y = gaussian(yy, sigma);
+            yy += step;
+            (curved, gaussian_y)
+        });
+        Self { center_x: shape[0] + hx, erf_scale: 0.707_106_77 / sigma, step, taps }
+    }
+
+    /// Returns the same coverage as `shadow_density` for pixel center `px`.
+    #[inline]
+    fn sample(&self, px: f32) -> f32 {
+        let x = px - self.center_x;
+        let mut density = 0.0;
+        for &(curved, gaussian_y) in &self.taps {
+            let a = 0.5 + 0.5 * erf2((x - curved) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + curved) * self.erf_scale);
+            density += (b - a) * gaussian_y * self.step;
+        }
+        density
+    }
+}
+
 /// Расстояние от точки до отрезка.
 ///
 /// `px: f32` и `py: f32` — координаты точки; `s: [f32; 4]` задаёт
@@ -1101,6 +1149,32 @@ fn draw_instance(
         }
         return;
     }
+    if kind == Kind::Shadow as u32 {
+        let color = Px::premul(inst.color0);
+        if color.a <= 0.0 {
+            return;
+        }
+        let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
+        let sigma = math::max(inst.params[3], 0.5);
+        let el = inst.grad0;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let line = ShadowRow::new(py, inst.uv, corner, sigma);
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let px = x as f32 + 0.5;
+                let clip = clip_coverage(inst, px, py);
+                let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+                if clip <= 0.0 || mask == 0.0 {
+                    continue;
+                }
+                let src = color.scale(line.sample(px) * mask).scale(clip);
+                if src.a > 0.0005 {
+                    *dst = pack(src.over(unpack(*dst)));
+                }
+            }
+        }
+        return;
+    }
     // Быстрый путь: сплошной прямоугольник без скругления, рамки и отсечения.
     let simple_rect = kind == Kind::Rect as u32
         && inst.grad0[0] == 0.0
@@ -1341,6 +1415,55 @@ mod tests {
             }
         }
         assert!(counts.iter().all(|&n| n > 0), "need inside, edge and exterior coverage");
+    }
+
+    #[test]
+    fn row_shadow_reuses_only_bit_identical_vertical_terms() {
+        for (shape, corner, sigma) in [
+            ([12.25, 14.75, 43.0, 39.0], 8.0, 4.0),
+            ([23.75, 8.5, 29.25, 42.75], 14.0, 11.0),
+            ([9.0, 9.0, 21.0, 18.0], 0.0, 0.5),
+        ] {
+            for yi in 0..80 {
+                let y = yi as f32 + 0.5;
+                let row = ShadowRow::new(y, shape, corner, sigma);
+                for xi in 0..96 {
+                    let x = xi as f32 + 0.5;
+                    assert_eq!(row.sample(x).to_bits(),
+                        shadow_density(x, y, shape, corner, sigma).to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scanline_shadow_matches_reference_blending_under_cutout_and_rounded_clip() {
+        let mut painter = Painter::new();
+        painter.begin_frame(96, 80, 1.0, Color::BLACK);
+        painter.shadow(Rect::new(20.25, 18.75, 54.0, 38.0), Radii::all(8.0),
+            crate::gfx::Shadow::new(0.0, 3.0, 12.0, -2.0, Color::hex(0x204060a0)));
+        painter.end_frame();
+        let mut inst = painter.frame().instances[0];
+        inst.clip = [8.0, 9.0, 89.0, 71.0];
+        inst.extra[0] = 7.0;
+        let area = snap_out(inst_bounds(&inst));
+        let backdrop = |_, _| Px::default();
+        let bg = 0xff18_3274;
+        let mut out = vec![bg; 96 * 80];
+        draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut out, 96,
+            &backdrop, &mut Vec::new());
+        let mut changed = 0;
+        for (i, &pixel) in out.iter().enumerate() {
+            let x = (i % 96) as f32 + 0.5;
+            let y = (i / 96) as f32 + 0.5;
+            let src = shade(&inst, &[], &painter.fonts.atlas, x, y, &backdrop)
+                .scale(clip_coverage(&inst, x, y));
+            let expected = if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() || src.a <= 0.0005 { bg }
+                else { pack(src.over(unpack(bg))) };
+            assert_eq!(pixel, expected, "bit difference at {x}, {y}");
+            changed += usize::from(pixel != bg);
+        }
+        assert!(changed > 16);
     }
 
     #[test]
