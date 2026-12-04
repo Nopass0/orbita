@@ -194,6 +194,47 @@ def workspace_flow(args, capture, send, observe):
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
 
 
+def calculator_window_flow(args, capture, send):
+    """Drive the real calculator, paste the result in a terminal and verify disk bytes."""
+    special = {
+        " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
+        "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
+        ">": ("shift", "dot"), "/": ("slash",), ".": ("dot",),
+    }
+
+    def type_text(text):
+        for ch in text:
+            send(*special.get(ch, (ch,)), hold=155)
+            time.sleep(0.25)
+
+    type_text("open calculator")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    wait_for_gui_cycles(args.serial)
+    type_text("-(3+4)*2")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    wait_for_gui_cycles(args.serial)
+    capture("workspace-calculator")
+    send("ctrl", "c")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ctrl", "w")
+    wait_for_gui_cycles(args.serial)
+    before = disk_sync_count(args.serial)
+    type_text("echo calc:")
+    send("ctrl", "v")
+    wait_for_gui_cycles(args.serial, count=1)
+    type_text(" > /home/user/calc-proof.txt")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    try:
+        wait_for_disk_sync(args.serial, before)
+    finally:
+        capture("workspace-calculator-proof")
+    subprocess.run([args.workspace_verifier, "verify-calculator", args.workspace_disk], check=True)
+    return True
+
+
 def live_app_flow(args, capture, send):
     """Run the calculator and signed filesystem fixture in the live terminal."""
     def command(line):
@@ -240,12 +281,15 @@ def main():
                         help="open the terminal with Ctrl+Alt+T and capture it")
     parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
+    parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
     if args.live_app and not args.capture_terminal:
         parser.error("--live-app requires --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
+    if args.workspace_calculator and args.workspace_disk is None:
+        parser.error("--workspace-calculator requires the workspace disk and verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
     try:
@@ -285,6 +329,8 @@ def main():
         time.sleep(1.6)
         if args.workspace_disk is not None:
             result = workspace_flow(args, capture, send, observe)
+            if args.workspace_calculator:
+                result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
             (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result))
             return

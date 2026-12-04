@@ -8,6 +8,7 @@ edition = "2024"
 [dependencies]
 orbita-sdk = { path = "../../crates/orbita-sdk" }
 orbita-abi = { path = "../../crates/orbita-abi" }
+orbita-calc = { path = "../../crates/orbita-calc" }
 
 [profile.release]
 panic = "abort"

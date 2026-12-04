@@ -376,7 +376,7 @@ fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: b
 pub fn dock(d: &mut Desktop) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
-    let n = AppKind::ALL.len() as f32;
+    let n = AppKind::DOCK.len() as f32;
     let item = 44.0;
     let gap = 10.0;
     let w = n * item + (n - 1.0) * gap + 28.0;
@@ -407,7 +407,7 @@ pub fn dock(d: &mut Desktop) {
     let mx = d.ui.mouse.x;
     let over = d.ui.hovering(r.inset(-4.0));
     let mut x = r.x + 14.0;
-    for (i, kind) in AppKind::ALL.iter().copied().enumerate() {
+    for (i, kind) in AppKind::DOCK.iter().copied().enumerate() {
         let cell = Rect::new(x, r.y + 10.0, item, item);
         let key = id2(id("dock"), i as u64);
         let resp = d.ui.interact(key, cell);
@@ -479,13 +479,14 @@ struct LaunchEntry {
     style: u8,
 }
 
-const LAUNCH: [LaunchEntry; 12] = [
+const LAUNCH: [LaunchEntry; 13] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal, style: 2 },
     LaunchEntry { title: "Монитор", kind: AppKind::Monitor, arg: None, glyph: Icon::IDisplay, style: 3 },
     LaunchEntry { title: "Настройки", kind: AppKind::Settings, arg: None, glyph: Icon::ITune, style: 4 },
     LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode, style: 5 },
+    LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus, style: 6 },
     LaunchEntry { title: "Фото", kind: AppKind::Files, arg: Some("/home/user/Изображения"), glyph: Icon::IImage, style: 6 },
     LaunchEntry { title: "Архивы", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IArchive, style: 1 },
     LaunchEntry { title: "Сеть", kind: AppKind::Settings, arg: Some("network"), glyph: Icon::IWifi, style: 1 },
@@ -593,7 +594,7 @@ pub fn launcher(d: &mut Desktop) {
         launched = first;
     }
     // Индикатор страниц.
-    let py = gy + 2.0 * cell_h + 24.0;
+    let py = gy + shown.div_ceil(cols).max(2) as f32 * cell_h + 24.0;
     for i in 0..3 {
         let w = if i == 0 { 18.0 } else { 6.0 };
         let x = screen.w * 0.5 - 22.0 + i as f32 * 14.0 + if i > 0 { 12.0 } else { 0.0 };

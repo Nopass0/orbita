@@ -1,0 +1,73 @@
+//! Built-in calculator window using the same engine as the native SDK package.
+
+mod state;
+
+use self::state::State;
+use super::AppCx;
+use crate::geom::Rect;
+use crate::gfx::Paint;
+use crate::tokens::{radius, text};
+use crate::ui::{ButtonKind, ButtonSize, id2};
+
+const KEYS: [&str; 20] = [
+    "C", "(", ")", "⌫", "7", "8", "9", "/", "4", "5", "6", "*",
+    "1", "2", "3", "-", "0", "Копия", "=", "+",
+];
+
+/// Standard-mode desktop calculator. Arithmetic stays in `orbita_calc`.
+#[derive(Default)]
+pub struct CalculatorApp {
+    state: State,
+}
+
+impl CalculatorApp {
+    /// Renders an adaptive keypad in the supplied window body.
+    ///
+    /// `cx: &mut AppCx` provides focus, input, painter, and the desktop clipboard;
+    /// `body: Rect` is the window's logical content area. Returns `()` after
+    /// updating this frame and the bounded expression, if edited. Keyboard
+    /// commands are accepted only while focused and no popup owns input.
+    /// Example: Enter in the focused window submits the current expression.
+    pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        let scope = cx.id("calculator");
+        let ui = &mut cx.ui;
+        if cx.focused && !ui.keys_taken && ui.popup.is_none() {
+            self.state.keyboard(&ui.input, &mut ui.clipboard);
+            ui.keys_taken = true;
+        }
+
+        let t = ui.theme;
+        let content = body.inset(12.0);
+        if content.w < 128.0 || content.h < 130.0 {
+            return;
+        }
+        let header = (content.h * 0.24).clamp(44.0, 88.0);
+        let (display, keypad) = content.split_top(header + 8.0);
+        let display = Rect::new(display.x, display.y, display.w, header);
+        ui.p.rect(display, radius::MD, Paint::Solid(t.glass_fill_strong));
+        let expression = self.state.expression();
+        // Keep the most recently typed characters visible; input is ASCII.
+        let limit = ((display.w - 16.0) / 9.0).max(1.0) as usize;
+        let tail = &expression[expression.len().saturating_sub(limit)..];
+        ui.p.text_in(Rect::new(display.x + 8.0, display.y + 4.0, display.w - 16.0, 18.0),
+            &text::MONO_SM, if tail.is_empty() { "0" } else { tail }, t.ink_muted, 1.0);
+        let (value, failed) = self.state.display();
+        ui.p.text_in(Rect::new(display.x + 8.0, display.bottom() - 28.0, display.w - 16.0, 24.0),
+            if failed { &text::LABEL_SM } else { &text::TITLE_LG }, value,
+            if failed { t.danger } else { t.ink }, 1.0);
+
+        let gap = 5.0;
+        let w = (keypad.w - 3.0 * gap) / 4.0;
+        let h = (keypad.h - 4.0 * gap) / 5.0;
+        for (i, &key) in KEYS.iter().enumerate() {
+            let r = Rect::new(keypad.x + (i % 4) as f32 * (w + gap),
+                keypad.y + (i / 4) as f32 * (h + gap), w, h);
+            let kind = if key == "=" { ButtonKind::Primary } else { ButtonKind::Neutral };
+            let size = if h < 38.0 || w < 64.0 { ButtonSize::Sm } else { ButtonSize::Md };
+            let label = if key == "⌫" { "Стер." } else { key };
+            if ui.button(id2(scope, i as u64), r, label, kind, size, None).clicked {
+                self.state.activate(key, &mut ui.clipboard);
+            }
+        }
+    }
+}

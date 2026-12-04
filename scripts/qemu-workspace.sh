@@ -26,7 +26,13 @@ fi
 cp "$vars" "$out/vars.fd"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
-timeout 240 python3 "$repo/scripts/gui-smoke.py" \
+args=()
+limit=240
+if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
+  args+=(--workspace-calculator)
+  limit=360
+fi
+timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
   --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 \
   -drive "file=$disk,format=raw,if=none,id=orbitadisk" \
