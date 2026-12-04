@@ -23,6 +23,20 @@
 </tr>
 </table>
 
+<table>
+<tr>
+<td width="50%"><img src="docs/media/qemu-wallpaper-alpine.webp" alt="Альпийское озеро как PNG-обои в Orbita" width="100%"></td>
+<td width="50%"><img src="docs/media/qemu-wallpaper-rainforest.webp" alt="Лесная река как PNG-обои в Orbita" width="100%"></td>
+</tr>
+<tr>
+<td><strong>Альпийское озеро</strong></td>
+<td><strong>Лесная река</strong></td>
+</tr>
+</table>
+
+[Живая миниатюра окна в доке](docs/screenshots.md#11-док) ·
+[Скруглённая карточка «Монитора» в VirGL](docs/screenshots.md#12-скруглённые-тени-в-virgl)
+
 <details>
 <summary>Терминал, открытый из работающего рабочего стола</summary>
 
@@ -48,7 +62,7 @@
 запуск бинарников Windows/Linux; остальные архитектуры; полноценное
 распределение работы между ядрами (дополнительные CPU запускаются
 экспериментально); отдельный серверный профиль без GOP/GUI; стандартную
-библиотеку Rust `std` для приложений Orbita. Запуск QEMU с
+библиотеку Rust `std` для приложений Orbita. [Serde + Postcard](docs/rust-crate-ports.md) проверены отдельно в режиме `no_std + alloc`. Запуск QEMU с
 `-display none` скрывает окно хоста, а не отключает GUI гостя.
 
 ## Быстрый запуск

@@ -1032,7 +1032,13 @@ fn command_path_dispatch(
     None
 }
 
-/// Names of the shell builtins, as used by `which` and terminal completion.
+/// Returns the static names recognized by `which` and `type`.
+///
+/// Interactive front ends can query this without executing a command:
+///
+/// ```
+/// assert!(orbita_shell::builtin_command_names().contains(&"pwd"));
+/// ```
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",

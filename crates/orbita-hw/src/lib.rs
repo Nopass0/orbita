@@ -37,7 +37,7 @@ pub use irq::{
 };
 pub use pci::{enable_bus_master, read_config_u8, read_config_u32, write_config_u32, VirtioDeviceType,
     PciAddress, PciBar, PciBarKind, PciClassCode, PciDevice, PciDeviceId, PciInventory,
-    PciVendorId,
+    PciVendorId, XhciPciProbe, is_xhci_class, probe_xhci_pci,
 };
 pub use ps2::{
     Ps2Status, initialize_keyboard, poll_data as poll_ps2_data, probe_controller as probe_ps2_controller,

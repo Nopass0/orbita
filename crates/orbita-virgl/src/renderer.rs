@@ -794,7 +794,7 @@ impl GpuRenderer {
         }
 
         let t_encode = t();
-        // 4. Вершины: 4 угла на примитив (квад расширен на 1px под сглаживание).
+        // 4. Четыре угла на примитив; спрайты используют уже сглаженный растр.
         let n = self.insts.len();
         let off = n * QUAD_WORDS;
         for (inst, quad) in self.insts.iter().zip(self.vbuf[..off].chunks_exact_mut(QUAD_WORDS)) {
@@ -869,7 +869,10 @@ fn pack_quad(inst: &Instance, quad: &mut [u32]) {
         *slot = value.to_bits();
     }
     let [x, y, w, h] = inst.rect;
-    let (x0, y0, x1, y1) = (x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0);
+    // Path sprites already bake antialiasing and include a transparent
+    // one-pixel border. Expanding their quad sampled unrelated atlas entries.
+    let pad = if inst.params[0] == Kind::Path as u32 as f32 { 0.0 } else { 1.0 };
+    let (x0, y0, x1, y1) = (x - pad, y - pad, x + w + pad, y + h + pad);
     pack_position(&mut first[..POSITION_WORDS], x0, y0);
     for (vertex, (cx, cy)) in rest.chunks_exact_mut(VERTEX_WORDS).zip([(x1, y0), (x0, y1), (x1, y1)]) {
         vertex[POSITION_WORDS..].copy_from_slice(&first[POSITION_WORDS..]);
@@ -941,6 +944,23 @@ mod tests {
         fn finish(&mut self) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn baked_sprite_quad_does_not_expose_atlas_neighbors_and_vector_quads_keep_padding() {
+        let bounds = |kind: Kind| {
+            let mut inst = Instance::default();
+            inst.rect = [5.25, 7.75, 8.0, 11.0];
+            inst.params[0] = kind as u32 as f32;
+            let mut quad = [0; QUAD_WORDS];
+            pack_quad(&inst, &mut quad);
+            core::array::from_fn::<_, 4, _>(|i| [
+                f32::from_bits(quad[i * VERTEX_WORDS]),
+                f32::from_bits(quad[i * VERTEX_WORDS + 1]),
+            ])
+        };
+        assert_eq!(bounds(Kind::Path), [[5.25, 7.75], [13.25, 7.75], [5.25, 18.75], [13.25, 18.75]]);
+        assert_eq!(bounds(Kind::Rect), [[4.25, 6.75], [14.25, 6.75], [4.25, 19.75], [14.25, 19.75]]);
     }
 
     #[test]

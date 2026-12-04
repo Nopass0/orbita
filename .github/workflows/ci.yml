@@ -143,7 +143,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 3"
+          check "pkg delivery staged 4"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="
@@ -172,6 +172,8 @@ jobs:
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
           check "autorun3 calculator exit=0 ring3"
+          check "serde postcard smoke: owned unicode round-trip and input validation passed"
+          check "autorun3 serde-smoke exit=0 ring3"
           check "fault-kill ok=true"
           BOOTS=$(grep -ac "UEFI entry reached" smoke.log || true)
           if [ "$BOOTS" -ne 1 ]; then echo "BOOT CYCLES: $BOOTS (expected 1)"; exit 1; fi
@@ -198,6 +200,7 @@ jobs:
             target/gui-workflow/workspace-script.ppm
             target/gui-workflow/workspace-terminal-history.ppm
             target/gui-workflow/workspace-terminal-search.ppm
+            target/gui-workflow/workspace-terminal-tab.ppm
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json

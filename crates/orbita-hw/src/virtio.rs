@@ -81,6 +81,7 @@ pub struct VirtioPci {
     notify_mult: u32,
     isr: *mut u8,
     device: *mut u8,
+    device_len: u32,
 }
 
 // Устройство используется из одного потока ядра.
@@ -106,6 +107,7 @@ impl VirtioPci {
         let mut notify_mult = 0;
         let mut isr = None;
         let mut device = None;
+        let mut device_len = 0;
         // Обходим список capabilities сами: их может быть больше, чем
         // запоминает инвентаризация PCI.
         let mut off = read_config_u8(a, 0x34) & !3;
@@ -127,7 +129,11 @@ impl VirtioPci {
                             notify_mult = read_config_u32(a, off + 16);
                         }
                         CAP_ISR if isr.is_none() => isr = Some(ptr),
-                        CAP_DEVICE if device.is_none() => device = Some(ptr),
+                        CAP_DEVICE if device.is_none() && off <= 0xf0
+                            && read_config_u8(a, off + 2) >= 16 => {
+                            device_len = read_config_u32(a, off + 12);
+                            device = Some(ptr);
+                        }
                         _ => {}
                     }
                 }
@@ -141,7 +147,7 @@ impl VirtioPci {
             return Err(VirtioError::NoCapability);
         };
         enable_bus_master(a);
-        Ok(VirtioPci { address: a, common, notify, notify_mult, isr, device: device.unwrap_or(core::ptr::null_mut()) })
+        Ok(VirtioPci { address: a, common, notify, notify_mult, isr, device: device.unwrap_or(core::ptr::null_mut()), device_len })
     }
 
     fn r8(&self, off: usize) -> u8 {
@@ -172,6 +178,12 @@ impl VirtioPci {
     /// Принимает: желаемые фичи (`VIRTIO_F_VERSION_1` добавляется сам).
     /// Возвращает: фичи, которые приняты обеими сторонами.
     pub fn negotiate(&mut self, wanted: u64) -> Result<u64, VirtioError> {
+        self.negotiate_with_offer(wanted).map(|(_, accepted)| accepted)
+    }
+
+    /// Performs the same negotiation as [Self::negotiate], returning the
+    /// offered and accepted feature words separately for device diagnostics.
+    pub(crate) fn negotiate_with_offer(&mut self, wanted: u64) -> Result<(u64, u64), VirtioError> {
         self.w8(C_STATUS, 0);
         let mut spins = 0;
         while self.r8(C_STATUS) != 0 && spins < 1_000_000 {
@@ -197,7 +209,7 @@ impl VirtioPci {
             self.w8(C_STATUS, STATUS_FAILED);
             return Err(VirtioError::FeaturesRejected);
         }
-        Ok(accepted)
+        Ok((offered, accepted))
     }
 
     /// Число очередей устройства.
@@ -238,6 +250,18 @@ impl VirtioPci {
             return 0;
         }
         unsafe { read_volatile(self.device.add(off) as *const u32) }
+    }
+
+    /// Reads four aligned bytes at `offset` only within the declared
+    /// device configuration region, or returns `None`.
+    pub(crate) fn checked_device_cfg_u32(&self, offset: u32) -> Option<u32> {
+        let end = offset.checked_add(4)?;
+        if self.device.is_null() || end > self.device_len
+            || !(self.device as usize).wrapping_add(offset as usize).is_multiple_of(4) {
+            return None;
+        }
+        let value = unsafe { read_volatile(self.device.add(offset as usize) as *const u32) };
+        Some(u32::from_le(value))
     }
 
     /// Пишет 32-битное поле конфигурации устройства.
@@ -475,5 +499,31 @@ impl Virtqueue {
         self.push(&[(req.as_ptr() as u64, req.len() as u32)], &[(resp.as_mut_ptr() as u64, resp.len() as u32)])?;
         self.kick();
         self.wait_all()
+    }
+}
+
+#[cfg(test)]
+mod device_config_tests {
+    use super::*;
+
+    #[test]
+    fn optional_config_word_must_be_aligned_and_inside_capability() {
+        let mut words = [1u32.to_le(), 2u32.to_le(), 3u32.to_le(), 4u32.to_le()];
+        let mut pci = VirtioPci {
+            address: PciAddress { segment: 0, bus: 0, device: 0, function: 0 },
+            common: core::ptr::null_mut(),
+            notify: core::ptr::null_mut(),
+            notify_mult: 0,
+            isr: core::ptr::null_mut(),
+            device: words.as_mut_ptr().cast(),
+            device_len: 16,
+        };
+        assert_eq!(pci.checked_device_cfg_u32(12), Some(4));
+        assert_eq!(pci.checked_device_cfg_u32(1), None, "unaligned read rejected");
+        assert_eq!(pci.checked_device_cfg_u32(u32::MAX), None, "overflow rejected");
+        pci.device_len = 15;
+        assert_eq!(pci.checked_device_cfg_u32(12), None, "short cap rejected");
+        pci.device = core::ptr::null_mut();
+        assert_eq!(pci.checked_device_cfg_u32(0), None, "missing cap rejected");
     }
 }

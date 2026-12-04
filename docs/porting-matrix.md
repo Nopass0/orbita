@@ -6,8 +6,8 @@
 
 | Путь | Сборка | Упаковка | Запуск в Orbita |
 |---|---|---|---|
-| Rust `no_std` + Orbita SDK, x86-64 | `cargo` (x86_64-unknown-none), существующие примеры | `orbita-build pack-all` → ORBEXEC/.orbpkg + FAT-образ | В QEMU проверены `hello` и `sysinfo`, включая ring 3. |
-| [C под ABI Orbita](ports-c.md), x86-64 | GCC/ELF на хосте, freestanding C11, минимальный `<string.h>`, без полной libc | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, строковые функции и exit 23. |
+| Rust `no_std` + Orbita SDK, x86-64 | `cargo` (x86_64-unknown-none), существующие примеры | `orbita-build pack-all` → ORBEXEC/.orbpkg + FAT-образ | В QEMU проверены `hello`, `sysinfo` и [Serde + Postcard](rust-crate-ports.md), включая ring 3. |
+| [C под ABI Orbita](ports-c.md), x86-64 | GCC/ELF на хосте, freestanding C11, `<string.h>` и `<ctype.h>` (локаль C), без полной libc | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, строковые функции и exit 23. |
 | Rust `std` | Нужны целевой spec, runtime и системные контракты для std | По тому же пути, когда появится реально исполняемый ELF | Не подтверждено. `orbita-std` не замена стандартной библиотеки Rust. |
 | C++17 freestanding, x86-64 | GCC/G++ на хосте, один исходник и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | Отдельная проверка QEMU: шаблон, файлы по ABI и exit 27 в ring 3. Нативный компилятор не подтверждён. |
 | Zig | Целевой профиль и линковка под ABI Orbita | Общий упаковщик | Не подтверждено. |

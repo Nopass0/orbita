@@ -1,7 +1,7 @@
 # Freestanding C на Orbita
 
 Это freestanding backend, а не полноценная libc: один исходник C11 и рантайм SDK,
-статический x86-64 SysV ELF, ASCII stdout, двоичные файлы, базовый `<string.h>` и код завершения. На хосте
+статический x86-64 SysV ELF, ASCII stdout, двоичные файлы, `<string.h>`, `<ctype.h>` и код завершения. На хосте
 нужны x86-64 Linux, GCC (или совместимый ELF-компилятор через
 `CC`) и Rust для сборщика. Проверено с GCC 14.2 и GNU ld 2.44;
 сборка внутри Orbita, полноценная libc, потоки и сеть для C пока не проверены.
@@ -54,7 +54,7 @@ cargo run --release --locked -p orbita-build -- pack-all --c-smoke
 и пишет отдельный `target/orbita-c-smoke-pkg.img`, не меняя
 обычный образ. Подмени им FAT-диск доставки на втором порту по
 [сценарию QEMU](../.github/workflows/ci.yml). В тестовом логе ожидаются
-`pkg delivery staged 4`, `c-sdk fs smoke: binary roundtrip, short buffer, empty and missing` и
+`pkg delivery staged 5 bundle(s) from esp`, `c-sdk fs smoke: binary roundtrip, short buffer, empty and missing` и
 `autorun3 c-hello exit=23 ring3`. Автозапуск проверяет также
 доверенный legacy-режим; для недоверенных пакетов его не применять.
 Обычная сборка содержит только штатные приложения.
@@ -93,8 +93,7 @@ python3 scripts/check-c-port-smoke.py target/orbita-pkg/cpp-hello.orbpkg --cpp -
 ## Базовые операции с байтами и строками
 
 Общий для C и C++ заголовок `<string.h>` реализован в `sdk/c/string.c`.
-Доступны `memcpy`, `memmove`, `memset`, `memcmp` и `strlen`. Первые
-четыре покрывают требования [GCC для freestanding](https://gcc.gnu.org/onlinedocs/gcc-15.1.0/gcc/Standards.html).
+`memcpy`, `memmove`, `memset` и `memcmp` покрывают требования [GCC для freestanding](https://gcc.gnu.org/onlinedocs/gcc-15.1.0/gcc/Standards.html).
 Порт по-прежнему статический и не линкуется с libc хоста. Это не
 полноценная стандартная библиотека: нет stdio, malloc, POSIX и C++ STL.
 
@@ -112,3 +111,46 @@ C++ fixture отдельно проверяет вызовы функций C и
 
 На хосте `bash scripts/check-c-sdk-string.sh` сравнивает результаты
 с библиотекой хоста, включая 65 792 комбинации перекрытия.
+
+### Поиск и сравнение
+
+`memchr` ищет байт в двоичном буфере заданной длины. `strcmp` и
+`strncmp` сравнивают беззнаковые байты; вызывающей стороне важен
+знак результата. `strchr` и `strrchr` могут найти завершающий NUL;
+`strspn`, `strcspn`, `strpbrk` работают с наборами байтов, `strstr`
+ищет подстроку и возвращает начало строки для пустого образца.
+Строки должны быть завершены NUL либо покрывать читаемую длину
+для ограниченного сравнения. C++17 сохраняет const-квалификацию
+у возвращающих указатель функций через те же символы C ABI.
+
+```c
+const char *dot = strrchr("orbita.cfg", '.');
+if (dot != NULL && strcmp(dot + 1, "cfg") == 0) {
+    /* Файл имеет расширение cfg. */
+}
+```
+
+Сравнение с libc хоста проверяет 18 720 поисков байтов, 1296 пар строк,
+53 136 ограниченных сравнений. Пакеты-проверки C и C++ также вызывают
+функции в ring 3. Это по-прежнему не полная libc, POSIX или C++ STL.
+
+### Классификация символов и смена регистра
+
+`<ctype.h>` предоставляет 12 предикатов (включая `isblank`, `isspace`,
+`isxdigit`) и `tolower` / `toupper` для C и C++. Это фиксированная локаль
+C: байты 128–255 не считаются буквами и не меняются, а UTF-8 не
+декодируется. Передавайте `EOF` либо байт, преобразованный к `unsigned char`.
+Предикаты возвращают ненулевое значение при совпадении. Для прочих
+значений `int` предикаты возвращают ноль, а смена регистра оставляет
+число неизменным; переносимый код не должен зависеть от этого расширения.
+
+```c
+#include <ctype.h>
+int colon_is_punctuation = ispunct(':') != 0;
+int lower_hex_digit = tolower('F');  /* 'f' */
+```
+
+Тот же хостовый тест сравнивает 14 функций на каждом значении 0–255 и
+`EOF` с libc в локали C. Раздельные QEMU-образы C и C++ фиксируют
+`c-sdk ctype: C locale bytes and case` и `cpp-sdk ctype: C locale bytes and case`
+до проверяемого выхода из ring 3. Это не локализация и не полноценная libc.

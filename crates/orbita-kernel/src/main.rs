@@ -1192,6 +1192,20 @@ fn build_pci_inventory_report(
         lines.push(format!("  gpu candidate {}", gpu.summary_line()));
     }
 
+    for device in pci_inventory.devices() {
+        use orbita_hw::XhciPciProbe;
+        let detail = match orbita_hw::probe_xhci_pci(device) {
+            XhciPciProbe::NotXhci => continue,
+            XhciPciProbe::WrongHeader => String::from("non-type0 header"),
+            XhciPciProbe::MissingMmio64Bar0 => String::from("no assigned mmio64 BAR0"),
+            XhciPciProbe::Candidate(bar) => format!("mmio64 BAR0=0x{:x}", bar.base),
+        };
+        lines.push(format!(
+            "  pci xhci {} {:04x}:{:04x} {detail} (inventory only)",
+            device.address_string(), device.vendor_id.0, device.device_id.0,
+        ));
+    }
+
     for line in pci_inventory.device_lines() {
         lines.push(format!("  pci {line}"));
     }

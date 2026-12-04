@@ -100,7 +100,7 @@ def wait_for_disk_sync(path, previous, timeout=20):
     raise TimeoutError("guest did not persist a new write")
 
 
-def wait_for_gui_cycles(path, count=2, timeout=35):
+def wait_for_gui_cycles(path, count=2, timeout=65):
     """Wait for completed guest frames rather than assuming TCG keeps up with input."""
     marker = "gui stats updates_per_s="
     start = path.read_text(errors="replace").count(marker)
@@ -194,8 +194,8 @@ def workspace_flow(args, capture, send, observe):
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
 
 
-def type_console_text(value, send):
-    """Type an ASCII shell or calculator command through actual guest key events."""
+def type_console_text(value, send, after_key=None):
+    """Type ASCII with real key events; optional after_key fences each key in the guest."""
     special = {
         " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
         "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
@@ -203,7 +203,9 @@ def type_console_text(value, send):
     }
     for ch in value:
         send(*special.get(ch, (ch,)), hold=155)
-        time.sleep(0.25)
+        time.sleep(0.25)  # Let the synthetic key release before waiting on the guest.
+        if after_key is not None:
+            after_key()
 
 
 def terminal_history_flow(args, capture, send):
@@ -271,6 +273,46 @@ def terminal_search_flow(args, capture, send):
     return True
 
 
+def terminal_clipboard_and_tab_flow(args, capture, send):
+    """Exercise keyboard selection, clipboard in two apps, keypad Enter and Tab."""
+    def key(*names):
+        send(*names)
+        wait_for_gui_cycles(args.serial, count=1)
+
+    def typed(value):
+        type_console_text(value, send)
+        wait_for_gui_cycles(args.serial, count=1)
+
+    typed("echo payload")
+    key("shift", "home")
+    key("ctrl", "shift", "c")
+    key("end")
+    key("ctrl", "c")
+    typed("edit clip.txt")
+    key("ret")
+    key("ctrl", "v")
+    before = disk_sync_count(args.serial)
+    key("ctrl", "s")
+    wait_for_disk_sync(args.serial, before)
+    key("ctrl", "alt", "t")
+    key("ctrl", "shift", "v")
+    typed(" > clip-run.txt")
+    before = disk_sync_count(args.serial)
+    key("kp_enter")
+    wait_for_disk_sync(args.serial, before)
+    typed("ca")
+    key("tab")
+    typed("a.t")
+    key("tab")
+    capture("workspace-terminal-tab")
+    typed("> tab.txt")
+    before = disk_sync_count(args.serial)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    subprocess.run([args.workspace_verifier, "verify-terminal-input", args.workspace_disk], check=True)
+    return True
+
+
 def calculator_window_flow(args, capture, send):
     """Recall the older result, paste it in a terminal and verify disk bytes."""
     def type_text(value):
@@ -303,7 +345,11 @@ def calculator_window_flow(args, capture, send):
     send("ctrl", "w")
     wait_for_gui_cycles(args.serial)
     before = disk_sync_count(args.serial)
-    type_text("echo calc:")
+    # The first input after returning to the terminal can overlap a slow
+    # redraw in TCG. Let the guest consume each key release and make paste a
+    # separate input step; the disk verifier still requires every byte.
+    type_console_text("echo calc:", send,
+                      after_key=lambda: wait_for_gui_cycles(args.serial, count=1))
     send("ctrl", "v")
     wait_for_gui_cycles(args.serial, count=1)
     type_text(" > /home/user/calc-proof.txt")
@@ -415,6 +461,7 @@ def main():
             if args.workspace_terminal_history:
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
                 result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
+                result["terminal_clipboard_between_apps_and_tab"] = terminal_clipboard_and_tab_flow(args, capture, send)
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]

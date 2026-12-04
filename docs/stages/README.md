@@ -11,10 +11,10 @@
 | B — SMP и планировщик | stage-b-smp.md | ⬜ не начат |
 | C — Графика (virtio-gpu→Vulkan) | [stage-c-graphics.md](stage-c-graphics.md) | 🔄 в работе |
 | D — Сеть (TCP/сокеты/DNS) | stage-d-network.md | ⬜ не начат |
-| E — Драйверы (NVMe/USB/аудио) | stage-e-drivers.md | ⬜ не начат |
-| F — UI HTML/CSS+Rust | stage-f-ui.md | ⬜ не начат |
+| E — Драйверы (NVMe/USB/аудио) | [stage-e-drivers.md](stage-e-drivers.md) | 🔄 в работе |
+| F — UI HTML/CSS+Rust | [stage-f-ui.md](stage-f-ui.md) | 🔄 в работе |
 | G — Производительность | stage-g-perf.md | ⬜ не начат |
 | H — Безопасность | stage-h-security.md | ⬜ не начат |
-| I — Пакетная экосистема | stage-i-packages.md | ⬜ не начат |
+| I — Пакетная экосистема | [stage-i-packages.md](stage-i-packages.md) | 🔄 в работе |
 | J — Реальное железо | stage-j-hardware.md | ⬜ не начат |
 | K — Тулчейн внутри ОС | stage-k-toolchain.md | ⬜ не начат |

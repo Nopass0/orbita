@@ -7,7 +7,7 @@
 //!     N[сеть: DHCP, e1000, TCP-эхо] --> I
 //!     I[ввод: PS/2 клавиатура + virtio-tablet] --> F[Desktop::frame]
 //!     F --> R{virtio-gpu с virgl?}
-//!     R -->|да| G[GpuRenderer: TGSI-шейдеры на видеокарте хоста]
+//!     R -->|да| G[GpuRenderer: TGSI-шейдеры через OpenGL хоста]
 //!     R -->|нет| S[SoftRenderer → UEFI GOP]
 //!     G --> T[время кадра, FPS]
 //!     S --> T
@@ -22,12 +22,17 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
+use core::cell::Cell;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
 use orbita_fs::{MemoryVolume, VolumeInspector};
-use orbita_hw::virtio_gpu::{Resource3d, VirtioGpu};
+use orbita_hw::virtio_gpu::{
+    MAX_CAPSET_INFO_REQUESTS, GpuError, Resource3d, VirtioGpu, is_venus_capset,
+    venus_prerequisites,
+};
 use orbita_hw::virtio_input::VirtioTablet;
 use orbita_hw::{PciInventory, VirtioDeviceType, poll_ps2_data};
 use orbita_net::NetworkStack;
@@ -65,6 +70,8 @@ struct KernelPort {
     k: KernelRefs,
     runtime: ShellRuntime,
     info: SysInfo,
+    // Only the render loop can publish a successfully initialized backend.
+    virgl_active: Rc<Cell<bool>>,
 }
 
 struct Collect {
@@ -87,7 +94,12 @@ impl ShellOutput for Collect {
 
 impl SystemPort for KernelPort {
     fn info(&self) -> SysInfo {
-        self.info.clone()
+        let mut info = self.info.clone();
+        if self.virgl_active.get() {
+            info.gpu = String::from("virtio-gpu (виртуальный адаптер)");
+            info.renderer = String::from("GPU · virgl · OpenGL хоста");
+        }
+        info
     }
 
     fn exec(&mut self, line: &str) -> ExecOutput {
@@ -332,6 +344,13 @@ impl GpuDevice for VirglDevice {
     fn present(&mut self, res: u32, w: u32, h: u32) -> Result<(), String> {
         self.gpu.flush(res, w, h).map_err(err)
     }
+    fn wait(&mut self) -> Result<(), String> {
+        self.gpu.wait().map_err(err)?;
+        self.frames_since_sync = 0;
+        self.backing_upload_pending = false;
+        Ok(())
+    }
+
     fn finish(&mut self) -> Result<(), String> {
         // GPU-команды идут последовательно в одной virtqueue, поэтому кадрам
         // не нужно ждать CPU round-trip каждый раз. Upload читает память гостя
@@ -355,8 +374,11 @@ impl GpuDevice for VirglDevice {
 }
 
 /// Пытается поднять virgl: устройство, контекст, разрешение экрана.
-fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32, String)> {
-    let dev = pci.devices().iter().find(|d| d.virtio_device_type == Some(VirtioDeviceType::Gpu))?;
+fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
+    let Some(dev) = pci.devices().iter().find(|d| d.virtio_device_type == Some(VirtioDeviceType::Gpu)) else {
+        println!("Orbita OS: no supported virtio-gpu PCI candidate; using GOP");
+        return None;
+    };
     let mut gpu = match VirtioGpu::init(dev) {
         Ok(g) => g,
         Err(e) => {
@@ -365,29 +387,46 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32, String)> {
         }
     };
     println!("Orbita OS: {}", gpu.describe());
-    if !gpu.virgl {
-        println!("Orbita OS: virtio-gpu без virgl (нужен -device virtio-vga-gl -display sdl,gl=on)");
-        return None;
-    }
-    let mut capsets = Vec::new();
-    for i in 0..4 {
-        if let Ok(c) = gpu.capset_info(i) {
-            capsets.push(c);
+    let mut venus = false;
+    let mut inspected = 0;
+    if gpu.virgl {
+        for i in 0..gpu.num_capsets.min(MAX_CAPSET_INFO_REQUESTS) {
+            match gpu.capset_info(i) {
+                Ok((id, version, size)) => {
+                    inspected += 1;
+                    venus |= is_venus_capset(id);
+                    println!("Orbita OS: virtio-gpu capset index={i} id={id} version={version} bytes={size}");
+                }
+                Err(GpuError::Device(status)) => {
+                    println!("Orbita OS: virtio-gpu capset index={i} rejected ({status:#x})");
+                }
+                Err(e) => {
+                    println!("Orbita OS: virtio-gpu capset query stopped: {e:?}");
+                    // A transport timeout can leave outstanding queue ownership.
+                    // Do not submit a subsequent context command through it.
+                    core::mem::forget(gpu);
+                    return None;
+                }
+            }
         }
     }
-    println!("Orbita OS: virgl capsets {:?}", capsets);
-    let (w, h) = gpu.display_info().ok()
-        .and_then(|v| v.first().copied())
-        .and_then(|(w, h)| fit_scanout(w, h))
-        .unwrap_or((1280, 800));
+    println!("Orbita OS: virtio-gpu capabilities capsets={inspected}/{} offered={:#x} venus={:?} vulkan_backend=unimplemented",
+        gpu.num_capsets, gpu.offered_features, venus_prerequisites(gpu.offered_features, venus));
+    if !gpu.virgl {
+        println!("Orbita OS: 2D-only virtio-gpu; using GOP");
+        core::mem::forget(gpu);
+        return None;
+    }
+    let (w, h) = gpu.display_info().ok().and_then(|v| v.first().copied())
+        .and_then(|(w, h)| fit_scanout(w, h)).unwrap_or((1280, 800));
     println!("Orbita OS: virgl display {}x{}", w, h);
     if let Err(e) = gpu.ctx_create(1, "orbita-ui") {
         println!("Orbita OS: virgl ctx_create failed: {e:?}");
+        core::mem::forget(gpu);
         return None;
     }
     println!("Orbita OS: virgl context ready");
-    let api = String::from("virgl · OpenGL хоста");
-    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false, upload_drains: 0, throttle_drains: 0 }, w, h, api))
+    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false, upload_drains: 0, throttle_drains: 0 }, w, h))
 }
 
 // ------------------------------------------------------------------ клавиатура
@@ -535,21 +574,18 @@ pub(crate) fn run(
     let now = || rdtsc() as f64 / tsc_hz;
 
     let virgl = init_virgl(pci);
-    let (width, height, gpu_name, renderer_name) = match &virgl {
-        Some((_, w, h, api)) => (*w, *h, String::from("virtio-gpu (видеокарта хоста)"), format!("GPU · {api}")),
-        None => (framebuffer.width() as u32, framebuffer.height() as u32, String::from("UEFI GOP"), String::from("программный (CPU)")),
-    };
-
+    let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
+    let virgl_active = Rc::new(Cell::new(false));
     let info = SysInfo {
         os: String::from("Orbita OS 0.1.0"),
-        machine: String::from("x86_64 UEFI (QEMU)"),
+        machine: String::from("x86_64 UEFI"),
         cpus,
         memory,
-        gpu: gpu_name,
-        renderer: renderer_name.clone(),
+        gpu: String::from("UEFI GOP"),
+        renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, runtime: ShellRuntime::new(), info };
+    let port = KernelPort { k, runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;
@@ -567,7 +603,7 @@ pub(crate) fn run(
     println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" });
 
     let mut gpu = match virgl {
-        Some((mut dev, w, h, _)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
+        Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
             Ok(mut r) => {
                 r.clock = Some(now_s);
                 println!("Orbita OS: gui renderer = virgl GPU {}x{}", w, h);
@@ -575,13 +611,15 @@ pub(crate) fn run(
             }
             Err(e) => {
                 println!("Orbita OS: virgl renderer init failed: {e} — программный режим");
+                core::mem::forget(dev);
                 None
             }
         },
         None => None,
     };
     splash_end();
-    let (mut width, mut height) = if gpu.is_some() { (width, height) } else { (framebuffer.width() as u32, framebuffer.height() as u32) };
+    let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
+        .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
@@ -666,6 +704,7 @@ pub(crate) fn run(
                     }
                 };
                 if !logged_first && updated {
+                    virgl_active.set(true);
                     logged_first = true;
                     println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
                 }

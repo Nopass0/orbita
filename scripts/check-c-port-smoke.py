@@ -11,19 +11,21 @@ PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 IMAGE_BASE = 0x1000_0000
 IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
-    "pkg delivery staged 4",
+    "pkg delivery staged 5 bundle(s) from esp",
     "c-sdk smoke: native freestanding C",
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "c-sdk string smoke: copy, overlapping move, fill and compare",
+    "c-sdk ctype: C locale bytes and case",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )
 
 
 CPP_MARKERS = (
-    "pkg delivery staged 4",
+    "pkg delivery staged 5 bundle(s) from esp",
     "cpp-sdk smoke: template and binary file",
     "cpp-sdk string smoke: C linkage",
+    "cpp-sdk ctype: C locale bytes and case",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",
 )

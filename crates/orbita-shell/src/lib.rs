@@ -27,4 +27,4 @@ pub use command::{
 pub mod arith;
 pub mod interp;
 pub use parser::{ParseError, ShellParser};
-pub use runtime::{builtin_command_names, NoopShellHost, ShellEnvironment, ShellHost, ShellOutput, ShellRuntime, ShellSystemInfo};
+pub use runtime::{NoopShellHost, ShellEnvironment, ShellHost, ShellOutput, ShellRuntime, ShellSystemInfo, builtin_command_names};
