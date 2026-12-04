@@ -8,6 +8,31 @@ use std::process::Command;
 /// Package-name bound shared by the artifact filename and manifest.
 const MAX_NAME_BYTES: usize = 32;
 
+/// Shared sources linked by both freestanding frontends.
+const SDK_UNITS: [&str; 5] = ["runtime", "string", "ctype", "errno", "file_errno"];
+
+/// Produces separate page-aligned RX and RW load segments for C/C++.
+/// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
+/// this describes ELF permissions only, not kernel mapping enforcement.
+fn linker_script() -> String {
+    let start = super::APP_BASE;
+    format!(r"ENTRY(orb_main)
+PHDRS {{
+    code PT_LOAD FLAGS(5);
+    data PT_LOAD FLAGS(6);
+}}
+SECTIONS {{
+    . = 0x{start:x};
+    .text : {{ *(.text .text.*) }} :code
+    .rodata : {{ *(.rodata .rodata.*) }} :code
+    . = ALIGN(0x1000);
+    .data : {{ *(.data .data.*) }} :data
+    .bss (NOLOAD) : {{ *(.bss .bss.*) *(COMMON) }} :data
+    /DISCARD/ : {{ *(.eh_frame*) *(.note*) *(.comment*) }}
+}}
+")
+}
+
 /// Returns whether `name` is a bounded ASCII package identifier. The
 /// first character must be lowercase; later characters may also be digits,
 /// underscores, or hyphens. For example, `demo-c` is valid.
@@ -40,7 +65,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     fs::create_dir_all(&out_dir)?;
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join("app.ld");
-    fs::write(&link, super::linker_script())?;
+    fs::write(&link, linker_script())?;
 
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
         .args([
@@ -67,8 +92,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-T")
         .arg("-Xlinker")
         .arg(&link)
-        .arg(sdk.join("runtime.c"))
-        .arg(sdk.join("string.c"))
+        .args(SDK_UNITS.map(|unit| sdk.join(format!("{unit}.c"))))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -97,16 +121,15 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
-    let units = ["runtime", "string"];
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join(format!("{name}.ld"));
-    fs::write(&link, super::linker_script())?;
+    fs::write(&link, linker_script())?;
     let common = [
         "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
-    let mut objects = Vec::with_capacity(units.len());
-    for unit in units {
+    let mut objects = Vec::with_capacity(SDK_UNITS.len());
+    for unit in SDK_UNITS {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))

@@ -55,8 +55,8 @@ fn main() {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let result = fs.read_file(&mut image, "/home/user/calc-proof.txt").unwrap();
-            assert_eq!(&result, b"calc:-14", "calculator clipboard result mismatch");
-            println!("Verified calculator clipboard: calc:-14");
+            assert_eq!(&result, b"calc:-13.676543210987654321098766", "calculator clipboard result mismatch");
+            println!("Verified calculator clipboard: calc:-13.676543210987654321098766");
         }
         "verify-terminal-history" => {
             let mut image = Image(File::open(path).unwrap());
@@ -89,7 +89,17 @@ fn main() {
             }
             println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
         }
-        "verify" | "verify-editor" => {
+        "verify-explorer-tag" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, "/home/user/.orbita-tags").as_deref(),
+                Some(format!("work\t{DIR}/run.sh\n").as_bytes()),
+                "the Work tag was not persisted for the selected script",
+            );
+            println!("Verified Explorer's persisted Work tag for {DIR}/run.sh");
+        }
+        "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             assert_eq!(
@@ -100,6 +110,12 @@ fn main() {
             if action == "verify-editor" {
                 println!("Verified editor save: {DIR}/a.txt");
                 return;
+            }
+            if action == "verify-explorer-pointer" {
+                assert_eq!(
+                    fs.read_file(&mut image, &format!("{DIR}/path.txt")).as_deref(),
+                    Some(&b"/home/user"[..]), "clipboard did not contain exact absolute path",
+                );
             }
             for (file, expected) in [
                 ("proof.txt", DIR),

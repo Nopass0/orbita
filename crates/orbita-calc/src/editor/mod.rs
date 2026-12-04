@@ -1,6 +1,6 @@
 //! Bounded expression entry shared by future keyboard, button, and paste adapters.
 
-use crate::{CalcError, evaluate};
+use crate::{CalcError, Decimal, evaluate, evaluate_decimal};
 
 /// Maximum number of ASCII bytes in a calculator expression.
 pub const EXPRESSION_CAPACITY: usize = 128;
@@ -20,6 +20,7 @@ pub struct Editor {
     bytes: [u8; EXPRESSION_CAPACITY],
     len: usize,
     result: Option<Result<i64, CalcError>>,
+    decimal: Option<Result<Decimal, CalcError>>,
 }
 
 impl Editor {
@@ -29,6 +30,7 @@ impl Editor {
             bytes: [0; EXPRESSION_CAPACITY],
             len: 0,
             result: None,
+            decimal: None,
         }
     }
 
@@ -74,6 +76,7 @@ impl Editor {
         self.bytes[self.len..end].copy_from_slice(input.as_bytes());
         self.len = end;
         self.result = None;
+        self.decimal = None;
         Ok(())
     }
 
@@ -85,6 +88,7 @@ impl Editor {
         }
         self.len -= 1;
         self.result = None;
+        self.decimal = None;
         true
     }
 
@@ -92,6 +96,7 @@ impl Editor {
     pub fn clear(&mut self) {
         self.len = 0;
         self.result = None;
+        self.decimal = None;
     }
 
     /// Evaluates the current expression and keeps the result for rendering.
@@ -102,6 +107,23 @@ impl Editor {
     pub fn submit(&mut self) -> Result<i64, CalcError> {
         let result = evaluate(self.expression());
         self.result = Some(result);
+        self.decimal = None;
+        result
+    }
+
+    /// Returns the last decimal submission, or None when edited or unsubmitted.
+    pub const fn decimal_result(&self) -> Option<Result<Decimal, CalcError>> {
+        self.decimal
+    }
+
+    /// Evaluates the current mixed-separator expression and stores its decimal result.
+    ///
+    /// # Errors
+    /// Returns the engine error without discarding the entered expression.
+    pub fn submit_decimal(&mut self) -> Result<Decimal, CalcError> {
+        let result = evaluate_decimal(self.expression());
+        self.decimal = Some(result);
+        self.result = None;
         result
     }
 }
@@ -117,7 +139,7 @@ impl Default for Editor {
 fn is_expression_byte(byte: u8) -> bool {
     byte.is_ascii_digit()
         || byte.is_ascii_whitespace()
-        || matches!(byte, b'+' | b'-' | b'*' | b'/' | b'(' | b')')
+        || matches!(byte, b'+' | b'-' | b'*' | b'/' | b'(' | b')' | b'.' | b',')
 }
 
 #[cfg(test)]

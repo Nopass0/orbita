@@ -1,15 +1,17 @@
-//! Minimal CLI for the host-side planner and bounded image. No guest launch.
+//! Host planner, bounded image, and explicit QEMU reference launcher.
+
+mod reference;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>";
+const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
 
 /// Runs a single host-side subcommand.
 ///
 /// `args: &[String]` does not include the executable name. Returns `Ok(())`
 /// if the requested check or image creation completed; an error contains
-/// validation or host I/O details. It never launches a VM.
+/// validation or host I/O details. Only run and build-run start a guest.
 ///
 /// Example: `run(&["probe".into()])` reports visible host capability hints.
 fn run(args: &[String]) -> Result<(), String> {
@@ -24,7 +26,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 "Linux device hints: KVM={}, DRM render={}, VFIO={}",
                 h.kvm_node_visible, h.drm_render_node_visible, h.vfio_node_visible
             );
-            println!("No guest backend, Vulkan renderer, or PCI passthrough implemented yet.");
+            println!(
+                "Reference QEMU/TCG is explicit; native VMM, Vulkan presentation and PCI passthrough are unavailable."
+            );
             Ok(())
         }
         [cmd, backend, cpus, ram, disk] if cmd == "plan" => {
@@ -34,13 +38,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "software" => CpuBackend::Software,
                 _ => return Err("backend must be kvm, whp, or software".into()),
             };
-            let vm = VmPlan::new(
-                b,
-                cpus.parse().map_err(|_| "invalid vCPU count")?,
-                ram.parse().map_err(|_| "invalid RAM MiB")?,
-                disk.parse().map_err(|_| "invalid disk MiB")?,
-            )
-            .map_err(|e| e.to_string())?;
+            let vm = parse_plan(b, cpus, ram, disk)?;
             println!(
                 "validated only: backend={}, vCPUs={}, RAM={} B, disk={} B",
                 vm.backend.label(),
@@ -49,6 +47,18 @@ fn run(args: &[String]) -> Result<(), String> {
                 vm.disk_bytes
             );
             Ok(())
+        }
+        [cmd, backend, cpus, ram, disk, rest @ ..] if cmd == "run" || cmd == "build-run" => {
+            if backend != "qemu" {
+                return Err("only explicit reference backend qemu can boot; native KVM/WHP are not implemented".into());
+            }
+            let smoke = match rest {
+                [] => false,
+                [flag] if flag == "--smoke" => true,
+                _ => return Err(USAGE.into()),
+            };
+            let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
+            reference::launch(plan, cmd == "build-run", smoke)
         }
         [cmd, path, disk] if cmd == "new-disk" => {
             let mib: u32 = disk.parse().map_err(|_| "invalid disk MiB")?;
@@ -66,6 +76,17 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => Err(USAGE.into()),
     }
+}
+
+/// Checks the textual resource values before any build, copy or guest launch.
+fn parse_plan(backend: CpuBackend, cpus: &str, ram: &str, disk: &str) -> Result<VmPlan, String> {
+    VmPlan::new(
+        backend,
+        cpus.parse().map_err(|_| "invalid vCPU count")?,
+        ram.parse().map_err(|_| "invalid RAM MiB")?,
+        disk.parse().map_err(|_| "invalid disk MiB")?,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Reads OS arguments and prints the CLI result. Returns exit code zero on
