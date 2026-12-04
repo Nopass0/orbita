@@ -1,0 +1,178 @@
+//! Bounded first-stage design compiler; no file I/O in the render path.
+//! Layout and both themes are committed together only after validation.
+
+mod markup;
+mod styles;
+
+/// Byte limit for each separately supplied design source.
+pub const MAX_DOCUMENT: usize = 4096;
+const MAX_ACTIONS: usize = 16;
+const MAX_REGISTERED_ACTIONS: usize = 64;
+
+/// Compile-time diagnostics; callers may retain the current design.
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum DesignError {
+    /// At least one source exceeds the document bound.
+    TooLarge,
+    /// The constrained markup grammar or nesting was invalid.
+    Markup,
+    /// A material rule or property did not match the supported CSS subset.
+    Style,
+    /// Required regions or styles were missing or assigned more than once.
+    Regions,
+    /// Action was unregistered, repeated, or exceeded the action budget.
+    Action,
+}
+
+/// Pre-resolved material of one surface.
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum Material {
+    /// Renderer-owned frosted glass, with current theme tokens.
+    Glass,
+    /// Opaque display RGB as `0xRRGGBB`.
+    Solid(u32),
+}
+
+/// Theme snapshot with resolved regions.
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub struct WindowStyle {
+    /// System chrome region.
+    pub titlebar: Material,
+    /// Optional navigation surface declared by the layout.
+    pub sidebar: Option<Material>,
+    /// Main application body.
+    pub content: Material,
+}
+
+/// A validated layout and its immutable, pre-resolved styles.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WindowDesign {
+    styles: [WindowStyle; 2],
+    actions: [Option<u16>; MAX_ACTIONS],
+}
+
+/// Compiler inputs. Sources are local text; network and script syntax aren't supported.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+    /// Markup for the regions and named buttons.
+    pub html: &'a str,
+    /// Style rules for the dark theme.
+    pub dark_css: &'a str,
+    /// Style rules for the light theme.
+    pub light_css: &'a str,
+}
+
+impl WindowDesign {
+    /// Compiles all three inputs against action names owned by the caller.
+    /// Returns no mutable resources or executable code.
+    ///
+    /// ```
+    /// use orbita_ui::design::{Material, Sources, WindowDesign};
+    /// let html = r#"<section data-orbita-design="1"><header id="titlebar"></header><main id="content"></main></section>"#;
+    /// let css = "#titlebar { background-color: #1f1f1f; } #content { background-color: #1f1f1f; }";
+    /// let design = WindowDesign::compile(Sources { html, dark_css: css, light_css: css }, &[]).unwrap();
+    /// assert_eq!(design.style(false).content, Material::Solid(0x1f1f1f));
+    /// ```
+    pub fn compile(sources: Sources<'_>, registered: &[&str]) -> Result<Self, DesignError> {
+        if [sources.html, sources.dark_css, sources.light_css].iter().any(|s| s.len() > MAX_DOCUMENT) {
+            return Err(DesignError::TooLarge);
+        }
+        if registered.len() > MAX_REGISTERED_ACTIONS {
+            return Err(DesignError::Action);
+        }
+        let layout = markup::parse(sources.html, registered)?;
+        let dark = styles::parse(sources.dark_css, layout.sidebar)?;
+        let light = styles::parse(sources.light_css, layout.sidebar)?;
+        Ok(Self { styles: [dark, light], actions: layout.actions })
+    }
+
+    /// Retrieves a pre-validated dark (`false`) or light (`true`) style.
+    pub fn style(&self, light: bool) -> WindowStyle {
+        self.styles[usize::from(light)]
+    }
+
+    /// Resolves a declared button's ordinal to the caller's action index.
+    /// Returns `None` for absent buttons and out-of-range ordinals.
+    pub fn action(&self, ordinal: usize) -> Option<u16> {
+        self.actions.get(ordinal).copied().flatten()
+    }
+
+    /// Compiles a replacement outside frame rendering. On failure returns
+    /// its diagnostic and leaves the previous design byte-for-byte intact.
+    pub fn replace(&mut self, sources: Sources<'_>, registered: &[&str]) -> Result<(), DesignError> {
+        let ready = Self::compile(sources, registered)?;
+        *self = ready;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures(html: &'static str, dark_css: &'static str, light_css: &'static str) -> Sources<'static> {
+        Sources { html, dark_css, light_css }
+    }
+    const FILES: Sources<'static> = Sources {
+        html: include_str!("../../designs/files/layout.html"),
+        dark_css: include_str!("../../designs/files/dark.css"),
+        light_css: include_str!("../../designs/files/light.css"),
+    };
+    const CALC: Sources<'static> = Sources {
+        html: include_str!("../../designs/calculator/layout.html"),
+        dark_css: include_str!("../../designs/calculator/dark.css"),
+        light_css: include_str!("../../designs/calculator/light.css"),
+    };
+
+    #[test]
+    fn resolves_the_two_stock_designs_and_actions() {
+        let files = WindowDesign::compile(FILES, &["window.close", "files.up"]).unwrap();
+        let calc = WindowDesign::compile(CALC, &["calculator.clear", "window.close"]).unwrap();
+        assert_eq!(files.style(false).sidebar, Some(Material::Glass));
+        assert_eq!(files.style(true).sidebar, Some(Material::Glass));
+        assert_eq!(files.style(false).titlebar, Material::Solid(0x1f1f1f));
+        assert_eq!(files.style(true).content, Material::Solid(0xf5f5f5));
+        assert_eq!(files.action(1), Some(1));
+        assert_eq!(calc.style(false).sidebar, None);
+        assert_eq!(calc.style(true).titlebar, Material::Solid(0xf5f5f5));
+        assert_eq!(calc.style(false).content, Material::Solid(0x1f1f1f));
+        assert_eq!(calc.action(0), Some(1));
+        assert_eq!(calc.action(1), Some(0));
+        assert_eq!(calc.action(16), None);
+    }
+
+    #[test]
+    fn rejects_missing_bindings_and_failed_replace_keeps_both_old_themes() {
+        let mut existing = WindowDesign::compile(FILES, &["window.close", "files.up"]).unwrap();
+        let before = (existing.style(false), existing.style(true), existing.action(1));
+        assert_eq!(existing.replace(CALC, &["window.close"]), Err(DesignError::Action));
+        assert_eq!(existing.replace(fixtures(CALC.html, CALC.dark_css, "#content { unknown: x; }"), &["window.close", "calculator.clear"]), Err(DesignError::Style));
+        assert_eq!(before, (existing.style(false), existing.style(true), existing.action(1)));
+        existing.replace(CALC, &["window.close", "calculator.clear"]).unwrap();
+        assert_eq!(existing.style(true).sidebar, None);
+    }
+
+    #[test]
+    fn rejects_structural_errors_unbounded_sources_and_unsupported_syntax() {
+        let allowed = &["window.close", "calculator.clear"];
+        assert_eq!(WindowDesign::compile(CALC, &["window.close"; MAX_REGISTERED_ACTIONS + 1]), Err(DesignError::Action));
+        for bad in [
+            "<script>alert(1)</script>", "<section data-orbita-design=\"2\"></section>",
+            "<section data-orbita-design=\"1\"><main id=\"content\"></section>",
+            "<section data-orbita-design=\"1\"><header id=\"titlebar\" onclick=\"x\"></header></section>",
+        ] {
+            assert_eq!(WindowDesign::compile(fixtures(bad, CALC.dark_css, CALC.light_css), allowed), Err(DesignError::Markup));
+        }
+        let long = alloc::string::String::from("x").repeat(MAX_DOCUMENT + 1);
+        assert_eq!(WindowDesign::compile(Sources { html: &long, ..CALC }, allowed), Err(DesignError::TooLarge));
+        for css in [
+            "@import 'remote.css';", "#content { background-color: #abc; }",
+            "#content { background-color: #ffffff; --orbita-material: glass; }",
+            "#content { background-image: url(https://example.com/a); }",
+        ] {
+            assert_eq!(WindowDesign::compile(fixtures(CALC.html, css, CALC.light_css), allowed), Err(DesignError::Style));
+        }
+        let duplicate = "#content { background-color: #ffffff; } #content { background-color: #222222; }";
+        assert_eq!(WindowDesign::compile(fixtures(CALC.html, duplicate, CALC.light_css), allowed), Err(DesignError::Regions));
+    }
+}
