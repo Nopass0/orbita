@@ -6,7 +6,7 @@
 #error "Orbita C SDK requires an x86-64 ELF toolchain"
 #endif
 
-/* Mirror orbita_abi::SyscallReq and nr for the two supported operations. */
+/* Mirror orbita_abi::SyscallReq and nr for the supported operations. */
 struct orb_request {
     uint64_t nr, a1, a2, a3, a4, ret;
 };
@@ -15,14 +15,21 @@ _Static_assert(sizeof(void *) == 8 && sizeof(int) == 4, "Orbita x86-64 SysV layo
 _Static_assert(sizeof(struct orb_request) == 48, "Orbita ABI size");
 _Static_assert(offsetof(struct orb_request, a1) == 8, "Orbita ABI a1");
 _Static_assert(offsetof(struct orb_request, a2) == 16, "Orbita ABI a2");
+_Static_assert(offsetof(struct orb_request, a3) == 24, "Orbita ABI a3");
+_Static_assert(offsetof(struct orb_request, a4) == 32, "Orbita ABI a4");
 _Static_assert(offsetof(struct orb_request, ret) == 40, "Orbita ABI return slot");
 
-enum { ORB_STDOUT_WRITE = 1, ORB_EXIT = 11, ORB_MAX_LINE = 1024 };
+enum {
+    ORB_STDOUT_WRITE = 1, ORB_FILE_WRITE = 3, ORB_EXIT = 11,
+    ORB_FILE_READ_SIGNED = 12, ORB_FILE_SIGNED_CAPS = 14, ORB_MAX_LINE = 1024
+};
+#define ORB_FILE_SIGNED_V1 UINT64_C(0x4f52424653000001)
 
-/* Send the operation and two arguments through a stack-owned request.
- * Returns the 64-bit result from the Orbita gate. */
-static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second) {
-    struct orb_request request = {op, first, second, 0, 0, 0};
+/* Send the operation and four arguments through a stack-owned request.
+ * Returns the raw 64-bit result from the Orbita gate. */
+static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
+                         uint64_t third, uint64_t fourth) {
+    struct orb_request request = {op, first, second, third, fourth, 0};
     register uint64_t result __asm__("rax") = op;
     __asm__ volatile("syscall" : "+a"(result) : "D"(&request)
                      : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
@@ -38,7 +45,38 @@ int orb_stdout_ascii(const char *bytes, size_t len) {
             return -1;
         }
     }
-    return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len) == 0 ? 0 : -1;
+    return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? 0 : -1;
+}
+
+int64_t orb_fs_read_into(const char *path, size_t path_len, void *out, size_t capacity) {
+    unsigned char empty_slot = 0;
+    if (path == NULL || path_len == 0 || (out == NULL && capacity != 0)) {
+        return -ORB_FS_INVALID_ARGUMENT;
+    }
+    if (orb_call(ORB_FILE_SIGNED_CAPS, 0, 0, 0, 0) != ORB_FILE_SIGNED_V1) {
+        return -ORB_FS_UNSUPPORTED;
+    }
+    /* A zero-capacity read uses a valid pointer to distinguish it from a size query. */
+    void *buffer = capacity == 0 ? &empty_slot : out;
+    int64_t count = (int64_t)orb_call(ORB_FILE_READ_SIGNED, (uintptr_t)path, path_len,
+                                      (uintptr_t)buffer, capacity);
+    if (count >= 0 && (uint64_t)count <= capacity) {
+        return count;
+    }
+    if (count >= -ORB_FS_INVALID_ARGUMENT && count < 0) {
+        return count;
+    }
+    return -ORB_FS_IO_ERROR;
+}
+
+int orb_fs_write(const char *path, size_t path_len, const void *data, size_t len) {
+    const unsigned char empty_slot = 0;
+    if (path == NULL || path_len == 0 || (data == NULL && len != 0)) {
+        return ORB_FS_INVALID_ARGUMENT;
+    }
+    const void *buffer = len == 0 ? &empty_slot : data;
+    uint64_t status = orb_call(ORB_FILE_WRITE, (uintptr_t)path, path_len, (uintptr_t)buffer, len);
+    return status <= ORB_FS_INVALID_ARGUMENT ? (int)status : ORB_FS_IO_ERROR;
 }
 
 /* Load entry point named by ORBEXEC. In Ring 3 EXIT does not return.
@@ -46,6 +84,6 @@ int orb_stdout_ascii(const char *bytes, size_t len) {
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
     int code = orb_app_main();
-    (void)orb_call(ORB_EXIT, (uint32_t)code, 0);
+    (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     return code;
 }

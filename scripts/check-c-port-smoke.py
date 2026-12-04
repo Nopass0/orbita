@@ -13,6 +13,7 @@ IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
     "pkg delivery staged 4",
     "c-sdk smoke: native freestanding C",
+    "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )

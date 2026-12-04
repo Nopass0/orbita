@@ -1,10 +1,10 @@
 # Freestanding C на Orbita
 
 Это первый backend, а не libc: один исходник C11 и рантайм SDK,
-статический x86-64 SysV ELF, ASCII stdout и код завершения. На хосте
+статический x86-64 SysV ELF, ASCII stdout, двоичные файлы и код завершения. На хосте
 нужны x86-64 Linux, GCC (или совместимый ELF-компилятор через
 `CC`) и Rust для сборщика. Проверено с GCC 14.2 и GNU ld 2.44;
-сборка внутри Orbita, libc, потоки, файлы и сеть для C пока не проверены.
+сборка внутри Orbita, libc, потоки и сеть для C пока не проверены.
 
 ```sh
 cargo run --release --locked -p orbita-build -- pack-c c-hello tests/ports/c/hello.c
@@ -14,6 +14,16 @@ cargo run --release --locked -p orbita-build -- pack-c c-hello tests/ports/c/hel
 Приложение реализует `int orb_app_main(void)`, использует
 [`orbita.h`](../sdk/c/include/orbita.h); SDK передаёт возвращённый
 код ядру. Собирай только доверенные исходники в изолированной среде.
+
+## Работа с файлами
+
+`orb_fs_write(path, path_len, data, len)` создаёт или заменяет файл,
+возвращает положительный статус ошибки или ноль. Длина пути в байтах без
+терминатора NUL; допустим UTF-8. `orb_fs_read_into(path, path_len, out, cap)`
+возвращает фактическое число байт или отрицательный статус. Запись и чтение
+поддерживают нулевой размер и двоичные данные. При слишком маленьком буфере
+нет частичного чтения; старое ядро без ABI signed counts отвергается.
+Этот API не является libc и не заменяет файловые дескрипторы или `fsync`.
 
 ## Сборка по манифесту
 
@@ -44,7 +54,7 @@ cargo run --release --locked -p orbita-build -- pack-all --c-smoke
 и пишет отдельный `target/orbita-c-smoke-pkg.img`, не меняя
 обычный образ. Подмени им FAT-диск доставки на втором порту по
 [сценарию QEMU](../.github/workflows/ci.yml). В тестовом логе ожидаются
-`pkg delivery staged 4`, `c-sdk smoke: native freestanding C` и
+`pkg delivery staged 4`, `c-sdk fs smoke: binary roundtrip, short buffer, empty and missing` и
 `autorun3 c-hello exit=23 ring3`. Автозапуск проверяет также
 доверенный legacy-режим; для недоверенных пакетов его не применять.
 Обычная сборка содержит только штатные приложения.
