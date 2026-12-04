@@ -557,6 +557,8 @@ pub struct SoftRenderer {
     /// Буфер карты инстансов текущего кадра: переиспользуется между
     /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
     scratch: HashMap<u64, (u32, Rect)>,
+    /// Reusable distance grid for small strokes across damage regions and frames.
+    stroke_scratch: Vec<f32>,
     cache_key: u32,
     cache: Vec<u32>,
     blur: Vec<u32>,
@@ -569,6 +571,28 @@ pub struct SoftRenderer {
 
 /// Во сколько раз уменьшается размытая копия обоев.
 const BLUR_DOWN: u32 = 4;
+
+/// Maximum retained grid size: 16 Ki distances / 64 KiB per renderer.
+const STROKE_SCRATCH_LIMIT: usize = 16 * 1024;
+
+/// Initializes a grid of `len: usize` untouched distances, returning its
+/// mutable slice. Small grids reuse `scratch: &mut Vec<f32>`; large grids
+/// use caller-local `temporary: &mut Vec<f32>` and never grow the cache.
+fn stroke_grid<'a>(scratch: &'a mut Vec<f32>, temporary: &'a mut Vec<f32>, len: usize) -> &'a mut [f32] {
+    if len > STROKE_SCRATCH_LIMIT {
+        temporary.clear();
+        temporary.resize(len, f32::MAX);
+        return temporary;
+    }
+    let old = scratch.len().min(len);
+    if len > scratch.len() {
+        scratch.reserve_exact(len - scratch.len());
+        scratch.resize(len, f32::MAX);
+    }
+    scratch[..old].fill(f32::MAX);
+    &mut scratch[..len]
+}
+
 
 impl SoftRenderer {
     /// Создаёт рендерер для экрана `width×height`.
@@ -587,6 +611,7 @@ impl SoftRenderer {
             height,
             prev: HashMap::new(),
             scratch: HashMap::new(),
+            stroke_scratch: Vec::new(),
             cache_key: 0,
             cache: Vec::new(),
             blur: Vec::new(),
@@ -699,6 +724,7 @@ impl SoftRenderer {
         // 3. Перерисовка каждой области.
         let blur = (&self.blur, self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
+        let clear = pack(Px::premul(frame.clear));
         for d in damage.iter_mut() {
             *d = snap_out(d.intersect(&screen));
             let (x0, y0) = (d.x as u32, d.y as u32);
@@ -711,8 +737,7 @@ impl SoftRenderer {
                     target[row + x0 as usize..row + x1 as usize]
                         .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
                 } else {
-                    let c = pack(Px::premul(frame.clear));
-                    target[row + x0 as usize..row + x1 as usize].fill(c);
+                    target[row + x0 as usize..row + x1 as usize].fill(clear);
                 }
             }
             for (i, inst) in frame.instances.iter().enumerate() {
@@ -725,7 +750,7 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd);
+                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
             }
         }
         damage
@@ -738,14 +763,20 @@ impl SoftRenderer {
     /// Пример: при смене ключа обоев `render` вызывает этот метод для нового пакета.
     fn build_cache(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
         let (w, h) = (self.width, self.height);
-        self.cache = vec![pack(Px::premul(frame.clear)); (w * h) as usize];
+        let clear = pack(Px::premul(frame.clear));
+        let len = (w * h) as usize;
+        if self.cache.len() == len {
+            self.cache.fill(clear);
+        } else {
+            self.cache = vec![clear; len];
+        }
         let none = |_: f32, _: f32| Px::default();
         let full = Rect::new(0.0, 0.0, w as f32, h as f32);
         for inst in &frame.instances[start..end] {
             let b = inst_bounds(inst).intersect(&full);
             if !b.is_empty() {
                 let b = snap_out(b);
-                draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none);
+                draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none, &mut self.stroke_scratch);
             }
         }
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
@@ -775,7 +806,10 @@ impl SoftRenderer {
         for _ in 0..3 {
             box_blur(&mut small, &mut horizontal, &mut column_sums, bw as usize, bh as usize, 4);
         }
-        self.blur = small.iter().map(|c| pack(Px { r: c[0], g: c[1], b: c[2], a: 1.0 })).collect();
+        self.blur.resize(small.len(), 0);
+        for (pixel, c) in self.blur.iter_mut().zip(small) {
+            *pixel = pack(Px { r: c[0], g: c[1], b: c[2], a: 1.0 });
+        }
         self.blur_w = bw;
         self.blur_h = bh;
     }
@@ -805,13 +839,14 @@ impl SoftRenderer {
 /// ```
 pub fn rasterize_range(frame: &Frame, atlas: &Atlas, start: usize, end: usize, target: &mut [u32], w: u32, h: u32) {
     let bg = pack(Px::premul(frame.clear));
-    target.iter_mut().for_each(|p| *p = bg);
+    target.fill(bg);
+    let mut stroke_scratch = Vec::new();
     let none = |_: f32, _: f32| Px::default();
     let full = Rect::new(0.0, 0.0, w as f32, h as f32);
     for inst in &frame.instances[start.min(frame.instances.len())..end.min(frame.instances.len())] {
         let b = inst_bounds(inst).intersect(&full);
         if !b.is_empty() {
-            draw_instance(inst, &frame.segments, atlas, snap_out(b), target, w as usize, &none);
+            draw_instance(inst, &frame.segments, atlas, snap_out(b), target, w as usize, &none, &mut stroke_scratch);
         }
     }
 }
@@ -979,7 +1014,8 @@ fn add_damage(list: &mut Vec<Rect>, r: Rect) {
 /// `inst: &Instance` — примитив, `segs: &[[f32; 4]]` — отрезки, `atlas:
 /// &Atlas` — глифы, `area: Rect` — область внутри буфера, `target:
 /// &mut [u32]` — пиксели, `stride: usize` — шаг строки,
-/// `backdrop: &(impl Fn(f32, f32) -> Px + ?Sized)` — источник фона.
+/// `backdrop: &(impl Fn(f32, f32) -> Px + ?Sized)` — источник фона;
+/// `stroke_scratch: &mut Vec<f32>` — переиспользуемая сетка малых обводок.
 /// Возвращает `()`, смешивая цвета на месте. Быстрая заливка предполагает,
 /// что область обрезана по инстансу и обычному прямоугольному отсечению.
 /// Пример: для целочисленного непрозрачного прямоугольника строки заполняются одним цветом.
@@ -991,6 +1027,7 @@ fn draw_instance(
     target: &mut [u32],
     stride: usize,
     backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+    stroke_scratch: &mut Vec<f32>,
 ) {
     let x0 = area.x as usize;
     let y0 = area.y as usize;
@@ -1002,7 +1039,7 @@ fn draw_instance(
     // поле расстояний только в своей окрестности. Стоимость — площадь
     // вокруг линии, а не «площадь × число отрезков».
     if kind == Kind::Path as u32 && inst.uv[3] <= 0.5 {
-        draw_stroke_splat(inst, segs, area, target, stride);
+        draw_stroke_splat(inst, segs, area, target, stride, stroke_scratch);
         return;
     }
     if (kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32)
@@ -1110,12 +1147,13 @@ fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
 ///
 /// `inst: &Instance` — обводимый путь, `segs: &[[f32; 4]]` — отрезки,
 /// `area: Rect` — область внутри поверхности, `target: &mut [u32]` — буфер,
-/// `stride: usize` — шаг его строки. Возвращает `()`: сначала записывает
+/// `stride: usize` — шаг его строки, `scratch: &mut Vec<f32>` — буфер
+/// малых обводок. Возвращает `()`: сначала записывает
 /// минимальные расстояния в окрестности каждого отрезка, затем смешивает
 /// только затронутые пиксели с учётом отсечения.
 /// Пример: открытая полилиния отмечает полосы вокруг отрезков,
 /// не обходя все отрезки отдельно для каждого пикселя.
-fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize) {
+fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize, scratch: &mut Vec<f32>) {
     let x0 = area.x as i32;
     let y0 = area.y as i32;
     let w = area.w as i32;
@@ -1127,7 +1165,8 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
     let hw = inst.params[3] * sc * 0.5;
     let soft = inst.extra[2];
     let reach = hw + soft + 1.0;
-    let mut dist = vec![f32::MAX; (w * h) as usize];
+    let mut temporary = Vec::new();
+    let dist = stroke_grid(scratch, &mut temporary, (w * h) as usize);
     let start = inst.seg[0] as usize;
     let count = inst.seg[1] as usize;
     for s in &segs[start.min(segs.len())..(start + count).min(segs.len())] {
@@ -1190,6 +1229,35 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn stroke_grid_clears_old_cells_and_does_not_retain_large_storage() {
+        let mut scratch = Vec::new();
+        let mut large = Vec::new();
+        stroke_grid(&mut scratch, &mut large, 96).fill(0.125);
+        let ptr = scratch.as_ptr();
+        assert_eq!(stroke_grid(&mut scratch, &mut large, 6), &[f32::MAX; 6]);
+        assert_eq!(scratch.as_ptr(), ptr);
+        assert_eq!(stroke_grid(&mut scratch, &mut large, 96), &[f32::MAX; 96]);
+        assert_eq!(stroke_grid(&mut scratch, &mut large, STROKE_SCRATCH_LIMIT + 1).len(),
+            STROKE_SCRATCH_LIMIT + 1);
+        assert_eq!(scratch.len(), 96);
+        assert_eq!(scratch.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn wallpaper_rebuild_refreshes_color_and_reuses_output_buffers() {
+        let p = crate::gfx::Painter::new();
+        let mut renderer = SoftRenderer::new(40, 20);
+        let mut frame = Frame { width: 40, height: 20, clear: [0.25, 0.5, 0.75, 1.0], ..Default::default() };
+        renderer.build_cache(&frame, &p.fonts.atlas, 0, 0);
+        let (bg_ptr, blur_ptr) = (renderer.cache.as_ptr(), renderer.blur.as_ptr());
+        frame.clear = [1.0, 0.0, 0.0, 1.0];
+        renderer.build_cache(&frame, &p.fonts.atlas, 0, 0);
+        assert_eq!(renderer.cache.as_ptr(), bg_ptr);
+        assert_eq!(renderer.blur.as_ptr(), blur_ptr);
+        assert!(renderer.cache.iter().chain(&renderer.blur).all(|&pixel| pixel == 0xffff_0000));
+    }
 
     #[test]
     fn path_hash_includes_segments_after_the_eighth() {
@@ -1285,7 +1353,7 @@ mod tests {
             inst.color0 = [0.1, 0.15, 0.21, 0.56];
             let mut output = vec![background; 8];
             draw_instance(&inst, &[], &painter.fonts.atlas, Rect::new(0.0, 0.0, 4.0, 2.0),
-                          &mut output, 4, &none);
+                          &mut output, 4, &none, &mut Vec::new());
             for (i, pixel) in output.into_iter().enumerate() {
                 let (x, y) = ((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5);
                 let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
@@ -1317,7 +1385,7 @@ mod tests {
                     let initial: Vec<u32> = (0..stride * height)
                         .map(|i| 0xff00_0000 | ((i as u32 * 123_457) & 0xff_ff_ff)).collect();
                     let mut output = initial.clone();
-                    draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut output, stride, &backdrop);
+                    draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut output, stride, &backdrop, &mut Vec::new());
                     for (i, got) in output.into_iter().enumerate() {
                         let (xi, yi) = (i % stride, i / stride);
                         let (x, y) = (xi as f32 + 0.5, yi as f32 + 0.5);
