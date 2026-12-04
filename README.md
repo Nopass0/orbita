@@ -168,3 +168,5 @@ python3 -B -m unittest discover -s scripts -p 'test_gui_smoke.py'
 
 Изменения производительности сравниваем на одинаковом профиле; изменения
 интерфейса проверяем живым вводом и обновляем галерею при видимых изменениях.
+
+Обычные нативные Cargo-приложения с `fn main()` собираются через `orbita-build pack-std`. [Сборка с upstream Rust std](docs/rust-std.md)

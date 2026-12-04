@@ -1,0 +1,25 @@
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::time::Instant;
+
+fn main() -> io::Result<()> {
+    let start = Instant::now();
+    let text = serde_json::to_vec(&vec!["Orbita", "привет", "Rust"])?;
+    let path = "/home/upstream-std.json";
+    fs::write(path, &text)?;
+    let mut file = File::open(path)?;
+    let mut prefix = [0; 2];
+    file.read_exact(&mut prefix)?;
+    let mut bytes = prefix.to_vec();
+    file.read_to_end(&mut bytes)?;
+    assert_eq!(bytes, text);
+    let names: Vec<String> = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let index: HashMap<_, _> = names.into_iter().enumerate().map(|(i,s)| (s,i)).collect();
+    assert_eq!(index["привет"], 1);
+    assert_eq!(File::open("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
+    for _ in 0..300 { assert_eq!(vec![37; 4096][4095], 37); }
+    println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
+    println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
+    Ok(())
+}

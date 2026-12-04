@@ -613,6 +613,9 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                             }
                             let target = alloc::format!("/apps/{}", entry.name);
                             let _ = shell_fs.create_file_path(&target, &bytes);
+                            if binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
+                                continue;
+                            }
                             let net_info = net_stack.summary();
                             match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false) {
                                 Ok(run) => println!(
