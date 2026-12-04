@@ -1,5 +1,6 @@
 #include "orbita.h"
 #include <string.h>
+#include <ctype.h>
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -27,6 +28,25 @@ extern "C" int orb_app_main(void) {
     if (memcpy(&other, &byte, 1) != &other || memcmp(&other, &read_back, 1) != 0) {
         return 2;
     }
+    char label[] = "cpp-sdk";
+    const char *fixed = label;
+    char *hit = strchr(label, 'p');
+    const char *last = strrchr(fixed, 'p');
+    void *data = memchr(label, '-', sizeof label);
+    const void *read_only = memchr(fixed, 'k', sizeof label);
+    if (hit != label + 1 || last != fixed + 2 || data != label + 3 ||
+        read_only != fixed + 6 || strcmp(fixed, "cpp-sdk") != 0 ||
+        strstr(fixed, "sdk") != fixed + 4 || strpbrk(fixed, "z-") != fixed + 3) return 4;
+    constexpr char search_ok[] = "cpp-sdk libc search: mutable and const overloads";
+    const volatile int letter = 'F', high_byte = 0xfe;
+    if (!isxdigit(letter) || !isupper(letter) || tolower(letter) != 'f' ||
+        !islower(tolower(letter)) || !isblank('\t') || isblank('\n') ||
+        !isspace('\n') || !iscntrl(0x7f) || isprint(0x7f) ||
+        !isgraph('!') || !ispunct('!') || !isalnum('0') || !isdigit('0') ||
+        isalpha(high_byte) || toupper(high_byte) != high_byte || tolower(-1) != -1) return 5;
+    constexpr char ctype_ok[] = "cpp-sdk ctype: C locale bytes and case";
     return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&
-        orb_stdout_ascii(string_ok, strlen(string_ok)) == 0 ? 27 : 3;
+        orb_stdout_ascii(string_ok, strlen(string_ok)) == 0 &&
+        orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 &&
+        orb_stdout_ascii(ctype_ok, sizeof ctype_ok - 1) == 0 ? 27 : 3;
 }
