@@ -10,8 +10,9 @@
 extern crate alloc;
 
 mod history;
+mod search;
 
-use self::history::History;
+use self::{history::History, search::{HistorySearch, SearchAction}};
 
 use alloc::format;
 use alloc::string::String;
@@ -86,6 +87,8 @@ pub struct TerminalApp {
     /// Строка ввода.
     pub input: TextEdit,
     history: History,
+    search: Option<HistorySearch>,
+    search_enter_held: bool,
     scroll: f32,
     follow: bool,
     cwd: String,
@@ -120,6 +123,8 @@ impl TerminalApp {
             lines,
             input: TextEdit::default(),
             history: History::default(),
+            search: None,
+            search_enter_held: false,
             scroll: 0.0,
             follow: true,
             cwd,
@@ -138,6 +143,8 @@ impl TerminalApp {
         self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
         let trimmed = line.trim();
         self.history.submit(trimmed);
+        self.search = None;
+        self.search_enter_held = false;
         self.follow = true;
         self.run_command(trimmed, cx_sys, settings, requests);
         self.trim_scrollback();
@@ -221,12 +228,45 @@ impl TerminalApp {
         filtered.keys.retain(|k| !matches!(k.key, Key::Up | Key::Down | Key::Enter)
             && !(k.key == Key::Char('l') && k.mods.ctrl));
         self.input.apply(&filtered, clipboard);
-        if !input.pressed(Key::Enter) {
+        let mut submit = false;
+        for k in input.keys.iter().filter(|k| k.key == Key::Enter) {
+            if !k.down {
+                self.search_enter_held = false;
+            } else if !self.search_enter_held {
+                submit = true;
+            }
+        }
+        if !submit {
             return None;
         }
         let line = core::mem::take(&mut self.input.text);
         self.input.set("");
         Some(line)
+    }
+
+    /// Routes the frame to history search when active, returning true if
+    /// consumed. Recall replaces the prompt but never executes a command.
+    fn search_frame(&mut self, input: &crate::input::FrameInput, clipboard: &mut crate::clipboard::Clipboard) -> bool {
+        let started = self.search.is_none() && search::shortcut(input);
+        if started {
+            self.search = Some(HistorySearch::default());
+            self.follow = true;
+        }
+        let Some(search) = &mut self.search else { return false };
+        match search.update(input, clipboard, &self.history, started) {
+            SearchAction::Stay => {}
+            SearchAction::Cancel => self.search = None,
+            SearchAction::Recall(command) => {
+                self.input.set(command);
+                // A held search Enter must not run the recalled command via
+                // auto-repeat. PS/2 and host input both provide break events.
+                self.search_enter_held = input.keys.iter().rev().find(|k| k.key == Key::Enter)
+                    .is_some_and(|k| k.down);
+                self.history.cancel();
+                self.search = None;
+            }
+        }
+        true
     }
 
     /// Рисует терминал.
@@ -239,36 +279,38 @@ impl TerminalApp {
         // Ввод.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             let input = cx.ui.input.clone();
-            for k in &input.keys {
-                if !k.down {
-                    continue;
+            if !self.search_frame(&input, &mut cx.ui.clipboard) {
+                for k in &input.keys {
+                    if !k.down {
+                        continue;
+                    }
+                    match k.key {
+                        Key::Up if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
+                            self.history.older(&mut self.input);
+                        }
+                        Key::Down if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
+                            self.history.newer(&mut self.input);
+                        }
+                        Key::Char('l') if k.mods.ctrl => self.lines.clear(),
+                        Key::Char('c') if k.mods.ctrl && self.input.cursor == self.input.anchor => {
+                            let l = format!("{}^C", self.input.text);
+                            self.lines.push(Line { text: l, tone: Tone::Prompt, cwd: self.cwd.clone() });
+                            self.input.set("");
+                            self.history.cancel();
+                            self.trim_scrollback();
+                        }
+                        Key::PageUp => {
+                            self.scroll -= area.h * 0.8;
+                            self.follow = false;
+                        }
+                        Key::PageDown => self.scroll += area.h * 0.8,
+                        _ => {}
+                    }
                 }
-                match k.key {
-                    Key::Up if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
-                        self.history.older(&mut self.input);
-                    }
-                    Key::Down if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
-                        self.history.newer(&mut self.input);
-                    }
-                    Key::Char('l') if k.mods.ctrl => self.lines.clear(),
-                    Key::Char('c') if k.mods.ctrl && self.input.cursor == self.input.anchor => {
-                        let l = format!("{}^C", self.input.text);
-                        self.lines.push(Line { text: l, tone: Tone::Prompt, cwd: self.cwd.clone() });
-                        self.input.set("");
-                        self.history.cancel();
-                        self.trim_scrollback();
-                    }
-                    Key::PageUp => {
-                        self.scroll -= area.h * 0.8;
-                        self.follow = false;
-                    }
-                    Key::PageDown => self.scroll += area.h * 0.8,
-                    _ => {}
+                if let Some(line) = self.edit_frame(&input, &mut cx.ui.clipboard) {
+                    let (sys, settings, reqs) = (&mut *cx.sys, &mut *cx.settings, &mut *cx.requests);
+                    self.run(&line, sys, settings, reqs);
                 }
-            }
-            if let Some(line) = self.edit_frame(&input, &mut cx.ui.clipboard) {
-                let (sys, settings, reqs) = (&mut *cx.sys, &mut *cx.settings, &mut *cx.requests);
-                self.run(&line, sys, settings, reqs);
             }
             cx.ui.keys_taken = true;
         }
@@ -276,7 +318,9 @@ impl TerminalApp {
         // Раскладка: строки → визуальные строки с переносом по ширине.
         let char_w = cx.ui.p.measure(&style, "M");
         let cols = math::max(10.0, math::floor(area.w / char_w)) as usize;
-        let prompt_text = prompt(&self.cwd);
+        let mode = self.search.as_ref().map(|s| s.display(&self.history));
+        let prompt_text = if mode.is_some() { String::from("Поиск: ") } else { prompt(&self.cwd) };
+        let input = mode.map_or(&self.input, |(query, _)| query);
         let mut rows: Vec<(usize, usize, usize)> = Vec::new(); // (line, start char, end char)
         for (i, l) in self.lines.iter().enumerate() {
             let full_len = l.text.chars().count() + if l.tone == Tone::Prompt { prompt(&l.cwd).chars().count() } else { 0 };
@@ -291,9 +335,9 @@ impl TerminalApp {
                 s = e;
             }
         }
-        let input_len = prompt_text.chars().count() + self.input.text.chars().count();
+        let input_len = prompt_text.chars().count() + input.text.chars().count();
         let input_rows = input_len / cols + 1;
-        let content_h = (rows.len() + input_rows) as f32 * line_h;
+        let content_h = (rows.len() + input_rows + usize::from(mode.is_some())) as f32 * line_h;
         if self.follow {
             self.scroll = content_h;
         }
@@ -332,7 +376,7 @@ impl TerminalApp {
             }
         }
         // Строка ввода с приглашением и курсором-блоком.
-        let full: String = prompt_text.chars().chain(self.input.text.chars()).collect();
+        let full: String = prompt_text.chars().chain(input.text.chars()).collect();
         let base_row = rows.len();
         let plen = prompt_text.chars().count();
         for r in 0..input_rows {
@@ -340,13 +384,18 @@ impl TerminalApp {
             let s = r * cols;
             let e = ((r + 1) * cols).min(full.chars().count());
             if s <= e {
-                draw_prompt_row(cx, &full, &prompt_text, s, e, Vec2::new(area.x, y));
+                if mode.is_some() {
+                    let segment: String = full.chars().skip(s).take(e - s).collect();
+                    cx.ui.p.text(Vec2::new(area.x, y), &style, &segment, t.term_fg);
+                } else {
+                    draw_prompt_row(cx, &full, &prompt_text, s, e, Vec2::new(area.x, y));
+                }
             }
         }
-        let cur = plen + self.input.cursor;
+        let cur = plen + input.cursor;
         let cy = area.y + (base_row + cur / cols) as f32 * line_h - off;
         let cx_ = area.x + (cur % cols) as f32 * char_w;
-        let (a, b) = (self.input.cursor.min(self.input.anchor), self.input.cursor.max(self.input.anchor));
+        let (a, b) = (input.cursor.min(input.anchor), input.cursor.max(input.anchor));
         if a != b {
             let sx = area.x + ((plen + a) % cols) as f32 * char_w;
             cx.ui.p.rect(Rect::new(sx, cy, (b - a) as f32 * char_w, line_h), 2.0, Paint::Solid(t.term_selection));
@@ -356,13 +405,23 @@ impl TerminalApp {
             cx.ui.anims.mark_active();
             if blink {
                 cx.ui.p.rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, Paint::Solid(t.term_cursor));
-                if let Some(ch) = self.input.text.chars().nth(self.input.cursor) {
+                if let Some(ch) = input.text.chars().nth(input.cursor) {
                     let mut b = [0u8; 4];
                     cx.ui.p.text(Vec2::new(cx_, cy), &style, ch.encode_utf8(&mut b), t.term_bg);
                 }
             }
         } else {
             cx.ui.p.stroke_rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, 1.5, t.term_cursor);
+        }
+        if let Some((query, hit)) = mode {
+            let hint = hit.unwrap_or(if query.text.is_empty() {
+                "Введите часть команды · Esc: отменить"
+            } else {
+                "Нет совпадений · Esc: отменить"
+            });
+            let visible: String = hint.chars().take(cols).collect();
+            let y = area.y + (base_row + input_rows) as f32 * line_h - off;
+            cx.ui.p.text(Vec2::new(area.x, y), &style, &visible, t.term_dim);
         }
         cx.ui.pop_clip();
         let _ = radius::XS;
@@ -434,6 +493,75 @@ mod tests {
         };
         assert_eq!(term.edit_frame(&frame, &mut clip).as_deref(), Some("echo done"));
         assert_eq!(term.input.text, "");
+    }
+
+    /// Constructs a frame with typed text and an optional pressed key.
+    fn frame(text: &str, key: Option<(Key, bool)>) -> crate::input::FrameInput {
+        crate::input::FrameInput {
+            text: text.into(),
+            keys: key.into_iter().map(|(key, ctrl)| crate::input::KeyEvent {
+                key, down: true, mods: crate::input::Modifiers { ctrl, ..Default::default() },
+            }).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reverse_search_can_recall_an_older_command_without_submitting_it() {
+        let mut sys = ShellPort::demo("test", "test");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.history.submit("echo поиск > /home/user/accidental.txt");
+        term.history.submit("echo поиск newer");
+        term.input.set("draft");
+        let start = frame("", Some((Key::Char('r'), true)));
+        assert!(term.search_frame(&start, &mut clip));
+        term.search_frame(&frame("поиск", None), &mut clip);
+        assert_eq!(term.search.as_ref().unwrap().display(&term.history).1, Some("echo поиск newer"));
+        term.search_frame(&start, &mut clip);
+        term.search_frame(&start, &mut clip); // oldest stays selected
+        assert!(term.search_frame(&frame("", Some((Key::Enter, false))), &mut clip));
+        assert!(term.search.is_none());
+        assert_eq!(term.input.text, "echo поиск > /home/user/accidental.txt");
+        assert!(sys.read_file("/home/user/accidental.txt").is_err());
+        let press = frame("", Some((Key::Enter, false)));
+        assert_eq!(term.edit_frame(&press, &mut clip), None, "auto-repeat must not submit");
+        let mut release = press.clone();
+        release.keys[0].down = false;
+        assert_eq!(term.edit_frame(&release, &mut clip), None);
+        assert_eq!(term.edit_frame(&frame("", Some((Key::Enter, false))), &mut clip).as_deref(),
+            Some("echo поиск > /home/user/accidental.txt"));
+    }
+
+    #[test]
+    fn no_match_does_not_submit_and_escape_preserves_exact_draft() {
+        let mut term = TerminalApp::new(&mut ShellPort::demo("test", "test"));
+        let mut clip = crate::clipboard::Clipboard::default();
+        let draft = TextEdit { text: "эхо проба".into(), cursor: 2, anchor: 1 };
+        term.input = draft.clone();
+        term.history.submit("echo hello");
+        term.search_frame(&frame("", Some((Key::Char('r'), true))), &mut clip);
+        term.search_frame(&frame("nomatch", Some((Key::Enter, false))), &mut clip);
+        assert!(term.search.is_some());
+        assert_eq!(term.input, draft);
+        term.search_frame(&frame("", Some((Key::Escape, false))), &mut clip);
+        assert!(term.search.is_none());
+        assert_eq!(term.input, draft);
+    }
+
+    #[test]
+    fn search_rejects_an_over_limit_unicode_query_but_remains_editable() {
+        let mut term = TerminalApp::new(&mut ShellPort::demo("test", "test"));
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.history.submit("echo ёж");
+        term.search_frame(&frame("", Some((Key::Char('r'), true))), &mut clip);
+        term.search_frame(&frame("ёж", None), &mut clip);
+        term.search_frame(&frame(&"ё".repeat(129), None), &mut clip);
+        let (query, found) = term.search.as_ref().unwrap().display(&term.history);
+        assert_eq!(query.text, "ёж");
+        assert_eq!(found, Some("echo ёж"));
+        term.search_frame(&frame("", Some((Key::Backspace, false))), &mut clip);
+        assert_eq!(term.search.as_ref().unwrap().display(&term.history).0.text, "ё");
     }
 
     #[test]

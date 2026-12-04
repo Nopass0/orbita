@@ -236,6 +236,41 @@ def terminal_history_flow(args, capture, send):
     return True
 
 
+def terminal_search_flow(args, capture, send):
+    """Recall an older match only for editing; escape restores a second draft."""
+    def key(*names):
+        send(*names)
+        wait_for_gui_cycles(args.serial, count=1)
+
+    before = disk_sync_count(args.serial)
+    key("ctrl", "r")
+    type_console_text("run.sh", send)
+    wait_for_gui_cycles(args.serial, count=1)
+    key("ctrl", "r")  # skip the newer echo command with the same substring
+    capture("workspace-terminal-search")
+    key("ret")  # recall only; sh run.sh must not run
+    if disk_sync_count(args.serial) != before:
+        raise AssertionError("history search ran the command instead of editing")
+    key("ctrl", "a")
+    key("ctrl", "c")
+    key("end")
+    key("ctrl", "c")  # clear the prompt; keep clipboard
+    type_console_text("echo ", send)
+    key("ctrl", "v")
+    type_console_text(" > search.txt", send)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    before = disk_sync_count(args.serial)
+    type_console_text("echo kept > escape.txt", send)
+    key("ctrl", "r")
+    type_console_text("nomatch", send)
+    key("esc")
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    subprocess.run([args.workspace_verifier, "verify-terminal-search", args.workspace_disk], check=True)
+    return True
+
+
 def calculator_window_flow(args, capture, send):
     """Recall the older result, paste it in a terminal and verify disk bytes."""
     def type_text(value):
@@ -379,6 +414,7 @@ def main():
             result = workspace_flow(args, capture, send, observe)
             if args.workspace_terminal_history:
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
+                result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]

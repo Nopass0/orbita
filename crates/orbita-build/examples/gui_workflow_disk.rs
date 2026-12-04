@@ -68,6 +68,16 @@ fn main() {
             }
             println!("Verified restored terminal draft and recalled command in {DIR}");
         }
+        "verify-terminal-search" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, expected) in [("search.txt", "sh run.sh"), ("escape.txt", "kept")] {
+                let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
+                    .unwrap_or_else(|| panic!("missing terminal search proof {name}"));
+                assert_eq!(got, expected.as_bytes(), "wrong contents in {name}");
+            }
+            println!("Verified older Ctrl+R match and Escape draft recovery in {DIR}");
+        }
         "verify" | "verify-editor" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
@@ -92,6 +102,6 @@ fn main() {
             }
             println!("Verified editor save and nested script output: {DIR}/proof.txt");
         }
-        _ => panic!("expected seed, verify, verify-editor, verify-calculator or verify-terminal-history"),
+        _ => panic!("expected seed, verify, verify-editor, verify-calculator verify-terminal-history or verify-terminal-search"),
     }
 }
