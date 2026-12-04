@@ -195,7 +195,7 @@ def workspace_flow(args, capture, send, observe):
 
 
 def calculator_window_flow(args, capture, send):
-    """Drive the real calculator, paste the result in a terminal and verify disk bytes."""
+    """Recall the older result, paste it in a terminal and verify disk bytes."""
     special = {
         " ": ("spc",), "-": ("minus",), "(": ("shift", "9"), ")": ("shift", "0"),
         "*": ("shift", "8"), "+": ("shift", "equal"), ":": ("shift", "semicolon"),
@@ -216,6 +216,19 @@ def calculator_window_flow(args, capture, send):
     send("ret")
     wait_for_gui_cycles(args.serial)
     capture("workspace-calculator")
+    send("esc")
+    wait_for_gui_cycles(args.serial, count=1)
+    type_text("8+1")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("ret")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("esc")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("up")
+    wait_for_gui_cycles(args.serial, count=1)
+    send("up")
+    wait_for_gui_cycles(args.serial)
+    capture("workspace-calculator-history")
     send("ctrl", "c")
     wait_for_gui_cycles(args.serial, count=1)
     send("ctrl", "w")
@@ -331,6 +344,7 @@ def main():
             result = workspace_flow(args, capture, send, observe)
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
+                result["calculator_history_recall"] = result["calculator_window_clipboard"]
             (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result))
             return
