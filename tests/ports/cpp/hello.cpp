@@ -1,4 +1,5 @@
 #include "orbita.h"
+#include <string.h>
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -21,5 +22,11 @@ extern "C" int orb_app_main(void) {
         orb_fs_read_into(path, sizeof path - 1, &read_back, 1) != 1 || read_back != byte) {
         return 1;
     }
-    return orb_stdout_ascii(ok, sizeof ok - 1) == 0 ? 27 : 2;
+    constexpr char string_ok[] = "cpp-sdk string smoke: C linkage";
+    unsigned char other = 0;
+    if (memcpy(&other, &byte, 1) != &other || memcmp(&other, &read_back, 1) != 0) {
+        return 2;
+    }
+    return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&
+        orb_stdout_ascii(string_ok, strlen(string_ok)) == 0 ? 27 : 3;
 }

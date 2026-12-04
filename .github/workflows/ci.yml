@@ -51,6 +51,14 @@ jobs:
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --lib --locked
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
+      - name: Compare SDK string operations with host reference
+        run: bash scripts/check-c-sdk-string.sh
+      - name: Cross-build and validate trusted C and C++ port fixtures
+        run: |
+          cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
+          python3 scripts/check-c-port-smoke.py target/orbita-pkg/c-hello.orbpkg
+          cargo run --release --locked -p orbita-build -- pack-port tests/ports/cpp/hello.orbport
+          python3 scripts/check-c-port-smoke.py target/orbita-pkg/cpp-hello.orbpkg --cpp
       - name: Pack all applications (ELF → ORBEXEC → FAT image)
         run: cargo run --release -p orbita-build -- pack-all
       - uses: actions/upload-artifact@v4
