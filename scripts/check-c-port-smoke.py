@@ -16,6 +16,7 @@ GUEST_MARKERS = (
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "c-sdk string smoke: copy, overlapping move, fill and compare",
     "c-sdk ctype: C locale bytes and case",
+    "c-sdk file errno: missing, short buffer and exact bytes",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )
@@ -26,6 +27,7 @@ CPP_MARKERS = (
     "cpp-sdk smoke: template and binary file",
     "cpp-sdk string smoke: C linkage",
     "cpp-sdk ctype: C locale bytes and case",
+    "cpp-sdk file errno: missing, short buffer and exact bytes",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",
 )
@@ -53,6 +55,8 @@ def check_package(package, name=b"c-hello"):
     require(entsize == PROGRAM_HEADER.size and 0 < count <= 32, "invalid program headers")
     require(phoff + count * entsize <= len(elf), "program headers outside the file")
     entry_is_executable = False
+    writable_pages = []
+    executable_pages = []
     for index in range(count):
         kind, flags, offset, address, _, filesz, memsz, _ = PROGRAM_HEADER.unpack_from(
             elf, phoff + index * entsize
@@ -61,8 +65,17 @@ def check_package(package, name=b"c-hello"):
         if kind == 1:
             require(IMAGE_BASE <= address <= address + memsz <= IMAGE_LIMIT, "load outside app region")
             require(filesz <= memsz and offset + filesz <= len(elf), "load outside ELF payload")
+            require(flags & 3 != 3, "writable executable segment is not expected")
+            pages = (address // 4096, (address + memsz + 4095) // 4096)
+            if memsz and flags & 2:
+                writable_pages.append(pages)
+            if memsz and flags & 1:
+                executable_pages.append(pages)
             entry_is_executable |= bool(flags & 1 and address <= entry < address + filesz)
     require(entry_is_executable, "entry is not backed by executable bytes")
+    require(writable_pages, "expected writable storage for errno")
+    require(all(b <= c or d <= a for a, b in writable_pages for c, d in executable_pages),
+            "writable and executable segments share a page")
 
 
 def check_serial(serial, markers=GUEST_MARKERS):

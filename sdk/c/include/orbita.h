@@ -36,6 +36,13 @@ int64_t orb_fs_read_into(const char *path, size_t path_len, void *out, size_t ca
  * or empties the file as usual. This does not promise a physical-disk flush. */
 int orb_fs_write(const char *path, size_t path_len, const void *data, size_t len);
 
+/* Whole-file convenience adapters with the same input/buffer contracts as
+ * the raw functions above. They return a byte count or zero on success,
+ * respectively, and -1 with errno set on failure. Success leaves errno
+ * untouched. These are not file descriptors or POSIX read/write. */
+int64_t orb_read_file(const char *path, size_t path_len, void *out, size_t capacity);
+int orb_write_file(const char *path, size_t path_len, const void *data, size_t len);
+
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);
