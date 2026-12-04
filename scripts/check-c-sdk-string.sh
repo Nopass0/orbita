@@ -32,3 +32,16 @@ done
   "$root/tests/ports/file-errno-host.c" -o "$out/check-file-errno"
 "$out/check-file-errno"
 printf '%s\n' 'file errno: six statuses plus unknown, positive byte counts, success preservation and strerror'
+
+"$cc" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dstrtol=orb_test_strtol -Dstrtoul=orb_test_strtoul -Disspace=orb_test_isspace \
+  -c "$root/sdk/c/stdlib.c" -o "$out/stdlib.o"
+"$cc" -O2 -Wall -Wextra -Werror "$root/tests/ports/stdlib-host.c" \
+  -Dstrerror=orb_test_strerror "$root/sdk/c/errno.c" "$out/stdlib.o" "$out/ctype.o" -o "$out/stdlib"
+"$out/stdlib"
+"$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -DORBITA_HEAP_HOST_TEST -Dmalloc=orb_test_malloc -Dcalloc=orb_test_calloc \
+  -Dfree=orb_test_free -Daligned_alloc=orb_test_aligned_alloc -Drealloc=orb_test_realloc \
+  -Dstrerror=orb_test_strerror "$root/sdk/c/heap.c" "$root/sdk/c/errno.c" \
+  "$root/tests/ports/heap-host.c" -o "$out/heap"
+"$out/heap"
