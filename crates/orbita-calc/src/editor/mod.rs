@@ -53,7 +53,7 @@ impl Editor {
     /// # Examples
     ///
     /// ```
-    /// use calculator::editor::Editor;
+    /// use orbita_calc::editor::Editor;
     /// let mut editor = Editor::new();
     /// editor.append("18 / ").unwrap();
     /// editor.append("3").unwrap();

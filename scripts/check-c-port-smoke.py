@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the trusted freestanding C fixture's package and guest serial log."""
+"""Check the trusted freestanding C-family fixture's package and guest serial log."""
 
 import argparse
 from pathlib import Path
@@ -19,20 +19,28 @@ GUEST_MARKERS = (
 )
 
 
+CPP_MARKERS = (
+    "pkg delivery staged 4",
+    "cpp-sdk smoke: template and binary file",
+    "autorun3 cpp-hello exit=27 ring3",
+    "gui first frame (software)",
+)
+
+
 def require(condition, message):
     """Reject a failed fixture check with its explanation."""
     if not condition:
         raise ValueError(message)
 
 
-def check_package(package):
+def check_package(package, name=b"c-hello"):
     """Check ORBEXEC bytes, auto=0, and a static x86-64 executable in the app region."""
     magic, version, flags, abi, manifest_len, elf_len = PACKAGE.unpack_from(package)
     require((magic, version, flags, abi) == (b"ORBEXEC\0", 1, 0, 1), "unexpected ORBEXEC header")
     elf_offset = PACKAGE.size + manifest_len
     require(elf_offset + elf_len == len(package), "incorrect ORBEXEC length")
     manifest = package[PACKAGE.size:elf_offset].splitlines()
-    for line in (b"name=c-hello", b"entry=orb_main", b"base=0x10000000", b"auto=0"):
+    for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0"):
         require(manifest.count(line) == 1, f"incorrect manifest field: {line!r}")
     elf = package[elf_offset:]
     ident, kind, machine, _, entry, phoff, _, _, _, entsize, count, *_ = EXEC_HEADER.unpack_from(elf)
@@ -53,10 +61,10 @@ def check_package(package):
     require(entry_is_executable, "entry is not backed by executable bytes")
 
 
-def check_serial(serial):
+def check_serial(serial, markers=GUEST_MARKERS):
     """Check the boot's observable C fixture behavior, including a ring-3 exit."""
     require(serial.count("UEFI entry reached") == 1, "expected exactly one Orbita boot")
-    for marker in GUEST_MARKERS:
+    for marker in markers:
         require(marker in serial, f"missing guest marker: {marker}")
     for marker in ("[panic]", "PANIC:", "Exception Type"):
         require(marker not in serial, f"guest reported {marker}")
@@ -65,12 +73,13 @@ def check_serial(serial):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, help="normal C fixture package with auto=0")
+    parser.add_argument("--cpp", action="store_true", help="validate the C++ fixture instead of C")
     parser.add_argument("--serial", type=Path, help="serial log from the separate C smoke image")
     args = parser.parse_args()
     try:
-        check_package(args.package.read_bytes())
+        check_package(args.package.read_bytes(), b"cpp-hello" if args.cpp else b"c-hello")
         if args.serial:
-            check_serial(args.serial.read_text(errors="replace"))
+            check_serial(args.serial.read_text(errors="replace"), CPP_MARKERS if args.cpp else GUEST_MARKERS)
     except (OSError, ValueError, struct.error) as exc:
         parser.exit(1, f"C port smoke failed: {exc}\n")
     print("C port smoke OK")

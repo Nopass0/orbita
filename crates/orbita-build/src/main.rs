@@ -41,10 +41,11 @@ fn main() {
             let mut bundles = Vec::new();
             pack_port_into(Path::new(&args[1]), false, &mut bundles);
         }
-        Some("pack-all") if args.len() == 1 => cmd_pack_all(false),
-        Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(true),
+        Some("pack-all") if args.len() == 1 => cmd_pack_all(None),
+        Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--cpp-smoke" => cmd_pack_all(Some(Smoke::Cpp)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke]>");
             std::process::exit(2);
         }
     }
@@ -230,7 +231,17 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
         eprintln!("pack-port: {}: {err}", path.display());
         std::process::exit(2);
     });
-    pack_c_into(&manifest.name, &manifest.source, auto, collected);
+    match manifest.language {
+        port_manifest::Language::C => pack_c_into(&manifest.name, &manifest.source, auto, collected),
+        port_manifest::Language::Cpp => {
+            let elf_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
+                .unwrap_or_else(|err| {
+                    eprintln!("pack-port (C++): {err}");
+                    std::process::exit(1);
+                });
+            pack_elf(&manifest.name, &elf_path, auto, (!auto).then_some("orbita-pkg"), collected);
+        }
+    }
 }
 
 /// Build C source for Orbita, then pass its ELF to the common package writer.
@@ -280,9 +291,13 @@ fn cmd_pack(dir: Option<&str>) {
     pack_one(Path::new(dir));
 }
 
-/// Packs the Rust applications; `c_smoke` adds the trusted repository C
-/// fixture to the test delivery image. Ordinary packaging leaves it out.
-fn cmd_pack_all(c_smoke: bool) {
+/// Optional trusted fixture for a separate delivery image.
+#[derive(Clone, Copy)]
+enum Smoke { C, Cpp }
+
+/// Packs the Rust applications and, if `smoke` is set, one built-in fixture.
+/// Neither fixture is part of the regular delivery image.
+fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
     // Accept both apps/<name>/Cargo.toml and apps/<category>/<name>/Cargo.toml.
@@ -312,10 +327,18 @@ fn cmd_pack_all(c_smoke: bool) {
         packed += 1;
     }
 
-    if c_smoke {
-        pack_port_into(&root.join("tests/ports/c/hello.orbport"), true, &mut packed_files);
-        packed += 1;
-    }
+    let image_name = match smoke {
+        None => "orbita-pkg.img",
+        Some(kind) => {
+            let (manifest, output) = match kind {
+                Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
+                Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
+            };
+            pack_port_into(&root.join(manifest), true, &mut packed_files);
+            packed += 1;
+            output
+        }
+    };
 
     // Assemble the delivery image: a plain FAT16 volume with every bundle
     // under /pkg. The kernel mounts it read-only (port-1 disk) — the same
@@ -325,7 +348,6 @@ fn cmd_pack_all(c_smoke: bool) {
         .map(|(name, data)| orbita_fs::fat_writer::PkgFile { name, data })
         .collect();
     let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
-    let image_name = if c_smoke { "orbita-c-smoke-pkg.img" } else { "orbita-pkg.img" };
     let img_path = root.join("target").join(image_name);
     fs::write(&img_path, &image).expect("write orbita-pkg.img");
     println!(

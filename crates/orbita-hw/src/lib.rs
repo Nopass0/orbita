@@ -17,6 +17,7 @@ mod ps2;
 mod smp;
 mod timer;
 mod transport;
+pub mod usb_config;
 pub mod usb_hid;
 pub mod virtio;
 pub mod virtio_gpu;

@@ -51,6 +51,13 @@ fn main() {
             assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
             image.0.sync_all().unwrap();
         }
+        "verify-calculator" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let result = fs.read_file(&mut image, "/home/user/calc-proof.txt").unwrap();
+            assert_eq!(&result, b"calc:-14", "calculator clipboard result mismatch");
+            println!("Verified calculator clipboard: calc:-14");
+        }
         "verify" | "verify-editor" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
@@ -75,6 +82,6 @@ fn main() {
             }
             println!("Verified editor save and nested script output: {DIR}/proof.txt");
         }
-        _ => panic!("expected seed or verify"),
+        _ => panic!("expected seed, verify, verify-editor or verify-calculator"),
     }
 }
