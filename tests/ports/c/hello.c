@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include "orbita.h"
 #include <string.h>
 #include <ctype.h>
@@ -73,6 +74,11 @@ int orb_app_main(void) {
         !isgraph('!') || !ispunct('!') || !isalnum('0') || !isdigit('0') ||
         isalpha(high_byte) || toupper(high_byte) != high_byte || tolower(-1) != -1) return 9;
     static const char ctype_ok[] = "c-sdk ctype: C locale bytes and case";
+    char *number_end;
+    if (strtol("-0x2A!", &number_end, 0) != -42 || *number_end != '!' ||
+        strtoul("11011?", &number_end, 2) != 27 || *number_end != '?') {
+        return 8;
+    }
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
         orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&
         orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 &&

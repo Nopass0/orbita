@@ -25,3 +25,10 @@ done
   "${flags[@]}" -c "$root/sdk/c/ctype.c" -o "$out/ctype.o"
 "$cc" -O2 -Wall -Wextra -Werror "$root/tests/ports/ctype-host.c" "$out/ctype.o" -o "$out/ctype"
 "$out/ctype"
+
+"$cc" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dstrtol=orb_test_strtol -Dstrtoul=orb_test_strtoul -Derrno=orb_test_errno \
+  -Disspace=orb_test_isspace -c "$root/sdk/c/stdlib.c" -o "$out/stdlib.o"
+"$cc" -O2 -Wall -Wextra -Werror "$root/tests/ports/stdlib-host.c" \
+  "$out/stdlib.o" "$out/ctype.o" -o "$out/stdlib"
+"$out/stdlib"

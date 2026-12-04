@@ -9,7 +9,7 @@ use std::process::Command;
 const MAX_NAME_BYTES: usize = 32;
 
 /// Shared sources linked by both freestanding frontends.
-const SDK_UNITS: [&str; 3] = ["runtime", "string", "ctype"];
+const SDK_UNITS: [&str; 4] = ["runtime", "string", "ctype", "stdlib"];
 
 /// Returns whether `name` is a bounded ASCII package identifier. The
 /// first character must be lowercase; later characters may also be digits,

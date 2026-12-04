@@ -898,12 +898,15 @@ mod tests {
     }
 
     /// Устройство-заглушка: считает вызовы и проверяет поток команд.
+    #[derive(Default)]
     struct Recorder {
         next: u32,
         submits: usize,
         uploads: usize,
         words: usize,
         presents: usize,
+        scanouts: Vec<(u32, u32)>,
+        fail_submit: bool,
     }
 
     impl GpuDevice for Recorder {
@@ -924,6 +927,9 @@ mod tests {
             Ok(())
         }
         fn submit(&mut self, cmds: &[u32]) -> Result<(), String> {
+            if self.fail_submit {
+                return Err("injected failure".into());
+            }
             // Заголовки должны точно покрывать поток.
             let mut i = 0;
             while i < cmds.len() {
@@ -934,7 +940,8 @@ mod tests {
             self.words += cmds.len();
             Ok(())
         }
-        fn set_scanout(&mut self, _r: u32, _w: u32, _h: u32) -> Result<(), String> {
+        fn set_scanout(&mut self, _r: u32, w: u32, h: u32) -> Result<(), String> {
+            self.scanouts.push((w, h));
             Ok(())
         }
         fn present(&mut self, _r: u32, _w: u32, _h: u32) -> Result<(), String> {
@@ -1007,8 +1014,31 @@ mod tests {
     }
 
     #[test]
+    fn scanout_waits_for_successful_first_frame_after_resize() {
+        use orbita_ui::{Color, gfx::Painter};
+        let mut dev = Recorder::default();
+        let mut p = Painter::new();
+        let mut renderer = GpuRenderer::new(&mut dev, 64, 64, &p.fonts.atlas).unwrap();
+        assert!(dev.scanouts.is_empty());
+        p.begin_frame(64, 64, 1.0, Color::BLACK);
+        let old = p.end_frame().clone();
+        renderer.render(&mut dev, &old, &mut p.fonts.atlas).unwrap();
+        renderer.resize(&mut dev, 120, 90).unwrap();
+        assert_eq!(dev.scanouts, [(64, 64)]);
+
+        p.begin_frame(120, 90, 1.0, Color::WHITE);
+        let next = p.end_frame().clone();
+        dev.fail_submit = true;
+        assert!(renderer.render(&mut dev, &next, &mut p.fonts.atlas).is_err());
+        assert_eq!(dev.scanouts, [(64, 64)]);
+        dev.fail_submit = false;
+        renderer.render(&mut dev, &next, &mut p.fonts.atlas).unwrap();
+        assert_eq!(dev.scanouts, [(64, 64), (120, 90)]);
+    }
+
+    #[test]
     fn renders_desktop_frame() {
-        let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+        let mut dev = Recorder::default();
         let mut d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
         d.open(orbita_ui::apps::AppKind::Terminal, None);
         let input = FrameInput { width: 640, height: 400, scale: 1.0, time: 1.0, ..Default::default() };

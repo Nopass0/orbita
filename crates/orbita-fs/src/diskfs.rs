@@ -14,6 +14,8 @@
 //!
 //! The on-disk format is versioned: `ORBFS1`.
 
+pub mod inspect;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;

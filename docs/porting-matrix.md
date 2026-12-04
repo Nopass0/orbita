@@ -42,3 +42,13 @@ cargo run --release --locked -p orbita-build -- pack-all
 [QEMU smoke](../.github/workflows/ci.yml), после чего проверяются
 автозапуски, коды возврата и чтение файла, записанного приложением.
 Текущие детали: [ABI и приложения](abi-and-apps.md).
+
+### Подмножество `std::` через ABI Orbita
+
+В нативном Rust-коде `use orbita_sdk::std as std;` подключает коллекции,
+типы `core`/`alloc`, `println!`, `Duration`, `std::io::ErrorKind` и
+операции `std::fs::{read,read_to_string,write}` с UTF-8 путями. Они
+используют ABI Orbita и возвращают ошибки этого тома. Для зависимостей,
+которым нужна системная Rust `std`, потребуется sysroot и реализация
+платформенного слоя Rust. Поддержка потоков, сокетов и полного POSIX
+ABI в этот профиль пока не входит.

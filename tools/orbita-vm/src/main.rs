@@ -1,19 +1,45 @@
-//! Minimal CLI for the host-side planner and bounded image. No guest launch.
+//! Host-side planner, bounded image creator and fixed native KVM smoke test.
 
-use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
+use orbita_vm::{
+    CpuBackend, HostHints, VmPlan,
+    disk::{DiskFormat, DiskImage, inspect_disk},
+};
 use std::{env, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kvm;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+mod kvm {
+    const UNSUPPORTED: &str = "native KVM checks require Linux on x86-64";
+
+    pub(super) fn probe() -> Result<String, String> {
+        Err(UNSUPPORTED.into())
+    }
+
+    pub(super) fn smoke() -> Result<(), String> {
+        Err(UNSUPPORTED.into())
+    }
+}
+
+#[cfg(feature = "vulkan")]
+mod vulkan;
+
+const USAGE: &str = "orbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm render-vulkan <src-WxH> <dst-WxH> <input.bgra> <new.ppm> [feature: vulkan]\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm inspect-disk <image-path> [--orbita-fs]";
 
 /// Runs a single host-side subcommand.
 ///
 /// `args: &[String]` does not include the executable name. Returns `Ok(())`
 /// if the requested check or image creation completed; an error contains
-/// validation or host I/O details. It never launches a VM.
+/// validation or host I/O details.
 ///
 /// Example: `run(&["probe".into()])` reports visible host capability hints.
 fn run(args: &[String]) -> Result<(), String> {
     match args {
+        #[cfg(feature = "vulkan")]
+        [cmd, source, dest, input, output] if cmd == "render-vulkan" => {
+            vulkan::render(source, dest, input, output).map_err(|error| format!("Vulkan render: {error}"))
+        }
         [cmd] if cmd == "probe" => {
             let h = HostHints::inspect();
             println!(
@@ -24,7 +50,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 "Linux device hints: KVM={}, DRM render={}, VFIO={}",
                 h.kvm_node_visible, h.drm_render_node_visible, h.vfio_node_visible
             );
-            println!("No guest backend, Vulkan renderer, or PCI passthrough implemented yet.");
+            match kvm::probe() {
+                Ok(report) => println!("KVM: {report}"),
+                Err(error) => println!("KVM unavailable: {error}"),
+            }
+            Ok(())
+        }
+        [cmd] if cmd == "smoke-kvm" => {
+            kvm::smoke()?;
+            println!("KVM smoke passed: guest port output verified and vCPU halted");
             Ok(())
         }
         [cmd, backend, cpus, ram, disk] if cmd == "plan" => {
@@ -58,6 +92,32 @@ fn run(args: &[String]) -> Result<(), String> {
                 "created file-backed volume, logical limit {} bytes",
                 image.capacity()
             );
+            Ok(())
+        }
+        [cmd, path, options @ ..] if cmd == "inspect-disk" => {
+            let require_orbita_fs = match options {
+                [] => false,
+                [flag] if flag == "--orbita-fs" => true,
+                _ => return Err(USAGE.into()),
+            };
+            let disk =
+                inspect_disk(path).map_err(|error| format!("could not inspect disk: {error}"))?;
+            match disk.format {
+                DiskFormat::Raw if require_orbita_fs => return Err("ORBFS1 magic missing".into()),
+                DiskFormat::Raw => {
+                    println!("format=raw bytes={} sectors={}", disk.bytes, disk.sectors)
+                }
+                DiskFormat::OrbitaFs(metadata) => println!(
+                    "format=OrbitaFS version={} bytes={} sectors={} volume_sectors={} free_sectors={} files={} directories={}",
+                    metadata.version,
+                    disk.bytes,
+                    disk.sectors,
+                    metadata.total_sectors,
+                    metadata.free_sectors,
+                    metadata.files,
+                    metadata.directories
+                ),
+            }
             Ok(())
         }
         [cmd] if cmd == "--help" || cmd == "-h" => {

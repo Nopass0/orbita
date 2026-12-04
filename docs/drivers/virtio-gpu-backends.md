@@ -46,3 +46,24 @@ OpenGL Mesa → VirGL capset 1 и 2, контекст и первый кадр 1
 `venus=Advertised vulkan_backend=unimplemented`. Рабочий стол по-прежнему
 показал свой первый кадр **через VirGL**. Это тест положительного
 обнаружения Venus на хосте, а не запуска Vulkan в Orbita.
+
+## Windows, полноэкранный запуск и изменение размера окна QEMU
+
+`scripts\qemu-run.cmd` по умолчанию использует VGA/GOP и GTK с
+`gl=off,zoom-to-fit=on`. При изменении окна QEMU масштабирует текущий
+кадр. Этот профиль исключает путь GTK/OpenGL, который на Windows
+в журнале выдавал `GtkGLArea console lacks DMABUF support`.
+
+В `cmd.exe`:
+
+```bat
+set ORBITA_FULLSCREEN=1
+scripts\qemu-run.cmd
+```
+
+Для проверки ускоренного пути можно задать `ORBITA_GPU=virgl`.
+По умолчанию этот профиль выбирает `sdl,gl=on`. Сборка QEMU должна
+поддерживать SDL и virtio-vga-gl. `ORBITA_RES` задаёт начальный режим
+VirGL. События изменения размера объединяются, гостевой scanout
+ограничен 1920×1080 с сохранением пропорций. При переключении старый
+ресурс остаётся видимым до готовности кадра нового разрешения.
