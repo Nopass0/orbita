@@ -17,6 +17,7 @@ orbita-calc = { path = "../orbita-calc" }
 ab_glyph = { version = "0.2.29", default-features = false, features = ["libm", "variable-fonts"] }
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
 libm = "0.2.11"
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 orbita-shell = { path = "../orbita-shell", optional = true }
 orbita-fs = { path = "../orbita-fs", optional = true }
 

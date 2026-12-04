@@ -78,6 +78,17 @@ fn main() {
             }
             println!("Verified older Ctrl+R match and Escape draft recovery in {DIR}");
         }
+        "verify-terminal-input" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, expected) in [("clip.txt", &b"echo payload"[..]),
+                ("clip-run.txt", &b"payload"[..]), ("tab.txt", &b"zxorbita-workflow\r\n"[..])] {
+                let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
+                    .unwrap_or_else(|| panic!("missing terminal input proof {name}"));
+                assert_eq!(got, expected, "wrong contents in {name}");
+            }
+            println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
+        }
         "verify" | "verify-editor" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
@@ -102,6 +113,6 @@ fn main() {
             }
             println!("Verified editor save and nested script output: {DIR}/proof.txt");
         }
-        _ => panic!("expected seed, verify, verify-editor, verify-calculator verify-terminal-history or verify-terminal-search"),
+        _ => panic!("expected seed, verify, verify-editor, verify-calculator verify-terminal-history, verify-terminal-search or verify-terminal-input"),
     }
 }

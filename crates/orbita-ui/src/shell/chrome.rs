@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use super::{Desktop, Notice, Status, TOPBAR_H, status_badge, win_key};
 use crate::anim::Ease;
-use crate::apps::{AppKind, draw_app_icon};
+use crate::apps::AppKind;
 use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{GlassStyle, Paint, Shadow};
@@ -369,104 +369,9 @@ fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: b
     }
 }
 
-// ------------------------------------------------------------------ док
-
-/// Плавающий док `ob-dock` (v3): шесть приложений, увеличение под курсором,
-/// точка запущенного приложения, подсказка.
+/// Draws the dock from the real window inventory and saved favorites.
 pub fn dock(d: &mut Desktop) {
-    let screen = d.ui.screen();
-    let t = d.ui.theme;
-    let n = AppKind::DOCK.len() as f32;
-    let item = 44.0;
-    let gap = 10.0;
-    let w = n * item + (n - 1.0) * gap + 28.0;
-    let h = item + 20.0;
-    // Док прячется, если активное окно развёрнуто на весь экран.
-    let hide = d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
-    let near_bottom = d.ui.mouse.y > screen.h - 12.0;
-    let hidden = d.ui.anim(id("dock-hide"), if hide && !near_bottom { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
-    let rise = d.ui.anim(id("dock-rise"), 1.0, motion::SLOW, Ease::Out);
-    let y = screen.h - h - 14.0 + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
-    let r = Rect::new((screen.w - w) * 0.5, y, w, h);
-    d.ui.layer(10_001, r.inset(-8.0));
-    d.ui.p.push_opacity(rise);
-    let style = GlassStyle {
-        blur: blur::LG * d.ui.look.blur,
-        saturate: 1.8,
-        fill: t.glass_fill.percent(0.85),
-        border: t.stroke_subtle,
-        highlight: t.glass_highlight.percent(0.6),
-        noise: if d.ui.look.noise { 0.08 } else { 0.0 },
-    };
-    let sh = match t.mode {
-        ThemeMode::Dark => Shadow::new(0.0, 18.0, 40.0, -12.0, Color::hex(0x00000066)),
-        ThemeMode::Light => Shadow::new(0.0, 18.0, 40.0, -12.0, Color::hex(0x1e3a8a40)),
-    };
-    d.ui.p.glass(r, 26.0, &style, &[sh]);
-    // Индекс ближайшей к курсору иконки — для «волны» увеличения.
-    let mx = d.ui.mouse.x;
-    let over = d.ui.hovering(r.inset(-4.0));
-    let mut x = r.x + 14.0;
-    for (i, kind) in AppKind::DOCK.iter().copied().enumerate() {
-        let cell = Rect::new(x, r.y + 10.0, item, item);
-        let key = id2(id("dock"), i as u64);
-        let resp = d.ui.interact(key, cell);
-        let dist = math::abs(mx - cell.center().x) / (item + gap);
-        let target = if over {
-            if dist < 0.5 { 1.0 } else if dist < 1.5 { 0.42 } else { 0.0 }
-        } else {
-            0.0
-        };
-        let m = d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out);
-        // `.is-hover`: translateY(-8px) scale(1.16); `.is-near`: -3px, 1.07.
-        let scale = 1.0 + 0.16 * m;
-        let lift = 8.0 * m;
-        let ic = Rect::new(cell.center().x - item * scale * 0.5, cell.bottom() - item * scale - lift, item * scale, item * scale);
-        let press = d.ui.hover_t(id2(key, 2), resp.down);
-        d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
-        draw_app_icon(&mut d.ui, kind, ic, true);
-        d.ui.p.pop_transform();
-        let running = d.windows.iter().any(|w| w.app.kind() == kind && !w.closing);
-        let run_t = d.ui.anim(id2(key, 3), if running { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
-        if run_t > 0.01 {
-            let dot = Rect::new(cell.center().x - 2.0, cell.bottom() + 4.0, 4.0, 4.0);
-            d.ui.p.rect(dot, 2.0, Paint::Solid(t.ink_muted.fade(run_t)));
-        }
-        if resp.hovered {
-            d.ui.cursor = CursorKind::Hand;
-            d.ui.show_tooltip(kind.title(), ic);
-        }
-        if resp.clicked {
-            dock_click(d, kind);
-        }
-        x += item + gap;
-    }
-    d.ui.p.pop_opacity();
-}
-
-fn dock_click(d: &mut Desktop, kind: AppKind) {
-    if kind == AppKind::About && !d.windows.iter().any(|w| w.app.kind() == AppKind::About) {
-        // Первая иконка дока — «Orbita»: открывает лаунчер, как на макете.
-        d.toggle_launcher();
-        return;
-    }
-    // Есть окно приложения: свернуто — развернуть, в фокусе — свернуть,
-    // иначе — поднять. Нет окна — открыть.
-    let found = d.windows.iter().rev().find(|w| w.app.kind() == kind && !w.closing).map(|w| (w.id, w.minimized));
-    match found {
-        Some((wid, true)) => d.set_minimized(wid, false),
-        Some((wid, false)) => {
-            if d.focused == Some(wid) {
-                d.set_minimized(wid, true);
-            } else {
-                d.focus(wid);
-            }
-        }
-        None => {
-            d.open(kind, None);
-        }
-    }
-    d.launcher.open = false;
+    super::dock::draw(d);
 }
 
 // ------------------------------------------------------------------ лаунчер

@@ -161,11 +161,11 @@ impl EditorApp {
             self.scroll = cy + line_h - text_area.h;
         }
         let off = cx.ui.scroll(sid, text_area, content_h, &mut self.scroll);
-        if resp.pressed {
+        if resp.pressed || resp.down {
             let m = cx.ui.mouse;
             let l = math::clamp(((m.y - text_area.y + off) / line_h) as f32, 0.0, (self.lines.len() - 1) as f32) as usize;
             let c = math::max(0.0, math::round((m.x - text_area.x) / char_w)) as usize;
-            self.move_to((l, c.min(self.line_len(l))), cx.ui.input.mods.shift);
+            self.move_to((l, c.min(self.line_len(l))), !resp.pressed || cx.ui.input.mods.shift);
         }
 
         cx.ui.push_clip(area, radius::LG);

@@ -220,15 +220,7 @@ impl SettingsApp {
         ry += 64.0;
         divider(&mut cx.ui, g1, ry);
         row_label(&mut cx.ui, g1, ry, "Фон рабочего стола", None);
-        let names: [&str; 7] = [
-            Wallpaper::ALL[0].title(),
-            Wallpaper::ALL[1].title(),
-            Wallpaper::ALL[2].title(),
-            Wallpaper::ALL[3].title(),
-            Wallpaper::ALL[4].title(),
-            Wallpaper::ALL[5].title(),
-            Wallpaper::ALL[6].title(),
-        ];
+        let names = Wallpaper::ALL.map(Wallpaper::title);
         let sr = Rect::new(g1.right() - 16.0 - 200.0, ry + 14.0, 200.0, 36.0);
         if let Some(i) = cx.ui.select(cx.id("wp-select"), sr, &names, cx.settings.wallpaper.index()) {
             cx.settings.wallpaper = Wallpaper::from_index(i);

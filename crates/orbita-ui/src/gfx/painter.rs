@@ -242,7 +242,7 @@ impl Painter {
 
     fn close_batch(&mut self) {
         let end = self.frame.instances.len() as u32;
-        if end > self.batch_start || self.batch_capture {
+        if end > self.batch_start || self.batch_capture || self.batch_cache != 0 {
             self.frame.batches.push(Batch {
                 start: self.batch_start,
                 end,
@@ -260,6 +260,13 @@ impl Painter {
     pub fn begin_cached(&mut self, key: u32) {
         self.close_batch();
         self.batch_cache = key;
+    }
+
+    /// Assigns a decoded bitmap to the first static wallpaper batch.
+    /// Call after `begin_cached` and before drawing other batches. The
+    /// caller must change the cache key when the image content changes.
+    pub(crate) fn bitmap_background(&mut self, image: alloc::sync::Arc<super::bitmap::BitmapWallpaper>) {
+        self.frame.bitmap_background = Some(image);
     }
 
     /// Завершает статичный пакет.
@@ -740,6 +747,25 @@ impl Painter {
         inst.seg = [start as f32, count as f32, 0.0, 0.0];
         inst.extra[2] = soft * ck;
         self.frame.instances.push(inst);
+    }
+
+    /// Replays a bounded slice of this frame inside a logical dock card.
+    ///
+    /// Rectangles, glyphs and paths are scaled, preserving aspect ratio and
+    /// original clipping. Shadows and composited backdrops are not reproduced.
+    /// Returns false if no current-frame primitives can be reproduced.
+    pub(crate) fn replay_thumbnail(&mut self, instances: core::ops::Range<usize>, source: Rect, card: Rect) -> bool {
+        let card = self.map_rect(card);
+        let Some(dst) = super::thumbnail::fit(source, card) else { return false };
+        if instances.end > self.frame.instances.len() || instances.len() > 4096 { return false }
+        let mut count = 0;
+        for index in instances {
+            if let Some(item) = super::thumbnail::transform(self.frame.instances[index], source, dst) {
+                self.frame.instances.push(item);
+                count += 1;
+            }
+        }
+        count != 0
     }
 
     /// Количество инстансов, накопленных в кадре (для диагностики).

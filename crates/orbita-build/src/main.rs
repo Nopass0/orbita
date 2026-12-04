@@ -141,9 +141,15 @@ fn build_app(dir: &Path) -> PathBuf {
     fs::write(&script, linker_script()).expect("write linker script");
 
     let name = app_name(dir);
-    let status = Command::new("cargo")
+    let mut cargo = Command::new("cargo");
+    cargo.arg("rustc");
+    // Existing app locks are authoritative. An unbuilt scaffold may still
+    // generate its first lock; all shipped dependency fixtures commit theirs.
+    if dir.join("Cargo.lock").is_file() {
+        cargo.arg("--locked");
+    }
+    let status = cargo
         .args([
-            "rustc",
             "--release",
             "--target",
             "x86_64-unknown-none",
