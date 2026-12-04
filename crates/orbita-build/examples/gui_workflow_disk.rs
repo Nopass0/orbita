@@ -89,7 +89,7 @@ fn main() {
             }
             println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
         }
-        "verify" | "verify-editor" => {
+        "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             assert_eq!(
@@ -100,6 +100,12 @@ fn main() {
             if action == "verify-editor" {
                 println!("Verified editor save: {DIR}/a.txt");
                 return;
+            }
+            if action == "verify-explorer-pointer" {
+                assert_eq!(
+                    fs.read_file(&mut image, &format!("{DIR}/path.txt")).as_deref(),
+                    Some(&b"/home/user"[..]), "clipboard did not contain exact absolute path",
+                );
             }
             for (file, expected) in [
                 ("proof.txt", DIR),
