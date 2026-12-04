@@ -108,6 +108,27 @@ fn pack(p: Px) -> u32 {
     0xff00_0000 | (r << 16) | (g << 8) | b
 }
 
+/// Byte-wise source-over mapping for one constant premultiplied source.
+///
+/// Each output channel depends only on the corresponding destination channel.
+/// Build the table using the scalar blend itself so packing keeps identical
+/// rounding, saturation and the opaque output byte.
+fn tint_table(src: Px) -> [u32; 256] {
+    core::array::from_fn(|i| {
+        let byte = i as u32;
+        pack(src.over(unpack(0xff00_0000 | (byte * 0x0001_0101))))
+    })
+}
+
+/// Apply the exact RGB mapping for one opaque target pixel.
+#[inline]
+fn tint_pixel(table: &[u32; 256], dst: u32) -> u32 {
+    0xff00_0000
+        | (table[(dst >> 16) as u8 as usize] & 0x00ff_0000)
+        | (table[(dst >> 8) as u8 as usize] & 0x0000_ff00)
+        | (table[dst as u8 as usize] & 0x0000_00ff)
+}
+
 // ------------------------------------------------------------- SDF-функции
 
 /// Знаковое расстояние до скруглённого прямоугольника.
@@ -1300,6 +1321,15 @@ fn draw_instance(
             for y in y0..y1 {
                 target[y * stride + x0..y * stride + x1].fill(v);
             }
+        } else if (x1 - x0).saturating_mul(y1 - y0) >= 4096 {
+            // Build at most one KiB per large constant-tint rectangle,
+            // amortized across the covered pixels. The edges stay exact.
+            let table = tint_table(c);
+            for y in y0..y1 {
+                for pixel in &mut target[y * stride + x0..y * stride + x1] {
+                    *pixel = tint_pixel(&table, *pixel);
+                }
+            }
         } else {
             // Integral, unrounded flat tint (including the launcher dim layer):
             // geometry coverage is exactly one at each pixel in the bounds.
@@ -1625,6 +1655,37 @@ mod tests {
                 let n = ((2*r+1)*(2*r+1)) as f32;
                 for c in 0..3 { assert!((out[c] - expected[c]/n).abs() < 2e-6); }
             }
+        }
+    }
+
+    #[test]
+    fn constant_tint_byte_mapping_matches_all_channels_and_large_draw() {
+        for alpha in [0.001, 0.123, 0.25, 0.5, 0.999] {
+            let src = Px::premul([0.87, 0.31, 0.006, alpha]);
+            let table = tint_table(src);
+            for i in 0..256 {
+                let byte = i as u32;
+                let dst = byte << 16 | (byte.wrapping_mul(71) & 255) << 8 | (byte.wrapping_mul(137) & 255);
+                assert_eq!(tint_pixel(&table, dst), pack(src.over(unpack(dst))));
+            }
+        }
+
+        let painter = Painter::new();
+        let (width, height) = (129, 97);
+        let mut inst = Instance::default();
+        inst.params[0] = Kind::Rect as u32 as f32;
+        inst.rect = [0.0, 0.0, width as f32, height as f32];
+        inst.clip = inst.rect;
+        inst.color0 = [0.75, 0.29, 0.13, 0.4965];
+        let mut output: Vec<u32> = (0..width * height)
+            .map(|i| (i as u32).wrapping_mul(19_333)).collect();
+        let original = output.clone();
+        let none = |_: f32, _: f32| Px::default();
+        draw_instance(&inst, &[], &painter.fonts.atlas,
+            Rect::new(0.0, 0.0, width as f32, height as f32), &mut output, width, &none, &mut Vec::new());
+        let source = Px::premul(inst.color0);
+        for (actual, dst) in output.into_iter().zip(original) {
+            assert_eq!(actual, pack(source.over(unpack(dst))));
         }
     }
 
