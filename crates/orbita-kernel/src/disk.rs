@@ -10,7 +10,7 @@ use orbita_fs::{
     BlockAddress, BlockDevice, BlockDeviceError, BlockDeviceGeometry, BlockDeviceInfo,
     BlockDeviceStats, BlockResponse, BlockSize, MemoryVolume,
 };
-use orbita_fs::diskfs::OrbitaDiskFs;
+use orbita_fs::diskfs::{MountError, OrbitaDiskFs};
 use orbita_hw::{
     AhciDisk,
 };
@@ -22,11 +22,24 @@ use crate::println;
 pub(crate) struct AhciSectorDisk {
     pub(crate) inner: AhciDisk,
     last_synced_revision: Option<u64>,
+    user_sync_ready: bool,
 }
 
 impl AhciSectorDisk {
     pub(crate) fn new(inner: AhciDisk) -> Self {
-        Self { inner, last_synced_revision: None }
+        Self { inner, last_synced_revision: None, user_sync_ready: false }
+    }
+
+    /// Applies queued moves and deletes before any direct user file write.
+    pub(crate) fn sync_user_namespace(
+        &mut self,
+        fs: &mut OrbitaDiskFs,
+        ram: &mut MemoryVolume,
+    ) -> Result<(), orbita_fs::FsError> {
+        if !self.user_sync_ready {
+            return Err(orbita_fs::FsError::ReadOnly);
+        }
+        fs.sync_memory_namespace(self, ram)
     }
 }
 
@@ -72,9 +85,10 @@ pub(crate) fn load_persistent_into_ram(
     disk: &mut AhciSectorDisk,
     ram: &mut MemoryVolume,
 ) {
-    if let Err(error) = fs.restore_memory(disk, ram) {
-        println!("Orbita OS: vfs restore incomplete: {error:?}");
-    }
+    match fs.restore_memory_tracked(disk, ram, SYNCED_TREES) {
+        Ok(()) => disk.user_sync_ready = true,
+        Err(error) => println!("Orbita OS: vfs restore incomplete; user disk sync disabled: {error:?}"),
+    };
 }
 
 /// True for files under a tree backed by the persistent disk.
@@ -90,7 +104,11 @@ pub(crate) fn sync_ram_to_disk(
     ram: &mut MemoryVolume,
 ) -> usize {
     let revision = ram.revision();
-    if disk.last_synced_revision == Some(revision) {
+    if !disk.user_sync_ready || disk.last_synced_revision == Some(revision) {
+        return 0;
+    }
+    if let Err(error) = disk.sync_user_namespace(fs, ram) {
+        println!("Orbita OS: vfs namespace sync failed: {error:?}");
         return 0;
     }
     let mut written = 0;
@@ -119,13 +137,23 @@ pub(crate) fn init_persistent_disk(
 
     let mut fs = match OrbitaDiskFs::mount(&mut device) {
         Ok(fs) => fs,
-        Err(_) => {
-            // First boot: format using the whole image capacity.
+        Err(MountError::NotFormatted) => {
+            // Only format a blank disk, never an unknown or damaged format.
+            use orbita_fs::diskfs::SectorDevice;
+            let mut header = [0; orbita_fs::diskfs::SECTOR];
+            if !device.read_sector(0, &mut header) || header.iter().any(|&byte| byte != 0) {
+                println!("Orbita OS: refusing to format unrecognized disk");
+                return None;
+            }
             let blocks = sectors.min(u32::MAX as u64) as u32;
             if OrbitaDiskFs::format(&mut device, blocks).is_err() {
                 return None;
             }
             OrbitaDiskFs::mount(&mut device).ok()?
+        }
+        Err(error) => {
+            println!("Orbita OS: disk mount failed: {error:?}");
+            return None;
         }
     };
 

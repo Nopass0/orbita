@@ -37,7 +37,7 @@ use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
-use orbita_ui::input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
+use orbita_ui::input::{FrameDemand, FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock, WiredNetwork};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
@@ -131,12 +131,13 @@ impl SystemPort for KernelPort {
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
         let ram = unsafe { &mut *self.k.fs };
-        let previous = ram.read_file_path(path).ok();
-        ram.create_file_path(path, data).map_err(|e| format!("{e:?}"))?;
         let path = format!("/{}", path.split('/').map(str::trim)
             .filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/"));
         if is_persistent_path(&path) {
             if let Some((fs, disk, _)) = unsafe { (*self.k.disk).as_mut() } {
+                disk.sync_user_namespace(fs, ram).map_err(|e| format!("Диск: {e:?}"))?;
+                let previous = ram.read_file_path(&path).ok();
+                ram.create_file_path(&path, data).map_err(|e| format!("{e:?}"))?;
                 if !fs.write_file(disk, &path, data) {
                     // The editor keeps its buffer on failure. Restore the
                     // previous RAM entry so the next save can retry safely.
@@ -147,9 +148,10 @@ impl SystemPort for KernelPort {
                     }
                     return Err(String::from("Не удалось записать на диск"));
                 }
+                return Ok(());
             }
         }
-        Ok(())
+        ram.create_file_path(&path, data).map_err(|e| format!("{e:?}"))
     }
 
     fn remove(&mut self, path: &str) -> Result<(), String> {
@@ -209,6 +211,10 @@ impl SystemPort for KernelPort {
 /// `/home` синхронизируется на диск OrbitaFS (см. `disk::SYNCED_TREES`).
 /// Существующие файлы не перезаписываются.
 fn seed_home(fs: &mut MemoryVolume) {
+    const INITIALIZED: &str = "/var/lib/orbita/.desktop-initialized";
+    if fs.read_file_path(INITIALIZED).is_ok() {
+        return;
+    }
     for d in ["Проекты", "Документы", "Загрузки", "Изображения", "Рабочий стол"] {
         let dir = format!("/home/user/{d}");
         let _ = fs.create_dir_all(&dir);
@@ -237,6 +243,9 @@ done
         if fs.read_file_path(path).is_err() {
             let _ = fs.create_file_path(path, data);
         }
+    }
+    if fs.create_dir_all("/var/lib/orbita").is_ok() {
+        let _ = fs.create_file_path(INITIALIZED, b"");
     }
 }
 
@@ -659,6 +668,8 @@ pub(crate) fn run(
     let mut fps = 0.0f32;
     let render_start = now();
     let mut last_update = f64::NEG_INFINITY;
+    let mut last_scene = f64::NEG_INFINITY;
+    let mut demand = FrameDemand::Animate;
     let update_interval = if gpu.is_some() { 1.0 / 160.0 } else { 1.0 / 60.0 };
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -667,6 +678,7 @@ pub(crate) fn run(
     let mut cpu_sum = 0.0;
     let mut present_sum = 0.0;
     let mut last_sync = now();
+    let (mut layouts, mut presents) = (0u32, 0u32);
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
     let mut logged_first = false;
@@ -719,8 +731,20 @@ pub(crate) fn run(
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
+        // Интерфейс остаётся обновляемым для RTC, сети и проводника.
+        // Опрос клавиатуры и мыши идёт и между периодическими кадрами.
+        const DATA_INTERVAL: f64 = 0.25;
+        if frame_time - last_scene < DATA_INTERVAL
+            && !demand.due(frame_time)
+            && !input.needs_frame_from(&desktop.ui.input)
+        {
+            continue;
+        }
+        last_scene = frame_time;
+        layouts += 1;
         let t0 = now();
         desktop.frame(&input);
+        demand = desktop.frame_demand();
         let t1 = now();
         let presented = match gpu.as_mut() {
             Some((dev, r)) => {
@@ -761,6 +785,7 @@ pub(crate) fn run(
         };
         let t2 = now();
         if presented {
+            presents += 1;
             frames_in_window += 1;
             cpu_sum += (t1 - t0) * 1000.0;
             present_sum += (t2 - t1) * 1000.0;
@@ -781,9 +806,11 @@ pub(crate) fn run(
             last_sync = t2;
             let (inst, caps) = gpu.as_ref().map(|(_, r)| (r.stats.instances, r.stats.captures)).unwrap_or((0, 0));
             println!(
-                "Orbita OS: gui stats fps={:.0} prepare={:.2}ms present={:.2}ms instances={} captures={}",
-                fps, cpu_ms, gpu_ms, inst, caps
+                "Orbita OS: gui stats fps={:.0} prepare={:.2}ms present={:.2}ms instances={} captures={} layouts={} presents={}",
+                fps, cpu_ms, gpu_ms, inst, caps, layouts, presents
             );
+            layouts = 0;
+            presents = 0;
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);

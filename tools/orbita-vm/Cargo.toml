@@ -6,6 +6,12 @@ license.workspace = true
 authors.workspace = true
 description = "Host-side VM resource planner, bounded disk and native KVM smoke test"
 
+[dependencies]
+orbita-fs = { path = "../../crates/orbita-fs" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"

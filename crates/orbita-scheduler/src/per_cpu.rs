@@ -64,16 +64,11 @@ impl PerCpuScheduler {
         affinity: CpuAffinity,
         preferred_cpu: usize,
     ) -> Result<(), QueueError> {
-        let cpu = match affinity {
-            CpuAffinity::Any => preferred_cpu,
-            CpuAffinity::BootstrapCpu => 0,
-            CpuAffinity::Exact(cpu) => cpu as usize,
-        };
-        let queue = self.cpus.get_mut(cpu).ok_or(QueueError::UnknownCpu(cpu))?;
+        let cpu = self.target_cpu(affinity, preferred_cpu)?;
         if !self.queued.insert(thread) {
             return Err(QueueError::AlreadyQueued(thread));
         }
-        queue.ready.push(
+        self.cpus[cpu].ready.push(
             ReadyThread {
                 id: thread,
                 migratable: affinity == CpuAffinity::Any,
@@ -81,6 +76,25 @@ impl PerCpuScheduler {
             priority,
         );
         Ok(())
+    }
+
+    /// Validate placement and return the CPU that would receive a ready thread.
+    /// A pinned thread's affinity takes precedence over `preferred_cpu`.
+    pub fn target_cpu(
+        &self,
+        affinity: CpuAffinity,
+        preferred_cpu: usize,
+    ) -> Result<usize, QueueError> {
+        let cpu = match affinity {
+            CpuAffinity::Any => preferred_cpu,
+            CpuAffinity::BootstrapCpu => 0,
+            CpuAffinity::Exact(cpu) => cpu as usize,
+        };
+        if cpu < self.cpus.len() {
+            Ok(cpu)
+        } else {
+            Err(QueueError::UnknownCpu(cpu))
+        }
     }
 
     /// Pop local work, or steal movable work if this CPU's queue is empty.

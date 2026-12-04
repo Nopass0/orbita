@@ -360,10 +360,11 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
     register_handler(KEYBOARD_VECTOR, on_keyboard_irq);
     let interrupt_bootstrap = bootstrap_interrupts(local_apic, KEYBOARD_VECTOR);
     println!(
-        "Orbita OS: apic present={} enabled={} x2apic={} bsp={} base=0x{:x}",
+        "Orbita OS: apic present={} enabled={} x2apic={} x2apic_active={} bsp={} base=0x{:x}",
         local_apic.present,
         local_apic.enabled,
         local_apic.x2apic,
+        local_apic.x2apic_active,
         local_apic.bootstrap_processor,
         local_apic.physical_base
     );
@@ -714,19 +715,23 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
             }
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
     // AP bring-up is config-gated (experimental on OVMF/QEMU): enable
-    // with  in /etc/orbita.conf. See docs/processes.md.
+    // with smp=on in /etc/orbita.conf. See docs/processes.md.
     let smp_enabled = persistent_conf_flag("smp");
     if smp_enabled {
-        let cores_online = orbita_arch_x86_64::smp_ap::bring_up_aps(
-            smp.logical_cpus as u32,
-            local_apic.physical_base,
-        );
-        println!(
-            "Orbita OS: smp online_cores={} expected={} (AP bring-up {})",
-            cores_online,
-            smp.logical_cpus,
-            if cores_online as u8 == smp.logical_cpus { "ok" } else { "partial" }
-        );
+        if let Some(base) = local_apic.mmio_base() {
+            let cores_online = orbita_arch_x86_64::smp_ap::bring_up_aps(
+                u32::from(smp.logical_cpus),
+                base,
+            );
+            println!(
+                "Orbita OS: smp online_cores={} expected={} (AP bring-up {})",
+                cores_online,
+                smp.logical_cpus,
+                if cores_online == u32::from(smp.logical_cpus) { "ok" } else { "partial" }
+            );
+        } else {
+            println!("Orbita OS: smp AP bring-up requires an enabled xAPIC MMIO interface");
+        }
     }
 
             persistent_fs = Some((diskfs, disk, conf_text));
@@ -995,7 +1000,9 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize) -> ! {
                             if let Ok(bytes) = shell_fs.read_file_path("/etc/orbita.conf") {
                                 let text = String::from_utf8_lossy(&bytes).into_owned();
                                 if text != *persisted {
-                                    if diskfs.write_file(disk, ORBITA_CONF, text.as_bytes()) {
+                                    if disk.sync_user_namespace(diskfs, &mut shell_fs).is_ok()
+                                        && diskfs.write_file(disk, ORBITA_CONF, text.as_bytes())
+                                    {
                                         apply_orbita_conf(&text, &mut console, &mut shell_fs);
                                         *persisted = text;
                                         println!("Orbita OS: /etc/orbita.conf saved to disk, hostname={}", console.hostname);

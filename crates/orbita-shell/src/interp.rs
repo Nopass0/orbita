@@ -139,7 +139,7 @@ fn run_body<O: ShellOutput>(
     text: &str,
 ) -> u32 {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let lines = split_statements(text);
     let mut stack: Vec<Frame> = Vec::new();
     let mut index = 0usize;
 
@@ -428,6 +428,49 @@ fn run_line_at<O: ShellOutput>(
     cond_ok != invert
 }
 
+fn split_statements(text: &str) -> Vec<&str> {
+    fn push_statement<'a>(lines: &mut Vec<&'a str>, statement: &'a str) {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            return;
+        }
+        if let Some((word @ ("do" | "then" | "else"), body)) = statement.split_once(char::is_whitespace) {
+            lines.push(word);
+            lines.push(body.trim());
+        } else {
+            lines.push(statement);
+        }
+    }
+
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if !line.contains(';') {
+            push_statement(&mut lines, line);
+            continue;
+        }
+        let Ok(offsets) = crate::parser::semicolon_offsets(line) else {
+            // The ordinary parser reports invalid quoting when executed.
+            push_statement(&mut lines, line);
+            continue;
+        };
+        let mut separators = offsets.into_iter().peekable();
+        let mut start = 0;
+        while let Some(offset) = separators.next() {
+            if separators.peek() == Some(&(offset + 1)) {
+                // A case terminator belongs to the preceding branch.
+                let _ = separators.next();
+                push_statement(&mut lines, &line[start..offset + 2]);
+                start = offset + 2;
+            } else {
+                push_statement(&mut lines, &line[start..offset]);
+                start = offset + 1;
+            }
+        }
+        push_statement(&mut lines, &line[start..]);
+    }
+    lines
+}
+
 /// Splits `keyword rest` when the line starts with a control keyword.
 fn split_keyword(line: &str) -> (Option<&str>, &str) {
     let (first, rest) = match line.split_once(char::is_whitespace) {
@@ -613,6 +656,26 @@ mod tests {
         let status = run_script(&runtime, &mut env, &mut fs, &mut out, &mut host, script, 0);
         let text = out.text.clone();
         (out, text, status)
+    }
+
+    #[test]
+    fn legacy_hello_script_runs_inline_loop() {
+        let (_, text, status) = fixture("echo \"Orbita shell\"\nfor i in 1 2 3; do echo \"step $i\"; done\n");
+        assert_eq!(status, 0);
+        assert_eq!(text, "Orbita shell\nstep 1\nstep 2\nstep 3\n");
+    }
+
+    #[test]
+    fn inline_compounds_respect_quoted_and_escaped_semicolons() {
+        let (_, text, status) = fixture(
+            r#"if test "two;words" = 'two;words'; then echo a\;b; else echo bad; fi; echo after"#,
+        );
+        assert_eq!(status, 0);
+        assert_eq!(text, "a;b\nafter\n");
+        assert_eq!(
+            split_statements("echo $(echo one; echo two); echo three # ; echo ignored"),
+            ["echo $(echo one; echo two)", "echo three # ; echo ignored"],
+        );
     }
 
     #[test]

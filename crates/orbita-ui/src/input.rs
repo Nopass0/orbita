@@ -85,6 +85,29 @@ pub struct KeyEvent {
     pub mods: Modifiers,
 }
 
+/// Когда оболочке нужен следующий кадр без нового ввода.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FrameDemand {
+    /// Оболочка ждёт ввода или обновления данных.
+    #[default]
+    Idle,
+    /// Идёт непрерывный переход. Следующий кадр нужен по обычному такту платформы.
+    Animate,
+    /// Следующее видимое изменение запланировано на эту монотонную отметку (сек).
+    At(f64),
+}
+
+impl FrameDemand {
+    /// Наступило ли время следующего кадра.
+    pub fn due(self, now: f64) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Animate => true,
+            Self::At(deadline) => now >= deadline,
+        }
+    }
+}
+
 /// Всё, что платформа сообщает оболочке за один кадр.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameInput {
@@ -117,6 +140,20 @@ pub struct FrameInput {
 }
 
 impl FrameInput {
+    /// Есть новый ввод или изменилась геометрия относительно прошлого кадра.
+    /// Время и статистику платформа обновляет отдельным периодическим кадром.
+    pub fn needs_frame_from(&self, previous: &Self) -> bool {
+        !self.keys.is_empty()
+            || !self.text.is_empty()
+            || self.wheel != Vec2::ZERO
+            || self.mouse != previous.mouse
+            || self.buttons != previous.buttons
+            || self.mods != previous.mods
+            || self.width != previous.width
+            || self.height != previous.height
+            || self.scale != previous.scale
+    }
+
     /// Была ли в кадре нажата клавиша `key`.
     ///
     /// ```
@@ -133,5 +170,35 @@ impl FrameInput {
     /// Было ли нажато сочетание с Ctrl.
     pub fn ctrl(&self, ch: char) -> bool {
         self.keys.iter().any(|k| k.down && k.mods.ctrl && k.key == Key::Char(ch))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_data_waits_for_heartbeat_but_geometry_and_input_wake_the_ui() {
+        let previous = FrameInput { width: 640, height: 480, scale: 1.0, ..Default::default() };
+        let mut sample = FrameInput { time: 12.5, fps: 60.0, ..previous.clone() };
+        assert!(!sample.needs_frame_from(&previous));
+        sample.wheel = Vec2::new(0.0, 16.0);
+        assert!(sample.needs_frame_from(&previous));
+        sample.wheel = Vec2::ZERO;
+        sample.width = 800;
+        assert!(sample.needs_frame_from(&previous));
+        sample.width = previous.width;
+        sample.text.push('x');
+        assert!(sample.needs_frame_from(&previous));
+    }
+
+    #[test]
+    fn frame_demand_checks_exact_deadline() {
+        assert!(!FrameDemand::Idle.due(50.0));
+        assert!(FrameDemand::Animate.due(50.0));
+        let blink = FrameDemand::At(52.0);
+        assert!(!blink.due(51.99));
+        assert!(blink.due(52.0));
     }
 }

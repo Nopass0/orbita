@@ -763,8 +763,11 @@ pub fn toasts(d: &mut Desktop) {
             expired.push(n.id);
             continue;
         }
-        if age <= TOAST_LIFE + 0.4 {
+        if age >= TOAST_LIFE {
             d.ui.anims.mark_active();
+        } else {
+            // Полоса времени меняется отдельно от анимации входа и выхода.
+            d.ui.request_frame_at((now + 1.0 / 20.0).min(n.time + TOAST_LIFE));
         }
         let a = enter * (1.0 - leave);
         let w = 340.0;

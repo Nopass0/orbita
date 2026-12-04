@@ -3,6 +3,10 @@ use core::arch::x86_64::__cpuid;
 use orbita_arch_x86_64::msr;
 
 const IA32_APIC_BASE: u32 = 0x1B;
+const APIC_BASE_BSP: u64 = 1 << 8;
+const APIC_BASE_X2APIC_ENABLE: u64 = 1 << 10;
+const APIC_BASE_ENABLE: u64 = 1 << 11;
+const APIC_BASE_ADDRESS_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const DEFAULT_IOAPIC_BASE: u64 = 0xFEC0_0000;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -37,10 +41,24 @@ impl InterruptController {
 #[derive(Debug, Copy, Clone)]
 pub struct LocalApicInfo {
     pub present: bool,
+    /// Whether CPUID advertises x2APIC support.
     pub x2apic: bool,
+    /// Whether firmware selected the x2APIC MSR register interface.
+    pub x2apic_active: bool,
     pub enabled: bool,
     pub bootstrap_processor: bool,
     pub physical_base: u64,
+}
+
+impl LocalApicInfo {
+    /// Returns the enabled xAPIC register base when MMIO access is valid.
+    pub const fn mmio_base(&self) -> Option<u64> {
+        if self.present && self.enabled && !self.x2apic_active && self.physical_base != 0 {
+            Some(self.physical_base)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -79,23 +97,24 @@ pub fn probe_local_apic() -> LocalApicInfo {
     let present = (cpuid.edx & (1 << 9)) != 0;
     let x2apic = (cpuid.ecx & (1 << 21)) != 0;
 
-    if !present {
-        return LocalApicInfo {
-            present: false,
-            x2apic,
-            enabled: false,
-            bootstrap_processor: false,
-            physical_base: 0,
-        };
-    }
+    // IA32_APIC_BASE exists only if CPUID reports a local APIC.
+    let apic_base = if present {
+        Some(unsafe { msr::read(IA32_APIC_BASE) })
+    } else {
+        None
+    };
+    local_apic_from_base(x2apic, apic_base)
+}
 
-    let apic_base = unsafe { msr::read(IA32_APIC_BASE) };
+fn local_apic_from_base(x2apic: bool, apic_base: Option<u64>) -> LocalApicInfo {
+    let value = apic_base.unwrap_or(0);
     LocalApicInfo {
-        present,
+        present: apic_base.is_some(),
         x2apic,
-        enabled: (apic_base & (1 << 11)) != 0,
-        bootstrap_processor: (apic_base & (1 << 8)) != 0,
-        physical_base: apic_base & 0xFFFF_F000,
+        x2apic_active: (value & APIC_BASE_X2APIC_ENABLE) != 0,
+        enabled: (value & APIC_BASE_ENABLE) != 0,
+        bootstrap_processor: (value & APIC_BASE_BSP) != 0,
+        physical_base: value & APIC_BASE_ADDRESS_MASK,
     }
 }
 
@@ -176,5 +195,34 @@ unsafe fn ioapic_write_redirection(base: u64, route: IoApicRoute) {
     unsafe {
         ioapic_write(base, index, low);
         ioapic_write(base, index + 1, high);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x2apic_capability_is_not_the_active_register_mode() {
+        let base = 0x1_FEE0_0000;
+        let flags = APIC_BASE_ENABLE | APIC_BASE_BSP;
+        let legacy = local_apic_from_base(true, Some(base | flags));
+        assert!(legacy.x2apic && legacy.bootstrap_processor);
+        assert!(!legacy.x2apic_active);
+        assert_eq!(legacy.mmio_base(), Some(base));
+
+        let extended = local_apic_from_base(true, Some(base | flags | APIC_BASE_X2APIC_ENABLE));
+        assert!(extended.x2apic_active);
+        assert_eq!(extended.mmio_base(), None);
+    }
+
+    #[test]
+    fn disabled_or_absent_apic_has_no_mmio_access() {
+        let disabled = local_apic_from_base(false, Some(0xFEE0_0000 | APIC_BASE_BSP));
+        assert!(disabled.present && !disabled.enabled);
+        assert_eq!(disabled.mmio_base(), None);
+        let absent = local_apic_from_base(false, None);
+        assert!(!absent.present && !absent.enabled);
+        assert_eq!(absent.mmio_base(), None);
     }
 }

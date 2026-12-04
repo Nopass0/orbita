@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -17,6 +17,23 @@ use crate::{
 enum MemoryNodeData {
     File(Vec<u8>),
     Directory(BTreeMap<String, InodeId>),
+}
+
+pub(crate) enum NamespaceChange {
+    Remove(String),
+    Rename { source: String, destination: String },
+}
+
+struct NamespaceLog {
+    roots: &'static [&'static str],
+    name_limit: usize,
+    pending: VecDeque<NamespaceChange>,
+}
+
+impl NamespaceLog {
+    fn includes(&self, path: &str) -> bool {
+        self.roots.iter().any(|root| path.strip_prefix(root).is_some_and(|suffix| suffix.starts_with('/')))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +97,7 @@ pub struct MemoryVolume {
     next_inode: u64,
     next_handle: u64,
     revision: u64,
+    namespace: Option<NamespaceLog>,
     nodes: BTreeMap<InodeId, MemoryNode>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
 }
@@ -141,6 +159,7 @@ impl MemoryVolume {
             next_inode: 2,
             next_handle: 1,
             revision: 0,
+            namespace: None,
             nodes,
             handles: BTreeMap::new(),
         }
@@ -149,6 +168,24 @@ impl MemoryVolume {
     /// Changes when the volume's file bytes or directory entries change.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn track_namespace(&mut self, roots: &'static [&'static str], name_limit: usize) {
+        self.namespace.get_or_insert_with(|| NamespaceLog {
+            roots,
+            name_limit,
+            pending: VecDeque::new(),
+        });
+    }
+
+    pub(crate) fn pending_namespace_change(&self) -> Option<&NamespaceChange> {
+        self.namespace.as_ref()?.pending.front()
+    }
+
+    pub(crate) fn namespace_change_committed(&mut self) {
+        if let Some(namespace) = &mut self.namespace {
+            namespace.pending.pop_front();
+        }
     }
 
     pub fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
@@ -284,6 +321,24 @@ impl MemoryVolume {
             MemoryNodeData::Directory(children) => Ok(children.get(name).copied()),
             MemoryNodeData::File(_) => Err(FsError::NotDirectory),
         }
+    }
+
+    fn child_path(&self, mut parent: InodeId, name: &str) -> Result<String, FsError> {
+        let mut components = vec![name];
+        while let Some(ancestor) = self.node(parent)?.parent {
+            let MemoryNodeData::Directory(children) = &self.node(ancestor)?.data else {
+                return Err(FsError::Corrupted);
+            };
+            let (name, _) = children.iter().find(|(_, inode)| **inode == parent).ok_or(FsError::Corrupted)?;
+            components.push(name);
+            parent = ancestor;
+        }
+        let mut path = String::new();
+        for component in components.into_iter().rev() {
+            path.push('/');
+            path.push_str(component);
+        }
+        Ok(path)
     }
 
     fn node(&self, inode: InodeId) -> Result<&MemoryNode, FsError> {
@@ -701,6 +756,15 @@ impl FilesystemVolume for MemoryVolume {
     fn remove_entry(&mut self, parent: DirectoryHandle, name: &str) -> Result<(), FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
+        let change = if let Some(namespace) = &self.namespace {
+            let path = self.child_path(parent_inode, name)?;
+            if namespace.roots.contains(&path.as_str()) {
+                return Err(FsError::PermissionDenied);
+            }
+            namespace.includes(&path).then_some(NamespaceChange::Remove(path))
+        } else {
+            None
+        };
         let child = self.node(child_inode)?;
         if let MemoryNodeData::Directory(children) = &child.data {
             if !children.is_empty() {
@@ -717,6 +781,9 @@ impl FilesystemVolume for MemoryVolume {
         }
         self.nodes.remove(&child_inode);
         self.revision = self.revision.wrapping_add(1);
+        if let (Some(namespace), Some(change)) = (&mut self.namespace, change) {
+            namespace.pending.push_back(change);
+        }
         Ok(())
     }
 
@@ -734,6 +801,32 @@ impl FilesystemVolume for MemoryVolume {
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
         }
+        // Reject cycles before removing the source entry.
+        let mut ancestor = Some(new_parent_inode);
+        while let Some(inode) = ancestor {
+            if inode == moved_inode {
+                return Err(FsError::InvalidPath);
+            }
+            ancestor = self.node(inode)?.parent;
+        }
+        let change = if let Some(namespace) = &self.namespace {
+            let source = self.child_path(old_parent_inode, old_name)?;
+            let destination = self.child_path(new_parent_inode, new_name)?;
+            if namespace.roots.contains(&source.as_str()) || namespace.roots.contains(&destination.as_str()) {
+                return Err(FsError::PermissionDenied);
+            }
+            let source_is_persistent = namespace.includes(&source);
+            let destination_is_persistent = namespace.includes(&destination);
+            if source_is_persistent && !destination_is_persistent {
+                return Err(FsError::CrossDeviceLink);
+            }
+            if destination_is_persistent && destination.split('/').any(|name| name.len() > namespace.name_limit) {
+                return Err(FsError::NameTooLong);
+            }
+            source_is_persistent.then_some(NamespaceChange::Rename { source, destination })
+        } else {
+            None
+        };
 
         {
             let old_parent_node = self.node_mut(old_parent_inode)?;
@@ -754,6 +847,9 @@ impl FilesystemVolume for MemoryVolume {
         let moved = self.node_mut(moved_inode)?;
         moved.parent = Some(new_parent_inode);
         self.revision = self.revision.wrapping_add(1);
+        if let (Some(namespace), Some(change)) = (&mut self.namespace, change) {
+            namespace.pending.push_back(change);
+        }
         Ok(())
     }
 
@@ -787,7 +883,7 @@ fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
 }
 
 fn validate_name(name: &str) -> Result<(), FsError> {
-    if name.is_empty() {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains('\0') {
         return Err(FsError::InvalidName);
     }
     if name.len() > 255 {

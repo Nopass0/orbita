@@ -324,6 +324,7 @@ version = "0.1.0"
 dependencies = [
  "orbita-core",
  "orbita-fs",
+ "orbita-process",
 ]
 
 [[package]]
@@ -383,6 +384,8 @@ version = "0.1.0"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
+ "libc",
+ "orbita-fs",
 ]
 
 [[package]]

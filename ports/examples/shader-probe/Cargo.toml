@@ -1,0 +1,30 @@
+[package]
+name = "shader-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "shader-probe"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+naga = { version = "=30.0.2", default-features = false, features = ["spv-out"] }
+orbita-sdk = { path = "../../../crates/orbita-sdk" }
+wgpu-types = { version = "=30.0.2", default-features = false }
+
+[dev-dependencies]
+naga = { version = "=30.0.2", default-features = false, features = ["wgsl-in"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[package.metadata.orbita]
+auto = true

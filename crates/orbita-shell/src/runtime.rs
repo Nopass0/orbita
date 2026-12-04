@@ -1,7 +1,6 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -10,6 +9,9 @@ use orbita_fs::{MemoryVolume, VolumeInspector};
 
 use crate::command::{CommandArg, RedirectKind, ShellScript, SimpleCommand};
 use crate::{ParseError, ShellParser};
+
+mod package;
+use package::{PKG_APPS_DIR, command_package_manager, package_stem};
 
 pub trait ShellOutput {
     fn write_line(&mut self, line: &str);
@@ -446,7 +448,7 @@ fn help_text() -> CommandResult {
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
-            "pkg list | install <name> | remove <name> | info <name>",
+            "pkg list | search [term] | install <name> | remove <name> | info <name>",
             "run <app> [args]   ps                  # native Rust applications",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
@@ -1017,191 +1019,6 @@ fn builtin_command_names() -> &'static [&'static str] {
 }
 
 // ---------------------------------------------------------------------------
-// Package manager (real): operates on the delivery directory `/pkg`
-// (`.orbpkg` bundles staged by the host build) and the application
-// directory `/apps` inside the persistent volume.
-// ---------------------------------------------------------------------------
-
-const PKG_DELIVERY_DIR: &str = "/pkg";
-const PKG_APPS_DIR: &str = "/apps";
-const PKG_DB_INSTALLED: &str = "/var/lib/orbita/pkg/installed.txt";
-
-/// Strip `.orbpkg` / `.orbexec` suffixes from a file name.
-fn package_stem(name: &str) -> String {
-    let mut stem = name;
-    for suffix in [".orbpkg", ".orbexec"] {
-        if let Some(base) = stem.strip_suffix(suffix) {
-            stem = base;
-        }
-    }
-    stem.to_string()
-}
-
-fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]) -> CommandResult {
-    // Normalize the different front-end verbs onto one action set.
-    let action = match (manager, args.first().map(String::as_str)) {
-        (_, Some("install")) | (_, Some("add")) | ("pacman", Some("-S")) => "install",
-        (_, Some("remove")) | (_, Some("uninstall")) | ("pacman", Some("-R")) => "remove",
-        (_, Some("list")) | ("pacman", Some("-Q")) | (_, Some("ls")) => "list",
-        (_, Some("info")) | (_, Some("status")) | (_, Some("show")) => "info",
-        (_, Some("update")) | (_, Some("upgrade")) => "update",
-        _ => {
-            let usage = format!("{manager}: usage {manager} <list|install|remove|info|update> [name]");
-            return CommandResult::err(&usage, Some(String::from("pkg usage")));
-        }
-    };
-    let rest: Vec<String> = args.iter().skip(1).cloned().collect();
-
-    match action {
-        "list" => {
-            let mut lines = Vec::from([String::from("packages in /pkg (delivery):")]);
-            match fs.list_path(PKG_DELIVERY_DIR) {
-                Ok(listing) => {
-                    if listing.entries.is_empty() {
-                        lines.push(String::from("  (empty - stage .orbpkg bundles with `dm pkgbuild`)"));
-                    }
-                    for entry in listing.entries {
-                        let installed = is_installed(fs, &entry.name);
-                        lines.push(format!("  {}{}", entry.name, if installed { " [installed]" } else { "" }));
-                    }
-                }
-                Err(err) => {
-                    lines.push(format!("  /pkg unavailable: {:?}", err));
-                }
-            }
-            lines.push(String::from("installed apps in /apps:"));
-            if let Ok(listing) = fs.list_path(PKG_APPS_DIR) {
-                for entry in listing.entries {
-                    lines.push(format!("  {}", entry.name));
-                }
-            }
-            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
-        }
-        "install" => {
-            if rest.is_empty() {
-                return CommandResult::err(
-                    "pkg install: missing package name",
-                    Some(String::from("pkg failed")),
-                );
-            }
-            let mut lines = Vec::new();
-            for name in &rest {
-                lines.push(pkg_install_one(fs, name));
-            }
-            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
-        }
-        "remove" => {
-            if rest.is_empty() {
-                return CommandResult::err(
-                    "pkg remove: missing package name",
-                    Some(String::from("pkg failed")),
-                );
-            }
-            let mut lines = Vec::new();
-            for name in &rest {
-                lines.push(pkg_remove_one(fs, name));
-            }
-            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
-        }
-        "info" => {
-            let Some(name) = rest.first() else {
-                return CommandResult::err("pkg info: missing name", Some(String::from("pkg failed")));
-            };
-            let stem = package_stem(name);
-            let bundle = format!("{PKG_DELIVERY_DIR}/{stem}.orbpkg");
-            match fs.read_file_path(&bundle) {
-                Ok(bytes) => {
-                    let mut lines = vec![format!("{stem}: bundle {} bytes", bytes.len())];
-                    if let Some(line) = manifest_lookup_line(&bytes, "version") {
-                        lines.push(format!("version={}", line));
-                    }
-                    if let Some(line) = manifest_lookup_line(&bytes, "description") {
-                        lines.push(format!("description={}", line));
-                    }
-                    lines.push(format!("installed={}", is_installed(fs, &format!("{stem}.orbpkg"))));
-                    CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
-                }
-                Err(_) => CommandResult::err(
-                    &format!("pkg info: `{stem}` not found in /pkg"),
-                    Some(String::from("pkg failed")),
-                ),
-            }
-        }
-        _ => {
-            // update: delivery dir is rebuilt by the host; nothing to refresh here.
-            CommandResult::ok(
-                String::from("package delivery /pkg is rebuilt on every host build (dm build)"),
-                Some(String::from("ok")),
-            )
-        }
-    }
-}
-
-/// Extract a `key=value` manifest line from an `.orbpkg` bundle.
-fn manifest_lookup_line(bytes: &[u8], key: &str) -> Option<String> {
-    let text = core::str::from_utf8(bytes).ok()?;
-    for line in text.lines() {
-        if let Some((name, value)) = line.split_once('=') {
-            if name.trim() == key {
-                return Some(value.trim().to_string());
-            }
-        }
-    }
-    None
-}
-
-fn is_installed(fs: &mut MemoryVolume, bundle_name: &str) -> bool {
-    let stem = package_stem(bundle_name);
-    fs.read_file_path(PKG_DB_INSTALLED)
-        .map(|bytes| {
-            core::str::from_utf8(&bytes)
-                .map(|text| text.lines().any(|line| line.trim() == stem))
-                .unwrap_or(false)
-        })
-        .unwrap_or(false)
-}
-
-fn pkg_install_one(fs: &mut MemoryVolume, name: &str) -> String {
-    let stem = package_stem(name);
-    let bundle = format!("{PKG_DELIVERY_DIR}/{stem}.orbpkg");
-    let bytes = match fs.read_file_path(&bundle) {
-        Ok(bytes) => bytes,
-        Err(err) => return format!("pkg install: `{stem}` not in /pkg ({:?})", err),
-    };
-
-    // The bundle payload is an ORBEXEC image: name=value manifest lines
-    // followed by the binary. Copy it into /apps as an installable image.
-    let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
-    if let Err(err) = fs.create_file_path(&target, &bytes) {
-        return format!("pkg install: write {} failed ({:?})", target, err);
-    }
-
-    // Record in the installed database.
-    let mut installed = fs.read_file_path(PKG_DB_INSTALLED).unwrap_or_default();
-    if !installed.is_empty() {
-        installed.push(b'\n');
-    }
-    installed.extend_from_slice(stem.as_bytes());
-    let _ = fs.create_file_path(PKG_DB_INSTALLED, &installed);
-    format!("pkg: installed `{stem}` -> {}", target)
-}
-
-fn pkg_remove_one(fs: &mut MemoryVolume, name: &str) -> String {
-    let stem = package_stem(name);
-    let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
-    match fs.remove_path(&target) {
-        Ok(()) => {
-            let installed = fs.read_file_path(PKG_DB_INSTALLED).unwrap_or_default();
-            let text = String::from_utf8_lossy(&installed).to_string();
-            let kept: Vec<&str> = text.lines().filter(|line| line.trim() != stem).collect();
-            let _ = fs.create_file_path(PKG_DB_INSTALLED, kept.join("\n").as_bytes());
-            format!("pkg: removed `{stem}`")
-        }
-        Err(err) => format!("pkg remove: `{stem}` not installed ({:?})", err),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Native applications (`run`, `ps`) and live networking (`ping`, `netcfg`).
 // ---------------------------------------------------------------------------
 
@@ -1219,6 +1036,7 @@ fn command_run(
     let candidates = [
         direct.clone(),
         format!("{PKG_APPS_DIR}/{stem}.orbexec"),
+        format!("{PKG_APPS_DIR}/{stem}.orbpkg"),
         format!("/bin/{}.orbexec", stem),
     ];
     for candidate in &candidates {

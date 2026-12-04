@@ -247,6 +247,11 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
 /// ```
 #[inline]
 pub fn seg_distance(px: f32, py: f32, s: [f32; 4]) -> f32 {
+    math::sqrt(seg_distance_squared(px, py, s))
+}
+
+#[inline]
+fn seg_distance_squared(px: f32, py: f32, s: [f32; 4]) -> f32 {
     let (ax, ay, bx, by) = (s[0], s[1], s[2], s[3]);
     let (pax, pay) = (px - ax, py - ay);
     let (bax, bay) = (bx - ax, by - ay);
@@ -254,7 +259,7 @@ pub fn seg_distance(px: f32, py: f32, s: [f32; 4]) -> f32 {
     let h = if len2 > 0.0 { math::clamp((pax * bax + pay * bay) / len2, 0.0, 1.0) } else { 0.0 };
     let dx = pax - bax * h;
     let dy = pay - bay * h;
-    math::sqrt(dx * dx + dy * dy)
+    dx * dx + dy * dy
 }
 
 /// Статичный шум по координате пикселя (хеш), значение 0..1.
@@ -1166,6 +1171,21 @@ fn draw_instance(
         }
         return;
     }
+    if kind == Kind::Rect as u32
+        && inst.grad0[0] == 2.0
+        && inst.grad0[3] == inst.grad1[2]
+        && inst.grad0[3] > 0.0
+        && inst.grad1[0] > 0.0
+        && inst.grad1[1] > 0.0
+        && inst.color1[3] == 0.0
+        && inst.color2[3] == 0.0
+        && inst.params[1] == 0.0
+        && inst.extra[3] == 0.0
+        && fully_covered_rect(inst, area)
+    {
+        draw_ambient(inst, x0..x1, y0..y1, target, stride);
+        return;
+    }
     // Быстрый путь: сплошной прямоугольник без скругления, рамки и отсечения.
     let simple_rect = kind == Kind::Rect as u32
         && inst.grad0[0] == 0.0
@@ -1215,6 +1235,44 @@ fn draw_instance(
     }
 }
 
+// Края ambient-пятна прозрачны. Для каждой строки достаточно обработать
+// пересечение с эллипсом, а полностью пустые строки можно пропустить.
+fn draw_ambient(
+    inst: &Instance,
+    xs: core::ops::Range<usize>,
+    ys: core::ops::Range<usize>,
+    target: &mut [u32],
+    stride: usize,
+) {
+    let (cx, cy, end) = (inst.grad0[1], inst.grad0[2], inst.grad0[3]);
+    let (rx, ry) = (inst.grad1[0], inst.grad1[1]);
+    let center = Px::premul(inst.color0);
+    let clear = Px::default();
+    let end_sq = end * end;
+    for y in ys {
+        let dy = (y as f32 + 0.5 - cy) / ry;
+        let dy_sq = dy * dy;
+        if dy_sq >= end_sq {
+            continue;
+        }
+        let half_span = rx * math::sqrt(end_sq - dy_sq);
+        // Запас на округление сохраняет те же граничные выборки, что shade.
+        let left = ((cx - half_span - 1.0) as usize).clamp(xs.start, xs.end);
+        let right = ((cx + half_span + 1.0) as usize).clamp(left, xs.end);
+        for (x, dest) in (left..right).zip(&mut target[y * stride + left..y * stride + right]) {
+            let dx = (x as f32 + 0.5 - cx) / rx;
+            let d = math::sqrt(dx * dx + dy_sq);
+            if d >= end {
+                continue;
+            }
+            let src = center.mix(clear, d / end);
+            if src.a > 0.0005 {
+                *dest = pack(src.over(unpack(*dest)));
+            }
+        }
+    }
+}
+
 /// Returns whether every pixel center in integer-edged `area` lies
 /// at least half a pixel inside the square-edged shape and its clip.
 /// `inst` supplies geometry and clip; fractional or rounded rectangles
@@ -1258,7 +1316,8 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
     let hw = inst.params[3] * sc * 0.5;
     let soft = inst.extra[2];
     let reach = hw + soft + 1.0;
-    let mut dist = vec![f32::MAX; (w * h) as usize];
+    let reach_sq = reach * reach;
+    let mut dist_sq = vec![f32::MAX; (w * h) as usize];
     let start = inst.seg[0] as usize;
     let count = inst.seg[1] as usize;
     for s in &segs[start.min(segs.len())..(start + count).min(segs.len())] {
@@ -1272,8 +1331,8 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
             let row = (y * w) as usize;
             for x in bx0..bx1 {
                 let px = (x0 + x) as f32 + 0.5;
-                let dd = seg_distance(px, py, d);
-                let cell = &mut dist[row + x as usize];
+                let dd = seg_distance_squared(px, py, d);
+                let cell = &mut dist_sq[row + x as usize];
                 if dd < *cell {
                     *cell = dd;
                 }
@@ -1283,10 +1342,11 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
     for y in 0..h {
         let py = (y0 + y) as f32 + 0.5;
         for x in 0..w {
-            let d = dist[(y * w + x) as usize];
-            if d >= reach {
+            let d_sq = dist_sq[(y * w + x) as usize];
+            if d_sq >= reach_sq {
                 continue;
             }
+            let d = math::sqrt(d_sq);
             let px = (x0 + x) as f32 + 0.5;
             let a = if soft > 0.0 { math::smoothstep(hw + soft, hw - soft, d) } else { math::clamp(hw - d + 0.5, 0.0, 1.0) };
             let a = a * clip_coverage(inst, px, py);
@@ -1321,6 +1381,42 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn ambient_spans_match_reference_shading() {
+        const WIDTH: usize = 51;
+        const HEIGHT: usize = 37;
+        let screen = Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
+        let slice = Rect::new(5.0, 7.0, 41.0, 23.0);
+        let prior = 0xff44_6347;
+        let tint = Color::hex(0x78a5ffb0);
+        for (cx, cy, rx, ry, end) in [
+            (0.5, 0.5, 0.55, 0.75, 0.72),
+            (0.5, 1.10, 0.47, 0.61, 0.70),
+            (-0.12, 0.03, 0.55, 0.31, 0.62),
+        ] {
+            let mut painter = Painter::new();
+            painter.begin_frame(WIDTH as u32, HEIGHT as u32, 1.0, Color::BLACK);
+            painter.rect(screen, 0.0, Paint::blob(cx, cy, rx, ry, tint, end));
+            painter.end_frame();
+            let inst = &painter.frame().instances[0];
+            let atlas = &painter.fonts.atlas;
+            let backdrop = |_, _| Px::default();
+            let mut pixels = [prior; WIDTH * HEIGHT];
+            draw_instance(inst, &[], atlas, slice, &mut pixels, WIDTH, &backdrop);
+            for (index, pixel) in pixels.iter().enumerate() {
+                let x = (index % WIDTH) as f32 + 0.5;
+                let y = (index / WIDTH) as f32 + 0.5;
+                let src = shade(inst, &[], atlas, x, y, &backdrop);
+                let expected = if slice.contains(crate::Vec2::new(x, y)) && src.a > 0.0005 {
+                    pack(src.over(unpack(prior)))
+                } else {
+                    prior
+                };
+                assert_eq!(*pixel, expected, "pixel {x} {y}");
+            }
+        }
+    }
 
     #[test]
     fn half_resolution_wallpaper_keeps_odd_edges_and_native_foreground() {

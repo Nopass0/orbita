@@ -12,6 +12,7 @@
 //! region: kernel-heap memory would not be user-accessible from ring 3.
 
 use core::alloc::{GlobalAlloc, Layout};
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
 use core::arch::asm;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -26,6 +27,7 @@ pub use orbita_abi::nr;
 /// LLVM may otherwise keep values live across the `syscall` that the
 /// gate destroys (bit us in stage D.3: `rdx` held a stale pointer).
 #[inline]
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub fn raw(req: &mut SyscallReq) -> u64 {
     let ret: u64;
     // SAFETY: the syscall instruction clobbers rcx/r11 by architecture
@@ -48,6 +50,13 @@ pub fn raw(req: &mut SyscallReq) -> u64 {
     }
     req.ret = ret;
     ret
+}
+
+/// Reject an Orbita syscall when the SDK is linked into a host test.
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+pub fn raw(req: &mut SyscallReq) -> u64 {
+    req.ret = AbiStatus::Unsupported as i64 as u64;
+    req.ret
 }
 
 /// One-shot syscall helper (the common case: fill a block on the stack).
@@ -141,6 +150,6 @@ unsafe impl GlobalAlloc for RegionHeap {
 ///
 /// Test binaries keep the host `std` allocator: the harness allocates
 /// before `orb_main` could ever run.
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none", target_arch = "x86_64"))]
 #[global_allocator]
 static HEAP: RegionHeap = RegionHeap;

@@ -1,6 +1,7 @@
-//! Fixed-capacity guest block images backed by a newly created host file.
-//!
-//! These helpers do not open existing files or host block devices.
+//! Fixed-capacity guest block images and read-only inspection of image files.
+
+mod inspect;
+pub use inspect::{DiskFormat, DiskReport, inspect_disk};
 
 use std::{
     fs::{File, OpenOptions},
@@ -165,6 +166,7 @@ impl DiskImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
     use std::{
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
@@ -296,5 +298,136 @@ mod tests {
         }
         validate_capacity(MIN_DISK_BYTES).unwrap();
         validate_capacity(MAX_DISK_BYTES).unwrap();
+    }
+
+    // Exercise inspection against images written by the guest's formatter.
+    struct FormatDevice(DiskImage);
+
+    impl SectorDevice for FormatDevice {
+        fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+            self.0.read_at(u64::from(lba) * SECTOR_BYTES, out).is_ok()
+        }
+
+        fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
+            self.0.write_at(u64::from(lba) * SECTOR_BYTES, data).is_ok()
+        }
+    }
+
+    const FIXTURE_SECTORS: u32 = (MIN_DISK_BYTES / SECTOR_BYTES) as u32;
+
+    fn formatted(path: &Path) -> FormatDevice {
+        let mut device = FormatDevice(DiskImage::create_new(path, MIN_DISK_BYTES).unwrap());
+        OrbitaDiskFs::format(&mut device, FIXTURE_SECTORS).unwrap();
+        device
+    }
+
+    #[test]
+    fn reports_raw_geometry_and_rejects_unaligned_files() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("raw.img");
+        let image = DiskImage::create_new(&path, MIN_DISK_BYTES).unwrap();
+        assert_eq!(
+            inspect_disk(&path).unwrap(),
+            DiskReport {
+                bytes: MIN_DISK_BYTES,
+                sectors: FIXTURE_SECTORS,
+                format: DiskFormat::Raw
+            }
+        );
+        image.file.set_len(MIN_DISK_BYTES + 1).unwrap();
+        assert_eq!(
+            inspect_disk(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn reports_real_fs_counts_and_leaves_file_unchanged() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("native.img");
+        let mut device = formatted(&path);
+        let mut fs = OrbitaDiskFs::mount(&mut device).unwrap();
+        assert!(fs.write_file(&mut device, "/scripts/start.sh", b"echo ready"));
+        assert!(fs.write_file(&mut device, "/empty", &[]));
+        device.0.sync_all().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let DiskFormat::OrbitaFs(report) = inspect_disk(&path).unwrap().format else {
+            panic!("expected OrbitaFS");
+        };
+        assert_eq!(
+            (
+                report.version,
+                report.total_sectors,
+                report.free_sectors,
+                report.files,
+                report.directories
+            ),
+            (1, FIXTURE_SECTORS, fs.free_blocks_count(), 2, 2)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn rejects_corrupt_checksum_and_forged_geometry() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("corrupt.img");
+        let mut device = formatted(&path);
+        let mut superblock = [0; SECTOR];
+        assert!(device.read_sector(0, &mut superblock));
+        superblock[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(device.write_sector(0, &superblock));
+        assert!(
+            inspect_disk(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("checksum")
+        );
+        let checksum: u32 = superblock[..32].iter().copied().map(u32::from).sum();
+        superblock[32..36].copy_from_slice(&checksum.to_le_bytes());
+        assert!(device.write_sector(0, &superblock));
+        assert!(
+            inspect_disk(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("geometry")
+        );
+    }
+
+    #[test]
+    fn rejects_cyclic_inode_ancestry() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("cycle.img");
+        let mut device = formatted(&path);
+        let mut fs = OrbitaDiskFs::mount(&mut device).unwrap();
+        assert!(fs.create_dir(&mut device, "/folder"));
+        let mut sector = [0; SECTOR];
+        assert!(device.read_sector(0, &mut sector));
+        let inode_sector = u32::from_le_bytes(sector[24..28].try_into().unwrap());
+        assert!(device.read_sector(inode_sector, &mut sector));
+        // Inode 1 is a directory that now points to itself as its parent.
+        sector[128 + 72..128 + 76].copy_from_slice(&1u32.to_le_bytes());
+        assert!(device.write_sector(inode_sector, &sector));
+        assert!(
+            inspect_disk(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("inode 1")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_nonregular_images() {
+        let tmp = TempDir::new();
+        let path = tmp.0.join("image");
+        DiskImage::create_new(&path, MIN_DISK_BYTES).unwrap();
+        let link = tmp.0.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        for path in [&link, &tmp.0, Path::new("/dev/null")] {
+            assert_eq!(
+                inspect_disk(path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 }

@@ -1,0 +1,22 @@
+[package]
+name = "serde-config"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "serde-config"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+orbita-sdk = { path = "../../../crates/orbita-sdk" }
+serde = { version = "1.0.228", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0.145", default-features = false, features = ["alloc"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true

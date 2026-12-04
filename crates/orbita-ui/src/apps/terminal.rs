@@ -9,20 +9,21 @@
 
 extern crate alloc;
 
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::{AppCx, AppKind, Request};
-use crate::color::Color;
 use crate::geom::{Rect, Vec2};
 use crate::gfx::Paint;
 use crate::input::Key;
 use crate::math;
 use crate::shell::{Desktop, Notice, Status};
 use crate::system::SystemPort;
-use crate::tokens::{radius, text};
-use crate::ui::{FloatExt, TextEdit};
+use crate::tokens::text;
+use crate::ui::TextEdit;
 
 /// Цвет строки вывода (ANSI-палитра дизайн-системы).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,99 @@ pub struct Line {
     pub cwd: String,
 }
 
+const SCROLLBACK_LIMIT: usize = 2_000;
+
+struct BufferedLine {
+    source: Line,
+    prompt: String,
+}
+
+#[derive(Clone)]
+struct VisualRow {
+    line: usize,
+    bytes: Range<usize>,
+}
+
+#[derive(Default)]
+struct Scrollback {
+    lines: VecDeque<BufferedLine>,
+    rows: VecDeque<VisualRow>,
+    first_line: usize,
+    wrapped_until: usize,
+    cols: usize,
+}
+
+impl Scrollback {
+    /// Append a logical line and report the number of wrapped rows evicted.
+    fn push(&mut self, source: Line) -> usize {
+        let prompt = if source.tone == Tone::Prompt { prompt(&source.cwd) } else { String::new() };
+        self.lines.push_back(BufferedLine { source, prompt });
+        if self.lines.len() <= SCROLLBACK_LIMIT {
+            return 0;
+        }
+        self.lines.pop_front();
+        self.first_line += 1;
+        let dropped = self.rows.partition_point(|row| row.line < self.first_line);
+        self.rows.drain(..dropped);
+        self.wrapped_until = self.wrapped_until.max(self.first_line);
+        dropped
+    }
+
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.rows.clear();
+        self.first_line = 0;
+        self.wrapped_until = 0;
+    }
+
+    /// Cache the UTF-8 boundaries of wrapped rows once per column count.
+    /// Keep the target offset anchored to the same text after reflow.
+    fn reflow(&mut self, cols: usize, scroll: f32, line_h: f32) -> f32 {
+        let end_line = self.first_line + self.lines.len();
+        if self.cols == cols && self.wrapped_until == end_line {
+            return scroll;
+        }
+        let anchor = if self.cols != cols {
+            self.cols = cols;
+            self.wrapped_until = self.first_line;
+            let anchor = self.rows.get((scroll / line_h) as usize).cloned();
+            self.rows.clear();
+            anchor
+        } else {
+            None
+        };
+        for (idx, line) in self.lines.iter().enumerate().skip(self.wrapped_until - self.first_line) {
+            self.rows.extend(wrap_rows(&line.prompt, &line.source.text, cols).map(|bytes| VisualRow {
+                line: self.first_line + idx,
+                bytes,
+            }));
+        }
+        self.wrapped_until = end_line;
+        if let Some(anchor) = anchor {
+            let after_anchor = self.rows.partition_point(|row| {
+                (row.line, row.bytes.start) <= (anchor.line, anchor.bytes.start)
+            });
+            return after_anchor.saturating_sub(1) as f32 * line_h + scroll % line_h;
+        }
+        scroll
+    }
+}
+
+fn wrap_rows<'a>(prefix: &'a str, text: &'a str, cols: usize) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut start = 0;
+    prefix.char_indices()
+        .map(|(offset, _)| offset)
+        .chain(text.char_indices().map(move |(offset, _)| prefix.len() + offset))
+        .skip(cols)
+        .step_by(cols)
+        .chain(core::iter::once(prefix.len() + text.len()))
+        .map(move |end| {
+            let row = start..end;
+            start = end;
+            row
+        })
+}
+
 /// Классифицирует строку вывода по ключевым словам (статус всегда словом).
 ///
 /// ```
@@ -75,8 +169,7 @@ pub fn classify(s: &str) -> Tone {
 
 /// Состояние терминала.
 pub struct TerminalApp {
-    /// Буфер вывода.
-    pub lines: Vec<Line>,
+    scrollback: Scrollback,
     /// Строка ввода.
     pub input: TextEdit,
     history: Vec<String>,
@@ -90,13 +183,13 @@ impl TerminalApp {
     /// Новый терминал с приветствием.
     pub fn new(sys: &mut dyn SystemPort) -> TerminalApp {
         let info = sys.info();
-        let mut lines = Vec::new();
-        let mut push = |t: &str, tone: Tone| lines.push(Line { text: String::from(t), tone, cwd: String::new() });
+        let mut scrollback = Scrollback::default();
+        let mut push = |t: &str, tone: Tone| scrollback.push(Line { text: String::from(t), tone, cwd: String::new() });
         push(&format!("{} — {}", info.os, info.machine), Tone::Dim);
         push("Введите help — список команд shell'а. Команды оболочки: theme, wallpaper, accent, blur, fps, vsync, open, notify.", Tone::Dim);
         push("", Tone::Normal);
         TerminalApp {
-            lines,
+            scrollback,
             input: TextEdit::default(),
             history: Vec::new(),
             hist_pos: None,
@@ -106,6 +199,22 @@ impl TerminalApp {
         }
     }
 
+    /// Строки, оставшиеся в буфере прокрутки, от старых к новым.
+    pub fn lines(&self) -> impl Iterator<Item = &Line> {
+        self.scrollback.lines.iter().map(|buffered| &buffered.source)
+    }
+
+    fn push_line(&mut self, line: Line) {
+        let dropped = self.scrollback.push(line);
+        self.scroll = math::max(0.0, self.scroll - dropped as f32 * text::MONO_MD.line);
+    }
+
+    fn clear(&mut self) {
+        self.scrollback.clear();
+        self.scroll = 0.0;
+        self.follow = true;
+    }
+
     /// Заголовок окна: `user@orbita — ~/путь`.
     pub fn title(&self) -> String {
         format!("orbita — {}", short_path(&self.cwd))
@@ -113,7 +222,7 @@ impl TerminalApp {
 
     /// Выполняет строку (вызывается по Enter; публично — для тестов и скриптов).
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
-        self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
+        self.push_line(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
         let trimmed = line.trim();
         if !trimmed.is_empty() {
             self.history.push(String::from(trimmed));
@@ -126,7 +235,7 @@ impl TerminalApp {
         // Команды оболочки рабочего стола.
         if let Some(out) = Desktop::shell_command(settings, trimmed) {
             for l in out {
-                self.lines.push(Line { tone: Tone::Ok, text: l, cwd: String::new() });
+                self.push_line(Line { tone: Tone::Ok, text: l, cwd: String::new() });
             }
             return;
         }
@@ -143,9 +252,9 @@ impl TerminalApp {
                     Some(k) => {
                         let arg = rest.splitn(2, ' ').nth(1).map(String::from);
                         requests.push(Request::Open(k, arg));
-                        self.lines.push(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
+                        self.push_line(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
                     }
-                    None => self.lines.push(Line {
+                    None => self.push_line(Line {
                         text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, about)"),
                         tone: Tone::Error,
                         cwd: String::new(),
@@ -167,20 +276,16 @@ impl TerminalApp {
         }
         let out = cx_sys.exec(trimmed);
         if out.clear {
-            self.lines.clear();
+            self.clear();
         }
         for l in out.lines {
             let tone = classify(&l);
-            self.lines.push(Line { text: l, tone, cwd: String::new() });
+            self.push_line(Line { text: l, tone, cwd: String::new() });
         }
         if out.status != 0 && !out.clear {
-            self.lines.push(Line { text: format!("exit {}", out.status), tone: Tone::Dim, cwd: String::new() });
+            self.push_line(Line { text: format!("exit {}", out.status), tone: Tone::Dim, cwd: String::new() });
         }
         self.cwd = cx_sys.cwd();
-        if self.lines.len() > 2000 {
-            let cut = self.lines.len() - 2000;
-            self.lines.drain(..cut);
-        }
     }
 
     /// Рисует терминал.
@@ -217,10 +322,10 @@ impl TerminalApp {
                             }
                         }
                     }
-                    Key::Char('l') if k.mods.ctrl => self.lines.clear(),
+                    Key::Char('l') if k.mods.ctrl => self.clear(),
                     Key::Char('c') if k.mods.ctrl && self.input.cursor == self.input.anchor => {
                         let l = format!("{}^C", self.input.text);
-                        self.lines.push(Line { text: l, tone: Tone::Prompt, cwd: self.cwd.clone() });
+                        self.push_line(Line { text: l, tone: Tone::Prompt, cwd: self.cwd.clone() });
                         self.input.set("");
                     }
                     Key::PageUp => {
@@ -245,54 +350,34 @@ impl TerminalApp {
             cx.ui.keys_taken = true;
         }
 
-        // Раскладка: строки → визуальные строки с переносом по ширине.
         let char_w = cx.ui.p.measure(&style, "M");
         let cols = math::max(10.0, math::floor(area.w / char_w)) as usize;
+        self.scroll = self.scrollback.reflow(cols, self.scroll, line_h);
         let prompt_text = prompt(&self.cwd);
-        let mut rows: Vec<(usize, usize, usize)> = Vec::new(); // (line, start char, end char)
-        for (i, l) in self.lines.iter().enumerate() {
-            let full_len = l.text.chars().count() + if l.tone == Tone::Prompt { prompt(&l.cwd).chars().count() } else { 0 };
-            if full_len == 0 {
-                rows.push((i, 0, 0));
-                continue;
-            }
-            let mut s = 0;
-            while s < full_len {
-                let e = (s + cols).min(full_len);
-                rows.push((i, s, e));
-                s = e;
-            }
-        }
-        let input_len = prompt_text.chars().count() + self.input.text.chars().count();
+        let plen = prompt_text.chars().count();
+        let input_len = plen + self.input.text.chars().count();
         let input_rows = input_len / cols + 1;
-        let content_h = (rows.len() + input_rows) as f32 * line_h;
-        if self.follow {
-            self.scroll = content_h;
-        }
+        let base_row = self.scrollback.rows.len();
+        let content_h = (base_row + input_rows) as f32 * line_h;
         let max = math::max(0.0, content_h - area.h);
-        let before = self.scroll;
+        if self.follow {
+            self.scroll = max;
+        }
         let id = cx.id("term-scroll");
-        let off = cx.ui.scroll(id, area, content_h, &mut self.scroll);
-        if cx.ui.input.wheel.y < 0.0 {
-            self.follow = false;
-        }
-        if self.scroll >= max - 1.0 {
-            self.follow = true;
-        }
-        let _ = before;
+        let off = math::clamp(cx.ui.scroll(id, area, content_h, &mut self.scroll), 0.0, max);
+        self.follow = self.scroll >= max - 1.0;
 
         cx.ui.push_clip(Rect::new(area.x - 6.0, area.y - 2.0, area.w + 12.0, area.h + 4.0), 0.0);
         let first = (off / line_h) as usize;
         let visible = (area.h / line_h) as usize + 2;
-        for (vi, (li, s, e)) in rows.iter().enumerate().skip(first).take(visible) {
+        for (vi, row) in self.scrollback.rows.iter().enumerate().skip(first).take(visible) {
             let y = area.y + vi as f32 * line_h - off;
-            let l = &self.lines[*li];
+            let buffered = &self.scrollback.lines[row.line - self.scrollback.first_line];
+            let l = &buffered.source;
+            let pos = Vec2::new(area.x, y);
             if l.tone == Tone::Prompt {
-                let p = prompt(&l.cwd);
-                let full: String = p.chars().chain(l.text.chars()).collect();
-                draw_prompt_row(cx, &full, &p, *s, *e, Vec2::new(area.x, y));
+                draw_prompt_row(cx, &buffered.prompt, &l.text, &row.bytes, pos, char_w);
             } else {
-                let seg: String = l.text.chars().skip(*s).take(e - s).collect();
                 let c = match l.tone {
                     Tone::Normal | Tone::Prompt => t.term_fg,
                     Tone::Dim => t.term_dim,
@@ -300,20 +385,20 @@ impl TerminalApp {
                     Tone::Ok => t.term_green,
                     Tone::Warn => t.term_yellow,
                 };
-                cx.ui.p.text(Vec2::new(area.x, y), &style, &seg, c);
+                cx.ui.p.text(pos, &style, &l.text[row.bytes.clone()], c);
             }
         }
         // Строка ввода с приглашением и курсором-блоком.
-        let full: String = prompt_text.chars().chain(self.input.text.chars()).collect();
-        let base_row = rows.len();
-        let plen = prompt_text.chars().count();
-        for r in 0..input_rows {
-            let y = area.y + (base_row + r) as f32 * line_h - off;
-            let s = r * cols;
-            let e = ((r + 1) * cols).min(full.chars().count());
-            if s <= e {
-                draw_prompt_row(cx, &full, &prompt_text, s, e, Vec2::new(area.x, y));
-            }
+        let first_input = first.saturating_sub(base_row);
+        let end_input = (first + visible).saturating_sub(base_row);
+        let visible_input_rows = end_input.saturating_sub(first_input);
+        for (r, bytes) in wrap_rows(&prompt_text, &self.input.text, cols)
+            .enumerate()
+            .skip(first_input)
+            .take(visible_input_rows)
+        {
+            let pos = Vec2::new(area.x, area.y + (base_row + r) as f32 * line_h - off);
+            draw_prompt_row(cx, &prompt_text, &self.input.text, &bytes, pos, char_w);
         }
         let cur = plen + self.input.cursor;
         let cy = area.y + (base_row + cur / cols) as f32 * line_h - off;
@@ -324,9 +409,7 @@ impl TerminalApp {
             cx.ui.p.rect(Rect::new(sx, cy, (b - a) as f32 * char_w, line_h), 2.0, Paint::Solid(t.term_selection));
         }
         if cx.focused {
-            let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
-            if blink {
+            if cx.ui.caret_visible() {
                 cx.ui.p.rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, Paint::Solid(t.term_cursor));
                 if let Some(ch) = self.input.text.chars().nth(self.input.cursor) {
                     let mut b = [0u8; 4];
@@ -337,8 +420,6 @@ impl TerminalApp {
             cx.ui.p.stroke_rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, 1.5, t.term_cursor);
         }
         cx.ui.pop_clip();
-        let _ = radius::XS;
-        let _ = Color::WHITE;
     }
 }
 
@@ -363,28 +444,32 @@ pub fn short_path(p: &str) -> String {
 
 /// Рисует фрагмент `[s, e)` строки «приглашение + команда» с подсветкой:
 /// пользователь — зелёный, путь — синий, `$` — приглушённый.
-fn draw_prompt_row(cx: &mut AppCx, full: &str, prompt: &str, s: usize, e: usize, pos: Vec2) {
+fn draw_prompt_row(cx: &mut AppCx, prompt: &str, line: &str, bytes: &Range<usize>, pos: Vec2, char_w: f32) {
     let t = cx.ui.theme;
     let style = text::MONO_MD;
-    let char_w = cx.ui.p.measure(&style, "M");
-    let user_end = prompt.find(':').map(|b| prompt[..b].chars().count()).unwrap_or(0);
-    let path_end = prompt.chars().count().saturating_sub(3);
-    let plen = prompt.chars().count();
+    let user_end = "orbita@node".len();
+    let plen = prompt.len();
+    let path_end = plen - " $ ".len();
     let spans = [
-        (0, user_end, t.term_green),
-        (user_end, user_end + 1, t.term_dim),
-        (user_end + 1, path_end, t.term_blue),
-        (path_end, plen, t.term_dim),
-        (plen, usize::MAX, t.term_fg),
+        (0..user_end, t.term_green),
+        (user_end..user_end + 1, t.term_dim),
+        (user_end + 1..path_end, t.term_blue),
+        (path_end..plen, t.term_dim),
     ];
-    for (a, b, c) in spans {
-        let a2 = a.max(s);
-        let b2 = b.min(e);
-        if a2 >= b2 {
-            continue;
+    let mut x = pos.x;
+    for (span, color) in spans {
+        let start = span.start.max(bytes.start);
+        let end = span.end.min(bytes.end);
+        if start < end {
+            let text = &prompt[start..end];
+            cx.ui.p.text(Vec2::new(x, pos.y), &style, text, color);
+            x += text.chars().count() as f32 * char_w;
         }
-        let seg: String = full.chars().skip(a2).take(b2 - a2).collect();
-        cx.ui.p.text(Vec2::new(pos.x + (a2 - s) as f32 * char_w, pos.y), &style, &seg, c);
+    }
+    if bytes.end > plen {
+        let start = bytes.start.saturating_sub(plen);
+        let text = &line[start..bytes.end - plen];
+        cx.ui.p.text(Vec2::new(x, pos.y), &style, text, t.term_fg);
     }
 }
 
@@ -401,10 +486,70 @@ mod tests {
         let mut settings = Settings::default();
         let mut reqs = Vec::new();
         term.run("echo один | cat", &mut sys, &mut settings, &mut reqs);
-        assert!(term.lines.iter().any(|l| l.text == "один"));
+        assert!(term.lines().any(|l| l.text == "один"));
         term.run("theme light", &mut sys, &mut settings, &mut reqs);
         assert_eq!(settings.mode, crate::tokens::ThemeMode::Light);
         term.run("open files", &mut sys, &mut settings, &mut reqs);
         assert!(matches!(reqs.last(), Some(Request::Open(AppKind::Files, _))));
+    }
+
+    #[test]
+    fn wraps_unicode_and_exact_width_without_extra_history_rows() {
+        let prompt = "путь $ ";
+        let command = "ёж 🪐";
+        let joined = format!("{prompt}{command}");
+        let wrapped: Vec<_> = wrap_rows(prompt, command, 4).map(|bytes| &joined[bytes]).collect();
+        assert_eq!(wrapped, ["путь", " $ ё", "ж 🪐"]);
+        assert_eq!(wrap_rows("", "юя", 2).collect::<Vec<_>>(), [0..4]);
+        assert_eq!(wrap_rows("", "", 2).collect::<Vec<_>>(), [0..0]);
+    }
+
+    fn output(text: &str) -> Line {
+        Line { text: String::from(text), tone: Tone::Normal, cwd: String::new() }
+    }
+
+    #[test]
+    fn scrollback_appends_reuses_and_clears_rows() {
+        let mut scrollback = Scrollback::default();
+        scrollback.push(output("12345678"));
+        scrollback.reflow(4, 0.0, 16.0);
+        assert_eq!(scrollback.rows.len(), 2);
+        assert_eq!(scrollback.rows[1].bytes, 4..8);
+
+        scrollback.reflow(4, 0.0, 16.0);
+        assert_eq!(scrollback.rows.len(), 2);
+        scrollback.push(output("🙂"));
+        scrollback.reflow(4, 0.0, 16.0);
+        assert_eq!(scrollback.rows.len(), 3);
+        assert_eq!(scrollback.rows[2].line, 1);
+        assert_eq!(scrollback.rows[2].bytes, 0..4);
+
+        scrollback.clear();
+        scrollback.push(output("новый"));
+        scrollback.reflow(4, 0.0, 16.0);
+        assert_eq!(scrollback.rows.len(), 2);
+        assert_eq!(scrollback.rows[0].line, 0);
+        assert_eq!(scrollback.rows[0].bytes, 0..8);
+    }
+
+    #[test]
+    fn scrollback_keeps_anchor_on_resize_and_evicts_oldest_wrapped_line() {
+        let mut scrollback = Scrollback::default();
+        scrollback.push(output("abcdefgh"));
+        scrollback.push(output("абвгдежз"));
+        scrollback.reflow(2, 0.0, 16.0);
+        let offset = scrollback.reflow(4, 5.0 * 16.0 + 3.0, 16.0);
+        assert_eq!(offset, 2.0 * 16.0 + 3.0);
+        assert_eq!(scrollback.rows[2].line, 1);
+        assert_eq!(scrollback.rows[2].bytes, 0..8);
+
+        for _ in 2..SCROLLBACK_LIMIT {
+            scrollback.push(output(""));
+        }
+        assert_eq!(scrollback.push(output("new")), 2);
+        assert_eq!(scrollback.lines.len(), SCROLLBACK_LIMIT);
+        scrollback.reflow(4, 0.0, 16.0);
+        assert_eq!(scrollback.rows.front().unwrap().line, 1);
+        assert_eq!(scrollback.rows.back().unwrap().line, SCROLLBACK_LIMIT);
     }
 }

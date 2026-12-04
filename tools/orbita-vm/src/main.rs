@@ -1,6 +1,9 @@
 //! Host-side planner, bounded image creator and fixed native KVM smoke test.
 
-use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
+use orbita_vm::{
+    CpuBackend, HostHints, VmPlan,
+    disk::{DiskFormat, DiskImage, inspect_disk},
+};
 use std::{env, process::ExitCode};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -19,7 +22,7 @@ mod kvm {
     }
 }
 
-const USAGE: &str = "orbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>";
+const USAGE: &str = "orbita-vm probe\norbita-vm smoke-kvm\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm inspect-disk <image-path> [--orbita-fs]";
 
 /// Runs a single host-side subcommand.
 ///
@@ -82,6 +85,32 @@ fn run(args: &[String]) -> Result<(), String> {
                 "created file-backed volume, logical limit {} bytes",
                 image.capacity()
             );
+            Ok(())
+        }
+        [cmd, path, options @ ..] if cmd == "inspect-disk" => {
+            let require_orbita_fs = match options {
+                [] => false,
+                [flag] if flag == "--orbita-fs" => true,
+                _ => return Err(USAGE.into()),
+            };
+            let disk =
+                inspect_disk(path).map_err(|error| format!("could not inspect disk: {error}"))?;
+            match disk.format {
+                DiskFormat::Raw if require_orbita_fs => return Err("ORBFS1 magic missing".into()),
+                DiskFormat::Raw => {
+                    println!("format=raw bytes={} sectors={}", disk.bytes, disk.sectors)
+                }
+                DiskFormat::OrbitaFs(metadata) => println!(
+                    "format=OrbitaFS version={} bytes={} sectors={} volume_sectors={} free_sectors={} files={} directories={}",
+                    metadata.version,
+                    disk.bytes,
+                    disk.sectors,
+                    metadata.total_sectors,
+                    metadata.free_sectors,
+                    metadata.files,
+                    metadata.directories
+                ),
+            }
             Ok(())
         }
         [cmd] if cmd == "--help" || cmd == "-h" => {

@@ -44,9 +44,52 @@ flowchart TD
     Victim -->|No| Idle[Return idle]
 ```
 
-`Runtime` currently uses `RoundRobinScheduler`. Wiring the per-CPU policy into the
-kernel requires AP startup, synchronized queue access, and per-CPU switching and
-wakeup. See [stage B progress](stages/stage-b-smp.md).
+`PerCpuRuntime` connects these queues to the thread registry for cooperative
+execution. `register_thread_on` validates affinity before admission. A caller
+uses `step_on` to select work for a logical CPU and run one entry call on its
+own stack. Yielded work returns to the dispatching CPU's queue. Blocked work
+waits for `wake_on`, which checks placement before changing state.
+On platforms that unwind panics, an unwinding entry leaves a `Panicked`
+record and propagates the panic to the caller.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ready: register_thread_on
+    Ready --> Running: step_on
+    Running --> Ready: Yield
+    Running --> Blocked: Blocked
+    Blocked --> Ready: wake_on
+    Running --> Finished: Finished
+    Running --> Panicked: unwind
+```
+
+The existing `Runtime` keeps its single-CPU policy. The new runtime uses
+exclusive mutable access and cooperative entry calls. Kernel AP startup,
+cross-CPU wakeups, independent stacks and preemption still require hardware
+integration. See [stage B progress](stages/stage-b-smp.md).
+
+## Local APIC timer preparation
+
+Boot diagnostics report x2APIC capability from CPUID and the active mode
+from IA32_APIC_BASE. Timer setup masks delivery before programming the divider
+and initial count. It uses the MMIO register bank in xAPIC mode and the
+MSR register bank in x2APIC mode. A disabled controller, an absent xAPIC
+MMIO base, or a reserved interrupt vector leaves the timer unconfigured.
+
+```mermaid
+flowchart LR
+    Probe[Read CPUID and IA32_APIC_BASE] --> Mode{Enabled APIC mode}
+    Mode -->|xAPIC| Mmio[Use MMIO register bank]
+    Mode -->|x2APIC| Msr[Use MSR register bank]
+    Mode -->|Unavailable| Skip[Skip timer setup]
+    Mmio --> Mask[Mask one-shot timer]
+    Msr --> Mask
+    Mask --> Counter[Program divider and initial count]
+```
+
+The timer is prepared on the bootstrap CPU and stays masked. The optional
+`smp=on` path still requires xAPIC MMIO for startup IPIs. Timer-driven
+preemption and startup of APs in x2APIC mode remain separate steps.
 
 ## Growth path
 

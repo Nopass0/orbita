@@ -69,6 +69,13 @@ impl ThreadRegistry {
         }
     }
 
+    /// Mark a thread whose entry unwound as panicked.
+    pub fn mark_panicked(&mut self, id: ThreadId) {
+        if let Some(record) = self.records.get_mut(&id) {
+            record.state = ThreadState::Panicked;
+        }
+    }
+
     /// Get a thread record by ID.
     pub fn get(&self, id: ThreadId) -> Option<&ThreadRecord> {
         self.records.get(&id)

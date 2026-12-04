@@ -1,7 +1,8 @@
 //! Small reproducible CPU-raster timing probe. Run it in release mode.
 //! Measures raster work only, not input latency, system FPS, or display present.
 use orbita_ui::gfx::{Paint, Painter, soft::SoftRenderer};
-use orbita_ui::{Color, Rect};
+use orbita_ui::shell::wallpaper::{self, Wallpaper};
+use orbita_ui::{Color, Rect, tokens};
 use std::{hint::black_box, time::Instant};
 
 const WIDTH: u32 = 1920;
@@ -24,7 +25,46 @@ fn draw(p: &mut Painter, sequence: usize) {
     p.end_frame();
 }
 
+/// Cold raster of the real default desktop wallpaper in the GOP profile.
+fn wallpaper_probe() {
+    let theme = &tokens::DARK;
+    let mut p = Painter::new();
+    p.begin_frame(WIDTH, HEIGHT, 1.0, theme.surface_base);
+    p.begin_cached(1);
+    let screen = p.screen;
+    wallpaper::draw(&mut p, theme, Wallpaper::WallA, screen, true);
+    p.end_cached();
+    p.end_frame();
+    let mut target = vec![0; WIDTH as usize * HEIGHT as usize];
+    let mut samples = [0.0; SAMPLES];
+    for ms in &mut samples {
+        let mut renderer = SoftRenderer::with_half_res_wallpaper(WIDTH, HEIGHT);
+        let start = Instant::now();
+        renderer.render(p.frame(), &p.fonts.atlas, &mut target, WIDTH as usize);
+        *ms = start.elapsed().as_secs_f64() * 1000.0;
+        black_box(&target);
+    }
+    report("cold wallpaper", &mut samples);
+    let checksum = target.iter().fold(0xcbf2_9ce4_8422_2325_u64, |acc, &pixel| {
+        (acc ^ u64::from(pixel)).wrapping_mul(0x0100_0000_01b3)
+    });
+    println!("software wallpaper {WIDTH}x{HEIGHT}, {SAMPLES} samples, checksum={checksum:x}");
+}
+
+fn report(name: &str, values: &mut [f64]) {
+    values.sort_by(f64::total_cmp);
+    println!(
+        "{name}: p50={:.3}ms p95={:.3}ms",
+        values[values.len() / 2],
+        values[(values.len() * 95).div_ceil(100) - 1]
+    );
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--wallpaper") {
+        wallpaper_probe();
+        return;
+    }
     let mut p = Painter::new();
     let mut r = SoftRenderer::new(WIDTH, HEIGHT);
     let mut target = vec![0; WIDTH as usize * HEIGHT as usize];
@@ -43,11 +83,6 @@ fn main() {
         if k % 2 == 0 { opening.push(ms); } else { closing.push(ms); }
         checksum = checksum.wrapping_add(black_box(target[(k * 4099) % target.len()]) as u64);
     }
-    let report = |name: &str, values: &mut [f64]| {
-        values.sort_by(f64::total_cmp);
-        println!("{name}: p50={:.3}ms p95={:.3}ms", values[values.len()/2],
-            values[(values.len() * 95).div_ceil(100) - 1]);
-    };
     println!("software raster {WIDTH}x{HEIGHT}, {SAMPLES} samples per direction, cold {:.3}ms",
         cold.as_secs_f64() * 1000.0);
     report("open", &mut opening);

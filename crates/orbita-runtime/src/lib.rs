@@ -7,6 +7,8 @@
 //! - [`Runtime`] — threads ([`orbita_threading`]), scheduling policy
 //!   ([`orbita_scheduler`]), and cooperative async execution
 //!   ([`orbita_async`]) driven together by [`Runtime::tick`].
+//! - [`PerCpuRuntime`] — opt-in cooperative dispatch with affinity and
+//!   a ready queue per logical CPU.
 //! - [`LocalExecutor`] — the real cooperative `Future` executor, re-exported
 //!   from `orbita-async` so kernel code needs a single dependency.
 //! - [`RuntimePolicy`] — execution budgets for early boot.
@@ -18,6 +20,7 @@
 
 extern crate alloc;
 
+mod per_cpu;
 pub mod policy;
 pub mod runtime;
 
@@ -27,5 +30,6 @@ pub use orbita_threading::{
     ThreadPriority, ThreadRecord, ThreadRegistry, ThreadSpec, ThreadState,
 };
 
+pub use per_cpu::{PerCpuRuntime, ThreadStep, WakeError};
 pub use policy::{RuntimeBudget, RuntimePolicy};
 pub use runtime::{Runtime, RuntimeReport, RuntimeTick};

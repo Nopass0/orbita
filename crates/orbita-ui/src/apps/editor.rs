@@ -14,7 +14,7 @@ use crate::math;
 use crate::shell::{Notice, Status};
 use crate::system::{SystemPort, parent_path};
 use crate::tokens::{radius, text};
-use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt, TextEdit};
+use crate::ui::{ButtonKind, ButtonSize, CursorKind, TextEdit};
 
 /// Состояние редактора.
 pub struct EditorApp {
@@ -298,9 +298,7 @@ impl EditorApp {
             cx.ui.p.text(Vec2::new(text_area.x, y), &style, line, t.ink);
         }
         if cx.focused {
-            let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
-            if blink {
+            if cx.ui.caret_visible() {
                 let x = text_area.x + self.cur.1 as f32 * char_w;
                 let y = text_area.y + self.cur.0 as f32 * line_h - off;
                 cx.ui.p.rect(Rect::new(x, y + 2.0, 2.0, line_h - 4.0), 1.0, Paint::Solid(t.accent_text));

@@ -6,6 +6,7 @@
 //!                                    and emit `<name>.orbpkg` (ORBEXEC
 //!                                    container wrapping the ELF) into
 //!                                    `target/orbita-pkg/`
+//!   `--image <file>` also writes a FAT delivery image containing only that package
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
@@ -26,10 +27,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
-        Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
+        Some("pack") => cmd_pack(&args[1..]),
         Some("pack-all") => cmd_pack_all(),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-all>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> [--image <file>] | pack-all>");
             std::process::exit(2);
         }
     }
@@ -125,7 +126,8 @@ fn build_app(dir: &Path) -> PathBuf {
     fs::write(&script, linker_script()).expect("write linker script");
 
     let name = app_name(dir);
-    let status = Command::new("cargo")
+    let mut cargo = Command::new("cargo");
+    cargo
         .args([
             "rustc",
             "--release",
@@ -135,7 +137,13 @@ fn build_app(dir: &Path) -> PathBuf {
         ])
         .arg(dir.join("Cargo.toml"))
         .arg("--bin")
-        .arg(&name)
+        .arg(&name);
+    // Keep established app builds reproducible and still bootstrap a new
+    // scaffold whose lock file has not been generated yet.
+    if dir.join("Cargo.lock").is_file() {
+        cargo.arg("--locked");
+    }
+    let status = cargo
         .arg("--")
         .args([
             "-C",
@@ -195,11 +203,6 @@ fn build_orbexec(name: &str, auto: bool, elf: &[u8]) -> Vec<u8> {
     out
 }
 
-fn pack_one(dir: &Path) {
-    let mut collected = Vec::new();
-    pack_one_into(dir, &mut collected);
-}
-
 /// Pack one app, collecting the bundle bytes for the delivery image.
 fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
@@ -222,12 +225,20 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     collected.push((format!("{name}.orbpkg"), bundle));
 }
 
-fn cmd_pack(dir: Option<&str>) {
-    let Some(dir) = dir else {
-        eprintln!("pack: missing app directory");
-        std::process::exit(2);
+fn cmd_pack(args: &[String]) {
+    let (dir, image) = match args {
+        [dir] => (dir, None),
+        [dir, option, image] if option == "--image" => (dir, Some(image)),
+        _ => {
+            eprintln!("usage: orbita-build pack <dir> [--image <file>]");
+            std::process::exit(2);
+        }
     };
-    pack_one(Path::new(dir));
+    let mut bundles = Vec::new();
+    pack_one_into(Path::new(dir), &mut bundles);
+    if let Some(path) = image {
+        write_delivery_image(&bundles, Path::new(path));
+    }
 }
 
 fn cmd_pack_all() {
@@ -253,26 +264,29 @@ fn cmd_pack_all() {
         }
     }
 
-    let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
     for dir in candidates {
         pack_one_into(&dir, &mut packed_files);
-        packed += 1;
     }
 
-    // Assemble the delivery image: a plain FAT16 volume with every bundle
-    // under /pkg. The kernel mounts it read-only (port-1 disk) — the same
-    // mechanism works on real hardware with a second partition.
-    let pkg_files: Vec<orbita_fs::fat_writer::PkgFile<'_>> = packed_files
+    write_delivery_image(&packed_files, &root.join("target").join("orbita-pkg.img"));
+}
+
+// Build the FAT16 delivery channel read by the guest under /pkg.
+fn write_delivery_image(bundles: &[(String, Vec<u8>)], path: &Path) {
+    let pkg_files: Vec<orbita_fs::fat_writer::PkgFile<'_>> = bundles
         .iter()
         .map(|(name, data)| orbita_fs::fat_writer::PkgFile { name, data })
         .collect();
     let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
-    let img_path = root.join("target").join("orbita-pkg.img");
-    fs::write(&img_path, &image).expect("write orbita-pkg.img");
+    fs::write(path, &image).unwrap_or_else(|error| {
+        eprintln!("pack: cannot write {}: {error}", path.display());
+        std::process::exit(1);
+    });
     println!(
-        "packed {packed} app(s) into {} ({} bytes)",
-        img_path.display(),
+        "packed {} app(s) into {} ({} bytes)",
+        bundles.len(),
+        path.display(),
         image.len()
     );
 }

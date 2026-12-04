@@ -390,6 +390,7 @@ pub struct Ui {
     pub anims: Anims,
     /// Время кадра (сек).
     pub now: f64,
+    redraw_at: Option<f64>,
     /// Длительность прошлого кадра (сек).
     pub dt: f32,
     /// Ввод кадра.
@@ -435,6 +436,7 @@ impl Ui {
             look: Look::default(),
             anims: Anims::new(),
             now: 0.0,
+            redraw_at: None,
             dt: 1.0 / 60.0,
             input: FrameInput::default(),
             mouse: Vec2::new(-1e6, -1e6),
@@ -463,6 +465,7 @@ impl Ui {
         let prev_time = self.now;
         self.input = input.clone();
         self.now = input.time;
+        self.redraw_at = None;
         self.dt = math::clamp((self.now - prev_time) as f32, 0.0, 0.1);
         self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
         self.mouse = input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
@@ -495,6 +498,32 @@ impl Ui {
         }
         let bg = self.theme.surface_base;
         self.p.begin_frame(input.width, input.height, input.scale, bg);
+    }
+
+    /// Планирует кадр на момент изменения видимого состояния (сек).
+    /// Из нескольких запросов сохраняется ближайший.
+    pub fn request_frame_at(&mut self, deadline: f64) {
+        if deadline.is_finite() && self.redraw_at.is_none_or(|pending| deadline < pending) {
+            self.redraw_at = Some(deadline);
+        }
+    }
+
+    pub(crate) fn redraw_at(&self) -> Option<f64> {
+        self.redraw_at
+    }
+
+    /// Видим ли мигающий курсор. Регистрирует только ближайшую смену
+    /// фазы, чтобы платформа не рисовала одинаковый текст каждый такт.
+    pub fn caret_visible(&mut self) -> bool {
+        if !self.look.animations {
+            return true;
+        }
+        const PERIOD: f64 = 1.1;
+        const VISIBLE: f64 = PERIOD * 0.56;
+        let start = libm::floor(self.now / PERIOD) * PERIOD;
+        let visible = self.now < start + VISIBLE;
+        self.request_frame_at(start + if visible { VISIBLE } else { PERIOD });
+        visible
     }
 
     /// Завершает кадр (после отрисовки курсора).
@@ -997,9 +1026,7 @@ impl Ui {
         if focused {
             let carets = self.p.fonts.caret_positions(&style, &edit.text);
             let cx = x + carets[edit.cursor.min(carets.len() - 1)];
-            let blink = ((self.now * 1.0 / 1.1).fract_f() < 0.56) || !self.look.animations;
-            self.anims.mark_active();
-            if blink {
+            if self.caret_visible() {
                 self.p.rect(Rect::new(cx, ty + 1.0, 1.5, style.line - 2.0), 0.0, Paint::Solid(t.accent_text));
             }
         }
@@ -1261,6 +1288,28 @@ mod tests {
 
     fn frame_input(mouse: Vec2, buttons: u8, time: f64) -> FrameInput {
         FrameInput { width: 400, height: 300, scale: 1.0, time, mouse: Some(mouse), buttons: MouseButtons(buttons), ..Default::default() }
+    }
+
+    #[test]
+    fn caret_schedules_the_next_phase_and_keeps_the_earliest_request() {
+        let mut ui = Ui::new();
+        let mut input = frame_input(Vec2::ZERO, 0, 0.2);
+        ui.begin(&input);
+        assert!(ui.caret_visible());
+        let hide = ui.redraw_at().unwrap();
+        assert!((hide - 0.616).abs() < 1e-6);
+        ui.request_frame_at(0.9);
+        assert_eq!(ui.redraw_at(), Some(hide));
+
+        input.time = 0.7;
+        ui.begin(&input);
+        assert!(!ui.caret_visible());
+        assert_eq!(ui.redraw_at(), Some(1.1));
+
+        ui.look.animations = false;
+        ui.begin(&input);
+        assert!(ui.caret_visible());
+        assert_eq!(ui.redraw_at(), None);
     }
 
     #[test]

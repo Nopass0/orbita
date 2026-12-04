@@ -29,7 +29,7 @@ use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{Frame, Paint, Shadow};
 use crate::icons::Icon;
-use crate::input::{FrameInput, Key};
+use crate::input::{FrameDemand, FrameInput, Key};
 use crate::math;
 use crate::system::SystemPort;
 use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
@@ -398,10 +398,22 @@ impl Desktop {
         self.windows.iter().position(|w| w.id == f && !w.minimized && !w.closing)
     }
 
-    /// Нужно ли перерисовывать (идут анимации) — платформа может спать,
-    /// если `false` и ввода нет.
+    /// Когда платформа должна построить следующий кадр без ввода.
+    /// Вызывается один раз после обработки кадра.
+    pub fn frame_demand(&mut self) -> FrameDemand {
+        if self.ui.anims.take_active() || self.raise.is_some() {
+            FrameDemand::Animate
+        } else if let Some(at) = self.ui.redraw_at() {
+            FrameDemand::At(at)
+        } else {
+            FrameDemand::Idle
+        }
+    }
+
+    /// Есть ли анимация или отложенное видимое изменение. Платформы,
+    /// поддерживающие дедлайн кадра, могут вызвать [Self::frame_demand].
     pub fn animating(&mut self) -> bool {
-        self.ui.anims.take_active()
+        self.frame_demand() != FrameDemand::Idle
     }
 
     /// Строит кадр.

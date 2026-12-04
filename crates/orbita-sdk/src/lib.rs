@@ -22,10 +22,12 @@
 //! }
 //! ```
 //!
-//! The kernel calls `orb_main(&OrbAbi)` with the ABI function table;
-//! [`abi::install`] stores it and every [`sys`] call goes through it.
-//! The SDK also installs the [`GlobalAlloc`](core::alloc::GlobalAlloc) that services the
-//! application's `alloc` (`String`/`Vec`/...) through the same table.
+//! The kernel calls `orb_main(&OrbAbi)` with a compatibility table pointer.
+//! The current [`sys`] calls use the Orbita syscall transport. The SDK
+//! installs a [`GlobalAlloc`](core::alloc::GlobalAlloc) over the application
+//! region for its `alloc` types, including `String` and `Vec`.
+//! Applications ported from Rust's standard library can import the subset in
+//! [`std`] explicitly.
 //!
 //! Build & package with `orbita-build` (`dm alias pkgbuild`), install
 //! inside the OS with `pkg install <name>`, run with `run <name>`.
@@ -33,6 +35,7 @@
 extern crate alloc;
 
 pub mod abi;
+pub mod std;
 pub mod sys;
 
 /// Entry-point generator: wraps `fn main() -> i32` in the C-ABI
@@ -78,7 +81,7 @@ macro_rules! println {
 /// the boot/shell loop — an application panic no longer hangs the OS
 /// (stage A, roadmap A.7). The ring-0 exec path still spins afterwards
 /// (documented v1 limitation).
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none", target_arch = "x86_64"))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     crate::abi::stdout_line(&crate::__format(format_args!("app panic: {info}")));

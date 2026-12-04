@@ -19,7 +19,10 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::{FsError, MemoryVolume};
+use crate::memory::NamespaceChange;
+use crate::{BlockDeviceError, FsError, MemoryVolume};
+
+pub mod inspect;
 
 /// Sector size assumed throughout.
 pub const SECTOR: usize = 512;
@@ -30,6 +33,7 @@ const BLOCK_PAYLOAD: usize = SECTOR - 8;
 /// Inodes are 128 bytes; 4 fit per sector.
 const INODE_SIZE: usize = 128;
 const INODES_PER_SECTOR: usize = SECTOR / INODE_SIZE;
+const INODE_NAME_BYTES: usize = 56;
 
 /// Superblock magic: "ORBFS1\0\0".
 const MAGIC: [u8; 8] = *b"ORBFS1\0\0";
@@ -62,7 +66,7 @@ pub struct Inode {
     pub valid: u32,
     pub size: u32,
     pub first_block: u32,
-    pub name: [u8; 56],
+    pub name: [u8; INODE_NAME_BYTES],
     pub kind: u32,
     pub parent: u32,
 }
@@ -73,7 +77,7 @@ impl Inode {
             valid: 0,
             size: 0,
             first_block: 0,
-            name: [0; 56],
+            name: [0; INODE_NAME_BYTES],
             kind: INODE_KIND_FILE,
             parent: 0,
         }
@@ -84,7 +88,7 @@ impl Inode {
     }
 
     fn set_name(&mut self, name: &str) {
-        self.name = [0; 56];
+        self.name = [0; INODE_NAME_BYTES];
         for (slot, byte) in self.name.iter_mut().zip(name.as_bytes().iter()) {
             *slot = *byte;
         }
@@ -310,7 +314,7 @@ impl OrbitaDiskFs {
         let Some(name) = components.last().copied() else {
             return false;
         };
-        if name.is_empty() || name.len() > 56 {
+        if name.is_empty() || name.len() > INODE_NAME_BYTES {
             return false;
         }
         let parent = if components.len() == 1 {
@@ -384,26 +388,30 @@ impl OrbitaDiskFs {
         let Some(slot) = self.resolve_index(path) else {
             return false;
         };
+        self.delete_inode(device, slot).is_ok()
+    }
+
+    fn delete_inode<D: SectorDevice>(&mut self, device: &mut D, slot: usize) -> Result<(), FsError> {
         if slot == 0 {
-            return false; // root is immutable
+            return Err(FsError::PermissionDenied);
         }
         let inode = self.inodes[slot];
         if inode.kind == INODE_KIND_DIR
             && self.inodes.iter().any(|i| i.valid != 0 && i.parent == slot as u32)
         {
-            return false; // directory not empty
+            return Err(FsError::NotEmpty);
         }
         let Some(chain) = self.read_chain(device, inode.first_block) else {
-            return false;
+            return Err(FsError::Device(BlockDeviceError::IoError));
         };
         self.inodes[slot] = Inode::empty();
         if !self.flush_inode(device, slot) {
             self.inodes[slot] = inode;
-            return false;
+            return Err(FsError::Device(BlockDeviceError::IoError));
         }
         self.free_blocks(&chain);
         let _ = self.flush_bitmap(device);
-        true
+        Ok(())
     }
 
     fn read_chain<D: SectorDevice>(&self, device: &mut D, mut block: u32) -> Option<Vec<u32>> {
@@ -511,6 +519,74 @@ impl OrbitaDiskFs {
         self.restore_memory_dir(device, memory, "")
     }
 
+    /// Restores the disk snapshot before enabling deferred deletes and renames
+    /// beneath the selected absolute directory paths.
+    ///
+    /// Use a fresh RAM volume or its boot defaults. If restoration fails,
+    /// do not sync this RAM volume back to disk.
+    pub fn restore_memory_tracked<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        memory: &mut MemoryVolume,
+        roots: &'static [&'static str],
+    ) -> Result<(), FsError> {
+        self.restore_memory(device, memory)?;
+        memory.track_namespace(roots, INODE_NAME_BYTES);
+        Ok(())
+    }
+
+    /// Commits explicit RAM namespace mutations in order before file contents
+    /// are synced. A failed operation remains queued and blocks later writes.
+    /// The caller should retry after the storage error is resolved.
+    pub fn sync_memory_namespace<D: SectorDevice>(
+        &mut self,
+        device: &mut D,
+        memory: &mut MemoryVolume,
+    ) -> Result<(), FsError> {
+        while let Some(change) = memory.pending_namespace_change() {
+            match change {
+                NamespaceChange::Remove(path) => {
+                    if let Some(slot) = self.resolve_index(path) {
+                        self.delete_inode(device, slot)?;
+                    }
+                }
+                NamespaceChange::Rename { source, destination } => {
+                    if let Some(slot) = self.resolve_index(source) {
+                        self.rename_inode(device, slot, destination)?;
+                    }
+                }
+            }
+            memory.namespace_change_committed();
+        }
+        if !self.flush_bitmap(device) {
+            return Err(FsError::Device(BlockDeviceError::IoError));
+        }
+        Ok(())
+    }
+
+    fn rename_inode<D: SectorDevice>(
+        &mut self,
+        device: &mut D,
+        slot: usize,
+        target: &str,
+    ) -> Result<(), FsError> {
+        let (path, name) = target.rsplit_once('/').ok_or(FsError::InvalidPath)?;
+        if self.resolve_index(target).is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        let parent = self.ensure_dir(device, path).ok_or(FsError::Device(BlockDeviceError::IoError))?;
+        let old_inode = self.inodes[slot];
+        let mut renamed = old_inode;
+        renamed.set_name(name);
+        renamed.parent = parent as u32;
+        self.inodes[slot] = renamed;
+        if !self.flush_inode(device, slot) {
+            self.inodes[slot] = old_inode;
+            return Err(FsError::Device(BlockDeviceError::IoError));
+        }
+        Ok(())
+    }
+
     fn restore_memory_dir<D: SectorDevice>(
         &self,
         device: &mut D,
@@ -580,7 +656,7 @@ impl OrbitaDiskFs {
     fn ensure_dir<D: SectorDevice>(&mut self, device: &mut D, path: &str) -> Option<usize> {
         let mut current = 0usize;
         for component in Self::split_path(path) {
-            if component.len() > 56 {
+            if component.len() > INODE_NAME_BYTES {
                 return None;
             }
             match self.child_index(current as u32, component) {

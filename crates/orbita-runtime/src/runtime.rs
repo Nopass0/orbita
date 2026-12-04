@@ -108,7 +108,7 @@ impl Runtime {
     }
 }
 
-fn map_priority(priority: ThreadPriority) -> PriorityClass {
+pub(crate) fn map_priority(priority: ThreadPriority) -> PriorityClass {
     match priority {
         ThreadPriority::Realtime => PriorityClass::Realtime,
         ThreadPriority::High => PriorityClass::High,

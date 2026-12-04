@@ -37,8 +37,8 @@ impl AbiStr {
     /// View the borrowed bytes as a `str` slice (kernel-validated input).
     ///
     /// # Safety
-    /// `ptr` must point to `len` initialized, readable bytes for the
-    /// duration of the call.
+    /// `ptr` must point to `len` initialized, readable UTF-8 bytes for
+    /// the duration of the call. Do not use on unvalidated guest input.
     pub unsafe fn as_str(&self) -> &str {
         unsafe {
             let bytes = core::slice::from_raw_parts(self.ptr, self.len);
@@ -47,7 +47,7 @@ impl AbiStr {
     }
 }
 
-/// Status codes shared by all ABI calls (0 = success).
+/// Status codes (0 = success). Some operations return their negation; see [`nr`].
 #[repr(i32)]
 pub enum AbiStatus {
     Ok = 0,
@@ -132,14 +132,28 @@ pub mod nr {
     /// Emit one stdout line: `a1` = bytes ptr, `a2` = len.
     pub const STDOUT_WRITE: u64 = 1;
     /// Read a file: `a1`/`a2` = path ptr/len, `a3` = buf, `a4` = cap.
-    /// `ret` = byte length, or negative status.
+    /// Legacy: `ret` = byte length or a positive status (ambiguous).
+    /// New callers should use [`FS_READ_SIGNED`].
     pub const FS_READ: u64 = 2;
     /// Write a file: `a1`/`a2` = path ptr/len, `a3` = data ptr, `a4` = len.
     pub const FS_WRITE: u64 = 3;
-    /// List a directory: like [`FS_READ`], entries `\n`-separated.
+    /// Legacy directory listing: like [`FS_READ`], entries `\n`-separated.
     pub const FS_LIST: u64 = 4;
     /// Delete a path: `a1`/`a2` = path ptr/len.
     pub const FS_DELETE: u64 = 5;
+    /// Read a file: `a1`/`a2` are the path pointer/length, `a3`/`a4` the buffer pointer/capacity.
+    /// A null buffer with zero capacity probes the required length. The return value is a
+    /// nonnegative byte count (including zero), or a negated [`crate::AbiStatus`].
+    /// Check [`FS_SIGNED_CAPS`] first: older kernels return a positive code for unknown ops.
+    pub const FS_READ_SIGNED: u64 = 12;
+    /// List a directory using [`FS_READ_SIGNED`]'s contract. Entries end in a newline,
+    /// and directory names are suffixed with `/`.
+    pub const FS_LIST_SIGNED: u64 = 13;
+    /// Query support for signed filesystem byte counts (no arguments).
+    /// Supported kernels return [`FS_SIGNED_V1`]; an old kernel returns positive Unsupported.
+    pub const FS_SIGNED_CAPS: u64 = 14;
+    /// The exact reply from [`FS_SIGNED_CAPS`] for the documented V1 contract.
+    pub const FS_SIGNED_V1: u64 = 0x4f52_4246_5300_0001;
     /// Monotonic milliseconds since boot. `ret` = value.
     pub const TIME_MS: u64 = 8;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
@@ -192,3 +206,37 @@ impl SyscallReq {
 /// Shared contract between `orbita-build` (linker base), the kernel ELF
 /// loader and `orbita-sdk` (`RegionHeap::BASE`).
 pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
+
+
+/// Returns whether a buffer at `start` of `len` bytes fits the half-open
+/// address `region`. A zero-length buffer may end at the upper boundary,
+/// but the pointer must never be null. Length is bounded by `isize::MAX`
+/// for Rust slice construction. This checks numbers, not page mappings.
+///
+/// ```
+/// use orbita_abi::buffer_fits;
+/// assert!(buffer_fits(0x1000..0x2000, 0x1fff, 1));
+/// assert!(!buffer_fits(0x1000..0x2000, 0x1fff, 2));
+/// ```
+pub fn buffer_fits(region: core::ops::Range<u64>, start: u64, len: u64) -> bool {
+    start != 0
+        && len <= isize::MAX as u64
+        && start >= region.start
+        && start.checked_add(len).is_some_and(|end| end <= region.end)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::buffer_fits;
+
+    #[test]
+    fn buffers_handle_empty_ranges_endpoints_and_overflow() {
+        assert!(buffer_fits(16..32, 16, 16));
+        assert!(buffer_fits(16..32, 32, 0));
+        assert!(!buffer_fits(16..32, 32, 1));
+        assert!(!buffer_fits(16..32, 15, 0));
+        assert!(!buffer_fits(0..32, 0, 0));
+        assert!(!buffer_fits(16..u64::MAX, u64::MAX - 2, 4));
+        assert!(!buffer_fits(16..u64::MAX, 16, isize::MAX as u64 + 1));
+    }
+}

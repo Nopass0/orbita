@@ -523,17 +523,30 @@ const USER_REGION: core::ops::Range<u64> = APP_LOAD_BASE..APP_LOAD_BASE + 0x10_0
 /// `| 8` mimics the post-`call` RSP alignment a normal entry would see.
 const USER_STACK_TOP: u64 = APP_LOAD_BASE + 0x10_0000 - 0x1000 - 8;
 
+/// Checks the numeric range of a caller buffer before dereferencing it.
+/// In the trusted legacy path the caller owns a kernel-mapped buffer.
 fn user_range_ok(ptr: u64, len: u64) -> bool {
-    // Ring-0 execution (pre-switch autoruns) keeps its request blocks on
-    // the kernel-heap app stack — outside the user region but trusted
-    // kernel memory. Ring-3 requests must live in the user region.
     if !RING3_EXEC.load(Ordering::Relaxed) {
-        return ptr != 0;
+        return ptr != 0 && len <= isize::MAX as u64 && ptr.checked_add(len).is_some();
     }
-    match ptr.checked_add(len) {
-        Some(end) => USER_REGION.contains(&ptr) && USER_REGION.contains(&(end - 1)),
-        None => false,
+    orbita_abi::buffer_fits(USER_REGION, ptr, len)
+}
+
+/// Reads and validates the caller's bounded UTF-8 text. An invalid range
+/// or invalid text returns `None` before the filesystem or console sees it.
+///
+/// # Safety
+///
+/// The approved user region must remain mapped and immutable for the returned
+/// borrow. Checked out against the current synchronous, single-user context;
+/// the trusted legacy caller must also supply readable initialized bytes.
+unsafe fn user_text<'a>(address: u64, bytes: u64) -> Option<&'a str> {
+    if !user_range_ok(address, bytes) {
+        return None;
     }
+    // SAFETY: the caller guarantees mapped, immutable memory after the range check.
+    let source = unsafe { core::slice::from_raw_parts(address as *const u8, bytes as usize) };
+    core::str::from_utf8(source).ok()
 }
 
 /// The kernel syscall dispatcher (registered into the arch gate).
@@ -556,73 +569,81 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         _ => {}
     }
 
+    let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
+    let count_error = |status: AbiStatus| {
+        let code = status as i64;
+        if signed_fs_count { (-code) as u64 } else { code as u64 }
+    };
+
     // Every v2 op travels through a request block in the user region.
     if !user_range_ok(a1, core::mem::size_of::<SyscallReq>() as u64) {
         orbita_platform::log_line_fmt(format_args!(
             "syscall: rejected req ptr 0x{a1:x} nr={nr} ring3={}",
             RING3_EXEC.load(Ordering::Relaxed)
         ));
-        return AbiStatus::InvalidArgument as u64;
+        return count_error(AbiStatus::InvalidArgument);
     }
-    // SAFETY: pointer validated against the user region above; the block
-    // is written by the SDK on the application stack.
-    let req = unsafe { &mut *(a1 as *mut SyscallReq) };
+    // SAFETY: the checked region stays mapped throughout the synchronous
+    // syscall. All request fields accept every bit pattern. Take a local
+    // snapshot without requiring alignment or borrowing caller output buffers.
+    let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
         op::STDOUT_WRITE => {
-            if user_range_ok(req.a1, req.a2) {
-                // SAFETY: validated user-range bytes.
-                let text = unsafe {
-                    core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                        req.a1 as *const u8,
-                        req.a2 as usize,
-                    ))
-                };
-                orbita_platform::log_line_fmt(format_args!("[app] {text}"));
-                STDOUT.lock().push(String::from(text));
-            }
+            // SAFETY: the syscall keeps the current app stopped until return.
+            let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return AbiStatus::InvalidArgument as i64 as u64;
+            };
+            orbita_platform::log_line_fmt(format_args!("[app] {text}"));
+            STDOUT.lock().push(String::from(text));
             0
         }
-        op::FS_READ | op::FS_LIST => {
+        op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
+        op::FS_READ | op::FS_LIST | op::FS_READ_SIGNED | op::FS_LIST_SIGNED => {
             let Some(fs) = abi_fs() else {
-                return AbiStatus::Unsupported as i64 as u64;
+                return count_error(AbiStatus::Unsupported);
             };
-            if !user_range_ok(req.a1, req.a2) {
-                return AbiStatus::InvalidArgument as i64 as u64;
-            }
-            // SAFETY: validated user-range path bytes.
-            let path = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    req.a1 as *const u8,
-                    req.a2 as usize,
-                ))
+            // SAFETY: current app is stopped and the borrow ends before any copy out.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
             };
-            let bytes: Vec<u8> = if nr == op::FS_READ {
-                match fs.read_file_path(path) {
-                    Ok(bytes) => bytes,
-                    Err(_) => return AbiStatus::NotFound as i64 as u64,
-                }
+            let result = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
+                fs.read_file_path(path)
             } else {
-                match fs.list_path(path) {
-                    Ok(listing) => {
-                        let mut text = String::new();
-                        for entry in listing.entries {
-                            text.push_str(&entry.name);
-                            if entry.metadata.is_directory() {
-                                text.push('/');
-                            }
-                            text.push('\n');
+                fs.list_path(path).map(|listing| {
+                    let mut text = String::new();
+                    for entry in listing.entries {
+                        text.push_str(&entry.name);
+                        if entry.metadata.is_directory() {
+                            text.push('/');
                         }
-                        text.into_bytes()
+                        text.push('\n');
                     }
-                    Err(_) => return AbiStatus::NotFound as i64 as u64,
+                    text.into_bytes()
+                })
+            };
+            let bytes = match result {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    use orbita_fs::FsError;
+                    let status = match error {
+                        _ if !signed_fs_count => AbiStatus::NotFound,
+                        FsError::NotFound => AbiStatus::NotFound,
+                        FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
+                        | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
+                        FsError::Unsupported => AbiStatus::Unsupported,
+                        _ => AbiStatus::IoError,
+                    };
+                    return count_error(status);
                 }
             };
             if req.a3 == 0 {
-                // Probe call (no buffer): answer with the length.
+                if signed_fs_count && req.a4 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
                 return bytes.len() as u64;
             }
             if bytes.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4) {
-                return AbiStatus::BufferTooSmall as i64 as u64;
+                return count_error(AbiStatus::BufferTooSmall);
             }
             // SAFETY: validated user-range buffer of a4 bytes.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a3 as *mut u8, bytes.len()) };
@@ -632,15 +653,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(fs) = abi_fs() else {
                 return AbiStatus::Unsupported as i64 as u64;
             };
-            if !user_range_ok(req.a1, req.a2) || !user_range_ok(req.a3, req.a4) {
+            if !user_range_ok(req.a3, req.a4) {
                 return AbiStatus::InvalidArgument as i64 as u64;
             }
-            // SAFETY: validated user-range bytes.
-            let path = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    req.a1 as *const u8,
-                    req.a2 as usize,
-                ))
+            // SAFETY: input buffers are read-only during the syscall.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return AbiStatus::InvalidArgument as i64 as u64;
             };
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
@@ -650,21 +668,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(fs) = abi_fs() else {
                 return AbiStatus::Unsupported as i64 as u64;
             };
-            if !user_range_ok(req.a1, req.a2) {
+            // SAFETY: input buffers are read-only during the syscall.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return AbiStatus::InvalidArgument as i64 as u64;
-            }
-            // SAFETY: validated user-range path bytes.
-            let path = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    req.a1 as *const u8,
-                    req.a2 as usize,
-                ))
             };
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
-        op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), req),
-        op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), req),
+        op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), &req),
+        op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {
             let Some(stack) = net_stack() else {
                 return AbiStatus::Unsupported as i64 as u64;
