@@ -379,10 +379,15 @@ pub fn shade(
             }
         }
         k if k == Kind::Shadow as u32 => {
+            let el = inst.grad0;
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            // No blur integral is needed inside the element cutout. Keep
+            // the same density and blend for every partially visible pixel.
+            if mask == 0.0 {
+                return Px::default();
+            }
             let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
             let dens = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
-            let el = [inst.grad0[0], inst.grad0[1], inst.grad0[2], inst.grad0[3]];
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
             Px::premul(inst.color0).scale(dens * mask)
         }
         k if k == Kind::Glyph as u32 => {
@@ -1306,6 +1311,36 @@ mod tests {
         sr.render(p.frame(), &p.fonts.atlas, &mut buf, 32);
         assert_eq!(buf[0] & 0xffffff, 0x000000, "угол снаружи скругления");
         assert_eq!(buf[16 * 32 + 16], 0xffffffff, "центр залит");
+    }
+
+    #[test]
+    fn masked_shadow_skips_hidden_interior_without_changing_visible_coverage() {
+        let mut painter = Painter::new();
+        painter.begin_frame(96, 80, 1.0, Color::BLACK);
+        painter.shadow(
+            Rect::new(20.25, 18.75, 54.0, 38.0),
+            Radii::all(8.0),
+            crate::gfx::Shadow::new(0.0, 3.0, 12.0, -2.0, Color::hex(0x204060a0)),
+        );
+        painter.end_frame();
+        let inst = &painter.frame().instances[0];
+        let corner = inst.radii.iter().copied().fold(0.0, f32::max);
+        let sigma = math::max(inst.params[3], 0.5);
+        let backdrop = |_, _| Px::default();
+        let mut counts = [0; 3];
+        for yi in 0..160 {
+            for xi in 0..192 {
+                let x = xi as f32 * 0.5 + 0.25;
+                let y = yi as f32 * 0.5 + 0.25;
+                let mask = 1.0 - coverage(sd_round_rect(x, y, inst.grad0, inst.grad1));
+                let dens = shadow_density(x, y, inst.uv, corner, sigma);
+                let expected = Px::premul(inst.color0).scale(dens * mask);
+                let actual = shade(inst, &[], &painter.fonts.atlas, x, y, &backdrop);
+                assert_eq!(actual, expected, "shadow mismatch at {x}, {y}");
+                counts[if mask == 0.0 { 0 } else if mask == 1.0 { 2 } else { 1 }] += 1;
+            }
+        }
+        assert!(counts.iter().all(|&n| n > 0), "need inside, edge and exterior coverage");
     }
 
     #[test]
