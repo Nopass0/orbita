@@ -11,7 +11,8 @@ use crate::sdk_surfaces::{SurfaceId, SurfaceOwner, SurfaceStore};
 pub const WIDTH: u32 = 12;
 /// Fixed tile height in native pixels.
 pub const HEIGHT: u32 = 8;
-const PIXELS: usize = (WIDTH * HEIGHT) as usize;
+/// Exact number of indexed bytes in the diagnostic tile.
+pub const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 const PREFIX: &str = "surface-pilot-v1:";
 const PALETTE: [[u8; 4]; 4] = [
     [0x21, 0x55, 0xdd, 0],
@@ -39,7 +40,12 @@ impl BootFixture {
     /// Decode the same bounded test record supplied by a suspended trusted
     /// fixture. Owning/suspending the fixture is the caller's responsibility.
     pub fn from_record(record: &str) -> Option<Self> {
-        let indices = record.strip_prefix(PREFIX)?.as_bytes();
+        Self::from_indices(NonZeroU64::MIN, record.strip_prefix(PREFIX)?.as_bytes())
+    }
+
+    /// Convert one fixed tile supplied through an already-authorized host lease.
+    /// The caller selects the generation; no package supplies authority here.
+    pub fn from_indices(owner: SurfaceOwner, indices: &[u8]) -> Option<Self> {
         if indices.len() != PIXELS { return None; }
         let mut staging = [0u8; PIXELS * 4];
         for (dst, &index) in staging.chunks_exact_mut(4).zip(indices) {
@@ -47,7 +53,6 @@ impl BootFixture {
             dst.copy_from_slice(color);
         }
         let mut store = SurfaceStore::default();
-        let owner = NonZeroU64::MIN;
         let id = store.create(owner, WIDTH, HEIGHT).ok()?;
         let tile = Tile { x: 0, y: 0, width: WIDTH, height: HEIGHT };
         store.upload(owner, id, tile, WIDTH * 4, &staging).ok()?;

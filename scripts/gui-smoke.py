@@ -424,6 +424,8 @@ def surface_boot_fixture(serial, capture, live):
 
     log = wait("surface-pilot: fixture tile visible in GOP composition loop")
     if live:
+        assert "surface-live-pilot: binary submission accepted; suspended before presentation" in log
+        assert "[app] surface-pilot-v1:" not in log
         assert "surface-live-pilot: suspended before presentation" in log
         assert "surface-live-pilot: host observed exit=" not in log
         assert "autorun3 surface-pilot exit=" not in log

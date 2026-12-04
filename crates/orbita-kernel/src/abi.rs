@@ -609,6 +609,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+        surface_live::SUBMIT_OP => surface_live::submit(req),
         op::STDOUT_WRITE => {
             // SAFETY: the syscall keeps the current app stopped until return.
             let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {
