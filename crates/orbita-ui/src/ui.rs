@@ -277,7 +277,8 @@ impl TextEdit {
                 _ => {}
             }
         }
-        if !input.text.is_empty() && !input.mods.ctrl {
+        // Text is already filtered at the source by per-event modifiers.
+        if !input.text.is_empty() {
             let typed: String = input.text.chars().filter(|c| !c.is_control()).collect();
             if !typed.is_empty() {
                 self.delete_selection();
@@ -989,6 +990,16 @@ impl Ui {
         }
         let ty = r.y + (r.h - style.line) * 0.5;
         let area = Rect::new(x, r.y, r.right() - x - 8.0, r.h);
+        if resp.pressed || resp.down {
+            let carets = self.p.fonts.caret_positions(&style, &edit.text);
+            let hit_x = self.mouse.x - x;
+            let column = carets.windows(2).position(|pair| hit_x < (pair[0] + pair[1]) * 0.5)
+                .unwrap_or(carets.len().saturating_sub(1));
+            if resp.pressed && !self.input.mods.shift {
+                edit.anchor = column;
+            }
+            edit.cursor = column;
+        }
         if focused && !self.keys_taken {
             edit.apply(&self.input, &mut self.clipboard);
             if self.input.pressed(Key::Enter) {
@@ -1166,7 +1177,10 @@ impl Ui {
         if let Some(i) = chosen {
             self.popup_result = Some((popup.owner, i));
             self.popup = None;
-        } else if (self.left_pressed() || self.right_pressed()) && !r.contains(self.mouse) {
+        } else if self.now != popup.opened
+            && (self.left_pressed() || self.right_pressed()) && !r.contains(self.mouse) {
+            // Opening at the screen edge can relocate the menu above the
+            // cursor. The press that opened it is not an outside dismissal.
             self.popup = None;
         } else if self.input.pressed(Key::Escape) {
             self.popup = None;

@@ -7,11 +7,11 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use crate::color::Color;
 use crate::geom::{Rect, Vec2};
-use crate::gfx::{Paint, Painter};
+use crate::gfx::{Paint, Painter, bitmap::BitmapWallpaper};
 use crate::math;
 use crate::tokens::{Theme, noise};
 
@@ -32,11 +32,15 @@ pub enum Wallpaper {
     Linear,
     /// Чистый `surface-base` без градиента.
     Flat,
+    /// PNG «Альпийское озеро».
+    Alpine,
+    /// PNG «Туманный лес».
+    Rainforest,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 7] = [
+    pub const ALL: [Wallpaper; 9] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -44,6 +48,8 @@ impl Wallpaper {
         Wallpaper::Spot,
         Wallpaper::Linear,
         Wallpaper::Flat,
+        Wallpaper::Alpine,
+        Wallpaper::Rainforest,
     ];
 
     /// Название для списка выбора.
@@ -56,6 +62,8 @@ impl Wallpaper {
             Wallpaper::Spot => "Spot",
             Wallpaper::Linear => "Linear",
             Wallpaper::Flat => "Без градиента",
+            Wallpaper::Alpine => "Альпийское озеро · PNG",
+            Wallpaper::Rainforest => "Туманный лес · PNG",
         }
     }
 
@@ -67,6 +75,37 @@ impl Wallpaper {
     /// Вариант по индексу.
     pub fn from_index(i: usize) -> Wallpaper {
         *Wallpaper::ALL.get(i).unwrap_or(&Wallpaper::WallA)
+    }
+
+    /// Returns original bundled PNG bytes, or None for procedural choices.
+    pub(crate) fn png(self) -> Option<&'static [u8]> {
+        const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
+        const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
+        match self {
+            Self::Alpine => Some(ALPINE),
+            Self::Rainforest => Some(RAINFOREST),
+            _ => None,
+        }
+    }
+
+}
+
+/// Keeps at most one full decoded image; a repeated choice does not decode.
+#[derive(Default)]
+pub(super) struct BitmapCache {
+    attempted: Option<Wallpaper>,
+    bitmap: Option<Arc<BitmapWallpaper>>,
+}
+
+impl BitmapCache {
+    /// Returns the current cached image, including a cached decode failure.
+    pub(super) fn get(&mut self, variant: Wallpaper) -> Option<Arc<BitmapWallpaper>> {
+        if self.attempted != Some(variant) {
+            self.attempted = Some(variant);
+            self.bitmap = None;
+            self.bitmap = variant.png().and_then(|png| BitmapWallpaper::decode_png(png).ok()).map(Arc::new);
+        }
+        self.bitmap.clone()
     }
 }
 
@@ -152,9 +191,9 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => {}
     }
-    if noise_on && wp != Wallpaper::Flat {
+    if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
     }
 }
@@ -205,11 +244,153 @@ fn draw_waves(p: &mut Painter, t: &Theme, screen: Rect, mirror: bool) {
     }
 }
 
-/// Ключ кэша обоев: меняется при смене всего, что влияет на картинку.
+/// Returns the nonzero render-cache key for wallpaper `wp` at `w × h`
+/// physical pixels, using the backdrop palette from `t` and visible
+/// wallpaper noise. The UI accent does not affect the backdrop palette.
+///
+/// For example, accent-only changes leave the key unchanged:
+/// ```
+/// use orbita_ui::{shell::wallpaper::{Wallpaper, cache_key}, tokens::{AccentChoice, DARK}};
+/// assert_eq!(
+///     cache_key(&DARK, Wallpaper::WallA, 1920, 1080, true),
+///     cache_key(&DARK.with_accent(AccentChoice::Teal), Wallpaper::WallA, 1920, 1080, true),
+/// );
+/// ```
 pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u32 {
-    let mut k: u32 = 0x9e37_79b9;
-    for v in [wp.index() as u32, t.mode as u32, w, h, noise_on as u32, t.accent.to_bgra_u32()] {
+    let mut k = 0x9e37_79b9u32;
+    let mut mix = |v: u32| {
         k ^= v.wrapping_add(0x7f4a_7c15).wrapping_add(k << 6).wrapping_add(k >> 2);
+    };
+    for v in [wp.index() as u32, w, h, (noise_on && wp != Wallpaper::Flat && wp.png().is_none()) as u32] {
+        mix(v);
+    }
+    // Hash the paint inputs rather than the unrelated interactive accent.
+    // Keep these in sync with draw() and draw_waves().
+    let mut mix_palette = |strength: Option<u32>, colors: &[Color]| {
+        if let Some(v) = strength {
+            mix(v);
+        }
+        for color in colors {
+            for component in color.to_array() {
+                mix(component.to_bits());
+            }
+        }
+    };
+    let ambient = Some(t.amb_strength.to_bits());
+    match wp {
+        Wallpaper::WallA | Wallpaper::WallB => mix_palette(ambient, &[
+            t.surface_base, t.amb_blue, t.amb_indigo, t.amb_cyan, t.amb_teal,
+            if wp == Wallpaper::WallA { t.amb_rose } else { t.amb_amber }, t.ink,
+        ]),
+        Wallpaper::Aurora => mix_palette(ambient, &[
+            t.surface_base, t.amb_blue, t.amb_cyan, t.amb_indigo, t.amb_teal, t.amb_rose,
+        ]),
+        Wallpaper::Mesh => mix_palette(ambient, &[
+            t.surface_base, t.amb_blue, t.amb_teal, t.amb_cyan, t.amb_indigo, t.amb_amber,
+        ]),
+        Wallpaper::Spot => mix_palette(ambient, &[t.surface_base, t.amb_blue, t.amb_indigo]),
+        Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
+            t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
+        ]),
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => mix_palette(None, &[t.surface_base]),
     }
     k | 1
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::tokens::{AccentChoice, ThemeMode};
+
+    #[test]
+    fn desktop_paints_stay_identical_for_every_accent() {
+        let (w, h) = (640, 360);
+        let screen = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let mut painter = Painter::new();
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let base = Theme::for_mode(mode);
+            for wp in Wallpaper::ALL {
+                for noise in [false, true] {
+                    painter.begin_frame(w, h, 1.0, base.surface_base);
+                    draw(&mut painter, &base, wp, screen, noise);
+                    let expected = painter.end_frame().clone();
+                    let key = cache_key(&base, wp, w, h, noise);
+                    for choice in AccentChoice::ALL {
+                        let theme = base.with_accent(choice);
+                        assert_eq!(cache_key(&theme, wp, w, h, noise), key);
+                        painter.begin_frame(w, h, 1.0, theme.surface_base);
+                        draw(&mut painter, &theme, wp, screen, noise);
+                        let got = painter.end_frame();
+                        assert_eq!(got.clear, expected.clear);
+                        assert_eq!(got.instances, expected.instances);
+                        assert_eq!(got.segments, expected.segments);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visible_changes_still_invalidate_the_wallpaper() {
+        let theme = Theme::for_mode(ThemeMode::Dark);
+        let other = Theme::for_mode(ThemeMode::Light);
+        let key = cache_key(&theme, Wallpaper::WallA, 640, 360, true);
+        assert_ne!(cache_key(&other, Wallpaper::WallA, 640, 360, true), key);
+        assert_ne!(cache_key(&theme, Wallpaper::WallB, 640, 360, true), key);
+        assert_ne!(cache_key(&theme, Wallpaper::WallA, 800, 450, true), key);
+        assert_ne!(cache_key(&theme, Wallpaper::WallA, 640, 360, false), key);
+        assert_eq!(cache_key(&theme, Wallpaper::Flat, 640, 360, false),
+            cache_key(&theme, Wallpaper::Flat, 640, 360, true));
+        let custom = Theme { accent_deep: Color::WHITE, ..theme };
+        assert_ne!(cache_key(&custom, Wallpaper::Linear, 640, 360, true),
+            cache_key(&theme, Wallpaper::Linear, 640, 360, true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FrameInput, gfx::soft::{SoftRenderer, rasterize_range}, shell::Desktop, system::DemoSystem};
+
+    #[test]
+    fn builtin_pngs_fill_the_cached_background_for_both_renderer_paths() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let input = FrameInput { width: 320, height: 180, scale: 1.0, time: 3.0, ..Default::default() };
+        let mut bg_bgra = [
+            alloc::vec![0; 320 * 180],
+            alloc::vec![0; 320 * 180],
+        ];
+        let mut on_screen = alloc::vec![0; 320 * 180];
+        let mut software = SoftRenderer::new(320, 180);
+        for (i, variant) in [Wallpaper::Alpine, Wallpaper::Rainforest].into_iter().enumerate() {
+            assert_eq!(Wallpaper::from_index(7 + i), variant);
+            d.settings.wallpaper = variant;
+            {
+                let frame = d.frame(&input);
+                let photo = frame.bitmap_background.as_ref().unwrap();
+                assert_eq!(photo.dimensions(), (1280, 720));
+                assert_eq!(frame.batches[0].start, 0);
+                assert_eq!(frame.batches[0].end, 0);
+            }
+            let frame = d.ui.p.frame();
+            let atlas = &d.ui.p.fonts.atlas;
+            rasterize_range(frame, atlas, 0, 0, &mut bg_bgra[i], 320, 180);
+            assert!(bg_bgra[i].windows(2).filter(|p| p[0] != p[1]).count() > 1000);
+            let static_only = crate::gfx::Frame {
+                width: frame.width,
+                height: frame.height,
+                clear: frame.clear,
+                bitmap_background: frame.bitmap_background.clone(),
+                batches: alloc::vec![frame.batches[0]],
+                ..Default::default()
+            };
+            software.render(&static_only, atlas, &mut on_screen, 320);
+            assert_eq!(bg_bgra[i], on_screen, "both renderers receive the same static image");
+            let photo = frame.bitmap_background.as_ref().unwrap().clone();
+            assert!(Arc::ptr_eq(&photo, d.frame(&input).bitmap_background.as_ref().unwrap()));
+        }
+        assert_ne!(bg_bgra[0], bg_bgra[1]);
+        d.settings.wallpaper = Wallpaper::WallA;
+        assert!(d.frame(&input).bitmap_background.is_none());
+    }
 }

@@ -20,9 +20,12 @@
 //! Формат [`Instance`] — `#[repr(C)]`, это и есть граница между горячо
 //! перезагружаемой DLL оболочки и хостом эмулятора.
 
+pub mod bitmap;
 pub mod painter;
 pub mod soft;
 pub mod text;
+
+mod thumbnail;
 
 pub use painter::{GlassStyle, Paint, Painter, Shadow};
 
@@ -106,6 +109,8 @@ pub struct Frame {
     pub height: u32,
     /// Цвет очистки (surface-base темы).
     pub clear: [f32; 4],
+    /// Bitmap for the first static wallpaper batch; shared without pixel copies.
+    pub bitmap_background: Option<alloc::sync::Arc<bitmap::BitmapWallpaper>>,
     /// Все примитивы кадра в порядке отрисовки.
     pub instances: alloc::vec::Vec<Instance>,
     /// Разбиение инстансов на пакеты.
@@ -125,6 +130,7 @@ impl Frame {
         self.width = width;
         self.height = height;
         self.clear = clear;
+        self.bitmap_background = None;
         self.instances.clear();
         self.batches.clear();
         self.segments.clear();

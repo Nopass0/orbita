@@ -1,0 +1,305 @@
+//! Bounded, non-executing completion for the terminal prompt.
+
+use alloc::{string::String, vec::Vec};
+use crate::{input::{FrameInput, Key}, system::{SystemPort, join_path}, ui::TextEdit};
+
+const DESKTOP_COMMANDS: &[&str] = &[
+    "accent", "anim", "blur", "edit", "exit", "fps", "nano", "notify",
+    "open", "theme", "vim", "vsync", "wallpaper",
+];
+const DISPLAY_LIMIT: usize = 12;
+
+/// Recognizes an unmodified, pressed Tab without stealing window shortcuts.
+pub(super) fn pressed(input: &FrameInput) -> bool {
+    input.keys.iter().any(|k| {
+        k.down && k.key == Key::Tab && !(k.mods.ctrl || k.mods.alt || k.mods.logo || k.mods.shift)
+    })
+}
+
+struct Word {
+    start: usize,
+    cursor: usize,
+    first: String,
+    index: usize,
+    redirect: bool,
+    value: String,
+}
+
+/// Finds a complete-to-the-cursor literal shell word. Malformed or expansion
+/// syntax is left alone rather than guessing how to rewrite a command.
+fn word_at(edit: &TextEdit) -> Option<Word> {
+    if edit.cursor != edit.anchor {
+        return None;
+    }
+    let cursor = edit.text.char_indices().nth(edit.cursor).map_or(edit.text.len(), |(i, _)| i);
+    if edit.text[cursor..].chars().next().is_some_and(|c| !boundary(c)) {
+        return None;
+    }
+
+    let mut word = Word { start: 0, cursor, first: String::new(), index: 0, redirect: false, value: String::new() };
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut active = false;
+    let mut redirect_word = false;
+    for (i, c) in edit.text[..cursor].char_indices() {
+        if escaped {
+            word.value.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\'' {
+            quoted = !quoted;
+            active = true;
+            continue;
+        }
+        if quoted {
+            if c.is_control() {
+                return None;
+            }
+            word.value.push(c);
+            continue;
+        }
+        match c {
+            '\\' => {
+                escaped = true;
+                active = true;
+            }
+            '$' | '"' | '`' | '(' | ')' | '\r' | '\n' => return None,
+            '#' if !active => return None,
+            c if boundary(c) => {
+                if active && !redirect_word {
+                    if word.index == 0 {
+                        word.first = core::mem::take(&mut word.value);
+                    }
+                    word.index += 1;
+                }
+                if active {
+                    redirect_word = false;
+                }
+                active = false;
+                word.value.clear();
+                word.start = i + c.len_utf8();
+                match c {
+                    ';' | '|' | '&' => {
+                        word.first.clear();
+                        word.index = 0;
+                        redirect_word = false;
+                    }
+                    '>' | '<' => redirect_word = true,
+                    _ => {}
+                }
+            }
+            c => {
+                if c.is_control() {
+                    return None;
+                }
+                active = true;
+                word.value.push(c);
+            }
+        }
+    }
+    if escaped {
+        return None;
+    }
+    word.redirect = redirect_word;
+    Some(word)
+}
+
+/// Matches the ASCII separators consumed by the shell tokenizer.
+fn boundary(c: char) -> bool {
+    matches!(c, ' ' | '\t' | ';' | '|' | '&' | '<' | '>')
+}
+
+/// Encodes a filesystem name as one shell literal, even if it contains
+/// syntax, expansion markers, or apostrophes.
+fn shell_literal(value: &str) -> String {
+    if value.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')) {
+        return String::from(value);
+    }
+    let mut quoted = String::from("'");
+    for c in value.chars() {
+        if c == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+#[derive(Default)]
+struct Matches {
+    common: String,
+    items: Vec<String>,
+    count: usize,
+    one_dir: bool,
+}
+
+impl Matches {
+    /// Tracks a UTF-8-safe common prefix across all matches while retaining
+    /// at most DISPLAY_LIMIT visible suggestions.
+    fn add(&mut self, value: &str, dir: bool) {
+        if self.count == 0 {
+            self.common.push_str(value);
+            self.one_dir = dir;
+        } else {
+            let common_len = self.common.chars().zip(value.chars())
+                .take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum();
+            self.common.truncate(common_len);
+        }
+        self.count += 1;
+        if self.items.len() < DISPLAY_LIMIT {
+            self.items.push(String::from(value));
+        }
+    }
+}
+
+/// Completes the word at a collapsed caret. The editable prompt is updated
+/// with an unambiguous completion; ambiguous candidates are returned as a
+/// bounded hint. SystemPort is used only for directory listing.
+pub(super) fn complete(edit: &mut TextEdit, cwd: &str, system: &mut dyn SystemPort) -> Option<String> {
+    let word = word_at(edit)?;
+    let prefix = word.value.as_str();
+    let mut matches = Matches::default();
+
+    if !word.redirect && word.index == 0 && !prefix.contains('/') {
+        #[cfg(feature = "system")]
+        for name in orbita_shell::builtin_command_names() {
+            if !DESKTOP_COMMANDS.contains(name) && name.starts_with(prefix) {
+                matches.add(name, false);
+            }
+        }
+        for name in DESKTOP_COMMANDS {
+            if name.starts_with(prefix) {
+                matches.add(name, false);
+            }
+        }
+    } else if !word.redirect && word.index == 1 && word.first == "open" {
+        for app in crate::apps::AppKind::ALL {
+            if app.key().starts_with(prefix) {
+                matches.add(app.key(), false);
+            }
+        }
+    } else {
+        // These desktop commands don't use shell tokenization for their
+        // arguments. Do not insert shell-quoted filenames into them.
+        if matches!(word.first.as_str(), "open" | "edit" | "nano" | "vim" | "notify") {
+            return None;
+        }
+        let leaf_offset = prefix.rfind('/').map_or(0, |i| i + 1);
+        let (dir, leaf) = prefix.split_at(leaf_offset);
+        let lookup = if dir.starts_with('/') { String::from(dir) } else { join_path(cwd, dir) };
+        let directories_only = !word.redirect && word.first == "cd";
+        let entries = system.list_dir(&lookup).ok()?;
+        for entry in entries {
+            if entry.name.starts_with(leaf) && !entry.name.chars().any(char::is_control)
+                && (!directories_only || entry.is_dir)
+            {
+                let mut value = String::from(dir);
+                value.push_str(&entry.name);
+                if entry.is_dir {
+                    value.push('/');
+                }
+                matches.add(&value, entry.is_dir);
+            }
+        }
+    }
+
+    if matches.count == 0 {
+        return None;
+    }
+    if matches.count > 1 && matches.common.len() <= prefix.len() {
+        let mut hint = matches.items.iter().map(|s| shell_literal(s)).collect::<Vec<_>>().join("  ");
+        if matches.count > DISPLAY_LIMIT {
+            hint.push_str("  …");
+        }
+        return Some(hint);
+    }
+
+    let mut candidate = shell_literal(&matches.common);
+    if matches.count == 1 && !matches.one_dir && !edit.text[word.cursor..].starts_with([' ', '\t']) {
+        candidate.push(' ');
+    }
+    edit.text.replace_range(word.start..word.cursor, &candidate);
+    edit.cursor = edit.text[..word.start + candidate.len()].chars().count();
+    edit.anchor = edit.cursor;
+    None
+}
+
+#[cfg(all(test, feature = "system"))]
+mod tests {
+    use super::*;
+    use crate::{input::{KeyEvent, Modifiers}, system::ShellPort};
+
+    #[test]
+    fn matches_plain_tab_not_a_desktop_shortcut() {
+        let mut input = FrameInput::default();
+        input.keys.push(KeyEvent { key: Key::Tab, down: true, mods: Modifiers::default() });
+        assert!(pressed(&input));
+        input.keys[0].mods.ctrl = true;
+        assert!(!pressed(&input));
+        input.keys[0].mods.ctrl = false;
+        input.keys[0].down = false;
+        assert!(!pressed(&input));
+    }
+
+    #[test]
+    fn completes_builtin_app_and_command_after_a_pipe() {
+        let mut system = ShellPort::demo("test", "test");
+        for (draft, expected) in [("memi", "meminfo "), ("open cal", "open calculator "), ("cat /etc/os-release | gre", "cat /etc/os-release | grep ")] {
+            let mut edit = TextEdit::new(draft);
+            assert!(complete(&mut edit, "/", &mut system).is_none());
+            assert_eq!(edit.text, expected);
+            assert_eq!(edit.cursor, edit.text.chars().count());
+        }
+    }
+
+    #[test]
+    fn completes_relative_directory_and_a_literal_filename_with_shell_syntax() {
+        let mut system = ShellPort::demo("test", "test");
+        let cwd = "/home/user/work";
+        let dir = "/home/user/work/new place";
+        let path = "/home/user/work/new place/тест & '$cash.txt";
+        system.mkdir(dir).unwrap();
+        system.write_file(path, b"literal").unwrap();
+        system.write_file("/home/user/work/new file", b"other").unwrap();
+        let mut edit = TextEdit::new("cd ne");
+        assert_eq!(complete(&mut edit, cwd, &mut system), None);
+        assert_eq!(edit.text, "cd 'new place/'");
+
+        let mut edit = TextEdit::new("cat new\\ place/те");
+        assert_eq!(complete(&mut edit, cwd, &mut system), None);
+        assert_eq!(edit.text, "cat 'new place/тест & '\\''$cash.txt' ");
+        let mut cwd = String::from(cwd);
+        let o = system.exec_at(&mut cwd, &edit.text);
+        assert_eq!(o.status, 0);
+        assert_eq!(o.lines, ["literal"]);
+    }
+
+    #[test]
+    fn ambiguous_utf8_prefix_and_mid_line_completion_preserve_the_rest() {
+        let mut system = ShellPort::demo("test", "test");
+        for name in ["тест-a", "тест-b"] {
+            system.write_file(&join_path("/tmp", name), b"").unwrap();
+        }
+        let mut edit = TextEdit::new("cat те > output");
+        edit.cursor = "cat те".chars().count();
+        edit.anchor = edit.cursor;
+        assert_eq!(complete(&mut edit, "/tmp", &mut system), None);
+        assert_eq!(edit.text, "cat тест- > output");
+        assert_eq!(edit.cursor, "cat тест-".chars().count());
+        assert_eq!(complete(&mut edit, "/tmp", &mut system).as_deref(), Some("тест-a  тест-b"));
+        assert_eq!(edit.text, "cat тест- > output");
+    }
+
+    #[test]
+    fn unsupported_or_unsafe_context_does_not_mutate_prompt() {
+        let mut system = ShellPort::demo("test", "test");
+        for draft in ["cat $(echo /etc)", "cat \"/et", "# memi", "cat new\\", "notify no"] {
+            let mut edit = TextEdit::new(draft);
+            assert_eq!(complete(&mut edit, "/", &mut system), None);
+            assert_eq!(edit.text, draft);
+        }
+    }
+}

@@ -770,6 +770,9 @@ impl SoftRenderer {
         } else {
             self.cache = vec![clear; len];
         }
+        if let Some(image) = &frame.bitmap_background {
+            image.fill_cover(&mut self.cache, w as usize, h as usize);
+        }
         let none = |_: f32, _: f32| Px::default();
         let full = Rect::new(0.0, 0.0, w as f32, h as f32);
         for inst in &frame.instances[start..end] {
@@ -840,6 +843,13 @@ impl SoftRenderer {
 pub fn rasterize_range(frame: &Frame, atlas: &Atlas, start: usize, end: usize, target: &mut [u32], w: u32, h: u32) {
     let bg = pack(Px::premul(frame.clear));
     target.fill(bg);
+    if frame.batches.iter().find(|batch| batch.cache_key != 0).is_some_and(|batch| {
+        batch.start as usize == start && batch.end as usize == end
+    }) {
+        if let Some(image) = &frame.bitmap_background {
+            image.fill_cover(target, w as usize, h as usize);
+        }
+    }
     let mut stroke_scratch = Vec::new();
     let none = |_: f32, _: f32| Px::default();
     let full = Rect::new(0.0, 0.0, w as f32, h as f32);

@@ -15,7 +15,7 @@
 //! | вид | что считает |
 //! |---|---|
 //! | 0 Rect | SDF + градиент (линейный/радиальный, 3 точки) + рамка + световая кромка |
-//! | 1 Shadow | размытый прямоугольник через erf, маска «не под элементом» |
+//! | 1 Shadow | erf-интеграл с ограничением по скруглённой форме, маска «не под элементом» |
 //! | 2 Glyph | покрытие из атласа R8 × цвет |
 //! | 3 Sprite | предумноженный RGBA из атласа спрайтов (иконки, курсоры) |
 //! | 4 Backdrop | размытый снимок сцены (1/8) + насыщенность — стекло |
@@ -106,6 +106,9 @@ pub fn ui_fragment() -> String {
     s += "IMM[3] FLT32 { 0.2126, 0.7152, 0.0722, 0.9 }\n";
     s += "IMM[4] FLT32 { 2.0, 3.0, 4.0, 5.0 }\n";
     s += "IMM[5] FLT32 { 6.0, 0.75, -0.75, 0.0 }\n";
+    // Use the CPU atlas dimension so sampler isolation follows any resize.
+    s += &format!("IMM[6] FLT32 {{ {:.12}, 0.0, 0.0, 0.0 }}\n",
+        0.5 / f64::from(crate::renderer::SPRITE_ATLAS));
 
     // Позиция и предумноженные цвета.
     s += "MOV TEMP[0], IN[12]\n";
@@ -172,10 +175,17 @@ pub fn ui_fragment() -> String {
           SEQ TEMP[20].x, IN[6].xxxx, IMM[0].zzzz\n\
           MUL TEMP[14], TEMP[15], TEMP[20].xxxx\n";
 
-    // 1: Shadow — erf-интеграл по X и Y, маска «вне элемента».
-    s += "MAX TEMP[11].x, IN[6].wwww, IMM[0].xxxx\n\
+    // 1: Shadow — retain the separable erf integral, then use the Gaussian
+    // mass of the tangent half-plane at the nearest rounded boundary as an
+    // upper bound. A rectangular integral alone fills the empty corners of
+    // a rounded card, most visibly when blur is much smaller than its radius.
+    // Skip the additional shadow math for unrelated UI fragments.
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[0].yyyy\n\
+          IF TEMP[20].xxxx\n\
+          MAX TEMP[11].x, IN[6].wwww, IMM[0].xxxx\n\
           RCP TEMP[11].x, TEMP[11].xxxx\n\
           MUL TEMP[11].x, TEMP[11].xxxx, IMM[1].wwww\n\
+          MOV TEMP[21].x, TEMP[11].xxxx\n\
           ADD TEMP[12].xy, IN[11].xyxy, IN[11].zwzw\n\
           ADD TEMP[10].x, TEMP[0].xxxx, -IN[11].xxxx\n\
           ADD TEMP[10].y, TEMP[0].xxxx, -TEMP[12].xxxx\n\
@@ -199,12 +209,28 @@ pub fn ui_fragment() -> String {
           ADD TEMP[11].x, TEMP[19].xxxx, -TEMP[19].yyyy\n\
           ADD TEMP[11].y, TEMP[19].zzzz, -TEMP[19].wwww\n\
           MUL TEMP[11].x, TEMP[11].xxxx, TEMP[11].yyyy\n\
-          MUL TEMP[11].x, TEMP[11].xxxx, IMM[2].wwww\n\
+          MUL TEMP[11].x, TEMP[11].xxxx, IMM[2].wwww\n";
+    s += &sdf("TEMP[5].z", "TEMP[0]", "IN[11]", "IN[1]");
+    // Φ(-distance/sigma) = (1 + erf(-distance / (sigma √2))) / 2.
+    // The scale already includes 1/√2 from the separable integral above.
+    s += "MUL TEMP[5].z, TEMP[5].zzzz, -TEMP[21].xxxx\n\
+          MOV TEMP[21].y, |TEMP[5].zzzz|\n\
+          MUL TEMP[12].x, TEMP[21].yyyy, TEMP[21].yyyy\n\
+          MAD TEMP[12].x, TEMP[12].xxxx, IMM[1].zzzz, IMM[1].yyyy\n\
+          MAD TEMP[12].x, TEMP[12].xxxx, TEMP[21].yyyy, IMM[1].xxxx\n\
+          MAD TEMP[12].x, TEMP[12].xxxx, TEMP[21].yyyy, IMM[0].yyyy\n\
+          MUL TEMP[12].x, TEMP[12].xxxx, TEMP[12].xxxx\n\
+          MUL TEMP[12].x, TEMP[12].xxxx, TEMP[12].xxxx\n\
+          RCP TEMP[12].x, TEMP[12].xxxx\n\
+          ADD TEMP[12].x, IMM[0].yyyy, -TEMP[12].xxxx\n\
+          SSG TEMP[21].y, TEMP[5].zzzz\n\
+          MUL TEMP[12].x, TEMP[12].xxxx, TEMP[21].yyyy\n\
+          MAD_SAT TEMP[12].x, TEMP[12].xxxx, IMM[0].xxxx, IMM[0].xxxx\n\
+          MIN TEMP[11].x, TEMP[11].xxxx, TEMP[12].xxxx\n\
           ADD TEMP[11].y, IMM[0].yyyy, -TEMP[6].zzzz\n\
           MUL TEMP[11].x, TEMP[11].xxxx, TEMP[11].yyyy\n\
-          MUL TEMP[15], TEMP[7], TEMP[11].xxxx\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[0].yyyy\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+          MAD TEMP[14], TEMP[7], TEMP[11].xxxx, TEMP[14]\n\
+          ENDIF\n";
 
     // Текстурные координаты квада: uv0 + (p - rect.xy)/rect.zw · (uv1 - uv0).
     s += "ADD TEMP[18].xy, TEMP[0].xyxy, -IN[0].xyxy\n\
@@ -220,7 +246,14 @@ pub fn ui_fragment() -> String {
           SEQ TEMP[20].x, IN[6].xxxx, IMM[4].xxxx\n\
           MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
     // 3: Sprite (предумноженный RGBA × прозрачность).
-    s += "TEX TEMP[19], TEMP[18], SAMP[1], 2D\n\
+    // Constrain the bilinear footprint to this slot even when a fractional
+    // sprite translation puts a pixel center less than half a texel inside.
+    s += "ADD TEMP[21].xy, IN[11].xyxy, IMM[6].xxxx\n\
+          ADD TEMP[21].zw, IN[11].zwzw, -IMM[6].xxxx\n\
+          MAX TEMP[12].xy, TEMP[18].xyxy, TEMP[21].xyxy\n\
+          MIN TEMP[12].xy, TEMP[12].xyxy, TEMP[21].zwzw\n\
+          MOV TEMP[12].zw, IMM[0].zzzz\n\
+          TEX TEMP[19], TEMP[12], SAMP[1], 2D\n\
           MUL TEMP[15], TEMP[19], IN[2].wwww\n\
           SEQ TEMP[20].x, IN[6].xxxx, IMM[4].yyyy\n\
           MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
@@ -309,7 +342,7 @@ mod tests {
     fn lint(src: &str, max_temp: u32) {
         const OPS: &[&str] = &[
             "MOV", "MOV_SAT", "ADD", "ADD_SAT", "MUL", "MUL_SAT", "MAD", "DP2", "DP3", "MIN", "MAX", "CMP", "SQRT", "RCP",
-            "SEQ", "SGE", "SLT", "LRP", "SSG", "TEX", "FLR", "FRC", "SIN", "END",
+            "SEQ", "SGE", "SLT", "LRP", "SSG", "TEX", "FLR", "FRC", "SIN", "IF", "ENDIF", "MAD_SAT", "END",
         ];
         for line in src.lines() {
             let l = line.trim();
@@ -332,6 +365,67 @@ mod tests {
         lint(&ui_fragment(), 21);
         lint(&blit_vertex(), 0);
         lint(&downsample_fragment(), 2);
+    }
+
+    #[test]
+    fn rounded_shadow_rejects_square_plate_and_preserves_soft_side() {
+        let shader = ui_fragment();
+        let start = shader.find("IF TEMP[20].xxxx").unwrap();
+        let end = shader[start..].find("ENDIF").unwrap() + start;
+        let shadow = &shader[start..end];
+        // The cap must use the offset/spread geometry and its own radii,
+        // not the pre-existing mask of the original unshifted element.
+        assert!(shadow.contains(&sdf("TEMP[5].z", "TEMP[0]", "IN[11]", "IN[1]")));
+        assert!(shadow.contains("MIN TEMP[11].x, TEMP[11].xxxx, TEMP[12].xxxx"));
+        assert!(shadow.contains("ADD TEMP[11].y, IMM[0].yyyy, -TEMP[6].zzzz"));
+
+        // A Monitor-like 680×100 card, with a 24px corner and two
+        // box shadows (one sharp, one broad) described in Painter units.
+        use orbita_ui::gfx::soft::shadow_density;
+        let card = [0.0, 0.0, 680.0, 100.0];
+        let cap = |distance: f32, sigma| (1.0 + libm::erff(-distance * core::f32::consts::FRAC_1_SQRT_2 / sigma)) * 0.5;
+        let corner_distance = 23.0 * core::f32::consts::SQRT_2 - 24.0;
+        let sharp_plate = shadow_density(1.0, 1.0, card, 0.0, 1.0);
+        assert!(sharp_plate > 0.6);
+        assert!(sharp_plate.min(cap(corner_distance, 1.0)) < 0.001);
+        let broad_corner = shadow_density(1.0, 1.0, card, 0.0, 16.0);
+        let broad_corrected = broad_corner.min(cap(corner_distance, 16.0));
+        assert!(broad_corrected > 0.1 && broad_corrected <= broad_corner);
+        let straight_edge = shadow_density(340.0, 104.0, card, 0.0, 16.0);
+        assert!((straight_edge - straight_edge.min(cap(4.0, 16.0))).abs() < 0.02);
+        assert!(straight_edge > 0.25);
+    }
+
+    #[test]
+    fn sprite_sampler_clamps_both_axes_to_slot_texel_centers() {
+        let shader = ui_fragment();
+        let half_texel: f32 = shader.lines().find_map(|line| line.strip_prefix("IMM[6] FLT32 { "))
+            .unwrap().split(',').next().unwrap().parse().unwrap();
+        let atlas_size = crate::renderer::SPRITE_ATLAS as f32;
+        assert_eq!(half_texel, 0.5 / atlas_size);
+        let sprite = shader.split("SEQ TEMP[20].x, IN[6].xxxx, IMM[4].xxxx").nth(1).unwrap();
+        let sample = sprite.find("TEX TEMP[19], TEMP[12], SAMP[1], 2D").unwrap();
+        let before = &sprite[..sample];
+        for op in [
+            "ADD TEMP[21].xy, IN[11].xyxy, IMM[6].xxxx",
+            "ADD TEMP[21].zw, IN[11].zwzw, -IMM[6].xxxx",
+            "MAX TEMP[12].xy, TEMP[18].xyxy, TEMP[21].xyxy",
+            "MIN TEMP[12].xy, TEMP[12].xyxy, TEMP[21].zwzw",
+        ] {
+            assert!(before.contains(op), "{op}");
+        }
+        // A fractional quad translated near the beginning of an atlas slot:
+        // unbounded bilinear mixes in its neighbor, while the clamp's
+        // nonzero weights address only pixels in that slot.
+        let stride = 1.0 / atlas_size;
+        let lo = 21.0 * stride;
+        let hi = 27.0 * stride;
+        let unbounded = lo + stride * 0.125;
+        assert!((unbounded * atlas_size - 0.5).floor() < 21.0);
+        for position in [lo - stride, unbounded, hi + stride] {
+            let texel = position.clamp(lo + half_texel, hi - half_texel) * atlas_size - 0.5;
+            assert!(texel.floor() >= 21.0 && texel.ceil() < 27.0);
+        }
     }
 
     #[test]

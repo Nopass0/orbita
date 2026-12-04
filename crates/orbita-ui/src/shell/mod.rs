@@ -36,6 +36,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+mod dock;
 pub mod logo;
 pub mod wallpaper;
 
@@ -175,6 +176,7 @@ pub struct Window {
     pub minimized: bool,
     /// Окно закрывается (идёт анимация, затем удаление).
     pub closing: bool,
+    dock_source: Option<dock::Source>,
     drag_prev: Vec2,
     resize_prev: Vec2,
 }
@@ -209,9 +211,11 @@ pub struct Desktop {
     pub sys: Box<dyn SystemPort>,
     /// Настройки.
     pub settings: Settings,
+    bitmap_wallpaper: wallpaper::BitmapCache,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
+    dock: dock::Dock,
     /// Окно в фокусе.
     pub focused: Option<u64>,
     /// Лаунчер.
@@ -252,8 +256,10 @@ impl Desktop {
             ui: Ui::new(),
             sys,
             settings: Settings::default(),
+            bitmap_wallpaper: wallpaper::BitmapCache::default(),
             windows: Vec::new(),
             next_id: 1,
+            dock: dock::Dock::default(),
             focused: None,
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default() },
             center_open: false,
@@ -294,6 +300,7 @@ impl Desktop {
             maximized: false,
             minimized: false,
             closing: false,
+            dock_source: None,
             drag_prev: Vec2::ZERO,
             resize_prev: Vec2::ZERO,
         });
@@ -438,7 +445,11 @@ impl Desktop {
         let theme = self.ui.theme;
         let key = wallpaper::cache_key(&theme, self.settings.wallpaper, input.width, input.height, self.settings.look.noise);
         self.ui.p.begin_cached(key);
-        wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
+        if let Some(image) = self.bitmap_wallpaper.get(self.settings.wallpaper) {
+            self.ui.p.bitmap_background(image);
+        } else {
+            wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
+        }
         self.ui.p.end_cached();
 
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
@@ -583,6 +594,7 @@ impl Desktop {
 
     fn draw_window(&mut self, idx: usize, layer: u32, focused: bool, work: Rect) {
         let wid = self.windows[idx].id;
+        self.windows[idx].dock_source = None;
         let now = self.ui.now;
         let open_t = self.ui.anims.get(win_key(wid, 1), now).unwrap_or(1.0);
         if !self.ui.anims.finished(win_key(wid, 1), now) {
@@ -610,6 +622,8 @@ impl Desktop {
         let offset = Vec2::new(0.0, 14.0 * (1.0 - open_t)).add(dock_target.sub(r.center()).scale(min_t * 0.9));
         self.ui.p.push_opacity(alpha);
         self.ui.p.push_transform(r.center(), k, offset);
+        let dock_box = self.ui.p.map_rect(r);
+        let dock_start = self.ui.p.instance_count();
 
         // Корпус окна: мягкая тень, стекло, контур, кромка.
         let shadow = match t.mode {
@@ -755,6 +769,9 @@ impl Desktop {
             windows[idx].app.ui(&mut cx, body);
         }
         self.requests = requests;
+        if !self.windows[idx].minimized && !self.windows[idx].closing {
+            self.windows[idx].dock_source(dock_box, dock_start..self.ui.p.instance_count());
+        }
         self.ui.pop_clip();
         self.ui.p.pop_transform();
         self.ui.p.pop_opacity();
@@ -801,8 +818,12 @@ impl Desktop {
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
             }
             "wallpaper" => {
-                let i = arg.parse::<usize>().ok().unwrap_or((settings.wallpaper.index() + 1) % Wallpaper::ALL.len());
-                settings.wallpaper = Wallpaper::from_index(i);
+                settings.wallpaper = match arg {
+                    "alpine" => Wallpaper::Alpine,
+                    "rainforest" => Wallpaper::Rainforest,
+                    _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
+                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
+                };
                 format!("обои: {}", settings.wallpaper.title())
             }
             "accent" => {
