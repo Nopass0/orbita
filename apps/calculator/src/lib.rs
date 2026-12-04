@@ -3,4 +3,4 @@
 
 #![no_std]
 
-pub use orbita_calc::{CalcError, MAX_GROUP_DEPTH, editor, evaluate};
+pub use orbita_calc::{CalcError, Decimal, MAX_GROUP_DEPTH, editor, evaluate, evaluate_decimal};

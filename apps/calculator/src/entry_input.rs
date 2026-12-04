@@ -47,7 +47,7 @@ pub(super) fn from_file() -> Option<i32> {
             return Some(2);
         }
     }
-    Some(match editor.submit() {
+    Some(match editor.submit_decimal() {
         Ok(value) => {
             orbita_sdk::println!("calculator: {value}");
             0
@@ -59,7 +59,7 @@ pub(super) fn from_file() -> Option<i32> {
                 CalcError::UnclosedGroup => "missing closing parenthesis",
                 CalcError::GroupDepth => "too many nested parentheses",
                 CalcError::DivisionByZero => "division by zero",
-                CalcError::Overflow => "integer overflow",
+                CalcError::Overflow => "precision overflow",
             };
             orbita_sdk::println!("calculator: {label}");
             1
