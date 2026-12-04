@@ -16,11 +16,19 @@ const KEYS: [&str; 8] = [
     "permissions",
 ];
 
-/// A manifest accepted by the current single-file freestanding backend.
+/// Freestanding compiler selected by a validated source manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Language {
+    C,
+    Cpp,
+}
+
+/// A manifest accepted by a single-file freestanding backend.
 #[derive(Debug)]
 pub(super) struct PortManifest {
     pub name: String,
     pub source: PathBuf,
+    pub language: Language,
 }
 
 /// An invalid manifest is a user input error, not a failed compiler job.
@@ -30,7 +38,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// Parses a bounded UTF-8 manifest without opening its source. All v1
 /// fields are mandatory; unknown and duplicate keys are rejected.
-fn parse(text: &str) -> io::Result<(&str, &str)> {
+fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
     if text.len() > MAX_BYTES {
         return Err(invalid("manifest exceeds 4096 bytes"));
     }
@@ -71,10 +79,13 @@ fn parse(text: &str) -> io::Result<(&str, &str)> {
     if !super::c_port::valid_name(name) {
         return Err(invalid("invalid package name"));
     }
-    if language != "c" || target != "x86_64-orbita" {
-        return Err(invalid(
-            "v1 supports only language=c and target=x86_64-orbita",
-        ));
+    let language = match language {
+        "c" => Language::C,
+        "c++" => Language::Cpp,
+        _ => return Err(invalid("language must be c or c++")),
+    };
+    if target != "x86_64-orbita" {
+        return Err(invalid("expected target=x86_64-orbita"));
     }
     if !version_ok(version) {
         return Err(invalid("version must be three numeric components"));
@@ -90,7 +101,11 @@ fn parse(text: &str) -> io::Result<(&str, &str)> {
     if permissions != "none" {
         return Err(invalid("v1 requires permissions=none"));
     }
-    if !source.ends_with(".c")
+    let extension_ok = match language {
+        Language::C => source.ends_with(".c"),
+        Language::Cpp => [".cc", ".cpp", ".cxx"].iter().any(|suffix| source.ends_with(suffix)),
+    };
+    if !extension_ok
         || source.contains(['\\', ':'])
         || source.bytes().any(|b| b.is_ascii_control())
         || source
@@ -98,10 +113,10 @@ fn parse(text: &str) -> io::Result<(&str, &str)> {
             .any(|p| p.is_empty() || matches!(p, "." | ".."))
     {
         return Err(invalid(
-            "source must be a relative .c path without traversal",
+            "source must be a relative path with the declared language extension",
         ));
     }
-    Ok((name, source))
+    Ok((name, source, language))
 }
 
 /// Checks the supported plain three-component unsigned version format.
@@ -130,7 +145,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     File::open(path)?
         .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
-    let (name, declared) = parse(&text)?;
+    let (name, declared, language) = parse(&text)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -145,6 +160,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     Ok(PortManifest {
         name: name.into(),
         source,
+        language,
     })
 }
 
@@ -155,10 +171,10 @@ mod tests {
 
     #[test]
     fn parses_trusted_fixture_and_windows_line_endings() {
-        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c"));
+        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c", Language::C));
         assert_eq!(
             parse(&GOOD.replace('\n', "\r\n")).unwrap(),
-            ("c-hello", "hello.c")
+            ("c-hello", "hello.c", Language::C)
         );
     }
 
@@ -169,6 +185,7 @@ mod tests {
             format!("{GOOD}\nscript=run-me"),
             GOOD.replace("format=1", "format=2"),
             GOOD.replace("version=0.1.0", "version=00.1.0"),
+            GOOD.replace("language=c", "language=rust"),
             GOOD.replace("language=c", "language=c++"),
             GOOD.replace("target=x86_64-orbita", "target=arm-orbita"),
             GOOD.replace("permissions=none", "permissions=filesystem"),
@@ -178,6 +195,13 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn cpp_requires_a_matching_extension() {
+        let cpp = include_str!("../../../tests/ports/cpp/hello.orbport");
+        assert_eq!(parse(cpp).unwrap(), ("cpp-hello", "hello.cpp", Language::Cpp));
+        assert!(parse(&cpp.replace("hello.cpp", "hello.c")).is_err());
     }
 
     #[test]

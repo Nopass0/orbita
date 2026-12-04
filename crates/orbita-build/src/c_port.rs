@@ -80,6 +80,49 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     Ok(output)
 }
 
+/// Compiles and links one freestanding C++17 source with the existing C SDK.
+///
+/// `root` holds the trusted SDK, `name` is the artifact name and `source`
+/// is one regular .cc/.cpp/.cxx file. `CC` compiles the C shim and `CXX`
+/// compiles/links the C++ source, both without shell expansion. Returns a
+/// static SysV ELF, or an input, tool or compilation error. No host libc,
+/// C++ standard library, exceptions, RTTI, or static-initialization runtime.
+pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
+    let ext = source.extension().and_then(|s| s.to_str());
+    if !valid_name(name) || !matches!(ext, Some("cc" | "cpp" | "cxx")) || !source.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid C++ package name or source"));
+    }
+    let source = source.canonicalize()?;
+    let sdk = root.join("sdk/c");
+    let out_dir = root.join("target/orbita-build/cpp");
+    fs::create_dir_all(&out_dir)?;
+    let runtime = out_dir.join(format!("{name}-runtime.o"));
+    let output = out_dir.join(format!("{name}.elf"));
+    let link = out_dir.join(format!("{name}.ld"));
+    fs::write(&link, super::linker_script())?;
+    let common = [
+        "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
+        "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
+    ];
+    let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
+        .arg(sdk.join("runtime.c")).arg("-o").arg(&runtime).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("C SDK compilation failed: {status}")));
+    }
+    let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+        .args(common)
+        .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
+            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-I"])
+        .arg(sdk.join("include"))
+        .args(["-Xlinker", "-T", "-Xlinker"]).arg(&link)
+        .arg(&runtime).arg(source).arg("-o").arg(&output).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("C++ compilation/link failed: {status}")));
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

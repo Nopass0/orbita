@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Write one line of ASCII. bytes must be readable for len bytes.
  * Returns 0 after a successful ABI call; returns -1 without calling the
  * kernel for a null, oversized, or non-ASCII input. */
@@ -35,5 +39,9 @@ int orb_fs_write(const char *path, size_t path_len, const void *data, size_t len
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
