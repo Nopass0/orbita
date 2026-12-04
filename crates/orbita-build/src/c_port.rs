@@ -8,6 +8,9 @@ use std::process::Command;
 /// Package-name bound shared by the artifact filename and manifest.
 const MAX_NAME_BYTES: usize = 32;
 
+/// Shared sources linked by both freestanding frontends.
+const SDK_UNITS: [&str; 3] = ["runtime", "string", "ctype"];
+
 /// Returns whether `name` is a bounded ASCII package identifier. The
 /// first character must be lowercase; later characters may also be digits,
 /// underscores, or hyphens. For example, `demo-c` is valid.
@@ -67,8 +70,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-T")
         .arg("-Xlinker")
         .arg(&link)
-        .arg(sdk.join("runtime.c"))
-        .arg(sdk.join("string.c"))
+        .args(SDK_UNITS.map(|unit| sdk.join(format!("{unit}.c"))))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -97,7 +99,6 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
-    let units = ["runtime", "string"];
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join(format!("{name}.ld"));
     fs::write(&link, super::linker_script())?;
@@ -105,8 +106,8 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
-    let mut objects = Vec::with_capacity(units.len());
-    for unit in units {
+    let mut objects = Vec::with_capacity(SDK_UNITS.len());
+    for unit in SDK_UNITS {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
