@@ -7,6 +7,7 @@ project_name: orbita-os
 #   dm build              assemble the UEFI image (cargo parallelizes over all cores)
 #   dm start              boot in QEMU with hot reload (rebuild + reboot on change)
 #   dm alias run          rebuild + boot
+#   dm alias vm-run       build + start an isolated QEMU/TCG reference guest
 #
 # Notes on dm 1.0.0 execution model (verified on this host):
 #   * `services.*.run` is tokenized WITHOUT a shell and executed directly,
@@ -82,6 +83,7 @@ linter:
   duplicates: true
 
 aliases:
+  vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
   run: "dm build && dm start --only=qemu"
   os: "dm start --only=qemu"
   doctor: "qemu-system-x86_64 --version && qemu-system-x86_64 -device help"
