@@ -9,6 +9,10 @@
 
 extern crate alloc;
 
+mod history;
+
+use self::history::History;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -73,14 +77,15 @@ pub fn classify(s: &str) -> Tone {
     }
 }
 
+const MAX_SCROLL_LINES: usize = 2000;
+
 /// Состояние терминала.
 pub struct TerminalApp {
     /// Буфер вывода.
     pub lines: Vec<Line>,
     /// Строка ввода.
     pub input: TextEdit,
-    history: Vec<String>,
-    hist_pos: Option<usize>,
+    history: History,
     scroll: f32,
     follow: bool,
     cwd: String,
@@ -114,8 +119,7 @@ impl TerminalApp {
         TerminalApp {
             lines,
             input: TextEdit::default(),
-            history: Vec::new(),
-            hist_pos: None,
+            history: History::default(),
             scroll: 0.0,
             follow: true,
             cwd,
@@ -127,15 +131,30 @@ impl TerminalApp {
         format!("orbita — {}", short_path(&self.cwd))
     }
 
-    /// Выполняет строку (вызывается по Enter; публично — для тестов и скриптов).
+    /// Submits `line: &str`, executing via `cx_sys: &mut dyn SystemPort` or
+    /// updating desktop `settings` and queuing desktop `requests`. Returns
+    /// `()`; records a prompt line and trims the output on every exit path.
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
         self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
         let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            self.history.push(String::from(trimmed));
-        }
-        self.hist_pos = None;
+        self.history.submit(trimmed);
         self.follow = true;
+        self.run_command(trimmed, cx_sys, settings, requests);
+        self.trim_scrollback();
+    }
+
+    /// Drops oldest logical output lines beyond the terminal's limit.
+    /// Returns `()`; history and the editable prompt are unchanged.
+    fn trim_scrollback(&mut self) {
+        let overflow = self.lines.len().saturating_sub(MAX_SCROLL_LINES);
+        if overflow != 0 {
+            self.lines.drain(..overflow);
+        }
+    }
+
+    /// Processes an already trimmed command through desktop commands or the
+    /// interpreter. Returns `()` and appends any output to this terminal.
+    fn run_command(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
         if trimmed.is_empty() {
             return;
         }
@@ -162,7 +181,7 @@ impl TerminalApp {
                         self.lines.push(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
                     }
                     None => self.lines.push(Line {
-                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, about)"),
+                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, about)"),
                         tone: Tone::Error,
                         cwd: String::new(),
                     }),
@@ -191,10 +210,6 @@ impl TerminalApp {
         }
         if out.status != 0 && !out.clear {
             self.lines.push(Line { text: format!("exit {}", out.status), tone: Tone::Dim, cwd: String::new() });
-        }
-        if self.lines.len() > 2000 {
-            let cut = self.lines.len() - 2000;
-            self.lines.drain(..cut);
         }
     }
 
@@ -229,30 +244,19 @@ impl TerminalApp {
                     continue;
                 }
                 match k.key {
-                    Key::Up if !self.history.is_empty() => {
-                        let p = match self.hist_pos {
-                            None => self.history.len() - 1,
-                            Some(p) => p.saturating_sub(1),
-                        };
-                        self.hist_pos = Some(p);
-                        self.input.set(&self.history[p]);
+                    Key::Up if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
+                        self.history.older(&mut self.input);
                     }
-                    Key::Down => {
-                        if let Some(p) = self.hist_pos {
-                            if p + 1 < self.history.len() {
-                                self.hist_pos = Some(p + 1);
-                                self.input.set(&self.history[p + 1]);
-                            } else {
-                                self.hist_pos = None;
-                                self.input.set("");
-                            }
-                        }
+                    Key::Down if !k.mods.ctrl && !k.mods.alt && !k.mods.logo && !k.mods.shift => {
+                        self.history.newer(&mut self.input);
                     }
                     Key::Char('l') if k.mods.ctrl => self.lines.clear(),
                     Key::Char('c') if k.mods.ctrl && self.input.cursor == self.input.anchor => {
                         let l = format!("{}^C", self.input.text);
                         self.lines.push(Line { text: l, tone: Tone::Prompt, cwd: self.cwd.clone() });
                         self.input.set("");
+                        self.history.cancel();
+                        self.trim_scrollback();
                     }
                     Key::PageUp => {
                         self.scroll -= area.h * 0.8;
@@ -459,6 +463,22 @@ mod tests {
         assert_eq!(first.cwd, "/home/user/!workflow");
         assert_eq!(sys.cwd(), original);
         assert_eq!(second.cwd, original);
+    }
+
+    #[test]
+    fn ordinary_and_early_return_commands_share_the_scrollback_limit() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut reqs = Vec::new();
+        for _ in 0..(MAX_SCROLL_LINES + 5) {
+            term.run("", &mut sys, &mut settings, &mut reqs);
+        }
+        assert_eq!(term.lines.len(), MAX_SCROLL_LINES);
+        term.run("open calculator", &mut sys, &mut settings, &mut reqs);
+        assert_eq!(term.lines.len(), MAX_SCROLL_LINES);
+        assert!(matches!(reqs.last(), Some(Request::Open(AppKind::Calculator, _))));
+        assert!(term.lines.last().unwrap().text.contains("открыто"));
     }
 
     #[test]

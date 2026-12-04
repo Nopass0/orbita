@@ -58,6 +58,16 @@ fn main() {
             assert_eq!(&result, b"calc:-14", "calculator clipboard result mismatch");
             println!("Verified calculator clipboard: calc:-14");
         }
+        "verify-terminal-history" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, expected) in [("draft.txt", "draft"), ("recall.txt", "sh run.sh")] {
+                let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
+                    .unwrap_or_else(|| panic!("missing terminal history proof {name}"));
+                assert_eq!(got, expected.as_bytes(), "wrong contents in {name}");
+            }
+            println!("Verified restored terminal draft and recalled command in {DIR}");
+        }
         "verify" | "verify-editor" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
@@ -82,6 +92,6 @@ fn main() {
             }
             println!("Verified editor save and nested script output: {DIR}/proof.txt");
         }
-        _ => panic!("expected seed, verify, verify-editor or verify-calculator"),
+        _ => panic!("expected seed, verify, verify-editor, verify-calculator or verify-terminal-history"),
     }
 }
