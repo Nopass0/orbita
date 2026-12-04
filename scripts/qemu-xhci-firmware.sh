@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Test read-only firmware reporting in an isolated q35/OVMF guest.
+set -euo pipefail
+if [[ $# != 4 ]]; then
+  echo "Usage: $0 EFI OVMF_CODE OVMF_VARS NEW_OUTPUT" >&2
+  exit 2
+fi
+efi="$(realpath "$1")"; code="$(realpath "$2")"; vars="$(realpath "$3")"
+mkdir "$4"; out="$(realpath "$4")"
+sha256sum "$efi" "$code" "$vars" >"$out/sources.sha"
+qemu=("${QEMU_BIN:-qemu-system-x86_64}")
+if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
+run() (
+  local mode="$1" expected="$2" devices=()
+  local d="$out/$mode"
+  if [[ "$mode" == present ]]; then
+    devices=(-device qemu-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
+  fi
+  mkdir -p "$d/esp/EFI/BOOT"
+  cp "$efi" "$d/esp/EFI/BOOT/BOOTX64.EFI"
+  cp "$vars" "$d/vars.fd"
+  "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 "${devices[@]}" \
+    -drive "if=pflash,format=raw,readonly=on,file=$code" \
+    -drive "if=pflash,format=raw,file=$d/vars.fd" \
+    -drive "format=raw,file=fat:rw:$d/esp" -display none -monitor none \
+    -net none -serial "file:$d/serial.log" -no-reboot >"$d/qemu.log" 2>&1 &
+  local pid=$!
+  trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+  for _ in {1..240}; do
+    kill -0 "$pid" 2>/dev/null || break
+    grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
+    sleep .25
+  done
+  python3 - "$d/serial.log" "$expected" <<'PY'
+from pathlib import Path
+from sys import argv
+log = Path(argv[1]).read_text(errors="replace")
+markers = [argv[2], "Orbita OS: boot services exited", "gui first frame (software)"]
+assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
+assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
+assert "PANIC:" not in log
+print(markers[0], "→ software desktop")
+PY
+)
+run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8'
+run absent 'xhci firmware probe: no QEMU xHCI controller'
+sha256sum -c "$out/sources.sha"
