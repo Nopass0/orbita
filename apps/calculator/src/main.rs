@@ -24,6 +24,12 @@ fn smoke() -> i32 {
     }
     match (corrected, editor.submit()) {
         (Ok(40), Err(CalcError::DivisionByZero)) => {
+            editor.clear();
+            if editor.append("2 * (3 + 4)").is_err() || editor.submit() != Ok(14) {
+                println!("calculator smoke: grouped expression failed");
+                return 1;
+            }
+            println!("calculator grouped smoke: 2 * (3 + 4) = 14");
             println!("calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled");
             println!("calculator editor smoke: append, backspace, submit and clear ok");
             0

@@ -56,6 +56,8 @@ pub(super) fn from_file() -> Option<i32> {
             let label = match error {
                 CalcError::ExpectedNumber => "expected a number",
                 CalcError::UnexpectedToken => "unexpected token",
+                CalcError::UnclosedGroup => "missing closing parenthesis",
+                CalcError::GroupDepth => "too many nested parentheses",
                 CalcError::DivisionByZero => "division by zero",
                 CalcError::Overflow => "integer overflow",
             };

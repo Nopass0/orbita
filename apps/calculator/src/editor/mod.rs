@@ -114,7 +114,9 @@ impl Default for Editor {
 
 /// Returns whether one input byte belongs to the engine's expression alphabet.
 fn is_expression_byte(byte: u8) -> bool {
-    byte.is_ascii_digit() || byte.is_ascii_whitespace() || matches!(byte, b'+' | b'-' | b'*' | b'/')
+    byte.is_ascii_digit()
+        || byte.is_ascii_whitespace()
+        || matches!(byte, b'+' | b'-' | b'*' | b'/' | b'(' | b')')
 }
 
 #[cfg(test)]
