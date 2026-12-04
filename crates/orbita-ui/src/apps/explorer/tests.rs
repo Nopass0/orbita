@@ -50,7 +50,11 @@ mod frames {
                 text: String::from(text),
                 ..Default::default()
             };
-            self.ui.begin(&input);
+            self.draw(&input, focused)
+        }
+
+        fn draw(&mut self, input: &FrameInput, focused: bool) -> Vec<Request> {
+            self.ui.begin(input);
             let mut requests = Vec::new();
             let mut cx = AppCx {
                 ui: &mut self.ui, sys: self.sys.as_mut(), settings: &mut Settings::default(),
@@ -66,6 +70,38 @@ mod frames {
             self.frame(&[(Key::Char('l'), true)], "", true);
             self.frame(&[(Key::Enter, false)], text, true)
         }
+    }
+
+    #[test]
+    fn empty_breadcrumb_area_selects_and_copies_absolute_path() {
+        let mut h = Harness::new();
+        let mut input = FrameInput { width: 900, height: 600, scale: 1.0, time: 1.0,
+            mouse: Some(Vec2::new(520.0, 26.0)), ..Default::default() };
+        for buttons in [0, 1, 0] {
+            input.time += 0.3;
+            input.buttons = crate::input::MouseButtons(buttons);
+            h.draw(&input, true);
+        }
+        assert!(h.app.location.is_some());
+        h.frame(&[(Key::Char('c'), true)], "", true);
+        assert_eq!(h.ui.clipboard.text(), "/home/user");
+        assert!(h.app.back.is_empty());
+    }
+
+    #[test]
+    fn tags_filter_entries_and_range_plus_toggle_updates_selection() {
+        let mut h = Harness::new();
+        h.app.pick(1, false, false);
+        h.app.pick(3, false, true);
+        assert_eq!(h.app.picked.iter().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        h.app.pick(2, true, false);
+        assert_eq!(h.app.picked.iter().copied().collect::<Vec<_>>(), [1, 3]);
+        let tags = Tags::default().toggle_serialized(Tag::Work, "/home/user/файл.txt").unwrap();
+        h.sys.write_file(tags::FILE, tags.as_bytes()).unwrap();
+        h.app.tag = Some(Tag::Work);
+        h.app.reload(h.sys.as_mut());
+        assert_eq!(h.app.entries.len(), 1);
+        assert_eq!(h.app.entries[0].name, "файл.txt");
     }
 
     #[test]
