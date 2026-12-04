@@ -30,6 +30,12 @@ fn smoke() -> i32 {
                 return 1;
             }
             println!("calculator grouped smoke: 2 * (3 + 4) = 14");
+            editor.clear();
+            if editor.append("-(3 + 4) * 2").is_err() || editor.submit() != Ok(-14) {
+                println!("calculator smoke: signed group failed");
+                return 1;
+            }
+            println!("calculator signed group smoke: -(3 + 4) * 2 = -14");
             println!("calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled");
             println!("calculator editor smoke: append, backspace, submit and clear ok");
             0
