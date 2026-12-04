@@ -20,7 +20,9 @@ enum orb_fs_status {
     ORB_FS_NOT_FOUND = 2,
     ORB_FS_IO_ERROR = 3,
     ORB_FS_UNSUPPORTED = 4,
-    ORB_FS_INVALID_ARGUMENT = 5
+    ORB_FS_INVALID_ARGUMENT = 5,
+    ORB_FS_BAD_DESCRIPTOR = 6,
+    ORB_FS_DESCRIPTOR_LIMIT = 7
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -42,6 +44,25 @@ int orb_fs_write(const char *path, size_t path_len, const void *data, size_t len
  * untouched. These are not file descriptors or POSIX read/write. */
 int64_t orb_read_file(const char *path, size_t path_len, void *out, size_t capacity);
 int orb_write_file(const char *path, size_t path_len, const void *data, size_t len);
+
+/* Returns nonzero only for the versioned ring-3 read-descriptor ABI. */
+int orb_fd_available(void);
+
+/* Open a UTF-8 path to an existing regular file, at most 4096 bytes.
+ * Returns a positive opaque token at offset 0 or a negative orb_fs_status.
+ * Tokens are limited to the originating process and may not be transferred. */
+int64_t orb_fd_open_read(const char *path, size_t path_len);
+
+/* Read up to capacity (at most 64 KiB) into a writable output buffer.
+ * Returns a byte count, zero at EOF, or a negative orb_fs_status.
+ * A NULL buffer with zero capacity is allowed and does not advance the offset.
+ * Failed reads do not advance it either. The caller owns the buffer. */
+int64_t orb_fd_read(uint64_t token, void *out, size_t capacity);
+
+/* Returns zero after closing an owned token, or a negative orb_fs_status.
+ * Calling after close fails. All remaining tokens are closed on process exit.
+ * These three functions do not change errno or claim POSIX compatibility. */
+int orb_fd_close(uint64_t token);
 
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
