@@ -167,6 +167,37 @@ mod tests {
     }
 
     #[test]
+    fn drains_whole_utf8_scalars_only_for_the_focused_generation() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(21).unwrap();
+        let peer = NonZeroU64::new(22).unwrap();
+        let id = store.create(owner, 1, 1).unwrap();
+        let peer_id = store.create(peer, 1, 1).unwrap();
+        store.focus(Some(id));
+        // Advance and wrap the backing queue; mixed-width text remains FIFO.
+        for _ in 0..super::super::MAX_FOCUSED_TEXT_EVENTS - 2 {
+            store.queue_focused_text('X').unwrap();
+            assert_eq!(store.pop_focused_text(owner, id), Some('X'));
+        }
+        assert_eq!(store.route_frame_text(&[], "aя🦀z"), Ok(4));
+        let mut out = [0xff; 5];
+        assert_eq!(store.drain_focused_text_utf8(peer, id, &mut out), 0);
+        assert_eq!(store.drain_focused_text_utf8(owner, peer_id, &mut out), 0);
+        assert_eq!(out, [0xff; 5]);
+        assert_eq!(store.drain_focused_text_utf8(owner, id, &mut []), 0);
+        assert_eq!(store.drain_focused_text_utf8(owner, id, &mut out), 3);
+        assert_eq!(&out[..3], "aя".as_bytes());
+        assert_eq!(out[3..], [0xff; 2]);
+        assert_eq!(store.drain_focused_text_utf8(owner, id, &mut out[..3]), 0);
+        assert_eq!(store.drain_focused_text_utf8(owner, id, &mut out), 5);
+        assert_eq!(&out, "🦀z".as_bytes());
+        store.queue_focused_text('w').unwrap();
+        store.focus(Some(peer_id));
+        assert_eq!(store.drain_focused_text_utf8(peer, peer_id, &mut out), 0);
+        assert_eq!(store.drain_focused_text_utf8(owner, id, &mut out), 0);
+    }
+
+    #[test]
     fn rejects_entire_stable_focus_batch_on_controls_or_overflow() {
         let mut store = SurfaceStore::default();
         let owner = NonZeroU64::new(1).unwrap();

@@ -183,6 +183,37 @@ impl SurfaceStore {
         self.text.pop()
     }
 
+    /// Drain complete UTF-8 text for the current compositor focus.
+    ///
+    /// The trusted `owner: SurfaceOwner` and recipient `id: SurfaceId` must
+    /// match the current focus. On mismatch the queue and `out: &mut [u8]`
+    /// are untouched. With the right recipient, returns the number of bytes
+    /// copied. A buffer too short for the next scalar leaves it queued.
+    /// This helper takes kernel-owned memory only; it does not read or
+    /// validate guest pointers or register a syscall.
+    ///
+    /// ```
+    /// # use core::num::NonZeroU64;
+    /// # use orbita_desktop::sdk_surfaces::SurfaceStore;
+    /// let mut store = SurfaceStore::default();
+    /// let owner = NonZeroU64::new(1).unwrap();
+    /// let id = store.create(owner, 1, 1).unwrap();
+    /// store.focus(Some(id));
+    /// store.route_frame_text(&[], "я").unwrap();
+    /// assert_eq!(store.drain_focused_text_utf8(owner, id, &mut [0; 1]), 0);
+    /// let mut text = [0; 2];
+    /// assert_eq!(store.drain_focused_text_utf8(owner, id, &mut text), 2);
+    /// assert_eq!(&text, "я".as_bytes());
+    /// ```
+    pub fn drain_focused_text_utf8(
+        &mut self, owner: SurfaceOwner, id: SurfaceId, out: &mut [u8],
+    ) -> usize {
+        if self.focused() != Some((owner, id)) {
+            return 0;
+        }
+        self.text.drain_utf8(out)
+    }
+
     /// Drop a surface and clear focus if it was active.
     pub fn close(&mut self, owner: SurfaceOwner, id: SurfaceId) -> Result<(), SurfaceError> {
         let index = self.surfaces.iter().position(|entry| entry.id == id && entry.owner == owner)

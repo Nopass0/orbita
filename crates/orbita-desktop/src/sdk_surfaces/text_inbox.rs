@@ -37,6 +37,24 @@ impl TextInbox {
         text
     }
 
+    /// Copy complete UTF-8 scalars in queue order into kernel-owned `out`.
+    ///
+    /// Stop before the first scalar that cannot fit, without consuming it.
+    /// Returns the byte count; unused destination bytes are unchanged.
+    pub(super) fn drain_utf8(&mut self, out: &mut [u8]) -> usize {
+        let mut written = 0;
+        while let Some(scalar) = self.slots[self.head] {
+            let width = scalar.len_utf8();
+            if width > out.len() - written {
+                break;
+            }
+            scalar.encode_utf8(&mut out[written..written + width]);
+            let _ = self.pop();
+            written += width;
+        }
+        written
+    }
+
     /// Forget pending text and reset the indexes for a different focus lifetime.
     pub(super) fn clear(&mut self) {
         *self = Self::default();
