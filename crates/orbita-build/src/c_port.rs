@@ -8,6 +8,11 @@ use std::process::Command;
 /// Package-name bound shared by the artifact filename and manifest.
 const MAX_NAME_BYTES: usize = 32;
 
+/// Target the guest baseline, regardless of the host compiler's defaults.
+/// Some Linux toolchains default to x86-64-v3; the current QEMU profile
+/// and Orbita's syscall context do not support AVX.
+const X86_64_BASELINE: [&str; 5] = ["-m64", "-march=x86-64", "-mtune=generic", "-mno-avx", "-mno-red-zone"];
+
 /// Shared sources linked by both freestanding frontends.
 const SDK_UNITS: &str = include_str!("../../../sdk/c/sources.txt");
 
@@ -68,9 +73,8 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     fs::write(&link, linker_script())?;
 
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .args(X86_64_BASELINE)
         .args([
-            "-m64",
-            "-mno-red-zone",
             "-std=c11",
             "-O2",
             "-ffreestanding",
@@ -125,14 +129,14 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let link = out_dir.join(format!("{name}.ld"));
     fs::write(&link, linker_script())?;
     let common = [
-        "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
+        "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
     let mut objects = Vec::new();
     for unit in SDK_UNITS.lines() {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
+            .args(X86_64_BASELINE).args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
             .arg(sdk.join(unit)).arg("-o").arg(&object).status()?;
         if !status.success() {
             return Err(io::Error::other(format!("C SDK {unit} compilation failed: {status}")));
@@ -140,6 +144,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         objects.push(object);
     }
     let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+        .args(X86_64_BASELINE)
         .args(common)
         .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
             "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-I"])
