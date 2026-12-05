@@ -25,6 +25,7 @@ CLIENT_IP = "10.77.0.2"
 SERVER_MAC = "52:54:00:77:00:01"
 CLIENT_MAC = "52:54:00:77:00:02"
 BOOT = "Orbita OS: UEFI entry reached"
+NO_GOP = "Orbita OS: GOP unavailable"
 GUI = "Orbita OS: gui first frame (software)"
 PREFIX = "ORBITA_NET_SMOKE "
 STATUSES = (
@@ -57,6 +58,10 @@ def transcript_ready(raw, role, challenge):
         raise ValueError(f"{role}: guest fault")
     # A serial file can end in a partial line while QEMU is writing it.
     lines = [line.strip() for line in raw.split("\n")[:-1]]
+    if NO_GOP in lines:
+        if role == "server":
+            raise ValueError("server: kernel requires GOP; use a no-GOP-capable headless build")
+        raise ValueError("client: UEFI graphics output unavailable")
     if lines.count(BOOT) > 1:
         raise ValueError(f"{role}: guest rebooted")
     observed = [(i, line) for i, line in enumerate(lines) if line.startswith(PREFIX)]

@@ -11,8 +11,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod boot_log;
+
+use self::boot_log::{BootLog, GUI_MARKER};
+
 const MIB: u64 = 1024 * 1024;
-const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const BOOT_LOG_LIMIT: u64 = 2 * MIB;
 const EFI: &str = "target/x86_64-orbita-uefi/release/orbita-kernel.efi";
@@ -262,22 +265,18 @@ impl Drop for Emulator {
 /// On error the caller-owned process guard terminates the emulator.
 fn verify_boot(emulator: &mut Emulator, log: &Path) -> Result<(), String> {
     let start = Instant::now();
+    let mut scan = BootLog::default();
     while start.elapsed() < BOOT_TIMEOUT {
-        if let Ok(file) = fs::File::open(log) {
-            let mut bytes = Vec::new();
-            file.take(BOOT_LOG_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            if bytes.len() as u64 > BOOT_LOG_LIMIT {
-                return Err("QEMU serial log exceeded the smoke budget".into());
+        match fs::File::open(log) {
+            Ok(mut file) => {
+                let bytes = file.metadata().map_err(|error| error.to_string())?.len();
+                if scan.poll(&mut file, bytes, BOOT_LOG_LIMIT).map_err(|error| error.to_string())? {
+                    println!("guest confirmed: {GUI_MARKER}");
+                    return Ok(());
+                }
             }
-            if bytes
-                .windows(GUI_MARKER.len())
-                .any(|window| window == GUI_MARKER.as_bytes())
-            {
-                println!("guest confirmed: {GUI_MARKER}");
-                return Ok(());
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not read QEMU serial log: {error}")),
         }
         if let Some(status) = emulator.0.try_wait().map_err(|error| error.to_string())? {
             return Err(format!("QEMU exited before the guest marker: {status}"));

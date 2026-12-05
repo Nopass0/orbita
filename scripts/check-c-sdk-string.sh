@@ -32,3 +32,10 @@ done
   "$root/tests/ports/file-errno-host.c" -o "$out/check-file-errno"
 "$out/check-file-errno"
 printf '%s\n' 'file errno: six statuses plus unknown, positive byte counts, success preservation and strerror'
+
+# Stdlib sort/search uses no allocation. Rename symbols for host-only testing.
+"$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dqsort=orb_test_qsort -Dbsearch=orb_test_bsearch "$root/sdk/c/sort_search.c" \
+  "$root/tests/ports/sort-search-host.c" -o "$out/check-sort-search"
+"$out/check-sort-search"
+printf '%s\n' 'stdlib sort/search: duplicates, unusual widths, exact values and guarded bounds'

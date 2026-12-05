@@ -59,6 +59,15 @@ class TranscriptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "failed ring3 exit"):
             check("client", [line.replace("exit=0", "exit=1") for line in transcript("client")])
 
+    def test_no_gop_fails_with_role_specific_diagnostic(self):
+        for role, reason in (("server", "no-GOP-capable headless build"),
+                             ("client", "graphics output unavailable")):
+            lines = [SMOKE["BOOT"], SMOKE["NO_GOP"]]
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, reason):
+                check(role, lines)
+            # A partially flushed diagnostic cannot be mistaken for a full line.
+            self.assertFalse(SMOKE["transcript_ready"]("\n".join(lines), role, TOKEN))
+
     def test_oversize_and_duplicate_event_reject(self):
         with self.assertRaisesRegex(ValueError, "exceeds limit"):
             SMOKE["transcript_ready"](" " * (SMOKE["MAX_SERIAL_BYTES"] + 1), "server", TOKEN)
