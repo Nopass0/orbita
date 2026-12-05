@@ -795,6 +795,7 @@ impl Desktop {
             }
             match &mut windows[idx].app {
                 App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button()),
+                App::Files(app) => app.ui_with_design(&mut cx, body, self.stock_designs.files_up_button()),
                 app => app.ui(&mut cx, body),
             }
         }

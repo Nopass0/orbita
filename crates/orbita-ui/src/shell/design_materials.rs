@@ -194,6 +194,12 @@ impl StockDesigns {
             .is_none_or(|design| design.action_region(1) == Some(Region::Content))
     }
 
+    /// Returns whether the active Files design declares its parent button.
+    pub(super) fn files_up_button(&self) -> bool {
+        self.files.current.as_ref()
+            .is_none_or(|design| design.action_region(1) == Some(Region::Sidebar))
+    }
+
     pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
         let design = match kind {
             AppKind::Files => self.files.current.as_ref(),
@@ -313,6 +319,37 @@ mod tests {
             draw(&mut desktop, alloc::vec![], "", 0);
             draw(&mut desktop, alloc::vec![key(Key::Char('c'), true)], "", 0);
             assert_eq!(desktop.ui.clipboard.text(), if visible { "" } else { "7" });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn files_parent_mouse_target_follows_layout_but_keyboard_remains() {
+        use crate::geom::Vec2;
+        use crate::input::{Key, KeyEvent, MouseButtons};
+
+        for visible in [false, true] {
+            let mut sys = DemoSystem::boxed();
+            sys.mkdir("/system/ui/apps/files").unwrap();
+            let html = if visible { String::from(FILES.html) }
+                else { FILES.html.replace(r#"<button data-action="files.up"></button>"#, "") };
+            sys.write_file(FILES_PATHS[0], html.as_bytes()).unwrap();
+            let mut desktop = Desktop::new(sys);
+            desktop.settings.look.animations = false;
+            desktop.open(AppKind::Files, Some("/home/user"));
+            let rect = desktop.windows[0].rect;
+            let point = Some(Vec2::new(rect.x + 48.0, rect.y + super::super::WINDOW_BAR_H + 370.0));
+            assert_eq!(desktop.stock_designs.files_up_button(), visible);
+            let frame = |time, keys, buttons| FrameInput {
+                width: 1280, height: 800, scale: 1.0, time, mouse: point, buttons: MouseButtons(buttons),
+                keys, ..Default::default()
+            };
+            desktop.frame(&frame(20.0, Vec::new(), 0));
+            desktop.frame(&frame(21.0, Vec::new(), MouseButtons::LEFT));
+            desktop.frame(&frame(22.0, Vec::new(), 0));
+            assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/home" } else { "/home/user" }));
+            desktop.frame(&frame(23.0, alloc::vec![KeyEvent { key: Key::Backspace, mods: Default::default(), down: true }], 0));
+            assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/" } else { "/home" }));
         }
     }
 

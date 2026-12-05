@@ -285,6 +285,13 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.ui_with_design(cx, body, true);
+    }
+
+    /// Draws the Files window; `up_button: bool` controls the sidebar's
+    /// parent-directory mouse target. Backspace remains a separate shortcut.
+    /// For example, pass `false` when the layout omits `files.up`.
+    pub(crate) fn ui_with_design(&mut self, cx: &mut AppCx, body: Rect, up_button: bool) {
         let t = cx.ui.theme;
         let (side, rest) = body.split_left(crate::shell::design_materials::FILES_SIDEBAR_WIDTH);
         let (main_area, status) = rest.split_bottom(30.0);
@@ -335,6 +342,13 @@ impl ExplorerApp {
         // Индикатор диска внизу.
         let (used, total) = self.usage;
         let dy = side.bottom() - 62.0;
+        let up = Rect::new(sx, y + 6.0, side.w - 24.0, 32.0);
+        if up_button && self.path != "/" && up.bottom() <= dy - 4.0
+            && cx.ui.nav_item(cx.id("go-parent"), up, Some(Icon::IChevU), "На уровень выше", false).clicked
+        {
+            let parent = parent_path(&self.path);
+            self.go(&parent, cx.sys);
+        }
         if total > 0 {
             cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
             let s = format!("занято {} из {}", format_size(used), format_size(total));
