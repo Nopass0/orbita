@@ -122,4 +122,31 @@ static int orb_test_stream_seek(const char *path, const char *marker) {
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 116;
 }
 
+/* Save and restore the logical cursor across streams of the same test file. */
+static int orb_test_stream_position(const char *path, const char *marker) {
+    const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};
+    if (orb_fs_write(path, strlen(path), source, sizeof source) != ORB_FS_OK) return 117;
+    FILE *a = fopen(path, "rb");
+    FILE *b = fopen(path, "r");
+    if (!a || !b) return 118;
+    fpos_t saved = {17};
+    if (ungetc('Q', a) != 'Q' || fgetpos(a, &saved) != -1 || errno != EINVAL ||
+        saved.orbita_offset != 17 || fgetc(a) != 'Q' || ftell(a) != 0) return 119;
+    unsigned char bytes[sizeof source] = {0};
+    if (!fgets((char *)bytes, sizeof bytes, a) || memcmp(bytes, source, 3) ||
+        ungetc('Z', a) != 'Z' || fgetpos(a, &saved) || ftell(a) != 2) return 120;
+    if (fseek(b, 0, SEEK_END) || fgetc(b) != EOF || !feof(b) ||
+        fsetpos(b, &saved) || feof(b) || ftell(b) != 2 || fgetc(b) != '\n' ||
+        fgetc(a) != 'Z') return 121;
+    const fpos_t invalid = {-1};
+    if (ungetc('T', a) != 'T' || fsetpos(a, &invalid) != -1 ||
+        errno != EINVAL || fgetc(a) != 'T') return 122;
+    errno = EDOM;
+    rewind(a);
+    if (errno != EDOM || ferror(a) || feof(a) ||
+        fread(bytes, 1, sizeof bytes, a) != sizeof bytes ||
+        memcmp(bytes, source, sizeof bytes) || fclose(a) || fclose(b)) return 123;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 124;
+}
+
 #endif
