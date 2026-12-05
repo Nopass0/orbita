@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Exercise the real C SDK stream implementation with a counted host fd model.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$(mktemp -d)"
+trap 'rm -rf -- "$out"' EXIT
+cc="${CC:-cc}"
+rename=()
+for name in fopen fclose fread fgetc fgets ungetc ftell fseek feof ferror clearerr; do
+  rename+=("-D$name=orb_test_$name")
+done
+flags=()
+if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
+  flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer -no-pie)
+fi
+"$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror "${flags[@]}" "${rename[@]}" \
+  -I "$root/sdk/c/include" "$root/sdk/c/stdio_read.c" "$root/tests/ports/stdio-read-host.c" -o "$out/check"
+"$out/check"
