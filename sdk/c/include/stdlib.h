@@ -7,6 +7,12 @@
 extern "C" {
 #endif
 
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void *aligned_alloc(size_t alignment, size_t size);
+void free(void *ptr);
+
 /* C-locale integer conversions for base 0 or 2..36. Overflow consumes the
  * full digit run, saturates the result and sets errno to ERANGE. Orbita
  * reports EINVAL for an unsupported base. */

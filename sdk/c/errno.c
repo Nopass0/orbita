@@ -11,6 +11,7 @@ int *orb_errno_location(void) {
 char *strerror(int error) {
     switch (error) {
         case 0: return "No error";
+        case ENOMEM: return "Out of memory";
         case EIO: return "Input/output error";
         case ENOENT: return "File not found";
         case EINVAL: return "Invalid argument";

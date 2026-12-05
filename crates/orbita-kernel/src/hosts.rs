@@ -53,6 +53,9 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         // `run` executes as a ring-3 user process when the app region is
         // USER-mapped (post stage-A switch); falls back to ring 0.
         let ring3 = crate::paging_setup::app_region_is_user();
+        if !ring3 && binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
+            return Err(String::from("run: package requires ring 3"));
+        }
         if cfg!(feature = "live-usb") && !ring3 {
             return Err(String::from("run: native applications need a ring-3 address space in live mode"));
         }

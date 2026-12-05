@@ -1,6 +1,7 @@
 #include "orbita.h"
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -148,6 +149,16 @@ int orb_app_main(void) {
         if (fd_check != 0) return fd_check;
     }
     static const char errno_ok[] = "c-sdk file errno: missing, short buffer and exact bytes";
+    unsigned char *heap = calloc(23, 41);
+    if (!heap || heap[942] != 0) return 31;
+    heap[942] = 219;
+    unsigned char *grown = realloc(heap, 4096);
+    if (!grown || grown[942] != 219) return 32;
+    free(grown);
+    char *end;
+    if (strtol("-0x2a!", &end, 0) != -42 || *end != '!') return 33;
+    static const char heap_ok[] = "c-sdk heap: calloc realloc free strtol";
+    if (orb_stdout_ascii(heap_ok, sizeof(heap_ok)-1) != 0) return 34;
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
         orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&
         orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 &&
