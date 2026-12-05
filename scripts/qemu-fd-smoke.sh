@@ -26,12 +26,14 @@ if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
   -display none -monitor none -serial "file:$out/serial.log" -net none -no-reboot > "$out/qemu.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
-for _ in {1..100}; do
+terminal_marker='autorun3 cpp-hello exit='
+if [[ "${ORBITA_FD_WITH_RUST:-0}" == 1 ]]; then terminal_marker='gui first frame (software)'; fi
+for _ in {1..160}; do
     if ! kill -0 "$pid" 2>/dev/null; then cat "$out/qemu.log" >&2; break; fi
-    if grep -Fq 'autorun3 cpp-hello exit=' "$out/serial.log" 2>/dev/null; then break; fi
+    if grep -Fq "$terminal_marker" "$out/serial.log" 2>/dev/null; then break; fi
     sleep .5
 done
-python3 - "$out/serial.log" <<'PY'
+python3 - "$out/serial.log" "${ORBITA_FD_WITH_RUST:-0}" <<'PY'
 from pathlib import Path
 from sys import argv
 
@@ -48,5 +50,12 @@ for marker in expected:
 assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected)
 assert "PANIC:" not in log
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
+if argv[2] == "1":
+    for package in ("calculator", "hello", "serde-smoke", "sysinfo", "c-hello", "cpp-hello"):
+        assert log.count(f"autorun candidate /pkg/{package}.orbpkg") == 1, package
+    for package in ("calculator", "hello", "serde-smoke", "sysinfo"):
+        assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
+    assert log.count("gui first frame (software)") == 1
+    print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
 sha256sum -c "$out/sources.sha"
