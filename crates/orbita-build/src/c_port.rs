@@ -9,9 +9,7 @@ use std::process::Command;
 const MAX_NAME_BYTES: usize = 32;
 
 /// Shared sources linked by both freestanding frontends.
-const SDK_UNITS: [&str; 9] = [
-    "runtime", "string", "ctype", "errno", "file_errno", "strtoint", "sort_search", "int_arithmetic", "heap",
-];
+const SDK_UNITS: &str = include_str!("../../../sdk/c/sources.txt");
 
 /// Produces separate page-aligned RX and RW load segments for C/C++.
 /// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
@@ -94,7 +92,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-T")
         .arg("-Xlinker")
         .arg(&link)
-        .args(SDK_UNITS.map(|unit| sdk.join(format!("{unit}.c"))))
+        .args(SDK_UNITS.lines().map(|unit| sdk.join(unit)))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -130,14 +128,14 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
-    let mut objects = Vec::with_capacity(SDK_UNITS.len());
-    for unit in SDK_UNITS {
+    let mut objects = Vec::new();
+    for unit in SDK_UNITS.lines() {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
             .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
-            .arg(sdk.join(format!("{unit}.c"))).arg("-o").arg(&object).status()?;
+            .arg(sdk.join(unit)).arg("-o").arg(&object).status()?;
         if !status.success() {
-            return Err(io::Error::other(format!("C SDK {unit}.c compilation failed: {status}")));
+            return Err(io::Error::other(format!("C SDK {unit} compilation failed: {status}")));
         }
         objects.push(object);
     }

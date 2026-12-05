@@ -174,6 +174,9 @@ pub mod nr {
     pub const FS_SEEK: u64 = 30;
     /// Exact capability response.
     pub const FS_SEEK_V1: u64 = 0x4f52425345000001;
+    /// Query UTF-8 path a1/a2 in the guest volume. Returns 0 (missing), 1
+    /// (present, including directories), or a negative status.
+    pub const FS_EXISTS: u64 = 31;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.

@@ -137,3 +137,9 @@ int64_t orb_std_seek(uint64_t token, int64_t offset, unsigned origin) {
     if (orb_call(29, 0, 0, 0, 0) != UINT64_C(0x4f52425345000001)) return -ORB_FS_UNSUPPORTED;
     return (int64_t)orb_call(30, token, (uint64_t)offset, origin, 0);
 }
+
+int64_t orb_std_exists(const void *path, size_t len) {
+    int64_t result = (int64_t)orb_call(31, (uintptr_t)path, len, 0, 0);
+    /* Older kernels return a positive Unsupported status for unknown ops. */
+    return result <= 1 ? result : -ORB_FS_UNSUPPORTED;
+}

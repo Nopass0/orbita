@@ -58,7 +58,8 @@ def build(manifest, name, output):
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         work = Path(tmp)
         objects = []
-        units = [ROOT / "sdk/c" / (name + ".c") for name in ("runtime", "string", "errno", "heap")]
+        sdk = ROOT / "sdk/c"
+        units = [sdk / source for source in (sdk / "sources.txt").read_text().splitlines()]
         for unit in [*units, PORT / "crt.c"]:
             obj = work / (unit.stem + ".o")
             subprocess.run([*cc, unit, "-o", obj], check=True)

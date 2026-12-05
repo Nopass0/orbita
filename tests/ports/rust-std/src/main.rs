@@ -4,10 +4,22 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Instant;
 
 fn main() -> io::Result<()> {
+    unsafe extern "C" {
+        fn strtol(input: *const std::ffi::c_char, end: *mut *mut std::ffi::c_char, base: i32) -> std::ffi::c_long;
+    }
+    // The C SDK and Rust packages link the same integer conversion code.
+    assert_eq!(unsafe { strtol(c"-2a".as_ptr(), std::ptr::null_mut(), 16) }, -42);
     let start = Instant::now();
     let text = serde_json::to_vec(&vec!["Orbita", "привет", "Rust"])?;
     let path = "/home/upstream-std.json";
     fs::write(path, &text)?;
+    assert!(fs::exists("/")?);
+    assert!(std::path::Path::new("/home").try_exists()?);
+    assert!(fs::exists(path)?);
+    assert!(std::path::Path::new(path).exists());
+    assert!(!std::path::Path::new("/missing-std-fixture").exists());
+    assert!(!fs::exists("/missing-std-fixture")?);
+    assert!(!fs::exists("")?);
     let mut file = File::open(path)?;
     assert_eq!(file.seek(SeekFrom::End(-1))?, text.len() as u64 - 1);
     assert!(file.seek(SeekFrom::Current(i64::MIN)).is_err());

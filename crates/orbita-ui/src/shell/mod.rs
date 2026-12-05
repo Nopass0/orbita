@@ -434,9 +434,6 @@ impl Desktop {
 
         if !self.welcomed {
             self.welcomed = true;
-            if self.settings.look.animations {
-                self.intro_start = Some(self.ui.now);
-            }
             let info = self.sys.info();
             self.notify(Notice::new(
                 "Добро пожаловать",

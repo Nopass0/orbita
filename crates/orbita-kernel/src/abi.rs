@@ -587,7 +587,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -614,6 +614,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             orbita_platform::log_line_fmt(format_args!("[app] {text}"));
             STDOUT.lock().push(String::from(text));
             0
+        }
+        op::FS_EXISTS => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a2 > 4096 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if req.a2 == 0 {
+                return 0;
+            }
+            // The guest is stopped while the kernel reads the checked path.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            volume.try_exists(path).map_or_else(
+                |error| count_error(read_descriptor_status(ReadDescriptorError::Filesystem(error))),
+                u64::from,
+            )
         }
         op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
