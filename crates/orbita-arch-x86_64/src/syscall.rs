@@ -5,7 +5,9 @@
 //! * user → kernel: `rax` = syscall number, args in `rdi`, `rsi`, `rdx`
 //!   (SysV side of the SDK); `rcx`/`r11` carry the return
 //!   `rip`/`rflags` (hardware convention).
-//! * kernel → user: result in `rax`.
+//! * kernel → user: result in `rax`. The syscall instruction is not a
+//!   Win64 function call: preserve the application's SSE registers across
+//!   the dispatcher. The current x86-64 target uses SSE2, not AVX.
 //! * STAR: kernel CS `0x08`, user base `0x18` → SYSRET loads
 //!   `CS=0x2B`, `SS=0x23` (matches [`crate::gdt`]).
 //! * FMASK clears IF for the whole kernel side of the gate.
@@ -129,9 +131,25 @@ orbita_x86_64_syscall_entry:
     mov r9,  rdx        # arg3  -> Win64 arg4 (set first: rdx is next)
     mov rdx, rdi        # arg1  -> Win64 arg2
     mov r8,  rsi        # arg2  -> Win64 arg3
-    sub rsp, 32         # shadow space (keeps 16-byte alignment)
+    # SYSCALL is not a function call on the user side. Win64 preserves
+    # XMM6-15; preserve XMM0-5 across dispatch before either return path.
+    # Two pushes kept the stack aligned. The first 32 B are shadow space;
+    # the six slots above it stay private to this assembly frame.
+    sub rsp, 128
+    movaps [rsp + 32], xmm0
+    movaps [rsp + 48], xmm1
+    movaps [rsp + 64], xmm2
+    movaps [rsp + 80], xmm3
+    movaps [rsp + 96], xmm4
+    movaps [rsp + 112], xmm5
     call orbita_x86_64_syscall_dispatch
-    add rsp, 32
+    movaps xmm0, [rsp + 32]
+    movaps xmm1, [rsp + 48]
+    movaps xmm2, [rsp + 64]
+    movaps xmm3, [rsp + 80]
+    movaps xmm4, [rsp + 96]
+    movaps xmm5, [rsp + 112]
+    add rsp, 128
     cmp byte ptr [rip + orbita_syscall_ring0], 0
     jne orbita_syscall_ring0_return
     cmp qword ptr [rip + orbita_ring3_finished], 0

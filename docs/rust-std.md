@@ -31,11 +31,17 @@ cargo +nightly-2026-12-03 run --locked --release -p orbita-build -- pack-std tes
 и `run std-demo`. Существующие приложения с `#![no_std]` собираются командой `pack`.
 
 Для отдельного загрузочного теста команда `pack-all --std-smoke` создаёт
-`target/orbita-std-smoke-pkg.img`. Подключите его как диск доставки в обычной
-конфигурации QEMU. Проверка лога:
+`target/orbita-std-smoke-pkg.img`. Тест CI загружает его отдельным гостем
+без внешней сети и с временным диском. Он проверяет JSON, точные 20 байт
+Postcard с кириллицей и отказ на усечённых данных, файловые операции и
+успешное завершение `std-demo` в ring 3. Исходные образы не меняются.
+Для повтора с собранным EFI и установленным QEMU:
 
 ```sh
-python3 scripts/check-upstream-std.py serial.log
+bash scripts/qemu-upstream-std-smoke.sh \
+  target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+  target/orbita-std-smoke-pkg.img /path/to/OVMF_CODE.fd /path/to/OVMF_VARS.fd \
+  target/std-smoke-proof
 ```
 
 ## Что работает
