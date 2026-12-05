@@ -1,0 +1,85 @@
+# Run only on a disposable Windows host. QEMU and firmware come from the
+# caller's verified installation; this script does not download anything.
+param(
+    [Parameter(Mandatory)]
+    [string] $QemuRoot
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Assert-LastExit([string] $Stage, [int] $Code) {
+    if ($Code -ne 0) { throw "$Stage exited $Code" }
+}
+
+if (!$IsWindows) { throw 'This smoke requires Windows and cmd.exe' }
+if (!$env:RUNNER_TEMP) { throw 'RUNNER_TEMP is required for isolated session files' }
+if ((Get-Location).Path -notmatch ' ') { throw 'Checkout path must contain a space' }
+
+$env:QEMU_BIN = Join-Path $QemuRoot 'qemu-system-x86_64.exe'
+$env:QEMU_DATA = Join-Path $QemuRoot 'share'
+$env:ORBITA_VM_OVMF_CODE = Join-Path $env:QEMU_DATA 'edk2-x86_64-code.fd'
+$env:ORBITA_VM_OVMF_VARS = Join-Path $env:QEMU_DATA 'edk2-i386-vars.fd'
+foreach ($path in @($env:QEMU_BIN, $env:ORBITA_VM_OVMF_CODE, $env:ORBITA_VM_OVMF_VARS)) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing verified QEMU input: $path" }
+}
+$qemuVersion = & $env:QEMU_BIN --version
+Assert-LastExit 'QEMU version probe' $LASTEXITCODE
+if ($qemuVersion[0] -notmatch '^QEMU emulator version 11\.1\.0(?:\s|$)') {
+    throw "Unexpected QEMU version: $qemuVersion"
+}
+Write-Host $qemuVersion[0]
+
+Remove-Item Env:PYTHON -ErrorAction SilentlyContinue
+& py -3 --version
+Assert-LastExit 'Python launcher probe' $LASTEXITCODE
+$env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction Stop).Source
+
+# Use the real user-facing app-pack command, not an equivalent PowerShell build.
+& cmd.exe /d /c 'call scripts\dm-build.cmd apps'
+Assert-LastExit 'dm-build.cmd apps' $LASTEXITCODE
+& cargo kernel --locked
+Assert-LastExit 'Orbita EFI build' $LASTEXITCODE
+& git diff --exit-code -- ':(glob)**/Cargo.lock' Cargo.lock
+Assert-LastExit 'Lockfile comparison' $LASTEXITCODE
+
+$inputs = @(
+    (Join-Path (Get-Location).Path 'target/x86_64-orbita-uefi/release/orbita-kernel.efi'),
+    (Join-Path (Get-Location).Path 'target/orbita-pkg.img'),
+    $env:ORBITA_VM_OVMF_CODE, $env:ORBITA_VM_OVMF_VARS
+)
+$sha = @{}
+foreach ($path in $inputs) {
+    $sha[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+
+# Keep the writable session out of the checkout, with a space in that path too.
+$session = Join-Path $env:RUNNER_TEMP ("Orbita VM sessions " + [guid]::NewGuid())
+$null = New-Item -ItemType Directory -Path $session
+$oldTemp, $oldTmp = $env:TEMP, $env:TMP
+try {
+    $env:TEMP = $session
+    $env:TMP = $session
+    $proof = & cargo run --locked -p orbita-vm -- run qemu 2 384 16 --smoke
+    $code = $LASTEXITCODE
+    $proof | Write-Host
+    Assert-LastExit 'Orbita VM reference smoke' $code
+    if (@($proof -match '^backend=reference-qemu-tcg vcpus=2 ram_mib=384 disk_bytes=16777216$').Count -ne 1) {
+        throw 'Expected one TCG backend marker'
+    }
+    if (@($proof -match '^guest confirmed: .*gui first frame \(software\)').Count -ne 1) {
+        throw 'Expected one guest first-frame marker'
+    }
+    foreach ($path in $inputs) {
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha[$path]) {
+            throw "Smoke changed input: $path"
+        }
+    }
+    if (Get-ChildItem -LiteralPath $session -Force) { throw 'VM session files were not reclaimed' }
+} finally {
+    $env:TEMP, $env:TMP = $oldTemp, $oldTmp
+    # Keep a failed test's leftover session intact on the temporary runner.
+    if (!(Get-ChildItem -LiteralPath $session -Force)) {
+        Remove-Item -LiteralPath $session
+    }
+}
