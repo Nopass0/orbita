@@ -9,7 +9,7 @@ use std::process::Command;
 const MAX_NAME_BYTES: usize = 32;
 
 /// Shared sources linked by both freestanding frontends.
-const SDK_UNITS: [&str; 5] = ["runtime", "string", "ctype", "errno", "file_errno"];
+const SDK_UNITS: [&str; 6] = ["runtime", "string", "ctype", "errno", "file_errno", "strtoint"];
 
 /// Produces separate page-aligned RX and RW load segments for C/C++.
 /// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
