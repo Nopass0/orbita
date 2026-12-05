@@ -22,6 +22,16 @@ const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const DIR_END: u8 = 0x00;
 
+// A FAT long name uses at most 20 slots, carrying up to 255 UTF-16 units.
+const MAX_LFN_SLOTS: usize = 20;
+
+#[derive(Default)]
+struct DirectoryScan {
+    lfn: Vec<[u8; 32]>,
+    overflow: bool,
+    finished: bool,
+}
+
 /// Why a mount/read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FatError {
@@ -313,27 +323,37 @@ impl<'d> FatVolume<'d> {
         text
     }
 
-    fn read_dir_sectors(&mut self, lba: u64, sectors: u64, entries: &mut Vec<FatDirEntry>) -> Result<(), FatError> {
+    fn read_dir_sectors(
+        &mut self, lba: u64, sectors: u64, entries: &mut Vec<FatDirEntry>, scan: &mut DirectoryScan,
+    ) -> Result<(), FatError> {
+        if scan.finished {
+            return Ok(());
+        }
         for index in 0..sectors {
-            let mut sector = vec![0u8; SECTOR];
+            let mut sector = [0u8; SECTOR];
             self.read_sector(lba + index, &mut sector)?;
-            let mut lfn_slots: Vec<[u8; 32]> = Vec::new();
             let mut offset = 0;
             while offset + 32 <= SECTOR {
                 let raw: [u8; 32] = sector[offset..offset + 32].try_into().unwrap();
                 let Some((skip, name, size, cluster)) = Self::parse_entry(&raw) else {
+                    scan.finished = true;
                     return Ok(()); // end-of-directory marker
                 };
                 if raw[11] & ATTR_LFN == ATTR_LFN {
-                    lfn_slots.push(raw);
+                    if scan.lfn.len() == MAX_LFN_SLOTS {
+                        scan.overflow = true;
+                    } else if !scan.overflow {
+                        scan.lfn.push(raw);
+                    }
                 } else if !skip {
-                    let name = if lfn_slots.is_empty() {
+                    let name = if scan.lfn.is_empty() || scan.overflow {
                         name
                     } else {
-                        let decoded = Self::decode_lfn(&lfn_slots);
-                        lfn_slots.clear();
+                        let decoded = Self::decode_lfn(&scan.lfn);
                         if decoded.is_empty() { name } else { decoded }
                     };
+                    scan.lfn.clear();
+                    scan.overflow = false;
                     entries.push(FatDirEntry {
                         name,
                         is_dir: raw[11] & ATTR_DIRECTORY != 0,
@@ -341,7 +361,8 @@ impl<'d> FatVolume<'d> {
                         first_cluster: cluster,
                     });
                 } else {
-                    lfn_slots.clear();
+                    scan.lfn.clear();
+                    scan.overflow = false;
                 }
                 offset += 32;
             }
@@ -352,14 +373,15 @@ impl<'d> FatVolume<'d> {
     /// List a directory by absolute path (`/`-separated; `/` is the root).
     pub fn list_dir(&mut self, path: &str) -> Result<Vec<FatDirEntry>, FatError> {
         let mut entries = Vec::new();
+        let mut scan = DirectoryScan::default();
         if self.kind == FatKind::Fat32 {
             let root = self.root_cluster;
             self.for_each_cluster(root, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries)
+                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
             })?;
         } else {
             let sectors = (self.root_entries * 32 + SECTOR - 1) / SECTOR;
-            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries)?;
+            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries, &mut scan)?;
         }
         for component in path.split('/').filter(|c| !c.is_empty()) {
             let target = component.to_ascii_lowercase();
@@ -371,11 +393,12 @@ impl<'d> FatVolume<'d> {
             };
             let cluster = found.first_cluster;
             entries.clear();
+            scan = DirectoryScan::default();
             if cluster == 0 {
                 return Ok(entries);
             }
             self.for_each_cluster(cluster, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries)
+                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
             })?;
         }
         Ok(entries)

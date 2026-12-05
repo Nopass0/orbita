@@ -42,3 +42,26 @@ cargo run --release --locked -p orbita-build -- pack-all
 [QEMU smoke](../.github/workflows/ci.yml), после чего проверяются
 автозапуски, коды возврата и чтение файла, записанного приложением.
 Текущие детали: [ABI и приложения](abi-and-apps.md).
+
+
+### Пакеты в FAT-образе
+
+Каталог `/pkg` в образе доставки может занимать несколько кластеров.
+Длинные имена читаются целиком и тогда, когда запись пересекает границу
+сектора или кластера. Проверка на хосте открывает 24 пакета по имени и
+сверяет все байты. Для гостевой проверки есть отдельный образ с
+четырьмя обычными Rust-пакетами и доверенными C/C++-фикстурами.
+Сценарий проверяет распознавание шести имён, выход всех программ из
+ring 3, точные байты C/C++ и первый программный кадр.
+
+```bash
+cargo +nightly kernel --locked
+cargo +nightly run --release --locked -p orbita-build -- pack-all --mixed-smoke
+ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh \
+  target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+  target/orbita-mixed-smoke-pkg.img \
+  /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd target/mixed-guest
+```
+
+Обычный `pack-all` не включает тестовые порты. Этот прогон проверяет
+FAT-образ в QEMU, а не физический накопитель или сборку внутри Orbita.
