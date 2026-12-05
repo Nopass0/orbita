@@ -20,6 +20,7 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const BOOT_LOG_LIMIT: u64 = 2 * MIB;
 const EFI: &str = "target/x86_64-orbita-uefi/release/orbita-kernel.efi";
 const PKG: &str = "target/orbita-pkg.img";
+const QEMU_TEMP: &str = "qemu-temp";
 static SESSION_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Reserves a uniquely owned temporary directory; never reuses an existing one.
@@ -195,7 +196,13 @@ fn build(root: &Path) -> Result<(), String> {
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
 fn command(root: &Path, session: &Path, plan: VmPlan, smoke: bool) -> Command {
     let mut child = Command::new(executable(root));
-    child.current_dir(session);
+    let paths = session.join(QEMU_TEMP);
+    // The whole directory belongs to Session and is reclaimed after Emulator
+    // has waited for the child. Never sweep the parent's shared TEMP directory.
+    child.current_dir(session)
+        .env("TMP", &paths)
+        .env("TEMP", &paths)
+        .env("TMPDIR", &paths);
     if let Some(data) = env::var_os("QEMU_DATA") {
         child.arg("-L").arg(root.join(data));
     }
@@ -310,6 +317,8 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
     if build_first {
         build(&root)?;
     }
+    fs::create_dir(temp.0.join(QEMU_TEMP))
+        .map_err(|error| format!("could not create QEMU temporary directory: {error}"))?;
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
     stage_file(&root.join(EFI), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
@@ -374,6 +383,11 @@ mod tests {
             assert!(args.windows(2).any(|w| w == pair));
         }
         assert_eq!(c.get_current_dir(), Some(session.as_path()));
+        let scratch = session.join(QEMU_TEMP);
+        for key in ["TMP", "TEMP", "TMPDIR"] {
+            let value = c.get_envs().find_map(|(k,v)| (k == key).then_some(v).flatten());
+            assert_eq!(value, Some(scratch.as_os_str()));
+        }
         let drives: Vec<_> = args
             .windows(2)
             .filter(|w| w[0] == "-drive")
@@ -383,6 +397,22 @@ mod tests {
         assert!(drives.iter().any(|s| s.starts_with("file=disk.img,")));
         assert!(drives.iter().any(|s| s.starts_with("file=packages.img,")));
         assert!(drives.iter().all(|s| !s.contains("with spaces")));
+    }
+
+    #[test]
+    fn dropping_session_reclaims_child_temp_only() {
+        let outer = Session::create().unwrap();
+        let marker = outer.0.join("host-temp-marker");
+        fs::write(&marker, b"leave me alone").unwrap();
+        let path = outer.0.join("inner-session");
+        fs::create_dir(&path).unwrap();
+        let private = Session(path.clone());
+        let scratch = private.0.join(QEMU_TEMP);
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("qemu-test-file"), b"temporary").unwrap();
+        drop(private);
+        assert!(!path.exists());
+        assert_eq!(fs::read(marker).unwrap(), b"leave me alone");
     }
 
     #[cfg(unix)]
