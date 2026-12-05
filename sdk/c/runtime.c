@@ -117,3 +117,18 @@ int orb_main(const void *unused_legacy_table) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     return code;
 }
+
+/* Entry points used by the native Rust standard library platform layer. */
+int64_t orb_std_write(const void *bytes, size_t len) {
+    if (len == 0) return 0;
+    return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
+}
+
+uint64_t orb_std_millis(void) {
+    return orb_call(8, 0, 0, 0, 0);
+}
+
+_Noreturn void orb_std_exit(int code) {
+    (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
+    __builtin_trap();
+}
