@@ -524,7 +524,7 @@ fn draw_monitor_contents(canvas: &mut GuiCanvas<'_>, rect: Rect, scene: &Desktop
         ),
         style,
     );
-    canvas.draw_text(Point::new(cards[1].x + 18, cards[1].y + 18), &alloc::format!("CPU\n{} logical", scene.logical_cpus), style);
+    canvas.draw_text(Point::new(cards[1].x + 18, cards[1].y + 18), &alloc::format!("CPU\n{} started", scene.logical_cpus), style);
     canvas.draw_text(
         Point::new(cards[2].x + 18, cards[2].y + 18),
         &alloc::format!(
@@ -566,7 +566,7 @@ fn draw_system_window(canvas: &mut GuiCanvas<'_>, rect: Rect, scene: &DesktopSce
     let mut style = TextStyle::monospace(theme.body_text);
     style.wrap = TextWrap::Character;
     let content = alloc::format!(
-        "Framebuffer\n{}x{}\n\nGPU\n{}\nbackend: {}\napi: {}\npresent: {}\nframes: {}\n\nCPU\n{} logical\n\nVolume\n{} total\n{} free\n\nFocus\n{}\nHover\n{}\n\nStatus\n{}",
+        "Framebuffer\n{}x{}\n\nGPU\n{}\nbackend: {}\napi: {}\npresent: {}\nframes: {}\n\nCPU\n{} started\n\nVolume\n{} total\n{} free\n\nFocus\n{}\nHover\n{}\n\nStatus\n{}",
         scene.framebuffer_width,
         scene.framebuffer_height,
         scene.gpu_identity,
