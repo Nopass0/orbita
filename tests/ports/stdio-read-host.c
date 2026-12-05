@@ -64,5 +64,29 @@ int main(void) {
     if (fgetc(f) != EOF || !feof(f) || ferror(f) || read_calls != 6) return 7;
     if (fgetc(f) != EOF || read_calls != 6) return 8;
     if (fclose(f) || close_calls != 1 || fd_open) return 9;
+    f = fopen("/abc", "r");
+    if (!f) return 10;
+    unsigned char line[4] = {82, 82, 82, 82};
+    char *out = (char *)line;
+    if (fgets(out, 1, f) != out || line[0] != 0 || line[1] != 82 ||
+        offset != 0 || read_calls != 6) return 11;
+    if (ungetc('Q', f) != 'Q' || ungetc('X', f) != EOF ||
+        fread(line, 2, 1, f) != 1 || line[0] != 'Q' || line[1] != 0 ||
+        offset != 1 || read_calls != 7) return 12;
+    next_fault = 1;
+    if (ungetc('\n', f) != '\n' || fgets(out, sizeof line, f) != out ||
+        line[0] != '\n' || line[1] != 0 || read_calls != 7 || !next_fault) return 13;
+    line[0] = 82;
+    if (fgets(out, sizeof line, f) != NULL || line[0] != 82 ||
+        !ferror(f) || feof(f) || errno != EIO || offset != 1) return 14;
+    if (fgets(out, 2, f) != out || line[0] != 1 || line[1] != 0 ||
+        !ferror(f) || feof(f) || errno != EIO) return 15;
+    if (ungetc('R', f) != 'R' || !ferror(f)) return 16;
+    clearerr(f);
+    if (ferror(f) || feof(f) || fgetc(f) != 'R' || offset != 2 ||
+        fgets(out, 0, f) != NULL || offset != 2 || errno != EINVAL) return 17;
+    if (ungetc('S', f) != 'S' || fclose(f) || close_calls != 2 || fd_open) return 18;
+    f = fopen("/abc", "rb");
+    if (!f || fgetc(f) != 0 || fclose(f) || fd_open) return 19;
     return 0;
 }

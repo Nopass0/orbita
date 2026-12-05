@@ -113,6 +113,9 @@ extern "C" int orb_app_main(void) {
         const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
             "cpp-sdk stdio: binary streams, EOF, errors and slot reuse");
         if (stream_check != 0) return stream_check;
+        const int line_check = orb_test_stream_lines(stdio_path, sizeof stdio_path - 1,
+            "cpp-sdk stdio: bounded lines, pushback and unchanged file");
+        if (line_check != 0) return line_check;
         const int fd_check = check_descriptor_isolation(path, sizeof path - 1, byte);
         if (fd_check != 0) return fd_check;
     }
