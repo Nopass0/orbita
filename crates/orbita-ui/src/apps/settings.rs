@@ -11,7 +11,7 @@ use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::Paint;
 use crate::icons::Icon;
 use crate::math;
-use crate::shell::{Notice, Status, Wallpaper, status_color, wallpaper};
+use crate::shell::{Notice, Status, WIFI_LABEL, Wallpaper, status_color, wallpaper};
 use crate::tokens::{AccentChoice, ThemeMode, noise, radius, text};
 use crate::ui::{ButtonKind, ButtonSize, CursorKind, TextEdit, Ui, id2};
 
@@ -33,9 +33,6 @@ pub enum Section {
     /// О системе.
     About,
 }
-
-// Use the ASCII hyphen, which the bundled UI font actually draws.
-const WIFI_LABEL: &str = "Wi-Fi";
 
 impl Section {
     const ALL: [Section; 7] = [
