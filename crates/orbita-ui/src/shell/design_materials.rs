@@ -3,7 +3,7 @@
 use alloc::{format, string::String, vec::Vec};
 use crate::apps::AppKind;
 use crate::color::Color;
-use crate::design::{MAX_DOCUMENT, Material, Sources, WindowDesign, WindowStyle};
+use crate::design::{Region, MAX_DOCUMENT, Material, Sources, WindowDesign, WindowStyle};
 use crate::geom::{Radii, Rect};
 use crate::gfx::{Paint, Shadow};
 use crate::system::SystemPort;
@@ -72,15 +72,18 @@ struct Spec {
     backup: &'static str,
     actions: [&'static str; 2],
     sidebar: bool,
+    action_regions: [Region; 2],
 }
 
 const FILES_SPEC: Spec = Spec {
     defaults: FILES, paths: FILES_PATHS, backup: "/etc/orbita/ui/files.ods",
     actions: ["window.close", "files.up"], sidebar: true,
+    action_regions: [Region::Titlebar, Region::Sidebar],
 };
 const CALC_SPEC: Spec = Spec {
     defaults: CALC, paths: CALC_PATHS, backup: "/etc/orbita/ui/calculator.ods",
     actions: ["window.close", "calculator.clear"], sidebar: false,
+    action_regions: [Region::Titlebar, Region::Content],
 };
 
 impl Spec {
@@ -89,6 +92,11 @@ impl Spec {
             .map_err(|e| format!("Неверное оформление: {e:?}"))?;
         if next.style(false).sidebar.is_some() != self.sidebar {
             return Err(String::from("Оформление не соответствует структуре встроенного окна"));
+        }
+        for (index, expected) in self.action_regions.into_iter().enumerate() {
+            if next.action_region(index as u16).is_some_and(|actual| actual != expected) {
+                return Err(String::from("Кнопка оформления находится не в своей области"));
+            }
         }
         Ok(next)
     }
@@ -178,6 +186,14 @@ impl StockDesigns {
         }
     }
 
+    /// Returns whether the current Calculator layout declares the Clear button.
+    ///
+    /// The built-in keypad remains usable if no validated design is available.
+    pub(super) fn calculator_clear_button(&self) -> bool {
+        self.calculator.current.as_ref()
+            .is_none_or(|design| design.action_region(1) == Some(Region::Content))
+    }
+
     pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
         let design = match kind {
             AppKind::Files => self.files.current.as_ref(),
@@ -251,6 +267,52 @@ mod tests {
             for region in [files, titlebar, content, calc] {
                 assert!(!frame.instances.iter().any(|i| i.rect == coords(region) && i.params[0] == Kind::Backdrop as u32 as f32));
             }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn saved_layout_owns_the_calculator_clear_mouse_target() {
+        use crate::input::{Key, KeyEvent, Modifiers, MouseButtons};
+        use crate::geom::Vec2;
+
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        let mut desktop = Desktop::new(sys);
+        desktop.settings.look.animations = false;
+        desktop.open(AppKind::Calculator, None);
+        let window = desktop.windows[0].rect;
+        let (_, body) = window.split_top(super::super::WINDOW_BAR_H);
+        let content = body.inset(12.0);
+        let header = (content.h * 0.24).clamp(60.0, 88.0);
+        let mouse = Some(Vec2::new(content.x + 24.0, content.y + header + 24.0));
+        let mut time = 20.0;
+        let mut draw = |desktop: &mut Desktop, keys, text, buttons| {
+            time += 0.25;
+            desktop.frame(&FrameInput {
+                width: 1280, height: 800, scale: 1.0, time, mouse, keys,
+                text: String::from(text), buttons: MouseButtons(buttons), ..Default::default()
+            });
+        };
+        let save = |desktop: &mut Desktop, html: &str| {
+            desktop.sys.write_file(CALC_PATHS[0], html.as_bytes()).unwrap();
+            desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut())
+        };
+        let key = |key, ctrl| KeyEvent { key, down: true, mods: Modifiers { ctrl, ..Default::default() } };
+        for visible in [false, true] {
+            let html = if visible { String::from(CALC.html) }
+                else { CALC.html.replace(r#"<button data-action="calculator.clear"></button>"#, "") };
+            save(&mut desktop, &html).unwrap();
+            let misplaced = html.replace(r#"<main id="content">"#, r#"<main id="content"><button data-action="window.close"></button>"#)
+                .replace(r#"<header id="titlebar"><button data-action="window.close"></button></header>"#, r#"<header id="titlebar"></header>"#);
+            assert!(save(&mut desktop, &misplaced).is_err());
+            assert_eq!(desktop.stock_designs.calculator_clear_button(), visible);
+            draw(&mut desktop, alloc::vec![key(Key::Escape, false)], "", 0);
+            draw(&mut desktop, alloc::vec![], "7", 0);
+            draw(&mut desktop, alloc::vec![], "", MouseButtons::LEFT);
+            draw(&mut desktop, alloc::vec![], "", 0);
+            draw(&mut desktop, alloc::vec![key(Key::Char('c'), true)], "", 0);
+            assert_eq!(desktop.ui.clipboard.text(), if visible { "" } else { "7" });
         }
     }
 

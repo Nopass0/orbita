@@ -44,11 +44,22 @@ pub struct WindowStyle {
     pub content: Material,
 }
 
+/// A region in which a design can declare a registered button.
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum Region {
+    /// Window titlebar.
+    Titlebar,
+    /// Optional navigation surface.
+    Sidebar,
+    /// Main application body.
+    Content,
+}
+
 /// A validated layout and its immutable, pre-resolved styles.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WindowDesign {
     styles: [WindowStyle; 2],
-    actions: [Option<u16>; MAX_ACTIONS],
+    actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
 /// Compiler inputs. Sources are local text; network and script syntax aren't supported.
@@ -94,7 +105,24 @@ impl WindowDesign {
     /// Resolves a declared button's ordinal to the caller's action index.
     /// Returns `None` for absent buttons and out-of-range ordinals.
     pub fn action(&self, ordinal: usize) -> Option<u16> {
-        self.actions.get(ordinal).copied().flatten()
+        self.actions.get(ordinal).copied().flatten().map(|(index, _)| index)
+    }
+
+    /// Finds the declared button region for a registered action index.
+    ///
+    /// `index: u16` is the action's position in the caller's registration
+    /// list. Returns `Some(region)` for a declared button, or `None` if the
+    /// design does not declare it. This lookup does not execute the action.
+    ///
+    /// ```
+    /// use orbita_ui::design::{Region, Sources, WindowDesign};
+    /// let html = r#"<section data-orbita-design="1"><header id="titlebar"></header><main id="content"><button data-action="clear"></button></main></section>"#;
+    /// let css = "#titlebar { background-color: #1f1f1f; } #content { background-color: #1f1f1f; }";
+    /// let design = WindowDesign::compile(Sources { html, dark_css: css, light_css: css }, &["clear"]).unwrap();
+    /// assert_eq!(design.action_region(0), Some(Region::Content));
+    /// ```
+    pub fn action_region(&self, index: u16) -> Option<Region> {
+        self.actions.iter().flatten().find_map(|&(id, region)| (id == index).then_some(region))
     }
 
     /// Compiles a replacement outside frame rendering. On failure returns

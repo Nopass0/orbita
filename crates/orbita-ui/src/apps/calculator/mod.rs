@@ -30,6 +30,13 @@ impl CalculatorApp {
     /// commands are accepted only while focused and no popup owns input.
     /// Example: Enter in the focused window submits the current expression.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.ui_with_design(cx, body, true);
+    }
+
+    /// Renders the keypad; `clear_button: bool` controls the fixed Clear slot.
+    /// Keyboard clearing still uses the normal calculator input path.
+    /// For example, a layout without a Clear action passes `false`.
+    pub(crate) fn ui_with_design(&mut self, cx: &mut AppCx, body: Rect, clear_button: bool) {
         let scope = cx.id("calculator");
         let ui = &mut cx.ui;
         if cx.focused && !ui.keys_taken && ui.popup.is_none() {
@@ -104,6 +111,9 @@ impl CalculatorApp {
         let w = (keypad.w - 3.0 * gap) / 4.0;
         let h = (keypad.h - 4.0 * gap) / 5.0;
         for (i, &key) in KEYS.iter().enumerate() {
+            if key == "C" && !clear_button {
+                continue;
+            }
             let r = Rect::new(keypad.x + (i % 4) as f32 * (w + gap),
                 keypad.y + (i / 4) as f32 * (h + gap), w, h);
             let kind = if key == "=" { ButtonKind::Primary } else { ButtonKind::Neutral };

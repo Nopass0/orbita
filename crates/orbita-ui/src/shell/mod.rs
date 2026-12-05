@@ -793,7 +793,10 @@ impl Desktop {
             if let Some(e) = extra {
                 windows[idx].app.title_bar(&mut cx, e);
             }
-            windows[idx].app.ui(&mut cx, body);
+            match &mut windows[idx].app {
+                App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button()),
+                app => app.ui(&mut cx, body),
+            }
         }
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {

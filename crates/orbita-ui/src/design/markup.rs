@@ -1,9 +1,9 @@
 //! Constrained, non-executable markup decoder for the pilot window format.
-use super::{DesignError, MAX_ACTIONS};
+use super::{DesignError, MAX_ACTIONS, Region};
 
 pub(super) struct Layout {
     pub sidebar: bool,
-    pub actions: [Option<u16>; MAX_ACTIONS],
+    pub actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
 fn strip_tag<'a>(tail: &mut &'a str) -> Result<&'a str, DesignError> {
@@ -23,10 +23,10 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     let mut surfaces = 0u8;
     loop {
         let region = strip_tag(&mut tail)?;
-        let (bit, close) = match region {
-            r#"header id="titlebar""# => (1, "/header"),
-            r#"nav id="sidebar""# => (2, "/nav"),
-            r#"main id="content""# => (4, "/main"),
+        let (bit, close, region) = match region {
+            r#"header id="titlebar""# => (1, "/header", Region::Titlebar),
+            r#"nav id="sidebar""# => (2, "/nav", Region::Sidebar),
+            r#"main id="content""# => (4, "/main", Region::Content),
             "/section" if tail.trim().is_empty() => break,
             _ => return Err(Markup),
         };
@@ -46,13 +46,13 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
             }
             let mut matches = names.iter().enumerate().filter(|(_, name)| **name == action);
             let i = matches.next().and_then(|(i, _)| u16::try_from(i).ok()).ok_or(Action)?;
-            if matches.next().is_some() || count == MAX_ACTIONS || actions.contains(&Some(i)) {
+            if matches.next().is_some() || count == MAX_ACTIONS || actions.iter().flatten().any(|&(id, _)| id == i) {
                 return Err(Action);
             }
             if strip_tag(&mut tail)? != "/button" {
                 return Err(Markup);
             }
-            actions[count] = Some(i);
+            actions[count] = Some((i, region));
             count += 1;
         }
     }
