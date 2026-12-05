@@ -1,0 +1,69 @@
+name: Windows app packaging
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-pack.yml'
+      - 'apps/**'
+      - 'crates/orbita-build/**'
+      - 'crates/orbita-abi/**'
+      - 'crates/orbita-sdk/**'
+      - 'scripts/build-std-app.py'
+      - 'sdk/**'
+      - 'targets/**'
+      - 'rust-toolchain.toml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-pack.yml'
+      - 'apps/**'
+      - 'crates/orbita-build/**'
+      - 'crates/orbita-abi/**'
+      - 'crates/orbita-sdk/**'
+      - 'scripts/build-std-app.py'
+      - 'sdk/**'
+      - 'targets/**'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Windows pack-all (Python 3 and Clang)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src
+          targets: x86_64-unknown-none
+      - name: Verify Python selection policy
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p orbita-build --bin orbita-build python_host::tests
+      - name: Build packages with the installed Python launcher
+        run: |
+          Remove-Item Env:PYTHON -ErrorAction SilentlyContinue
+          py -0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          py -3 --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction Stop).Source
+          cargo run --release --locked -p orbita-build -- pack-all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in @('target/orbita-pkg/calculator.orbpkg', 'target/orbita-pkg.img')) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing package output: $file" }
+          }
+      - name: Accept a Python executable path with spaces
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'Orbita test Python'
+          py -3 -m venv --without-pip $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHON = Join-Path $venv 'Scripts/python.exe'
+          $env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction Stop).Source
+          cargo run --release --locked -p orbita-build -- pack-std apps/calculator calculator
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

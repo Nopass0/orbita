@@ -1,0 +1,44 @@
+mod postcard_probe;
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::time::Instant;
+
+fn main() -> io::Result<()> {
+    unsafe extern "C" {
+        fn strtol(input: *const std::ffi::c_char, end: *mut *mut std::ffi::c_char, base: i32) -> std::ffi::c_long;
+    }
+    // The C SDK and Rust packages link the same integer conversion code.
+    assert_eq!(unsafe { strtol(c"-2a".as_ptr(), std::ptr::null_mut(), 16) }, -42);
+    let start = Instant::now();
+    let text = serde_json::to_vec(&vec!["Orbita", "привет", "Rust"])?;
+    let path = "/home/upstream-std.json";
+    fs::write(path, &text)?;
+    assert!(fs::exists("/")?);
+    assert!(std::path::Path::new("/home").try_exists()?);
+    assert!(fs::exists(path)?);
+    assert!(std::path::Path::new(path).exists());
+    assert!(!std::path::Path::new("/missing-std-fixture").exists());
+    assert!(!fs::exists("/missing-std-fixture")?);
+    assert!(!fs::exists("")?);
+    let mut file = File::open(path)?;
+    assert_eq!(file.seek(SeekFrom::End(-1))?, text.len() as u64 - 1);
+    assert!(file.seek(SeekFrom::Current(i64::MIN)).is_err());
+    assert_eq!(file.stream_position()?, text.len() as u64 - 1);
+    file.rewind()?;
+    let mut prefix = [0; 2];
+    file.read_exact(&mut prefix)?;
+    let mut bytes = prefix.to_vec();
+    file.read_to_end(&mut bytes)?;
+    assert_eq!(bytes, text);
+    let names: Vec<String> = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let index: HashMap<_, _> = names.into_iter().enumerate().map(|(i,s)| (s,i)).collect();
+    assert_eq!(index["привет"], 1);
+    assert_eq!(File::open("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
+    for _ in 0..300 { assert_eq!(vec![37; 4096][4095], 37); }
+    println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
+    postcard_probe::verify();
+    println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
+    Ok(())
+}

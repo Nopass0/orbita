@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Boot a trusted compiled fixture with fresh local files; never reuse a disk.
 set -euo pipefail
-if [[ $# != 5 && ( $# != 6 || $6 != --serde ) ]]; then
-  echo 'Usage: smoke.sh FIXTURE_ELF MAIN_EFI OVMF_CODE OVMF_VARS NEW_PROOF_DIRECTORY [--serde]' >&2
+if [[ $# != 5 ]]; then
+  echo 'Usage: smoke.sh FIXTURE_ELF MAIN_EFI OVMF_CODE OVMF_VARS NEW_PROOF_DIRECTORY' >&2
   exit 2
 fi
 elf="$(realpath "$1")"; kernel="$(realpath "$2")"
@@ -38,9 +38,8 @@ cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
 trap cleanup EXIT
 for _ in {1..96}; do
   if [[ -f serial.log ]] && grep -Fq 'Orbita OS: autorun3 std-probe exit=37 ring3' serial.log; then
-    python3 - "${6:-}" <<'PY'
+    python3 - <<'PY'
 from pathlib import Path
-from sys import argv
 
 data = Path("serial.log").read_bytes().replace(b"\r\n", b"\n")
 start = data.index(b"Orbita OS: autorun std-probe exit=37")
@@ -51,9 +50,6 @@ for line in [
     b"[app] std-probe stderr shared",
 ]:
     assert native.count(line) == 1, f"missing or duplicated ring-3 record: {line!r}"
-if argv[1] == "--serde":
-    assert native.count(b"[app] std-probe serde: std HashMap, exact UTF-8 round trip and rejected truncation") == 1
-    print("Verified Serde std-only HashMap round trip in ring 3")
 print("Exact std stdout and shared stderr records, no silent stdin, exit=37 ring3")
 PY
     sha256sum -c sources.sha

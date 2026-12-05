@@ -842,6 +842,23 @@ impl SoftRenderer {
                 draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none, &mut self.stroke_scratch);
             }
         }
+        self.build_blur();
+    }
+
+    /// Seed the static batch for the exact cache key and framebuffer dimensions.
+    /// A later theme or size change follows the regular cache rebuild path.
+    pub fn seed_static_cache(&mut self, key: u32, pixels: Vec<u32>) {
+        if self.width == 0 || self.height == 0 || pixels.len() != self.width as usize * self.height as usize {
+            return;
+        }
+        self.cache = pixels;
+        self.cache_key = key;
+        self.build_blur();
+        self.force_full = true;
+    }
+
+    fn build_blur(&mut self) {
+        let (w, h) = (self.width, self.height);
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
         // (≈ гауссиан σ≈20px на исходном разрешении).
         let bw = (w / BLUR_DOWN).max(1);
@@ -1176,6 +1193,41 @@ fn draw_instance(
         }
         return;
     }
+    if kind == Kind::Rect as u32 {
+        if let Some(core) = flat_rect_core(inst, area) {
+            let draw_edge = |x, y, right, bottom, target: &mut [u32]| {
+                let band = Rect::new(x, y, right - x, bottom - y);
+                if !band.is_empty() {
+                    draw_sampled(inst, segs, atlas, band, target, stride, backdrop);
+                }
+            };
+            draw_edge(area.x, area.y, area.right(), core.y, target);
+            draw_edge(area.x, core.bottom(), area.right(), area.bottom(), target);
+            draw_edge(area.x, core.y, core.x, core.bottom(), target);
+            draw_edge(core.right(), core.y, area.right(), core.bottom(), target);
+            draw_rect_core(inst, core, target, stride);
+            return;
+        }
+    }
+    draw_sampled(inst, segs, atlas, area, target, stride, backdrop);
+}
+
+/// Rasterize `inst` with the original shader, clipping and blending for
+/// each pixel in integer `area`. `segs`, `atlas` and `backdrop` are the
+/// shader inputs; `target` is the opaque destination with the given `stride`.
+fn draw_sampled(
+    inst: &Instance,
+    segs: &[[f32; 4]],
+    atlas: &Atlas,
+    area: Rect,
+    target: &mut [u32],
+    stride: usize,
+    backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+) {
+    let x0 = area.x as usize;
+    let x1 = area.right() as usize;
+    let y0 = area.y as usize;
+    let y1 = area.bottom() as usize;
     for y in y0..y1 {
         let py = y as f32 + 0.5;
         let row = y * stride;
@@ -1191,6 +1243,71 @@ fn draw_instance(
             }
             let dst = unpack(target[row + x]);
             target[row + x] = pack(src.over(dst));
+        }
+    }
+}
+
+/// Return an integer subregion of `area` where a rectangle `inst` has
+/// exactly unit shape/clip coverage and no visible border contribution.
+/// The inset of each shape is conservative: both SDF coordinates stay
+/// inside the straight edges, beyond the active corner radius, border
+/// width and antialiasing margin. Fall back for unbounded or unusual
+/// geometry, highlights, or when the remaining core is too small.
+fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    let bounded = |v: f32| math::abs(v) <= 65_536.0;
+    if inst.extra[3] != 0.0
+        || !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
+        || !inst.radii.iter().chain([&inst.extra[0], &inst.params[1]]).copied().all(|v| bounded(v) && v >= 0.0)
+        || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v))
+    {
+        return None;
+    }
+    let [x, y, w, h] = inst.rect;
+    let [cx0, cy0, cx1, cy1] = inst.clip;
+    let r = inst.radii.iter().copied().fold(0.0, math::max);
+    let inset = r + inst.params[1] + 2.0;
+    let clip_inset = inst.extra[0] + 2.0;
+    let left = math::ceil(math::max(area.x, math::max(x + inset, cx0 + clip_inset)));
+    let top = math::ceil(math::max(area.y, math::max(y + inset, cy0 + clip_inset)));
+    let right = math::floor(math::min(area.right(), math::min(x + w - inset, cx1 - clip_inset)));
+    let bottom = math::floor(math::min(area.bottom(), math::min(y + h - inset, cy1 - clip_inset)));
+    (right - left >= 8.0 && bottom - top >= 8.0)
+        .then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+/// Blend just the paint of `inst` over its proven-opaque-coverage integer
+/// `core`. Write rows to `target` with the given `stride`. Shape, clip and
+/// border SDF evaluations are unnecessary here, not on the edge bands.
+fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize) {
+    let x0 = core.x as usize;
+    let x1 = core.right() as usize;
+    let y0 = core.y as usize;
+    let y1 = core.bottom() as usize;
+    if inst.grad0[0] as u32 == 0 {
+        let src = Px::premul(inst.color0);
+        if src.a <= 0.0005 {
+            return;
+        }
+        for y in y0..y1 {
+            let row = &mut target[y * stride + x0..y * stride + x1];
+            if src.a == 1.0 {
+                row.fill(pack(src));
+            } else {
+                for dst in row {
+                    *dst = pack(src.over(unpack(*dst)));
+                }
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = paint_at(inst, x as f32 + 0.5, py);
+                if src.a <= 0.0005 {
+                    continue;
+                }
+                *dst = pack(src.over(unpack(*dst)));
+            }
         }
     }
 }
@@ -1369,6 +1486,23 @@ mod tests {
     }
 
     #[test]
+    fn seeded_wallpaper_is_replaced_when_the_scene_key_changes() {
+        let mut painter = crate::gfx::Painter::new();
+        let mut renderer = SoftRenderer::new(16, 16);
+        renderer.seed_static_cache(1, vec![0xff0000ff; 256]);
+        let mut output = vec![0; 256];
+        for (key, expected) in [(1, 0xff0000ff), (2, 0xffff0000)] {
+            painter.begin_frame(16, 16, 1.0, crate::Color::BLACK);
+            painter.begin_cached(key);
+            painter.rect(painter.screen, 0.0, crate::gfx::Paint::Solid(crate::Color::rgb_hex(0xff0000)));
+            painter.end_cached();
+            painter.end_frame();
+            renderer.render(painter.frame(), &painter.fonts.atlas, &mut output, 16);
+            assert!(output.iter().chain(&renderer.blur).all(|pixel| *pixel == expected));
+        }
+    }
+
+    #[test]
     fn path_hash_includes_segments_after_the_eighth() {
         let mut inst = Instance::default();
         inst.params[0] = Kind::Path as u32 as f32;
@@ -1378,6 +1512,69 @@ mod tests {
         let mut b = a;
         b[8] = [1.0, 2.0, 3.0, 5.0];
         assert_ne!(inst_hash(&inst, &a), inst_hash(&inst, &b));
+    }
+
+    #[test]
+    fn rect_core_matches_generic_for_clipped_bordered_flat_and_gradient_layers() {
+        let p = Painter::new();
+        let atlas = &p.fonts.atlas;
+        let stride = 97;
+        let area = Rect::new(3.0, 2.0, 87.0, 64.0);
+        let original: Vec<u32> = (0..stride * 71)
+            .map(|i| 0x1200_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff))
+            .collect();
+        for rect in [[0.25, 1.75, 94.5, 69.75], [-20.0, -7.25, 111.75, 71.25]] {
+            for radii in [[0.0; 4], [3.25, 6.5, 1.5, 5.75], [8.0; 4]] {
+                for (clip_r, border_w) in [(0.0, 0.0), (0.0, 3.25), (5.75, 0.0), (5.75, 2.5)] {
+                    for gradient in [0.0, 1.0, 2.0] {
+                        for alpha in [0.0005, 0.2, 1.0] {
+                            let inst = Instance {
+                                rect, radii,
+                                clip: [7.25, 5.75, 88.75, 60.25],
+                                extra: [clip_r, 0.0, 0.0, 0.0],
+                                params: [Kind::Rect as u32 as f32, border_w, 0.0, 0.0],
+                                grad0: [gradient, 4.25, 11.75, 0.4],
+                                grad1: [89.75, 61.25, 0.95, 0.0],
+                                color0: [0.19, 0.43, 0.71, alpha],
+                                color1: [0.0, 0.1, 0.8, alpha * 0.65],
+                                color2: [0.7, 0.45, 0.2, alpha],
+                                border: [0.77, 0.33, 0.95, 0.37],
+                                ..Default::default()
+                            };
+                            let core = flat_rect_core(&inst, area).expect("candidate uses core");
+                            assert!(core.w * core.h >= 600.0);
+                            let mut want = original.clone();
+                            let mut have = original.clone();
+                            let bg = |_, _| Px::default();
+                            draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
+                            draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
+                            assert_eq!(want, have, "{rect:?} {radii:?} {clip_r} {border_w} {gradient} {alpha}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rect_core_rejects_small_malformed_or_highlight_shapes() {
+        let area = Rect::new(0.0, 0.0, 60.0, 50.0);
+        let mut inst = Instance {
+            rect: [0.25, 0.0, 60.0, 50.0],
+            clip: [0.0, 0.0, 60.0, 50.0],
+            ..Default::default()
+        };
+        assert!(flat_rect_core(&inst, area).is_some());
+        inst.extra[3] = 1.0;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.extra[3] = 0.0;
+        inst.radii[0] = f32::NAN;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.radii[0] = 40.0;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.radii[0] = 0.0;
+        inst.rect[0] = 1e12;
+        assert!(flat_rect_core(&inst, area).is_none());
     }
 
     #[test]
