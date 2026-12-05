@@ -7,9 +7,9 @@
 | Путь | Сборка | Упаковка | Запуск в Orbita |
 |---|---|---|---|
 | Rust `no_std` + Orbita SDK, x86-64 | `cargo` (x86_64-unknown-none), существующие примеры | `orbita-build pack-all` → ORBEXEC/.orbpkg + FAT-образ | В QEMU проверены `hello`, `sysinfo` и [Serde + Postcard](rust-crate-ports.md), включая ring 3. |
-| [C под ABI Orbita](ports-c.md), x86-64 | GCC/ELF на хосте, freestanding C11: `<string.h>`, `<ctype.h>` и целочисленные преобразования и арифметика, `qsort` и `bsearch` из `<stdlib.h>` (локаль C), без полной libc | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, строковые функции, errno и exit 23. |
-| [Rust `std`, эксперимент x86-64](../tools/rust-std-experiment/README.md) | Обычный Cargo-проект с `fn main()`, целевой sysroot собирается на хосте из закреплённого `rust-src` | Проверочный упаковщик создаёт нативный ORBEXEC в FAT-образе | QEMU ring 3: UTF-8 вывод, `String`/`Vec` и exit 37. `std::fs`, потоки, сеть и сборка в госте не подтверждены. |
-| C++17 freestanding, x86-64 | GCC/G++ на хосте, один исходник и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | Отдельная проверка QEMU: шаблон, файлы по ABI, целочисленная арифметика SDK и exit 27 в ring 3. Нативный компилятор не подтверждён. |
+| [C под ABI Orbita](ports-c.md), x86-64 | GCC или Clang с целью ELF на хосте, freestanding C11; часть `<string.h>`, `<ctype.h>`, `<stdlib.h>` и читающего `<stdio.h>` | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, дескрипторы и читающий stdio, арифметика, errno и exit 23. Не полная libc. |
+| [Rust `std`, x86-64](rust-std.md) | Обычный Cargo-проект с `fn main()`, настоящая `libstd` из закреплённого `rust-src` на хосте | `orbita-build pack-std` → ORBEXEC/.orbpkg; отдельный FAT-образ `pack-all --std-smoke` | QEMU ring 3: UTF-8, коллекции, JSON, чтение и Seek, целофайловая запись и ошибки; ограниченный файловый и временной API. Потоки, сеть и сборка внутри гостя не подтверждены. |
+| C++17 freestanding, x86-64 | C++17/ELF на хосте и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | QEMU ring 3: шаблоны, файлы, читающий stdio и exit 27. Компилятор внутри Orbita не подтверждён. |
 | Zig | Целевой профиль и линковка под ABI Orbita | Общий упаковщик | Не подтверждено. |
 | Go | Целевой рантайм: системные вызовы, потоки, память, таймеры и сеть | Общий упаковщик для результата | Не подтверждено. |
 | Java/JVM | Отдельно порт JVM и компиляция/запуск Java-приложения | JVM и приложения учитываются раздельно | Не подтверждено. |
@@ -19,7 +19,7 @@
 | WebAssembly и другие | Согласованный runtime/ABI; добавлять новые backend’ы по проверяемому профилю | Общий манифест версий, ресурсов и зависимостей | Не подтверждено. |
 | Готовые Linux / Windows программы | Не являются входом текущего сборщика | Linux syscall ABI и Windows PE/Win32 — разные проекты | Не поддерживаются текущим путём ORBEXEC. |
 
-Текущие подтверждённые пути Rust и freestanding C используют кросс-сборку. Нативную
+Подтверждённые пути Rust, C и C++ используют кросс-сборку. Нативную
 сборку внутри Orbita пока не считать готовой ни для одного языка.
 Чтобы отметить её в матрице, в чистом госте собрать исходники своим
 SDK и тулчейном без хостовой компиляции, упаковать результат, запустить

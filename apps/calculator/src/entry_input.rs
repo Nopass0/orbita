@@ -4,7 +4,7 @@ use calculator::{
     CalcError,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
-use orbita_sdk::sys::fs::{self, FsError};
+use std::{fs::File, io::{ErrorKind, Read}};
 
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
@@ -15,41 +15,35 @@ const PATH: &str = "/home/calculator.txt";
 ///
 /// For example, a file containing `9*8+7` yields `calculator: 79` and status 0.
 pub(super) fn from_file() -> Option<i32> {
-    let mut bytes = [0u8; EXPRESSION_CAPACITY];
-    let length = match fs::read_into(PATH, &mut bytes) {
-        Ok(length) => length,
-        Err(FsError::NotFound) => return None,
-        Err(FsError::BufferTooSmall) => {
-            orbita_sdk::println!("calculator: expression must fit in 128 bytes");
+    let mut bytes = Vec::new();
+    match File::open(PATH).and_then(|file| file.take(EXPRESSION_CAPACITY as u64 + 1).read_to_end(&mut bytes)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(_) => { println!("calculator: cannot read the input file"); return Some(2); }
+        Ok(n) if n > EXPRESSION_CAPACITY => {
+            println!("calculator: expression must fit in 128 bytes");
             return Some(2);
         }
-        Err(_) => {
-            orbita_sdk::println!("calculator: cannot read the input file");
-            return Some(2);
-        }
-    };
-    let Some(input) = bytes
-        .get(..length)
-        .and_then(|s| core::str::from_utf8(s).ok())
-    else {
-        orbita_sdk::println!("calculator: invalid text input");
+        Ok(_) => {}
+    }
+    let Ok(input) = std::str::from_utf8(&bytes) else {
+        println!("calculator: invalid text input");
         return Some(2);
     };
     let mut editor = Editor::new();
     match editor.append(input) {
         Ok(()) => {}
         Err(EditError::UnsupportedInput) => {
-            orbita_sdk::println!("calculator: unsupported input");
+            println!("calculator: unsupported input");
             return Some(2);
         }
         Err(EditError::Full) => {
-            orbita_sdk::println!("calculator: expression must fit in 128 bytes");
+            println!("calculator: expression must fit in 128 bytes");
             return Some(2);
         }
     }
     Some(match editor.submit_decimal() {
         Ok(value) => {
-            orbita_sdk::println!("calculator: {value}");
+            println!("calculator: {value}");
             0
         }
         Err(error) => {
@@ -61,7 +55,7 @@ pub(super) fn from_file() -> Option<i32> {
                 CalcError::DivisionByZero => "division by zero",
                 CalcError::Overflow => "precision overflow",
             };
-            orbita_sdk::println!("calculator: {label}");
+            println!("calculator: {label}");
             1
         }
     })

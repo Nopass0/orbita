@@ -43,6 +43,9 @@ pub mod wallpaper;
 
 pub use wallpaper::Wallpaper;
 
+/// Common network label using the ASCII hyphen present in the UI font.
+pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
+
 /// Высота верхней панели.
 pub const TOPBAR_H: f32 = 40.0;
 /// Высота строки заголовка окна (v2: 46px).
@@ -431,9 +434,6 @@ impl Desktop {
 
         if !self.welcomed {
             self.welcomed = true;
-            if self.settings.look.animations {
-                self.intro_start = Some(self.ui.now);
-            }
             let info = self.sys.info();
             self.notify(Notice::new(
                 "Добро пожаловать",
