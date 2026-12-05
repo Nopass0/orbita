@@ -242,6 +242,11 @@ impl EditorApp {
             }
         };
         let text = self.lines.join(self.newline.separator());
+        if crate::shell::design_materials::saved_target(&path).is_some()
+            && text.len() > crate::design::MAX_DOCUMENT
+        {
+            return Err(format!("Файл оформления превышает {} байт", crate::design::MAX_DOCUMENT));
+        }
         sys.write_file(&path, text.as_bytes())?;
         self.path = Some(path);
         self.dirty = false;

@@ -298,6 +298,18 @@ impl MemoryVolume {
         Ok(&available[..limit.min(available.len())])
     }
 
+    /// Borrows at most `limit` bytes of a regular file without allocation.
+    ///
+    /// Returns `Ok(None)` if the file is absent; non-files return an error.
+    pub fn read_file_prefix(&self, path: &str, limit: usize) -> Result<Option<&[u8]>, FsError> {
+        let inode = match self.resolve_regular_file(path) {
+            Ok(inode) => inode,
+            Err(FsError::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        self.regular_file_range(inode, 0, limit).map(Some)
+    }
+
     pub fn read_file_path(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         let inode = self.resolve_path(path)?;
         let metadata = self.node(inode)?.metadata;

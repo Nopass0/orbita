@@ -1,0 +1,577 @@
+//! Apply compiled stock material regions without parsing or allocating per frame.
+
+use alloc::{format, string::String, vec::Vec};
+use crate::apps::AppKind;
+use crate::color::Color;
+use crate::design::{Region, MAX_DOCUMENT, Material, Sources, WindowDesign, WindowStyle};
+use crate::geom::{Radii, Rect};
+use crate::gfx::{Paint, Shadow};
+use crate::system::SystemPort;
+use crate::tokens::ThemeMode;
+use crate::ui::Ui;
+
+const FILES: Sources<'static> = Sources {
+    html: include_str!("../../designs/files/layout.html"),
+    dark_css: include_str!("../../designs/files/dark.css"),
+    light_css: include_str!("../../designs/files/light.css"),
+};
+const CALC: Sources<'static> = Sources {
+    html: include_str!("../../designs/calculator/layout.html"),
+    dark_css: include_str!("../../designs/calculator/dark.css"),
+    light_css: include_str!("../../designs/calculator/light.css"),
+};
+
+mod snapshot;
+use snapshot::{MAX_SNAPSHOT, Snapshot};
+
+const FILES_PATHS: [&str; 3] = [
+    "/system/ui/apps/files/layout.html",
+    "/system/ui/apps/files/dark.css",
+    "/system/ui/apps/files/light.css",
+];
+const CALC_PATHS: [&str; 3] = [
+    "/system/ui/apps/calculator/layout.html",
+    "/system/ui/apps/calculator/dark.css",
+    "/system/ui/apps/calculator/light.css",
+];
+
+/// Returns the pilot application for one exact system design path.
+pub(crate) fn saved_target(path: &str) -> Option<AppKind> {
+    if FILES_PATHS.contains(&path) {
+        Some(AppKind::Files)
+    } else if CALC_PATHS.contains(&path) {
+        Some(AppKind::Calculator)
+    } else {
+        None
+    }
+}
+
+/// Reads at most one byte beyond the upper limit to distinguish oversized files.
+pub(crate) fn read_design_file(sys: &mut dyn SystemPort, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let bytes = sys.read_file_prefix(path, MAX_DOCUMENT + 1)?;
+    if bytes.as_ref().is_some_and(|data| data.len() > MAX_DOCUMENT) {
+        return Err(format!("Файл оформления превышает {MAX_DOCUMENT} байт"));
+    }
+    Ok(bytes)
+}
+
+fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'a str) -> Result<&'a str, String> {
+    match data {
+        None => Ok(fallback),
+        Some(data) => core::str::from_utf8(data)
+            .map_err(|_| String::from("Файл оформления не в UTF-8")),
+    }
+}
+
+/// Shared geometry for the stock Files navigation and its controls.
+pub(crate) const FILES_SIDEBAR_WIDTH: f32 = 212.0;
+
+struct Spec {
+    defaults: Sources<'static>,
+    paths: [&'static str; 3],
+    backup: &'static str,
+    actions: [&'static str; 4],
+    sidebar: bool,
+    action_regions: [Region; 4],
+}
+
+const FILES_SPEC: Spec = Spec {
+    defaults: FILES, paths: FILES_PATHS, backup: "/etc/orbita/ui/files.ods",
+    actions: ["window.close", "files.up", "window.minimize", "window.maximize"], sidebar: true,
+    action_regions: [Region::Titlebar, Region::Sidebar, Region::Titlebar, Region::Titlebar],
+};
+const CALC_SPEC: Spec = Spec {
+    defaults: CALC, paths: CALC_PATHS, backup: "/etc/orbita/ui/calculator.ods",
+    actions: ["window.close", "calculator.clear", "window.minimize", "window.maximize"], sidebar: false,
+    action_regions: [Region::Titlebar, Region::Content, Region::Titlebar, Region::Titlebar],
+};
+
+impl Spec {
+    fn compile(&self, sources: Sources<'_>) -> Result<WindowDesign, String> {
+        let next = WindowDesign::compile(sources, &self.actions)
+            .map_err(|e| format!("Неверное оформление: {e:?}"))?;
+        if next.style(false).sidebar.is_some() != self.sidebar {
+            return Err(String::from("Оформление не соответствует структуре встроенного окна"));
+        }
+        for (index, expected) in self.action_regions.into_iter().enumerate() {
+            if next.action_region(index as u16).is_some_and(|actual| actual != expected) {
+                return Err(String::from("Кнопка оформления находится не в своей области"));
+            }
+        }
+        Ok(next)
+    }
+
+    fn read_override(&self, sys: &mut dyn SystemPort, fallback: Sources<'_>)
+        -> Result<Option<Snapshot>, String>
+    {
+        let [h, d, l] = self.paths;
+        let html = read_design_file(sys, h)?;
+        let dark_css = read_design_file(sys, d)?;
+        let light_css = read_design_file(sys, l)?;
+        if html.is_none() && dark_css.is_none() && light_css.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Snapshot::from_sources(Sources {
+            html: source(&html, fallback.html)?,
+            dark_css: source(&dark_css, fallback.dark_css)?,
+            light_css: source(&light_css, fallback.light_css)?,
+        })))
+    }
+}
+
+struct DesignSlot {
+    current: Option<WindowDesign>,
+    last_good: Option<Snapshot>,
+}
+
+impl DesignSlot {
+    fn load(spec: &Spec, sys: &mut dyn SystemPort) -> Self {
+        let mut slot = Self { current: spec.compile(spec.defaults).ok(), last_good: None };
+        if let Ok(Some(bytes)) = sys.read_file_prefix(spec.backup, MAX_SNAPSHOT + 1) {
+            if let Some(snapshot) = Snapshot::decode(&bytes) {
+                if let Ok(design) = spec.compile(snapshot.sources()) {
+                    // A validated snapshot is the last complete editor save.
+                    // Raw /system files are not synced with it; an older,
+                    // syntactically valid disk copy must not override it.
+                    for (path, source) in spec.paths.into_iter().zip(snapshot.parts()) {
+                        if let Some((parent, _)) = path.rsplit_once('/') {
+                            if sys.mkdir(parent).is_ok() {
+                                let _ = sys.write_file(path, source.as_bytes());
+                            }
+                        }
+                    }
+                    return Self { current: Some(design), last_good: Some(snapshot) };
+                }
+            }
+        }
+        // Explicit files remain the startup source before the first valid save.
+        if let Ok(Some(candidate)) = spec.read_override(sys, spec.defaults) {
+            if let Ok(compiled) = spec.compile(candidate.sources()) {
+                slot.current = Some(compiled);
+            }
+        }
+        slot
+    }
+
+    fn reload(&mut self, spec: &Spec, sys: &mut dyn SystemPort) -> Result<(), String> {
+        let fallback = self.last_good.as_ref().map_or(spec.defaults, Snapshot::sources);
+        let Some(snapshot) = spec.read_override(sys, fallback)? else { return Ok(()) };
+        let next = spec.compile(snapshot.sources())?;
+        // /etc joins the existing periodic VFS sync. No disk I/O in the painter.
+        sys.mkdir("/etc/orbita/ui")?;
+        sys.write_file(spec.backup, &snapshot.encode())?;
+        self.last_good = Some(snapshot);
+        self.current = Some(next);
+        Ok(())
+    }
+}
+
+/// The three existing shell button targets, not keyboard or dock commands.
+#[derive(Clone, Copy)]
+pub(super) enum TitleControl {
+    Close = 0,
+    Minimize = 2,
+    Maximize = 3,
+}
+
+pub(super) struct StockDesigns {
+    files: DesignSlot,
+    calculator: DesignSlot,
+}
+
+impl StockDesigns {
+    pub(super) fn load(sys: &mut dyn SystemPort) -> Self {
+        Self { files: DesignSlot::load(&FILES_SPEC, sys), calculator: DesignSlot::load(&CALC_SPEC, sys) }
+    }
+
+    pub(super) fn reload(&mut self, kind: AppKind, sys: &mut dyn SystemPort) -> Result<(), String> {
+        match kind {
+            AppKind::Files => self.files.reload(&FILES_SPEC, sys),
+            AppKind::Calculator => self.calculator.reload(&CALC_SPEC, sys),
+            _ => Err(String::from("Нет изменяемого дизайна для этого окна")),
+        }
+    }
+
+    /// Whether the pilot for `kind` supplies the standard mouse `control`.
+    /// Older designs only declared Close; preserve their Minimize/Maximize.
+    /// A missing pilot uses the full stock titlebar.
+    pub(super) fn window_button(&self, kind: AppKind, control: TitleControl) -> bool {
+        self.current_design(kind).is_none_or(|design| {
+            let declared = design.action_region(control as u16) == Some(Region::Titlebar);
+            declared || (!matches!(control, TitleControl::Close) && !design.declared_titlebar_controls())
+        })
+    }
+
+    fn current_design(&self, kind: AppKind) -> Option<&WindowDesign> {
+        match kind {
+            AppKind::Files => self.files.current.as_ref(),
+            AppKind::Calculator => self.calculator.current.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the current Calculator layout declares the Clear button.
+    ///
+    /// The built-in keypad remains usable if no validated design is available.
+    pub(super) fn calculator_clear_button(&self) -> bool {
+        self.calculator.current.as_ref()
+            .is_none_or(|design| design.action_region(1) == Some(Region::Content))
+    }
+
+    /// Returns whether the active Files design declares its parent button.
+    pub(super) fn files_up_button(&self) -> bool {
+        self.files.current.as_ref()
+            .is_none_or(|design| design.action_region(1) == Some(Region::Sidebar))
+    }
+
+    pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
+        self.current_design(kind).map(|design| design.style(theme == ThemeMode::Light))
+    }
+}
+
+// Each region owns only its outer corners. At settled opacity the stock
+// Calculator's two identical regions can share one opaque primitive.
+pub(super) fn paint(ui: &mut Ui, bounds: Rect, radius: f32, style: WindowStyle, shadow: Option<Shadow>) {
+    if let Some(shadow) = shadow {
+        ui.p.shadow(bounds, radius, shadow);
+    }
+    if style.sidebar.is_none() && style.titlebar == style.content {
+        material(ui, bounds, Radii::all(radius), style.content);
+        return;
+    }
+    let (bar, body) = bounds.split_top(super::WINDOW_BAR_H);
+    material(ui, bar, Radii { tl: radius, tr: radius, bl: 0.0, br: 0.0 }, style.titlebar);
+    if let Some(sidebar) = style.sidebar {
+        let (nav, content) = body.split_left(FILES_SIDEBAR_WIDTH);
+        material(ui, nav, Radii { tl: 0.0, tr: 0.0, bl: radius, br: 0.0 }, sidebar);
+        material(ui, content, Radii { tl: 0.0, tr: 0.0, bl: 0.0, br: radius }, style.content);
+    } else {
+        material(ui, body, Radii { tl: 0.0, tr: 0.0, bl: radius, br: radius }, style.content);
+    }
+}
+
+fn material(ui: &mut Ui, bounds: Rect, corners: Radii, material: Material) {
+    if bounds.is_empty() {
+        return;
+    }
+    match material {
+        Material::Solid(rgb) => ui.p.rect(bounds, corners, Paint::Solid(Color::rgb_hex(rgb))),
+        Material::Glass => {
+            let style = ui.menu_style();
+            ui.p.glass(bounds, corners, &style, &[]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::Kind;
+    use crate::{Desktop, FrameInput, system::DemoSystem};
+
+    #[test]
+    fn desktop_draws_only_files_navigation_as_glass_in_both_themes() {
+        for (theme, rgb) in [(ThemeMode::Dark, 0x1f1f1f), (ThemeMode::Light, 0xf5f5f5)] {
+            let mut desktop = Desktop::new(DemoSystem::boxed());
+            desktop.settings.mode = theme;
+            desktop.settings.look.animations = false;
+            for kind in [AppKind::Files, AppKind::Calculator] {
+                desktop.open(kind, None);
+            }
+            let files = desktop.windows[0].rect;
+            let calc = desktop.windows[1].rect;
+            let (titlebar, body) = files.split_top(super::super::WINDOW_BAR_H);
+            let (nav, content) = body.split_left(FILES_SIDEBAR_WIDTH);
+            let frame = desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: 20.0, ..Default::default() });
+            let coords = |rect: Rect| [rect.x, rect.y, rect.w, rect.h];
+            let opaque = Color::rgb_hex(rgb).to_array();
+            for region in [titlebar, content, calc] {
+                assert!(frame.instances.iter().any(|i| i.rect == coords(region) && i.params[0] == Kind::Rect as u32 as f32 && i.color0 == opaque), "{theme:?}: {region:?}");
+            }
+            assert_eq!(frame.instances.iter().filter(|i| i.rect == coords(nav) && i.params[0] == Kind::Backdrop as u32 as f32).count(), 1);
+            for region in [files, titlebar, content, calc] {
+                assert!(!frame.instances.iter().any(|i| i.rect == coords(region) && i.params[0] == Kind::Backdrop as u32 as f32));
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn saved_layout_owns_the_calculator_clear_mouse_target() {
+        use crate::input::{Key, KeyEvent, Modifiers, MouseButtons};
+        use crate::geom::Vec2;
+
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        let mut desktop = Desktop::new(sys);
+        desktop.settings.look.animations = false;
+        desktop.open(AppKind::Calculator, None);
+        let window = desktop.windows[0].rect;
+        let (_, body) = window.split_top(super::super::WINDOW_BAR_H);
+        let content = body.inset(12.0);
+        let header = (content.h * 0.24).clamp(60.0, 88.0);
+        let mouse = Some(Vec2::new(content.x + 24.0, content.y + header + 24.0));
+        let mut time = 20.0;
+        let mut draw = |desktop: &mut Desktop, keys, text, buttons| {
+            time += 0.25;
+            desktop.frame(&FrameInput {
+                width: 1280, height: 800, scale: 1.0, time, mouse, keys,
+                text: String::from(text), buttons: MouseButtons(buttons), ..Default::default()
+            });
+        };
+        let save = |desktop: &mut Desktop, html: &str| {
+            desktop.sys.write_file(CALC_PATHS[0], html.as_bytes()).unwrap();
+            desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut())
+        };
+        let key = |key, ctrl| KeyEvent { key, down: true, mods: Modifiers { ctrl, ..Default::default() } };
+        for visible in [false, true] {
+            let html = if visible { String::from(CALC.html) }
+                else { CALC.html.replace(r#"<button data-action="calculator.clear"></button>"#, "") };
+            save(&mut desktop, &html).unwrap();
+            let misplaced = html.replacen(r#"<button data-action="window.close"></button>"#, "", 1)
+                .replace(r#"<main id="content">"#, r#"<main id="content"><button data-action="window.close"></button>"#);
+            assert!(save(&mut desktop, &misplaced).is_err());
+            assert_eq!(desktop.stock_designs.calculator_clear_button(), visible);
+            draw(&mut desktop, alloc::vec![key(Key::Escape, false)], "", 0);
+            draw(&mut desktop, alloc::vec![], "7", 0);
+            draw(&mut desktop, alloc::vec![], "", MouseButtons::LEFT);
+            draw(&mut desktop, alloc::vec![], "", 0);
+            draw(&mut desktop, alloc::vec![key(Key::Char('c'), true)], "", 0);
+            assert_eq!(desktop.ui.clipboard.text(), if visible { "" } else { "7" });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn files_parent_mouse_target_follows_layout_but_keyboard_remains() {
+        use crate::geom::Vec2;
+        use crate::input::{Key, KeyEvent, MouseButtons};
+
+        for visible in [false, true] {
+            let mut sys = DemoSystem::boxed();
+            sys.mkdir("/system/ui/apps/files").unwrap();
+            let html = if visible { String::from(FILES.html) }
+                else { FILES.html.replace(r#"<button data-action="files.up"></button>"#, "") };
+            sys.write_file(FILES_PATHS[0], html.as_bytes()).unwrap();
+            let mut desktop = Desktop::new(sys);
+            desktop.settings.look.animations = false;
+            desktop.open(AppKind::Files, Some("/home/user"));
+            let rect = desktop.windows[0].rect;
+            let point = Some(Vec2::new(rect.x + 48.0, rect.y + super::super::WINDOW_BAR_H + 370.0));
+            assert_eq!(desktop.stock_designs.files_up_button(), visible);
+            let frame = |time, keys, buttons| FrameInput {
+                width: 1280, height: 800, scale: 1.0, time, mouse: point, buttons: MouseButtons(buttons),
+                keys, ..Default::default()
+            };
+            desktop.frame(&frame(20.0, Vec::new(), 0));
+            desktop.frame(&frame(21.0, Vec::new(), MouseButtons::LEFT));
+            desktop.frame(&frame(22.0, Vec::new(), 0));
+            assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/home" } else { "/home/user" }));
+            desktop.frame(&frame(23.0, alloc::vec![KeyEvent { key: Key::Backspace, mods: Default::default(), down: true }], 0));
+            assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/" } else { "/home" }));
+        }
+    }
+
+    #[test]
+    fn title_close_design_controls_mouse_without_disabling_ctrl_w() {
+        use crate::{geom::Vec2, input::{Key, KeyEvent, Modifiers, MouseButtons}};
+
+        for (kind, paths, spec) in [
+            (AppKind::Files, FILES_PATHS, &FILES_SPEC),
+            (AppKind::Calculator, CALC_PATHS, &CALC_SPEC),
+        ] {
+            for maximized in [false, true] {
+                for visible in [false, true] {
+                    let mut desktop = Desktop::new(DemoSystem::boxed());
+                    desktop.welcomed = true;
+                    desktop.settings.look.animations = false;
+                    let id = desktop.open(kind, None);
+                    let window = desktop.windows[0].rect;
+                    if maximized { desktop.toggle_maximize(id); }
+                    let html = if visible { String::from(spec.defaults.html) }
+                        else { spec.defaults.html.replace(r#"<button data-action="window.close"></button>"#, "") };
+                    desktop.sys.mkdir(paths[0].rsplit_once('/').unwrap().0).unwrap();
+                    desktop.sys.write_file(paths[0], html.as_bytes()).unwrap();
+                    desktop.stock_designs.reload(kind, desktop.sys.as_mut()).unwrap();
+                    let mouse = Some(if maximized { Vec2::new(1247.0, 20.0) }
+                                     else { Vec2::new(window.right() - 26.0, window.y + 23.0) });
+                    for (time, buttons) in [(10.0, 0), (11.0, MouseButtons::LEFT), (12.0, 0)] {
+                        desktop.frame(&FrameInput {
+                            width: 1280, height: 800, scale: 1.0, time, mouse,
+                            buttons: MouseButtons(buttons), ..Default::default()
+                        });
+                    }
+                    let closed = |d: &Desktop| d.windows.iter().all(|w| w.id != id || w.closing);
+                    assert_eq!(closed(&desktop), visible, "{kind:?}, maximized={maximized}");
+                    if !visible {
+                        desktop.frame(&FrameInput {
+                            width: 1280, height: 800, scale: 1.0, time: 13.0, mouse,
+                            keys: alloc::vec![KeyEvent { key: Key::Char('w'), down: true,
+                                mods: Modifiers { ctrl: true, ..Default::default() } }],
+                            ..Default::default()
+                        });
+                        assert!(closed(&desktop));
+                    }
+                }
+            }
+        }
+        assert!(Desktop::new(DemoSystem::boxed()).stock_designs.window_button(AppKind::Terminal, TitleControl::Close));
+    }
+
+    #[test]
+    fn declared_minimize_and_maximize_control_only_their_mouse_targets() {
+        use crate::{geom::Vec2, input::{Key, KeyEvent, MouseButtons}};
+
+        for (kind, spec) in [(AppKind::Calculator, &CALC_SPEC), (AppKind::Files, &FILES_SPEC)] {
+            for (control, name, normal_offset, max_x) in [
+                (TitleControl::Minimize, "window.minimize", 102.0, 1167.0),
+                (TitleControl::Maximize, "window.maximize", 64.0, 1207.0),
+            ] {
+                for maximized in [false, true] {
+                    for visible in [false, true] {
+                        let mut desktop = Desktop::new(DemoSystem::boxed());
+                        desktop.welcomed = true;
+                        desktop.settings.look.animations = false;
+                        let id = desktop.open(kind, None);
+                        let window = desktop.windows[0].rect;
+                        if maximized { desktop.toggle_maximize(id); }
+
+                        let tag = format!(r#"<button data-action="{name}"></button>"#);
+                        let html = if visible { String::from(spec.defaults.html) }
+                            else { spec.defaults.html.replace(&tag, "") };
+                        let path = spec.paths[0];
+                        desktop.sys.mkdir(path.rsplit_once('/').unwrap().0).unwrap();
+                        desktop.sys.write_file(path, html.as_bytes()).unwrap();
+                        desktop.stock_designs.reload(kind, desktop.sys.as_mut()).unwrap();
+                        let wrong = html.replace(r#"<main id="content">"#, &format!(r#"<main id="content">{tag}"#));
+                        desktop.sys.write_file(path, wrong.as_bytes()).unwrap();
+                        assert!(desktop.stock_designs.reload(kind, desktop.sys.as_mut()).is_err());
+                        assert_eq!(desktop.stock_designs.window_button(kind, control), visible);
+
+                        let point = if maximized { Vec2::new(max_x, 20.0) }
+                            else { Vec2::new(window.right() - normal_offset, window.y + 23.0) };
+                        for (time, buttons) in [(10.0, 0), (11.0, MouseButtons::LEFT), (12.0, 0)] {
+                            desktop.frame(&FrameInput {
+                                width: 1280, height: 800, scale: 1.0, time,
+                                mouse: Some(point), buttons: MouseButtons(buttons), ..Default::default()
+                            });
+                        }
+                        let active = desktop.windows.iter().find(|w| w.id == id).unwrap();
+                        assert_eq!(active.minimized, visible && matches!(control, TitleControl::Minimize));
+                        assert_eq!(active.maximized, maximized ^ (visible && matches!(control, TitleControl::Maximize)));
+                        assert!(!active.closing);
+                        if !visible {
+                            desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: 13.0,
+                                keys: alloc::vec![KeyEvent { key: Key::F(11), down: true, mods: Default::default() }],
+                                ..Default::default() });
+                            assert_ne!(desktop.windows.iter().find(|w| w.id == id).unwrap().maximized, maximized);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_titlebar_keeps_minimize_and_maximize_when_snapshot_is_loaded() {
+        for (kind, spec) in [(AppKind::Calculator, &CALC_SPEC), (AppKind::Files, &FILES_SPEC)] {
+            let mut sys = DemoSystem::boxed();
+            let old_html = spec.defaults.html.replace(r#" data-controls="declared""#, "")
+                .replace(r#"<button data-action="window.close"></button>"#, "")
+                .replace(r#"<button data-action="window.minimize"></button>"#, "")
+                .replace(r#"<button data-action="window.maximize"></button>"#, "");
+            let old = Snapshot::from_sources(Sources { html: &old_html, ..spec.defaults });
+            sys.mkdir("/etc/orbita/ui").unwrap();
+            sys.write_file(spec.backup, &old.encode()).unwrap();
+            let desktop = Desktop::new(sys);
+            for control in [TitleControl::Minimize, TitleControl::Maximize] {
+                assert!(desktop.stock_designs.window_button(kind, control));
+                assert!(desktop.stock_designs.window_button(AppKind::Terminal, control));
+            }
+            assert!(!desktop.stock_designs.window_button(kind, TitleControl::Close));
+        }
+    }
+
+    #[test]
+    fn reboot_prefers_the_last_saved_snapshot_to_an_old_valid_raw_design() {
+        let saved = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        sys.mkdir("/etc/orbita/ui").unwrap();
+        // Model two independently persisted files: an old valid disk copy
+        // under /system and the newer complete save under /etc.
+        sys.write_file(CALC_PATHS[1], CALC.dark_css.as_bytes()).unwrap();
+        let snapshot = Snapshot::from_sources(Sources { dark_css: saved, ..CALC });
+        sys.write_file(CALC_SPEC.backup, &snapshot.encode()).unwrap();
+
+        let mut desktop = Desktop::new(sys);
+        let style = desktop.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        assert_eq!(style.content, Material::Solid(0x102030));
+        assert_eq!(desktop.sys.read_file(CALC_PATHS[1]).unwrap(), saved.as_bytes());
+
+        // Subsequent editor saves can still replace the restored triplet.
+        desktop.sys.write_file(CALC_PATHS[1], CALC.dark_css.as_bytes()).unwrap();
+        desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).unwrap();
+        let restarted = Desktop::new(desktop.sys);
+        let style = restarted.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        assert_eq!(style.content, Material::Solid(0x1f1f1f));
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn saves_into_running_desktop_and_rejects_invalid_design_atomically() {
+        use crate::input::{Key, KeyEvent, Modifiers};
+
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        let path = CALC_PATHS[1];
+        let valid = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
+        sys.write_file(path, CALC.dark_css.as_bytes()).unwrap();
+        let mut desktop = Desktop::new(sys);
+        desktop.settings.look.animations = false;
+        let calculator = desktop.open(AppKind::Calculator, None);
+        let editor = desktop.open(AppKind::Editor, Some(path));
+        let mode = ThemeMode::Dark;
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let save = |desktop: &mut Desktop, text: &str, now| {
+            let frame = FrameInput {
+                width: 1280, height: 800, scale: 1.0, time: now, mods: ctrl,
+                keys: alloc::vec![
+                    KeyEvent { key: Key::Char('a'), mods: ctrl, down: true },
+                    KeyEvent { key: Key::Char('s'), mods: ctrl, down: true },
+                ],
+                text: String::from(text), ..Default::default()
+            };
+            desktop.frame(&frame);
+        };
+        save(&mut desktop, valid, 20.0);
+        assert_eq!(desktop.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        assert_eq!(desktop.focused, Some(editor));
+        assert_eq!(desktop.windows.len(), 2);
+        assert!(desktop.windows.iter().any(|w| w.id == calculator));
+        assert_eq!(desktop.sys.read_file(path).unwrap(), valid.as_bytes());
+
+        let invalid = "#content { background-color: #884422; }";
+        save(&mut desktop, invalid, 21.0);
+        assert_eq!(desktop.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        assert_eq!(desktop.focused, Some(editor));
+        assert_eq!(desktop.sys.read_file(path).unwrap(), invalid.as_bytes());
+        assert!(desktop.notices.iter().any(|n| n.status == crate::shell::Status::Warning));
+        assert_eq!(saved_target("/home/user/dark.css"), None);
+
+        desktop.sys.write_file(path, &alloc::vec![b' '; MAX_DOCUMENT + 1]).unwrap();
+        assert!(read_design_file(desktop.sys.as_mut(), path).is_err());
+        assert!(desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).is_err());
+        assert_eq!(desktop.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        let mut rebooted = Desktop::new(desktop.sys);
+        assert_eq!(rebooted.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        rebooted.sys.remove(path).unwrap();
+        let mut restored = Desktop::new(rebooted.sys);
+        assert_eq!(restored.sys.read_file(path).unwrap(), valid.as_bytes());
+        assert_eq!(restored.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        restored.sys.remove(path).unwrap();
+        restored.sys.write_file(CALC_SPEC.backup, b"bad snapshot").unwrap();
+        let fallback = Desktop::new(restored.sys);
+        assert_eq!(fallback.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x1f1f1f));
+    }
+}

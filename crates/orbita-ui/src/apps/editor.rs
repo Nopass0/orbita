@@ -11,6 +11,7 @@ use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::Paint;
 use crate::input::Key;
 use crate::math;
+use crate::shell::design_materials::{read_design_file, saved_target};
 use crate::shell::{Notice, Status};
 use crate::system::SystemPort;
 use crate::tokens::{radius, text};
@@ -41,7 +42,11 @@ impl EditorApp {
         let mut message = None;
         let mut read_only = false;
         let text = match path {
-            Some(p) => match sys.read_file(p) {
+            Some(p) => match if saved_target(p).is_some() {
+                read_design_file(sys, p).map(|data| data.unwrap_or_default())
+            } else {
+                sys.read_file(p)
+            } {
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(text) if !text.contains('\0') => text,
                     _ => {
@@ -51,7 +56,8 @@ impl EditorApp {
                     }
                 },
                 Err(e) => {
-                    message = Some(format!("новый файл ({e})"));
+                    read_only = saved_target(p).is_some();
+                    message = Some(if read_only { e } else { format!("новый файл ({e})") });
                     String::new()
                 }
             },
@@ -73,6 +79,9 @@ impl EditorApp {
         match self.save_document(cx.sys) {
             Ok(()) => {
                 self.message = Some(String::from("сохранено"));
+                if let Some(kind) = self.path.as_deref().and_then(saved_target) {
+                    cx.requests.push(super::Request::ReloadDesign(kind));
+                }
                 cx.notify(Notice::new("Файл сохранён", self.path.as_deref().unwrap_or_default(), Status::Success));
             }
             Err(e) => {
