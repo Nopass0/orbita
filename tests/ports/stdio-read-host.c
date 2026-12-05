@@ -11,6 +11,8 @@ static size_t offset;
 static unsigned read_calls;
 static unsigned close_calls;
 static int short_reads;
+static size_t line_chunk_limit;
+static int long_line;
 static int next_fault;
 static int fd_open;
 
@@ -32,9 +34,11 @@ int64_t orb_fd_read(uint64_t token, void *out, size_t room) {
     }
     size_t remain = INPUT_SIZE - offset;
     if (short_reads && room > 20000) room = 20000;
+    if (long_line && line_chunk_limit && room > line_chunk_limit) room = line_chunk_limit;
     if (room > remain) room = remain;
     for (size_t i = 0; i < room; ++i) {
-        ((unsigned char *)out)[i] = (unsigned char)((offset + i) & 255);
+        ((unsigned char *)out)[i] = long_line ? ((offset + i) % 4096 == 4095 ? '\n' : 'A')
+                                                : (unsigned char)((offset + i) & 255);
     }
     offset += room;
     return (int64_t)room;
@@ -83,10 +87,27 @@ int main(void) {
         !ferror(f) || feof(f) || errno != EIO) return 15;
     if (ungetc('R', f) != 'R' || !ferror(f)) return 16;
     clearerr(f);
-    if (ferror(f) || feof(f) || fgetc(f) != 'R' || offset != 2 ||
-        fgets(out, 0, f) != NULL || offset != 2 || errno != EINVAL) return 17;
+    if (ferror(f) || feof(f) || fgetc(f) != 'R' || fgetc(f) != 2 ||
+        offset != 513 || read_calls != 9 ||
+        fgets(out, 0, f) != NULL || offset != 513 || errno != EINVAL) return 17;
     if (ungetc('S', f) != 'S' || fclose(f) || close_calls != 2 || fd_open) return 18;
     f = fopen("/abc", "rb");
     if (!f || fgetc(f) != 0 || fclose(f) || fd_open) return 19;
+    for (size_t short_chunk = 0; short_chunk <= 255; short_chunk += 255) {
+        const unsigned expected_refills = short_chunk ? 17 : 8;
+        long_line = 1;
+        line_chunk_limit = short_chunk;
+        f = fopen("/abc", "rb");
+        if (!f) return 20;
+        const unsigned start = read_calls;
+        output[4097] = 42;
+        if (fgets((char *)output, 4097, f) != (char *)output ||
+            output[4095] != '\n' || output[4096] != 0 || output[4097] != 42 ||
+            feof(f) || ferror(f) || read_calls - start != expected_refills) return 21;
+        for (size_t i = 0; i < 4095; ++i) if (output[i] != 'A') return 22;
+        if (ungetc('Z', f) != 'Z' || fread(line, 1, 2, f) != 2 ||
+            line[0] != 'Z' || line[1] != 'A' ||
+            read_calls - start != expected_refills + (short_chunk ? 0 : 1) || fclose(f)) return 23;
+    }
     return 0;
 }
