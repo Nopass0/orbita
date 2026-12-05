@@ -18,8 +18,10 @@ def sources(cache):
     version = subprocess.check_output(["rustc", "-vV"], text=True)
     if f"commit-hash: {REVISION}" not in version.splitlines():
         raise ValueError("this rust-src port requires nightly-2026-12-03; select that toolchain with rustup")
-    patch = PORT / "platform.patch"
-    key = hashlib.sha256(REVISION.encode() + patch.read_bytes()).hexdigest()[:20]
+    # A checkout may have converted this textual patch to CRLF. The
+    # pinned rust-src archive uses LF; apply and cache the canonical bytes.
+    patch = (PORT / "platform.patch").read_bytes().replace(b"\r\n", b"\n")
+    key = hashlib.sha256(REVISION.encode() + patch).hexdigest()[:20]
     source = cache / ("library-" + key)
     if source.is_dir():
         return source
@@ -33,7 +35,10 @@ def sources(cache):
         # A private git directory makes paths relative to the copied source even
         # when the destination lives in another Git working tree.
         subprocess.run(["git", "init", "-q"], cwd=staged, check=True)
-        subprocess.run(["git", "apply", "--whitespace=nowarn", patch], cwd=staged, check=True)
+        subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"],
+            input=patch, cwd=staged, check=True,
+        )
         shutil.rmtree(staged / ".git")
         try:
             staged.rename(source)
