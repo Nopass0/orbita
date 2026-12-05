@@ -1,0 +1,104 @@
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Orbita reserves this range between the ELF image limit and the user stack.
+ * A single app executes on one thread. The loader clears first on each exec. */
+enum { HEAP_BYTES = 256 * 1024 };
+#ifdef ORBITA_HEAP_HOST_TEST
+_Alignas(max_align_t) static unsigned char test_heap[HEAP_BYTES];
+#define HEAP_START test_heap
+#else
+#define HEAP_START ((unsigned char *)(uintptr_t)0x10080000)
+#endif
+
+typedef struct block {
+    struct block *next;
+    size_t size;
+    int used;
+} block;
+
+static block *first;
+
+static uintptr_t align_up(uintptr_t p, size_t alignment) {
+    return (p + alignment - 1) & ~(uintptr_t)(alignment - 1);
+}
+
+static void *out_of_memory(void) {
+    errno = ENOMEM;
+    return NULL;
+}
+
+/* Used by Rust Layout as well as C. A valid Rust layout need not have a
+ * size divisible by alignment. All returned addresses can hold an owner pointer. */
+void *orb_heap_alloc(size_t size, size_t alignment) {
+    if (!alignment || (alignment & (alignment - 1))) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (alignment < _Alignof(max_align_t)) alignment = _Alignof(max_align_t);
+    if (size > HEAP_BYTES || alignment > HEAP_BYTES) return out_of_memory();
+    if (!size) size = 1;
+    if (!first) {
+        first = (block *)HEAP_START;
+        *first = (block){NULL, HEAP_BYTES - sizeof(block), 0};
+    }
+    for (block *b = first; b; b = b->next) {
+        if (b->used) continue;
+        uintptr_t start = (uintptr_t)(b + 1);
+        uintptr_t end = start + b->size;
+        uintptr_t payload = align_up(start + sizeof(block *), alignment);
+        if (payload > end || size > end - payload) continue;
+        uintptr_t split = align_up(payload + size, _Alignof(block));
+        if (split <= end && end - split >= sizeof(block) + sizeof(block *) + _Alignof(max_align_t)) {
+            block *next = (block *)split;
+            *next = (block){b->next, end - split - sizeof(block), 0};
+            b->next = next;
+            b->size = split - start;
+        }
+        b->used = 1;
+        ((block **)payload)[-1] = b;
+        return (void *)payload;
+    }
+    return out_of_memory();
+}
+
+void *malloc(size_t size) { return orb_heap_alloc(size, _Alignof(max_align_t)); }
+
+void *aligned_alloc(size_t alignment, size_t size) {
+    if (!alignment || size % alignment) { errno = EINVAL; return NULL; }
+    return orb_heap_alloc(size, alignment);
+}
+
+void free(void *ptr) {
+    if (!ptr) return;
+    block *owner = ((block **)ptr)[-1];
+    owner->used = 0;
+    for (block *b = first; b && b->next; ) {
+        if (!b->used && !b->next->used) {
+            b->size += sizeof(block) + b->next->size;
+            b->next = b->next->next;
+        } else {
+            b = b->next;
+        }
+    }
+}
+
+void *calloc(size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size) return out_of_memory();
+    void *p = malloc(count * size);
+    if (p) memset(p, 0, count * size);
+    return p;
+}
+
+void *realloc(void *ptr, size_t size) {
+    if (!ptr) return malloc(size);
+    if (!size) { free(ptr); return NULL; }
+    block *owner = ((block **)ptr)[-1];
+    size_t available = (uintptr_t)(owner + 1) + owner->size - (uintptr_t)ptr;
+    if (size <= available) return ptr;
+    void *p = malloc(size);
+    if (p) { memcpy(p, ptr, available); free(ptr); }
+    return p;
+}

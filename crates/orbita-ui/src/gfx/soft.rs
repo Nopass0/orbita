@@ -842,6 +842,23 @@ impl SoftRenderer {
                 draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none, &mut self.stroke_scratch);
             }
         }
+        self.build_blur();
+    }
+
+    /// Seed the static batch for the exact cache key and framebuffer dimensions.
+    /// A later theme or size change follows the regular cache rebuild path.
+    pub fn seed_static_cache(&mut self, key: u32, pixels: Vec<u32>) {
+        if self.width == 0 || self.height == 0 || pixels.len() != self.width as usize * self.height as usize {
+            return;
+        }
+        self.cache = pixels;
+        self.cache_key = key;
+        self.build_blur();
+        self.force_full = true;
+    }
+
+    fn build_blur(&mut self) {
+        let (w, h) = (self.width, self.height);
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
         // (≈ гауссиан σ≈20px на исходном разрешении).
         let bw = (w / BLUR_DOWN).max(1);
@@ -1503,6 +1520,23 @@ mod tests {
         assert_eq!(renderer.cache.as_ptr(), bg_ptr);
         assert_eq!(renderer.blur.as_ptr(), blur_ptr);
         assert!(renderer.cache.iter().chain(&renderer.blur).all(|&pixel| pixel == 0xffff_0000));
+    }
+
+    #[test]
+    fn seeded_wallpaper_is_replaced_when_the_scene_key_changes() {
+        let mut painter = crate::gfx::Painter::new();
+        let mut renderer = SoftRenderer::new(16, 16);
+        renderer.seed_static_cache(1, vec![0xff0000ff; 256]);
+        let mut output = vec![0; 256];
+        for (key, expected) in [(1, 0xff0000ff), (2, 0xffff0000)] {
+            painter.begin_frame(16, 16, 1.0, crate::Color::BLACK);
+            painter.begin_cached(key);
+            painter.rect(painter.screen, 0.0, crate::gfx::Paint::Solid(crate::Color::rgb_hex(0xff0000)));
+            painter.end_cached();
+            painter.end_frame();
+            renderer.render(painter.frame(), &painter.fonts.atlas, &mut output, 16);
+            assert!(output.iter().chain(&renderer.blur).all(|pixel| *pixel == expected));
+        }
     }
 
     #[test]

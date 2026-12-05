@@ -117,3 +117,29 @@ int orb_main(const void *unused_legacy_table) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     return code;
 }
+
+/* Entry points used by the native Rust standard library platform layer. */
+int64_t orb_std_write(const void *bytes, size_t len) {
+    if (len == 0) return 0;
+    return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
+}
+
+uint64_t orb_std_millis(void) {
+    return orb_call(8, 0, 0, 0, 0);
+}
+
+_Noreturn void orb_std_exit(int code) {
+    (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
+    __builtin_trap();
+}
+
+int64_t orb_std_seek(uint64_t token, int64_t offset, unsigned origin) {
+    if (orb_call(29, 0, 0, 0, 0) != UINT64_C(0x4f52425345000001)) return -ORB_FS_UNSUPPORTED;
+    return (int64_t)orb_call(30, token, (uint64_t)offset, origin, 0);
+}
+
+int64_t orb_std_exists(const void *path, size_t len) {
+    int64_t result = (int64_t)orb_call(31, (uintptr_t)path, len, 0, 0);
+    /* Older kernels return a positive Unsupported status for unknown ops. */
+    return result <= 1 ? result : -ORB_FS_UNSUPPORTED;
+}

@@ -1,0 +1,92 @@
+/* Mock only the descriptor boundary; stdio implementation and indicators are real. */
+#include "orbita.h"
+#include "stdio.h"
+#include "errno.h"
+
+enum { INPUT_SIZE = 70001 };
+
+static unsigned char output[INPUT_SIZE + 1];
+static int error_slot;
+static size_t offset;
+static unsigned read_calls;
+static unsigned close_calls;
+static int short_reads;
+static int next_fault;
+static int fd_open;
+
+int *orb_errno_location(void) { return &error_slot; }
+
+int64_t orb_fd_open_read(const char *name, size_t len) {
+    if (fd_open || len != 4 || name[0] != '/') return -ORB_FS_NOT_FOUND;
+    fd_open = 1;
+    offset = 0;
+    return 21;
+}
+
+int64_t orb_fd_read(uint64_t token, void *out, size_t room) {
+    if (token != 21 || !fd_open || room > 65536) return -ORB_FS_INVALID_ARGUMENT;
+    ++read_calls;
+    if (next_fault) {
+        next_fault = 0;
+        return -ORB_FS_IO_ERROR;
+    }
+    size_t remain = INPUT_SIZE - offset;
+    if (short_reads && room > 20000) room = 20000;
+    if (room > remain) room = remain;
+    for (size_t i = 0; i < room; ++i) {
+        ((unsigned char *)out)[i] = (unsigned char)((offset + i) & 255);
+    }
+    offset += room;
+    return (int64_t)room;
+}
+
+int orb_fd_close(uint64_t token) {
+    if (token != 21 || !fd_open) return -ORB_FS_BAD_DESCRIPTOR;
+    ++close_calls;
+    fd_open = 0;
+    return 0;
+}
+
+int main(void) {
+    errno = EDOM;
+    FILE *f = fopen("/abc", "rb");
+    if (!f || errno != EDOM || feof(f) || ferror(f)) return 1;
+    if (fread(NULL, 0, SIZE_MAX, f) || read_calls != 0 || ferror(f)) return 2;
+    next_fault = 1;
+    if (fgetc(f) != EOF || errno != EIO || !ferror(f) || feof(f) || offset != 0) return 3;
+    clearerr(f);
+    if (ferror(f) || feof(f) || errno != EIO) return 4;
+    output[INPUT_SIZE] = 42;
+    short_reads = 1;
+    if (fread(output, 1, INPUT_SIZE, f) != INPUT_SIZE ||
+        feof(f) || ferror(f) || output[INPUT_SIZE] != 42 || read_calls != 5) return 5;
+    for (size_t i = 0; i < INPUT_SIZE; ++i) if (output[i] != (unsigned char)(i & 255)) return 6;
+    if (fgetc(f) != EOF || !feof(f) || ferror(f) || read_calls != 6) return 7;
+    if (fgetc(f) != EOF || read_calls != 6) return 8;
+    if (fclose(f) || close_calls != 1 || fd_open) return 9;
+    f = fopen("/abc", "r");
+    if (!f) return 10;
+    unsigned char line[4] = {82, 82, 82, 82};
+    char *out = (char *)line;
+    if (fgets(out, 1, f) != out || line[0] != 0 || line[1] != 82 ||
+        offset != 0 || read_calls != 6) return 11;
+    if (ungetc('Q', f) != 'Q' || ungetc('X', f) != EOF ||
+        fread(line, 2, 1, f) != 1 || line[0] != 'Q' || line[1] != 0 ||
+        offset != 1 || read_calls != 7) return 12;
+    next_fault = 1;
+    if (ungetc('\n', f) != '\n' || fgets(out, sizeof line, f) != out ||
+        line[0] != '\n' || line[1] != 0 || read_calls != 7 || !next_fault) return 13;
+    line[0] = 82;
+    if (fgets(out, sizeof line, f) != NULL || line[0] != 82 ||
+        !ferror(f) || feof(f) || errno != EIO || offset != 1) return 14;
+    if (fgets(out, 2, f) != out || line[0] != 1 || line[1] != 0 ||
+        !ferror(f) || feof(f) || errno != EIO) return 15;
+    if (ungetc('R', f) != 'R' || !ferror(f)) return 16;
+    clearerr(f);
+    if (ferror(f) || feof(f) || fgetc(f) != 'R' || offset != 2 ||
+        fgets(out, 0, f) != NULL || offset != 2 || errno != EINVAL) return 17;
+    if (ungetc('S', f) != 'S' || fclose(f) || close_calls != 2 || fd_open) return 18;
+    f = fopen("/abc", "rb");
+    if (!f || fgetc(f) != 0 || fclose(f) || fd_open) return 19;
+    return 0;
+}
