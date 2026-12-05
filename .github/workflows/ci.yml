@@ -58,6 +58,8 @@ jobs:
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
+      - name: Test C SDK stream reads and logical positioning
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
@@ -70,6 +72,18 @@ jobs:
         with:
           name: orbita-pkg-image
           path: target/orbita-pkg.img
+      - name: Package the native C and C++ guest fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --mixed-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: target/orbita-mixed-smoke-pkg.img
+      - name: Package the upstream Rust std guest fixture
+        run: cargo run --release --locked -p orbita-build -- pack-all --std-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: target/orbita-std-smoke-pkg.img
 
   docs:
     name: rust-doc (no warnings)
@@ -128,6 +142,24 @@ jobs:
           if [ -n "$OVMF_VARS" ]; then cp "$OVMF_VARS" target/qemu-firmware/edk2-vars.fd; else cp "$OVMF_CODE" target/qemu-firmware/edk2-vars.fd; fi
           cp target/qemu-firmware/edk2-vars.fd target/qemu-firmware/gui-vars.fd
           ls -la target/qemu-firmware target/*.img
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: std-input
+      - name: Verify upstream Rust std and Serde in ring 3
+        run: |
+          bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
+            std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/std-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: mixed-input
+      - name: Verify native C and C++ stream positioning in ring 3
+        run: |
+          ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
+            mixed-input/orbita-mixed-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/mixed-smoke-proof
       - name: Boot and capture serial
         run: |
           timeout 90 qemu-system-x86_64 -machine q35 -m 512M -smp 4 \
@@ -204,6 +236,7 @@ jobs:
           name: smoke-log
           path: |
             smoke.log
+            target/std-smoke-proof/serial.log
             target/gui-workflow/serial.log
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm

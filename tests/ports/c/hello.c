@@ -153,6 +153,12 @@ int orb_app_main(void) {
         const int line_check = orb_test_stream_lines(stdio_path, sizeof stdio_path - 1,
             "c-sdk stdio: bounded lines, pushback and unchanged file");
         if (line_check != 0) return line_check;
+        const int long_line = orb_test_stream_long_line(stdio_path, sizeof stdio_path - 1,
+            "c-sdk stdio: 4 KiB line, binary tail and reopen");
+        if (long_line != 0) return long_line;
+        const int seek_check = orb_test_stream_seek(stdio_path,
+            "c-sdk stdio: logical seek and tell with unchanged bytes");
+        if (seek_check != 0) return seek_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
     }
