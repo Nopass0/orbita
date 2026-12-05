@@ -1,3 +1,5 @@
+mod postcard_probe;
+
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -36,6 +38,7 @@ fn main() -> io::Result<()> {
     assert_eq!(File::open("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
     for _ in 0..300 { assert_eq!(vec![37; 4096][4095], 37); }
     println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
+    postcard_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
 }
