@@ -1,6 +1,18 @@
 //! Trusted input ordering for native application surfaces.
 
-use super::{SurfaceId, SurfaceStore, TextQueueError};
+use super::{SurfaceId, SurfaceOwner, SurfaceStore, TextQueueError};
+
+/// The compositor's snapshot of one continuous focus period.
+///
+/// Only return this token to the same store that issued it. It is host state,
+/// not a serialized event or an application request. Switching away and back
+/// to the same window starts a new period.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusedTextTarget {
+    owner: SurfaceOwner,
+    surface: SurfaceId,
+    revision: u64,
+}
 
 /// An already-resolved compositor action, not a message supplied by a guest.
 ///
@@ -16,6 +28,50 @@ pub enum TrustedSurfaceInput {
 }
 
 impl SurfaceStore {
+    /// Capture the focus when the compositor starts preparing deferred text.
+    ///
+    /// Returns no target without a focused surface or when revisions are
+    /// exhausted. Capture before deferring work; never recapture on completion
+    /// to make an old result appear current. For already ordered input, use
+    /// [`Self::route_input`] instead.
+    pub fn focused_text_target(&self) -> Option<FocusedTextTarget> {
+        if self.focus_revision == u64::MAX {
+            return None;
+        }
+        let (owner, surface) = self.focused()?;
+        Some(FocusedTextTarget { owner, surface, revision: self.focus_revision })
+    }
+
+    /// Commit decoded `text` prepared for a previously captured `target`.
+    ///
+    /// A stale target returns [`TextQueueError::FocusChanged`] without
+    /// inspecting or consuming any previously queued text. A current target
+    /// admits all of the batch or none, returning the Unicode scalar count.
+    /// The compositor must serialize completion ordering and submit each
+    /// result once. This does not provide a guest input syscall.
+    ///
+    /// ```
+    /// # use core::num::NonZeroU64;
+    /// # use orbita_desktop::sdk_surfaces::{SurfaceStore, TextQueueError};
+    /// let mut store = SurfaceStore::default();
+    /// let id = store.create(NonZeroU64::new(1).unwrap(), 1, 1).unwrap();
+    /// store.focus(Some(id));
+    /// let previous = store.focused_text_target().unwrap();
+    /// store.focus(None);
+    /// store.focus(Some(id));
+    /// assert_eq!(store.route_prepared_text(previous, "старое"), Err(TextQueueError::FocusChanged));
+    /// let current = store.focused_text_target().unwrap();
+    /// assert_eq!(store.route_prepared_text(current, "я"), Ok(1));
+    /// ```
+    pub fn route_prepared_text(
+        &mut self, target: FocusedTextTarget, text: &str,
+    ) -> Result<usize, TextQueueError> {
+        if self.focused_text_target() != Some(target) {
+            return Err(TextQueueError::FocusChanged);
+        }
+        self.enqueue_text_batch(text)
+    }
+
     /// Apply one `event: TrustedSurfaceInput` from the ordered compositor path.
     ///
     /// Focus events return `Ok(())`; text returns a `TextQueueError` for
@@ -66,6 +122,14 @@ impl SurfaceStore {
         if text.is_empty() { return Ok(0); }
         if focus_changed { return Err(TextQueueError::FocusChanged); }
         if self.focused.is_none() { return Err(TextQueueError::NoFocus); }
+        self.enqueue_text_batch(text)
+    }
+
+    /// Append an already-authorized batch; reject it as a unit on invalid input.
+    ///
+    /// Returns the scalar count. Capacity is checked before any push, so an
+    /// invalid or overlong `text` cannot overwrite or consume earlier input.
+    fn enqueue_text_batch(&mut self, text: &str) -> Result<usize, TextQueueError> {
         let available = self.text.remaining();
         let mut count = 0;
         for scalar in text.chars() {
@@ -83,6 +147,67 @@ impl SurfaceStore {
 mod tests {
     use super::*;
     use core::num::NonZeroU64;
+
+    /// Refocusing the same handle is stable; leaving it and returning is not.
+    #[test]
+    fn deferred_text_never_crosses_a_focus_round_trip() {
+        let mut store = SurfaceStore::default();
+        let a = NonZeroU64::new(1).unwrap();
+        let b = NonZeroU64::new(2).unwrap();
+        let first = store.create(a, 1, 1).unwrap();
+        let second = store.create(b, 1, 1).unwrap();
+        assert_eq!(store.focused_text_target(), None);
+        store.focus(Some(first));
+        let old = store.focused_text_target().unwrap();
+        store.focus(Some(first));
+        assert_eq!(store.route_prepared_text(old, "я"), Ok(1));
+        assert_eq!(store.pop_focused_text(a, first), Some('я'));
+        store.focus(Some(second));
+        let other = store.focused_text_target().unwrap();
+        store.focus(Some(first));
+        let current = store.focused_text_target().unwrap();
+        assert_eq!(store.route_prepared_text(current, "🦀"), Ok(1));
+        assert_eq!(store.route_prepared_text(old, "late"), Err(TextQueueError::FocusChanged));
+        assert_eq!(store.route_prepared_text(other, "peer"), Err(TextQueueError::FocusChanged));
+        assert_eq!(store.pop_focused_text(a, first), Some('🦀'));
+        assert_eq!(store.pop_focused_text(a, first), None);
+    }
+
+    /// Cleanup and revision exhaustion retire outstanding tokens without wrapping.
+    #[test]
+    fn prepared_events_reject_closed_sessions_and_never_reissue_exhausted_revisions() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(3).unwrap();
+        let window = store.create(owner, 1, 1).unwrap();
+        store.focus(Some(window));
+        let old = store.focused_text_target().unwrap();
+        assert_eq!(store.end_session(owner), 1);
+        let replacement = store.create(NonZeroU64::new(4).unwrap(), 1, 1).unwrap();
+        store.focus(Some(replacement));
+        assert_eq!(store.route_prepared_text(old, ""), Err(TextQueueError::FocusChanged));
+        store.focus_revision = u64::MAX - 1;
+        let last = store.focused_text_target().unwrap();
+        store.focus(None);
+        store.focus(Some(replacement));
+        assert_eq!(store.focused_text_target(), None);
+        assert_eq!(store.route_prepared_text(last, "x"), Err(TextQueueError::FocusChanged));
+    }
+
+    /// Prepared text uses the same all-or-nothing admission as normal batches.
+    #[test]
+    fn prepared_batches_reject_invalid_or_full_text_without_touching_old_text() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(5).unwrap();
+        let window = store.create(owner, 1, 1).unwrap();
+        store.focus(Some(window));
+        let target = store.focused_text_target().unwrap();
+        assert_eq!(store.route_prepared_text(target, "я"), Ok(1));
+        assert_eq!(store.route_prepared_text(target, "a\n"), Err(TextQueueError::Control));
+        let oversize = "z".repeat(super::super::MAX_FOCUSED_TEXT_EVENTS);
+        assert_eq!(store.route_prepared_text(target, &oversize), Err(TextQueueError::Full));
+        assert_eq!(store.pop_focused_text(owner, window), Some('я'));
+        assert_eq!(store.pop_focused_text(owner, window), None);
+    }
 
     #[test]
     fn routes_before_and_after_focus_change_without_transferring_pending_text() {

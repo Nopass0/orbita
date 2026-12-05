@@ -6,7 +6,7 @@
 mod input;
 mod text_inbox;
 
-pub use self::input::TrustedSurfaceInput;
+pub use self::input::{FocusedTextTarget, TrustedSurfaceInput};
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -70,6 +70,8 @@ pub struct SurfaceStore {
     // None before any allocation. Once Some, this is the last issued token.
     issued: Option<NonZeroU64>,
     focused: Option<SurfaceId>,
+    // u64::MAX retires deferred targets rather than ever reusing a revision.
+    focus_revision: u64,
     text: TextInbox,
 }
 
@@ -147,6 +149,7 @@ impl SurfaceStore {
         let next = id.filter(|id| self.surfaces.iter().any(|entry| entry.id == *id));
         if next != self.focused {
             self.text.clear();
+            self.focus_revision = self.focus_revision.saturating_add(1);
             self.focused = next;
         }
     }
