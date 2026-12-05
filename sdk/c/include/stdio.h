@@ -10,6 +10,9 @@ extern "C" {
 /* Initial Orbita C SDK subset: regular binary reads, ring 3, one thread. */
 typedef struct orb_c_file FILE;
 #define EOF (-1)
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 
 /* Open a NUL-terminated UTF-8 path (up to 4096 bytes) in "r" or "rb" mode.
  * Other modes fail with ENOTSUP. Returns NULL and sets errno on failure. */
@@ -33,6 +36,15 @@ char *fgets(char *out, int capacity, FILE *stream);
  * Returns the converted byte, or EOF if byte is EOF, the slot is occupied,
  * or the stream is invalid. Neither writes the file nor clears its error flag. */
 int ungetc(int byte, FILE *stream);
+/* Return the logical byte offset after accounting for read-ahead and pushback.
+ * On error, return -1L and set errno (ERANGE if the offset cannot fit in long).
+ * Pushback at byte zero is indeterminate until read or an absolute seek. */
+long ftell(FILE *stream);
+/* Move a binary read stream by offset from start, logical cursor, or EOF.
+ * Returns 0 and discards read-ahead/pushback and clears EOF on success.
+ * Returns -1 and sets errno on failure; position and indicators are unchanged.
+ * Neither success nor failure clears the stream error indicator. */
+int fseek(FILE *stream, long offset, int whence);
 /* Query the sticky EOF/error indicators; neither tries a read. */
 int feof(FILE *stream);
 int ferror(FILE *stream);
