@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
+#include "../stdio-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -145,6 +146,10 @@ int orb_app_main(void) {
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 10;
     if (orb_fd_available()) {
+        static const char stdio_path[] = "/home/c-sdk-stream.bin";
+        const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
+            "c-sdk stdio: binary streams, EOF, errors and slot reuse");
+        if (stream_check != 0) return stream_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
     }
