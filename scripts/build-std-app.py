@@ -52,7 +52,10 @@ def build(manifest, name, output):
     cc = [compiler]
     if "clang" in Path(compiler).stem:
         cc.append("--target=x86_64-unknown-none-elf")
-    cc += ["-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
+    # The C CRT and SDK must use the guest target's x86-64 baseline.
+    # Some host compilers default to AVX, which the guest does not enable.
+    cc += ["-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone",
+           "-O2", "-ffreestanding", "-fno-stack-protector",
            "-ffunction-sections", "-fdata-sections", "-fno-pic", "-fno-pie",
            "-I", ROOT / "sdk/c/include", "-c"]
     with tempfile.TemporaryDirectory(dir=cache) as tmp:

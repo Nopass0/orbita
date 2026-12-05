@@ -178,6 +178,7 @@ jobs:
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
           check "autorun3 calculator exit=0 ring3"
+          check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
           check "fault-kill ok=true"
