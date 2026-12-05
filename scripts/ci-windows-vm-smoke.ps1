@@ -40,6 +40,11 @@ $env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction St
 Assert-LastExit 'dm-build.cmd apps' $LASTEXITCODE
 & cargo kernel --locked
 Assert-LastExit 'Orbita EFI build' $LASTEXITCODE
+# Keep Cargo/compiler temporary files outside the VM-only session root.
+& cargo build --locked -p orbita-vm
+Assert-LastExit 'Orbita VM build' $LASTEXITCODE
+$vmExe = Join-Path (Get-Location).Path 'target/debug/orbita-vm.exe'
+if (!(Test-Path -LiteralPath $vmExe -PathType Leaf)) { throw 'Orbita VM executable missing after build' }
 & git diff --exit-code -- ':(glob)**/Cargo.lock' Cargo.lock
 Assert-LastExit 'Lockfile comparison' $LASTEXITCODE
 
@@ -60,7 +65,7 @@ $oldTemp, $oldTmp = $env:TEMP, $env:TMP
 try {
     $env:TEMP = $session
     $env:TMP = $session
-    $proof = & cargo run --locked -p orbita-vm -- run qemu 2 384 16 --smoke
+    $proof = & $vmExe run qemu 2 384 16 --smoke
     $code = $LASTEXITCODE
     $proof | Write-Host
     Assert-LastExit 'Orbita VM reference smoke' $code
@@ -75,7 +80,15 @@ try {
             throw "Smoke changed input: $path"
         }
     }
-    if (Get-ChildItem -LiteralPath $session -Force) { throw 'VM session files were not reclaimed' }
+    Write-Host 'VM inputs unchanged: kernel, packages, firmware'
+    $remaining = @(Get-ChildItem -LiteralPath $session -Name -Force)
+    if ($remaining.Count -ne 0) {
+        $remaining | Select-Object -First 8 | ForEach-Object {
+            Write-Warning ('Remaining VM entry: ' + ($_ -replace '[^\x20-\x7e]', '?'))
+        }
+        throw "VM session files were not reclaimed ($($remaining.Count) entries)"
+    }
+    Write-Host 'VM temporary session root is empty'
 } finally {
     $env:TEMP, $env:TMP = $oldTemp, $oldTmp
     # Keep a failed test's leftover session intact on the temporary runner.
