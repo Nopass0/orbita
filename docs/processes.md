@@ -54,9 +54,10 @@ trait ProcessHost {
 
 `ProcessEngine::pump(host)` is the scheduling round: every live process
 drains its stdin through the host; exit requests are honoured. Placement
-is round-robin over `set_logical_cpus(n)` — the load-spreading
-foundation for the preemptive SMP scheduler (roadmap: per-CPU runqueues
-driven by the APIC timer, AP bring-up via INIT-SIPI-SIPI).
+uses round-robin metadata over `set_logical_cpus(n)` in the process
+simulator. The kernel configures one placement slot. Placement does not
+run application code on another CPU; per-CPU run queues and preemption
+remain future work.
 
 ## Lifecycle
 
@@ -93,15 +94,9 @@ firmware park (clean ESR but no trampoline execution) - investigation
 continues; the failure mode is safe (the BSP continues, the log reports
 the partial result).
 
-## SMP bring-up status (experimental)
-
- in  implements the full INIT-SIPI-SIPI
-path: a hand-assembled real-mode trampoline (installed at physical
-0x8000, all addresses patched at copy time) that walks the AP through
-16-bit → 32-bit → long mode reusing the BSP page tables, and parks it
-in  with an online counter. The sequence is verified against
-QEMU ICR semantics (ESR stays clean, delivery status polled) and is
-**config-gated**: set  in  to attempt AP
-wake-up. On OVMF/QEMU the APs do not currently leave the firmware park
-(clean ESR but no trampoline execution) — investigation continues; the
-failure mode is safe (BSP continues, log reports the partial result).
+Default-boot QEMU/TCG checks used qemu64 with 1, 2 and 4 vCPUs,
+Nehalem with 2 virtual cores and 2 threads per core, and EPYC with
+4 vCPUs. Every ring-3 `sysinfo` run reported one started CPU; the
+separate CPUID hints were unknown, 2, 4, 4 and 4 respectively. These
+are emulated CPU models, not physical processor validation or a
+test of parallel workload execution.
