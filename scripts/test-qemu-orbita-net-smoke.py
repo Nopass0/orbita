@@ -1,0 +1,139 @@
+"""Tests of host orchestration and transcript validation, not guest networking."""
+
+import os
+import runpy
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SMOKE = runpy.run_path(str(Path(__file__).with_name("qemu-orbita-net-smoke.py")))
+TOKEN = "00112233445566778899aabbccddeeff"
+
+
+def transcript(role):
+    index = 0 if role == "server" else 1
+    stage = SMOKE["HEADLESS"] if role == "server" else SMOKE["GUI"]
+    return [SMOKE["BOOT"], stage, *SMOKE["markers"](role, TOKEN), SMOKE["STATUSES"][index]]
+
+
+def check(role, lines):
+    return SMOKE["transcript_ready"]("\n".join([*lines, ""]), role, TOKEN)
+
+
+class TranscriptTest(unittest.TestCase):
+    def test_complete_profiles(self):
+        self.assertTrue(check("server", transcript("server")))
+        self.assertTrue(check("client", transcript("client")))
+
+    def test_incomplete_logs_do_not_pass(self):
+        self.assertFalse(check("server", transcript("server")[:-1]))
+        self.assertFalse(check("client", transcript("client")[:1]))
+        self.assertFalse(SMOKE["transcript_ready"]("\n".join(transcript("client")),
+                                                  "client", TOKEN))
+
+    def test_same_or_wrong_role_evidence_rejects(self):
+        with self.assertRaisesRegex(ValueError, "invalid application event"):
+            check("server", transcript("client"))
+
+    def test_wrong_token_or_address_rejects(self):
+        for old, new in ((TOKEN, "f" * len(TOKEN)), ("10.77.0.1", "127.0.0.1")):
+            lines = [line.replace(old, new) for line in transcript("client")]
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "peer, or challenge"):
+                check("client", lines)
+
+    def test_wrong_order_and_premature_exit_reject(self):
+        lines = transcript("client")
+        lines[1], lines[2] = lines[2], lines[1]
+        with self.assertRaisesRegex(ValueError, "follow boot/profile"):
+            check("client", lines)
+        with self.assertRaisesRegex(ValueError, "exited before"):
+            check("server", [*transcript("server")[:3], transcript("server")[-1]])
+
+    def test_reboot_panic_wrong_profile_and_failed_exit_reject(self):
+        for line, reason in ((SMOKE["BOOT"], "rebooted"), ("PANIC: broken", "guest fault"),
+                             (SMOKE["GUI"], "unexpected GUI")):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, reason):
+                check("server", [*transcript("server"), line])
+        with self.assertRaisesRegex(ValueError, "failed ring3 exit"):
+            check("client", [line.replace("exit=0", "exit=1") for line in transcript("client")])
+
+    def test_no_gop_fails_with_role_specific_diagnostic(self):
+        for role, reason in (("server", "no-GOP-capable headless build"),
+                             ("client", "graphics output unavailable")):
+            lines = [SMOKE["BOOT"], SMOKE["NO_GOP"]]
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, reason):
+                check(role, lines)
+            # A partially flushed diagnostic cannot be mistaken for a full line.
+            self.assertFalse(SMOKE["transcript_ready"]("\n".join(lines), role, TOKEN))
+
+    def test_oversize_and_duplicate_event_reject(self):
+        with self.assertRaisesRegex(ValueError, "exceeds limit"):
+            SMOKE["transcript_ready"](" " * (SMOKE["MAX_SERIAL_BYTES"] + 1), "server", TOKEN)
+        with self.assertRaisesRegex(ValueError, "invalid application event"):
+            lines = transcript("client")
+            check("client", [*lines[:3], lines[2], *lines[3:]])
+
+
+class ImageInputTest(unittest.TestCase):
+    def test_limits_and_file_types(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            image = root / "disk.img"
+            image.write_bytes(b"guest")
+            identity = SMOKE["image_identity"]
+            self.assertEqual(identity(image, "disk", 5), (image.stat().st_dev, image.stat().st_ino))
+            with self.assertRaisesRegex(ValueError, "size"):
+                identity(image, "disk", 4)
+            empty = root / "empty"
+            empty.touch()
+            with self.assertRaisesRegex(ValueError, "size"):
+                identity(empty, "disk")
+            alias = root / "link"
+            alias.symlink_to(image)
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            for wrong in (alias, fifo, root):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "regular file"):
+                    identity(wrong, "disk")
+
+    def test_alias_rejected_before_launch_and_output_creation(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            server = root / "server.img"
+            server.write_bytes(b"guest")
+            client = root / "client.img"
+            os.link(server, client)
+            out = root / "output"
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                SMOKE["run"](SimpleNamespace(challenge=TOKEN, server_disk=server,
+                                            client_disk=client, out=out))
+            self.assertFalse(out.exists())
+
+
+class HostLinkTest(unittest.TestCase):
+    def test_distinct_isolated_endpoints_and_roles(self):
+        a, b = socket.socketpair()
+        with a, b:
+            self.assertNotEqual(a.fileno(), b.fileno())
+            self.assertEqual(a.family, socket.AF_UNIX)
+            a.sendall(b"check")
+            self.assertEqual(b.recv(5), b"check")
+            commands = [SMOKE["qemu_command"]("qemu", "code", "vars", "/tmp/guest,fat.img",
+                                               "serial", role, sock.fileno())
+                        for role, sock in (("server", a), ("client", b))]
+            for i, (cmd, sock) in enumerate(zip(commands, (a, b))):
+                self.assertEqual(cmd.count("-netdev"), 1)
+                self.assertEqual(cmd[cmd.index("-netdev") + 1],
+                                 f"socket,id=link,fd={sock.fileno()}")
+                self.assertNotIn("hostfwd", str(cmd))
+                self.assertEqual(cmd[cmd.index("-display") + 1], "none")
+                self.assertEqual(cmd[cmd.index("-vga") + 1], ("none", "std")[i])
+                self.assertIn("file=/tmp/guest,,fat.img,format=raw,snapshot=on", cmd)
+            self.assertIn(SMOKE["SERVER_MAC"], str(commands[0]))
+            self.assertIn(SMOKE["CLIENT_MAC"], str(commands[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()
