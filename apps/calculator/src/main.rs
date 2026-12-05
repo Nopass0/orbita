@@ -1,10 +1,8 @@
-#![no_std]
-#![no_main]
 
 mod entry_input;
 
 use calculator::{CalcError, editor::Editor, evaluate_decimal};
-use orbita_sdk::println;
+
 
 /// Runs the calculator's SDK smoke fixture through the shared input editor.
 ///
@@ -54,8 +52,6 @@ fn smoke() -> i32 {
     }
 }
 
-orbita_sdk::entry! {
-    fn main() -> i32 {
-        entry_input::from_file().unwrap_or_else(smoke)
-    }
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(entry_input::from_file().unwrap_or_else(smoke) as u8)
 }

@@ -100,7 +100,7 @@ run calculator
 
 Проверки хоста: `cargo test --locked -p orbita-calc -p orbita-ui`.
 Гостевой прогон ищет строку `calculator smoke:` с результатом и код
-выхода `autorun calculator exit=0` в [CI](../.github/workflows/ci.yml).
+выхода `autorun3 calculator exit=0 ring3` в [CI](../.github/workflows/ci.yml).
 
 ## Дополнение в терминале
 

@@ -212,6 +212,7 @@ dependencies = [
 name = "orbita-kernel"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "orbita-abi",
  "orbita-arch-x86_64",
  "orbita-core",

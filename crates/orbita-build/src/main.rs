@@ -17,6 +17,7 @@
 
 mod c_port;
 mod port_manifest;
+mod python_host;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,10 @@ const ORBEXEC_API_VERSION: u32 = 1;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("pack-std") if args.len() == 3 => {
+            pack_std(Path::new(&args[1]), &args[2], false, &mut Vec::new());
+        }
+        Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
@@ -47,7 +52,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke]>");
             std::process::exit(2);
         }
     }
@@ -202,9 +207,10 @@ fn wants_auto_run(dir: &Path) -> bool {
 }
 
 /// Serialize an ORBEXEC container (see `orbita-process/src/format.rs`).
-fn build_orbexec(name: &str, auto: bool, elf: &[u8]) -> Vec<u8> {
+fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8]) -> Vec<u8> {
+    let privilege = if ring3 { "requires=ring3\n" } else { "" };
     let manifest = format!(
-        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n",
+        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n{privilege}",
         if auto { "1" } else { "0" }
     );
     let mut out = Vec::with_capacity(24 + manifest.len() + elf.len());
@@ -227,8 +233,13 @@ fn pack_one(dir: &Path) {
 /// Pack one app, collecting the bundle bytes for the delivery image.
 fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("read app manifest");
+    if manifest.lines().any(|line| line.trim() == "rust_std = true") {
+        pack_std(dir, &name, wants_auto_run(dir), collected);
+        return;
+    }
     let elf_path = build_app(dir);
-    pack_elf(&name, &elf_path, wants_auto_run(dir), Some("orbita-pkg"), collected);
+    pack_elf(&name, &elf_path, wants_auto_run(dir), false, Some("orbita-pkg"), collected);
 }
 
 /// Builds a validated declarative source port. `auto` must remain false for
@@ -247,7 +258,7 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
                     eprintln!("pack-port (C++): {err}");
                     std::process::exit(1);
                 });
-            pack_elf(&manifest.name, &elf_path, auto, (!auto).then_some("orbita-pkg"), collected);
+            pack_elf(&manifest.name, &elf_path, auto, false, (!auto).then_some("orbita-pkg"), collected);
         }
     }
 }
@@ -260,7 +271,7 @@ fn pack_c_into(name: &str, source: &Path, auto: bool, collected: &mut Vec<(Strin
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_elf(name, &elf_path, auto, output_subdir, collected);
+    pack_elf(name, &elf_path, auto, false, output_subdir, collected);
 }
 
 /// Read the linked ELF at `elf_path`, wrap it with package `name` and
@@ -270,6 +281,7 @@ fn pack_elf(
     name: &str,
     elf_path: &Path,
     auto: bool,
+    ring3: bool,
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
 ) {
@@ -281,7 +293,7 @@ fn pack_elf(
         eprintln!("pack: {elf_path:?} is not an ELF image");
         std::process::exit(1);
     }
-    let bundle = build_orbexec(name, auto, &elf);
+    let bundle = build_orbexec(name, auto, ring3, &elf);
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
@@ -299,9 +311,30 @@ fn cmd_pack(dir: Option<&str>) {
     pack_one(Path::new(dir));
 }
 
+/// Cross-build an ordinary Cargo binary with the pinned upstream sysroot.
+fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
+    if !c_port::valid_name(name) {
+        eprintln!("pack-std: invalid package/binary name");
+        std::process::exit(2);
+    }
+    let root = workspace_root();
+    let target = root.join("target/orbita-std");
+    fs::create_dir_all(&target).expect("create std build directory");
+    let elf = target.join(format!("{name}-{}.elf", std::process::id()));
+    let mut python = python_host::command().unwrap_or_else(|message| {
+        eprintln!("pack-std: {message}");
+        std::process::exit(1);
+    });
+    let status = python.arg(root.join("scripts/build-std-app.py"))
+        .arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
+    if !status.success() { std::process::exit(1); }
+    pack_elf(name, &elf, auto, true, Some("orbita-pkg"), collected);
+    fs::remove_file(elf).expect("remove intermediate ELF");
+}
+
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed }
+enum Smoke { C, Cpp, Descriptors, Mixed, RustStd }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
@@ -340,6 +373,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let image_name = match smoke {
         None => "orbita-pkg.img",
+        Some(Smoke::RustStd) => {
+            pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, &mut packed_files);
+            packed += 1;
+            "orbita-std-smoke-pkg.img"
+        }
         Some(kind @ (Smoke::Descriptors | Smoke::Mixed)) => {
             for path in ["tests/ports/c/hello.orbport", "tests/ports/cpp/hello.orbport"] {
                 pack_port_into(&root.join(path), true, &mut packed_files);
@@ -355,7 +393,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Descriptors | Smoke::Mixed => unreachable!("handled by the combined-image branch"),
+                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
