@@ -1,11 +1,13 @@
 #include "orbita.h"
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
+#include "../stdio-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -144,10 +146,24 @@ int orb_app_main(void) {
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 10;
     if (orb_fd_available()) {
+        static const char stdio_path[] = "/home/c-sdk-stream.bin";
+        const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
+            "c-sdk stdio: binary streams, EOF, errors and slot reuse");
+        if (stream_check != 0) return stream_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
     }
     static const char errno_ok[] = "c-sdk file errno: missing, short buffer and exact bytes";
+    unsigned char *heap = calloc(23, 41);
+    if (!heap || heap[942] != 0) return 31;
+    heap[942] = 219;
+    unsigned char *grown = realloc(heap, 4096);
+    if (!grown || grown[942] != 219) return 32;
+    free(grown);
+    char *end;
+    if (strtol("-0x2a!", &end, 0) != -42 || *end != '!') return 33;
+    static const char heap_ok[] = "c-sdk heap: calloc realloc free strtol";
+    if (orb_stdout_ascii(heap_ok, sizeof(heap_ok)-1) != 0) return 34;
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
         orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&
         orb_stdout_ascii(search_ok, sizeof search_ok - 1) == 0 &&
