@@ -15,6 +15,7 @@ import argparse
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -33,6 +34,7 @@ STATUSES = (
 HEADLESS = "Orbita OS: net-smoke headless ready"
 MAX_SERIAL_BYTES = 2 * 1024 * 1024
 CHALLENGE = re.compile(r"[0-9a-f]{32}")
+MAX_GUEST_DISK_BYTES = 64 * 1024 * 1024 * 1024
 
 
 def markers(role, challenge):
@@ -110,12 +112,26 @@ def read_serial(log):
         return ""
 
 
+def image_identity(path, description, maximum=None):
+    """Check a nonempty regular image and return its device/inode identity."""
+    entry = path.lstat()
+    if not stat.S_ISREG(entry.st_mode):
+        raise ValueError(f"{description}: provide a regular file, not a device or link")
+    if entry.st_size <= 0 or (maximum is not None and entry.st_size > maximum):
+        raise ValueError(f"{description}: image size is outside the allowed range")
+    return entry.st_dev, entry.st_ino
+
+
 def run(args):
     """Launch both VMs, require the full exchange in independent logs, always reap."""
     if not CHALLENGE.fullmatch(args.challenge):
         raise ValueError("challenge must be 32 lowercase hex digits")
-    if args.server_disk.samefile(args.client_disk):
+    server = image_identity(args.server_disk, "server disk", MAX_GUEST_DISK_BYTES)
+    client = image_identity(args.client_disk, "client disk", MAX_GUEST_DISK_BYTES)
+    if server == client:
         raise ValueError("provide distinct preconfigured server and client boot images")
+    image_identity(args.ovmf_code, "OVMF code")
+    image_identity(args.ovmf_vars, "OVMF variables")
     if not 0 < args.timeout <= 300:
         raise ValueError("timeout must be between 1 and 300 seconds")
     complete = {}

@@ -786,19 +786,24 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else {
                 return AbiStatus::Unsupported as i64 as u64;
             };
-            // Give the peer a chance to answer (loopback echo services
-            // run inside tcp_progress).
+            const READ_CHUNK: usize = 512;
+            let cap = req.a3.min(READ_CHUNK as u64) as usize;
+            if cap == 0 {
+                return 0;
+            }
+            if !user_range_ok(req.a2, cap as u64) {
+                return AbiStatus::InvalidArgument as i64 as u64;
+            }
+            // Consume only the bytes we can return; don't discard a TCP
+            // receive queue when an app provides a short buffer.
+            let mut data = [0; READ_CHUNK];
             for _ in 0..4 {
                 tcp_progress(stack);
-                let data = stack.tcp_take_rx(req.a1 as usize);
-                if !data.is_empty() {
-                    let cap = req.a3 as usize;
-                    if data.len() > cap || !user_range_ok(req.a2, cap as u64) {
-                        return AbiStatus::BufferTooSmall as i64 as u64;
-                    }
-                    // SAFETY: validated user-range buffer.
-                    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), req.a2 as *mut u8, data.len()) };
-                    return data.len() as u64;
+                let n = stack.tcp_read(req.a1 as usize, &mut data[..cap]);
+                if n != 0 {
+                    // SAFETY: n <= cap and the destination was validated.
+                    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), req.a2 as *mut u8, n) };
+                    return n as u64;
                 }
             }
             match stack.tcp_state(req.a1 as usize) {

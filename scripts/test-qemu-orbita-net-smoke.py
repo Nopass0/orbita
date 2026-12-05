@@ -1,9 +1,12 @@
 """Tests of host orchestration and transcript validation, not guest networking."""
 
+import os
 import runpy
 import socket
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 SMOKE = runpy.run_path(str(Path(__file__).with_name("qemu-orbita-net-smoke.py")))
 TOKEN = "00112233445566778899aabbccddeeff"
@@ -62,6 +65,42 @@ class TranscriptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid application event"):
             lines = transcript("client")
             check("client", [*lines[:3], lines[2], *lines[3:]])
+
+
+class ImageInputTest(unittest.TestCase):
+    def test_limits_and_file_types(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            image = root / "disk.img"
+            image.write_bytes(b"guest")
+            identity = SMOKE["image_identity"]
+            self.assertEqual(identity(image, "disk", 5), (image.stat().st_dev, image.stat().st_ino))
+            with self.assertRaisesRegex(ValueError, "size"):
+                identity(image, "disk", 4)
+            empty = root / "empty"
+            empty.touch()
+            with self.assertRaisesRegex(ValueError, "size"):
+                identity(empty, "disk")
+            alias = root / "link"
+            alias.symlink_to(image)
+            fifo = root / "fifo"
+            os.mkfifo(fifo)
+            for wrong in (alias, fifo, root):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "regular file"):
+                    identity(wrong, "disk")
+
+    def test_alias_rejected_before_launch_and_output_creation(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            server = root / "server.img"
+            server.write_bytes(b"guest")
+            client = root / "client.img"
+            os.link(server, client)
+            out = root / "output"
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                SMOKE["run"](SimpleNamespace(challenge=TOKEN, server_disk=server,
+                                            client_disk=client, out=out))
+            self.assertFalse(out.exists())
 
 
 class HostLinkTest(unittest.TestCase):
