@@ -6,22 +6,9 @@ version = 4
 name = "calculator"
 version = "0.1.0"
 dependencies = [
- "orbita-abi",
  "orbita-calc",
- "orbita-sdk",
 ]
-
-[[package]]
-name = "orbita-abi"
-version = "0.1.0"
 
 [[package]]
 name = "orbita-calc"
 version = "0.1.0"
-
-[[package]]
-name = "orbita-sdk"
-version = "0.1.0"
-dependencies = [
- "orbita-abi",
-]

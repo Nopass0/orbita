@@ -31,3 +31,9 @@ orbita-video = { path = "../orbita-video" }
 orbita-ui = { path = "../orbita-ui" }
 orbita-virgl = { path = "../orbita-virgl" }
 uefi = { workspace = true, features = ["alloc"] }
+
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+
+[build-dependencies]
+orbita-ui = { path = "../orbita-ui", default-features = false }
+miniz_oxide = "0.8.9"
