@@ -44,4 +44,35 @@ static int orb_test_stream_probe(const char *path, size_t path_len, const char *
     }
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 83;
 }
+/* The filesystem is shared by the two FILEs but pushback and cursors are not. */
+static int orb_test_stream_lines(const char *path, size_t path_len, const char *marker) {
+    const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};
+    if (orb_fs_write(path, path_len, source, sizeof source) != ORB_FS_OK) return 84;
+    FILE *a = fopen(path, "r");
+    FILE *b = fopen(path, "rb");
+    if (a == NULL || b == NULL) return 85;
+    unsigned char line[9] = {99, 99, 99, 99, 99, 99, 99, 99, 99};
+    char *out = (char *)line;
+    errno = EDOM;
+    if (fgets(out, 1, a) != out || line[0] != 0 || line[1] != 99 || errno != EDOM ||
+        fgets(out, 3, a) != out || memcmp(line, source, 2) != 0 || line[2] != 0 ||
+        line[3] != 99 || feof(a)) return 86;
+    if (fgets(out, sizeof line, a) != out || line[0] != '\n' || line[1] != 0 ||
+        fgetc(b) != 'A') return 87;
+    if (ungetc(0x1fe, a) != 254 || ungetc('X', a) != EOF || ferror(a) ||
+        fread(line, 2, 2, a) != 2 || line[0] != 254 ||
+        memcmp(line + 1, source + 3, 3) != 0 || fgetc(b) != '\r') return 88;
+    if (fgets(out, sizeof line, a) != out || line[0] != '\n' || line[1] != 0 ||
+        feof(a) || fgets(out, sizeof line, a) != out || line[0] != 'C' ||
+        line[1] != 0 || !feof(a) || ferror(a)) return 89;
+    line[0] = 99;
+    if (fgets(out, sizeof line, a) != NULL || line[0] != 99 ||
+        ungetc(EOF, a) != EOF || !feof(a) || ungetc('Q', a) != 'Q' || feof(a) ||
+        fgetc(a) != 'Q' || fgetc(a) != EOF || !feof(a) ||
+        ferror(a) || ferror(b) || errno != EDOM) return 90;
+    if (fread(line, 1, sizeof source - 2, b) != sizeof source - 2 ||
+        memcmp(line, source + 2, sizeof source - 2) != 0 ||
+        fclose(a) != 0 || fclose(b) != 0) return 91;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 92;
+}
 #endif
