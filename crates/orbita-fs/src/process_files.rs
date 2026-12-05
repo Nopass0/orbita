@@ -79,6 +79,24 @@ impl ProcessFiles {
         Ok(bytes)
     }
 
+    /// Reposition a live read descriptor relative to start, cursor or EOF.
+    /// Invalid offsets preserve its previous position.
+    pub fn seek(&mut self, volume: &MemoryVolume, token: u64, delta: i64, origin: u64) -> Result<u64, ReadDescriptorError> {
+        let entry = self.entries.iter_mut().flatten().find(|entry| entry.token == token)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        let invalid = ReadDescriptorError::Filesystem(FsError::InvalidPath);
+        let base = match origin {
+            0 => 0,
+            1 => entry.offset,
+            2 => volume.regular_file_range(entry.inode, 0, usize::MAX)
+                .map_err(ReadDescriptorError::Filesystem)?.len() as u64,
+            _ => return Err(invalid),
+        };
+        let next = base.checked_add_signed(delta).filter(|v| *v <= i64::MAX as u64).ok_or(invalid)?;
+        entry.offset = next;
+        Ok(next)
+    }
+
     /// Close an open token and release its slot; repeated close is an error.
     pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
         let entry = self.entries.iter_mut().find(|slot| slot.is_some_and(|entry| entry.token == token))
@@ -112,7 +130,12 @@ mod tests {
         assert_eq!(table.read(&volume, tokens[1], 3).unwrap(), &[0, 255, 7]);
         assert_eq!(table.read(&volume, tokens[0], 18).unwrap(), &[7, 42]);
         assert!(table.read(&volume, tokens[0], 1).unwrap().is_empty());
+        assert_eq!(table.seek(&volume, tokens[0], -2, 2), Ok(2));
+        assert!(table.seek(&volume, tokens[0], i64::MIN, 1).is_err());
+        assert_eq!(table.seek(&volume, tokens[0], 0, 1), Ok(2));
+        assert_eq!(table.read(&volume, tokens[0], 1).unwrap(), &[7]);
         table.close(tokens[0]).unwrap();
+        assert_eq!(table.seek(&volume, tokens[0], 0, 0), Err(ReadDescriptorError::BadDescriptor));
         assert_eq!(table.close(tokens[0]), Err(ReadDescriptorError::BadDescriptor));
         let reopened = table.open(&volume, "/source").unwrap();
         assert!(!tokens.contains(&reopened));

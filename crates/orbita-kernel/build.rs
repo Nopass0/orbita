@@ -2,7 +2,30 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+/// Bake the two static startup surfaces with the same painter used by the guest.
+fn bake_startup(out: &std::path::Path) {
+    use orbita_ui::{gfx::{Painter, soft::rasterize_range}, shell::{logo, wallpaper}, tokens::DARK};
+    for (name, w, h) in [("wallpaper", 1920, 1080), ("boot-logo", 240, 240)] {
+        let mut painter = Painter::new();
+        painter.begin_frame(w, h, 1.0, DARK.surface_base);
+        let screen = painter.screen;
+        if name == "wallpaper" {
+            wallpaper::draw(&mut painter, &DARK, wallpaper::Wallpaper::WallA, screen, true);
+        } else {
+            logo::draw(&mut painter, screen.center(), 128.0, &DARK, -0.45, 1.0);
+        }
+        painter.end_frame();
+        let mut pixels = vec![0; (w * h) as usize];
+        let frame = painter.frame();
+        rasterize_range(frame, &painter.fonts.atlas, 0, frame.instances.len(), &mut pixels, w, h);
+        let bytes: Vec<u8> = pixels.into_iter().flat_map(u32::to_le_bytes).collect();
+        let data = if name == "wallpaper" { miniz_oxide::deflate::compress_to_vec(&bytes, 4) } else { bytes };
+        fs::write(out.join(name), data).expect("write baked startup graphics");
+    }
+}
+
 fn main() {
+    bake_startup(&PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")));
     println!("cargo:rerun-if-env-changed=ORBITA_LIVE_PACKAGES");
     if env::var_os("CARGO_FEATURE_LIVE_USB").is_none() {
         return;

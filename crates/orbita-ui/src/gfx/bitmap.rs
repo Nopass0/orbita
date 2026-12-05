@@ -159,9 +159,25 @@ impl BitmapWallpaper {
         if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|n| n > target.len()) {
             return;
         }
+        let dest = &mut target[..width * height];
+        if (width, height) == self.dimensions() {
+            dest.copy_from_slice(&self.pixels);
+            return;
+        }
+        // At unit scale an even center crop lands exactly on source texels.
+        // Odd margins still need the half-pixel interpolation below.
+        if width <= self.width && height <= self.height && (width == self.width || height == self.height)
+            && (self.width - width) % 2 == 0 && (self.height - height) % 2 == 0 {
+            let left = (self.width - width) / 2;
+            let top = (self.height - height) / 2;
+            for (src, dst) in self.pixels[top * self.width..].chunks_exact(self.width).zip(dest.chunks_exact_mut(width)) {
+                dst.copy_from_slice(&src[left..left + width]);
+            }
+            return;
+        }
         let scale = (width as f32 / self.width as f32).max(height as f32 / self.height as f32);
         let xs: Vec<_> = (0..width).map(|x| sample_axis(x, width, self.width, scale)).collect();
-        for (y, row) in target[..width * height].chunks_exact_mut(width).enumerate() {
+        for (y, row) in dest.chunks_exact_mut(width).enumerate() {
             let (top, bottom, wy) = sample_axis(y, height, self.height, scale);
             let a = &self.pixels[top * self.width..][..self.width];
             let b = &self.pixels[bottom * self.width..][..self.width];
@@ -182,10 +198,12 @@ fn sample_axis(p: usize, dest: usize, src: usize, scale: f32) -> (usize, usize, 
 
 /// Mixes three channels independently with an integer weight in 0..256.
 fn interpolate(a: u32, b: u32, weight: u32) -> u32 {
-    let chan = |shift: u32| -> u32 {
-        ((((a >> shift) & 255) * (256 - weight) + ((b >> shift) & 255) * weight + 128) >> 8) << shift
-    };
-    0xff00_0000 | chan(0) | chan(8) | chan(16)
+    // With weights totalling 256 each channel fits in its own 16-bit lane,
+    // including the rounding bias. Blend red and blue in one multiply-add.
+    let inv = 256 - weight;
+    let rb = (((a & 0xff00ff) * inv + (b & 0xff00ff) * weight + 0x800080) >> 8) & 0xff00ff;
+    let g = (((a & 0xff00) * inv + (b & 0xff00) * weight + 0x8000) >> 8) & 0xff00;
+    0xff00_0000 | rb | g
 }
 
 /// Selects the closest of the three preceding samples for PNG filter 4.
@@ -221,6 +239,48 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_matches_bilinear_reference_for_crop_and_scale() {
+        let image = BitmapWallpaper { width: 8, height: 6,
+            pixels: (0..48).map(|i| 0xff000000 | (i * 173239)).collect() };
+        for (w,h) in [(8,6),(8,4),(4,6),(7,6),(8,5),(11,9),(3,2)] {
+            let scale = (w as f32 / 8.0).max(h as f32 / 6.0);
+            let mix = |a:u32,b:u32,t:u32| [0,8,16].into_iter().fold(0xff000000, |v,k| {
+                v | (((((a>>k)&255)*(256-t)+((b>>k)&255)*t+128)>>8)<<k)
+            });
+            let mut out = vec![0;w*h+1];
+            image.fill_cover(&mut out,w,h);
+            for y in 0..h {
+                let (t,b,wy)=sample_axis(y,h,6,scale);
+                for x in 0..w {
+                    let (l,r,wx)=sample_axis(x,w,8,scale);
+                    let row=|j:usize| mix(image.pixels[j*8+l],image.pixels[j*8+r],wx);
+                    assert_eq!(out[y*w+x], mix(row(t),row(b),wy));
+                }
+            }
+            assert_eq!(out[w*h],0);
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing probe"]
+    fn native_wallpaper_timing() {
+        extern crate std;
+        let (width, height) = (1920, 1080);
+        let image = super::BitmapWallpaper { width, height, pixels:
+            (0..width*height).map(|i| 0xff000000 | ((i as u32 * 17) & 0xffffff)).collect() };
+        let mut pixels = vec![0; width*height];
+        let mut times = [0u128; 31];
+        for t in &mut times {
+            let start = std::time::Instant::now();
+            image.fill_cover(std::hint::black_box(&mut pixels), width, height);
+            *t = start.elapsed().as_nanos();
+        }
+        times.sort_unstable();
+        assert_eq!(pixels, image.pixels);
+        std::println!("native-cover p50_ns={} p95_ns={}", times[15], times[29]);
+    }
+
     use super::*;
 
     fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
