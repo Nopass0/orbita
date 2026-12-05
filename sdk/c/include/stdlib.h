@@ -15,6 +15,22 @@ unsigned long strtoul(const char *input, char **end, int base);
 long long strtoll(const char *input, char **end, int base);
 unsigned long long strtoull(const char *input, char **end, int base);
 
+/* Absolute value of a signed integer. The minimum value of each type is
+ * outside the contract because its positive counterpart is unrepresentable. */
+int abs(int value);
+long labs(long value);
+long long llabs(long long value);
+
+typedef struct { int quot, rem; } div_t;
+typedef struct { long quot, rem; } ldiv_t;
+typedef struct { long long quot, rem; } lldiv_t;
+
+/* Quotient truncates toward zero; a nonzero remainder has the numerator's
+ * sign. Requires a nonzero denominator and a representable quotient. */
+div_t div(int numerator, int denominator);
+ldiv_t ldiv(long numerator, long denominator);
+lldiv_t lldiv(long long numerator, long long denominator);
+
 /* Sort count writable objects of size bytes using a negative/zero/positive
  * comparator. Equal objects may change order. Does not allocate or set errno. */
 void qsort(void *base, size_t count, size_t size,

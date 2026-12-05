@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
+#include "../int-arithmetic-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -51,6 +52,11 @@ extern "C" int orb_app_main(void) {
         strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
+    errno = EDOM;
+    if (!int_arithmetic_probe() || errno != EDOM ||
+        orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
 
     static const char sort_ok[] = "cpp-sdk stdlib: generic sort and binary search";
     if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
