@@ -235,6 +235,61 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
     v
 }
 
+/// The four Gaussian ordinates and horizontal extents shared by one pixel row.
+struct ShadowRow {
+    center_x: f32,
+    erf_scale: f32,
+    step: f32,
+    extent: [f32; 4],
+    weight: [f32; 4],
+}
+
+impl ShadowRow {
+    /// Precompute row terms for pixel centre `py`, using the shadow's
+    /// physical `shape=[x,y,w,h]`, `corner` and positive `sigma`.
+    /// The horizontal erf still depends on each individual pixel.
+    fn new(py: f32, shape: [f32; 4], corner: f32, sigma: f32) -> Self {
+        let hx = shape[2] * 0.5;
+        let hy = shape[3] * 0.5;
+        let y = py - (shape[1] + hy);
+        let corner = math::min(corner, math::min(hx, hy));
+        let low = y - hy;
+        let high = y + hy;
+        let start = math::clamp(-3.0 * sigma, low, high);
+        let end = math::clamp(3.0 * sigma, low, high);
+        let step = (end - start) / 4.0;
+        let mut row = Self {
+            center_x: shape[0] + hx,
+            erf_scale: 0.707_106_77 / sigma,
+            step,
+            extent: [0.0; 4],
+            weight: [0.0; 4],
+        };
+        let mut yy = start + step * 0.5;
+        for i in 0..4 {
+            let delta = math::min(hy - corner - math::abs(y - yy), 0.0);
+            row.extent[i] = hx - corner + math::sqrt(math::max(0.0, corner * corner - delta * delta));
+            row.weight[i] = gaussian(yy, sigma);
+            yy += step;
+        }
+        row
+    }
+
+    /// Return the same density as `shadow_density` at column centre `px`.
+    /// Keep multiply and summation order so coverage bytes do not change.
+    fn sample(&self, px: f32) -> f32 {
+        let x = px - self.center_x;
+        let mut v = 0.0;
+        for i in 0..4 {
+            let extent = self.extent[i];
+            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
+            v += (b - a) * self.weight[i] * self.step;
+        }
+        v
+    }
+}
+
 /// Расстояние от точки до отрезка.
 ///
 /// `px: f32` и `py: f32` — координаты точки; `s: [f32; 4]` задаёт
@@ -379,10 +434,15 @@ pub fn shade(
             }
         }
         k if k == Kind::Shadow as u32 => {
+            let el = inst.grad0;
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            // The covered interior never contributes to the destination.
+            // Skip the four expensive Gaussian samples there, not at the edge.
+            if mask == 0.0 {
+                return Px::default();
+            }
             let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
             let dens = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
-            let el = [inst.grad0[0], inst.grad0[1], inst.grad0[2], inst.grad0[3]];
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
             Px::premul(inst.color0).scale(dens * mask)
         }
         k if k == Kind::Glyph as u32 => {
@@ -1044,6 +1104,10 @@ fn draw_instance(
     let x1 = area.right() as usize;
     let y1 = area.bottom() as usize;
     let kind = inst.params[0] as u32;
+    if kind == Kind::Shadow as u32 {
+        draw_shadow_rows(inst, area, target, stride);
+        return;
+    }
     // Быстрый путь для обводки пути (волны и кольца обоев, линии): вместо
     // перебора всех отрезков в каждом пикселе каждый отрезок обновляет
     // поле расстояний только в своей окрестности. Стоимость — площадь
@@ -1127,6 +1191,41 @@ fn draw_instance(
             }
             let dst = unpack(target[row + x]);
             target[row + x] = pack(src.over(dst));
+        }
+    }
+}
+
+/// Draw the clipped shadow `inst` within integer pixel `area` into
+/// `target`, whose row step is `stride`. The reusable work is per row,
+/// with no allocated mask or cross-frame storage; fractional coverage and
+/// premultiplied blending use the same equations as the generic sampler.
+fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usize) {
+    let x0 = area.x as usize;
+    let y0 = area.y as usize;
+    let x1 = area.right() as usize;
+    let y1 = area.bottom() as usize;
+    let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
+    let sigma = math::max(inst.params[3], 0.5);
+    let color = Px::premul(inst.color0);
+    let el = inst.grad0;
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let row = ShadowRow::new(py, inst.uv, corner, sigma);
+        for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+            let px = x as f32 + 0.5;
+            let clip = clip_coverage(inst, px, py);
+            if clip <= 0.0 {
+                continue;
+            }
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            if mask == 0.0 {
+                continue;
+            }
+            let src = color.scale(row.sample(px) * mask).scale(clip);
+            if src.a <= 0.0005 {
+                continue;
+            }
+            *dst = pack(src.over(unpack(*dst)));
         }
     }
 }
@@ -1279,6 +1378,92 @@ mod tests {
         let mut b = a;
         b[8] = [1.0, 2.0, 3.0, 5.0];
         assert_ne!(inst_hash(&inst, &a), inst_hash(&inst, &b));
+    }
+
+    #[test]
+    fn clipped_shadow_matches_previous_sample_math() {
+        let mut p = Painter::new();
+        let area = Rect::new(0.0, 0.0, 92.0, 72.0);
+        p.begin_frame(92, 72, 1.0, Color::BLACK);
+        p.shadow(
+            Rect::new(16.5, 13.25, 50.0, 31.0),
+            Radii::all(8.0),
+            crate::gfx::Shadow { dx: 1.0, dy: 3.0, blur: 8.0, spread: 2.0, color: Color::BLACK },
+        );
+        p.end_frame();
+        let atlas = &p.fonts.atlas;
+        let frame = p.frame();
+        let original = frame.instances.iter().find(|i| i.params[0] == Kind::Shadow as u32 as f32).unwrap();
+        for unmasked in [false, true] {
+            let mut inst = *original;
+            if unmasked {
+                inst.grad0 = [0.0; 4];
+            }
+            let corner = inst.radii.iter().copied().fold(0.0, math::max);
+            let mut visible = 0;
+            let mut hidden = 0;
+            for y in 0..area.h as u32 {
+                for x in 0..area.w as u32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let density = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
+                    let mask = if inst.grad0[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, inst.grad0, inst.grad1)) } else { 1.0 };
+                    let previous = Px::premul(inst.color0).scale(density * mask);
+                    let now = shade(&inst, &frame.segments, atlas, px, py, &|_, _| Px::default());
+                    assert_eq!(pack(now), pack(previous), "{unmasked} ({x}, {y})");
+                    if mask == 0.0 { hidden += 1; }
+                    if previous.a > 0.002 { visible += 1; }
+                }
+            }
+            assert!(visible > 0);
+            assert_eq!(hidden == 0, unmasked);
+        }
+    }
+
+    #[test]
+    fn shadow_rows_match_generic_clipped_blending_and_density_bits() {
+        for shape in [
+            [2.75, 1.5, 13.0, 11.0],
+            [-3.25, 7.75, 31.0, 22.0],
+            [14.5, -4.0, 7.5, 3.0],
+        ] {
+            for corner in [0.0, 2.25, 12.0] {
+                for sigma in [0.5, 1.25, 8.0, 20.0] {
+                    let mut inst = Instance::default();
+                    inst.params = [Kind::Shadow as u32 as f32, 0.0, 0.0, sigma];
+                    inst.uv = shape;
+                    inst.radii = [corner; 4];
+                    inst.color0 = [0.11, 0.37, 0.08, 0.6];
+                    inst.clip = [3.25, 2.75, 29.0, 17.5];
+                    for mask in [[0.0; 4], [7.5, 3.75, 19.0, 13.0]] {
+                        inst.grad0 = mask;
+                        inst.grad1 = [2.5, 4.0, 3.0, 1.0];
+                        let stride = 37;
+                        let x0 = 2;
+                        let x1 = 32;
+                        let y0 = 1;
+                        let y1 = 23;
+                        let rect = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
+                        let atlas = &Painter::new().fonts.atlas;
+                        let mut want: Vec<u32> = (0..stride * 25).map(|i| 0xff00_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff)).collect();
+                        let mut have = want.clone();
+                        for y in y0..y1 {
+                            let py = y as f32 + 0.5;
+                            let row = ShadowRow::new(py, shape, corner, sigma);
+                            for x in x0..x1 {
+                                let px = x as f32 + 0.5;
+                                assert_eq!(row.sample(px).to_bits(), shadow_density(px, py, shape, corner, sigma).to_bits());
+                                let src = shade(&inst, &[], atlas, px, py, &|_, _| Px::default()).scale(clip_coverage(&inst, px, py));
+                                if src.a > 0.0005 {
+                                    want[y * stride + x] = pack(src.over(unpack(want[y * stride + x])));
+                                }
+                            }
+                        }
+                        draw_shadow_rows(&inst, rect, &mut have, stride);
+                        assert_eq!(have, want);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
