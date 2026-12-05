@@ -49,6 +49,17 @@ for marker in expected:
     assert log.count(marker) == 1, (marker, log[-5000:])
 assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected)
 assert "PANIC:" not in log
+# The same packages are briefly exercised before entering ring 3. Only
+# accept the arithmetic messages between the real ring-3 start and exit.
+guest = log.split("ring3: fault-kill ok=true", 1)[1]
+position = 0
+for marker in ("[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "autorun3 c-hello exit=23 ring3",
+               "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "autorun3 cpp-hello exit=27 ring3"):
+    assert guest.count(marker) == 1, (marker, guest[-5000:])
+    position = guest.index(marker, position) + len(marker)
+print("Verified integer quotient and remainder structs in native C and C++ ring 3")
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
 if argv[2] == "1":
     for package in ("calculator", "hello", "serde-smoke", "sysinfo", "c-hello", "cpp-hello"):
