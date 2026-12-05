@@ -37,22 +37,34 @@ impl TextInbox {
         text
     }
 
-    /// Copy complete UTF-8 scalars in queue order into kernel-owned `out`.
+    /// Copy a complete UTF-8 prefix into `scratch` and deliver it once.
     ///
-    /// Stop before the first scalar that cannot fit, without consuming it.
-    /// Returns the byte count; unused destination bytes are unchanged.
-    pub(super) fn drain_utf8(&mut self, out: &mut [u8]) -> usize {
-        let mut written = 0;
-        while let Some(scalar) = self.slots[self.head] {
+    /// Commit the consumed scalars only after the trusted receiver succeeds.
+    /// Neither a short buffer nor a failed delivery removes queued input.
+    pub(super) fn try_deliver_utf8<E>(
+        &mut self, scratch: &mut [u8], deliver: impl FnOnce(&[u8]) -> Result<(), E>,
+    ) -> Result<usize, E> {
+        let mut bytes = 0;
+        let mut scalars = 0;
+        for offset in 0..self.count {
+            let index = (self.head + offset) % MAX_FOCUSED_TEXT_EVENTS;
+            let Some(scalar) = self.slots[index] else { break };
             let width = scalar.len_utf8();
-            if width > out.len() - written {
+            if width > scratch.len() - bytes {
                 break;
             }
-            scalar.encode_utf8(&mut out[written..written + width]);
-            let _ = self.pop();
-            written += width;
+            scalar.encode_utf8(&mut scratch[bytes..bytes + width]);
+            bytes += width;
+            scalars += 1;
         }
-        written
+        if scalars == 0 {
+            return Ok(0);
+        }
+        deliver(&scratch[..bytes])?;
+        for _ in 0..scalars {
+            let _ = self.pop();
+        }
+        Ok(bytes)
     }
 
     /// Forget pending text and reset the indexes for a different focus lifetime.

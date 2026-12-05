@@ -198,6 +198,54 @@ mod tests {
     }
 
     #[test]
+    fn delivery_error_leaves_wrapped_queue_intact_and_retry_consumes_only_the_prefix() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(31).unwrap();
+        let id = store.create(owner, 1, 1).unwrap();
+        store.focus(Some(id));
+        for _ in 0..super::super::MAX_FOCUSED_TEXT_EVENTS - 1 {
+            store.queue_focused_text('x').unwrap();
+            assert_eq!(store.pop_focused_text(owner, id), Some('x'));
+        }
+        assert_eq!(store.route_frame_text(&[], "aя🦀z"), Ok(4));
+        let mut scratch = [0xcc; 5];
+        let fail = store.try_deliver_focused_text_utf8(owner, id, &mut scratch, |prefix| {
+            assert_eq!(prefix, "aя".as_bytes());
+            Err("destination rejected")
+        });
+        assert_eq!(fail, Err("destination rejected"));
+        assert_eq!(&scratch[3..], &[0xcc; 2]);
+        assert_eq!(store.try_deliver_focused_text_utf8(owner, id, &mut scratch, |prefix| {
+            assert_eq!(prefix, "aя".as_bytes());
+            Ok::<(), ()>(())
+        }), Ok(3));
+        assert_eq!(store.pop_focused_text(owner, id), Some('🦀'));
+        assert_eq!(store.pop_focused_text(owner, id), Some('z'));
+        assert_eq!(store.pop_focused_text(owner, id), None);
+    }
+
+    #[test]
+    fn stale_owner_small_buffer_and_empty_queue_never_invoke_delivery() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(41).unwrap();
+        let peer = NonZeroU64::new(42).unwrap();
+        let id = store.create(owner, 1, 1).unwrap();
+        let other = store.create(peer, 1, 1).unwrap();
+        store.focus(Some(id));
+        let mut scratch = [0xcc; 4];
+        fn never(_: &[u8]) -> Result<(), ()> { panic!("delivery must not run") }
+        assert_eq!(store.try_deliver_focused_text_utf8(owner, id, &mut scratch, never), Ok(0));
+        assert_eq!(store.route_frame_text(&[], "🦀"), Ok(1));
+        assert_eq!(store.try_deliver_focused_text_utf8(peer, id, &mut scratch, never), Ok(0));
+        assert_eq!(store.try_deliver_focused_text_utf8(owner, other, &mut scratch, never), Ok(0));
+        assert_eq!(store.try_deliver_focused_text_utf8(owner, id, &mut scratch[..3], never), Ok(0));
+        assert_eq!(scratch, [0xcc; 4]);
+        store.focus(Some(other));
+        assert_eq!(store.try_deliver_focused_text_utf8(owner, id, &mut scratch, never), Ok(0));
+        assert_eq!(store.try_deliver_focused_text_utf8(peer, other, &mut scratch, never), Ok(0));
+    }
+
+    #[test]
     fn rejects_entire_stable_focus_batch_on_controls_or_overflow() {
         let mut store = SurfaceStore::default();
         let owner = NonZeroU64::new(1).unwrap();

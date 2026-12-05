@@ -208,10 +208,42 @@ impl SurfaceStore {
     pub fn drain_focused_text_utf8(
         &mut self, owner: SurfaceOwner, id: SurfaceId, out: &mut [u8],
     ) -> usize {
+        self.try_deliver_focused_text_utf8(owner, id, out, |_| Ok::<(), core::convert::Infallible>(()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Deliver a bounded UTF-8 prefix, consuming it only on successful delivery.
+    ///
+    /// The trusted execution generation `owner` and handle `id` must match
+    /// the focused surface. A mismatch, empty queue or buffer too small for
+    /// the first scalar returns `Ok(0)` without invoking `deliver`.
+    /// `scratch` is kernel-owned; its encoded prefix may change on failure.
+    /// The trusted `deliver` receiver must validate its entire destination
+    /// and either accept every byte or return its error without a partial
+    /// write. On error the FIFO is unchanged. Returns bytes consumed on success.
+    /// This is not a guest syscall or a substitute for validating memory.
+    ///
+    /// ```
+    /// # use core::num::NonZeroU64;
+    /// # use orbita_desktop::sdk_surfaces::SurfaceStore;
+    /// let mut store = SurfaceStore::default();
+    /// let owner = NonZeroU64::new(1).unwrap();
+    /// let id = store.create(owner, 1, 1).unwrap();
+    /// store.focus(Some(id));
+    /// store.route_frame_text(&[], "я").unwrap();
+    /// let mut scratch = [0; 4];
+    /// let rejected = store.try_deliver_focused_text_utf8(owner, id, &mut scratch, |_| Err("destination rejected"));
+    /// assert_eq!(rejected, Err("destination rejected"));
+    /// assert_eq!(store.drain_focused_text_utf8(owner, id, &mut scratch), 2);
+    /// ```
+    pub fn try_deliver_focused_text_utf8<E>(
+        &mut self, owner: SurfaceOwner, id: SurfaceId, scratch: &mut [u8],
+        deliver: impl FnOnce(&[u8]) -> Result<(), E>,
+    ) -> Result<usize, E> {
         if self.focused() != Some((owner, id)) {
-            return 0;
+            return Ok(0);
         }
-        self.text.drain_utf8(out)
+        self.text.try_deliver_utf8(scratch, deliver)
     }
 
     /// Drop a surface and clear focus if it was active.
