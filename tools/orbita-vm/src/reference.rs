@@ -36,13 +36,13 @@ impl Session {
             .as_nanos();
         let id = SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!("orbita-vm-{}-{time:x}-{id:x}", std::process::id()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
         }
-        builder.create(&path)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
