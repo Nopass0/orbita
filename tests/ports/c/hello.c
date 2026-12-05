@@ -2,10 +2,59 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include "../sort-probe.h"
+
+/* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
+static int check_descriptor_lifecycle(void) {
+    static const char path[] = "/home/fd-c-proof.bin";
+    static const char token_path[] = "/home/fd-c-token.bin";
+    static const char missing[] = "/home/fd-absent-fixture";
+    static const char ok[] = "c-sdk fd: exact chunks, EOF and descriptor limit";
+    static const unsigned char expected[] = {0x61, 0, 0xff, 0x32, 0x7f};
+    unsigned char out[sizeof expected] = {0};
+    if (orb_fs_write(path, sizeof path - 1, expected, sizeof expected) != ORB_FS_OK ||
+        orb_fd_open_read(missing, sizeof missing - 1) != -ORB_FS_NOT_FOUND) return 11;
+    const int64_t first = orb_fd_open_read(path, sizeof path - 1);
+    const int64_t second = orb_fd_open_read(path, sizeof path - 1);
+    if (first <= 0 || second <= 0 || first == second) return 12;
+    if (orb_fd_read((uint64_t)first, NULL, 0) != 0 ||
+        orb_fd_read((uint64_t)first, NULL, 1) != -ORB_FS_INVALID_ARGUMENT ||
+        orb_fd_read((uint64_t)first, out, 2) != 2 ||
+        orb_fd_read((uint64_t)first, out + 2, sizeof out - 2) != 3 ||
+        memcmp(out, expected, sizeof expected) != 0 ||
+        orb_fd_read((uint64_t)first, out, sizeof out) != 0 ||
+        orb_fd_read((uint64_t)second, out, 1) != 1 || out[0] != expected[0]) return 13;
+    if (orb_fd_close((uint64_t)first) != 0 ||
+        orb_fd_read((uint64_t)first, out, 1) != -ORB_FS_BAD_DESCRIPTOR ||
+        orb_fd_close((uint64_t)first) != -ORB_FS_BAD_DESCRIPTOR) return 14;
+    for (int i = 1; i < 16; ++i) {
+        if (orb_fd_open_read(path, sizeof path - 1) <= 0) return 15;
+    }
+    if (orb_fd_open_read(path, sizeof path - 1) != -ORB_FS_DESCRIPTOR_LIMIT ||
+        orb_fs_write(token_path, sizeof token_path - 1, &second, sizeof second) != ORB_FS_OK ||
+        orb_stdout_ascii(ok, sizeof ok - 1) != 0) return 16;
+    return 0;
+}
 
 /* Exercise signed counts and full binary transfers before returning the
  * distinguished guest success exit code. Each error has a separate code. */
 int orb_app_main(void) {
+    static const char integer_ok[] = "c-sdk stdlib: C locale base detection, limits and end pointers";
+    char *integer_end = 0;
+    errno = EDOM;
+    if (strtol(" -0x2a!", &integer_end, 0) != -42 || *integer_end != '!' || errno != EDOM ||
+        strtoul("-1", &integer_end, 10) != ULONG_MAX || *integer_end != 0 || errno != EDOM ||
+        strtoll("-9223372036854775808!", &integer_end, 10) != LLONG_MIN ||
+        *integer_end != '!' || errno != EDOM ||
+        strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
+        *integer_end != '?' || errno != ERANGE ||
+        orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char sort_ok[] = "c-sdk stdlib: generic sort and binary search";
+    if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
+
     static const char line[] = "c-sdk smoke: native freestanding C";
     static const char files_ok[] = "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing";
     static const char strings_ok[] = "c-sdk string smoke: copy, overlapping move, fill and compare";
@@ -88,6 +137,10 @@ int orb_app_main(void) {
         orb_read_file(errno_missing, sizeof errno_missing - 1, errno_out, sizeof errno_out) != -1 ||
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 10;
+    if (orb_fd_available()) {
+        const int fd_check = check_descriptor_lifecycle();
+        if (fd_check != 0) return fd_check;
+    }
     static const char errno_ok[] = "c-sdk file errno: missing, short buffer and exact bytes";
     return orb_stdout_ascii(files_ok, sizeof files_ok - 1) == 0 &&
         orb_stdout_ascii(strings_ok, strlen(strings_ok)) == 0 &&

@@ -2,6 +2,9 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include "../sort-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -13,7 +16,45 @@ public:
 
 static_assert(Counter<int>(4).add(5) == 9, "constexpr template");
 
+// C and C++ follow one another in the combined test image only.
+static int check_descriptor_isolation(const char *path, size_t path_len, unsigned char expected) {
+    constexpr char token_path[] = "/home/fd-c-token.bin";
+    constexpr char isolated[] = "cpp-sdk fd: prior process token rejected and slots reclaimed";
+    constexpr char fresh[] = "cpp-sdk fd: fresh chunk and EOF";
+    int64_t stale = 0;
+    const auto shared = orb_fs_read_into(token_path, sizeof token_path - 1, &stale, sizeof stale);
+    unsigned char tmp = 0;
+    if (shared != -ORB_FS_NOT_FOUND && shared != static_cast<int64_t>(sizeof stale)) return 7;
+    if (shared == static_cast<int64_t>(sizeof stale) && (stale <= 0 ||
+        orb_fd_read(static_cast<uint64_t>(stale), &tmp, 1) != -ORB_FS_BAD_DESCRIPTOR)) return 8;
+    const auto fd = orb_fd_open_read(path, path_len);
+    if (fd <= 0 || fd == stale || orb_fd_read(static_cast<uint64_t>(fd), &tmp, 1) != 1 ||
+        tmp != expected || orb_fd_read(static_cast<uint64_t>(fd), &tmp, 1) != 0) return 9;
+    for (int i = 1; i < 16; ++i) {
+        if (orb_fd_open_read(path, path_len) <= 0) return 10;
+    }
+    if (orb_fd_open_read(path, path_len) != -ORB_FS_DESCRIPTOR_LIMIT ||
+        orb_fd_close(static_cast<uint64_t>(fd)) != 0 ||
+        orb_stdout_ascii(fresh, sizeof fresh - 1) != 0) return 11;
+    if (shared == static_cast<int64_t>(sizeof stale) && orb_stdout_ascii(isolated, sizeof isolated - 1) != 0) return 12;
+    return 0;
+}
+
 extern "C" int orb_app_main(void) {
+    static const char integer_ok[] = "cpp-sdk stdlib: C locale base detection, limits and end pointers";
+    char *integer_end = 0;
+    errno = EDOM;
+    if (strtol(" -0x2a!", &integer_end, 0) != -42 || *integer_end != '!' || errno != EDOM ||
+        strtoul("-1", &integer_end, 10) != ULONG_MAX || *integer_end != 0 || errno != EDOM ||
+        strtoll("-9223372036854775808!", &integer_end, 10) != LLONG_MIN ||
+        *integer_end != '!' || errno != EDOM ||
+        strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
+        *integer_end != '?' || errno != ERANGE ||
+        orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char sort_ok[] = "cpp-sdk stdlib: generic sort and binary search";
+    if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
+
     const volatile int guest_input = 7;
     Counter<int> count(5);
     const unsigned char byte = static_cast<unsigned char>(count.add(guest_input));
@@ -60,6 +101,10 @@ extern "C" int orb_app_main(void) {
         orb_read_file(errno_missing, sizeof errno_missing - 1, errno_out, sizeof errno_out) != -1 ||
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 6;
+    if (orb_fd_available()) {
+        const int fd_check = check_descriptor_isolation(path, sizeof path - 1, byte);
+        if (fd_check != 0) return fd_check;
+    }
     constexpr char errno_ok[] = "cpp-sdk file errno: missing, short buffer and exact bytes";
     return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&
         orb_stdout_ascii(string_ok, strlen(string_ok)) == 0 &&
