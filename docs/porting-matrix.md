@@ -7,7 +7,7 @@
 | Путь | Сборка | Упаковка | Запуск в Orbita |
 |---|---|---|---|
 | Rust `no_std` + Orbita SDK, x86-64 | `cargo` (x86_64-unknown-none), существующие примеры | `orbita-build pack-all` → ORBEXEC/.orbpkg + FAT-образ | В QEMU проверены `hello`, `sysinfo` и [Serde + Postcard](rust-crate-ports.md), включая ring 3. |
-| [C под ABI Orbita](ports-c.md), x86-64 | GCC/ELF на хосте, freestanding C11: `<string.h>`, `<ctype.h>` и четыре целочисленных преобразования `<stdlib.h>` (локаль C), без полной libc | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, строковые функции, errno и exit 23. |
+| [C под ABI Orbita](ports-c.md), x86-64 | GCC/ELF на хосте, freestanding C11: `<string.h>`, `<ctype.h>` и целочисленные преобразования, `qsort` и `bsearch` из `<stdlib.h>` (локаль C), без полной libc | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, строковые функции, errno и exit 23. |
 | [Rust `std`, эксперимент x86-64](../tools/rust-std-experiment/README.md) | Обычный Cargo-проект с `fn main()`, целевой sysroot собирается на хосте из закреплённого `rust-src` | Проверочный упаковщик создаёт нативный ORBEXEC в FAT-образе | QEMU ring 3: UTF-8 вывод, `String`/`Vec` и exit 37. `std::fs`, потоки, сеть и сборка в госте не подтверждены. |
 | C++17 freestanding, x86-64 | GCC/G++ на хосте, один исходник и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | Отдельная проверка QEMU: шаблон, файлы по ABI и exit 27 в ring 3. Нативный компилятор не подтверждён. |
 | Zig | Целевой профиль и линковка под ABI Orbita | Общий упаковщик | Не подтверждено. |
