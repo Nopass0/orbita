@@ -37,10 +37,14 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
 mod dock;
+mod window_controls;
 pub mod logo;
 pub mod wallpaper;
 
 pub use wallpaper::Wallpaper;
+
+/// Common network label using the ASCII hyphen present in the UI font.
+pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
 
 /// Высота верхней панели.
 pub const TOPBAR_H: f32 = 40.0;
@@ -678,14 +682,14 @@ impl Desktop {
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
         if max_t < 0.5 {
-            if self.ui.icon_button(id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus, false).clicked {
+            if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
                 self.set_minimized(wid, true);
             }
             let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if self.ui.icon_button(id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon, false).clicked {
+            if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
                 self.toggle_maximize(wid);
             }
-            if self.ui.icon_button(id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose, true).clicked {
+            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked {
                 self.close(wid);
             }
         }

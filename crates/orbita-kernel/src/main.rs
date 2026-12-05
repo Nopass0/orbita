@@ -401,11 +401,12 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     );
 
     let smp = probe_smp();
+    let started_cpus_at_entry = orbita_arch_x86_64::smp_ap::online_cores();
+    let package_capacity = smp.package_apic_id_capacity.map(|n| n.get());
+    let capacity_label = package_capacity.map_or_else(|| String::from("unknown"), |n| format!("{n}"));
     println!(
-        "Orbita OS: smp logical_cpus={} initial_apic_id={} hyperthreading={}",
-        smp.logical_cpus,
-        smp.initial_apic_id,
-        smp.hyperthreading
+        "Orbita OS: smp started_cpus={} package_apic_id_capacity={} initial_apic_id={} htt_flag={}",
+        started_cpus_at_entry, capacity_label, smp.initial_apic_id, smp.htt_flag
     );
     // Real AP bring-up: wake the other cores via INIT-SIPI-SIPI now that
     // the local APIC is enabled.
@@ -423,10 +424,13 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
 
     let timer_plan = bootstrap_plan();
     abi::set_time_scale(1000 / timer_plan.quantum_hz.max(1) as u64);
-    abi::set_os_summary(format!(
-        "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
-        smp.logical_cpus, heap_pages
-    ));
+    let update_os_summary = |cpus: u32| {
+        abi::set_os_summary(format!(
+            "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
+            cpus, heap_pages
+        ));
+    };
+    update_os_summary(started_cpus_at_entry);
     let lapic_timer = prepare_lapic_timer(&local_apic, TIMER_VECTOR);
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
@@ -755,27 +759,32 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 println!("Orbita OS: /boot: {}", boot.join(" "));
             }
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
-    // AP bring-up is config-gated (experimental on OVMF/QEMU): enable
-    // with  in /etc/orbita.conf. See docs/processes.md.
-    let smp_enabled = persistent_conf_flag("smp");
-    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
-    { probe_single_cpu = !smp_enabled; }
-    if smp_enabled {
-        let cores_online = orbita_arch_x86_64::smp_ap::bring_up_aps(
-            smp.logical_cpus as u32,
-            local_apic.physical_base,
-        );
-        println!(
-            "Orbita OS: smp online_cores={} expected={} (AP bring-up {})",
-            cores_online,
-            smp.logical_cpus,
-            if cores_online as u8 == smp.logical_cpus { "ok" } else { "partial" }
-        );
-    }
+            // Keep the experimental AP attempt opt-in. The legacy package
+            // capacity is only a hint, not enumerated or running CPU inventory.
+            let smp_enabled = persistent_conf_flag("smp");
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            { probe_single_cpu = !smp_enabled; }
+            if smp_enabled {
+                if let Some(capacity) = package_capacity {
+                    let started = orbita_arch_x86_64::smp_ap::bring_up_aps(
+                        u32::from(capacity), local_apic.physical_base,
+                    );
+                    println!(
+                        "Orbita OS: smp AP bring-up started_cpus={started} package_apic_id_capacity={capacity}"
+                    );
+                } else {
+                    println!("Orbita OS: smp AP bring-up skipped: unknown legacy package capacity");
+                }
+            }
 
             persistent_fs = Some((diskfs, disk, conf_text));
         }
         None => println!("Orbita OS: persistent disk unavailable"),
+    }
+
+    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
+    if started_cpus != started_cpus_at_entry {
+        update_os_summary(started_cpus);
     }
 
     #[cfg(feature = "live-usb")]
@@ -819,7 +828,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     }
     let _ = shell_fs.create_file_path("/bin/orbita-shell.orbexec", &shell_binary);
     let mut process_engine = Some(ProcessEngine::new());
-    process_engine.as_mut().unwrap().set_logical_cpus(smp.logical_cpus as u32);
     let shell_exec = orbita_process::OrbExec::parse(&shell_binary).expect("valid orbexec");
     let shell_pid = process_engine.as_mut().unwrap().spawn(shell_exec).expect("spawn shell");
     if let Some(process) = process_engine.as_ref().unwrap().process(shell_pid) {
@@ -897,7 +905,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             diagnostics::format_bytes(summary.total_memory_bytes)
         ),
         format!("{}x{}", summary.framebuffer_width, summary.framebuffer_height),
-        smp.logical_cpus.into(),
+        started_cpus,
     ));
     let mut keyboard = Ps2KeyboardDecoder::new();
     let mut workspace = DesktopWorkspaceState::new();
@@ -967,7 +975,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             &pci_inventory,
             &mut framebuffer,
             timer_plan.quantum_hz as u64,
-            smp.logical_cpus as u32,
+            started_cpus,
             format!(
                 "{} из {}",
                 diagnostics::format_bytes(summary.usable_memory_bytes),
@@ -1124,7 +1132,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 &console,
                 &panels,
                 gpu_identity.as_deref().unwrap_or("UEFI GOP framebuffer"),
-                smp.logical_cpus.into(),
+                started_cpus,
                 frame_counter,
                 &mut app_launch,
                 &chrome,

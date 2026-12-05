@@ -235,6 +235,61 @@ pub fn shadow_density(px: f32, py: f32, shape: [f32; 4], corner: f32, sigma: f32
     v
 }
 
+/// The four Gaussian ordinates and horizontal extents shared by one pixel row.
+struct ShadowRow {
+    center_x: f32,
+    erf_scale: f32,
+    step: f32,
+    extent: [f32; 4],
+    weight: [f32; 4],
+}
+
+impl ShadowRow {
+    /// Precompute row terms for pixel centre `py`, using the shadow's
+    /// physical `shape=[x,y,w,h]`, `corner` and positive `sigma`.
+    /// The horizontal erf still depends on each individual pixel.
+    fn new(py: f32, shape: [f32; 4], corner: f32, sigma: f32) -> Self {
+        let hx = shape[2] * 0.5;
+        let hy = shape[3] * 0.5;
+        let y = py - (shape[1] + hy);
+        let corner = math::min(corner, math::min(hx, hy));
+        let low = y - hy;
+        let high = y + hy;
+        let start = math::clamp(-3.0 * sigma, low, high);
+        let end = math::clamp(3.0 * sigma, low, high);
+        let step = (end - start) / 4.0;
+        let mut row = Self {
+            center_x: shape[0] + hx,
+            erf_scale: 0.707_106_77 / sigma,
+            step,
+            extent: [0.0; 4],
+            weight: [0.0; 4],
+        };
+        let mut yy = start + step * 0.5;
+        for i in 0..4 {
+            let delta = math::min(hy - corner - math::abs(y - yy), 0.0);
+            row.extent[i] = hx - corner + math::sqrt(math::max(0.0, corner * corner - delta * delta));
+            row.weight[i] = gaussian(yy, sigma);
+            yy += step;
+        }
+        row
+    }
+
+    /// Return the same density as `shadow_density` at column centre `px`.
+    /// Keep multiply and summation order so coverage bytes do not change.
+    fn sample(&self, px: f32) -> f32 {
+        let x = px - self.center_x;
+        let mut v = 0.0;
+        for i in 0..4 {
+            let extent = self.extent[i];
+            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
+            v += (b - a) * self.weight[i] * self.step;
+        }
+        v
+    }
+}
+
 /// Расстояние от точки до отрезка.
 ///
 /// `px: f32` и `py: f32` — координаты точки; `s: [f32; 4]` задаёт
@@ -379,10 +434,15 @@ pub fn shade(
             }
         }
         k if k == Kind::Shadow as u32 => {
+            let el = inst.grad0;
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            // The covered interior never contributes to the destination.
+            // Skip the four expensive Gaussian samples there, not at the edge.
+            if mask == 0.0 {
+                return Px::default();
+            }
             let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
             let dens = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
-            let el = [inst.grad0[0], inst.grad0[1], inst.grad0[2], inst.grad0[3]];
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
             Px::premul(inst.color0).scale(dens * mask)
         }
         k if k == Kind::Glyph as u32 => {
@@ -1044,6 +1104,10 @@ fn draw_instance(
     let x1 = area.right() as usize;
     let y1 = area.bottom() as usize;
     let kind = inst.params[0] as u32;
+    if kind == Kind::Shadow as u32 {
+        draw_shadow_rows(inst, area, target, stride);
+        return;
+    }
     // Быстрый путь для обводки пути (волны и кольца обоев, линии): вместо
     // перебора всех отрезков в каждом пикселе каждый отрезок обновляет
     // поле расстояний только в своей окрестности. Стоимость — площадь
@@ -1112,6 +1176,41 @@ fn draw_instance(
         }
         return;
     }
+    if kind == Kind::Rect as u32 {
+        if let Some(core) = flat_rect_core(inst, area) {
+            let draw_edge = |x, y, right, bottom, target: &mut [u32]| {
+                let band = Rect::new(x, y, right - x, bottom - y);
+                if !band.is_empty() {
+                    draw_sampled(inst, segs, atlas, band, target, stride, backdrop);
+                }
+            };
+            draw_edge(area.x, area.y, area.right(), core.y, target);
+            draw_edge(area.x, core.bottom(), area.right(), area.bottom(), target);
+            draw_edge(area.x, core.y, core.x, core.bottom(), target);
+            draw_edge(core.right(), core.y, area.right(), core.bottom(), target);
+            draw_rect_core(inst, core, target, stride);
+            return;
+        }
+    }
+    draw_sampled(inst, segs, atlas, area, target, stride, backdrop);
+}
+
+/// Rasterize `inst` with the original shader, clipping and blending for
+/// each pixel in integer `area`. `segs`, `atlas` and `backdrop` are the
+/// shader inputs; `target` is the opaque destination with the given `stride`.
+fn draw_sampled(
+    inst: &Instance,
+    segs: &[[f32; 4]],
+    atlas: &Atlas,
+    area: Rect,
+    target: &mut [u32],
+    stride: usize,
+    backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+) {
+    let x0 = area.x as usize;
+    let x1 = area.right() as usize;
+    let y0 = area.y as usize;
+    let y1 = area.bottom() as usize;
     for y in y0..y1 {
         let py = y as f32 + 0.5;
         let row = y * stride;
@@ -1127,6 +1226,106 @@ fn draw_instance(
             }
             let dst = unpack(target[row + x]);
             target[row + x] = pack(src.over(dst));
+        }
+    }
+}
+
+/// Return an integer subregion of `area` where a rectangle `inst` has
+/// exactly unit shape/clip coverage and no visible border contribution.
+/// The inset of each shape is conservative: both SDF coordinates stay
+/// inside the straight edges, beyond the active corner radius, border
+/// width and antialiasing margin. Fall back for unbounded or unusual
+/// geometry, highlights, or when the remaining core is too small.
+fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    let bounded = |v: f32| math::abs(v) <= 65_536.0;
+    if inst.extra[3] != 0.0
+        || !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
+        || !inst.radii.iter().chain([&inst.extra[0], &inst.params[1]]).copied().all(|v| bounded(v) && v >= 0.0)
+        || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v))
+    {
+        return None;
+    }
+    let [x, y, w, h] = inst.rect;
+    let [cx0, cy0, cx1, cy1] = inst.clip;
+    let r = inst.radii.iter().copied().fold(0.0, math::max);
+    let inset = r + inst.params[1] + 2.0;
+    let clip_inset = inst.extra[0] + 2.0;
+    let left = math::ceil(math::max(area.x, math::max(x + inset, cx0 + clip_inset)));
+    let top = math::ceil(math::max(area.y, math::max(y + inset, cy0 + clip_inset)));
+    let right = math::floor(math::min(area.right(), math::min(x + w - inset, cx1 - clip_inset)));
+    let bottom = math::floor(math::min(area.bottom(), math::min(y + h - inset, cy1 - clip_inset)));
+    (right - left >= 8.0 && bottom - top >= 8.0)
+        .then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+/// Blend just the paint of `inst` over its proven-opaque-coverage integer
+/// `core`. Write rows to `target` with the given `stride`. Shape, clip and
+/// border SDF evaluations are unnecessary here, not on the edge bands.
+fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize) {
+    let x0 = core.x as usize;
+    let x1 = core.right() as usize;
+    let y0 = core.y as usize;
+    let y1 = core.bottom() as usize;
+    if inst.grad0[0] as u32 == 0 {
+        let src = Px::premul(inst.color0);
+        if src.a <= 0.0005 {
+            return;
+        }
+        for y in y0..y1 {
+            let row = &mut target[y * stride + x0..y * stride + x1];
+            if src.a == 1.0 {
+                row.fill(pack(src));
+            } else {
+                for dst in row {
+                    *dst = pack(src.over(unpack(*dst)));
+                }
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = paint_at(inst, x as f32 + 0.5, py);
+                if src.a <= 0.0005 {
+                    continue;
+                }
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    }
+}
+
+/// Draw the clipped shadow `inst` within integer pixel `area` into
+/// `target`, whose row step is `stride`. The reusable work is per row,
+/// with no allocated mask or cross-frame storage; fractional coverage and
+/// premultiplied blending use the same equations as the generic sampler.
+fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usize) {
+    let x0 = area.x as usize;
+    let y0 = area.y as usize;
+    let x1 = area.right() as usize;
+    let y1 = area.bottom() as usize;
+    let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
+    let sigma = math::max(inst.params[3], 0.5);
+    let color = Px::premul(inst.color0);
+    let el = inst.grad0;
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let row = ShadowRow::new(py, inst.uv, corner, sigma);
+        for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+            let px = x as f32 + 0.5;
+            let clip = clip_coverage(inst, px, py);
+            if clip <= 0.0 {
+                continue;
+            }
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            if mask == 0.0 {
+                continue;
+            }
+            let src = color.scale(row.sample(px) * mask).scale(clip);
+            if src.a <= 0.0005 {
+                continue;
+            }
+            *dst = pack(src.over(unpack(*dst)));
         }
     }
 }
@@ -1279,6 +1478,155 @@ mod tests {
         let mut b = a;
         b[8] = [1.0, 2.0, 3.0, 5.0];
         assert_ne!(inst_hash(&inst, &a), inst_hash(&inst, &b));
+    }
+
+    #[test]
+    fn rect_core_matches_generic_for_clipped_bordered_flat_and_gradient_layers() {
+        let p = Painter::new();
+        let atlas = &p.fonts.atlas;
+        let stride = 97;
+        let area = Rect::new(3.0, 2.0, 87.0, 64.0);
+        let original: Vec<u32> = (0..stride * 71)
+            .map(|i| 0x1200_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff))
+            .collect();
+        for rect in [[0.25, 1.75, 94.5, 69.75], [-20.0, -7.25, 111.75, 71.25]] {
+            for radii in [[0.0; 4], [3.25, 6.5, 1.5, 5.75], [8.0; 4]] {
+                for (clip_r, border_w) in [(0.0, 0.0), (0.0, 3.25), (5.75, 0.0), (5.75, 2.5)] {
+                    for gradient in [0.0, 1.0, 2.0] {
+                        for alpha in [0.0005, 0.2, 1.0] {
+                            let inst = Instance {
+                                rect, radii,
+                                clip: [7.25, 5.75, 88.75, 60.25],
+                                extra: [clip_r, 0.0, 0.0, 0.0],
+                                params: [Kind::Rect as u32 as f32, border_w, 0.0, 0.0],
+                                grad0: [gradient, 4.25, 11.75, 0.4],
+                                grad1: [89.75, 61.25, 0.95, 0.0],
+                                color0: [0.19, 0.43, 0.71, alpha],
+                                color1: [0.0, 0.1, 0.8, alpha * 0.65],
+                                color2: [0.7, 0.45, 0.2, alpha],
+                                border: [0.77, 0.33, 0.95, 0.37],
+                                ..Default::default()
+                            };
+                            let core = flat_rect_core(&inst, area).expect("candidate uses core");
+                            assert!(core.w * core.h >= 600.0);
+                            let mut want = original.clone();
+                            let mut have = original.clone();
+                            let bg = |_, _| Px::default();
+                            draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
+                            draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
+                            assert_eq!(want, have, "{rect:?} {radii:?} {clip_r} {border_w} {gradient} {alpha}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rect_core_rejects_small_malformed_or_highlight_shapes() {
+        let area = Rect::new(0.0, 0.0, 60.0, 50.0);
+        let mut inst = Instance {
+            rect: [0.25, 0.0, 60.0, 50.0],
+            clip: [0.0, 0.0, 60.0, 50.0],
+            ..Default::default()
+        };
+        assert!(flat_rect_core(&inst, area).is_some());
+        inst.extra[3] = 1.0;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.extra[3] = 0.0;
+        inst.radii[0] = f32::NAN;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.radii[0] = 40.0;
+        assert!(flat_rect_core(&inst, area).is_none());
+        inst.radii[0] = 0.0;
+        inst.rect[0] = 1e12;
+        assert!(flat_rect_core(&inst, area).is_none());
+    }
+
+    #[test]
+    fn clipped_shadow_matches_previous_sample_math() {
+        let mut p = Painter::new();
+        let area = Rect::new(0.0, 0.0, 92.0, 72.0);
+        p.begin_frame(92, 72, 1.0, Color::BLACK);
+        p.shadow(
+            Rect::new(16.5, 13.25, 50.0, 31.0),
+            Radii::all(8.0),
+            crate::gfx::Shadow { dx: 1.0, dy: 3.0, blur: 8.0, spread: 2.0, color: Color::BLACK },
+        );
+        p.end_frame();
+        let atlas = &p.fonts.atlas;
+        let frame = p.frame();
+        let original = frame.instances.iter().find(|i| i.params[0] == Kind::Shadow as u32 as f32).unwrap();
+        for unmasked in [false, true] {
+            let mut inst = *original;
+            if unmasked {
+                inst.grad0 = [0.0; 4];
+            }
+            let corner = inst.radii.iter().copied().fold(0.0, math::max);
+            let mut visible = 0;
+            let mut hidden = 0;
+            for y in 0..area.h as u32 {
+                for x in 0..area.w as u32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let density = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
+                    let mask = if inst.grad0[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, inst.grad0, inst.grad1)) } else { 1.0 };
+                    let previous = Px::premul(inst.color0).scale(density * mask);
+                    let now = shade(&inst, &frame.segments, atlas, px, py, &|_, _| Px::default());
+                    assert_eq!(pack(now), pack(previous), "{unmasked} ({x}, {y})");
+                    if mask == 0.0 { hidden += 1; }
+                    if previous.a > 0.002 { visible += 1; }
+                }
+            }
+            assert!(visible > 0);
+            assert_eq!(hidden == 0, unmasked);
+        }
+    }
+
+    #[test]
+    fn shadow_rows_match_generic_clipped_blending_and_density_bits() {
+        for shape in [
+            [2.75, 1.5, 13.0, 11.0],
+            [-3.25, 7.75, 31.0, 22.0],
+            [14.5, -4.0, 7.5, 3.0],
+        ] {
+            for corner in [0.0, 2.25, 12.0] {
+                for sigma in [0.5, 1.25, 8.0, 20.0] {
+                    let mut inst = Instance::default();
+                    inst.params = [Kind::Shadow as u32 as f32, 0.0, 0.0, sigma];
+                    inst.uv = shape;
+                    inst.radii = [corner; 4];
+                    inst.color0 = [0.11, 0.37, 0.08, 0.6];
+                    inst.clip = [3.25, 2.75, 29.0, 17.5];
+                    for mask in [[0.0; 4], [7.5, 3.75, 19.0, 13.0]] {
+                        inst.grad0 = mask;
+                        inst.grad1 = [2.5, 4.0, 3.0, 1.0];
+                        let stride = 37;
+                        let x0 = 2;
+                        let x1 = 32;
+                        let y0 = 1;
+                        let y1 = 23;
+                        let rect = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
+                        let atlas = &Painter::new().fonts.atlas;
+                        let mut want: Vec<u32> = (0..stride * 25).map(|i| 0xff00_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff)).collect();
+                        let mut have = want.clone();
+                        for y in y0..y1 {
+                            let py = y as f32 + 0.5;
+                            let row = ShadowRow::new(py, shape, corner, sigma);
+                            for x in x0..x1 {
+                                let px = x as f32 + 0.5;
+                                assert_eq!(row.sample(px).to_bits(), shadow_density(px, py, shape, corner, sigma).to_bits());
+                                let src = shade(&inst, &[], atlas, px, py, &|_, _| Px::default()).scale(clip_coverage(&inst, px, py));
+                                if src.a > 0.0005 {
+                                    want[y * stride + x] = pack(src.over(unpack(want[y * stride + x])));
+                                }
+                            }
+                        }
+                        draw_shadow_rows(&inst, rect, &mut have, stride);
+                        assert_eq!(have, want);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

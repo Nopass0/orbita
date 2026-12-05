@@ -220,6 +220,13 @@ QEMU_CPUS=1 ORBITA_GUI_SURFACE_LIVE=1 bash scripts/qemu-workspace.sh \
 
 ![Фрагмент GOP, пока тестовое приложение приостановлено](media/qemu-sdk-surface-live.webp)
 
+Контроль на QEMU с одним vCPU: слева все 6144 пикселя тестового кадра
+до возврата в приложение; справа та же область после завершения с
+кодом 41 и очистки. Кадры сняты QMP; отсутствие фикстуры на втором
+кадре проверяется побайтно по её палитре.
+
+![GOP до продолжения приложения и после очистки](media/qemu-sdk-surface-reclaim.webp)
+
 ## Хост-инструмент (`orbita-build`)
 
 - `orbita-build new <name>` — скаффолд приложения (или `dm alias appnew`);

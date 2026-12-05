@@ -32,3 +32,23 @@ done
   "$root/tests/ports/file-errno-host.c" -o "$out/check-file-errno"
 "$out/check-file-errno"
 printf '%s\n' 'file errno: six statuses plus unknown, positive byte counts, success preservation and strerror'
+
+# Stdlib sort/search uses no allocation. Rename symbols for host-only testing.
+"$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  -Dqsort=orb_test_qsort -Dbsearch=orb_test_bsearch "$root/sdk/c/sort_search.c" \
+  "$root/tests/ports/sort-search-host.c" -o "$out/check-sort-search"
+"$out/check-sort-search"
+printf '%s\n' 'stdlib sort/search: duplicates, unusual widths, exact values and guarded bounds'
+
+# Compile independently, then link against a fixture using the host's own
+# stdlib declarations. This also catches differences in structure returns.
+flags=()
+for name in abs labs llabs div ldiv lldiv; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+"$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
+  "${flags[@]}" -c "$root/sdk/c/int_arithmetic.c" -o "$out/int-arithmetic.o"
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror "$root/tests/ports/int-arithmetic-host.c" \
+  "$out/int-arithmetic.o" -o "$out/check-int-arithmetic"
+"$out/check-int-arithmetic"
+printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and representable limits'
