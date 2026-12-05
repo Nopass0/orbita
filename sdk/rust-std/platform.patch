@@ -96,10 +96,10 @@ index 4f8dcce..b5573e7 100644
          use motor as imp;
 diff --git a/std/src/sys/fs/orbita.rs b/std/src/sys/fs/orbita.rs
 new file mode 100644
-index 0000000..fab0ee4
+index 0000000..9fce01f
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,86 @@
 +// The shared unsupported operations report Unsupported for features outside the
 +// descriptor ABI (e.g. permissions). File and OpenOptions below own real tokens.
 +pub use super::unsupported::*;
@@ -111,6 +111,7 @@ index 0000000..fab0ee4
 +unsafe extern "C" {
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
 +    fn orb_fd_read(token: u64, buf: *mut u8, len: usize) -> i64;
++    fn orb_std_seek(token:u64, offset:i64, origin:u32) -> i64;
 +    fn orb_fd_close(token: u64) -> i32;
 +    fn orb_fs_write(path: *const u8, len: usize, data: *const u8, size: usize) -> i32;
 +}
@@ -171,8 +172,16 @@ index 0000000..fab0ee4
 +    pub fn unlock(&self) -> io::Result<()> { unsupported() }
 +    pub fn write_vectored(&self, _bufs: &[IoSlice<'_>]) -> io::Result<usize> { unsupported() }
 +    pub fn is_write_vectored(&self) -> bool { false }
-+    pub fn seek(&self, _pos: SeekFrom) -> io::Result<u64> { unsupported() }
-+    pub fn tell(&self) -> io::Result<u64> { unsupported() }
++    pub fn seek(&self, pos: SeekFrom) -> io::Result<u64> {
++        let (offset, origin) = match pos {
++            SeekFrom::Start(n) => (i64::try_from(n).map_err(|_| io::ErrorKind::InvalidInput)?, 0),
++            SeekFrom::Current(d) => (d, 1),
++            SeekFrom::End(d) => (d, 2),
++        };
++        let result = unsafe { orb_std_seek(self.0, offset, origin) };
++        if result < 0 { Err(status(-result)) } else { Ok(result as u64) }
++    }
++    pub fn tell(&self) -> io::Result<u64> { self.seek(SeekFrom::Current(0)) }
 +    pub fn duplicate(&self) -> io::Result<File> { unsupported() }
 +    pub fn set_permissions(&self, _perm: FilePermissions) -> io::Result<()> { unsupported() }
 +    pub fn set_times(&self, _times: FileTimes) -> io::Result<()> { unsupported() }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Instant;
 
 fn main() -> io::Result<()> {
@@ -9,6 +9,10 @@ fn main() -> io::Result<()> {
     let path = "/home/upstream-std.json";
     fs::write(path, &text)?;
     let mut file = File::open(path)?;
+    assert_eq!(file.seek(SeekFrom::End(-1))?, text.len() as u64 - 1);
+    assert!(file.seek(SeekFrom::Current(i64::MIN)).is_err());
+    assert_eq!(file.stream_position()?, text.len() as u64 - 1);
+    file.rewind()?;
     let mut prefix = [0; 2];
     file.read_exact(&mut prefix)?;
     let mut bytes = prefix.to_vec();

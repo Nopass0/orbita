@@ -168,6 +168,12 @@ pub mod nr {
     pub const FS_FD_READ: u64 = 17;
     /// Close token `a1`; unused arguments must be zero. Zero or negated status.
     pub const FS_FD_CLOSE: u64 = 18;
+    /// Seek capability query; an exact signature distinguishes older kernels.
+    pub const FS_SEEK_CAPS: u64 = 29;
+    /// Seek token a1 by signed delta a2 from origin a3.
+    pub const FS_SEEK: u64 = 30;
+    /// Exact capability response.
+    pub const FS_SEEK_V1: u64 = 0x4f52425345000001;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.

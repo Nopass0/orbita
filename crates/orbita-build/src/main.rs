@@ -232,6 +232,11 @@ fn pack_one(dir: &Path) {
 /// Pack one app, collecting the bundle bytes for the delivery image.
 fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("read app manifest");
+    if manifest.lines().any(|line| line.trim() == "rust_std = true") {
+        pack_std(dir, &name, wants_auto_run(dir), collected);
+        return;
+    }
     let elf_path = build_app(dir);
     pack_elf(&name, &elf_path, wants_auto_run(dir), false, Some("orbita-pkg"), collected);
 }
@@ -319,7 +324,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec
     let status = Command::new(python).arg(root.join("scripts/build-std-app.py"))
         .arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
     if !status.success() { std::process::exit(1); }
-    pack_elf(name, &elf, auto, true, (!auto).then_some("orbita-pkg"), collected);
+    pack_elf(name, &elf, auto, true, Some("orbita-pkg"), collected);
     fs::remove_file(elf).expect("remove intermediate ELF");
 }
 

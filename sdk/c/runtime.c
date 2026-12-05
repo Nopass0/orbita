@@ -132,3 +132,8 @@ _Noreturn void orb_std_exit(int code) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     __builtin_trap();
 }
+
+int64_t orb_std_seek(uint64_t token, int64_t offset, unsigned origin) {
+    if (orb_call(29, 0, 0, 0, 0) != UINT64_C(0x4f52425345000001)) return -ORB_FS_UNSUPPORTED;
+    return (int64_t)orb_call(30, token, (uint64_t)offset, origin, 0);
+}
