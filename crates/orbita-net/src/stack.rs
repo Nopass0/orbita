@@ -796,6 +796,21 @@ impl NetworkStack {
         out
     }
 
+    /// Copies at most `buf.len()` bytes from endpoint `id` in stream order.
+    ///
+    /// Returns the copied byte count. An empty slice or an unknown endpoint
+    /// returns zero without changing any receive queue. The unread suffix
+    /// stays queued for the next call; unused output bytes stay unchanged.
+    pub fn tcp_read(&mut self, id: usize, buf: &mut [u8]) -> usize {
+        let Some(endpoint) = self.tcp.get_mut(id) else { return 0 };
+        let n = endpoint.rx.len().min(buf.len());
+        if n != 0 {
+            buf[..n].copy_from_slice(&endpoint.rx[..n]);
+            drop(endpoint.rx.drain(..n));
+        }
+        n
+    }
+
     /// Takes one accepted connection from a listener.
     pub fn tcp_accept(&mut self, listener: usize) -> Option<usize> {
         let position = self.tcp_accepted.iter().position(|(l, _)| *l == listener)?;
@@ -946,6 +961,32 @@ mod tests {
         stack.tcp_pump();
         let echoed = stack.tcp_take_rx(client);
         assert_eq!(echoed, b"orbita-tcp-loopback");
+    }
+
+    #[test]
+    fn tcp_short_reads_keep_the_suffix_and_do_not_touch_unused_bytes() {
+        let mut stack = stack_with_nic();
+        let listener = stack.tcp_listen(8091);
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 8091).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+
+        assert!(stack.tcp_send(client, b"ab\0cd"));
+        stack.tcp_pump();
+        assert!(stack.tcp_send(client, b"ef"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_read(server, &mut []), 0);
+        let mut buf = [255; 3];
+        assert_eq!(stack.tcp_read(usize::MAX, &mut buf), 0);
+        assert_eq!(buf, [255; 3]);
+        assert_eq!(stack.tcp_read(server, &mut buf), 3);
+        assert_eq!(&buf, b"ab\0");
+        assert_eq!(stack.tcp_read(server, &mut buf), 3);
+        assert_eq!(&buf, b"cde");
+        assert_eq!(stack.tcp_read(server, &mut buf), 1);
+        assert_eq!(&buf, b"fde");
+        assert_eq!(stack.tcp_read(server, &mut buf), 0);
+        assert_eq!(&buf, b"fde");
     }
 
     #[test]

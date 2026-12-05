@@ -113,7 +113,13 @@ impl TcpStream {
         }
     }
 
-    /// Reads available bytes; `Ok(0)` = nothing yet, `Err` = closed.
+    /// Copies up to 512 available bytes into `buf` without discarding any
+    /// unread suffix. Empty buffers return `Ok(0)` and do not read.
+    /// A nonempty buffer receiving `Ok(0)` means nothing is ready yet.
+    /// Errors from the guest socket layer are returned as `NetError`.
+    ///
+    /// Keep calling `read` with the remaining slice until the requested
+    /// byte count is reached or an error or caller deadline occurs.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, NetError> {
         let ret = crate::abi::call(
             nr::SOCKET_RECV,

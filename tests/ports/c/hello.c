@@ -2,6 +2,10 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include "../sort-probe.h"
+#include "../int-arithmetic-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -38,6 +42,25 @@ static int check_descriptor_lifecycle(void) {
 /* Exercise signed counts and full binary transfers before returning the
  * distinguished guest success exit code. Each error has a separate code. */
 int orb_app_main(void) {
+    static const char integer_ok[] = "c-sdk stdlib: C locale base detection, limits and end pointers";
+    char *integer_end = 0;
+    errno = EDOM;
+    if (strtol(" -0x2a!", &integer_end, 0) != -42 || *integer_end != '!' || errno != EDOM ||
+        strtoul("-1", &integer_end, 10) != ULONG_MAX || *integer_end != 0 || errno != EDOM ||
+        strtoll("-9223372036854775808!", &integer_end, 10) != LLONG_MIN ||
+        *integer_end != '!' || errno != EDOM ||
+        strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
+        *integer_end != '?' || errno != ERANGE ||
+        orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char arithmetic_ok[] = "c-sdk stdlib: signed integer magnitude and quotient/remainder";
+    errno = EDOM;
+    if (!int_arithmetic_probe() || errno != EDOM ||
+        orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char sort_ok[] = "c-sdk stdlib: generic sort and binary search";
+    if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
+
     static const char line[] = "c-sdk smoke: native freestanding C";
     static const char files_ok[] = "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing";
     static const char strings_ok[] = "c-sdk string smoke: copy, overlapping move, fill and compare";
