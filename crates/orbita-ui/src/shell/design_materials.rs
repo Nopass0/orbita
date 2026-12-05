@@ -70,20 +70,20 @@ struct Spec {
     defaults: Sources<'static>,
     paths: [&'static str; 3],
     backup: &'static str,
-    actions: [&'static str; 2],
+    actions: [&'static str; 4],
     sidebar: bool,
-    action_regions: [Region; 2],
+    action_regions: [Region; 4],
 }
 
 const FILES_SPEC: Spec = Spec {
     defaults: FILES, paths: FILES_PATHS, backup: "/etc/orbita/ui/files.ods",
-    actions: ["window.close", "files.up"], sidebar: true,
-    action_regions: [Region::Titlebar, Region::Sidebar],
+    actions: ["window.close", "files.up", "window.minimize", "window.maximize"], sidebar: true,
+    action_regions: [Region::Titlebar, Region::Sidebar, Region::Titlebar, Region::Titlebar],
 };
 const CALC_SPEC: Spec = Spec {
     defaults: CALC, paths: CALC_PATHS, backup: "/etc/orbita/ui/calculator.ods",
-    actions: ["window.close", "calculator.clear"], sidebar: false,
-    action_regions: [Region::Titlebar, Region::Content],
+    actions: ["window.close", "calculator.clear", "window.minimize", "window.maximize"], sidebar: false,
+    action_regions: [Region::Titlebar, Region::Content, Region::Titlebar, Region::Titlebar],
 };
 
 impl Spec {
@@ -166,6 +166,14 @@ impl DesignSlot {
     }
 }
 
+/// The three existing shell button targets, not keyboard or dock commands.
+#[derive(Clone, Copy)]
+pub(super) enum TitleControl {
+    Close = 0,
+    Minimize = 2,
+    Maximize = 3,
+}
+
 pub(super) struct StockDesigns {
     files: DesignSlot,
     calculator: DesignSlot,
@@ -184,13 +192,14 @@ impl StockDesigns {
         }
     }
 
-    /// Whether `kind` draws the standard close target in its title region.
-    ///
-    /// Only the two pilot apps can hide it. Missing designs and all other
-    /// windows keep the stock control. Keyboard and dock closing are separate.
-    pub(super) fn window_close_button(&self, kind: AppKind) -> bool {
-        self.current_design(kind)
-            .is_none_or(|design| design.action_region(0) == Some(Region::Titlebar))
+    /// Whether the pilot for `kind` supplies the standard mouse `control`.
+    /// Older designs only declared Close; preserve their Minimize/Maximize.
+    /// A missing pilot uses the full stock titlebar.
+    pub(super) fn window_button(&self, kind: AppKind, control: TitleControl) -> bool {
+        self.current_design(kind).is_none_or(|design| {
+            let declared = design.action_region(control as u16) == Some(Region::Titlebar);
+            declared || (!matches!(control, TitleControl::Close) && !design.declared_titlebar_controls())
+        })
     }
 
     fn current_design(&self, kind: AppKind) -> Option<&WindowDesign> {
@@ -319,8 +328,8 @@ mod tests {
             let html = if visible { String::from(CALC.html) }
                 else { CALC.html.replace(r#"<button data-action="calculator.clear"></button>"#, "") };
             save(&mut desktop, &html).unwrap();
-            let misplaced = html.replace(r#"<main id="content">"#, r#"<main id="content"><button data-action="window.close"></button>"#)
-                .replace(r#"<header id="titlebar"><button data-action="window.close"></button></header>"#, r#"<header id="titlebar"></header>"#);
+            let misplaced = html.replacen(r#"<button data-action="window.close"></button>"#, "", 1)
+                .replace(r#"<main id="content">"#, r#"<main id="content"><button data-action="window.close"></button>"#);
             assert!(save(&mut desktop, &misplaced).is_err());
             assert_eq!(desktop.stock_designs.calculator_clear_button(), visible);
             draw(&mut desktop, alloc::vec![key(Key::Escape, false)], "", 0);
@@ -406,7 +415,81 @@ mod tests {
                 }
             }
         }
-        assert!(Desktop::new(DemoSystem::boxed()).stock_designs.window_close_button(AppKind::Terminal));
+        assert!(Desktop::new(DemoSystem::boxed()).stock_designs.window_button(AppKind::Terminal, TitleControl::Close));
+    }
+
+    #[test]
+    fn declared_minimize_and_maximize_control_only_their_mouse_targets() {
+        use crate::{geom::Vec2, input::{Key, KeyEvent, MouseButtons}};
+
+        for (kind, spec) in [(AppKind::Calculator, &CALC_SPEC), (AppKind::Files, &FILES_SPEC)] {
+            for (control, name, normal_offset, max_x) in [
+                (TitleControl::Minimize, "window.minimize", 102.0, 1167.0),
+                (TitleControl::Maximize, "window.maximize", 64.0, 1207.0),
+            ] {
+                for maximized in [false, true] {
+                    for visible in [false, true] {
+                        let mut desktop = Desktop::new(DemoSystem::boxed());
+                        desktop.welcomed = true;
+                        desktop.settings.look.animations = false;
+                        let id = desktop.open(kind, None);
+                        let window = desktop.windows[0].rect;
+                        if maximized { desktop.toggle_maximize(id); }
+
+                        let tag = format!(r#"<button data-action="{name}"></button>"#);
+                        let html = if visible { String::from(spec.defaults.html) }
+                            else { spec.defaults.html.replace(&tag, "") };
+                        let path = spec.paths[0];
+                        desktop.sys.mkdir(path.rsplit_once('/').unwrap().0).unwrap();
+                        desktop.sys.write_file(path, html.as_bytes()).unwrap();
+                        desktop.stock_designs.reload(kind, desktop.sys.as_mut()).unwrap();
+                        let wrong = html.replace(r#"<main id="content">"#, &format!(r#"<main id="content">{tag}"#));
+                        desktop.sys.write_file(path, wrong.as_bytes()).unwrap();
+                        assert!(desktop.stock_designs.reload(kind, desktop.sys.as_mut()).is_err());
+                        assert_eq!(desktop.stock_designs.window_button(kind, control), visible);
+
+                        let point = if maximized { Vec2::new(max_x, 20.0) }
+                            else { Vec2::new(window.right() - normal_offset, window.y + 23.0) };
+                        for (time, buttons) in [(10.0, 0), (11.0, MouseButtons::LEFT), (12.0, 0)] {
+                            desktop.frame(&FrameInput {
+                                width: 1280, height: 800, scale: 1.0, time,
+                                mouse: Some(point), buttons: MouseButtons(buttons), ..Default::default()
+                            });
+                        }
+                        let active = desktop.windows.iter().find(|w| w.id == id).unwrap();
+                        assert_eq!(active.minimized, visible && matches!(control, TitleControl::Minimize));
+                        assert_eq!(active.maximized, maximized ^ (visible && matches!(control, TitleControl::Maximize)));
+                        assert!(!active.closing);
+                        if !visible {
+                            desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: 13.0,
+                                keys: alloc::vec![KeyEvent { key: Key::F(11), down: true, mods: Default::default() }],
+                                ..Default::default() });
+                            assert_ne!(desktop.windows.iter().find(|w| w.id == id).unwrap().maximized, maximized);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_titlebar_keeps_minimize_and_maximize_when_snapshot_is_loaded() {
+        for (kind, spec) in [(AppKind::Calculator, &CALC_SPEC), (AppKind::Files, &FILES_SPEC)] {
+            let mut sys = DemoSystem::boxed();
+            let old_html = spec.defaults.html.replace(r#" data-controls="declared""#, "")
+                .replace(r#"<button data-action="window.close"></button>"#, "")
+                .replace(r#"<button data-action="window.minimize"></button>"#, "")
+                .replace(r#"<button data-action="window.maximize"></button>"#, "");
+            let old = Snapshot::from_sources(Sources { html: &old_html, ..spec.defaults });
+            sys.mkdir("/etc/orbita/ui").unwrap();
+            sys.write_file(spec.backup, &old.encode()).unwrap();
+            let desktop = Desktop::new(sys);
+            for control in [TitleControl::Minimize, TitleControl::Maximize] {
+                assert!(desktop.stock_designs.window_button(kind, control));
+                assert!(desktop.stock_designs.window_button(AppKind::Terminal, control));
+            }
+            assert!(!desktop.stock_designs.window_button(kind, TitleControl::Close));
+        }
     }
 
     #[test]

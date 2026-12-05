@@ -262,16 +262,22 @@ pub fn topbar(d: &mut Desktop) {
     if let Some(i) = fi {
         if d.windows[i].maximized {
             let wid = d.windows[i].id;
+            let kind = d.windows[i].app.kind();
+            use super::design_materials::TitleControl;
             rx -= 3.0 * 40.0;
             let base = win_key(wid, 20);
             let b0 = Rect::new(rx, cy, 38.0, 30.0);
-            if super::window_controls::button(&mut d.ui, id2(base, 1), b0, Icon::IMinus).clicked {
+            if d.stock_designs.window_button(kind, TitleControl::Minimize)
+                && super::window_controls::button(&mut d.ui, id2(base, 1), b0, Icon::IMinus).clicked
+            {
                 d.set_minimized(wid, true);
             }
-            if super::window_controls::button(&mut d.ui, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked {
+            if d.stock_designs.window_button(kind, TitleControl::Maximize)
+                && super::window_controls::button(&mut d.ui, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked
+            {
                 d.toggle_maximize(wid);
             }
-            if d.stock_designs.window_close_button(d.windows[i].app.kind())
+            if d.stock_designs.window_button(kind, TitleControl::Close)
                 && super::window_controls::button(&mut d.ui, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked
             {
                 d.close(wid);

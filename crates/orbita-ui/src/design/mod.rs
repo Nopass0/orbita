@@ -58,6 +58,7 @@ pub enum Region {
 /// A validated layout and its immutable, pre-resolved styles.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WindowDesign {
+    declared_titlebar_controls: bool,
     styles: [WindowStyle; 2],
     actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
@@ -94,7 +95,14 @@ impl WindowDesign {
         let layout = markup::parse(sources.html, registered)?;
         let dark = styles::parse(sources.dark_css, layout.sidebar)?;
         let light = styles::parse(sources.light_css, layout.sidebar)?;
-        Ok(Self { styles: [dark, light], actions: layout.actions })
+        Ok(Self { styles: [dark, light], actions: layout.actions,
+            declared_titlebar_controls: layout.declared_titlebar_controls })
+    }
+
+    /// Whether the titlebar explicitly opts into declaring all of its controls.
+    /// Legacy markup without the opt-in keeps its default shell controls.
+    pub(crate) fn declared_titlebar_controls(&self) -> bool {
+        self.declared_titlebar_controls
     }
 
     /// Retrieves a pre-validated dark (`false`) or light (`true`) style.
@@ -152,37 +160,44 @@ mod tests {
         light_css: include_str!("../../designs/calculator/light.css"),
     };
 
+    const FILES_ACTIONS: &[&str] = &["window.close", "files.up", "window.minimize", "window.maximize"];
+    const CALC_ACTIONS: &[&str] = &["calculator.clear", "window.close", "window.minimize", "window.maximize"];
+
     #[test]
     fn resolves_the_two_stock_designs_and_actions() {
-        let files = WindowDesign::compile(FILES, &["window.close", "files.up"]).unwrap();
-        let calc = WindowDesign::compile(CALC, &["calculator.clear", "window.close"]).unwrap();
+        let files = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
+        let calc = WindowDesign::compile(CALC, CALC_ACTIONS).unwrap();
         assert_eq!(files.style(false).sidebar, Some(Material::Glass));
         assert_eq!(files.style(true).sidebar, Some(Material::Glass));
         assert_eq!(files.style(false).titlebar, Material::Solid(0x1f1f1f));
         assert_eq!(files.style(true).content, Material::Solid(0xf5f5f5));
-        assert_eq!(files.action(1), Some(1));
+        assert!(files.declared_titlebar_controls());
+        assert_eq!(files.action(0), Some(2));
+        assert_eq!(files.action(1), Some(3));
+        assert_eq!(files.action(3), Some(1));
         assert_eq!(calc.style(false).sidebar, None);
         assert_eq!(calc.style(true).titlebar, Material::Solid(0xf5f5f5));
         assert_eq!(calc.style(false).content, Material::Solid(0x1f1f1f));
-        assert_eq!(calc.action(0), Some(1));
-        assert_eq!(calc.action(1), Some(0));
+        assert!(calc.declared_titlebar_controls());
+        assert_eq!(calc.action(2), Some(1));
+        assert_eq!(calc.action(3), Some(0));
         assert_eq!(calc.action(16), None);
     }
 
     #[test]
     fn rejects_missing_bindings_and_failed_replace_keeps_both_old_themes() {
-        let mut existing = WindowDesign::compile(FILES, &["window.close", "files.up"]).unwrap();
-        let before = (existing.style(false), existing.style(true), existing.action(1));
+        let mut existing = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
+        let before = (existing.style(false), existing.style(true), existing.action(1), existing.declared_titlebar_controls());
         assert_eq!(existing.replace(CALC, &["window.close"]), Err(DesignError::Action));
-        assert_eq!(existing.replace(fixtures(CALC.html, CALC.dark_css, "#content { unknown: x; }"), &["window.close", "calculator.clear"]), Err(DesignError::Style));
-        assert_eq!(before, (existing.style(false), existing.style(true), existing.action(1)));
-        existing.replace(CALC, &["window.close", "calculator.clear"]).unwrap();
+        assert_eq!(existing.replace(fixtures(CALC.html, CALC.dark_css, "#content { unknown: x; }"), CALC_ACTIONS), Err(DesignError::Style));
+        assert_eq!(before, (existing.style(false), existing.style(true), existing.action(1), existing.declared_titlebar_controls()));
+        existing.replace(CALC, CALC_ACTIONS).unwrap();
         assert_eq!(existing.style(true).sidebar, None);
     }
 
     #[test]
     fn rejects_structural_errors_unbounded_sources_and_unsupported_syntax() {
-        let allowed = &["window.close", "calculator.clear"];
+        let allowed = CALC_ACTIONS;
         assert_eq!(WindowDesign::compile(CALC, &["window.close"; MAX_REGISTERED_ACTIONS + 1]), Err(DesignError::Action));
         for bad in [
             "<script>alert(1)</script>", "<section data-orbita-design=\"2\"></section>",

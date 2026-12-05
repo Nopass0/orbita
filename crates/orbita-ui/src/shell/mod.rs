@@ -695,14 +695,18 @@ impl Desktop {
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
         if max_t < 0.5 {
-            if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Minimize)
+                && window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked
+            {
                 self.set_minimized(wid, true);
             }
             let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Maximize)
+                && window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked
+            {
                 self.toggle_maximize(wid);
             }
-            if self.stock_designs.window_close_button(kind)
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Close)
                 && window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked
             {
                 self.close(wid);

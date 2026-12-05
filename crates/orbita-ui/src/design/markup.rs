@@ -3,6 +3,7 @@ use super::{DesignError, MAX_ACTIONS, Region};
 
 pub(super) struct Layout {
     pub sidebar: bool,
+    pub declared_titlebar_controls: bool,
     pub actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
@@ -21,10 +22,15 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     let mut actions = [None; MAX_ACTIONS];
     let mut count = 0;
     let mut surfaces = 0u8;
+    let mut declared_titlebar_controls = false;
     loop {
         let region = strip_tag(&mut tail)?;
         let (bit, close, region) = match region {
             r#"header id="titlebar""# => (1, "/header", Region::Titlebar),
+            r#"header id="titlebar" data-controls="declared""# => {
+                declared_titlebar_controls = true;
+                (1, "/header", Region::Titlebar)
+            }
             r#"nav id="sidebar""# => (2, "/nav", Region::Sidebar),
             r#"main id="content""# => (4, "/main", Region::Content),
             "/section" if tail.trim().is_empty() => break,
@@ -59,5 +65,5 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     if surfaces & 5 != 5 {
         return Err(Regions);
     }
-    Ok(Layout { sidebar: surfaces & 2 != 0, actions })
+    Ok(Layout { sidebar: surfaces & 2 != 0, declared_titlebar_controls, actions })
 }
