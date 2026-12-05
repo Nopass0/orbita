@@ -11,6 +11,7 @@ int *orb_errno_location(void) {
 char *strerror(int error) {
     switch (error) {
         case 0: return "No error";
+        case ENOMEM: return "Out of memory";
         case EIO: return "Input/output error";
         case EBADF: return "Bad file descriptor";
         case EMFILE: return "Too many open files";

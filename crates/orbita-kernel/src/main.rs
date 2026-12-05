@@ -159,7 +159,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
     platform::log_line("Orbita OS: drawing framebuffer scene");
     // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
-    gui::splash_begin(&framebuffer);
+    gui::splash_begin(&mut framebuffer);
     let _ = &summary;
     platform::log_line("Orbita OS: framebuffer scene ready");
 
@@ -223,7 +223,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
         executor.completed_tasks()
     );
 
-    gui::splash_step(0.2, "Устройства PCI");
     let pci_inventory = PciInventory::scan();
     let gpu_identity = detect_primary_gpu(&pci_inventory);
     let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref());
@@ -275,7 +274,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     );
 
     // --- Network stack: loopback + the live e1000 NIC (QEMU user-net). ---
-    gui::splash_step(0.35, "Сеть");
     let mut net_stack = NetworkStack::new();
     let mut live_nic = driver_manager
         .by_name_any("e1000")
@@ -617,6 +615,9 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                             }
                             let target = alloc::format!("/apps/{}", entry.name);
                             let _ = shell_fs.create_file_path(&target, &bytes);
+                            if binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
+                                continue;
+                            }
                             let net_info = net_stack.summary();
                             match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false) {
                                 Ok(run) => println!(
@@ -650,7 +651,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             }
         }
     }
-    gui::splash_step(0.55, "Файловая система");
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
     }
@@ -878,7 +878,6 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
         console.set_status("keyboard: ps/2 unavailable");
     }
 
-    gui::splash_step(0.8, "Оболочка");
     let shell_runtime = ShellRuntime::new();
     let mut shell_env = ShellEnvironment::new(ShellSystemInfo::new(
         "Orbita OS x86_64-uefi",
