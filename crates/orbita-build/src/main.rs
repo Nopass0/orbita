@@ -17,6 +17,7 @@
 
 mod c_port;
 mod port_manifest;
+mod python_host;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -320,8 +321,11 @@ fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec
     let target = root.join("target/orbita-std");
     fs::create_dir_all(&target).expect("create std build directory");
     let elf = target.join(format!("{name}-{}.elf", std::process::id()));
-    let python = std::env::var_os("PYTHON").unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
-    let status = Command::new(python).arg(root.join("scripts/build-std-app.py"))
+    let mut python = python_host::command().unwrap_or_else(|message| {
+        eprintln!("pack-std: {message}");
+        std::process::exit(1);
+    });
+    let status = python.arg(root.join("scripts/build-std-app.py"))
         .arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
     if !status.success() { std::process::exit(1); }
     pack_elf(name, &elf, auto, true, Some("orbita-pkg"), collected);
