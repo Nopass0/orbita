@@ -21,6 +21,9 @@ const CALC: Sources<'static> = Sources {
     light_css: include_str!("../../designs/calculator/light.css"),
 };
 
+mod snapshot;
+use snapshot::{MAX_SNAPSHOT, Snapshot};
+
 const FILES_PATHS: [&str; 3] = [
     "/system/ui/apps/files/layout.html",
     "/system/ui/apps/files/dark.css",
@@ -31,7 +34,6 @@ const CALC_PATHS: [&str; 3] = [
     "/system/ui/apps/calculator/dark.css",
     "/system/ui/apps/calculator/light.css",
 ];
-const PILOTS: [AppKind; 2] = [AppKind::Files, AppKind::Calculator];
 
 /// Returns the pilot application for one exact system design path.
 pub(crate) fn saved_target(path: &str) -> Option<AppKind> {
@@ -53,7 +55,7 @@ pub(crate) fn read_design_file(sys: &mut dyn SystemPort, path: &str) -> Result<O
     Ok(bytes)
 }
 
-fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'static str) -> Result<&'a str, String> {
+fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'a str) -> Result<&'a str, String> {
     match data {
         None => Ok(fallback),
         Some(data) => core::str::from_utf8(data)
@@ -64,52 +66,122 @@ fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'static str) -> Result<&'a s
 /// Shared geometry for the stock Files navigation and its controls.
 pub(crate) const FILES_SIDEBAR_WIDTH: f32 = 212.0;
 
+struct Spec {
+    defaults: Sources<'static>,
+    paths: [&'static str; 3],
+    backup: &'static str,
+    actions: [&'static str; 2],
+    sidebar: bool,
+}
+
+const FILES_SPEC: Spec = Spec {
+    defaults: FILES, paths: FILES_PATHS, backup: "/etc/orbita/ui/files.ods",
+    actions: ["window.close", "files.up"], sidebar: true,
+};
+const CALC_SPEC: Spec = Spec {
+    defaults: CALC, paths: CALC_PATHS, backup: "/etc/orbita/ui/calculator.ods",
+    actions: ["window.close", "calculator.clear"], sidebar: false,
+};
+
+impl Spec {
+    fn compile(&self, sources: Sources<'_>) -> Result<WindowDesign, String> {
+        let next = WindowDesign::compile(sources, &self.actions)
+            .map_err(|e| format!("Неверное оформление: {e:?}"))?;
+        if next.style(false).sidebar.is_some() != self.sidebar {
+            return Err(String::from("Оформление не соответствует структуре встроенного окна"));
+        }
+        Ok(next)
+    }
+
+    fn read_override(&self, sys: &mut dyn SystemPort, fallback: Sources<'_>)
+        -> Result<Option<Snapshot>, String>
+    {
+        let [h, d, l] = self.paths;
+        let html = read_design_file(sys, h)?;
+        let dark_css = read_design_file(sys, d)?;
+        let light_css = read_design_file(sys, l)?;
+        if html.is_none() && dark_css.is_none() && light_css.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Snapshot::from_sources(Sources {
+            html: source(&html, fallback.html)?,
+            dark_css: source(&dark_css, fallback.dark_css)?,
+            light_css: source(&light_css, fallback.light_css)?,
+        })))
+    }
+}
+
+struct DesignSlot {
+    current: Option<WindowDesign>,
+    last_good: Option<Snapshot>,
+}
+
+impl DesignSlot {
+    fn load(spec: &Spec, sys: &mut dyn SystemPort) -> Self {
+        let mut slot = Self { current: spec.compile(spec.defaults).ok(), last_good: None };
+        if let Ok(Some(bytes)) = sys.read_file_prefix(spec.backup, MAX_SNAPSHOT + 1) {
+            if let Some(snapshot) = Snapshot::decode(&bytes) {
+                if let Ok(design) = spec.compile(snapshot.sources()) {
+                    slot.current = Some(design);
+                    // Restore editable sources only where no explicit file exists.
+                    for (path, source) in spec.paths.into_iter().zip(snapshot.parts()) {
+                        if matches!(sys.read_file_prefix(path, 0), Ok(None)) {
+                            if let Some((parent, _)) = path.rsplit_once('/') {
+                                if sys.mkdir(parent).is_ok() {
+                                    let _ = sys.write_file(path, source.as_bytes());
+                                }
+                            }
+                        }
+                    }
+                    slot.last_good = Some(snapshot);
+                }
+            }
+        }
+        // Explicit files may override the snapshot, but cannot break the desktop.
+        let fallback = slot.last_good.as_ref().map_or(spec.defaults, Snapshot::sources);
+        if let Ok(Some(candidate)) = spec.read_override(sys, fallback) {
+            if let Ok(compiled) = spec.compile(candidate.sources()) {
+                slot.current = Some(compiled);
+            }
+        }
+        slot
+    }
+
+    fn reload(&mut self, spec: &Spec, sys: &mut dyn SystemPort) -> Result<(), String> {
+        let fallback = self.last_good.as_ref().map_or(spec.defaults, Snapshot::sources);
+        let Some(snapshot) = spec.read_override(sys, fallback)? else { return Ok(()) };
+        let next = spec.compile(snapshot.sources())?;
+        // /etc joins the existing periodic VFS sync. No disk I/O in the painter.
+        sys.mkdir("/etc/orbita/ui")?;
+        sys.write_file(spec.backup, &snapshot.encode())?;
+        self.last_good = Some(snapshot);
+        self.current = Some(next);
+        Ok(())
+    }
+}
+
 pub(super) struct StockDesigns {
-    files: Option<WindowDesign>,
-    calculator: Option<WindowDesign>,
+    files: DesignSlot,
+    calculator: DesignSlot,
 }
 
 impl StockDesigns {
     pub(super) fn load(sys: &mut dyn SystemPort) -> Self {
-        let mut designs = Self {
-            files: WindowDesign::compile(FILES, &["window.close", "files.up"]).ok(),
-            calculator: WindowDesign::compile(CALC, &["window.close", "calculator.clear"]).ok(),
-        };
-        for kind in PILOTS {
-            // A broken override must not prevent the desktop from opening.
-            let _ = designs.reload(kind, sys);
-        }
-        designs
+        Self { files: DesignSlot::load(&FILES_SPEC, sys), calculator: DesignSlot::load(&CALC_SPEC, sys) }
     }
 
     pub(super) fn reload(&mut self, kind: AppKind, sys: &mut dyn SystemPort) -> Result<(), String> {
-        let (slot, stock, paths, actions, sidebar) = match kind {
-            AppKind::Files => (&mut self.files, FILES, FILES_PATHS, ["window.close", "files.up"], true),
-            AppKind::Calculator => (&mut self.calculator, CALC, CALC_PATHS, ["window.close", "calculator.clear"], false),
-            _ => return Err(String::from("Нет изменяемого дизайна для этого окна")),
-        };
-        let read = |sys: &mut dyn SystemPort, path| read_design_file(sys, path);
-        let html = read(sys, paths[0])?;
-        let dark_css = read(sys, paths[1])?;
-        let light_css = read(sys, paths[2])?;
-        let sources = Sources {
-            html: source(&html, stock.html)?,
-            dark_css: source(&dark_css, stock.dark_css)?,
-            light_css: source(&light_css, stock.light_css)?,
-        };
-        let next = WindowDesign::compile(sources, &actions)
-            .map_err(|e| format!("Неверное оформление: {e:?}"))?;
-        if next.style(false).sidebar.is_some() != sidebar {
-            return Err(String::from("Оформление не соответствует структуре встроенного окна"));
+        match kind {
+            AppKind::Files => self.files.reload(&FILES_SPEC, sys),
+            AppKind::Calculator => self.calculator.reload(&CALC_SPEC, sys),
+            _ => Err(String::from("Нет изменяемого дизайна для этого окна")),
         }
-        *slot = Some(next);
-        Ok(())
     }
 
     pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
         let design = match kind {
-            AppKind::Files => self.files.as_ref(),
-            AppKind::Calculator => self.calculator.as_ref(),
+            AppKind::Files => self.files.current.as_ref(),
+            AppKind::Calculator => self.calculator.current.as_ref(),
             _ => None,
         }?;
         Some(design.style(theme == ThemeMode::Light))
@@ -228,7 +300,15 @@ mod tests {
         assert!(read_design_file(desktop.sys.as_mut(), path).is_err());
         assert!(desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).is_err());
         assert_eq!(desktop.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
-        let rebooted = Desktop::new(desktop.sys);
-        assert_eq!(rebooted.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x1f1f1f));
+        let mut rebooted = Desktop::new(desktop.sys);
+        assert_eq!(rebooted.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        rebooted.sys.remove(path).unwrap();
+        let mut restored = Desktop::new(rebooted.sys);
+        assert_eq!(restored.sys.read_file(path).unwrap(), valid.as_bytes());
+        assert_eq!(restored.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x102030));
+        restored.sys.remove(path).unwrap();
+        restored.sys.write_file(CALC_SPEC.backup, b"bad snapshot").unwrap();
+        let fallback = Desktop::new(restored.sys);
+        assert_eq!(fallback.stock_designs.style(AppKind::Calculator, mode).unwrap().content, Material::Solid(0x1f1f1f));
     }
 }
