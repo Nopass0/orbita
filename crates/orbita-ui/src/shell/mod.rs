@@ -246,7 +246,8 @@ pub struct Desktop {
 
 impl Desktop {
     /// Создаёт рабочий стол поверх порта системы.
-    pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
+    pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
+        let stock_designs = design_materials::StockDesigns::load(sys.as_mut());
         let icons = alloc::vec![
             DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
             DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
@@ -259,7 +260,7 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
-            stock_designs: design_materials::StockDesigns::load(),
+            stock_designs,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -497,6 +498,13 @@ impl Desktop {
                     }
                 }
                 Request::Notify(n) => self.notify(n),
+                Request::ReloadDesign(kind) => {
+                    match self.stock_designs.reload(kind, self.sys.as_mut()) {
+                        Ok(()) => self.ui.anims.mark_active(),
+                        Err(error) => self.notify(Notice::new("Оформление не изменилось", &error, Status::Warning)),
+                    }
+                }
+
             }
         }
 
