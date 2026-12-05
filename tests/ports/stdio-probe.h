@@ -75,4 +75,25 @@ static int orb_test_stream_lines(const char *path, size_t path_len, const char *
         fclose(a) != 0 || fclose(b) != 0) return 91;
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 92;
 }
+/* A real line crossing multiple refill boundaries, followed by a binary byte. */
+static int orb_test_stream_long_line(const char *path, size_t path_len, const char *marker) {
+    static unsigned char source[4097], bytes[4098];
+    for (size_t i = 0; i < 4095; ++i) source[i] = (unsigned char)('a' + i % 23);
+    source[511] = 0;
+    source[4095] = '\n';
+    source[4096] = 223;
+    if (orb_fs_write(path, path_len, source, sizeof source) != ORB_FS_OK) return 93;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return 94;
+    bytes[4097] = 123;
+    if (fgets((char *)bytes, 4097, f) != (char *)bytes || bytes[4096] != 0 ||
+        bytes[4097] != 123 || memcmp(bytes, source, 4096) != 0 || feof(f) || ferror(f)) return 95;
+    if (ungetc('Z', f) != 'Z' || fread(bytes, 1, 2, f) != 2 ||
+        bytes[0] != 'Z' || bytes[1] != source[4096] || feof(f) || ferror(f)) return 96;
+    if (fgetc(f) != EOF || !feof(f) || ferror(f) || fclose(f) != 0) return 97;
+    f = fopen(path, "rb");
+    if (f == NULL || fread(bytes, 1, sizeof source, f) != sizeof source ||
+        memcmp(bytes, source, sizeof source) != 0 || fclose(f) != 0) return 98;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 99;
+}
 #endif
