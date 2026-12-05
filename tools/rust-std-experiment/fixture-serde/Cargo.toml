@@ -1,0 +1,16 @@
+[package]
+name = "std-probe"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }

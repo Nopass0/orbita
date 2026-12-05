@@ -2,7 +2,11 @@
 # Build a disposable standard library and an ordinary Rust Cargo program.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-[[ $# = 1 ]] || { echo 'Usage: build.sh NEW_OUTPUT_DIRECTORY' >&2; exit 2; }
+[[ $# = 1 || ( $# = 2 && $2 = --serde ) ]] || {
+  echo 'Usage: build.sh NEW_OUTPUT_DIRECTORY [--serde]' >&2; exit 2;
+}
+fixture=fixture
+if [[ ${2:-} = --serde ]]; then fixture=fixture-serde; fi
 mkdir "$1"
 out="$(cd "$1" && pwd)"
 rustc_path="$(rustup which --toolchain nightly rustc)"
@@ -19,7 +23,7 @@ for file in "$real"/lib/rustlib/*; do
   [[ "$(basename "$file")" == src ]] || ln -s "$file" "$sysroot/lib/rustlib/"
 done
 cp -a "$real/lib/rustlib/src/rust/library" "$sysroot/lib/rustlib/src/rust/"
-cp -R "$here/fixture" "$out/fixture"
+cp -R "$here/$fixture" "$out/fixture"
 lib="$sysroot/lib/rustlib/src/rust/library"
 "$rustc_path" -Z unstable-options --print target-spec-json --target x86_64-unknown-none > "$out/base-target.json"
 python3 - "$out" "$lib" "$here" <<'PY'
@@ -62,12 +66,30 @@ PY
 cat > "$out/rustc-orbita" <<'WRAP'
 #!/usr/bin/env bash
 set -euo pipefail
-exec "$ORBITA_PINNED_RUSTC" --sysroot "$ORBITA_SYSROOT" "$@"
+extra=()
+if [[ "$ORBITA_STD_FIXTURE" = fixture-serde ]]; then
+  # These library crates use the experimental target's restricted std.
+  # Do not pass this opt-in to core/std or to host-side derive macros.
+  crate=
+  target=
+  args=("$@")
+  for ((i=0; i+1<${#args[@]}; i++)); do
+    case "${args[i]}" in
+      --crate-name) crate=${args[i+1]} ;;
+      --target) target=${args[i+1]} ;;
+    esac
+  done
+  if [[ "$target" = "$ORBITA_STD_TARGET" && ( "$crate" = serde || "$crate" = serde_core ) ]]; then
+    extra+=('-Zcrate-attr=feature(restricted_std)')
+  fi
+fi
+exec "$ORBITA_PINNED_RUSTC" --sysroot "$ORBITA_SYSROOT" "${extra[@]}" "$@"
 WRAP
 chmod +x "$out/rustc-orbita"
 export ORBITA_PINNED_RUSTC="$rustc_path" ORBITA_SYSROOT="$sysroot" RUSTC="$out/rustc-orbita" CARGO_TARGET_DIR="$out/target"
 unset CARGO_ENCODED_RUSTFLAGS RUSTFLAGS
 cd "$out/fixture"
+export ORBITA_STD_FIXTURE="$fixture" ORBITA_STD_TARGET="$out/x86_64-orbita.json"
 "$cargo_path" rustc --locked --release --target "$out/x86_64-orbita.json" \
   -Z json-target-spec -Z build-std=std,panic_abort -Z build-std-features=compiler-builtins-mem \
   -- -Dwarnings -Zcrate-attr=feature\(restricted_std\) -Clink-arg=-T"$here/app.ld" -Clink-arg=-u_start
