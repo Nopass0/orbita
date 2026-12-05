@@ -12,6 +12,8 @@ use std::{
 };
 
 mod boot_log;
+#[cfg(any(windows, test))]
+mod windows_temp;
 
 use self::boot_log::{BootLog, GUI_MARKER};
 
@@ -194,15 +196,14 @@ fn build(root: &Path) -> Result<(), String> {
 
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
-fn command(root: &Path, session: &Path, plan: VmPlan, smoke: bool) -> Command {
+fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, smoke: bool) -> Command {
     let mut child = Command::new(executable(root));
-    let paths = session.join(QEMU_TEMP);
     // The whole directory belongs to Session and is reclaimed after Emulator
     // has waited for the child. Never sweep the parent's shared TEMP directory.
     child.current_dir(session)
-        .env("TMP", &paths)
-        .env("TEMP", &paths)
-        .env("TMPDIR", &paths);
+        .env("TMP", child_temp)
+        .env("TEMP", child_temp)
+        .env("TMPDIR", child_temp);
     if let Some(data) = env::var_os("QEMU_DATA") {
         child.arg("-L").arg(root.join(data));
     }
@@ -317,8 +318,13 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
     if build_first {
         build(&root)?;
     }
-    fs::create_dir(temp.0.join(QEMU_TEMP))
+    let child_temp = temp.0.join(QEMU_TEMP);
+    fs::create_dir(&child_temp)
         .map_err(|error| format!("could not create QEMU temporary directory: {error}"))?;
+    // Keep Session's canonical path for cleanup; QEMU appends a normal slash.
+    #[cfg(windows)]
+    let child_temp = windows_temp::for_qemu(&child_temp)
+        .map_err(|error| format!("could not prepare Windows QEMU temporary path: {error}"))?;
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
     stage_file(&root.join(EFI), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
@@ -334,7 +340,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
     );
     drop(image);
     {
-        let child = command(&root, &temp.0, plan, smoke)
+        let child = command(&root, &temp.0, &child_temp, plan, smoke)
             .spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
@@ -368,7 +374,8 @@ mod tests {
         let root = env::current_dir().unwrap();
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
-        let c = command(&root, &session, plan, true);
+        let scratch = session.join(QEMU_TEMP);
+        let c = command(&root, &session, &scratch, plan, true);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -383,7 +390,6 @@ mod tests {
             assert!(args.windows(2).any(|w| w == pair));
         }
         assert_eq!(c.get_current_dir(), Some(session.as_path()));
-        let scratch = session.join(QEMU_TEMP);
         for key in ["TMP", "TEMP", "TMPDIR"] {
             let value = c.get_envs().find_map(|(k,v)| (k == key).then_some(v).flatten());
             assert_eq!(value, Some(scratch.as_os_str()));
