@@ -6,6 +6,22 @@ pub const QWORD_HEADER: [u8; 3] = [0x8a, 0x2b, 0x00];
 /// A QWORD descriptor followed by one two-byte End Tag.
 pub const SINGLE_RESOURCE_BYTES: usize = 48;
 
+/// Check four conventional PCI configuration dwords read from offset zero.
+///
+/// Only an exact QEMU xHCI identity/class with a Type 0 endpoint header is
+/// permitted in the diagnostic. Revision and the multifunction flag do
+/// not affect eligibility. This does not access PCI or enable memory.
+///
+/// ```
+/// use orbita_hw::bar_resource::is_qemu_xhci_endpoint;
+/// assert!(is_qemu_xhci_endpoint([0x000d_1b36, 2, 0x0c03_3001, 0x0080_0000]));
+/// assert!(!is_qemu_xhci_endpoint([0x000d_1b36, 2, 0x0c03_3001, 0x0001_0000]));
+/// ```
+pub const fn is_qemu_xhci_endpoint(config: [u32; 4]) -> bool {
+    let [id, _, class_revision, layout] = config;
+    id == 0x000d_1b36 && class_revision >> 8 == 0x0c0330 && ((layout >> 16) & 0x7f) == 0
+}
+
 /// Return the number of bytes in a single assigned memory BAR. Reject
 /// unsupported descriptor forms, non-memory resources, invalid checksums,
 /// unassigned addresses and overflow. Never infer a length from a PCI mask.
@@ -29,6 +45,24 @@ pub fn assigned_memory_length(bytes: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admits_only_qemu_xhci_type_zero_endpoints() {
+        let ok = [0x000d_1b36, 0xabcd_0002, 0x0c03_30ff, 0xaa80_ffff];
+        assert!(is_qemu_xhci_endpoint(ok));
+        for (index, value) in [
+            (0, 0x0194_1033), // NEC xHCI
+            (0, u32::MAX),  // absent function
+            (2, 0x0c03_2001), // EHCI
+            (2, 0x0c02_3001), // wrong subclass
+            (3, 0x0081_0000), // multifunction PCI bridge
+            (3, 0x0002_0000), // CardBus bridge
+        ] {
+            let mut config = ok;
+            config[index] = value;
+            assert!(!is_qemu_xhci_endpoint(config));
+        }
+    }
 
     fn mem(base: u64, len: u64) -> [u8; SINGLE_RESOURCE_BYTES] {
         let mut bytes = [0; SINGLE_RESOURCE_BYTES];

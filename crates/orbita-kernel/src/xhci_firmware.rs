@@ -1,6 +1,6 @@
 //! Opt-in, pre-ExitBootServices diagnostic for the QEMU xHCI model only.
 use core::{ffi::c_void, ptr::{self, NonNull}};
-use orbita_hw::{bar_resource::{assigned_memory_length, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout};
+use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout};
 use r_efi::protocols::pci_io as raw;
 use uefi::{Identify, boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType}, proto::unsafe_protocol};
 
@@ -21,15 +21,11 @@ pub(crate) fn probe_qemu_xhci() {
         // occur while this reference is scoped, before exit boot services.
         let Ok(mut scoped) = (unsafe { boot::open_protocol::<PciIo>(opts, OpenProtocolAttributes::GetProtocol) }) else { continue; };
         let p = &mut scoped.0;
-        let [id, command, class] = match config(p) {
-            Some(config) => config,
-            None => continue,
-        };
-        // Only the explicitly emulated QEMU controller and USB/xHCI class.
-        if id != 0x000d_1b36 || class >> 8 != 0x0c0330 {
+        let Some(config) = config(p) else { continue; };
+        if !is_qemu_xhci_endpoint(config) {
             continue;
         }
-        if command & 2 == 0 {
+        if config[1] & 2 == 0 {
             orbita_platform::log_line("xhci firmware probe: memory decoding disabled");
             return;
         }
@@ -39,9 +35,9 @@ pub(crate) fn probe_qemu_xhci() {
     orbita_platform::log_line("xhci firmware probe: no QEMU xHCI controller");
 }
 
-/// Read vendor/device, command and class from conventional config space.
-fn config(p: &mut raw::Protocol) -> Option<[u32; 3]> {
-    let mut values = [0u32; 3];
+/// Read identity, command, class and header type from conventional config space.
+fn config(p: &mut raw::Protocol) -> Option<[u32; 4]> {
+    let mut values = [0u32; 4];
     let read = p.pci.read;
     let ok = !read(p, raw::WIDTH_UINT32, 0, values.len(), values.as_mut_ptr().cast()).is_error();
     ok.then_some(values)
