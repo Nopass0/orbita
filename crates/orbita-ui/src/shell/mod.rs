@@ -36,6 +36,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+pub(crate) mod design_materials;
 mod dock;
 pub mod logo;
 pub mod wallpaper;
@@ -212,6 +213,7 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    stock_designs: design_materials::StockDesigns,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -257,6 +259,7 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            stock_designs: design_materials::StockDesigns::load(),
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -641,28 +644,33 @@ impl Desktop {
             ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
         };
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let mut style = self.ui.menu_style();
-        style.border = t.stroke_subtle;
-        style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
-        style.saturate = 1.0 + 0.8 * fa;
-        if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
-            style.fill = bg;
-        }
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
-        if max_t < 0.999 {
-            self.ui.p.glass(r, rad, &style, &[shadow]);
+        let kind = self.windows[idx].app.kind();
+        if let Some(design) = self.stock_designs.style(kind, t.mode) {
+            design_materials::paint(&mut self.ui, r, rad, design, (max_t < 0.999).then_some(shadow));
         } else {
-            style.border = Color::TRANSPARENT;
-            if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
-                style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
+            let mut style = self.ui.menu_style();
+            style.border = t.stroke_subtle;
+            style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
+            style.saturate = 1.0 + 0.8 * fa;
+            if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
+                style.fill = bg;
             }
-            self.ui.p.glass(r, 0.0, &style, &[]);
+            if max_t < 0.999 {
+                self.ui.p.glass(r, rad, &style, &[shadow]);
+            } else {
+                style.border = Color::TRANSPARENT;
+                if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
+                    style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
+                }
+                self.ui.p.glass(r, 0.0, &style, &[]);
+            }
+
         }
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
         let title = self.windows[idx].app.title();
-        let kind = self.windows[idx].app.kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
         tx += 26.0;

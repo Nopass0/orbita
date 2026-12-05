@@ -16,23 +16,26 @@ orbita_sdk::entry! {
         // connect to the kernel's echo service on 127.0.0.1:9090.
         match net::TcpStream::connect("127.0.0.1:9090") {
             Ok(stream) => {
-                stream.write(b"orbita-net").ok();
-                let mut buf = [0u8; 64];
+                const PAYLOAD: &[u8] = b"orbita-net";
+                const CHUNK: usize = 3;
+                let mut echoed = [0u8; PAYLOAD.len()];
                 let mut got = 0usize;
-                for _ in 0..8 {
-                    match stream.read(&mut buf) {
-                        Ok(n) if n > 0 => {
-                            got = n;
+                let ready = stream.write(PAYLOAD).is_ok() && matches!(stream.read(&mut []), Ok(0));
+                if ready {
+                    for _ in 0..12 {
+                        let end = (got + CHUNK).min(echoed.len());
+                        match stream.read(&mut echoed[got..end]) {
+                            Ok(n) if n <= end - got => got += n,
+                            _ => break,
+                        }
+                        if got == echoed.len() {
                             break;
                         }
-                        Ok(_) => continue,
-                        Err(_) => break,
                     }
                 }
-                if got == b"orbita-net".len()
-                    && &buf[..got] == b"orbita-net"
-                {
-                    println!("[app] net tcp echo ok: {}", core::str::from_utf8(&buf[..got]).unwrap_or("?"));
+                if got == PAYLOAD.len() && echoed == PAYLOAD {
+                    println!("[app] net tcp echo ok: {}", core::str::from_utf8(&echoed).unwrap_or("?"));
+                    println!("[app] net tcp short reads retained the full stream");
                 } else {
                     println!("[app] net tcp echo mismatch ({} bytes)", got);
                 }

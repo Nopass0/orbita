@@ -286,13 +286,11 @@ impl ExplorerApp {
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
-        let (side, rest) = body.split_left(212.0);
+        let (side, rest) = body.split_left(crate::shell::design_materials::FILES_SIDEBAR_WIDTH);
         let (main_area, status) = rest.split_bottom(30.0);
         let info_w = if main_area.w > 640.0 { 232.0 } else { 0.0 };
         let (main_area, info) = main_area.split_right(info_w);
 
-        // Боковая панель (`ob-window__side`, sunken 26%).
-        cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
         let mut y = side.y + 8.0;
         let sx = side.x + 12.0;
         cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "БЫСТРЫЙ ДОСТУП", t.ink_muted);

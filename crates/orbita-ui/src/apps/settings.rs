@@ -34,6 +34,9 @@ pub enum Section {
     About,
 }
 
+// Use the ASCII hyphen, which the bundled UI font actually draws.
+const WIFI_LABEL: &str = "Wi-Fi";
+
 impl Section {
     const ALL: [Section; 7] = [
         Section::Display,
@@ -303,7 +306,7 @@ impl SettingsApp {
         let g = Rect::new(a.x, a.y + 46.0, a.w, 3.0 * 64.0 + 8.0);
         group(&mut cx.ui, g);
         let mut ry = g.y + 4.0;
-        row_label(&mut cx.ui, g, ry, "Wi‑Fi", Some(if cx.settings.wifi { "Подключено к orbita-net" } else { "Выключено" }));
+        row_label(&mut cx.ui, g, ry, WIFI_LABEL, Some(if cx.settings.wifi { "Подключено к orbita-net" } else { "Выключено" }));
         let mut on = cx.settings.wifi;
         cx.ui.toggle(cx.id("wifi"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
         cx.settings.wifi = on;
@@ -468,4 +471,16 @@ pub fn attention(ui: &mut Ui, r: Rect, title: &str, body: &str) {
     let ink = if t.mode == ThemeMode::Dark { Color::rgb_hex(0xe1e5ee) } else { t.ink_muted };
     ui.p.text(Vec2::new(r.x + 24.0, r.y + 24.0), &text::TITLE_MD, title, t.ink);
     ui.p.text_in(Rect::new(r.x + 24.0, r.y + 52.0, r.w - 48.0, 20.0), &text::BODY_MD, body, ink, 0.0);
+}
+
+#[cfg(test)]
+mod wifi_label_tests {
+    use super::WIFI_LABEL;
+    use ab_glyph::{Font, FontRef};
+
+    #[test]
+    fn wifi_label_has_no_missing_glyphs_in_bundled_ui_font() {
+        let font = FontRef::try_from_slice(crate::gfx::text::ONEST_TTF).unwrap();
+        assert!(WIFI_LABEL.chars().all(|ch| font.glyph_id(ch).0 != 0));
+    }
 }
