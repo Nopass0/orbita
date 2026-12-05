@@ -17,11 +17,20 @@ sha256sum "${sources[@]}" >"$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 run() (
-  local mode="$1" expected="$2" image="$3" devices=()
+  local mode="$1" expected="$2" image="$3" devices=() pci_id=""
   local d="$out/$mode"
-  if [[ "$mode" != absent ]]; then
-    devices=(-device qemu-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
-  fi
+  case "$mode" in
+    present|default)
+      devices=(-device qemu-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
+      pci_id="1b36:000d"
+      ;;
+    foreign)
+      devices=(-device nec-usb-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
+      pci_id="1033:0194"
+      ;;
+    absent) ;;
+    *) return 2 ;;
+  esac
   mkdir -p "$d/esp/EFI/BOOT"
   cp "$image" "$d/esp/EFI/BOOT/BOOTX64.EFI"
   cp "$vars" "$d/vars.fd"
@@ -37,11 +46,15 @@ run() (
     grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
     sleep .25
   done
-  python3 - "$d/serial.log" "$expected" <<'PY'
+  python3 - "$d/serial.log" "$expected" "$pci_id" <<'PY'
 from pathlib import Path
+import re
 from sys import argv
 log = Path(argv[1]).read_text(errors="replace")
 probe = argv[2]
+inventory = re.findall(r"^  pci xhci \S+ ([0-9a-f]{4}:[0-9a-f]{4}) .*? \(inventory only\)$",
+                       log, flags=re.MULTILINE)
+assert inventory == ([argv[3]] if argv[3] else []), inventory
 reports = [line.strip() for line in log.splitlines() if "xhci firmware probe:" in line]
 assert reports == ([probe] if probe else []), reports
 markers = ([probe] if probe else []) + ["Orbita OS: boot services exited", "gui first frame (software)"]
@@ -53,6 +66,7 @@ PY
 )
 run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 run absent 'xhci firmware probe: no QEMU xHCI controller' "$efi"
+run foreign 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 if [[ -n "$default_efi" ]]; then
   run default '' "$default_efi"
 fi
