@@ -57,11 +57,13 @@ for marker in ("[app] c-sdk stdlib: signed integer magnitude and quotient/remain
                "[app] c-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] c-sdk stdio: bounded lines, pushback and unchanged file",
                "[app] c-sdk stdio: 4 KiB line, binary tail and reopen",
+               "[app] c-sdk stdio: logical seek and tell with unchanged bytes",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
                "[app] cpp-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] cpp-sdk stdio: bounded lines, pushback and unchanged file",
                "[app] cpp-sdk stdio: 4 KiB line, binary tail and reopen",
+               "[app] cpp-sdk stdio: logical seek and tell with unchanged bytes",
                "autorun3 cpp-hello exit=27 ring3"):
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)

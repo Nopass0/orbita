@@ -1,6 +1,7 @@
 #include "stdio.h"
 #include "errno.h"
 #include "orbita.h"
+#include <limits.h>
 
 enum { STREAM_LIMIT = 16, READ_LIMIT = 65536, PATH_LIMIT = 4096, LINE_READ_AHEAD = 512 };
 
@@ -176,6 +177,64 @@ int ungetc(int byte, FILE *stream) {
     f->has_pushback = 1;
     f->end_of_file = 0;
     return (int)f->pushed_byte;
+}
+
+/* The guest descriptor is ahead of the stream by the unread bytes and the
+ * single pushed byte. On binary streams, pushback at byte zero leaves the
+ * position unspecified by C; Orbita reports it as an invalid position. */
+static int64_t logical_position(const FILE *f) {
+    const int64_t cursor = orb_fd_seek(f->token, 0, SEEK_CUR);
+    if (cursor < 0) {
+        errno = descriptor_errno(cursor);
+        return -1;
+    }
+    const int64_t pending = (int64_t)(f->ahead_end - f->ahead_next) + (int64_t)f->has_pushback;
+    if (cursor < pending) {
+        errno = EINVAL;
+        return -1;
+    }
+    return cursor - pending;
+}
+
+long ftell(FILE *stream) {
+    FILE *f = active_stream(stream);
+    if (f == NULL) return -1L;
+    const int64_t position = logical_position(f);
+    if (position < 0) return -1L;
+    if (position > LONG_MAX) {
+        errno = ERANGE;
+        return -1L;
+    }
+    return (long)position;
+}
+
+int fseek(FILE *stream, long offset, int whence) {
+    FILE *f = active_stream(stream);
+    if (f == NULL) return -1;
+    int64_t delta = (int64_t)offset;
+    if (whence == SEEK_CUR) {
+        const int64_t position = logical_position(f);
+        if (position < 0) return -1;
+        if (delta > INT64_MAX - position || delta < -position) {
+            errno = EINVAL;
+            return -1;
+        }
+        delta += position;
+        whence = SEEK_SET;
+    } else if (whence != SEEK_SET && whence != SEEK_END) {
+        errno = EINVAL;
+        return -1;
+    }
+    const int64_t result = orb_fd_seek(f->token, delta, (unsigned)whence);
+    if (result < 0) {
+        errno = descriptor_errno(result);
+        return -1;
+    }
+    f->ahead_next = 0;
+    f->ahead_end = 0;
+    f->has_pushback = 0;
+    f->end_of_file = 0;
+    return 0;
 }
 
 int feof(FILE *stream) {
