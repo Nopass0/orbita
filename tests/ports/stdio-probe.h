@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include "orbita.h"
 
@@ -96,4 +97,29 @@ static int orb_test_stream_long_line(const char *path, size_t path_len, const ch
         memcmp(bytes, source, sizeof source) != 0 || fclose(f) != 0) return 98;
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 99;
 }
+/* Cursor checks use real read-ahead, pushback and independent ring-3 tokens. */
+static int orb_test_stream_seek(const char *path, const char *marker) {
+    const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};
+    if (orb_fs_write(path, strlen(path), source, sizeof source) != ORB_FS_OK) return 110;
+    FILE *a = fopen(path, "rb");
+    FILE *b = fopen(path, "r");
+    if (!a || !b || ungetc('Q', a) != 'Q' || ftell(a) != -1L || errno != EINVAL ||
+        fseek(a, 0, SEEK_CUR) != -1 || fgetc(a) != 'Q' || ftell(a) != 0L) return 111;
+    unsigned char bytes[sizeof source] = {0};
+    if (!fgets((char *)bytes, sizeof bytes, a) || memcmp(bytes, source, 3) || ftell(a) != 3L ||
+        ungetc('X', a) != 'X' || ftell(a) != 2L ||
+        fseek(a, -3, SEEK_CUR) != -1 || fseek(a, 0, 4) != -1 ||
+        errno != EINVAL || ftell(a) != 2L || fgetc(a) != 'X' || ftell(a) != 3L) return 112;
+    if (fseek(a, 2, SEEK_CUR) != 0 || ftell(a) != 5L || fgetc(a) != 255 ||
+        ungetc('Z', a) != 'Z' || fseek(a, -1, SEEK_END) != 0 ||
+        ftell(a) != 7L || fgetc(a) != 'C' || fgetc(a) != EOF || !feof(a)) return 113;
+    if (fseek(a, LONG_MIN, SEEK_SET) != -1 || !feof(a) ||
+        fseek(a, LONG_MAX, SEEK_SET) != 0 || ftell(a) != LONG_MAX || feof(a) ||
+        fseek(a, 1, SEEK_CUR) != -1 || ftell(a) != LONG_MAX ||
+        fseek(a, 4, SEEK_SET) != 0 || ftell(a) != 4L || fgetc(a) != 0) return 114;
+    if (ftell(b) != 0L || fread(bytes, 1, sizeof bytes, b) != sizeof bytes ||
+        memcmp(bytes, source, sizeof bytes) || fclose(a) || fclose(b)) return 115;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 116;
+}
+
 #endif

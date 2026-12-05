@@ -133,9 +133,14 @@ _Noreturn void orb_std_exit(int code) {
     __builtin_trap();
 }
 
-int64_t orb_std_seek(uint64_t token, int64_t offset, unsigned origin) {
+int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     if (orb_call(29, 0, 0, 0, 0) != UINT64_C(0x4f52425345000001)) return -ORB_FS_UNSUPPORTED;
     return (int64_t)orb_call(30, token, (uint64_t)offset, origin, 0);
+}
+
+/* Preserve the entry point used by the upstream Rust standard library. */
+int64_t orb_std_seek(uint64_t token, int64_t offset, unsigned origin) {
+    return orb_fd_seek(token, offset, origin);
 }
 
 int64_t orb_std_exists(const void *path, size_t len) {
