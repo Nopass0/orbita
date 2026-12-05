@@ -271,7 +271,9 @@ pub fn topbar(d: &mut Desktop) {
             if super::window_controls::button(&mut d.ui, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked {
                 d.toggle_maximize(wid);
             }
-            if super::window_controls::button(&mut d.ui, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked {
+            if d.stock_designs.window_close_button(d.windows[i].app.kind())
+                && super::window_controls::button(&mut d.ui, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked
+            {
                 d.close(wid);
             }
             rx -= 10.0;

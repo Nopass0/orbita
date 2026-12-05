@@ -184,6 +184,23 @@ impl StockDesigns {
         }
     }
 
+    /// Whether `kind` draws the standard close target in its title region.
+    ///
+    /// Only the two pilot apps can hide it. Missing designs and all other
+    /// windows keep the stock control. Keyboard and dock closing are separate.
+    pub(super) fn window_close_button(&self, kind: AppKind) -> bool {
+        self.current_design(kind)
+            .is_none_or(|design| design.action_region(0) == Some(Region::Titlebar))
+    }
+
+    fn current_design(&self, kind: AppKind) -> Option<&WindowDesign> {
+        match kind {
+            AppKind::Files => self.files.current.as_ref(),
+            AppKind::Calculator => self.calculator.current.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Returns whether the current Calculator layout declares the Clear button.
     ///
     /// The built-in keypad remains usable if no validated design is available.
@@ -199,12 +216,7 @@ impl StockDesigns {
     }
 
     pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
-        let design = match kind {
-            AppKind::Files => self.files.current.as_ref(),
-            AppKind::Calculator => self.calculator.current.as_ref(),
-            _ => None,
-        }?;
-        Some(design.style(theme == ThemeMode::Light))
+        self.current_design(kind).map(|design| design.style(theme == ThemeMode::Light))
     }
 }
 
@@ -349,6 +361,52 @@ mod tests {
             desktop.frame(&frame(23.0, alloc::vec![KeyEvent { key: Key::Backspace, mods: Default::default(), down: true }], 0));
             assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/" } else { "/home" }));
         }
+    }
+
+    #[test]
+    fn title_close_design_controls_mouse_without_disabling_ctrl_w() {
+        use crate::{geom::Vec2, input::{Key, KeyEvent, Modifiers, MouseButtons}};
+
+        for (kind, paths, spec) in [
+            (AppKind::Files, FILES_PATHS, &FILES_SPEC),
+            (AppKind::Calculator, CALC_PATHS, &CALC_SPEC),
+        ] {
+            for maximized in [false, true] {
+                for visible in [false, true] {
+                    let mut desktop = Desktop::new(DemoSystem::boxed());
+                    desktop.welcomed = true;
+                    desktop.settings.look.animations = false;
+                    let id = desktop.open(kind, None);
+                    let window = desktop.windows[0].rect;
+                    if maximized { desktop.toggle_maximize(id); }
+                    let html = if visible { String::from(spec.defaults.html) }
+                        else { spec.defaults.html.replace(r#"<button data-action="window.close"></button>"#, "") };
+                    desktop.sys.mkdir(paths[0].rsplit_once('/').unwrap().0).unwrap();
+                    desktop.sys.write_file(paths[0], html.as_bytes()).unwrap();
+                    desktop.stock_designs.reload(kind, desktop.sys.as_mut()).unwrap();
+                    let mouse = Some(if maximized { Vec2::new(1247.0, 20.0) }
+                                     else { Vec2::new(window.right() - 26.0, window.y + 23.0) });
+                    for (time, buttons) in [(10.0, 0), (11.0, MouseButtons::LEFT), (12.0, 0)] {
+                        desktop.frame(&FrameInput {
+                            width: 1280, height: 800, scale: 1.0, time, mouse,
+                            buttons: MouseButtons(buttons), ..Default::default()
+                        });
+                    }
+                    let closed = |d: &Desktop| d.windows.iter().all(|w| w.id != id || w.closing);
+                    assert_eq!(closed(&desktop), visible, "{kind:?}, maximized={maximized}");
+                    if !visible {
+                        desktop.frame(&FrameInput {
+                            width: 1280, height: 800, scale: 1.0, time: 13.0, mouse,
+                            keys: alloc::vec![KeyEvent { key: Key::Char('w'), down: true,
+                                mods: Modifiers { ctrl: true, ..Default::default() } }],
+                            ..Default::default()
+                        });
+                        assert!(closed(&desktop));
+                    }
+                }
+            }
+        }
+        assert!(Desktop::new(DemoSystem::boxed()).stock_designs.window_close_button(AppKind::Terminal));
     }
 
     #[test]

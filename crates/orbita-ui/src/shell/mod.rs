@@ -702,7 +702,9 @@ impl Desktop {
             if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
                 self.toggle_maximize(wid);
             }
-            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked {
+            if self.stock_designs.window_close_button(kind)
+                && window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked
+            {
                 self.close(wid);
             }
         }
