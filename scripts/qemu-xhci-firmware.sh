@@ -17,12 +17,15 @@ sha256sum "${sources[@]}" >"$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 run() (
-  local mode="$1" expected="$2" image="$3" devices=() pci_id=""
+  local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf=""
   local d="$out/$mode"
   case "$mode" in
-    present|default)
-      devices=(-device qemu-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
+    present|relocated|default)
+      local slot=07
+      [[ "$mode" == relocated ]] && slot=09
+      devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot" -device usb-kbd,bus=probe_xhci.0)
       pci_id="1b36:000d"
+      bdf="0000:00:$slot.0"
       ;;
     foreign)
       devices=(-device nec-usb-xhci,id=probe_xhci -device usb-kbd,bus=probe_xhci.0)
@@ -46,15 +49,19 @@ run() (
     grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
     sleep .25
   done
-  python3 - "$d/serial.log" "$expected" "$pci_id" <<'PY'
+  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" <<'PY'
 from pathlib import Path
 import re
 from sys import argv
 log = Path(argv[1]).read_text(errors="replace")
 probe = argv[2]
-inventory = re.findall(r"^  pci xhci \S+ ([0-9a-f]{4}:[0-9a-f]{4}) .*? \(inventory only\)$",
+inventory = re.findall(r"^  pci xhci (\S+) ([0-9a-f]{4}:[0-9a-f]{4}) .*? \(inventory only\)$",
                        log, flags=re.MULTILINE)
-assert inventory == ([argv[3]] if argv[3] else []), inventory
+assert [identity for _, identity in inventory] == ([argv[3]] if argv[3] else []), inventory
+if argv[4]:
+    assert [address for address, _ in inventory] == [argv[4]], inventory
+    if probe:
+        probe += f" bdf={argv[4]}"
 reports = [line.strip() for line in log.splitlines() if "xhci firmware probe:" in line]
 assert reports == ([probe] if probe else []), reports
 markers = ([probe] if probe else []) + ["Orbita OS: boot services exited", "gui first frame (software)"]
@@ -65,6 +72,7 @@ print(probe or "default EFI: no firmware probe", "→ software desktop")
 PY
 )
 run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+run relocated 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 run absent 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 run foreign 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 if [[ -n "$default_efi" ]]; then

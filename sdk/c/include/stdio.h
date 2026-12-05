@@ -24,6 +24,14 @@ int fclose(FILE *stream);
 size_t fread(void *out, size_t size, size_t count, FILE *stream);
 /* Return the next byte as an unsigned char converted to int, or EOF. */
 int fgetc(FILE *stream);
+/* Copy at most capacity - 1 bytes, including a consumed newline, then NUL.
+ * Returns out on success or NULL on error/EOF before any byte. With capacity
+ * one, stores only NUL and reads nothing. Invalid out/capacity sets EINVAL. */
+char *fgets(char *out, int capacity, FILE *stream);
+/* Push one unsigned byte for the next read on this stream and clear EOF.
+ * Returns the converted byte, or EOF if byte is EOF, the slot is occupied,
+ * or the stream is invalid. Neither writes the file nor clears its error flag. */
+int ungetc(int byte, FILE *stream);
 /* Query the sticky EOF/error indicators; neither tries a read. */
 int feof(FILE *stream);
 int ferror(FILE *stream);

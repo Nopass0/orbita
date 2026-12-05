@@ -1,6 +1,26 @@
 //! Read-only decoding of the single-memory-resource form of UEFI PCI I/O
 //! GetBarAttributes (UEFI 2.10 §14.4.18). No PCI or MMIO access is performed.
 
+use super::PciAddress;
+
+/// Validate numeric PCI I/O GetLocation fields for the segment-zero diagnostic.
+///
+/// Accept an 8-bit bus, a 5-bit device and a 3-bit function. Return a
+/// `PciAddress` only when all four fields are representable by the
+/// current PCI inventory and no narrowing can alias another function.
+///
+/// ```
+/// use orbita_hw::bar_resource::legacy_address;
+/// assert_eq!(legacy_address(0, 0, 7, 0).unwrap().device, 7);
+/// assert!(legacy_address(1, 0, 7, 0).is_none());
+/// ```
+pub const fn legacy_address(segment: usize, bus: usize, device: usize, function: usize) -> Option<PciAddress> {
+    if segment != 0 || bus > 255 || device > 31 || function > 7 {
+        return None;
+    }
+    Some(PciAddress { segment: 0, bus: bus as u8, device: device as u8, function: function as u8 })
+}
+
 /// Header for one fixed-size UEFI QWORD address-space descriptor.
 pub const QWORD_HEADER: [u8; 3] = [0x8a, 0x2b, 0x00];
 /// A QWORD descriptor followed by one two-byte End Tag.
@@ -45,6 +65,14 @@ pub fn assigned_memory_length(bytes: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_location_never_narrows_an_unrepresentable_address() {
+        assert_eq!(legacy_address(0, 255, 31, 7), Some(PciAddress { segment: 0, bus: 255, device: 31, function: 7 }));
+        for (s, b, d, f) in [(1, 0, 0, 0), (0, 256, 0, 0), (0, 0, 32, 0), (0, 0, 0, 8), (0, usize::MAX, 0, 0)] {
+            assert_eq!(legacy_address(s, b, d, f), None);
+        }
+    }
 
     #[test]
     fn admits_only_qemu_xhci_type_zero_endpoints() {

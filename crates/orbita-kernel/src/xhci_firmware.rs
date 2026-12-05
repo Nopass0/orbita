@@ -1,6 +1,6 @@
 //! Opt-in, pre-ExitBootServices diagnostic for the QEMU xHCI model only.
 use core::{ffi::c_void, ptr::{self, NonNull}};
-use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout};
+use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, legacy_address, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout, PciAddress};
 use r_efi::protocols::pci_io as raw;
 use uefi::{Identify, boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType}, proto::unsafe_protocol};
 
@@ -29,7 +29,11 @@ pub(crate) fn probe_qemu_xhci() {
             orbita_platform::log_line("xhci firmware probe: memory decoding disabled");
             return;
         }
-        report(p);
+        let Some(address) = location(p) else {
+            orbita_platform::log_line("xhci firmware probe: PCI location unavailable");
+            return;
+        };
+        report(p, address);
         return;
     }
     orbita_platform::log_line("xhci firmware probe: no QEMU xHCI controller");
@@ -41,6 +45,16 @@ fn config(p: &mut raw::Protocol) -> Option<[u32; 4]> {
     let read = p.pci.read;
     let ok = !read(p, raw::WIDTH_UINT32, 0, values.len(), values.as_mut_ptr().cast()).is_error();
     ok.then_some(values)
+}
+
+/// Resolve the read-only firmware location; refuse partial/invalid metadata.
+fn location(p: &mut raw::Protocol) -> Option<PciAddress> {
+    let (mut segment, mut bus, mut device, mut function) = (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
+    let get = p.get_location;
+    if get(p, &mut segment, &mut bus, &mut device, &mut function).is_error() {
+        return None;
+    }
+    legacy_address(segment, bus, device, function)
 }
 
 /// Copy one firmware-owned descriptor and free its allocation before exit.
@@ -73,7 +87,7 @@ fn resource_length(p: &mut raw::Protocol) -> Option<usize> {
 }
 
 /// Use firmware PCI I/O for one fixed read; never set decode bits or BARs.
-fn report(p: &mut raw::Protocol) {
+fn report(p: &mut raw::Protocol, address: PciAddress) {
     let Some(length) = resource_length(p).filter(|&len| len >= xhci_layout::XHCI_CAP_PREFIX_LEN) else {
         orbita_platform::log_line("xhci firmware probe: BAR0 resource unavailable");
         return;
@@ -90,8 +104,9 @@ fn report(p: &mut raw::Protocol) {
     }
     match xhci_layout::decode(&bytes, length) {
         Ok(layout) => orbita_platform::log_line_fmt(format_args!(
-            "xhci firmware probe: 1b36:000d BAR0={} version={:04x} slots={} interrupters={} ports={}",
-            length, layout.version, layout.slots, layout.interrupters, layout.ports)),
+            "xhci firmware probe: 1b36:000d BAR0={} version={:04x} slots={} interrupters={} ports={} bdf={:04x}:{:02x}:{:02x}.{}",
+            length, layout.version, layout.slots, layout.interrupters, layout.ports,
+            address.segment, address.bus, address.device, address.function)),
         Err(error) => orbita_platform::log_line_fmt(format_args!("xhci firmware probe: layout rejected: {error:?}")),
     }
 }
