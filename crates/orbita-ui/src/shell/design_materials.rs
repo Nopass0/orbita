@@ -130,24 +130,22 @@ impl DesignSlot {
         if let Ok(Some(bytes)) = sys.read_file_prefix(spec.backup, MAX_SNAPSHOT + 1) {
             if let Some(snapshot) = Snapshot::decode(&bytes) {
                 if let Ok(design) = spec.compile(snapshot.sources()) {
-                    slot.current = Some(design);
-                    // Restore editable sources only where no explicit file exists.
+                    // A validated snapshot is the last complete editor save.
+                    // Raw /system files are not synced with it; an older,
+                    // syntactically valid disk copy must not override it.
                     for (path, source) in spec.paths.into_iter().zip(snapshot.parts()) {
-                        if matches!(sys.read_file_prefix(path, 0), Ok(None)) {
-                            if let Some((parent, _)) = path.rsplit_once('/') {
-                                if sys.mkdir(parent).is_ok() {
-                                    let _ = sys.write_file(path, source.as_bytes());
-                                }
+                        if let Some((parent, _)) = path.rsplit_once('/') {
+                            if sys.mkdir(parent).is_ok() {
+                                let _ = sys.write_file(path, source.as_bytes());
                             }
                         }
                     }
-                    slot.last_good = Some(snapshot);
+                    return Self { current: Some(design), last_good: Some(snapshot) };
                 }
             }
         }
-        // Explicit files may override the snapshot, but cannot break the desktop.
-        let fallback = slot.last_good.as_ref().map_or(spec.defaults, Snapshot::sources);
-        if let Ok(Some(candidate)) = spec.read_override(sys, fallback) {
+        // Explicit files remain the startup source before the first valid save.
+        if let Ok(Some(candidate)) = spec.read_override(sys, spec.defaults) {
             if let Ok(compiled) = spec.compile(candidate.sources()) {
                 slot.current = Some(compiled);
             }
@@ -351,6 +349,31 @@ mod tests {
             desktop.frame(&frame(23.0, alloc::vec![KeyEvent { key: Key::Backspace, mods: Default::default(), down: true }], 0));
             assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/" } else { "/home" }));
         }
+    }
+
+    #[test]
+    fn reboot_prefers_the_last_saved_snapshot_to_an_old_valid_raw_design() {
+        let saved = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        sys.mkdir("/etc/orbita/ui").unwrap();
+        // Model two independently persisted files: an old valid disk copy
+        // under /system and the newer complete save under /etc.
+        sys.write_file(CALC_PATHS[1], CALC.dark_css.as_bytes()).unwrap();
+        let snapshot = Snapshot::from_sources(Sources { dark_css: saved, ..CALC });
+        sys.write_file(CALC_SPEC.backup, &snapshot.encode()).unwrap();
+
+        let mut desktop = Desktop::new(sys);
+        let style = desktop.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        assert_eq!(style.content, Material::Solid(0x102030));
+        assert_eq!(desktop.sys.read_file(CALC_PATHS[1]).unwrap(), saved.as_bytes());
+
+        // Subsequent editor saves can still replace the restored triplet.
+        desktop.sys.write_file(CALC_PATHS[1], CALC.dark_css.as_bytes()).unwrap();
+        desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).unwrap();
+        let restarted = Desktop::new(desktop.sys);
+        let style = restarted.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        assert_eq!(style.content, Material::Solid(0x1f1f1f));
     }
 
     #[test]
