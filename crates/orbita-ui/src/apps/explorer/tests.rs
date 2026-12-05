@@ -17,15 +17,48 @@ fn literal_segments_spaces_unicode_root_and_invalid_input() {
 #[cfg(feature = "system")]
 mod frames {
     use super::super::*;
+    use alloc::rc::Rc;
+    use core::cell::Cell;
     use crate::{
         input::{FrameInput, KeyEvent, Modifiers},
         shell::{Settings, Stats}, system::DemoSystem, ui::Ui,
     };
 
+    /// Counts only filesystem queries used by address submission, delegating
+    /// all content and effects to the existing in-memory test system.
+    struct CountingSystem {
+        inner: alloc::boxed::Box<dyn SystemPort>,
+        calls: Rc<Cell<(usize, usize)>>,
+    }
+
+    impl SystemPort for CountingSystem {
+        fn info(&self) -> crate::system::SysInfo { self.inner.info() }
+        fn exec(&mut self, line: &str) -> crate::system::ExecOutput { self.inner.exec(line) }
+        fn exec_at(&mut self, cwd: &mut String, line: &str) -> crate::system::ExecOutput { self.inner.exec_at(cwd, line) }
+        fn cwd(&self) -> String { self.inner.cwd() }
+        fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
+            let (list, usage) = self.calls.get();
+            self.calls.set((list + 1, usage));
+            self.inner.list_dir(path)
+        }
+        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> { self.inner.read_file(path) }
+        fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> { self.inner.write_file(path, data) }
+        fn remove(&mut self, path: &str) -> Result<(), String> { self.inner.remove(path) }
+        fn mkdir(&mut self, path: &str) -> Result<(), String> { self.inner.mkdir(path) }
+        fn disk_usage(&mut self) -> (u64, u64) {
+            let (list, usage) = self.calls.get();
+            self.calls.set((list, usage + 1));
+            self.inner.disk_usage()
+        }
+        fn clock(&self) -> Option<crate::system::WallClock> { self.inner.clock() }
+        fn network(&self) -> String { self.inner.network() }
+    }
+
     struct Harness {
         app: ExplorerApp,
         sys: alloc::boxed::Box<dyn SystemPort>,
         ui: Ui,
+        calls: Rc<Cell<(usize, usize)>>,
     }
 
     impl Harness {
@@ -34,8 +67,10 @@ mod frames {
             sys.mkdir("/home/user/Папка с пробелом/Вложенная").unwrap();
             sys.mkdir("/home/user/Буквально $тест").unwrap();
             sys.write_file("/home/user/файл.txt", b"unchanged").unwrap();
+            let calls = Rc::new(Cell::new((0, 0)));
+            let mut sys = alloc::boxed::Box::new(CountingSystem { inner: sys, calls: calls.clone() });
             let app = ExplorerApp::new("/home/user", sys.as_mut());
-            Self { app, sys, ui: Ui::new() }
+            Self { app, sys, ui: Ui::new(), calls }
         }
 
         fn frame(&mut self, keys: &[(Key, bool)], text: &str, focused: bool) -> Vec<Request> {
@@ -70,6 +105,33 @@ mod frames {
             self.frame(&[(Key::Char('l'), true)], "", true);
             self.frame(&[(Key::Enter, false)], text, true)
         }
+    }
+
+    #[test]
+    fn valid_address_uses_the_first_listing_and_one_usage_query() {
+        let mut h = Harness::new();
+        h.calls.set((0, 0));
+        h.replace("./Папка с пробелом");
+        assert_eq!(h.app.path, "/home/user/Папка с пробелом");
+        assert_eq!(h.calls.get(), (1, 1));
+        assert!(h.app.entries.iter().any(|entry| entry.name == "Вложенная"));
+        h.calls.set((0, 0));
+        h.replace("./missing");
+        assert_eq!(h.app.path, "/home/user/Папка с пробелом");
+        assert_eq!(h.calls.get(), (1, 0));
+    }
+
+    #[test]
+    fn resubmitting_current_path_keeps_selection_by_name_after_refresh() {
+        let mut h = Harness::new();
+        let index = h.app.entries.iter().position(|e| e.name == "файл.txt").unwrap();
+        h.app.select_one(Some(index));
+        h.sys.mkdir("/home/user/000").unwrap();
+        h.replace(".");
+        let actual = h.app.selected.unwrap();
+        assert_ne!(actual, index, "test setup must shift the old entry index");
+        assert_eq!(h.app.entries[actual].name, "файл.txt");
+        assert!(h.app.back.is_empty());
     }
 
     #[test]

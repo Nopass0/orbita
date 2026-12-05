@@ -89,13 +89,8 @@ impl ExplorerApp {
                         self.tag = None;
                         self.select_one(None);
                         self.scroll = 0.0;
-                    } else if self.selected.is_some_and(|i| i >= entries.len()) {
-                        self.select_one(None);
                     }
-                    self.entries = entries;
-                    self.reload(cx.sys);
-                    self.usage = cx.sys.disk_usage();
-                    self.error = None;
+                    self.apply_listing(cx.sys, Ok(entries));
                     self.location = None;
                     cx.ui.focus = None;
                 }

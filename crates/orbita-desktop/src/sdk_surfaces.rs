@@ -3,14 +3,37 @@
 //! The only kernel integration is a compile-time boot fixture. No public
 //! syscall may use this store yet. Identity comes from the trusted caller.
 
+mod input;
+mod text_inbox;
+
+pub use self::input::TrustedSurfaceInput;
+
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use orbita_abi::surface_draft::{LayoutError, MAX_SURFACE_EDGE, Tile, plan_upload};
+
+use self::text_inbox::TextInbox;
 
 const MAX_SURFACES: usize = 16;
 const MAX_PER_OWNER: usize = 4;
 const OWNER_BYTES: usize = 8 * 1024 * 1024;
 const TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum pending committed Unicode scalars for the focused surface.
+pub const MAX_FOCUSED_TEXT_EVENTS: usize = 32;
+
+/// Failure to enqueue committed text from the trusted compositor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextQueueError {
+    /// No live surface is focused.
+    NoFocus,
+    /// The effective focus changed and text has no exact event ordering.
+    FocusChanged,
+    /// The input is a control scalar, not committed text.
+    Control,
+    /// The queue is full; earlier unconsumed text was kept.
+    Full,
+}
 
 /// Trusted identity of one live execution generation, not a user-supplied PID.
 pub type SurfaceOwner = NonZeroU64;
@@ -47,6 +70,7 @@ pub struct SurfaceStore {
     // None before any allocation. Once Some, this is the last issued token.
     issued: Option<NonZeroU64>,
     focused: Option<SurfaceId>,
+    text: TextInbox,
 }
 
 impl SurfaceStore {
@@ -116,9 +140,15 @@ impl SurfaceStore {
 
     /// Change focus from the compositor. An unknown token clears focus.
     ///
-    /// The guest ABI must never expose a direct global focus setter.
+    /// A different surface clears pending text even for the same owner.
+    /// Refocusing the same surface preserves pending text. The guest ABI
+    /// must never expose a direct global focus setter.
     pub fn focus(&mut self, id: Option<SurfaceId>) {
-        self.focused = id.filter(|id| self.surfaces.iter().any(|entry| entry.id == *id));
+        let next = id.filter(|id| self.surfaces.iter().any(|entry| entry.id == *id));
+        if next != self.focused {
+            self.text.clear();
+            self.focused = next;
+        }
     }
 
     /// Return the recipient of the next focus-dependent event, if any.
@@ -127,24 +157,50 @@ impl SurfaceStore {
         self.surfaces.iter().find(|entry| entry.id == id).map(|entry| (entry.owner, id))
     }
 
+    /// Store a decoded scalar only while a live surface is focused.
+    ///
+    /// Returns `Ok(())` after enqueue or the specific rejection for `text`.
+    /// Used by the ordered compositor input path, not a public syscall.
+    fn queue_focused_text(&mut self, text: char) -> Result<(), TextQueueError> {
+        if text.is_control() {
+            return Err(TextQueueError::Control);
+        }
+        if self.focused.is_none() {
+            return Err(TextQueueError::NoFocus);
+        }
+        self.text.push(text)
+    }
+
+    /// Dequeue the oldest scalar only for the currently focused surface.
+    ///
+    /// `owner: SurfaceOwner` is the trusted execution generation;
+    /// `id: SurfaceId` is the recipient's handle. Returns `None` for
+    /// an empty queue or any mismatch without consuming another owner's text.
+    pub fn pop_focused_text(&mut self, owner: SurfaceOwner, id: SurfaceId) -> Option<char> {
+        if self.focused() != Some((owner, id)) {
+            return None;
+        }
+        self.text.pop()
+    }
+
     /// Drop a surface and clear focus if it was active.
     pub fn close(&mut self, owner: SurfaceOwner, id: SurfaceId) -> Result<(), SurfaceError> {
         let index = self.surfaces.iter().position(|entry| entry.id == id && entry.owner == owner)
             .ok_or(SurfaceError::Missing)?;
         self.surfaces.swap_remove(index);
         if self.focused == Some(id) {
-            self.focused = None;
+            self.focus(None);
         }
         Ok(())
     }
 
     /// Drop all surfaces of a finished or faulted session.
     ///
-    /// Returns the number of surfaces reclaimed. The caller must also clear
-    /// any future queued events and presentation state for that owner.
+    /// Returns the number of surfaces reclaimed. Closing the focused lifetime
+    /// also discards pending text; external presentation state is separate.
     pub fn end_session(&mut self, owner: SurfaceOwner) -> usize {
         if self.focused().is_some_and(|(active, _)| active == owner) {
-            self.focused = None;
+            self.focus(None);
         }
         let before = self.surfaces.len();
         self.surfaces.retain(|entry| entry.owner != owner);
@@ -185,6 +241,65 @@ mod tests {
         let reopened = store.create(a, 4, 3).unwrap();
         assert_ne!(first, reopened);
         assert_eq!(store.close(a, first), Err(SurfaceError::Missing));
+    }
+
+    #[test]
+    fn committed_text_is_scoped_to_live_focus_and_cleared_on_focus_change() {
+        let mut store = SurfaceStore::default();
+        let a = NonZeroU64::new(11).unwrap();
+        let b = NonZeroU64::new(12).unwrap();
+        let first = store.create(a, 1, 1).unwrap();
+        let alternate = store.create(a, 1, 1).unwrap();
+        let second = store.create(b, 1, 1).unwrap();
+        assert_eq!(store.queue_focused_text('x'), Err(TextQueueError::NoFocus));
+        store.focus(Some(first));
+        assert_eq!(store.queue_focused_text('\u{1b}'), Err(TextQueueError::Control));
+        store.queue_focused_text('я').unwrap();
+        store.focus(Some(first));
+        assert_eq!(store.pop_focused_text(b, first), None);
+        assert_eq!(store.pop_focused_text(a, alternate), None);
+        assert_eq!(store.pop_focused_text(a, first), Some('я'));
+        store.queue_focused_text('1').unwrap();
+        store.focus(Some(alternate));
+        assert_eq!(store.pop_focused_text(a, alternate), None);
+        store.queue_focused_text('2').unwrap();
+        store.focus(Some(second));
+        assert_eq!(store.pop_focused_text(b, second), None);
+        store.queue_focused_text('3').unwrap();
+        assert_eq!(store.end_session(a), 2);
+        assert_eq!(store.pop_focused_text(b, second), Some('3'));
+        store.queue_focused_text('4').unwrap();
+        assert_eq!(store.end_session(b), 1);
+        let next = store.create(b, 1, 1).unwrap();
+        store.focus(Some(next));
+        assert_eq!(store.pop_focused_text(b, next), None);
+        store.queue_focused_text('5').unwrap();
+        store.close(b, next).unwrap();
+        store.focus(Some(next));
+        assert_eq!(store.queue_focused_text('x'), Err(TextQueueError::NoFocus));
+    }
+
+    #[test]
+    fn focused_text_queue_is_fifo_bounded_and_wraps_without_loss() {
+        let mut store = SurfaceStore::default();
+        let a = NonZeroU64::new(1).unwrap();
+        let id = store.create(a, 1, 1).unwrap();
+        store.focus(Some(id));
+        let expected = |i: usize| char::from(b'a' + (i % 26) as u8);
+        for i in 0..MAX_FOCUSED_TEXT_EVENTS {
+            assert_eq!(store.queue_focused_text(expected(i)), Ok(()));
+        }
+        assert_eq!(store.queue_focused_text('!'), Err(TextQueueError::Full));
+        for i in 0..7 {
+            assert_eq!(store.pop_focused_text(a, id), Some(expected(i)));
+        }
+        for i in MAX_FOCUSED_TEXT_EVENTS..MAX_FOCUSED_TEXT_EVENTS + 7 {
+            store.queue_focused_text(expected(i)).unwrap();
+        }
+        for i in 7..MAX_FOCUSED_TEXT_EVENTS + 7 {
+            assert_eq!(store.pop_focused_text(a, id), Some(expected(i)));
+        }
+        assert_eq!(store.pop_focused_text(a, id), None);
     }
 
     #[test]

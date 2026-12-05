@@ -267,19 +267,26 @@ fn verify_boot(emulator: &mut Emulator, log: &Path) -> Result<(), String> {
     let start = Instant::now();
     let mut scan = BootLog::default();
     while start.elapsed() < BOOT_TIMEOUT {
-        match fs::File::open(log) {
+        let frame_seen = match fs::File::open(log) {
             Ok(mut file) => {
                 let bytes = file.metadata().map_err(|error| error.to_string())?.len();
-                if scan.poll(&mut file, bytes, BOOT_LOG_LIMIT).map_err(|error| error.to_string())? {
-                    println!("guest confirmed: {GUI_MARKER}");
-                    return Ok(());
-                }
+                scan.poll(&mut file, bytes, BOOT_LOG_LIMIT)
+                    .map_err(|error| error.to_string())?
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("could not read QEMU serial log: {error}")),
-        }
+        };
+        // An already observed backend failure cannot be hidden by a marker
+        // emitted before the emulator exited.
         if let Some(status) = emulator.0.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("QEMU exited before the guest marker: {status}"));
+            if !status.success() || !frame_seen {
+                let phase = if frame_seen { "after" } else { "before" };
+                return Err(format!("QEMU exited {phase} the guest marker: {status}"));
+            }
+        }
+        if frame_seen {
+            println!("guest confirmed: {GUI_MARKER}");
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
@@ -376,6 +383,32 @@ mod tests {
         assert!(drives.iter().any(|s| s.starts_with("file=disk.img,")));
         assert!(drives.iter().any(|s| s.starts_with("file=packages.img,")));
         assert!(drives.iter().all(|s| !s.contains("with spaces")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_marker_does_not_mask_a_nonzero_emulator_exit() {
+        let session = Session::create().unwrap();
+        let log = session.0.join("serial.log");
+        for (code, marker, expected) in [
+            (17, true, Some("exited after the guest marker")),
+            (17, false, Some("exited before the guest marker")),
+            (0, false, Some("exited before the guest marker")),
+            (0, true, None),
+        ] {
+            let mut child = Emulator(
+                Command::new("sh")
+                    .args(["-c", "exit \"$1\"", "orbita-vm-test", &code.to_string()])
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(child.0.wait().unwrap().code(), Some(code));
+            fs::write(&log, if marker { GUI_MARKER } else { "booting" }).unwrap();
+            match expected {
+                Some(message) => assert!(verify_boot(&mut child, &log).unwrap_err().contains(message)),
+                None => verify_boot(&mut child, &log).unwrap(),
+            }
+        }
     }
 
     #[test]

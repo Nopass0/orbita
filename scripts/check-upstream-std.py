@@ -4,14 +4,19 @@ from pathlib import Path
 
 
 def verify(log):
-    for marker in (
+    markers = (
         "UEFI entry reached",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
+        "upstream std: Postcard exact bytes and truncated-input rejection passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
-    ):
+    )
+    for marker in markers:
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
+    positions = [log.index(marker) for marker in markers]
+    if positions != sorted(positions):
+        raise ValueError("unexpected order of guest std markers")
     if "autorun std-demo exit=" in log or "PANIC:" in log or "[panic]" in log:
         raise ValueError("unexpected legacy execution or guest panic")
 
