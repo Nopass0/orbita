@@ -379,10 +379,15 @@ pub fn shade(
             }
         }
         k if k == Kind::Shadow as u32 => {
+            let el = inst.grad0;
+            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+            // The covered interior never contributes to the destination.
+            // Skip the four expensive Gaussian samples there, not at the edge.
+            if mask == 0.0 {
+                return Px::default();
+            }
             let corner = math::max(math::max(inst.radii[0], inst.radii[1]), math::max(inst.radii[2], inst.radii[3]));
             let dens = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
-            let el = [inst.grad0[0], inst.grad0[1], inst.grad0[2], inst.grad0[3]];
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
             Px::premul(inst.color0).scale(dens * mask)
         }
         k if k == Kind::Glyph as u32 => {
@@ -1279,6 +1284,45 @@ mod tests {
         let mut b = a;
         b[8] = [1.0, 2.0, 3.0, 5.0];
         assert_ne!(inst_hash(&inst, &a), inst_hash(&inst, &b));
+    }
+
+    #[test]
+    fn clipped_shadow_matches_previous_sample_math() {
+        let mut p = Painter::new();
+        let area = Rect::new(0.0, 0.0, 92.0, 72.0);
+        p.begin_frame(92, 72, 1.0, Color::BLACK);
+        p.shadow(
+            Rect::new(16.5, 13.25, 50.0, 31.0),
+            Radii::all(8.0),
+            crate::gfx::Shadow { dx: 1.0, dy: 3.0, blur: 8.0, spread: 2.0, color: Color::BLACK },
+        );
+        p.end_frame();
+        let atlas = &p.fonts.atlas;
+        let frame = p.frame();
+        let original = frame.instances.iter().find(|i| i.params[0] == Kind::Shadow as u32 as f32).unwrap();
+        for unmasked in [false, true] {
+            let mut inst = *original;
+            if unmasked {
+                inst.grad0 = [0.0; 4];
+            }
+            let corner = inst.radii.iter().copied().fold(0.0, math::max);
+            let mut visible = 0;
+            let mut hidden = 0;
+            for y in 0..area.h as u32 {
+                for x in 0..area.w as u32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let density = shadow_density(px, py, inst.uv, corner, math::max(inst.params[3], 0.5));
+                    let mask = if inst.grad0[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, inst.grad0, inst.grad1)) } else { 1.0 };
+                    let previous = Px::premul(inst.color0).scale(density * mask);
+                    let now = shade(&inst, &frame.segments, atlas, px, py, &|_, _| Px::default());
+                    assert_eq!(pack(now), pack(previous), "{unmasked} ({x}, {y})");
+                    if mask == 0.0 { hidden += 1; }
+                    if previous.a > 0.002 { visible += 1; }
+                }
+            }
+            assert!(visible > 0);
+            assert_eq!(hidden == 0, unmasked);
+        }
     }
 
     #[test]
