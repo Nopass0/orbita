@@ -68,7 +68,7 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
 # Compare freestanding inttypes functions against host libc without symbol
 # interposition; the local errno slot lets us assert SDK error preservation.
 flags=()
-for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax atoi atol atoll; do
+for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax atoi atol atoll wcstol wcstoul wcstoll wcstoull wcstoimax wcstoumax; do
   flags+=("-D${name}=orb_test_${name}")
 done
 for source in int_arithmetic strtoint; do
