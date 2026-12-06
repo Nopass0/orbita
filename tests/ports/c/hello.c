@@ -159,6 +159,9 @@ int orb_app_main(void) {
         const int seek_check = orb_test_stream_seek(stdio_path,
             "c-sdk stdio: logical seek and tell with unchanged bytes");
         if (seek_check != 0) return seek_check;
+        const int position_check = orb_test_stream_position(stdio_path,
+            "c-sdk stdio: saved position, rewind and same-file stream");
+        if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
     }

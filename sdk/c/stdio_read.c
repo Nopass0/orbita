@@ -208,6 +208,20 @@ long ftell(FILE *stream) {
     return (long)position;
 }
 
+/* Apply an already validated seek and reset cached input only on success. */
+static int reposition(FILE *f, int64_t delta, unsigned origin) {
+    const int64_t result = orb_fd_seek(f->token, delta, origin);
+    if (result < 0) {
+        errno = descriptor_errno(result);
+        return -1;
+    }
+    f->ahead_next = 0;
+    f->ahead_end = 0;
+    f->has_pushback = 0;
+    f->end_of_file = 0;
+    return 0;
+}
+
 int fseek(FILE *stream, long offset, int whence) {
     FILE *f = active_stream(stream);
     if (f == NULL) return -1;
@@ -225,16 +239,38 @@ int fseek(FILE *stream, long offset, int whence) {
         errno = EINVAL;
         return -1;
     }
-    const int64_t result = orb_fd_seek(f->token, delta, (unsigned)whence);
-    if (result < 0) {
-        errno = descriptor_errno(result);
+    return reposition(f, delta, (unsigned)whence);
+}
+
+int fgetpos(FILE *stream, fpos_t *position) {
+    FILE *f = active_stream(stream);
+    if (f == NULL) return -1;
+    if (position == NULL) {
+        errno = EINVAL;
         return -1;
     }
-    f->ahead_next = 0;
-    f->ahead_end = 0;
-    f->has_pushback = 0;
-    f->end_of_file = 0;
+    const int64_t current = logical_position(f);
+    if (current < 0) return -1;
+    position->orbita_offset = current;
     return 0;
+}
+
+int fsetpos(FILE *stream, const fpos_t *position) {
+    FILE *f = active_stream(stream);
+    if (f == NULL) return -1;
+    if (position == NULL || position->orbita_offset < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return reposition(f, position->orbita_offset, SEEK_SET);
+}
+
+void rewind(FILE *stream) {
+    FILE *f = active_stream(stream);
+    if (f != NULL) {
+        (void)reposition(f, 0, SEEK_SET);
+        f->error = 0;
+    }
 }
 
 int feof(FILE *stream) {

@@ -2,6 +2,7 @@
 #define ORBITA_FREESTANDING_STDIO_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -9,6 +10,8 @@ extern "C" {
 
 /* Initial Orbita C SDK subset: regular binary reads, ring 3, one thread. */
 typedef struct orb_c_file FILE;
+/* Opaque-to-callers binary stream position; copy or pass it, do not edit it. */
+typedef struct { int64_t orbita_offset; } fpos_t;
 #define EOF (-1)
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -45,6 +48,16 @@ long ftell(FILE *stream);
  * Returns -1 and sets errno on failure; position and indicators are unchanged.
  * Neither success nor failure clears the stream error indicator. */
 int fseek(FILE *stream, long offset, int whence);
+/* Capture logical position in *position. Returns 0 or -1 and sets errno;
+ * on failure the caller's output and stream indicators are unchanged. */
+int fgetpos(FILE *stream, fpos_t *position);
+/* Restore a position previously saved for the same binary file.
+ * Clear EOF and pushback on success; do not clear the error indicator.
+ * Return 0 or -1 and set errno, without changing stream state on failure. */
+int fsetpos(FILE *stream, const fpos_t *position);
+/* Seek to byte zero, also clearing the stream error indicator even if
+ * the seek fails. Inspect errno for SDK-specific seek failures. */
+void rewind(FILE *stream);
 /* Query the sticky EOF/error indicators; neither tries a read. */
 int feof(FILE *stream);
 int ferror(FILE *stream);
