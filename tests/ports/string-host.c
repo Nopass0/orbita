@@ -15,6 +15,7 @@ char *orb_test_strchr(const char *, int);
 char *orb_test_strrchr(const char *, int);
 size_t orb_test_strspn(const char *, const char *);
 size_t orb_test_strcspn(const char *, const char *);
+char *orb_test_strtok(char *, const char *);
 char *orb_test_strpbrk(const char *, const char *);
 char *orb_test_strstr(const char *, const char *);
 
@@ -95,6 +96,37 @@ static unsigned compare_collation(void) {
     return cases;
 }
 
+static unsigned compare_tokenize(void) {
+    static const char alphabet[] = {'a', 'b', ',', (char)0xe9};
+    static const char high[] = {(char)0xe9, '\0'};
+    static const char *const separators[] = {"", ",", "a", "b,", high, "ab,", "aab"};
+    unsigned sequences = 0;
+    /* Compare all byte and guard changes, not merely token spellings. */
+    for (size_t n = 0; n <= 5; ++n) {
+        for (unsigned word = 0; word < (1u << (2u * n)); ++word) {
+            for (size_t shift = 0; shift < sizeof separators / sizeof *separators; ++shift) {
+                char ours[9], reference[9];
+                memset(ours, 0x72, sizeof ours);
+                for (size_t i = 0; i < n; ++i)
+                    ours[i + 1] = alphabet[(word >> (2u * i)) & 3u];
+                ours[n + 1] = 0;
+                memcpy(reference, ours, sizeof ours);
+                for (size_t step = 0; step < n + 3; ++step) {
+                    const char *sep = separators[(shift + step) % (sizeof separators / sizeof *separators)];
+                    char *a = orb_test_strtok(step ? NULL : ours + 1, sep);
+                    char *b = strtok(step ? NULL : reference + 1, sep);
+                    if ((a == NULL) != (b == NULL) ||
+                        (a && (a - ours != b - reference || strcmp(a, b))) ||
+                        memcmp(ours, reference, sizeof ours))
+                        abort();
+                }
+                ++sequences;
+            }
+        }
+    }
+    return sequences;
+}
+
 int main(void) {
     unsigned char a[512], b[512], seed[512];
     char txt[257];
@@ -153,5 +185,6 @@ int main(void) {
     }
     printf("%u byte searches, %u string pairs, %u bounded comparisons\n", searches, pairs, bounded);
     printf("%u C-locale collation and transform checks\n", compare_collation());
+    printf("%u C strtok guarded sequences with varying separators\n", compare_tokenize());
     printf("%u copy/concat checks, including exact source bounds and destination guards\n", compare_copy_concat());
 }

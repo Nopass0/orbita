@@ -7,9 +7,11 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
+#include "../intmax-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
+#include "../tokenize-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -67,10 +69,17 @@ int orb_app_main(void) {
     if (!c_locale_collation_probe() || errno != EDOM ||
         orb_stdout_ascii(collation_ok, sizeof collation_ok - 1) != 0) return 21;
 
+    static const char tokenize_ok[] = "c-sdk string: in-place tokenization and sequence reset";
+    if (!c_tokenize_probe() || errno != EDOM ||
+        orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+
     static const char arithmetic_ok[] = "c-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char intmax_ok[] = "c-sdk inttypes: greatest-width conversion and arithmetic";
+    if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
 
     static const char sort_ok[] = "c-sdk stdlib: generic sort and binary search";
     if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;

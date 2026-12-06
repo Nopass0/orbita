@@ -175,3 +175,23 @@ size_t strxfrm(char *dst, const char *src, size_t count) {
     if (length < count) memcpy(dst, src, length + 1);
     return length;
 }
+
+/* A single continuation is private to this loaded C application. */
+char *strtok(char *input, const char *separators) {
+    static char *next;
+    if (input) next = input;
+    if (!next) return NULL;
+    char *token = next + strspn(next, separators);
+    if (!*token) {
+        next = NULL;
+        return NULL;
+    }
+    char *end = token + strcspn(token, separators);
+    if (*end) {
+        *end = '\0';
+        next = end + 1;
+    } else {
+        next = NULL;
+    }
+    return token;
+}
