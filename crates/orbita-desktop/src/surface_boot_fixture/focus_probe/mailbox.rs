@@ -10,15 +10,22 @@ pub(super) enum StageError {
     InvalidScalar,
 }
 
-/// Owned encoding of exactly one printable Unicode scalar.
-pub(super) struct Scalar {
+/// A private host destination could not fit the entire pending scalar.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct ShortDestination {
+    /// UTF-8 bytes required to retry without truncation.
+    pub(super) required: usize,
+}
+
+/// Owned encoding of exactly one non-control Unicode scalar.
+struct Scalar {
     bytes: [u8; MAX_SCALAR_BYTES],
     len: usize,
 }
 
 impl Scalar {
     /// Borrow the complete scalar, excluding zeroed backing storage.
-    pub(super) fn as_bytes(&self) -> &[u8] {
+    fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
 }
@@ -67,12 +74,28 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Consume once only for the active `target`; a stale reader gets no data.
-    pub(super) fn take(&mut self, target: FocusedTextTarget) -> Option<Scalar> {
+    /// Copy exactly one scalar to a host-owned destination and consume it.
+    /// A stale receiver and an empty mailbox return zero without writes.
+    /// A short destination receives nothing and preserves the pending scalar.
+    pub(super) fn copy_into(
+        &mut self,
+        target: FocusedTextTarget,
+        destination: &mut [u8],
+    ) -> Result<usize, ShortDestination> {
         if self.scope != Some(target) {
-            return None;
+            return Ok(0);
         }
-        self.pending.take()
+        let Some(scalar) = self.pending.as_ref() else {
+            return Ok(0);
+        };
+        let bytes = scalar.as_bytes();
+        let required = bytes.len();
+        let prefix = destination
+            .get_mut(..required)
+            .ok_or(ShortDestination { required })?;
+        prefix.copy_from_slice(bytes);
+        self.pending = None;
+        Ok(required)
     }
 }
 
@@ -92,13 +115,23 @@ mod tests {
         mailbox.sync(Some(focus));
         for invalid in [&b""[..], b"AA", b"ABCDE", b"\0", &[0xf0, 0x9f], &[0xff]] {
             assert_eq!(mailbox.stage(focus, invalid), Err(StageError::InvalidScalar));
-            assert!(mailbox.take(focus).is_none());
+            assert_eq!(mailbox.copy_into(focus, &mut [0; 4]), Ok(0));
         }
         assert_eq!(mailbox.stage(focus, "🌿".as_bytes()), Ok(()));
         assert_eq!(mailbox.stage(focus, b"A"), Err(StageError::Full));
         mailbox.sync(Some(focus));
-        assert_eq!(mailbox.take(focus).unwrap().as_bytes(), "🌿".as_bytes());
-        assert!(mailbox.take(focus).is_none());
+        let mut destination = [0xa5; 6];
+        for length in 0..4 {
+            assert_eq!(
+                mailbox.copy_into(focus, &mut destination[..length]),
+                Err(ShortDestination { required: 4 }),
+            );
+            assert_eq!(destination, [0xa5; 6]);
+        }
+        assert_eq!(mailbox.copy_into(focus, &mut destination), Ok(4));
+        assert_eq!(&destination[..4], "🌿".as_bytes());
+        assert_eq!(destination[4..], [0xa5; 2]);
+        assert_eq!(mailbox.copy_into(focus, &mut [0; 4]), Ok(0));
     }
 
     #[test]
@@ -114,7 +147,10 @@ mod tests {
         store.focus(Some(window));
         let again = store.focused_text_target().unwrap();
         mailbox.sync(Some(again));
-        assert!(mailbox.take(old).is_none() && mailbox.take(again).is_none());
+        let mut destination = [0xa5; 4];
+        assert_eq!(mailbox.copy_into(old, &mut destination), Ok(0));
+        assert_eq!(mailbox.copy_into(again, &mut destination), Ok(0));
+        assert_eq!(destination, [0xa5; 4]);
         assert_eq!(mailbox.stage(old, b"A"), Err(StageError::FocusChanged));
         assert_eq!(mailbox.stage(again, b"B"), Ok(()));
         assert_eq!(store.end_session(NonZeroU64::MIN), 1);
@@ -123,6 +159,8 @@ mod tests {
         store.focus(Some(other));
         let new = store.focused_text_target().unwrap();
         mailbox.sync(Some(new));
-        assert!(mailbox.take(again).is_none() && mailbox.take(new).is_none());
+        assert_eq!(mailbox.copy_into(again, &mut destination), Ok(0));
+        assert_eq!(mailbox.copy_into(new, &mut destination), Ok(0));
+        assert_eq!(destination, [0xa5; 4]);
     }
 }
