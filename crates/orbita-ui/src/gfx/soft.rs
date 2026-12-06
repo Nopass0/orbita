@@ -619,6 +619,7 @@ pub struct SoftRenderer {
     scratch: HashMap<u64, (u32, Rect)>,
     /// Reusable distance grid for small strokes across damage regions and frames.
     stroke_scratch: Vec<f32>,
+    backdrop_rows: BackdropRows,
     cache_key: u32,
     cache: Vec<u32>,
     blur: Vec<u32>,
@@ -672,6 +673,7 @@ impl SoftRenderer {
             prev: HashMap::new(),
             scratch: HashMap::new(),
             stroke_scratch: Vec::new(),
+            backdrop_rows: BackdropRows::default(),
             cache_key: 0,
             cache: Vec::new(),
             blur: Vec::new(),
@@ -782,7 +784,7 @@ impl SoftRenderer {
         }
 
         // 3. Перерисовка каждой области.
-        let blur = (&self.blur, self.blur_w, self.blur_h);
+        let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
         for d in damage.iter_mut() {
@@ -810,7 +812,13 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                // The setup is reserved for large panes; small popup and dock
+                // surfaces keep the measured scalar path.
+                if inst.rect[2] < 512.0
+                    || !self.backdrop_rows.try_draw(inst, b, target, stride, blur, &bd, &frame.segments, atlas)
+                {
+                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                }
             }
         }
         damage
@@ -1054,6 +1062,111 @@ fn sample_blur(buf: &[u32], w: u32, h: u32, x: f32, y: f32) -> Px {
     let a = unpack(buf[(y0 * w + x0) as usize]).mix(unpack(buf[(y0 * w + x1) as usize]), tx);
     let b = unpack(buf[(y1 * w + x0) as usize]).mix(unpack(buf[(y1 * w + x1) as usize]), tx);
     a.mix(b, ty)
+}
+
+/// Scratch for two adjacent horizontal interpolation rows. Row keys are
+/// scoped to a single draw: neither background changes nor another damage
+/// span can reuse stale values. Requested capacities grow by powers of two
+/// and never exceed 4096 px per row (128 KiB for two rows of `Px`).
+#[derive(Default)]
+struct BackdropRows {
+    lo: Vec<Px>,
+    hi: Vec<Px>,
+}
+
+impl BackdropRows {
+    /// Size a reusable row for a checked width; reserve a bounded power of two.
+    /// This avoids Vec's geometric growth from an arbitrary previous width.
+    fn size_row(row: &mut Vec<Px>, width: usize) {
+        debug_assert!((1..=4096).contains(&width));
+        if width > row.capacity() {
+            row.reserve_exact(width.next_power_of_two() - row.len());
+        }
+        row.resize(width, Px::default());
+    }
+
+    /// Expand packed `row` at absolute pixel centres from `x0` into `out`.
+    /// Keep scalar clamping, unpack and horizontal mix order unchanged.
+    fn expand(row: &[u32], x0: usize, out: &mut [Px]) {
+        let last = row.len() - 1;
+        for (i, color) in out.iter_mut().enumerate() {
+            let px = (x0 + i) as f32 + 0.5;
+            let fx = math::clamp(px / BLUR_DOWN as f32 - 0.5, 0.0, last as f32);
+            let x = fx as usize;
+            *color = unpack(row[x]).mix(unpack(row[(x+1).min(last)]), fx - x as f32);
+        }
+    }
+
+    /// Draw the proved full-coverage interior with reused horizontal samples.
+    /// `inst` supplies saturation and alpha, `core` selects integer pixels
+    /// in `target` (stride in pixels), and `blur` is a valid reduced bitmap.
+    /// Returns nothing; the caller renders any rounded edge separately.
+    fn draw_core(
+        &mut self, inst: &Instance, core: Rect, target: &mut [u32], stride: usize,
+        (source, w, h): (&[u32], u32, u32),
+    ) {
+        let alpha = inst.color0[3];
+        if alpha <= 0.0005 { return; }
+        let sat = inst.extra[1];
+        let x0 = core.x as usize;
+        let x1 = core.right() as usize;
+        let y0 = core.y as usize;
+        let y1 = core.bottom() as usize;
+        let width = x1-x0;
+        let w = w as usize;
+        Self::size_row(&mut self.lo, width);
+        Self::size_row(&mut self.hi, width);
+        let (mut lo_key, mut hi_key) = (usize::MAX, usize::MAX);
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let fy = math::clamp(py / BLUR_DOWN as f32 - 0.5, 0.0, (h-1) as f32);
+            let lo = fy as usize;
+            let hi = (lo+1).min(h as usize - 1);
+            if lo != lo_key {
+                if lo == hi_key {
+                    core::mem::swap(&mut self.lo, &mut self.hi);
+                    core::mem::swap(&mut lo_key, &mut hi_key);
+                } else {
+                    Self::expand(&source[lo*w..(lo+1)*w], x0, &mut self.lo);
+                    lo_key = lo;
+                }
+            }
+            if hi != lo && hi != hi_key {
+                Self::expand(&source[hi*w..(hi+1)*w], x0, &mut self.hi);
+                hi_key = hi;
+            }
+            let upper = if hi == lo { &self.lo } else { &self.hi };
+            let ty = fy - lo as f32;
+            for ((a, b), dst) in self.lo.iter().zip(upper).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = backdrop_color(a.mix(*b, ty), sat, alpha);
+                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
+            }
+        }
+    }
+
+    /// Try cache-assisted drawing for a backdrop in integer `area`. The
+    /// supplied `sample`, `segs` and glyph `atlas` keep the scalar edge path.
+    /// Returns true if handled. False leaves the output untouched for fallback.
+    fn try_draw(
+        &mut self, inst: &Instance, area: Rect, target: &mut [u32], stride: usize,
+        blur: (&[u32], u32, u32), sample: &impl Fn(f32, f32) -> Px,
+        segs: &[[f32; 4]], atlas: &Atlas,
+    ) -> bool {
+        if inst.params[0] as u32 != Kind::Backdrop as u32 || blur.0.is_empty()
+            || ![inst.color0[3],inst.extra[1]].iter().all(|x| x.is_finite())
+        {
+            return false;
+        }
+        let whole = fully_covered_rect(inst, area);
+        let core = if whole { Some(area) } else { rounded_coverage_core(inst, area, 0.0) };
+        let Some(core) = core.filter(|c| (32.0..=4096.0).contains(&c.w) && c.h >= 16.0)
+        else { return false; };
+        if !whole {
+            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, sample);
+        }
+        self.draw_core(inst, core, target, stride, blur);
+        true
+    }
 }
 
 /// Округляет границы области наружу.
@@ -1829,6 +1942,54 @@ mod tests {
                 let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
                 assert_eq!(pixel, pack(expected.over(unpack(background))));
             }
+        }
+    }
+
+    /// Compare accelerated pixels with scalar material and edge replay
+    /// over multiple damage spans and wallpaper changes in the same cache.
+    #[test]
+    fn accelerated_backdrop_core_preserves_edges_and_exact_pixels() {
+        let painter = Painter::new();
+        let stride = 93;
+        let initial: Vec<u32> = (0..stride * 74).map(|i| 0xff00_0000 | ((i as u32).wrapping_mul(29873) & 0xffffff)).collect();
+        let mut scratch = BackdropRows::default();
+        for (w,h) in [(1u32,1u32),(1,13),(21,1),(22,18)] {
+            for seed in [19u32,4411] {
+                let blur: Vec<_> = (0..w*h).map(|i| i.wrapping_mul(99831).wrapping_add(seed) & 0xffffff).collect();
+                for (rect,radii,clip,r) in [
+                    ([0.0,0.0,93.0,74.0], [0.0;4], [0.0,0.0,93.0,74.0], 0.0),
+                    ([2.25,1.75,88.0,69.0], [1.25,5.25,3.75,9.0], [1.25,1.5,90.25,70.5], 2.5),
+                ] {
+                    for alpha in [0.0,0.0004,0.4,1.0] {
+                        let mut inst=Instance::default();
+                        inst.params[0]=Kind::Backdrop as u32 as f32;
+                        inst.rect=rect;
+                        inst.radii=radii;
+                        inst.clip=clip;
+                        inst.extra[0]=r;
+                        inst.extra[1]=1.32;
+                        inst.color0[3]=alpha;
+                        for area in [Rect::new(3.0,2.0,83.0,64.0),Rect::new(13.0,11.0,63.0,45.0)] {
+                            let mut expected=initial.clone();
+                            let mut actual=initial.clone();
+                            let sample=|x,y| sample_blur(&blur,w,h,x,y);
+                            draw_instance(&inst,&[],&painter.fonts.atlas,area,&mut expected,stride,&sample,&mut Vec::new());
+                            assert!(scratch.try_draw(&inst,area,&mut actual,stride,(&blur,w,h),&sample,&[],&painter.fonts.atlas));
+                            assert_eq!(actual,expected,"{w},{h},{seed},{r},{alpha},{area:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backdrop_scratch_does_not_grow_past_its_limit() {
+        let mut row = Vec::new();
+        for width in [32, 33, 1000, 3000, 3200, 80, 4096, 64] {
+            BackdropRows::size_row(&mut row, width);
+            assert_eq!(row.len(), width);
+            assert!(row.capacity() <= 4096);
         }
     }
 
