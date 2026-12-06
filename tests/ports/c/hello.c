@@ -71,6 +71,9 @@ int orb_app_main(void) {
     if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
     static const char wctype_ok[] = "c-sdk wctype: fixed ASCII classes and case mapping";
     if (!wctype_probe() || orb_stdout_ascii(wctype_ok, sizeof wctype_ok - 1) != 0) return 75;
+    static const char wctype_descriptor_ok[] = "c-sdk wctype: named ASCII descriptors";
+    if (!wctype_descriptor_probe() || orb_stdout_ascii(wctype_descriptor_ok,
+            sizeof wctype_descriptor_ok - 1) != 0) return 76;
     static const char atoi_ok[] = "c-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 
