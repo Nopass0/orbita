@@ -9,6 +9,7 @@
 #include "../int-arithmetic-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
+#include "../c-locale-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -60,6 +61,11 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!orb_test_copy_concat() || errno != EDOM ||
         orb_stdout_ascii(copy_ok, sizeof copy_ok - 1) != 0) return 20;
+
+    static const char collation_ok[] = "c-sdk string: C locale collation and length-only transform";
+    errno = EDOM;
+    if (!c_locale_collation_probe() || errno != EDOM ||
+        orb_stdout_ascii(collation_ok, sizeof collation_ok - 1) != 0) return 21;
 
     static const char arithmetic_ok[] = "c-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;

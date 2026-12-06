@@ -30,6 +30,13 @@ char *strcat(char *dst, const char *src);
  * count is a source limit, not the capacity of dst. All four functions
  * return dst and require non-overlapping readable/writable ranges. */
 char *strncat(char *dst, const char *src, size_t count);
+/* In the SDK's fixed C locale, collation follows unsigned byte order. */
+int strcoll(const char *left, const char *right);
+/* Return key length excluding NUL. A complete key is written only when
+ * it fits in count bytes, including its NUL. With count == 0, dst may
+ * be NULL; src must be readable and NUL-terminated. No overlapping ranges. */
+size_t strxfrm(char *dst, const char *src, size_t count);
+
 /* Returns a pointer to static C-locale text. Do not modify its bytes. */
 char *strerror(int error);
 
