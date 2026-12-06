@@ -16,6 +16,7 @@ fi
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
+  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
