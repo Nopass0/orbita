@@ -30,6 +30,24 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject);
  * wchar_t value, not byte order; each input must hold count elements. */
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
 
+/* Copy a terminated string including zero, or exactly count elements
+ * with zero padding and no promised terminator when truncated. The
+ * destination must be large enough and must not overlap the source. */
+wchar_t *wcscpy(wchar_t *dst, const wchar_t *src);
+wchar_t *wcsncpy(wchar_t *dst, const wchar_t *src, size_t count);
+
+/* Append to a terminated destination and write the final zero.
+ * wcsncat copies at most count source elements; count is not capacity.
+ * The source and destination must not overlap. */
+wchar_t *wcscat(wchar_t *dst, const wchar_t *src);
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t count);
+
+/* Copy, move or fill exactly count elements, including embedded zeros.
+ * Only wmemmove permits overlap. These functions return dst. */
+wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *wmemset(wchar_t *dst, wchar_t value, size_t count);
+
 #ifdef __cplusplus
 }
 /* Bind const-preserving overloads to the same freestanding C symbols. */

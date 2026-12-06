@@ -2,6 +2,7 @@
 #include <limits.h>
 #include <locale.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdint.h>
 #include <wchar.h>
 
@@ -19,6 +20,88 @@ wchar_t *orb_test_wcspbrk(const wchar_t *s, const wchar_t *accept);
 wchar_t *orb_test_wcsstr(const wchar_t *s, const wchar_t *needle);
 wchar_t *orb_test_wmemchr(const wchar_t *s, wchar_t value, size_t count);
 int orb_test_wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
+
+wchar_t *orb_test_wcscpy(wchar_t *dst, const wchar_t *src);
+wchar_t *orb_test_wcsncpy(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *orb_test_wcscat(wchar_t *dst, const wchar_t *src);
+wchar_t *orb_test_wcsncat(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *orb_test_wmemcpy(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *orb_test_wmemmove(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *orb_test_wmemset(wchar_t *dst, wchar_t value, size_t count);
+
+enum { ARRAY_LEN = 24 };
+static void reset(wchar_t *a, wchar_t *b) {
+    for (size_t i = 0; i < ARRAY_LEN; ++i) {
+        a[i] = b[i] = i % 5 == 1 ? 0 : (wchar_t)(0x400 + i * 37);
+    }
+}
+
+/* Compare destination pointer and full buffers, including untouched guards. */
+#define COMPARE_SDK(sdk, host) do { \
+    assert((sdk) == (host) - ref + got); \
+    assert(memcmp(got, ref, sizeof got) == 0); \
+    ++checks; \
+} while (0)
+
+static size_t write_checks(void) {
+    const wchar_t texts[][6] = {L"", L"a", L"\u03bbz", {L'a', 0, L'q'}, {WCHAR_MIN, WCHAR_MAX, L'b', 0}};
+    const wchar_t raw[4] = {WCHAR_MIN, 0, 0x44f, WCHAR_MAX};
+    const wchar_t full[2] = {0x3bb, 0x44f};
+    const wchar_t fill[] = {0, 0x44f, WCHAR_MIN, WCHAR_MAX};
+    wchar_t got[ARRAY_LEN], ref[ARRAY_LEN];
+    size_t checks = 0;
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; ++i) {
+        const wchar_t *src = texts[i];
+        reset(got, ref);
+        COMPARE_SDK(orb_test_wcscpy(got + 1, src), wcscpy(ref + 1, src));
+        for (size_t j = 0; j < sizeof texts / sizeof texts[0]; ++j) {
+            reset(got, ref);
+            wcscpy(got + 1, texts[j]);
+            wcscpy(ref + 1, texts[j]);
+            COMPARE_SDK(orb_test_wcscat(got + 1, src), wcscat(ref + 1, src));
+            for (size_t n = 0; n <= 8; ++n) {
+                reset(got, ref);
+                wcscpy(got + 1, texts[j]);
+                wcscpy(ref + 1, texts[j]);
+                COMPARE_SDK(orb_test_wcsncat(got + 1, src, n), wcsncat(ref + 1, src, n));
+            }
+        }
+        for (size_t n = 0; n <= 8; ++n) {
+            reset(got, ref);
+            COMPARE_SDK(orb_test_wcsncpy(got + 1, src, n), wcsncpy(ref + 1, src, n));
+        }
+    }
+    for (size_t n = 0; n <= 4; ++n) {
+        reset(got, ref);
+        COMPARE_SDK(orb_test_wmemcpy(got + 6, raw, n), wmemcpy(ref + 6, raw, n));
+        reset(got, ref);
+        COMPARE_SDK(orb_test_wmemmove(got + 6, raw, n), wmemmove(ref + 6, raw, n));
+        for (size_t j = 0; j < sizeof fill / sizeof fill[0]; ++j) {
+            reset(got, ref);
+            COMPARE_SDK(orb_test_wmemset(got + 6, fill[j], n), wmemset(ref + 6, fill[j], n));
+        }
+    }
+    for (size_t from = 1; from <= 8; ++from) {
+        for (size_t to = 1; to <= 8; ++to) {
+            for (size_t n = 0; n <= 14; ++n) {
+                reset(got, ref);
+                COMPARE_SDK(orb_test_wmemmove(got + to, got + from, n),
+                            wmemmove(ref + to, ref + from, n));
+            }
+        }
+    }
+    /* An exactly sized, non-terminated source exposes overreads in ASan. */
+    reset(got, ref);
+    COMPARE_SDK(orb_test_wcsncpy(got + 1, full, 2), wcsncpy(ref + 1, full, 2));
+    reset(got, ref);
+    got[2] = ref[2] = 0;
+    COMPARE_SDK(orb_test_wcsncat(got + 1, full, 2), wcsncat(ref + 1, full, 2));
+    wchar_t exact[2];
+    assert(orb_test_wcsncpy(exact, full, 2) == exact);
+    assert(exact[0] == full[0] && exact[1] == full[1]);
+    return checks + 1;
+}
+#undef COMPARE_SDK
 
 static int sign(int n) { return (n > 0) - (n < 0); }
 
@@ -78,5 +161,6 @@ int main(void) {
     assert(orb_test_wmemcmp(z, w, 2) < 0);
     assert(orb_test_wmemchr(z, L'b', 2) == z + 1);
     printf("wchar: %zu host comparisons, ASCII boundaries and bounded input\n", checks);
+    printf("wchar write: %zu host buffer/return comparisons and guards\n", write_checks());
     return 0;
 }

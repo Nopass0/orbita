@@ -44,4 +44,27 @@ static int wchar_probe(void) {
         && wcsncmp(bound_a, bound_b, 1) == 0 && wcsncmp(bound_a, bound_b, 2) < 0
         && wcsspn(sample, accept) == 2 && wcscspn(sample, L"b") == 2;
 }
+
+/* Prove destination return, exact writes, and both overlap directions. */
+static int wchar_write_probe(void) {
+    const wchar_t raw[] = {0x3bb, 0, 0x44f};
+    const wchar_t unterm[] = {0x3bb, 0x44f};
+    wchar_t dst[9];
+    wchar_t moved[] = {1, 0x3bb, 0, 0x44f, 5, 6};
+    if (wmemset(dst, 77, 9) != dst || wmemset(dst + 1, 2, 0) != dst + 1) return 0;
+    if (wcscpy(dst + 1, L"\u03bb") != dst + 1 || dst[1] != 0x3bb || dst[2] != 0 || dst[3] != 77) return 0;
+    if (wcscat(dst + 1, L"!") != dst + 1 || dst[2] != L'!' || dst[3] != 0) return 0;
+    if (wcsncat(dst + 1, unterm, 2) != dst + 1 || dst[3] != 0x3bb
+        || dst[4] != 0x44f || dst[5] != 0 || dst[6] != 77) return 0;
+    if (wcsncpy(dst + 1, L"A", 4) != dst + 1 || dst[1] != L'A' || dst[2] != 0
+        || dst[3] != 0 || dst[4] != 0) return 0;
+    if (wmemset(dst + 3, 99, 1) != dst + 3 || wcsncpy(dst + 1, unterm, 2) != dst + 1
+        || dst[1] != 0x3bb || dst[2] != 0x44f || dst[3] != 99) return 0;
+    if (wmemcpy(dst + 4, raw, 3) != dst + 4 || dst[4] != 0x3bb || dst[5] != 0
+        || dst[6] != 0x44f || dst[7] != 77 || dst[0] != 77) return 0;
+    if (wmemmove(moved + 2, moved + 1, 3) != moved + 2 || moved[2] != 0x3bb
+        || moved[3] != 0 || moved[4] != 0x44f || moved[5] != 6) return 0;
+    return wmemmove(moved, moved + 2, 3) == moved && moved[0] == 0x3bb
+        && moved[1] == 0 && moved[2] == 0x44f && moved[3] == 0 && moved[4] == 0x44f && moved[5] == 6;
+}
 #endif
