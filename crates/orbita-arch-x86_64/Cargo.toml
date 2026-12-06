@@ -5,5 +5,8 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+resume-probe = []
+
 [dependencies]
 spin.workspace = true

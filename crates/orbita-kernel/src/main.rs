@@ -154,6 +154,8 @@ fn main() -> Status {
 fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
+    #[cfg(feature = "resume-probe")]
+    let mut pilot_surface = None;
 
     let summary = BootSummary::from_boot_info(&boot_info);
     let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
@@ -538,6 +540,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     let mut console = BootConsole::new();
 
     let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    let mut probe_single_cpu = true;
     let orbita_disk = if LIVE_USB {
         None
     } else {
@@ -713,13 +717,22 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                         let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
                             continue;
                         };
+                        // The live probe owns this one fixture for the GUI loop.
+                        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+                        if binary.name() == "surface-pilot" {
+                            continue;
+                        }
                         let net_info = net_stack.summary();
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true) {
-                            Ok(run) => println!(
-                                "Orbita OS: autorun3 {} exit={} ring3",
-                                binary.name(),
-                                run.code
-                            ),
+                            Ok(run) => {
+                                #[cfg(feature = "resume-probe")]
+                                if binary.name() == "surface-pilot"
+                                    && let [record] = run.stdout.as_slice()
+                                {
+                                    pilot_surface = orbita_desktop::surface_boot_fixture::BootFixture::from_run(run.code, record);
+                                }
+                                println!("Orbita OS: autorun3 {} exit={} ring3", binary.name(), run.code);
+                            }
                             Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
                         }
                     }
@@ -748,7 +761,10 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
             // Keep the experimental AP attempt opt-in. The legacy package
             // capacity is only a hint, not enumerated or running CPU inventory.
-            if persistent_conf_flag("smp") {
+            let smp_enabled = persistent_conf_flag("smp");
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            { probe_single_cpu = !smp_enabled; }
+            if smp_enabled {
                 if let Some(capacity) = package_capacity {
                     let started = orbita_arch_x86_64::smp_ap::bring_up_aps(
                         u32::from(capacity), local_apic.physical_base,
@@ -951,6 +967,8 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             nic: &mut live_nic,
             disk: &mut persistent_fs,
         };
+        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+        let probe_single_cpu = probe_single_cpu && orbita_arch_x86_64::smp_ap::online_cores() == 1;
         gui::run(
             refs,
             &pci_inventory,
@@ -962,6 +980,10 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 diagnostics::format_bytes(summary.usable_memory_bytes),
                 diagnostics::format_bytes(summary.total_memory_bytes)
             ),
+            #[cfg(feature = "resume-probe")]
+            pilot_surface,
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            probe_single_cpu,
         );
     }
 

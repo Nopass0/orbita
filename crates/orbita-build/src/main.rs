@@ -50,9 +50,10 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
         Some("pack-all") if args.len() == 2 && args[1] == "--cpp-smoke" => cmd_pack_all(Some(Smoke::Cpp)),
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--surface-smoke" => cmd_pack_all(Some(Smoke::Surface)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--surface-smoke]>");
             std::process::exit(2);
         }
     }
@@ -334,11 +335,16 @@ fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed, RustStd }
+enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Surface }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
+///
+/// `smoke: Option<Smoke>` selects an isolated fixture image; `None`
+/// leaves the normal delivery image and its package list unchanged.
+/// `RustStd` and `Surface` produce separate images and cannot be combined.
+/// Returns `()` after writing the selected image below `target`.
 fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -378,6 +384,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             packed += 1;
             "orbita-std-smoke-pkg.img"
         }
+        Some(Smoke::Surface) => {
+            pack_one_into(&root.join("tests/ports/rust/surface-pilot"), &mut packed_files);
+            packed += 1;
+            "orbita-surface-smoke-pkg.img"
+        }
         Some(kind @ (Smoke::Descriptors | Smoke::Mixed)) => {
             for path in ["tests/ports/c/hello.orbport", "tests/ports/cpp/hello.orbport"] {
                 pack_port_into(&root.join(path), true, &mut packed_files);
@@ -393,7 +404,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors => unreachable!("handled by the combined-image branch"),
+                Smoke::RustStd | Smoke::Surface | Smoke::Mixed | Smoke::Descriptors => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
