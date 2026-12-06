@@ -10,6 +10,7 @@
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
+#include "../tokenize-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -66,6 +67,10 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!c_locale_collation_probe() || errno != EDOM ||
         orb_stdout_ascii(collation_ok, sizeof collation_ok - 1) != 0) return 21;
+
+    static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
+    if (!c_tokenize_probe() || errno != EDOM ||
+        orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
 
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;

@@ -4,9 +4,11 @@
 //! syscall may use this store yet. Identity comes from the trusted caller.
 
 mod input;
+mod ordered_reads;
 mod text_inbox;
 
 pub use self::input::{FocusedTextTarget, PreparedTextDeliveryError, TrustedSurfaceInput};
+pub use self::ordered_reads::{OrderedReadError, ReadSequenceError, TextReadTicket};
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -72,6 +74,7 @@ pub struct SurfaceStore {
     focused: Option<SurfaceId>,
     // u64::MAX retires deferred targets rather than ever reusing a revision.
     focus_revision: u64,
+    ordered_reads: ordered_reads::ReadOrder,
     text: TextInbox,
 }
 
@@ -149,6 +152,7 @@ impl SurfaceStore {
         let next = id.filter(|id| self.surfaces.iter().any(|entry| entry.id == *id));
         if next != self.focused {
             self.text.clear();
+            self.ordered_reads = ordered_reads::ReadOrder::default();
             self.focus_revision = self.focus_revision.saturating_add(1);
             self.focused = next;
         }
