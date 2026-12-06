@@ -46,6 +46,13 @@ int strncmp(const char *left, const char *right, size_t count);
 /* Count the initial bytes present in accept / absent from reject. */
 size_t strspn(const char *text, const char *accept);
 size_t strcspn(const char *text, const char *reject);
+/* Split a writable NUL-terminated byte string in place. Pass NULL to
+ * continue; a new input replaces the one active sequence. Separators
+ * may change on each call. Returned tokens point into the original
+ * buffer, which must stay alive until the sequence ends. No empty tokens,
+ * allocation, reentrancy or thread safety. Input and separators must
+ * not overlap. This is not Unicode or CSV parsing. */
+char *strtok(char *input, const char *separators);
 
 #ifdef __cplusplus
 }
