@@ -17,6 +17,19 @@ void *memset(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+
+/* Copy src including its NUL. dst must hold strlen(src) + 1 bytes. */
+char *strcpy(char *dst, const char *src);
+/* Write exactly count bytes, padding with NUL if src ends early.
+ * If src has no NUL in count bytes, dst is not terminated. */
+char *strncpy(char *dst, const char *src, size_t count);
+/* Append src including its NUL. dst must already be terminated and
+ * have room for both strings and the final NUL. */
+char *strcat(char *dst, const char *src);
+/* Append at most count non-NUL bytes of src, then write one NUL.
+ * count is a source limit, not the capacity of dst. All four functions
+ * return dst and require non-overlapping readable/writable ranges. */
+char *strncat(char *dst, const char *src, size_t count);
 /* Returns a pointer to static C-locale text. Do not modify its bytes. */
 char *strerror(int error);
 
