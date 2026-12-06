@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 void *orb_test_memcpy(void *, const void *, size_t);
 void *orb_test_memmove(void *, const void *, size_t);
@@ -16,6 +17,50 @@ size_t orb_test_strcspn(const char *, const char *);
 char *orb_test_strpbrk(const char *, const char *);
 char *orb_test_strstr(const char *, const char *);
 
+char *orb_test_strcpy(char *, const char *);
+char *orb_test_strncpy(char *, const char *, size_t);
+char *orb_test_strcat(char *, const char *);
+char *orb_test_strncat(char *, const char *, size_t);
+
+/* The source allocation ends exactly at its terminator or raw byte limit. */
+static unsigned compare_copy_concat(void) {
+    unsigned cases = 0;
+    for (size_t length = 0; length <= 32; ++length) {
+        char *src = malloc(length + 1);
+        char *raw = malloc(length ? length : 1);
+        if (!src || !raw) abort();
+        for (size_t i = 0; i < length; ++i) raw[i] = src[i] = (char)(0x80 + (i * 7 % 128));
+        src[length] = 0;
+        for (size_t prefix = 0; prefix <= 8; ++prefix) {
+            for (size_t n = 0; n <= 35; ++n) {
+                char a[48], b[48];
+                memset(a, '#', sizeof a);
+                memset(b, '#', sizeof b);
+                const char *input = n <= length && prefix % 2 ? raw : src;
+                if (orb_test_strncpy(a + 1, input, n) != a + 1 ||
+                    strncpy(b + 1, input, n) != b + 1 || memcmp(a, b, sizeof a)) abort();
+                memset(a + 1, 'p', prefix); a[1 + prefix] = 0;
+                memset(b + 1, 'p', prefix); b[1 + prefix] = 0;
+                if (orb_test_strncat(a + 1, input, n) != a + 1 ||
+                    strncat(b + 1, input, n) != b + 1 || memcmp(a, b, sizeof a)) abort();
+                cases += 2;
+            }
+            char a[48], b[48];
+            memset(a, '#', sizeof a);
+            memset(b, '#', sizeof b);
+            if (orb_test_strcpy(a + 1, src) != a + 1 ||
+                strcpy(b + 1, src) != b + 1 || memcmp(a, b, sizeof a)) abort();
+            memset(a + 1, 'p', prefix); a[1 + prefix] = 0;
+            memset(b + 1, 'p', prefix); b[1 + prefix] = 0;
+            if (orb_test_strcat(a + 1, src) != a + 1 ||
+                strcat(b + 1, src) != b + 1 || memcmp(a, b, sizeof a)) abort();
+            cases += 2;
+        }
+        free(raw);
+        free(src);
+    }
+    return cases;
+}
 static int sign(int n) { return (n > 0) - (n < 0); }
 
 int main(void) {
@@ -75,4 +120,5 @@ int main(void) {
         }
     }
     printf("%u byte searches, %u string pairs, %u bounded comparisons\n", searches, pairs, bounded);
+    printf("%u copy/concat checks, including exact source bounds and destination guards\n", compare_copy_concat());
 }
