@@ -1,6 +1,7 @@
 #include "errno.h"
 #include "stdint.h"
 #include "stdlib.h"
+#include "wchar.h"
 
 /* Decode one byte from Orbita's stateless ASCII C locale. */
 static int decode_byte(const char *src, size_t count) {
@@ -65,4 +66,33 @@ size_t wcstombs(char *dst, const wchar_t *src, size_t count) {
         ++done;
     }
     return done;
+}
+
+int mbsinit(const mbstate_t *state) {
+    return state == NULL || state->__orbita_state == 0;
+}
+
+size_t mbrtowc(wchar_t *dst, const char *src, size_t count, mbstate_t *state) {
+    /* ASCII cannot consume a prefix and leave a pending character.
+     * Keep the caller's state initial even after an invalid byte. */
+    (void)state;
+    if (src == NULL) return 0;
+    if (count == 0) return (size_t)-2;
+    int byte = decode_byte(src, count);
+    if (byte < 0) return (size_t)-1;
+    if (dst != NULL) *dst = (wchar_t)byte;
+    return byte != 0;
+}
+
+size_t mbrlen(const char *src, size_t count, mbstate_t *state) {
+    return mbrtowc(NULL, src, count, state);
+}
+
+size_t wcrtomb(char *dst, wchar_t value, mbstate_t *state) {
+    (void)state;
+    if (dst == NULL) return 1;
+    int byte = encode_wide(value);
+    if (byte < 0) return (size_t)-1;
+    *dst = (char)byte;
+    return 1;
 }

@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <wchar.h>
 
 static int mbascii_probe(void) {
     const char invalid[] = { 'A', (char)0x80, 0 };
@@ -35,6 +36,36 @@ static int mbascii_probe(void) {
         wide[1] != L'#' || narrow[1] != '#' ||
         mbstowcs(wide, invalid, 4) != (size_t)-1 || wide[1] != L'#' || errno != EILSEQ ||
         wcstombs(narrow, invalid_w, 4) != (size_t)-1 || narrow[1] != '#' || errno != EILSEQ) return 0;
+    return 1;
+}
+
+
+static int restartable_probe(void) {
+#ifdef __cplusplus
+    mbstate_t state = {};
+#else
+    mbstate_t state = {0};
+#endif
+    const char bad[] = { (char)0xc2, (char)0xa3, 0 };
+    wchar_t w = L'#';
+    char out[] = {'#', '#'};
+    errno = EDOM;
+    if (!mbsinit(NULL) || !mbsinit(&state) ||
+        mbrtowc(&w, "Q", 0, &state) != (size_t)-2 || w != L'#' ||
+        mbrlen(bad, 0, NULL) != (size_t)-2 ||
+        mbrtowc(&w, NULL, 0, &state) != 0 || w != L'#' ||
+        wcrtomb(NULL, (wchar_t)-1, NULL) != 1 || errno != EDOM) return 0;
+    if (mbrlen("A", 1, NULL) != 1 || mbrlen("", 1, &state) != 0 ||
+        mbrtowc(&w, bad, 2, &state) != (size_t)-1 || w != L'#' ||
+        errno != EILSEQ || !mbsinit(&state)) return 0;
+    errno = EDOM;
+    if (mbrtowc(&w, "Q", 1, &state) != 1 || w != L'Q' ||
+        mbrtowc(&w, "", 1, NULL) != 0 || w != 0 ||
+        wcrtomb(out, 0, &state) != 1 || out[0] != 0 ||
+        wcrtomb(out, L'A', NULL) != 1 || out[0] != 'A' ||
+        out[1] != '#' || errno != EDOM ||
+        wcrtomb(out, (wchar_t)0x100, &state) != (size_t)-1 ||
+        out[0] != 'A' || errno != EILSEQ || !mbsinit(&state)) return 0;
     return 1;
 }
 
