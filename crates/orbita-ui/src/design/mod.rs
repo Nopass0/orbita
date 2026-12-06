@@ -197,6 +197,33 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_width_accepts_editor_formatting_but_not_extra_attributes() {
+        let seed = r#"nav id="sidebar""#;
+        for nav in [
+            "nav id=\"sidebar\"\n    data-width=\"270\"",
+            "nav id=\"sidebar\"\tdata-width=\"270\"  ",
+            "nav id=\"sidebar\"\r\n    data-width=\"270\"\n",
+        ] {
+            let html = FILES.html.replace(seed, nav);
+            let design = WindowDesign::compile(Sources { html: &html, ..FILES }, FILES_ACTIONS)
+                .expect("ordinary editor whitespace must preserve the layout");
+            assert_eq!(design.sidebar_width(), Some(270));
+        }
+        for nav in [
+            r#"nav id="sidebar"data-width="270""#,
+            r#"nav id="sidebar" data-width="270" data-width="260""#,
+            r#"nav id="sidebar" data-width=" 270""#,
+            r#"nav id="sidebar" aria-label="Places""#,
+        ] {
+            let html = FILES.html.replace(seed, nav);
+            assert_eq!(
+                WindowDesign::compile(Sources { html: &html, ..FILES }, FILES_ACTIONS).err(),
+                Some(DesignError::Markup)
+            );
+        }
+    }
+
+    #[test]
     fn resolves_the_two_stock_designs_and_actions() {
         let files = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
         let calc = WindowDesign::compile(CALC, CALC_ACTIONS).unwrap();

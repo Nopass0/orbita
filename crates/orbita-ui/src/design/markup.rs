@@ -11,7 +11,7 @@ fn strip_tag<'a>(tail: &mut &'a str) -> Result<&'a str, DesignError> {
     let rest = tail.trim_start().strip_prefix('<').ok_or(DesignError::Markup)?;
     let (tag, next) = rest.split_once('>').ok_or(DesignError::Markup)?;
     *tail = next;
-    Ok(tag)
+    Ok(tag.trim_end_matches(|c: char| c.is_ascii_whitespace()))
 }
 
 pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignError> {
@@ -36,8 +36,13 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
                 sidebar_width = Some(DEFAULT_SIDEBAR_WIDTH);
                 (2, "/nav", Region::Sidebar)
             }
-            tag if tag.starts_with(r#"nav id="sidebar" data-width=""#) => {
-                let value = tag.strip_prefix(r#"nav id="sidebar" data-width=""#)
+            tag if tag.starts_with(r#"nav id="sidebar""#) => {
+                let attributes = tag.strip_prefix(r#"nav id="sidebar""#).ok_or(Markup)?;
+                if !attributes.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                    return Err(Markup);
+                }
+                let value = attributes.trim_start_matches(|c: char| c.is_ascii_whitespace())
+                    .strip_prefix(r#"data-width=""#)
                     .and_then(|rest| rest.strip_suffix('"')).ok_or(Markup)?;
                 if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(Markup);

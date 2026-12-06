@@ -65,7 +65,7 @@ fn main() {
     let disk = args.next().expect("disposable disk path");
     assert!(args.next().is_none(), "unexpected argument");
     let [hidden, invalid] = variants();
-    let wider = LAYOUT.replace(r#"<nav id="sidebar">"#, r#"<nav id="sidebar" data-width="270">"#);
+    let wider = LAYOUT.replace(r#"<nav id="sidebar">"#, "<nav id=\"sidebar\"\n    data-width=\"270\"   >");
     assert_ne!(wider, LAYOUT);
     if mode == "seed" {
         let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
