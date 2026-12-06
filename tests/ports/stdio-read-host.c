@@ -2,6 +2,7 @@
 #include "orbita.h"
 #include "stdio.h"
 #include "errno.h"
+#include <limits.h>
 
 enum { INPUT_SIZE = 70001 };
 
@@ -11,7 +12,10 @@ static size_t offset;
 static unsigned read_calls;
 static unsigned close_calls;
 static int short_reads;
+static size_t line_chunk_limit;
+static int long_line;
 static int next_fault;
+static int next_seek_fault;
 static int fd_open;
 
 int *orb_errno_location(void) { return &error_slot; }
@@ -30,14 +34,29 @@ int64_t orb_fd_read(uint64_t token, void *out, size_t room) {
         next_fault = 0;
         return -ORB_FS_IO_ERROR;
     }
-    size_t remain = INPUT_SIZE - offset;
+    size_t remain = offset < INPUT_SIZE ? INPUT_SIZE - offset : 0;
     if (short_reads && room > 20000) room = 20000;
+    if (long_line && line_chunk_limit && room > line_chunk_limit) room = line_chunk_limit;
     if (room > remain) room = remain;
     for (size_t i = 0; i < room; ++i) {
-        ((unsigned char *)out)[i] = (unsigned char)((offset + i) & 255);
+        ((unsigned char *)out)[i] = long_line ? ((offset + i) % 4096 == 4095 ? '\n' : 'A')
+                                                : (unsigned char)((offset + i) & 255);
     }
     offset += room;
     return (int64_t)room;
+}
+
+int64_t orb_fd_seek(uint64_t token, int64_t delta, unsigned origin) {
+    if (token != 21 || !fd_open) return -ORB_FS_BAD_DESCRIPTOR;
+    if (next_seek_fault) {
+        next_seek_fault = 0;
+        return -ORB_FS_IO_ERROR;
+    }
+    if (origin > SEEK_END) return -ORB_FS_INVALID_ARGUMENT;
+    int64_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? (int64_t)offset : INPUT_SIZE;
+    if (delta > INT64_MAX - base || delta < -base) return -ORB_FS_INVALID_ARGUMENT;
+    offset = (size_t)(base + delta);
+    return (int64_t)offset;
 }
 
 int orb_fd_close(uint64_t token) {
@@ -83,10 +102,78 @@ int main(void) {
         !ferror(f) || feof(f) || errno != EIO) return 15;
     if (ungetc('R', f) != 'R' || !ferror(f)) return 16;
     clearerr(f);
-    if (ferror(f) || feof(f) || fgetc(f) != 'R' || offset != 2 ||
-        fgets(out, 0, f) != NULL || offset != 2 || errno != EINVAL) return 17;
+    if (ferror(f) || feof(f) || fgetc(f) != 'R' || fgetc(f) != 2 ||
+        offset != 513 || read_calls != 9 ||
+        fgets(out, 0, f) != NULL || offset != 513 || errno != EINVAL) return 17;
     if (ungetc('S', f) != 'S' || fclose(f) || close_calls != 2 || fd_open) return 18;
     f = fopen("/abc", "rb");
     if (!f || fgetc(f) != 0 || fclose(f) || fd_open) return 19;
+    for (size_t short_chunk = 0; short_chunk <= 255; short_chunk += 255) {
+        const unsigned expected_refills = short_chunk ? 17 : 8;
+        long_line = 1;
+        line_chunk_limit = short_chunk;
+        f = fopen("/abc", "rb");
+        if (!f) return 20;
+        const unsigned start = read_calls;
+        output[4097] = 42;
+        if (fgets((char *)output, 4097, f) != (char *)output ||
+            output[4095] != '\n' || output[4096] != 0 || output[4097] != 42 ||
+            feof(f) || ferror(f) || read_calls - start != expected_refills) return 21;
+        for (size_t i = 0; i < 4095; ++i) if (output[i] != 'A') return 22;
+        if (ungetc('Z', f) != 'Z' || fread(line, 1, 2, f) != 2 ||
+            line[0] != 'Z' || line[1] != 'A' ||
+            read_calls - start != expected_refills + (short_chunk ? 0 : 1) || fclose(f)) return 23;
+    }
+    long_line = 0;
+    f = fopen("/abc", "rb");
+    if (!f || ftell(f) != 0L || ungetc('Q', f) != 'Q' ||
+        ftell(f) != -1L || errno != EINVAL || fseek(f, 0, SEEK_CUR) != -1 ||
+        errno != EINVAL || fgetc(f) != 'Q' || ftell(f) != 0L || offset != 0) return 24;
+    if (fgets(out, 4, f) != out || ftell(f) != 3L || offset != 512 ||
+        ungetc('Z', f) != 'Z' || ftell(f) != 2L ||
+        fseek(f, -3, SEEK_CUR) != -1 || errno != EINVAL ||
+        fseek(f, 0, 3) != -1 || errno != EINVAL || fgetc(f) != 'Z' || ftell(f) != 3L) return 25;
+    if (fseek(f, 2, SEEK_CUR) != 0 || ftell(f) != 5L || offset != 5 || fgetc(f) != 5) return 26;
+    if (fseek(f, -1, SEEK_END) != 0 || ftell(f) != INPUT_SIZE - 1L ||
+        fgetc(f) != (INPUT_SIZE - 1) % 256 || fgetc(f) != EOF || !feof(f) ||
+        fseek(f, LONG_MIN, SEEK_END) != -1 || !feof(f) ||
+        ftell(f) != INPUT_SIZE || fseek(f, 0, SEEK_SET) != 0 || feof(f)) return 27;
+    next_fault = 1;
+    if (fgetc(f) != EOF || !ferror(f) || fseek(f, 1, SEEK_SET) != 0 ||
+        !ferror(f) || fgetc(f) != 1) return 28;
+    if (fseek(f, LONG_MAX, SEEK_SET) != 0 || ftell(f) != LONG_MAX ||
+        fseek(f, 1, SEEK_CUR) != -1 || errno != EINVAL ||
+        ftell(f) != LONG_MAX || !ferror(f) || fclose(f) != 0 ||
+        fseek(NULL, 0, SEEK_SET) != -1 || errno != EBADF ||
+        ftell(NULL) != -1L || errno != EBADF) return 29;
+    f = fopen("/abc", "rb");
+    if (!f) return 30;
+    fpos_t saved = {12345};
+    if (ungetc('Q', f) != 'Q' || fgetpos(f, &saved) != -1 || errno != EINVAL ||
+        saved.orbita_offset != 12345 || fgetc(f) != 'Q' || ftell(f) != 0) return 31;
+    if (fgets(out, 4, f) != out || offset != 512 || ungetc('Z', f) != 'Z') return 32;
+    errno = EDOM;
+    const unsigned before = read_calls;
+    if (fgetpos(f, &saved) != 0 || saved.orbita_offset != 2 ||
+        read_calls != before || offset != 512 || errno != EDOM) return 33;
+    const fpos_t invalid = {-1};
+    if (fsetpos(f, &invalid) != -1 || errno != EINVAL || fgetc(f) != 'Z') return 34;
+    if (fsetpos(f, &saved) != 0 || offset != 2 || fgetc(f) != 2 ||
+        fseek(f, LONG_MAX, SEEK_SET) != 0 || fgetpos(f, &saved) != 0 ||
+        saved.orbita_offset != LONG_MAX || fgetc(f) != EOF || !feof(f)) return 35;
+    if (fsetpos(f, &saved) != 0 || feof(f) || ftell(f) != LONG_MAX) return 36;
+    next_fault = 1;
+    if (fgetc(f) != EOF || !ferror(f) || fgetc(f) != EOF || !feof(f)) return 37;
+    next_seek_fault = 1;
+    rewind(f);
+    if (errno != EIO || ferror(f) || !feof(f) || offset != (size_t)LONG_MAX) return 38;
+    next_fault = 1;
+    clearerr(f);
+    if (fgetc(f) != EOF || !ferror(f) || fsetpos(f, &saved) || !ferror(f)) return 39;
+    errno = EDOM;
+    rewind(f);
+    if (errno != EDOM || ferror(f) || feof(f) || ftell(f) != 0 || fgetc(f) != 0 ||
+        fgetpos(f, NULL) != -1 || errno != EINVAL ||
+        fsetpos(f, NULL) != -1 || errno != EINVAL || fclose(f) != 0) return 40;
     return 0;
 }

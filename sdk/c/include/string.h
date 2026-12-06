@@ -17,6 +17,26 @@ void *memset(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+
+/* Copy src including its NUL. dst must hold strlen(src) + 1 bytes. */
+char *strcpy(char *dst, const char *src);
+/* Write exactly count bytes, padding with NUL if src ends early.
+ * If src has no NUL in count bytes, dst is not terminated. */
+char *strncpy(char *dst, const char *src, size_t count);
+/* Append src including its NUL. dst must already be terminated and
+ * have room for both strings and the final NUL. */
+char *strcat(char *dst, const char *src);
+/* Append at most count non-NUL bytes of src, then write one NUL.
+ * count is a source limit, not the capacity of dst. All four functions
+ * return dst and require non-overlapping readable/writable ranges. */
+char *strncat(char *dst, const char *src, size_t count);
+/* In the SDK's fixed C locale, collation follows unsigned byte order. */
+int strcoll(const char *left, const char *right);
+/* Return key length excluding NUL. A complete key is written only when
+ * it fits in count bytes, including its NUL. With count == 0, dst may
+ * be NULL; src must be readable and NUL-terminated. No overlapping ranges. */
+size_t strxfrm(char *dst, const char *src, size_t count);
+
 /* Returns a pointer to static C-locale text. Do not modify its bytes. */
 char *strerror(int error);
 
@@ -26,6 +46,13 @@ int strncmp(const char *left, const char *right, size_t count);
 /* Count the initial bytes present in accept / absent from reject. */
 size_t strspn(const char *text, const char *accept);
 size_t strcspn(const char *text, const char *reject);
+/* Split a writable NUL-terminated byte string in place. Pass NULL to
+ * continue; a new input replaces the one active sequence. Separators
+ * may change on each call. Returned tokens point into the original
+ * buffer, which must stay alive until the sequence ends. No empty tokens,
+ * allocation, reentrancy or thread safety. Input and separators must
+ * not overlap. This is not Unicode or CSV parsing. */
+char *strtok(char *input, const char *separators);
 
 #ifdef __cplusplus
 }

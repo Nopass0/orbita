@@ -6,7 +6,11 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
+#include "../intmax-probe.h"
 #include "../stdio-probe.h"
+#include "../copy-concat-probe.h"
+#include "../c-locale-probe.h"
+#include "../tokenize-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -54,10 +58,27 @@ extern "C" int orb_app_main(void) {
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
 
+    static const char copy_ok[] = "cpp-sdk string: copy, padding and bounded concatenation";
+    errno = EDOM;
+    if (!orb_test_copy_concat() || errno != EDOM ||
+        orb_stdout_ascii(copy_ok, sizeof copy_ok - 1) != 0) return 20;
+
+    static const char collation_ok[] = "cpp-sdk string: C locale collation and length-only transform";
+    errno = EDOM;
+    if (!c_locale_collation_probe() || errno != EDOM ||
+        orb_stdout_ascii(collation_ok, sizeof collation_ok - 1) != 0) return 21;
+
+    static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
+    if (!c_tokenize_probe() || errno != EDOM ||
+        orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
+    if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
 
     static const char sort_ok[] = "cpp-sdk stdlib: generic sort and binary search";
     if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
@@ -116,6 +137,15 @@ extern "C" int orb_app_main(void) {
         const int line_check = orb_test_stream_lines(stdio_path, sizeof stdio_path - 1,
             "cpp-sdk stdio: bounded lines, pushback and unchanged file");
         if (line_check != 0) return line_check;
+        const int long_line = orb_test_stream_long_line(stdio_path, sizeof stdio_path - 1,
+            "cpp-sdk stdio: 4 KiB line, binary tail and reopen");
+        if (long_line != 0) return long_line;
+        const int seek_check = orb_test_stream_seek(stdio_path,
+            "cpp-sdk stdio: logical seek and tell with unchanged bytes");
+        if (seek_check != 0) return seek_check;
+        const int position_check = orb_test_stream_position(stdio_path,
+            "cpp-sdk stdio: saved position, rewind and same-file stream");
+        if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_isolation(path, sizeof path - 1, byte);
         if (fd_check != 0) return fd_check;
     }

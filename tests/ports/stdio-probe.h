@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
 #include "orbita.h"
 
@@ -75,4 +76,77 @@ static int orb_test_stream_lines(const char *path, size_t path_len, const char *
         fclose(a) != 0 || fclose(b) != 0) return 91;
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 92;
 }
+/* A real line crossing multiple refill boundaries, followed by a binary byte. */
+static int orb_test_stream_long_line(const char *path, size_t path_len, const char *marker) {
+    static unsigned char source[4097], bytes[4098];
+    for (size_t i = 0; i < 4095; ++i) source[i] = (unsigned char)('a' + i % 23);
+    source[511] = 0;
+    source[4095] = '\n';
+    source[4096] = 223;
+    if (orb_fs_write(path, path_len, source, sizeof source) != ORB_FS_OK) return 93;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return 94;
+    bytes[4097] = 123;
+    if (fgets((char *)bytes, 4097, f) != (char *)bytes || bytes[4096] != 0 ||
+        bytes[4097] != 123 || memcmp(bytes, source, 4096) != 0 || feof(f) || ferror(f)) return 95;
+    if (ungetc('Z', f) != 'Z' || fread(bytes, 1, 2, f) != 2 ||
+        bytes[0] != 'Z' || bytes[1] != source[4096] || feof(f) || ferror(f)) return 96;
+    if (fgetc(f) != EOF || !feof(f) || ferror(f) || fclose(f) != 0) return 97;
+    f = fopen(path, "rb");
+    if (f == NULL || fread(bytes, 1, sizeof source, f) != sizeof source ||
+        memcmp(bytes, source, sizeof source) != 0 || fclose(f) != 0) return 98;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 99;
+}
+/* Cursor checks use real read-ahead, pushback and independent ring-3 tokens. */
+static int orb_test_stream_seek(const char *path, const char *marker) {
+    const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};
+    if (orb_fs_write(path, strlen(path), source, sizeof source) != ORB_FS_OK) return 110;
+    FILE *a = fopen(path, "rb");
+    FILE *b = fopen(path, "r");
+    if (!a || !b || ungetc('Q', a) != 'Q' || ftell(a) != -1L || errno != EINVAL ||
+        fseek(a, 0, SEEK_CUR) != -1 || fgetc(a) != 'Q' || ftell(a) != 0L) return 111;
+    unsigned char bytes[sizeof source] = {0};
+    if (!fgets((char *)bytes, sizeof bytes, a) || memcmp(bytes, source, 3) || ftell(a) != 3L ||
+        ungetc('X', a) != 'X' || ftell(a) != 2L ||
+        fseek(a, -3, SEEK_CUR) != -1 || fseek(a, 0, 4) != -1 ||
+        errno != EINVAL || ftell(a) != 2L || fgetc(a) != 'X' || ftell(a) != 3L) return 112;
+    if (fseek(a, 2, SEEK_CUR) != 0 || ftell(a) != 5L || fgetc(a) != 255 ||
+        ungetc('Z', a) != 'Z' || fseek(a, -1, SEEK_END) != 0 ||
+        ftell(a) != 7L || fgetc(a) != 'C' || fgetc(a) != EOF || !feof(a)) return 113;
+    if (fseek(a, LONG_MIN, SEEK_SET) != -1 || !feof(a) ||
+        fseek(a, LONG_MAX, SEEK_SET) != 0 || ftell(a) != LONG_MAX || feof(a) ||
+        fseek(a, 1, SEEK_CUR) != -1 || ftell(a) != LONG_MAX ||
+        fseek(a, 4, SEEK_SET) != 0 || ftell(a) != 4L || fgetc(a) != 0) return 114;
+    if (ftell(b) != 0L || fread(bytes, 1, sizeof bytes, b) != sizeof bytes ||
+        memcmp(bytes, source, sizeof bytes) || fclose(a) || fclose(b)) return 115;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 116;
+}
+
+/* Save and restore the logical cursor across streams of the same test file. */
+static int orb_test_stream_position(const char *path, const char *marker) {
+    const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};
+    if (orb_fs_write(path, strlen(path), source, sizeof source) != ORB_FS_OK) return 117;
+    FILE *a = fopen(path, "rb");
+    FILE *b = fopen(path, "r");
+    if (!a || !b) return 118;
+    fpos_t saved = {17};
+    if (ungetc('Q', a) != 'Q' || fgetpos(a, &saved) != -1 || errno != EINVAL ||
+        saved.orbita_offset != 17 || fgetc(a) != 'Q' || ftell(a) != 0) return 119;
+    unsigned char bytes[sizeof source] = {0};
+    if (!fgets((char *)bytes, sizeof bytes, a) || memcmp(bytes, source, 3) ||
+        ungetc('Z', a) != 'Z' || fgetpos(a, &saved) || ftell(a) != 2) return 120;
+    if (fseek(b, 0, SEEK_END) || fgetc(b) != EOF || !feof(b) ||
+        fsetpos(b, &saved) || feof(b) || ftell(b) != 2 || fgetc(b) != '\n' ||
+        fgetc(a) != 'Z') return 121;
+    const fpos_t invalid = {-1};
+    if (ungetc('T', a) != 'T' || fsetpos(a, &invalid) != -1 ||
+        errno != EINVAL || fgetc(a) != 'T') return 122;
+    errno = EDOM;
+    rewind(a);
+    if (errno != EDOM || ferror(a) || feof(a) ||
+        fread(bytes, 1, sizeof bytes, a) != sizeof bytes ||
+        memcmp(bytes, source, sizeof bytes) || fclose(a) || fclose(b)) return 123;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 124;
+}
+
 #endif

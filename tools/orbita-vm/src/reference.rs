@@ -12,6 +12,8 @@ use std::{
 };
 
 mod boot_log;
+#[cfg(any(windows, test))]
+mod windows_temp;
 
 use self::boot_log::{BootLog, GUI_MARKER};
 
@@ -20,6 +22,7 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const BOOT_LOG_LIMIT: u64 = 2 * MIB;
 const EFI: &str = "target/x86_64-orbita-uefi/release/orbita-kernel.efi";
 const PKG: &str = "target/orbita-pkg.img";
+const QEMU_TEMP: &str = "qemu-temp";
 static SESSION_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Reserves a uniquely owned temporary directory; never reuses an existing one.
@@ -36,13 +39,13 @@ impl Session {
             .as_nanos();
         let id = SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!("orbita-vm-{}-{time:x}-{id:x}", std::process::id()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
         }
-        builder.create(&path)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
@@ -193,9 +196,14 @@ fn build(root: &Path) -> Result<(), String> {
 
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
-fn command(root: &Path, session: &Path, plan: VmPlan, smoke: bool) -> Command {
+fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, smoke: bool) -> Command {
     let mut child = Command::new(executable(root));
-    child.current_dir(session);
+    // The whole directory belongs to Session and is reclaimed after Emulator
+    // has waited for the child. Never sweep the parent's shared TEMP directory.
+    child.current_dir(session)
+        .env("TMP", child_temp)
+        .env("TEMP", child_temp)
+        .env("TMPDIR", child_temp);
     if let Some(data) = env::var_os("QEMU_DATA") {
         child.arg("-L").arg(root.join(data));
     }
@@ -310,6 +318,13 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
     if build_first {
         build(&root)?;
     }
+    let child_temp = temp.0.join(QEMU_TEMP);
+    fs::create_dir(&child_temp)
+        .map_err(|error| format!("could not create QEMU temporary directory: {error}"))?;
+    // Keep Session's canonical path for cleanup; QEMU appends a normal slash.
+    #[cfg(windows)]
+    let child_temp = windows_temp::for_qemu(&child_temp)
+        .map_err(|error| format!("could not prepare Windows QEMU temporary path: {error}"))?;
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
     stage_file(&root.join(EFI), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
@@ -325,7 +340,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
     );
     drop(image);
     {
-        let child = command(&root, &temp.0, plan, smoke)
+        let child = command(&root, &temp.0, &child_temp, plan, smoke)
             .spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
@@ -359,7 +374,8 @@ mod tests {
         let root = env::current_dir().unwrap();
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
-        let c = command(&root, &session, plan, true);
+        let scratch = session.join(QEMU_TEMP);
+        let c = command(&root, &session, &scratch, plan, true);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -374,6 +390,10 @@ mod tests {
             assert!(args.windows(2).any(|w| w == pair));
         }
         assert_eq!(c.get_current_dir(), Some(session.as_path()));
+        for key in ["TMP", "TEMP", "TMPDIR"] {
+            let value = c.get_envs().find_map(|(k,v)| (k == key).then_some(v).flatten());
+            assert_eq!(value, Some(scratch.as_os_str()));
+        }
         let drives: Vec<_> = args
             .windows(2)
             .filter(|w| w[0] == "-drive")
@@ -383,6 +403,22 @@ mod tests {
         assert!(drives.iter().any(|s| s.starts_with("file=disk.img,")));
         assert!(drives.iter().any(|s| s.starts_with("file=packages.img,")));
         assert!(drives.iter().all(|s| !s.contains("with spaces")));
+    }
+
+    #[test]
+    fn dropping_session_reclaims_child_temp_only() {
+        let outer = Session::create().unwrap();
+        let marker = outer.0.join("host-temp-marker");
+        fs::write(&marker, b"leave me alone").unwrap();
+        let path = outer.0.join("inner-session");
+        fs::create_dir(&path).unwrap();
+        let private = Session(path.clone());
+        let scratch = private.0.join(QEMU_TEMP);
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("qemu-test-file"), b"temporary").unwrap();
+        drop(private);
+        assert!(!path.exists());
+        assert_eq!(fs::read(marker).unwrap(), b"leave me alone");
     }
 
     #[cfg(unix)]

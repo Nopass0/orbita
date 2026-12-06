@@ -59,9 +59,15 @@ int64_t orb_fd_open_read(const char *path, size_t path_len);
  * Failed reads do not advance it either. The caller owns the buffer. */
 int64_t orb_fd_read(uint64_t token, void *out, size_t capacity);
 
+/* Move an owned read token by a signed byte delta. Origin 0 is start,
+ * 1 is the descriptor cursor, 2 is EOF. Returns the absolute offset or
+ * a negative orb_fs_status. Failure preserves cursor; errno is untouched.
+ * A kernel without the seek capability returns -ORB_FS_UNSUPPORTED. */
+int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin);
+
 /* Returns zero after closing an owned token, or a negative orb_fs_status.
  * Calling after close fails. All remaining tokens are closed on process exit.
- * These three functions do not change errno or claim POSIX compatibility. */
+ * These functions do not change errno or claim POSIX compatibility. */
 int orb_fd_close(uint64_t token);
 
 /* Application entry implemented by the caller. The returned code is
