@@ -54,6 +54,7 @@ assert "PANIC:" not in log
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
 for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
+               "[app] c-sdk string: C locale collation and length-only transform",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
                "[app] c-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] c-sdk stdio: bounded lines, pushback and unchanged file",
@@ -62,6 +63,7 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk stdio: saved position, rewind and same-file stream",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
+               "[app] cpp-sdk string: C locale collation and length-only transform",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
                "[app] cpp-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] cpp-sdk stdio: bounded lines, pushback and unchanged file",
@@ -72,6 +74,7 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
 print("Verified C and C++ string copy, padding and bounded concatenation in ring 3")
+print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 3")
 print("Verified integer quotient/remainder and live read-only stdio (including lines and pushback) in native C and C++ ring 3")
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
 if argv[2] == "1":
