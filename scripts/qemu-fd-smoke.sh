@@ -54,7 +54,7 @@ assert "PANIC:" not in log
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
-               "[app] c-sdk wchar: ASCII byte and wide strings",
+               "[app] c-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] c-sdk stdlib: shorthand decimal conversions",
                "[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk string: C locale collation and length-only transform",
@@ -68,7 +68,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk stdio: saved position, rewind and same-file stream",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
-               "[app] cpp-sdk wchar: ASCII byte and wide strings",
+               "[app] cpp-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] cpp-sdk stdlib: shorthand decimal conversions",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
                "[app] cpp-sdk string: C locale collation and length-only transform",

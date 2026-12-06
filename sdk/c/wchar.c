@@ -57,3 +57,56 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject) {
     while (s[n] != 0 && !contains(reject, s[n])) ++n;
     return n;
 }
+
+wchar_t *wcschr(const wchar_t *s, wchar_t value) {
+    for (;; ++s) {
+        if (*s == value) return (wchar_t *)s;
+        if (*s == 0) return NULL;
+    }
+}
+
+wchar_t *wcsrchr(const wchar_t *s, wchar_t value) {
+    const wchar_t *last = NULL;
+    for (;; ++s) {
+        if (*s == value) last = s;
+        if (*s == 0) return (wchar_t *)last;
+    }
+}
+
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept) {
+    if (*accept == 0) return NULL;
+    while (*s != 0) {
+        if (contains(accept, *s)) return (wchar_t *)s;
+        ++s;
+    }
+    return NULL;
+}
+
+wchar_t *wcsstr(const wchar_t *s, const wchar_t *needle) {
+    if (*needle == 0) return (wchar_t *)s;
+    while ((s = wcschr(s, *needle)) != NULL) {
+        const wchar_t *hay = s + 1;
+        const wchar_t *sub = needle + 1;
+        while (*sub != 0 && *hay == *sub) {
+            ++hay;
+            ++sub;
+        }
+        if (*sub == 0) return (wchar_t *)s;
+        ++s;
+    }
+    return NULL;
+}
+
+wchar_t *wmemchr(const wchar_t *s, wchar_t value, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (s[i] == value) return (wchar_t *)(s + i);
+    }
+    return NULL;
+}
+
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
