@@ -20,11 +20,13 @@ pub struct FocusedTextTarget {
 /// order. A batch of raw key presses plus a final mouse snapshot cannot supply
 /// this guarantee.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TrustedSurfaceInput {
+pub enum TrustedSurfaceInput<'a> {
     /// Apply a compositor focus decision. An unknown handle clears focus.
     Focus(Option<SurfaceId>),
     /// Enqueue one decoded scalar at this point in the input sequence.
     CommittedText(char),
+    /// Enqueue a complete decoded commit at its exact position in the input sequence.
+    CommittedBatch(&'a str),
 }
 
 impl SurfaceStore {
@@ -76,7 +78,9 @@ impl SurfaceStore {
     ///
     /// Focus events return `Ok(())`; text returns a `TextQueueError` for
     /// rejected scalars. Process events synchronously in source order.
-    /// No raw shortcuts, delayed text or guest-defined focus targets belong here.
+    /// A batch is admitted atomically under the focus at this event; an empty
+    /// commit is a no-op. No raw shortcuts, delayed text or guest-defined
+    /// focus targets belong here.
     ///
     /// ```
     /// # use core::num::NonZeroU64;
@@ -88,13 +92,14 @@ impl SurfaceStore {
     /// store.route_input(TrustedSurfaceInput::CommittedText('я')).unwrap();
     /// assert_eq!(store.pop_focused_text(owner, window), Some('я'));
     /// ```
-    pub fn route_input(&mut self, event: TrustedSurfaceInput) -> Result<(), TextQueueError> {
+    pub fn route_input(&mut self, event: TrustedSurfaceInput<'_>) -> Result<(), TextQueueError> {
         match event {
             TrustedSurfaceInput::Focus(id) => {
                 self.focus(id);
                 Ok(())
             }
             TrustedSurfaceInput::CommittedText(text) => self.queue_focused_text(text),
+            TrustedSurfaceInput::CommittedBatch(text) => self.enqueue_positioned_text(text).map(|_| ()),
         }
     }
 
@@ -119,8 +124,16 @@ impl SurfaceStore {
             self.focus(target);
             focus_changed |= self.focused != before;
         }
+        if !text.is_empty() && focus_changed { return Err(TextQueueError::FocusChanged); }
+        self.enqueue_positioned_text(text)
+    }
+
+    /// Enqueue known-position `text: &str` to the current focus.
+    ///
+    /// Returns its scalar count, zero for empty text, or an error without
+    /// changing the queue. This helper does not resolve ambiguous ordering.
+    fn enqueue_positioned_text(&mut self, text: &str) -> Result<usize, TextQueueError> {
         if text.is_empty() { return Ok(0); }
-        if focus_changed { return Err(TextQueueError::FocusChanged); }
         if self.focused.is_none() { return Err(TextQueueError::NoFocus); }
         self.enqueue_text_batch(text)
     }
@@ -207,6 +220,48 @@ mod tests {
         assert_eq!(store.route_prepared_text(target, &oversize), Err(TextQueueError::Full));
         assert_eq!(store.pop_focused_text(owner, window), Some('я'));
         assert_eq!(store.pop_focused_text(owner, window), None);
+    }
+
+    /// Compositor text commits that have a position keep their full Unicode order.
+    #[test]
+    fn positioned_batches_do_not_cross_focus_decisions() {
+        use TrustedSurfaceInput::{CommittedBatch, CommittedText, Focus};
+        let mut store = SurfaceStore::default();
+        let a = NonZeroU64::new(1).unwrap();
+        let b = NonZeroU64::new(2).unwrap();
+        let first = store.create(a, 1, 1).unwrap();
+        let second = store.create(b, 1, 1).unwrap();
+        assert_eq!(store.route_input(CommittedBatch("")), Ok(()));
+        assert_eq!(store.route_input(CommittedBatch("ready")), Err(TextQueueError::NoFocus));
+        store.route_input(Focus(Some(first))).unwrap();
+        store.route_input(CommittedBatch("xя")).unwrap();
+        assert_eq!(store.pop_focused_text(a, first), Some('x'));
+        store.route_input(Focus(Some(second))).unwrap();
+        store.route_input(CommittedText('!')).unwrap();
+        store.route_input(CommittedBatch("e\u{301}🦀")).unwrap();
+        assert_eq!(store.pop_focused_text(a, first), None);
+        for expected in ['!', 'e', '\u{301}', '🦀'] {
+            assert_eq!(store.pop_focused_text(b, second), Some(expected));
+        }
+        assert_eq!(store.pop_focused_text(b, second), None);
+    }
+
+    /// A rejected positioned commit cannot partially fill or reorder the queue.
+    #[test]
+    fn positioned_batches_reject_partial_commits() {
+        use TrustedSurfaceInput::{CommittedBatch, CommittedText, Focus};
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(1).unwrap();
+        let surface = store.create(owner, 1, 1).unwrap();
+        store.route_input(Focus(Some(surface))).unwrap();
+        store.route_input(CommittedText('я')).unwrap();
+        let long = "x".repeat(super::super::MAX_FOCUSED_TEXT_EVENTS);
+        assert_eq!(store.route_input(CommittedBatch(&long)), Err(TextQueueError::Full));
+        assert_eq!(store.route_input(CommittedBatch("a\nb")), Err(TextQueueError::Control));
+        store.route_input(CommittedBatch("д")).unwrap();
+        assert_eq!(store.pop_focused_text(owner, surface), Some('я'));
+        assert_eq!(store.pop_focused_text(owner, surface), Some('д'));
+        assert_eq!(store.pop_focused_text(owner, surface), None);
     }
 
     #[test]

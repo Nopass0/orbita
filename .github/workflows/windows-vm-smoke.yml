@@ -1,0 +1,76 @@
+name: Windows reference VM smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-vm-smoke.yml'
+      - 'scripts/ci-windows-vm-smoke.ps1'
+      - 'scripts/dm-build.cmd'
+      - 'tools/orbita-vm/**'
+      - 'crates/orbita-build/**'
+      - 'crates/orbita-kernel/**'
+      - 'apps/**'
+      - 'scripts/build-std-app.py'
+      - 'sdk/**'
+      - 'targets/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-vm-smoke.yml'
+      - 'scripts/ci-windows-vm-smoke.ps1'
+      - 'scripts/dm-build.cmd'
+      - 'tools/orbita-vm/**'
+      - 'crates/orbita-build/**'
+      - 'crates/orbita-kernel/**'
+      - 'apps/**'
+      - 'scripts/build-std-app.py'
+      - 'sdk/**'
+      - 'targets/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  reference-vm:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: 'Orbita Windows smoke'
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: 'Orbita Windows smoke'
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src
+          targets: x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Install a SHA-512-pinned QEMU on the disposable runner
+        id: qemu
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'qemu-w64-setup-20260811.exe'
+          $qemuRoot = Join-Path $env:RUNNER_TEMP 'orbita-qemu-11.1.0'
+          $url = 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe'
+          $expected = '5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543'
+          if (Test-Path -LiteralPath $qemuRoot) { throw 'Unexpected existing QEMU destination' }
+          Invoke-WebRequest -Uri $url -OutFile $setup -TimeoutSec 180
+          $actual = (Get-FileHash -Algorithm SHA512 -LiteralPath $setup).Hash
+          if ($actual -ne $expected) { throw 'QEMU installer SHA-512 mismatch' }
+          # The NSIS installer requires /D last, with the destination unquoted.
+          $install = Start-Process -FilePath $setup -ArgumentList "/S /D=$qemuRoot" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "QEMU installer exited $($install.ExitCode)" }
+          "ORBITA_TEST_QEMU_ROOT=$qemuRoot" >> $env:GITHUB_ENV
+      - name: Build via cmd.exe and verify the first software frame
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./scripts/ci-windows-vm-smoke.ps1 -QemuRoot $env:ORBITA_TEST_QEMU_ROOT
