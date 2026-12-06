@@ -110,3 +110,63 @@ int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count) {
     }
     return 0;
 }
+
+wchar_t *wcscpy(wchar_t *dst, const wchar_t *src) {
+    wchar_t *next = dst;
+    while ((*next = *src) != 0) {
+        ++next;
+        ++src;
+    }
+    return dst;
+}
+
+wchar_t *wcsncpy(wchar_t *dst, const wchar_t *src, size_t count) {
+    size_t i = 0;
+    while (i < count && src[i] != 0) {
+        dst[i] = src[i];
+        ++i;
+    }
+    while (i < count) dst[i++] = 0;
+    return dst;
+}
+
+wchar_t *wcscat(wchar_t *dst, const wchar_t *src) {
+    wcscpy(dst + wcslen(dst), src);
+    return dst;
+}
+
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t count) {
+    wchar_t *tail = dst + wcslen(dst);
+    size_t i = 0;
+    while (i < count && src[i] != 0) {
+        tail[i] = src[i];
+        ++i;
+    }
+    tail[i] = 0;
+    return dst;
+}
+
+wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t count) {
+    for (size_t i = 0; i < count; ++i) dst[i] = src[i];
+    return dst;
+}
+
+wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t count) {
+    if (count == 0 || dst == src) return dst;
+    /* Orbita's flat x86-64 addresses have numeric order. Avoid relational
+     * comparison of pointers into distinct arrays and count * sizeof. */
+    if ((uintptr_t)dst < (uintptr_t)src) {
+        for (size_t i = 0; i < count; ++i) dst[i] = src[i];
+    } else {
+        while (count != 0) {
+            --count;
+            dst[count] = src[count];
+        }
+    }
+    return dst;
+}
+
+wchar_t *wmemset(wchar_t *dst, wchar_t value, size_t count) {
+    for (size_t i = 0; i < count; ++i) dst[i] = value;
+    return dst;
+}

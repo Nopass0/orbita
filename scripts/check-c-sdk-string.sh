@@ -96,7 +96,7 @@ done
 
 # Compare wchar.h operations against the same C locale on the host.
 flags=()
-for name in btowc wctob wcslen wcscmp wcsncmp wcsspn wcscspn wcschr wcsrchr wcspbrk wcsstr wmemchr wmemcmp; do
+for name in btowc wctob wcslen wcscmp wcsncmp wcsspn wcscspn wcschr wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy wmemmove wmemset; do
   flags+=("-D${name}=orb_test_${name}")
 done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
