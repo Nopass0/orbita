@@ -224,6 +224,38 @@ mod tests {
     }
 
     #[test]
+    fn layout_comments_do_not_register_controls_or_change_styles() {
+        let tail = r#"<!-- <button data-action="foreign.open"></button> -->"#;
+        let html = alloc::format!("<!-- author -->\n{}{tail}",
+            FILES.html.replace("<header ", "<!-- region --><header "));
+        let design = WindowDesign::compile(Sources { html: &html, ..FILES }, FILES_ACTIONS).unwrap();
+        let stock = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
+        assert_eq!(design.sidebar_width(), stock.sidebar_width());
+        for light in [false, true] {
+            assert_eq!(design.style(light), stock.style(light));
+        }
+        for action in 0..4 {
+            assert_eq!(design.action_region(action), stock.action_region(action));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_comment_without_replacing_the_current_layout() {
+        let mut design = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
+        for html in [
+            alloc::format!("<!-- incomplete {}", FILES.html),
+            alloc::format!("<!-- nested <!-- comment -->{}", FILES.html),
+            alloc::format!("{}<!-- incomplete", FILES.html),
+            FILES.html.replace(r#"nav id="sidebar""#, r#"nav id="sidebar" <!-- invalid -->"#),
+        ] {
+            assert_eq!(design.replace(Sources { html: &html, ..FILES }, FILES_ACTIONS),
+                       Err(DesignError::Markup));
+            assert_eq!(design.sidebar_width(), Some(DEFAULT_SIDEBAR_WIDTH));
+            assert_eq!(design.action_region(1), Some(Region::Sidebar));
+        }
+    }
+
+    #[test]
     fn sidebar_hidden_preserves_style_and_rejects_ambiguous_attributes() {
         let old = r#"nav id="sidebar""#;
         let html = FILES.html.replace(old, r#"nav id="sidebar" hidden"#);

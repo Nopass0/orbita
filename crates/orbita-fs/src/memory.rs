@@ -202,6 +202,14 @@ impl MemoryVolume {
     /// `NoSpace` if growth exceeds the RAM volume or allocation fails.
     /// This guarantee applies to RAM, not the later physical-disk sync.
     pub fn replace_file_path(&mut self, path: &str, contents: &[u8]) -> Result<(), FsError> {
+        self.replace_regular_file(path, contents).map(|_| ())
+    }
+
+    // Share the exact path policy with descriptor create/truncate without
+    // opening a second handle or looking up the resulting path again.
+    pub(crate) fn replace_regular_file(
+        &mut self, path: &str, contents: &[u8],
+    ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child(parent, name)?;
         let old_blocks = if let Some(inode) = existing {
@@ -231,6 +239,48 @@ impl MemoryVolume {
         };
         let node = self.node_mut(inode)?;
         node.data = MemoryNodeData::File(replacement);
+        Self::update_file_blocks(node, block_size);
+        Ok(inode)
+    }
+
+    /// Write at a sequential descriptor's current position in a known inode.
+    ///
+    /// Existing suffix bytes are preserved when a second writer has grown
+    /// the file. A cursor beyond EOF after external truncation is rejected:
+    /// this path does not create gaps. Bounds and allocation are checked
+    /// before replacing any bytes. This is only an in-memory guarantee.
+    pub(crate) fn write_regular_file(
+        &mut self, inode: InodeId, offset: u64, bytes: &[u8],
+    ) -> Result<(), FsError> {
+        let offset = usize::try_from(offset).map_err(|_| FsError::InvalidPath)?;
+        let end = offset.checked_add(bytes.len()).ok_or(FsError::InvalidPath)?;
+        let node = self.node(inode)?;
+        let MemoryNodeData::File(data) = &node.data else {
+            return Err(FsError::IsDirectory);
+        };
+        if offset > data.len() {
+            return Err(FsError::InvalidPath);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let grow = end.saturating_sub(data.len());
+        let block_size = self.geometry.block_size;
+        if grow != 0 {
+            let blocks = (end as u64).div_ceil(u64::from(block_size.0));
+            if blocks.saturating_sub(node.metadata.blocks) > self.build_space_stats().free_blocks {
+                return Err(FsError::NoSpace);
+            }
+        }
+        let node = self.node_mut(inode)?;
+        let MemoryNodeData::File(data) = &mut node.data else {
+            return Err(FsError::IsDirectory);
+        };
+        if grow != 0 {
+            data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
+            data.resize(end, 0);
+        }
+        data[offset..end].copy_from_slice(bytes);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }

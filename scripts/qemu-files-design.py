@@ -137,7 +137,7 @@ try:
         key("backspace")
         record_path(7, "collapsed-backspace")
         (args.output / "files-sidebar-hidden.json").write_text(json.dumps({
-            "same_window": True, "navigation_width": 0, "old_target_cwd": "/home/user",
+            "same_window": True, "navigation_width": 0, "layout_comments_kept": True, "old_target_cwd": "/home/user",
             "backspace_cwd": "/home", "pointer": [x, y], "resolution": [width, height],
         }, indent=2) + "\n")
     elif args.sidebar_width:

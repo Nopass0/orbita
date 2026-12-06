@@ -7,8 +7,22 @@ pub(super) struct Layout {
     pub actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
+/// Skip whitespace and whole comments between tags, never inside attributes.
+/// Returns the remaining slice without allocating or counting comments as actions.
+fn skip_trivia(mut tail: &str) -> Result<&str, DesignError> {
+    loop {
+        tail = tail.trim_start();
+        let Some(comment) = tail.strip_prefix("<!--") else { return Ok(tail) };
+        let (body, rest) = comment.split_once("-->").ok_or(DesignError::Markup)?;
+        if body.contains("--") {
+            return Err(DesignError::Markup);
+        }
+        tail = rest;
+    }
+}
+
 fn strip_tag<'a>(tail: &mut &'a str) -> Result<&'a str, DesignError> {
-    let rest = tail.trim_start().strip_prefix('<').ok_or(DesignError::Markup)?;
+    let rest = skip_trivia(tail)?.strip_prefix('<').ok_or(DesignError::Markup)?;
     let (tag, next) = rest.split_once('>').ok_or(DesignError::Markup)?;
     *tail = next;
     Ok(tag.trim_end_matches(|c: char| c.is_ascii_whitespace()))
@@ -59,7 +73,7 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
                 (2, "/nav", Region::Sidebar)
             }
             r#"main id="content""# => (4, "/main", Region::Content),
-            "/section" if tail.trim().is_empty() => break,
+            "/section" if skip_trivia(tail)?.is_empty() => break,
             _ => return Err(Markup),
         };
         if surfaces & bit != 0 {

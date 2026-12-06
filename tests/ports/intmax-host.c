@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <locale.h>
+#include <wchar.h>
 
 intmax_t orb_test_strtoimax(const char *, char **, int);
 uintmax_t orb_test_strtoumax(const char *, char **, int);
@@ -30,6 +32,76 @@ static void check_parsing(const char *value, int base) {
     error_slot = EDOM;
     assert(orb_test_strtoumax(value, &actual, base) == u &&
            actual == reference && error_slot == errno);
+}
+
+/* Test SDK symbols separately so the expected values really come from host libc. */
+long orb_test_wcstol(const wchar_t *, wchar_t **, int);
+unsigned long orb_test_wcstoul(const wchar_t *, wchar_t **, int);
+long long orb_test_wcstoll(const wchar_t *, wchar_t **, int);
+unsigned long long orb_test_wcstoull(const wchar_t *, wchar_t **, int);
+intmax_t orb_test_wcstoimax(const wchar_t *, wchar_t **, int);
+uintmax_t orb_test_wcstoumax(const wchar_t *, wchar_t **, int);
+
+static void compare_wide(const wchar_t *input, int base) {
+    wchar_t *actual;
+    wchar_t *reference;
+#define CHECK_WIDE(fn, type)                                                               \
+    do {                                                                                  \
+        errno = EDOM;                                                                     \
+        error_slot = EDOM;                                                                \
+        type expected = fn(input, &reference, base);                                      \
+        type got = orb_test_##fn(input, &actual, base);                                   \
+        assert(expected == got && reference == actual && errno == error_slot);            \
+    } while (0)
+    CHECK_WIDE(wcstol, long);
+    CHECK_WIDE(wcstoul, unsigned long);
+    CHECK_WIDE(wcstoll, long long);
+    CHECK_WIDE(wcstoull, unsigned long long);
+    CHECK_WIDE(wcstoimax, intmax_t);
+    CHECK_WIDE(wcstoumax, uintmax_t);
+#undef CHECK_WIDE
+}
+
+static unsigned compare_all_wide(void) {
+    assert(setlocale(LC_ALL, "C"));
+    const wchar_t *inputs[] = {
+        L"", L" \t\v\f\r\n", L"+", L" -x", L"0x?", L"-0778!", L"0XfFz", L"z!",
+        L"+000", L"-1", L"-9223372036854775808!", L"-9223372036854775809!",
+        L"9223372036854775807!", L"9223372036854775808!", L"18446744073709551615!",
+        L"18446744073709551616!", L"-18446744073709551616!", L"ZZZZZZZZZZZZZZZZZZZZZZ?",
+        L"1\u01312", L"\u00a03", L"0x\u0444", L"1\U0001f600"
+    };
+    unsigned tests = 0;
+    for (int base = 0; base <= 36; ++base) {
+        if (base == 1) continue;
+        for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+            compare_wide(inputs[i], base);
+            tests += 6;
+        }
+    }
+
+    uint32_t seed = UINT32_C(0xabc40115);
+    const wchar_t digits[] = L"0123456789abcdefghijklmnopqrstuvwxyz";
+    for (unsigned i = 0; i < 512; ++i) {
+        const int base = 2 + (int)(i % 35);
+        wchar_t input[82];
+        input[0] = L' ';
+        input[1] = i % 2 ? L'-' : L'+';
+        for (unsigned j = 2; j < 81; ++j) {
+            seed = seed * UINT32_C(1664525) + UINT32_C(1013904223);
+            input[j] = digits[(seed >> 16) % (unsigned)base];
+        }
+        input[2 + i % 79] = L'!';
+        input[81] = 0;
+        compare_wide(input, base);
+        tests += 6;
+    }
+    const wchar_t invalid[] = L"23";
+    wchar_t *end;
+    assert(orb_test_wcstoimax(invalid, &end, 1) == 0 && end == invalid && error_slot == EINVAL);
+    error_slot = EDOM;
+    assert(orb_test_wcstoul(L"-1", NULL, 10) == ULONG_MAX && error_slot == EDOM);
+    return tests;
 }
 
 static unsigned compare_shorthand_decimal(void) {
@@ -120,6 +192,7 @@ int main(void) {
             ++quotients;
         }
     }
+    printf("wchar/inttypes: %u wide result, end position and errno comparisons\n", compare_all_wide());
     printf("stdlib shorthand decimal: %u host comparisons plus SDK error checks\n", compare_shorthand_decimal());
     printf("inttypes: %u parsing and %u exact quotient/remainder comparisons\n", cases, quotients);
 }

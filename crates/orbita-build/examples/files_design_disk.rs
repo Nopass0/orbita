@@ -66,7 +66,9 @@ fn main() {
     assert!(args.next().is_none(), "unexpected argument");
     let [hidden, invalid] = variants();
     let wider = LAYOUT.replace(r#"<nav id="sidebar">"#, "<nav id=\"sidebar\"\n    data-width=\"270\"   >");
-    let collapsed = LAYOUT.replace(r#"<nav id="sidebar">"#, r#"<nav id="sidebar" hidden>"#);
+    let collapsed = LAYOUT.replace(r#"<nav id="sidebar">"#,
+        "<!-- hide navigation -->\n  <nav id=\"sidebar\" hidden>");
+    let collapsed = format!("<!-- Files layout -->\n{collapsed}<!-- end layout -->\n");
     assert_ne!(wider, LAYOUT);
     assert_ne!(collapsed, LAYOUT);
     if mode == "seed" {
