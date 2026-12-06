@@ -5,6 +5,9 @@
 
 /* Partial ISO C header for the Orbita freestanding toolchain. */
 typedef __WINT_TYPE__ wint_t;
+/* Orbita-specific state representation. Initialize with {0} (C) or {}
+ * (C++). No partial character is retained in the ASCII C locale. */
+typedef struct __orbita_mbstate { unsigned int __orbita_state; } mbstate_t;
 #define WEOF ((wint_t)-1)
 
 #ifdef __cplusplus
@@ -16,6 +19,19 @@ extern "C" {
  * wide values not representable as one byte, returning EOF in that case. */
 wint_t btowc(int byte);
 int wctob(wint_t value);
+
+/* Restartable single-character conversions in the fixed ASCII C locale.
+ * mbsinit accepts NULL and zero-initialized state. The conversions do not
+ * retain pending bytes and accept NULL state without mutable global state.
+ * mbrtowc/mbrlen return 0 on NUL, 1 on other ASCII, (size_t)-2 for
+ * zero available bytes, and (size_t)-1 with EILSEQ on invalid input.
+ * NULL src overrides count and resets without writing dst.
+ * wcrtomb writes one byte on success; NULL dst resets, ignoring value.
+ * Successful and incomplete calls preserve errno. */
+int mbsinit(const mbstate_t *state);
+size_t mbrlen(const char *src, size_t count, mbstate_t *state);
+size_t mbrtowc(wchar_t *dst, const char *src, size_t count, mbstate_t *state);
+size_t wcrtomb(char *dst, wchar_t value, mbstate_t *state);
 
 /* Parse fixed C-locale integers from wide code units. Base is 0 or 2..36.
  * Non-ASCII is not treated as a digit or space. end receives the first

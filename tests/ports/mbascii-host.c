@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <errno.h>
+#include <wchar.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +12,55 @@ int orb_test_wctomb(char *, wchar_t);
 size_t orb_test_mbstowcs(wchar_t *, const char *, size_t);
 size_t orb_test_wcstombs(char *, const wchar_t *, size_t);
 
+/* Do not alias the host mbstate_t to the SDK type. */
+struct __orbita_mbstate { unsigned int __orbita_state; };
+int orb_test_mbsinit(const struct __orbita_mbstate *);
+size_t orb_test_mbrtowc(wchar_t *, const char *, size_t, struct __orbita_mbstate *);
+size_t orb_test_mbrlen(const char *, size_t, struct __orbita_mbstate *);
+size_t orb_test_wcrtomb(char *, wchar_t, struct __orbita_mbstate *);
+int *orb_errno_location(void);
+
+static size_t restartable(void) {
+    struct __orbita_mbstate o = {0};
+    mbstate_t h = {0};
+    size_t cases = 0;
+    assert(orb_test_mbsinit(&o) && orb_test_mbsinit(NULL));
+    for (unsigned b = 0; b < 256; ++b) {
+        char src = (char)b;
+        for (size_t n = 0; n < 2; ++n) {
+            wchar_t a = L'#', z = a;
+            *orb_errno_location() = errno = EDOM;
+            assert(orb_test_mbrtowc(&a, &src, n, &o) == mbrtowc(&z, &src, n, &h));
+            assert(a == z && *orb_errno_location() == errno);
+            h = (mbstate_t){0};
+            *orb_errno_location() = errno = EDOM;
+            assert(orb_test_mbrlen(&src, n, &o) == mbrlen(&src, n, &h));
+            assert(*orb_errno_location() == errno);
+            h = (mbstate_t){0};
+            assert(orb_test_mbsinit(&o));
+            cases += 2;
+        }
+    }
+    for (int i = -1; i < 1024; ++i) {
+        char a = '#', z = a;
+        *orb_errno_location() = errno = EDOM;
+        assert(orb_test_wcrtomb(&a, (wchar_t)i, &o) == wcrtomb(&z, (wchar_t)i, &h));
+        assert(a == z && *orb_errno_location() == errno);
+        h = (mbstate_t){0};
+        assert(orb_test_mbsinit(&o));
+        ++cases;
+    }
+    wchar_t guarded = L'#';
+    assert(orb_test_mbrtowc(&guarded, NULL, 0, NULL) == 0 && guarded == L'#');
+    assert(orb_test_mbrlen(NULL, 0, NULL) == 0);
+    assert(orb_test_wcrtomb(NULL, (wchar_t)-1, NULL) == 1);
+    printf("wchar ASCII restartable: %zu host comparisons and exact output/errno guards\n", cases);
+    return cases;
+}
+
 int main(void) {
     assert(setlocale(LC_CTYPE, "C") != NULL);
+    assert(restartable() == 2049);
     size_t cases = 0;
     for (unsigned b = 0; b != 256; ++b) {
         char src[] = { (char)b, 0 };
