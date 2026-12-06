@@ -14,6 +14,15 @@ pub struct FocusedTextTarget {
     revision: u64,
 }
 
+/// Failure of a trusted read prepared during a specific focus period.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreparedTextDeliveryError<E> {
+    /// Focus no longer matches the captured period; nothing was staged.
+    FocusChanged,
+    /// The receiver rejected the entire prefix; queued text was preserved.
+    Receiver(E),
+}
+
 /// An already-resolved compositor action, not a message supplied by a guest.
 ///
 /// The producer resolves shortcuts and inserts focus changes in their original
@@ -72,6 +81,50 @@ impl SurfaceStore {
             return Err(TextQueueError::FocusChanged);
         }
         self.enqueue_text_batch(text)
+    }
+
+    /// Deliver the next FIFO text for a previously captured focus period.
+    ///
+    /// Capture `target` in this store *before* deferring the read. Changed
+    /// focus rejects it without calling `deliver` or writing to the
+    /// kernel-owned `scratch`. On current focus, this reads the next complete
+    /// UTF-8 prefix that fits at delivery time; it is not a snapshot of the
+    /// queue at capture time. An empty queue or short buffer returns zero.
+    ///
+    /// The trusted caller orders read completions and submits each once.
+    /// The receiver accepts the entire prefix or returns an error; on error
+    /// the queue is intact, although `scratch` may contain staged bytes.
+    /// No guest pointers, syscall, or keyboard routing are provided.
+    ///
+    /// ```
+    /// # use core::num::NonZeroU64;
+    /// # use orbita_desktop::sdk_surfaces::{PreparedTextDeliveryError, SurfaceStore};
+    /// let mut store = SurfaceStore::default();
+    /// let id = store.create(NonZeroU64::new(1).unwrap(), 1, 1).unwrap();
+    /// store.focus(Some(id));
+    /// let old = store.focused_text_target().unwrap();
+    /// store.focus(None);
+    /// store.focus(Some(id));
+    /// let current = store.focused_text_target().unwrap();
+    /// store.route_prepared_text(current, "я").unwrap();
+    /// let mut scratch = [0; 2];
+    /// assert_eq!(
+    ///     store.try_deliver_prepared_text_utf8(old, &mut scratch, |_| Ok::<(), ()>(())),
+    ///     Err(PreparedTextDeliveryError::FocusChanged)
+    /// );
+    /// assert_eq!(store.try_deliver_prepared_text_utf8(current, &mut scratch, |_| Ok::<(), ()>(())), Ok(2));
+    /// assert_eq!(&scratch, "я".as_bytes());
+    /// ```
+    pub fn try_deliver_prepared_text_utf8<E>(
+        &mut self, target: FocusedTextTarget, scratch: &mut [u8],
+        deliver: impl FnOnce(&[u8]) -> Result<(), E>,
+    ) -> Result<usize, PreparedTextDeliveryError<E>> {
+        if self.focused_text_target() != Some(target) {
+            return Err(PreparedTextDeliveryError::FocusChanged);
+        }
+        self.text
+            .try_deliver_utf8(scratch, deliver)
+            .map_err(PreparedTextDeliveryError::Receiver)
     }
 
     /// Apply one `event: TrustedSurfaceInput` from the ordered compositor path.
@@ -160,6 +213,71 @@ impl SurfaceStore {
 mod tests {
     use super::*;
     use core::num::NonZeroU64;
+
+    /// A normal application switch invalidates a prepared read, even on return.
+    #[test]
+    fn prepared_read_only_delivers_in_its_original_focus_period() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(1).unwrap();
+        let first = store.create(owner, 1, 1).unwrap();
+        let peer = store.create(owner, 1, 1).unwrap();
+        store.focus(Some(first));
+        let prior = store.focused_text_target().unwrap();
+        store.focus(Some(peer));
+        store.focus(Some(first));
+        let now = store.focused_text_target().unwrap();
+        store.route_prepared_text(now, "я🦀").unwrap();
+        let mut scratch = [0xff; 4];
+        assert_eq!(
+            store.try_deliver_prepared_text_utf8(prior, &mut scratch, |_| -> Result<(), ()> {
+                panic!("stale receiver called")
+            }),
+            Err(PreparedTextDeliveryError::FocusChanged)
+        );
+        assert_eq!(scratch, [0xff; 4]);
+        assert_eq!(
+            store.try_deliver_prepared_text_utf8(now, &mut scratch, |bytes| {
+                assert_eq!(bytes, "я".as_bytes());
+                Ok::<(), ()>(())
+            }),
+            Ok(2)
+        );
+        assert_eq!(store.pop_focused_text(owner, first), Some('🦀'));
+    }
+
+    /// Rejecting a delivery or offering a short buffer does not pop the FIFO.
+    #[test]
+    fn prepared_read_retries_original_utf8_in_fifo_order() {
+        let mut store = SurfaceStore::default();
+        let owner = NonZeroU64::new(2).unwrap();
+        let window = store.create(owner, 1, 1).unwrap();
+        store.focus(Some(window));
+        let target = store.focused_text_target().unwrap();
+        store.route_prepared_text(target, "🦀я").unwrap();
+        store.focus(Some(window));
+        let mut scratch = [0; 8];
+        assert_eq!(
+            store.try_deliver_prepared_text_utf8(target, &mut scratch, |bytes| {
+                assert_eq!(bytes, "🦀я".as_bytes());
+                Err("try again")
+            }),
+            Err(PreparedTextDeliveryError::Receiver("try again"))
+        );
+        assert_eq!(
+            store.try_deliver_prepared_text_utf8(target, &mut scratch[..3], |_| -> Result<(), ()> {
+                panic!("split scalar")
+            }),
+            Ok(0)
+        );
+        assert_eq!(
+            store.try_deliver_prepared_text_utf8(target, &mut scratch, |bytes| {
+                assert_eq!(bytes, "🦀я".as_bytes());
+                Ok::<(), ()>(())
+            }),
+            Ok(6)
+        );
+        assert_eq!(store.pop_focused_text(owner, window), None);
+    }
 
     /// Refocusing the same handle is stable; leaving it and returning is not.
     #[test]

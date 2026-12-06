@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,37 @@ static unsigned compare_copy_concat(void) {
 }
 static int sign(int n) { return (n > 0) - (n < 0); }
 
+int orb_test_strcoll(const char *, const char *);
+size_t orb_test_strxfrm(char *, const char *, size_t);
+
+static unsigned compare_collation(void) {
+    unsigned cases = 0;
+    if (!setlocale(LC_COLLATE, "C")) abort();
+    for (unsigned x = 0; x <= 255; ++x) {
+        const char a[] = {(char)x, 'b', 0};
+        for (unsigned y = 0; y <= 255; ++y) {
+            const char b[] = {(char)y, 'a', 0};
+            if (sign(orb_test_strcoll(a,b)) != sign(strcoll(a,b))) abort();
+            ++cases;
+        }
+        const size_t length = strxfrm(NULL, a, 0);
+        if (orb_test_strxfrm(NULL, a, 0) != length) abort();
+        for (size_t cap = 0; cap <= 4; ++cap) {
+            char got[8], expected[8];
+            memset(got, '#', sizeof got);
+            memset(expected, '#', sizeof expected);
+            if (orb_test_strxfrm(got+1, a, cap) != length ||
+                strxfrm(expected+1, a, cap) != length) abort();
+            if (length < cap) {
+                if (memcmp(got+1, expected+1, length+1) || got[length+2] != '#') abort();
+            } else if (memcmp(got, "########", sizeof got)) abort();
+            if (got[0] != '#' || got[5] != '#') abort();
+            ++cases;
+        }
+    }
+    return cases;
+}
+
 int main(void) {
     unsigned char a[512], b[512], seed[512];
     char txt[257];
@@ -120,5 +152,6 @@ int main(void) {
         }
     }
     printf("%u byte searches, %u string pairs, %u bounded comparisons\n", searches, pairs, bounded);
+    printf("%u C-locale collation and transform checks\n", compare_collation());
     printf("%u copy/concat checks, including exact source bounds and destination guards\n", compare_copy_concat());
 }

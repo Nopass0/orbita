@@ -162,3 +162,16 @@ char *strncat(char *dst, const char *src, size_t count) {
     out[i] = '\0';
     return dst;
 }
+
+/* The freestanding SDK uses the C locale, whose collation is byte order. */
+int strcoll(const char *left, const char *right) {
+    return strcmp(left, right);
+}
+
+size_t strxfrm(char *dst, const char *src, size_t count) {
+    const size_t length = strlen(src);
+    /* When the key cannot fit, C11 makes the output unspecified. Leave it
+     * untouched. This also permits a null destination for a zero-size query. */
+    if (length < count) memcpy(dst, src, length + 1);
+    return length;
+}

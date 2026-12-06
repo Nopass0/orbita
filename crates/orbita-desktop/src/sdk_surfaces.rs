@@ -6,7 +6,7 @@
 mod input;
 mod text_inbox;
 
-pub use self::input::{FocusedTextTarget, TrustedSurfaceInput};
+pub use self::input::{FocusedTextTarget, PreparedTextDeliveryError, TrustedSurfaceInput};
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
