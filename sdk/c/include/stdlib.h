@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 
+/* Orbita's sole, stateless C locale encodes each character as one byte. */
+#define MB_CUR_MAX ((size_t)1)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -29,6 +32,24 @@ unsigned long long strtoull(const char *input, char **end, int base);
 int atoi(const char *input);
 long atol(const char *input);
 long long atoll(const char *input);
+
+/* Stateless ASCII in the fixed C locale. NULL src queries shift-state
+ * dependence and returns 0. Otherwise return 0 for NUL, 1 for printable
+ * or control ASCII, and -1 if no byte is available or it is invalid.
+ * mbtowc writes the result only on success and when dst is non-NULL. */
+int mblen(const char *src, size_t count);
+int mbtowc(wchar_t *dst, const char *src, size_t count);
+/* NULL dst returns 0 (no shift state). Otherwise write one byte including
+ * NUL; return 1 on success or -1 without writing for an invalid value. */
+int wctomb(char *dst, wchar_t value);
+
+/* Convert a readable terminated sequence into a non-overlapping dst.
+ * count limits destination elements (wide) or bytes (narrow), including NUL.
+ * A NULL dst measures the required length without the terminator and ignores
+ * count. For non-NULL dst, zero count neither reads nor writes. Return the
+ * number converted excluding NUL, or (size_t)-1 on invalid input. */
+size_t mbstowcs(wchar_t *dst, const char *src, size_t count);
+size_t wcstombs(char *dst, const wchar_t *src, size_t count);
 
 /* Absolute value of a signed integer. The minimum value of each type is
  * outside the contract because its positive counterpart is unrepresentable. */
