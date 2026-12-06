@@ -17,11 +17,13 @@ with the same link isolation. It does not exercise a TCP exchange.
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -210,6 +212,7 @@ def run(args):
     args.out.mkdir(parents=True, exist_ok=False)
     deadline = time.monotonic() + args.timeout
     guests = {}
+    scratch = tempfile.TemporaryDirectory(prefix=".qemu-", dir=args.out.resolve())
     try:
         left, right = socket.socketpair()
         with left, right:
@@ -221,11 +224,15 @@ def run(args):
                 fd = endpoint.fileno()
                 command = qemu_command(args.qemu, args.ovmf_code, vars_copy,
                                        disk, serial, role, fd, args.qemu_data, boot_only=boot_only)
-                # Disk writes go to QEMU's disposable overlay, not the input.
+                # Keep any transient overlay in this run's own output tree.
+                # Only the child sees the override, and each role gets its own.
+                child_tmp = Path(scratch.name) / role
+                child_tmp.mkdir()
+                env = dict(os.environ, TMPDIR=str(child_tmp), TEMP=str(child_tmp), TMP=str(child_tmp))
                 with (args.out / f"{role}.qemu").open("xb") as diag:
                     proc = subprocess.Popen(command, pass_fds=(fd,),
                                             stdin=subprocess.DEVNULL,
-                                            stdout=diag, stderr=diag)
+                                            stdout=diag, stderr=diag, env=env)
                 guests[role] = (proc, serial)
 
         while time.monotonic() < deadline:
@@ -250,6 +257,7 @@ def run(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        scratch.cleanup()
         if before is not None:
             verify_unchanged(before, sources, args.out / "input-integrity.json")
 
@@ -264,6 +272,7 @@ def run(args):
     if boot_only:
         result = {"mode": "desktop-boot-only", "tcp_exercised": False,
                   "input_integrity_verified": before is not None,
+                  "temporary_dir_removed": not Path(scratch.name).exists(),
                   "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC}}
         with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
             json.dump(result, report, indent=2)

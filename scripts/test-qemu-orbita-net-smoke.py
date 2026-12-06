@@ -106,7 +106,7 @@ class BootOnlyTest(unittest.TestCase):
 
 
 class BootEvidenceTest(unittest.TestCase):
-    def exercise(self, verify, change, *, late_fault=False):
+    def exercise(self, verify, change, *, late_fault=False, launch_failure=False):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             args = SimpleNamespace(boot_only=True, server_disk=root / "server.img",
@@ -116,6 +116,7 @@ class BootEvidenceTest(unittest.TestCase):
             for f in (args.server_disk, args.client_disk, args.ovmf_code, args.ovmf_vars):
                 f.write_bytes(b"test image")
             events = []
+            tmp_by_role = {}
             class Guest:
                 def __init__(self, role):
                     self.role = role
@@ -130,19 +131,36 @@ class BootEvidenceTest(unittest.TestCase):
                     if late_fault and self.role == "client":
                         with (args.out / "client.serial").open("a") as log:
                             log.write("PANIC: late guest fault after first frame\n")
+                    self_tmp = tmp_by_role[self.role]
+                    assert (self_tmp / "overlay").is_file()
                     events.append(("waited", self.role))
                     assert not (args.out / "boot-evidence.json").exists()
 
             def launch(command, **kwargs):
                 serial = Path(command[command.index("-serial") + 1].removeprefix("file:"))
                 role = serial.stem
+                env = kwargs["env"]
+                tmp = Path(env["TMPDIR"])
+                self.assertEqual(env["TEMP"], str(tmp))
+                self.assertEqual(env["TMP"], str(tmp))
+                self.assertEqual(tmp.parent.parent, args.out.resolve())
+                self.assertEqual(tmp.name, role)
+                self.assertTrue(tmp.is_dir())
+                tmp_by_role[role] = tmp
+                (tmp / "overlay").write_bytes(b"disposable")
+                if launch_failure and role == "client":
+                    raise OSError("could not start the second guest")
                 mac = SMOKE["SERVER_MAC"] if role == "server" else SMOKE["CLIENT_MAC"]
                 serial.write_text(f'{SMOKE["BOOT"]}\nOrbita OS: e1000 up at 00:07.0 '
                                   f'mac={mac} link=true\n{SMOKE["GUI"]}\n')
                 return Guest(role)
 
             with patch.object(SMOKE["subprocess"], "Popen", side_effect=launch):
-                if change:
+                if launch_failure:
+                    with self.assertRaisesRegex(OSError, "second guest"):
+                        SMOKE["run"](args)
+                    self.assertFalse((args.out / "boot-evidence.json").exists())
+                elif change:
                     with self.assertRaisesRegex(RuntimeError, "input changed.*client disk"):
                         SMOKE["run"](args)
                     self.assertFalse((args.out / "boot-evidence.json").exists())
@@ -156,9 +174,15 @@ class BootEvidenceTest(unittest.TestCase):
                     proof = json.loads((args.out / "boot-evidence.json").read_text())
                     self.assertEqual(proof["input_integrity_verified"], verify)
                     self.assertFalse(proof["tcp_exercised"])
+                    self.assertTrue(proof["temporary_dir_removed"])
                     self.assertEqual((args.out / "input-integrity.json").exists(), verify)
-            self.assertEqual(events, [("terminated", "server"), ("terminated", "client"),
-                                      ("waited", "server"), ("waited", "client")])
+            self.assertNotEqual(tmp_by_role["server"], tmp_by_role["client"])
+            self.assertTrue(all(not p.parent.exists() for p in tmp_by_role.values()))
+            if launch_failure:
+                self.assertEqual(events, [("terminated", "server"), ("waited", "server")])
+            else:
+                self.assertEqual(events, [("terminated", "server"), ("terminated", "client"),
+                                          ("waited", "server"), ("waited", "client")])
 
     def test_success_is_written_after_reaping_and_optional_integrity_check(self):
         for verify in (False, True):
@@ -167,6 +191,9 @@ class BootEvidenceTest(unittest.TestCase):
 
     def test_changed_input_never_produces_boot_success_report(self):
         self.exercise(verify=True, change=True)
+
+    def test_second_launch_failure_reaps_first_then_removes_both_temp_dirs(self):
+        self.exercise(verify=True, change=False, launch_failure=True)
 
     def test_late_fault_after_first_frame_is_not_reported_as_success(self):
         self.exercise(verify=True, change=False, late_fault=True)
