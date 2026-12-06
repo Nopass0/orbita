@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Real keyboard/pointer and disk assertions for live Files design editing.
 set -euo pipefail
-if [[ $# != 5 && ($# != 6 || "$6" != --sidebar-width) ]]; then
-    echo "Usage: bash scripts/qemu-files-design.sh ESP PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR [--sidebar-width]" >&2
+if [[ $# != 5 && ($# != 6 || ( "$6" != --sidebar-width && "$6" != --sidebar-hidden )) ]]; then
+    echo "Usage: bash scripts/qemu-files-design.sh ESP PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR [--sidebar-width|--sidebar-hidden]" >&2
     exit 2
 fi
 esp="$(realpath "$1")"; pkg="$(realpath "$2")"
@@ -25,7 +25,7 @@ sha256sum "$esp/EFI/BOOT/BOOTX64.EFI" "$pkg" "$code" "$vars" > "$out/sources.sha
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 args=()
-if [[ $# == 6 ]]; then args+=("--sidebar-width"); fi
+if [[ $# == 6 ]]; then args+=("$6"); fi
 timeout 780 python3 -u "$repo/scripts/qemu-files-design.py" \
   --output "$out" --disk "$disk" --verifier "$verifier" "${args[@]}" \
   --qemu "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 4 -device virtio-tablet-pci \

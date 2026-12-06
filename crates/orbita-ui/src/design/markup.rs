@@ -41,17 +41,21 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
                 if !attributes.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
                     return Err(Markup);
                 }
-                let value = attributes.trim_start_matches(|c: char| c.is_ascii_whitespace())
-                    .strip_prefix(r#"data-width=""#)
-                    .and_then(|rest| rest.strip_suffix('"')).ok_or(Markup)?;
-                if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(Markup);
-                }
-                let width = value.parse::<u16>().map_err(|_| Markup)?;
-                if !(160..=280).contains(&width) {
-                    return Err(Markup);
-                }
-                sidebar_width = Some(width);
+                let attributes = attributes.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                sidebar_width = Some(if attributes == "hidden" {
+                    0
+                } else {
+                    let value = attributes.strip_prefix(r#"data-width=""#)
+                        .and_then(|rest| rest.strip_suffix('"')).ok_or(Markup)?;
+                    if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(Markup);
+                    }
+                    let width = value.parse::<u16>().map_err(|_| Markup)?;
+                    if !(160..=280).contains(&width) {
+                        return Err(Markup);
+                    }
+                    width
+                });
                 (2, "/nav", Region::Sidebar)
             }
             r#"main id="content""# => (4, "/main", Region::Content),

@@ -12,7 +12,9 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--disk", type=Path, required=True)
 parser.add_argument("--verifier", type=Path, required=True)
-parser.add_argument("--sidebar-width", action="store_true", help="verify geometry and expanded mouse target")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--sidebar-hidden", action="store_true", help="verify a collapsed sidebar and surviving keyboard navigation")
+mode.add_argument("--sidebar-width", action="store_true", help="verify geometry and expanded mouse target")
 parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
@@ -124,7 +126,21 @@ try:
     def title(image):
         return crop(image, 500, 237, 600, 264)
 
-    if args.sidebar_width:
+    if args.sidebar_hidden:
+        apply_template(5)
+        collapsed = shot("files-sidebar-collapsed")
+        assert changed(crop(baseline, 490, 622, 650, 657),
+                       crop(collapsed, 490, 622, 650, 657)) > 500, "navigation did not repaint"
+        assert changed(title(baseline), title(collapsed)) == 0, "Files title moved or lost focus"
+        click(x, y)
+        record_path(6, "collapsed-click")
+        key("backspace")
+        record_path(7, "collapsed-backspace")
+        (args.output / "files-sidebar-hidden.json").write_text(json.dumps({
+            "same_window": True, "navigation_width": 0, "old_target_cwd": "/home/user",
+            "backspace_cwd": "/home", "pointer": [x, y], "resolution": [width, height],
+        }, indent=2) + "\n")
+    elif args.sidebar_width:
         # Beyond the old sidebar (x ends at 682) but inside the new button.
         x = 716
         click(x, y)

@@ -116,8 +116,8 @@ impl WindowDesign {
     }
 
     /// Returns the validated preferred navigation width in logical pixels.
-    /// Returns `None` for layouts without navigation. The renderer may reserve
-    /// space for the content on a window narrower than the preferred split.
+    /// Returns `None` for absent navigation and `Some(0)` for explicitly
+    /// hidden navigation. The renderer may reserve space for content.
     pub fn sidebar_width(&self) -> Option<u16> {
         self.sidebar_width
     }
@@ -221,6 +221,25 @@ mod tests {
                 Some(DesignError::Markup)
             );
         }
+    }
+
+    #[test]
+    fn sidebar_hidden_preserves_style_and_rejects_ambiguous_attributes() {
+        let old = r#"nav id="sidebar""#;
+        let html = FILES.html.replace(old, r#"nav id="sidebar" hidden"#);
+        let mut design = WindowDesign::compile(Sources { html: &html, ..FILES }, FILES_ACTIONS).unwrap();
+        assert_eq!(design.sidebar_width(), Some(0));
+        for light in [false, true] {
+            assert_eq!(design.style(light).sidebar, Some(Material::Glass));
+        }
+        for nav in [r#"nav id="sidebar" hidden hidden"#, r#"nav id="sidebar" hidden data-width="200""#,
+                    r#"nav id="sidebar" hidden="false""#] {
+            let html = FILES.html.replace(old, nav);
+            assert_eq!(design.replace(Sources { html: &html, ..FILES }, FILES_ACTIONS), Err(DesignError::Markup));
+            assert_eq!(design.sidebar_width(), Some(0));
+        }
+        design.replace(FILES, FILES_ACTIONS).unwrap();
+        assert_eq!(design.sidebar_width(), Some(DEFAULT_SIDEBAR_WIDTH));
     }
 
     #[test]

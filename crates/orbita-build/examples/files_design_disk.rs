@@ -61,18 +61,20 @@ fn expected_snapshot(html: &str) -> Vec<u8> {
 /// Seed only clipboard fixture files, or verify a read-only disk view.
 fn main() {
     let mut args = env::args().skip(1);
-    let mode = args.next().expect("seed, hidden, rejected, restored, width-before or width-after");
+    let mode = args.next().expect("seed or a verifier mode");
     let disk = args.next().expect("disposable disk path");
     assert!(args.next().is_none(), "unexpected argument");
     let [hidden, invalid] = variants();
     let wider = LAYOUT.replace(r#"<nav id="sidebar">"#, "<nav id=\"sidebar\"\n    data-width=\"270\"   >");
+    let collapsed = LAYOUT.replace(r#"<nav id="sidebar">"#, r#"<nav id="sidebar" hidden>"#);
     assert_ne!(wider, LAYOUT);
+    assert_ne!(collapsed, LAYOUT);
     if mode == "seed" {
         let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
         image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
         OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
         let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str())] {
+        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str()), ("z5", collapsed.as_str())] {
             assert!(fs.write_file(&mut image, &format!("/home/user/{name}"), html.as_bytes()));
         }
         image.0.sync_all().unwrap();
@@ -91,6 +93,8 @@ fn main() {
         "rejected" => (hidden.as_str(), "/home/user/up2", "/home/user"),
         "restored" => (LAYOUT, "/home/up3", "/home"),
         "width-after" => (wider.as_str(), "/home/up5", "/home"),
+        "collapsed-click" => (collapsed.as_str(), "/home/user/up6", "/home/user"),
+        "collapsed-backspace" => (collapsed.as_str(), "/home/up7", "/home"),
         _ => panic!("unknown verifier mode: {mode}"),
     };
     assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_snapshot(html));

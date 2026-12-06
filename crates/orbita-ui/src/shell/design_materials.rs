@@ -274,14 +274,14 @@ pub(super) fn paint(ui: &mut Ui, bounds: Rect, radius: f32, style: WindowStyle,
     if let Some(shadow) = shadow {
         ui.p.shadow(bounds, radius, shadow);
     }
-    if style.sidebar.is_none() && style.titlebar == style.content {
+    if (style.sidebar.is_none() || sidebar_width == 0) && style.titlebar == style.content {
         material(ui, bounds, Radii::all(radius), style.content);
         return;
     }
     let (bar, body) = bounds.split_top(super::WINDOW_BAR_H);
     material(ui, bar, Radii { tl: radius, tr: radius, bl: 0.0, br: 0.0 }, style.titlebar);
-    if let Some(sidebar) = style.sidebar {
-        let (nav, content) = split_sidebar(body, sidebar_width);
+    let (nav, content) = split_sidebar(body, sidebar_width);
+    if let Some(sidebar) = style.sidebar.filter(|_| !nav.is_empty()) {
         material(ui, nav, Radii { tl: 0.0, tr: 0.0, bl: radius, br: 0.0 }, sidebar);
         material(ui, content, Radii { tl: 0.0, tr: 0.0, bl: 0.0, br: radius }, style.content);
     } else {
@@ -447,6 +447,7 @@ mod tests {
         for (window, preferred, sidebar, content) in [
             (860.0, 212, 212.0, 648.0), (860.0, 270, 270.0, 590.0),
             (360.0, 270, 200.0, 160.0), (125.0, 270, 0.0, 125.0),
+            (860.0, 0, 0.0, 860.0),
         ] {
             let (left, right) = split_sidebar(Rect::new(40.0, 55.0, window, 500.0), preferred);
             assert_eq!((left.w, right.w, right.x), (sidebar, content, 40.0 + sidebar));
