@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
+#include "../intmax-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -70,6 +71,9 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
+    if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
 
     static const char sort_ok[] = "cpp-sdk stdlib: generic sort and binary search";
     if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;

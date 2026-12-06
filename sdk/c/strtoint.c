@@ -1,6 +1,10 @@
 #include "stdlib.h"
 #include "errno.h"
 #include <limits.h>
+#include <inttypes.h>
+
+/* The digit accumulator is shared by all narrow C-locale parsers. */
+_Static_assert(UINTMAX_MAX == ULLONG_MAX, "intmax parser requires a full-width accumulator");
 
 typedef unsigned long long Magnitude;
 
@@ -78,3 +82,6 @@ SIGNED_CONVERSION(strtol, long, LONG_MIN, LONG_MAX)
 UNSIGNED_CONVERSION(strtoul, unsigned long, ULONG_MAX)
 SIGNED_CONVERSION(strtoll, long long, LLONG_MIN, LLONG_MAX)
 UNSIGNED_CONVERSION(strtoull, unsigned long long, ULLONG_MAX)
+
+SIGNED_CONVERSION(strtoimax, intmax_t, INTMAX_MIN, INTMAX_MAX)
+UNSIGNED_CONVERSION(strtoumax, uintmax_t, UINTMAX_MAX)
