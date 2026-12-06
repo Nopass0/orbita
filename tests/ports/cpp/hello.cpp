@@ -68,6 +68,8 @@ extern "C" int orb_app_main(void) {
     if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
     static const char restartable_ok[] = "cpp-sdk wchar: restartable ASCII conversion";
     if (!restartable_probe() || orb_stdout_ascii(restartable_ok, sizeof restartable_ok - 1) != 0) return 83;
+    static const char restartable_strings_ok[] = "cpp-sdk wchar: restartable ASCII strings";
+    if (!restartable_strings_probe() || orb_stdout_ascii(restartable_strings_ok, sizeof restartable_strings_ok - 1) != 0) return 84;
     static const char wchar_ok[] = "cpp-sdk wchar: ASCII byte, wide strings and bounded searches";
     if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
     static const char wchar_write_ok[] = "cpp-sdk wchar: guarded copy, concat and overlap";

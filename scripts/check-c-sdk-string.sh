@@ -81,7 +81,7 @@ done
 
 # Compare fixed C-locale wide conversions without interposing host symbols.
 flags=()
-for name in mblen mbtowc wctomb mbstowcs wcstombs mbsinit mbrtowc mbrlen wcrtomb; do
+for name in mblen mbtowc wctomb mbstowcs wcstombs mbsinit mbrtowc mbrlen wcrtomb mbsrtowcs wcsrtombs; do
   flags+=("-D${name}=orb_test_${name}")
 done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
