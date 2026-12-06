@@ -29,6 +29,9 @@ fn run_fixture() -> i32 {
     } else {
         let duplicate = orbita_sdk::abi::call(0x1003, record.as_ptr() as u64, record.len() as u64, 0, 0);
         if duplicate != 5 { return 3; }
+        // Submission is armed, but the input belongs only to the resumed
+        // interval, not to the original entry into this same mapping.
+        if orbita_sdk::abi::call(0x1004, 0, 0, 0, 0) != 4 { return 7; }
     }
     // This is an opt-in diagnostic understood only by the test kernel
     // while armed. Reuse the SDK's register and request-block convention.
@@ -38,8 +41,12 @@ fn run_fixture() -> i32 {
             return 4;
         }
         // Present only in the separately enabled boot-key diagnostic.
+        let bad = orbita_sdk::abi::call(0x1004, 0, 0, 0, 1);
+        if bad != 4 && bad != 5 { return 8; }
         let scalar = orbita_sdk::abi::call(0x1004, 0, 0, 0, 0);
         if scalar != 4 {
+            if bad != 5 { return 8; }
+            orbita_sdk::println!("surface-live-pilot: input armed only on resume; bad argument rejected");
             if orbita_sdk::abi::call(0x1004, 0, 0, 0, 0) != 0 { return 5; }
             if scalar == 0 {
                 orbita_sdk::println!("surface-live-pilot: guest had no key");

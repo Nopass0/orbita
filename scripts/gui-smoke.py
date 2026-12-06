@@ -449,10 +449,14 @@ def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
         if send_key is not None:
             markers[3:3] = [
                 "surface-live-pilot: additional printable input discarded",
+                "surface-live-pilot: input armed only on resume; bad argument rejected",
                 "surface-live-pilot: guest consumed key scalar=113",
             ]
         if empty:
-            markers.insert(3, "surface-live-pilot: guest had no key")
+            markers[3:3] = [
+                "surface-live-pilot: input armed only on resume; bad argument rejected",
+                "surface-live-pilot: guest had no key",
+            ]
             assert "surface-live-pilot: additional printable input discarded" not in log
         assert all(log.count(marker) == 1 for marker in markers)
         assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)

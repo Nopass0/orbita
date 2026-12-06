@@ -156,11 +156,17 @@ impl Lease {
         #[cfg(not(feature = "surface-live-key-probe"))]
         let valid = matches!(lines.as_slice(), [line] if line == RESUMED);
         #[cfg(feature = "surface-live-key-probe")]
-        let valid = consumed && match input {
-            Some(c) => matches!(lines.as_slice(), [key, line] if key == &alloc::format!(
-                "surface-live-pilot: guest consumed key scalar={}", u32::from(c)) && line == RESUMED),
-            None => matches!(lines.as_slice(), [key, line] if
-                key == "surface-live-pilot: guest had no key" && line == RESUMED),
+        let valid = {
+            const INPUT_GUARD: &str =
+                "surface-live-pilot: input armed only on resume; bad argument rejected";
+            consumed && match input {
+                Some(c) => matches!(lines.as_slice(), [guard, key, line] if guard == INPUT_GUARD
+                    && key == &alloc::format!(
+                        "surface-live-pilot: guest consumed key scalar={}", u32::from(c))
+                    && line == RESUMED),
+                None => matches!(lines.as_slice(), [guard, key, line] if guard == INPUT_GUARD
+                    && key == "surface-live-pilot: guest had no key" && line == RESUMED),
+            }
         };
         (code.is_some_and(|value| value != orbita_arch_x86_64::syscall::FAULT_KILL_SENTINEL)
             && reported == 41 && valid).then_some(reported)
