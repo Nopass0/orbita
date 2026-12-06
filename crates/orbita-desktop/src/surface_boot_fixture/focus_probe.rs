@@ -1,5 +1,8 @@
 //! Synthetic compositor input on the isolated boot fixture only.
 
+mod mailbox;
+
+use self::mailbox::{Mailbox, StageError};
 use super::BootFixture;
 use crate::sdk_surfaces::{OrderedReadError, ReadSequenceError, TrustedSurfaceInput};
 
@@ -8,7 +11,7 @@ impl BootFixture {
     ///
     /// Uses synthetic text and a four-byte host scratch buffer; no actual
     /// keyboard, process copy or guest pointer is involved. Returns `true`
-    /// on exact UTF-8 delivery and successful cancellation of stale reads.
+    /// on exact UTF-8 delivery, single-use staging and cancellation of stale reads.
     /// No focus or queued text remains. Returns `false` on a reclaimed fixture.
     ///
     /// ```
@@ -33,10 +36,19 @@ impl BootFixture {
     fn run_synthetic_focus_read(&mut self) -> Option<()> {
         let store = &mut self.store;
         store.focus(Some(self.id));
+        let old_focus = store.focused_text_target()?;
+        let mut mailbox = Mailbox::default();
+        mailbox.sync(Some(old_focus));
+        mailbox.stage(old_focus, b"Z").ok()?;
         let old = store.reserve_ordered_text_read()?;
         store.route_input(TrustedSurfaceInput::CommittedBatch("old")).ok()?;
         store.focus(None);
         store.focus(Some(self.id));
+        let focus = store.focused_text_target()?;
+        mailbox.sync(Some(focus));
+        if mailbox.take(old_focus).is_some() || mailbox.take(focus).is_some() {
+            return None;
+        }
         let first = store.reserve_ordered_text_read()?;
         let second = store.reserve_ordered_text_read()?;
         store.route_input(TrustedSurfaceInput::CommittedBatch("яA")).ok()?;
@@ -50,12 +62,24 @@ impl BootFixture {
             return None;
         }
         let utf8 = store.finish_ordered_text_read(&first, &mut scratch[..2], |p|
-            (p == "я".as_bytes()).then_some(()).ok_or(())
+            mailbox.stage(focus, p)
         ).ok()?;
+        // A busy receiver must leave the second ticket and queued byte intact.
+        if store.finish_ordered_text_read(&second, &mut scratch[..1], |p|
+            mailbox.stage(focus, p)
+        ) != Err(OrderedReadError::Receiver(StageError::Full)) {
+            return None;
+        }
+        if utf8 != 2 || mailbox.take(focus)?.as_bytes() != "я".as_bytes() {
+            return None;
+        }
         let ascii = store.finish_ordered_text_read(&second, &mut scratch[..1], |p|
-            (p == b"A").then_some(()).ok_or(())
+            mailbox.stage(focus, p)
         ).ok()?;
-        (utf8 == 2 && ascii == 1 && store.pop_focused_text(self.owner, self.id).is_none())
+        if ascii != 1 || mailbox.take(focus)?.as_bytes() != b"A" {
+            return None;
+        }
+        (mailbox.take(focus).is_none() && store.pop_focused_text(self.owner, self.id).is_none())
             .then_some(())
     }
 }

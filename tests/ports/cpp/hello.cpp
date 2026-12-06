@@ -8,6 +8,7 @@
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
+#include "../mbascii-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -59,6 +60,8 @@ extern "C" int orb_app_main(void) {
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
 
+    static const char mbascii_ok[] = "cpp-sdk stdlib: fixed-C-locale wide conversion";
+    if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
     static const char atoi_ok[] = "cpp-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 

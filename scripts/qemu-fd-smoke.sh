@@ -53,7 +53,8 @@ assert "PANIC:" not in log
 # accept the feature messages between the real ring-3 start and exit.
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
-for marker in ("[app] c-sdk stdlib: shorthand decimal conversions",
+for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
+               "[app] c-sdk stdlib: shorthand decimal conversions",
                "[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk string: C locale collation and length-only transform",
                "[app] c-sdk string: in-place tokenization and sequence reset",
@@ -65,6 +66,7 @@ for marker in ("[app] c-sdk stdlib: shorthand decimal conversions",
                "[app] c-sdk stdio: logical seek and tell with unchanged bytes",
                "[app] c-sdk stdio: saved position, rewind and same-file stream",
                "autorun3 c-hello exit=23 ring3",
+               "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk stdlib: shorthand decimal conversions",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
                "[app] cpp-sdk string: C locale collation and length-only transform",
