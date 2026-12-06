@@ -42,30 +42,56 @@ int wctomb(char *dst, wchar_t value) {
     return 1;
 }
 
-size_t mbstowcs(wchar_t *dst, const char *src, size_t count) {
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t count, mbstate_t *state) {
+    (void)state;
+    const char *next = *src;
     size_t done = 0;
     while (dst == NULL || done < count) {
-        int byte = decode_byte(src, 1);
-        if (byte < 0) return (size_t)-1;
+        int byte = decode_byte(next, 1);
+        if (byte < 0) {
+            if (dst != NULL) *src = next;
+            return (size_t)-1;
+        }
         if (dst != NULL) dst[done] = (wchar_t)byte;
-        if (byte == 0) return done;
-        ++src;
+        if (byte == 0) {
+            if (dst != NULL) *src = NULL;
+            return done;
+        }
+        ++next;
         ++done;
     }
+    *src = next;
     return done;
 }
 
-size_t wcstombs(char *dst, const wchar_t *src, size_t count) {
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t count, mbstate_t *state) {
+    (void)state;
+    const wchar_t *next = *src;
     size_t done = 0;
     while (dst == NULL || done < count) {
-        int byte = encode_wide(*src);
-        if (byte < 0) return (size_t)-1;
+        int byte = encode_wide(*next);
+        if (byte < 0) {
+            if (dst != NULL) *src = next;
+            return (size_t)-1;
+        }
         if (dst != NULL) dst[done] = (char)byte;
-        if (byte == 0) return done;
-        ++src;
+        if (byte == 0) {
+            if (dst != NULL) *src = NULL;
+            return done;
+        }
+        ++next;
         ++done;
     }
+    *src = next;
     return done;
+}
+
+size_t mbstowcs(wchar_t *dst, const char *src, size_t count) {
+    return mbsrtowcs(dst, &src, count, NULL);
+}
+
+size_t wcstombs(char *dst, const wchar_t *src, size_t count) {
+    return wcsrtombs(dst, &src, count, NULL);
 }
 
 int mbsinit(const mbstate_t *state) {

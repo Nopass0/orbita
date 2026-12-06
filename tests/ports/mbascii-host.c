@@ -18,7 +18,48 @@ int orb_test_mbsinit(const struct __orbita_mbstate *);
 size_t orb_test_mbrtowc(wchar_t *, const char *, size_t, struct __orbita_mbstate *);
 size_t orb_test_mbrlen(const char *, size_t, struct __orbita_mbstate *);
 size_t orb_test_wcrtomb(char *, wchar_t, struct __orbita_mbstate *);
+size_t orb_test_mbsrtowcs(wchar_t *, const char **, size_t, struct __orbita_mbstate *);
+size_t orb_test_wcsrtombs(char *, const wchar_t **, size_t, struct __orbita_mbstate *);
 int *orb_errno_location(void);
+
+static size_t restartable_strings(void) {
+    size_t cases = 0;
+    for (size_t len = 0; len <= 32; ++len) {
+        for (size_t bad = 0; bad <= len + 1; ++bad) {
+            char bytes[33];
+            wchar_t wide[33];
+            for (size_t i = 0; i <= len; ++i) {
+                bytes[i] = i == len ? 0 : (char)(1 + (len * 17 + i * 23) % 127);
+                wide[i] = (unsigned char)bytes[i];
+            }
+            if (bad < len) { bytes[bad] = (char)0x80; wide[bad] = (wchar_t)0x100; }
+            for (size_t cap = 0; cap <= len + 2; ++cap) {
+                for (int query = 0; query <= 1; ++query) {
+                    const char *a = bytes, *b = bytes;
+                    const wchar_t *c = wide, *d = wide;
+                    wchar_t wa[36], wb[36];
+                    char ca[36], cb[36];
+                    for (size_t i = 0; i < 36; ++i) { wa[i] = wb[i] = L'#'; ca[i] = cb[i] = '#'; }
+                    struct __orbita_mbstate os = {0};
+                    mbstate_t hs = {0};
+                    *orb_errno_location() = errno = EDOM;
+                    assert(orb_test_mbsrtowcs(query ? NULL : wa + 1, &a, cap, &os) ==
+                           mbsrtowcs(query ? NULL : wb + 1, &b, cap, &hs));
+                    assert(a == b && memcmp(wa, wb, sizeof wa) == 0 && *orb_errno_location() == errno);
+                    hs = (mbstate_t){0};
+                    *orb_errno_location() = errno = EDOM;
+                    assert(orb_test_wcsrtombs(query ? NULL : ca + 1, &c, cap, &os) ==
+                           wcsrtombs(query ? NULL : cb + 1, &d, cap, &hs));
+                    assert(c == d && memcmp(ca, cb, sizeof ca) == 0 && *orb_errno_location() == errno);
+                    assert(orb_test_mbsinit(&os));
+                    cases += 2;
+                }
+            }
+        }
+    }
+    printf("wchar ASCII restartable strings: %zu exact host comparisons (cursor, errno, output guards)\n", cases);
+    return cases;
+}
 
 static size_t restartable(void) {
     struct __orbita_mbstate o = {0};
@@ -61,6 +102,7 @@ static size_t restartable(void) {
 int main(void) {
     assert(setlocale(LC_CTYPE, "C") != NULL);
     assert(restartable() == 2049);
+    assert(restartable_strings() == 57112);
     size_t cases = 0;
     for (unsigned b = 0; b != 256; ++b) {
         char src[] = { (char)b, 0 };
