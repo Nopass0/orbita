@@ -3,9 +3,18 @@
 
 #include <stddef.h>
 
+/* Orbita's sole, stateless C locale encodes each character as one byte. */
+#define MB_CUR_MAX ((size_t)1)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void *aligned_alloc(size_t alignment, size_t size);
+void free(void *ptr);
 
 /* C-locale integer conversions for base 0 or 2..36. Overflow consumes the
  * full digit run, saturates the result and sets errno to ERANGE. Orbita
@@ -14,6 +23,49 @@ long strtol(const char *input, char **end, int base);
 unsigned long strtoul(const char *input, char **end, int base);
 long long strtoll(const char *input, char **end, int base);
 unsigned long long strtoull(const char *input, char **end, int base);
+
+/* Parse an initial signed decimal integer from a readable NUL-terminated
+ * string, ignoring C-locale leading whitespace and stopping at the first
+ * non-digit after an optional sign. No digits returns zero. Orbita saturates
+ * at the result type's bounds and sets ERANGE if out of range; portable
+ * callers needing error detection should use strtol or strtoll. */
+int atoi(const char *input);
+long atol(const char *input);
+long long atoll(const char *input);
+
+/* Stateless ASCII in the fixed C locale. NULL src queries shift-state
+ * dependence and returns 0. Otherwise return 0 for NUL, 1 for printable
+ * or control ASCII, and -1 if no byte is available or it is invalid.
+ * mbtowc writes the result only on success and when dst is non-NULL. */
+int mblen(const char *src, size_t count);
+int mbtowc(wchar_t *dst, const char *src, size_t count);
+/* NULL dst returns 0 (no shift state). Otherwise write one byte including
+ * NUL; return 1 on success or -1 without writing for an invalid value. */
+int wctomb(char *dst, wchar_t value);
+
+/* Convert a readable terminated sequence into a non-overlapping dst.
+ * count limits destination elements (wide) or bytes (narrow), including NUL.
+ * A NULL dst measures the required length without the terminator and ignores
+ * count. For non-NULL dst, zero count neither reads nor writes. Return the
+ * number converted excluding NUL, or (size_t)-1 on invalid input. */
+size_t mbstowcs(wchar_t *dst, const char *src, size_t count);
+size_t wcstombs(char *dst, const wchar_t *src, size_t count);
+
+/* Absolute value of a signed integer. The minimum value of each type is
+ * outside the contract because its positive counterpart is unrepresentable. */
+int abs(int value);
+long labs(long value);
+long long llabs(long long value);
+
+typedef struct { int quot, rem; } div_t;
+typedef struct { long quot, rem; } ldiv_t;
+typedef struct { long long quot, rem; } lldiv_t;
+
+/* Quotient truncates toward zero; a nonzero remainder has the numerator's
+ * sign. Requires a nonzero denominator and a representable quotient. */
+div_t div(int numerator, int denominator);
+ldiv_t ldiv(long numerator, long denominator);
+lldiv_t lldiv(long long numerator, long long denominator);
 
 /* Sort count writable objects of size bytes using a negative/zero/positive
  * comparator. Equal objects may change order. Does not allocate or set errno. */

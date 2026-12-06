@@ -343,6 +343,18 @@ impl MemoryVolume {
         )
     }
 
+    /// Check whether a path resolves to a file or directory without opening it.
+    pub fn try_exists(&self, path: &str) -> Result<bool, FsError> {
+        if path.is_empty() {
+            return Ok(false);
+        }
+        match self.resolve_path(path) {
+            Ok(_) => Ok(true),
+            Err(FsError::NotFound | FsError::NotDirectory) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn resolve_path(&self, path: &str) -> Result<InodeId, FsError> {
         if path == "/" || path.is_empty() {
             return Ok(InodeId(self.superblock.root_inode));

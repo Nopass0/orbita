@@ -1,6 +1,10 @@
 #include "stdlib.h"
 #include "errno.h"
 #include <limits.h>
+#include <inttypes.h>
+
+/* The digit accumulator is shared by all narrow C-locale parsers. */
+_Static_assert(UINTMAX_MAX == ULLONG_MAX, "intmax parser requires a full-width accumulator");
 
 typedef unsigned long long Magnitude;
 
@@ -78,3 +82,23 @@ SIGNED_CONVERSION(strtol, long, LONG_MIN, LONG_MAX)
 UNSIGNED_CONVERSION(strtoul, unsigned long, ULONG_MAX)
 SIGNED_CONVERSION(strtoll, long long, LLONG_MIN, LLONG_MAX)
 UNSIGNED_CONVERSION(strtoull, unsigned long long, ULLONG_MAX)
+
+SIGNED_CONVERSION(strtoimax, intmax_t, INTMAX_MIN, INTMAX_MAX)
+UNSIGNED_CONVERSION(strtoumax, uintmax_t, UINTMAX_MAX)
+
+/* Apply the int bounds before converting, even when long is wider. */
+int atoi(const char *input) {
+    const Magnitude abs_min = (Magnitude)(-(INT_MIN + 1)) + 1u;
+    ParsedInteger r = parse_integer(input, NULL, 10, INT_MAX, abs_min);
+    if (r.overflow || (r.negative && r.value == abs_min))
+        return r.negative ? INT_MIN : INT_MAX;
+    return r.negative ? -(int)r.value : (int)r.value;
+}
+
+long atol(const char *input) {
+    return strtol(input, NULL, 10);
+}
+
+long long atoll(const char *input) {
+    return strtoll(input, NULL, 10);
+}

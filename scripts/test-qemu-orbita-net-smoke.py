@@ -78,6 +78,32 @@ class TranscriptTest(unittest.TestCase):
             check("client", [*lines[:3], lines[2], *lines[3:]])
 
 
+class BootOnlyTest(unittest.TestCase):
+    def test_both_desktop_boots_require_their_own_mac_in_order(self):
+        for role, mac in (("server", SMOKE["SERVER_MAC"]), ("client", SMOKE["CLIENT_MAC"])):
+            nic = f"Orbita OS: e1000 up at 00:07.0 mac={mac} link=true"
+            lines = [SMOKE["BOOT"], nic, SMOKE["GUI"], ""]
+            checker = SMOKE["boot_only_ready"]
+            self.assertTrue(checker("\r\n".join(lines), role))
+            self.assertFalse(checker("\n".join(lines[:-1]), role))
+            with self.assertRaisesRegex(ValueError, "unexpected e1000 MAC"):
+                checker("\n".join(lines), "client" if role == "server" else "server")
+            with self.assertRaisesRegex(ValueError, "out of order"):
+                checker("\n".join([lines[0], lines[2], lines[1], ""]), role)
+            self.assertFalse(checker("\n".join([lines[0], lines[2], ""]), role))
+            with self.assertRaisesRegex(ValueError, "e1000 link is down"):
+                checker("\n".join([lines[0], nic.replace("true", "false"), lines[2], ""]), role)
+
+    def test_boot_only_vga_does_not_change_real_tcp_profile(self):
+        command = SMOKE["qemu_command"]
+        args = ("qemu", "code", "vars", "disk", "serial", "server", 5)
+        legacy = command(*args)
+        boot = command(*args, boot_only=True)
+        self.assertEqual(legacy[legacy.index("-vga")+1], "none")
+        self.assertEqual(boot[boot.index("-vga")+1], "std")
+        self.assertEqual(legacy[legacy.index("-netdev")+1], boot[boot.index("-netdev")+1])
+
+
 class ImageInputTest(unittest.TestCase):
     def test_limits_and_file_types(self):
         with tempfile.TemporaryDirectory() as scratch:

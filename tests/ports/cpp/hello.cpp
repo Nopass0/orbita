@@ -5,6 +5,16 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
+#include "../int-arithmetic-probe.h"
+#include "../intmax-probe.h"
+#include "../ato-probe.h"
+#include "../mbascii-probe.h"
+#include "../wchar-probe.h"
+#include "../wctype-probe.h"
+#include "../stdio-probe.h"
+#include "../copy-concat-probe.h"
+#include "../c-locale-probe.h"
+#include "../tokenize-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -51,6 +61,39 @@ extern "C" int orb_app_main(void) {
         strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char mbascii_ok[] = "cpp-sdk stdlib: fixed-C-locale wide conversion";
+    if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
+    static const char wchar_ok[] = "cpp-sdk wchar: ASCII byte, wide strings and bounded searches";
+    if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
+    static const char wchar_write_ok[] = "cpp-sdk wchar: guarded copy, concat and overlap";
+    if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
+    static const char wctype_ok[] = "cpp-sdk wctype: fixed ASCII classes and case mapping";
+    if (!wctype_probe() || orb_stdout_ascii(wctype_ok, sizeof wctype_ok - 1) != 0) return 75;
+    static const char atoi_ok[] = "cpp-sdk stdlib: shorthand decimal conversions";
+    if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
+
+    static const char copy_ok[] = "cpp-sdk string: copy, padding and bounded concatenation";
+    errno = EDOM;
+    if (!orb_test_copy_concat() || errno != EDOM ||
+        orb_stdout_ascii(copy_ok, sizeof copy_ok - 1) != 0) return 20;
+
+    static const char collation_ok[] = "cpp-sdk string: C locale collation and length-only transform";
+    errno = EDOM;
+    if (!c_locale_collation_probe() || errno != EDOM ||
+        orb_stdout_ascii(collation_ok, sizeof collation_ok - 1) != 0) return 21;
+
+    static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
+    if (!c_tokenize_probe() || errno != EDOM ||
+        orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+
+    static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
+    errno = EDOM;
+    if (!int_arithmetic_probe() || errno != EDOM ||
+        orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
+    if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
 
     static const char sort_ok[] = "cpp-sdk stdlib: generic sort and binary search";
     if (!sort_probe() || orb_stdout_ascii(sort_ok, sizeof sort_ok - 1) != 0) return 18;
@@ -102,6 +145,22 @@ extern "C" int orb_app_main(void) {
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 6;
     if (orb_fd_available()) {
+        static const char stdio_path[] = "/home/cpp-sdk-stream.bin";
+        const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
+            "cpp-sdk stdio: binary streams, EOF, errors and slot reuse");
+        if (stream_check != 0) return stream_check;
+        const int line_check = orb_test_stream_lines(stdio_path, sizeof stdio_path - 1,
+            "cpp-sdk stdio: bounded lines, pushback and unchanged file");
+        if (line_check != 0) return line_check;
+        const int long_line = orb_test_stream_long_line(stdio_path, sizeof stdio_path - 1,
+            "cpp-sdk stdio: 4 KiB line, binary tail and reopen");
+        if (long_line != 0) return long_line;
+        const int seek_check = orb_test_stream_seek(stdio_path,
+            "cpp-sdk stdio: logical seek and tell with unchanged bytes");
+        if (seek_check != 0) return seek_check;
+        const int position_check = orb_test_stream_position(stdio_path,
+            "cpp-sdk stdio: saved position, rewind and same-file stream");
+        if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_isolation(path, sizeof path - 1, byte);
         if (fd_check != 0) return fd_check;
     }

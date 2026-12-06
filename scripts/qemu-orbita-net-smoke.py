@@ -9,6 +9,9 @@ the desktop before starting the exchange.
 The host creates an anonymous Unix socket pair and only transfers its
 endpoints to QEMU. No NIC bridge, Internet adapters or host TCP listener
 are present. Tooling for provisioning the guest apps is a separate step.
+
+Use --boot-only to prove two real Orbita desktops and two configured NICs
+with the same link isolation. It does not exercise a TCP exchange.
 """
 
 import argparse
@@ -91,12 +94,36 @@ def transcript_ready(raw, role, challenge):
     return True
 
 
+def boot_only_ready(raw, role):
+    """Require one boot, the assigned e1000 MAC, and a software desktop, in order."""
+    if len(raw) > MAX_SERIAL_BYTES:
+        raise ValueError(f"{role}: serial log exceeds limit")
+    if any(fail in raw for fail in ("PANIC:", "Exception Type", "!!! X64 Exception")):
+        raise ValueError(f"{role}: guest fault")
+    lines = [line.strip() for line in raw.split("\n")[:-1]]
+    if NO_GOP in lines:
+        raise ValueError(f"{role}: UEFI graphics output unavailable")
+    if lines.count(BOOT) > 1:
+        raise ValueError(f"{role}: guest rebooted")
+    mac = SERVER_MAC if role == "server" else CLIENT_MAC
+    nic = [(i, line) for i, line in enumerate(lines) if line.startswith("Orbita OS: e1000 up at ")]
+    if len(nic) > 1 or any(f" mac={mac} " not in line for _, line in nic):
+        raise ValueError(f"{role}: unexpected e1000 MAC")
+    if nic and not nic[0][1].endswith(" link=true"):
+        raise ValueError(f"{role}: e1000 link is down")
+    if not (BOOT in lines and nic and GUI in lines):
+        return False
+    if not lines.index(BOOT) < nic[0][0] < lines.index(GUI):
+        raise ValueError(f"{role}: boot milestones out of order")
+    return True
+
+
 def drive(path, options):
     # QEMU comma-separated options escape literal commas by doubling them.
     return f"file={str(path).replace(',', ',,')},{options}"
 
 
-def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None):
+def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None, *, boot_only=False):
     """Create a fresh Q35/TCG QEMU command with a single point-to-point e1000 NIC."""
     mac = SERVER_MAC if role == "server" else CLIENT_MAC
     command = [str(qemu), "-machine", "q35", "-accel", "tcg", "-m", "384",
@@ -105,7 +132,7 @@ def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None)
                "-drive", drive(code, "if=pflash,format=raw,readonly=on"),
                "-drive", drive(vars_image, "if=pflash,format=raw"),
                "-drive", drive(disk, "format=raw,snapshot=on"),
-               "-display", "none", "-vga", "none" if role == "server" else "std",
+               "-display", "none", "-vga", "none" if role == "server" and not boot_only else "std",
                "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot"]
     if qemu_data is not None:
         command += ["-L", str(qemu_data)]
@@ -157,8 +184,9 @@ def verify_unchanged(before, sources, output):
 
 
 def run(args):
-    """Launch both VMs, require the full exchange in independent logs, always reap."""
-    if not CHALLENGE.fullmatch(args.challenge):
+    """Launch both VMs, validate independent logs, and always reap."""
+    boot_only = getattr(args, "boot_only", False)
+    if not boot_only and not CHALLENGE.fullmatch(args.challenge or ""):
         raise ValueError("challenge must be 32 lowercase hex digits")
     server = image_identity(args.server_disk, "server disk", MAX_GUEST_DISK_BYTES)
     client = image_identity(args.client_disk, "client disk", MAX_GUEST_DISK_BYTES)
@@ -188,7 +216,7 @@ def run(args):
                 shutil.copyfile(args.ovmf_vars, vars_copy)
                 fd = endpoint.fileno()
                 command = qemu_command(args.qemu, args.ovmf_code, vars_copy,
-                                       disk, serial, role, fd, args.qemu_data)
+                                       disk, serial, role, fd, args.qemu_data, boot_only=boot_only)
                 # Disk writes go to QEMU's disposable overlay, not the input.
                 with (args.out / f"{role}.qemu").open("xb") as diag:
                     proc = subprocess.Popen(command, pass_fds=(fd,),
@@ -198,11 +226,19 @@ def run(args):
 
         while time.monotonic() < deadline:
             for role, (proc, serial) in guests.items():
-                complete[role] = transcript_ready(read_serial(serial), role, args.challenge)
+                raw = read_serial(serial)
+                complete[role] = (boot_only_ready(raw, role) if boot_only
+                                  else transcript_ready(raw, role, args.challenge))
                 status = proc.poll()
                 if status is not None:
                     raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
-            if all(complete.values()):
+            if len(complete) == 2 and all(complete.values()):
+                if boot_only:
+                    result = {"mode": "desktop-boot-only", "tcp_exercised": False,
+                              "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC}}
+                    with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
+                        json.dump(result, report, indent=2)
+                        report.write("\n")
                 return
             time.sleep(0.1)
         incomplete = ", ".join(role for role in guests if not complete.get(role))
@@ -227,8 +263,9 @@ def main():
     for flag in ("qemu", "ovmf-code", "ovmf-vars", "server-disk", "client-disk", "out"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--qemu-data", type=Path)
-    parser.add_argument("--challenge", required=True,
-                        help="fresh 16-byte token in lowercase hex, provisioned into both images")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--challenge", help="fresh 16-byte token in lowercase hex, provisioned into both images")
+    mode.add_argument("--boot-only", action="store_true", help="verify two desktops and assigned e1000 MACs; no TCP proof")
     parser.add_argument("--timeout", default=120, type=int)
     parser.add_argument("--verify-small-inputs", action="store_true",
                         help="record before/after SHA-256, at most 256 MiB per image")
@@ -237,7 +274,10 @@ def main():
         run(args)
     except (OSError, ValueError, RuntimeError) as err:
         parser.exit(1, f"Orbita two-guest TCP smoke: {err}\n")
-    print("Orbita two-guest TCP smoke: headless server and desktop client verified")
+    if args.boot_only:
+        print("Orbita two-guest boot smoke: two software desktops and e1000 MACs verified; TCP not tested")
+    else:
+        print("Orbita two-guest TCP smoke: headless server and desktop client verified")
 
 
 if __name__ == "__main__":

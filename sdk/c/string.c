@@ -129,3 +129,69 @@ char *strstr(const char *text, const char *needle) {
     }
     return NULL;
 }
+
+char *strcpy(char *dst, const char *src) {
+    char *out = dst;
+    while (*src != '\0') *out++ = *src++;
+    *out = '\0';
+    return dst;
+}
+
+char *strncpy(char *dst, const char *src, size_t count) {
+    size_t i = 0;
+    while (i < count && src[i] != '\0') {
+        dst[i] = src[i];
+        ++i;
+    }
+    if (i < count) memset(dst + i, 0, count - i);
+    return dst;
+}
+
+char *strcat(char *dst, const char *src) {
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strncat(char *dst, const char *src, size_t count) {
+    char *out = dst + strlen(dst);
+    size_t i = 0;
+    while (i < count && src[i] != '\0') {
+        out[i] = src[i];
+        ++i;
+    }
+    out[i] = '\0';
+    return dst;
+}
+
+/* The freestanding SDK uses the C locale, whose collation is byte order. */
+int strcoll(const char *left, const char *right) {
+    return strcmp(left, right);
+}
+
+size_t strxfrm(char *dst, const char *src, size_t count) {
+    const size_t length = strlen(src);
+    /* When the key cannot fit, C11 makes the output unspecified. Leave it
+     * untouched. This also permits a null destination for a zero-size query. */
+    if (length < count) memcpy(dst, src, length + 1);
+    return length;
+}
+
+/* A single continuation is private to this loaded C application. */
+char *strtok(char *input, const char *separators) {
+    static char *next;
+    if (input) next = input;
+    if (!next) return NULL;
+    char *token = next + strspn(next, separators);
+    if (!*token) {
+        next = NULL;
+        return NULL;
+    }
+    char *end = token + strcspn(token, separators);
+    if (*end) {
+        *end = '\0';
+        next = end + 1;
+    } else {
+        next = NULL;
+    }
+    return token;
+}

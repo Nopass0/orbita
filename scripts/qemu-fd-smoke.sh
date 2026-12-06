@@ -49,6 +49,50 @@ for marker in expected:
     assert log.count(marker) == 1, (marker, log[-5000:])
 assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected)
 assert "PANIC:" not in log
+# The same packages are briefly exercised before entering ring 3. Only
+# accept the feature messages between the real ring-3 start and exit.
+guest = log.split("ring3: fault-kill ok=true", 1)[1]
+position = 0
+for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
+               "[app] c-sdk wchar: ASCII byte, wide strings and bounded searches",
+               "[app] c-sdk wchar: guarded copy, concat and overlap",
+               "[app] c-sdk wctype: fixed ASCII classes and case mapping",
+               "[app] c-sdk stdlib: shorthand decimal conversions",
+               "[app] c-sdk string: copy, padding and bounded concatenation",
+               "[app] c-sdk string: C locale collation and length-only transform",
+               "[app] c-sdk string: in-place tokenization and sequence reset",
+               "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] c-sdk inttypes: greatest-width conversion and arithmetic",
+               "[app] c-sdk stdio: binary streams, EOF, errors and slot reuse",
+               "[app] c-sdk stdio: bounded lines, pushback and unchanged file",
+               "[app] c-sdk stdio: 4 KiB line, binary tail and reopen",
+               "[app] c-sdk stdio: logical seek and tell with unchanged bytes",
+               "[app] c-sdk stdio: saved position, rewind and same-file stream",
+               "autorun3 c-hello exit=23 ring3",
+               "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
+               "[app] cpp-sdk wchar: ASCII byte, wide strings and bounded searches",
+               "[app] cpp-sdk wchar: guarded copy, concat and overlap",
+               "[app] cpp-sdk wctype: fixed ASCII classes and case mapping",
+               "[app] cpp-sdk stdlib: shorthand decimal conversions",
+               "[app] cpp-sdk string: copy, padding and bounded concatenation",
+               "[app] cpp-sdk string: C locale collation and length-only transform",
+               "[app] cpp-sdk string: in-place tokenization and sequence reset",
+               "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] cpp-sdk inttypes: greatest-width conversion and arithmetic",
+               "[app] cpp-sdk stdio: binary streams, EOF, errors and slot reuse",
+               "[app] cpp-sdk stdio: bounded lines, pushback and unchanged file",
+               "[app] cpp-sdk stdio: 4 KiB line, binary tail and reopen",
+               "[app] cpp-sdk stdio: logical seek and tell with unchanged bytes",
+               "[app] cpp-sdk stdio: saved position, rewind and same-file stream",
+               "autorun3 cpp-hello exit=27 ring3"):
+    assert guest.count(marker) == 1, (marker, guest[-5000:])
+    position = guest.index(marker, position) + len(marker)
+print("Verified C and C++ shorthand decimal conversions in ring 3")
+print("Verified C and C++ string copy, padding and bounded concatenation in ring 3")
+print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 3")
+print("Verified C and C++ in-place tokenization and restart in ring 3")
+print("Verified greatest-width C and C++ conversions and arithmetic in ring 3")
+print("Verified integer quotient/remainder and live read-only stdio (including lines and pushback) in native C and C++ ring 3")
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
 if argv[2] == "1":
     for package in ("calculator", "hello", "serde-smoke", "sysinfo", "c-hello", "cpp-hello"):
