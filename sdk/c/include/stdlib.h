@@ -21,6 +21,15 @@ unsigned long strtoul(const char *input, char **end, int base);
 long long strtoll(const char *input, char **end, int base);
 unsigned long long strtoull(const char *input, char **end, int base);
 
+/* Parse an initial signed decimal integer from a readable NUL-terminated
+ * string, ignoring C-locale leading whitespace and stopping at the first
+ * non-digit after an optional sign. No digits returns zero. Orbita saturates
+ * at the result type's bounds and sets ERANGE if out of range; portable
+ * callers needing error detection should use strtol or strtoll. */
+int atoi(const char *input);
+long atol(const char *input);
+long long atoll(const char *input);
+
 /* Absolute value of a signed integer. The minimum value of each type is
  * outside the contract because its positive counterpart is unrepresentable. */
 int abs(int value);

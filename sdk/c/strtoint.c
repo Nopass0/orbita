@@ -85,3 +85,20 @@ UNSIGNED_CONVERSION(strtoull, unsigned long long, ULLONG_MAX)
 
 SIGNED_CONVERSION(strtoimax, intmax_t, INTMAX_MIN, INTMAX_MAX)
 UNSIGNED_CONVERSION(strtoumax, uintmax_t, UINTMAX_MAX)
+
+/* Apply the int bounds before converting, even when long is wider. */
+int atoi(const char *input) {
+    const Magnitude abs_min = (Magnitude)(-(INT_MIN + 1)) + 1u;
+    ParsedInteger r = parse_integer(input, NULL, 10, INT_MAX, abs_min);
+    if (r.overflow || (r.negative && r.value == abs_min))
+        return r.negative ? INT_MIN : INT_MAX;
+    return r.negative ? -(int)r.value : (int)r.value;
+}
+
+long atol(const char *input) {
+    return strtol(input, NULL, 10);
+}
+
+long long atoll(const char *input) {
+    return strtoll(input, NULL, 10);
+}
