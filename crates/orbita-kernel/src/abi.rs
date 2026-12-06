@@ -553,16 +553,23 @@ unsafe fn user_text<'a>(address: u64, bytes: u64) -> Option<&'a str> {
     core::str::from_utf8(source).ok()
 }
 
+/// Map volume errors to statuses shared by path writes and read descriptors.
+fn filesystem_status(error: FsError) -> AbiStatus {
+    match error {
+        FsError::NotFound => AbiStatus::NotFound,
+        FsError::Unsupported => AbiStatus::Unsupported,
+        FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
+        | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
+        _ => AbiStatus::IoError,
+    }
+}
+
 /// Map read-descriptor failures onto the additive signed syscall status space.
 fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
     match error {
         ReadDescriptorError::BadDescriptor => AbiStatus::BadDescriptor,
         ReadDescriptorError::Limit => AbiStatus::DescriptorLimit,
-        ReadDescriptorError::Filesystem(FsError::NotFound) => AbiStatus::NotFound,
-        ReadDescriptorError::Filesystem(FsError::Unsupported) => AbiStatus::Unsupported,
-        ReadDescriptorError::Filesystem(FsError::InvalidPath | FsError::InvalidName
-            | FsError::NameTooLong | FsError::IsDirectory | FsError::NotDirectory) => AbiStatus::InvalidArgument,
-        ReadDescriptorError::Filesystem(_) => AbiStatus::IoError,
+        ReadDescriptorError::Filesystem(error) => filesystem_status(error),
     }
 }
 
@@ -751,7 +758,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
-            status_of(fs.replace_file_path(path, data)) as i64 as u64
+            match fs.replace_file_path(path, data) {
+                Ok(()) => 0,
+                Err(error) => filesystem_status(error) as u64,
+            }
         }
         op::FS_DELETE => {
             let Some(fs) = abi_fs() else {

@@ -88,6 +88,8 @@
 [Матрица языков и портов](docs/porting-matrix.md) ·
 [Функции C SDK](docs/ports-c.md) · [Профили Rust-крейтов](docs/rust-crate-ports.md)
 
+[Замеры первого выбора PNG и кадр QEMU](docs/graphics.md#softwaregop-пропуск-невидимого-центра-блика).
+
 [Живые обои: видео и статус эксперимента](https://github.com/Nopass0/orbita/pull/44). В основной ветке они пока не включены.
 
 ## Быстрый запуск
