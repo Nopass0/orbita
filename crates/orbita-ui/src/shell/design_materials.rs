@@ -101,6 +101,26 @@ impl Spec {
         Ok(next)
     }
 
+    /// Materialize missing editable files through the VFS at desktop startup.
+    ///
+    /// `sources` has the last validated contents or the bundled defaults.
+    /// Never overwrite an existing file or a path that could not be probed.
+    /// A volume failure keeps the in-memory rendering fallback available.
+    fn install_missing(&self, sys: &mut dyn SystemPort, sources: Sources<'_>) {
+        for (path, source) in self.paths.into_iter()
+            .zip([sources.html, sources.dark_css, sources.light_css])
+        {
+            if !matches!(sys.read_file_prefix(path, 1), Ok(None)) {
+                continue;
+            }
+            if let Some((folder, _)) = path.rsplit_once('/') {
+                if sys.mkdir(folder).is_ok() {
+                    let _ = sys.write_file(path, source.as_bytes());
+                }
+            }
+        }
+    }
+
     fn read_override(&self, sys: &mut dyn SystemPort, fallback: Sources<'_>)
         -> Result<Option<Snapshot>, String>
     {
@@ -180,8 +200,16 @@ pub(super) struct StockDesigns {
 }
 
 impl StockDesigns {
+    /// Resolve startup designs through `sys` and expose their editable files.
+    /// Loading first retains validated snapshot priority over raw files.
     pub(super) fn load(sys: &mut dyn SystemPort) -> Self {
-        Self { files: DesignSlot::load(&FILES_SPEC, sys), calculator: DesignSlot::load(&CALC_SPEC, sys) }
+        let files = DesignSlot::load(&FILES_SPEC, sys);
+        let calculator = DesignSlot::load(&CALC_SPEC, sys);
+        for (spec, slot) in [(&FILES_SPEC, &files), (&CALC_SPEC, &calculator)] {
+            let sources = slot.last_good.as_ref().map_or(spec.defaults, Snapshot::sources);
+            spec.install_missing(sys, sources);
+        }
+        Self { files, calculator }
     }
 
     pub(super) fn reload(&mut self, kind: AppKind, sys: &mut dyn SystemPort) -> Result<(), String> {
@@ -370,6 +398,37 @@ mod tests {
             desktop.frame(&frame(23.0, alloc::vec![KeyEvent { key: Key::Backspace, mods: Default::default(), down: true }], 0));
             assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some(if visible { "/" } else { "/home" }));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn fresh_desktop_materializes_both_pilots_without_creating_snapshots() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        for spec in [&FILES_SPEC, &CALC_SPEC] {
+            let sources = spec.defaults;
+            for (path, source) in spec.paths.into_iter()
+                .zip([sources.html, sources.dark_css, sources.light_css])
+            {
+                assert_eq!(d.sys.read_file(path).unwrap(), source.as_bytes(), "{path}");
+            }
+            assert!(d.sys.read_file_prefix(spec.backup, 1).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn materializing_missing_sources_preserves_existing_raw_overrides_and_directories() {
+        let mut sys = DemoSystem::boxed();
+        let [html, dark, light] = FILES_PATHS;
+        sys.mkdir(dark).unwrap();
+        let custom = FILES.html.replace(r#"<button data-action="files.up"></button>"#, "");
+        sys.write_file(html, custom.as_bytes()).unwrap();
+        let mut d = Desktop::new(sys);
+        assert_eq!(d.sys.read_file(html).unwrap(), custom.as_bytes());
+        assert!(d.sys.list_dir(dark).unwrap().is_empty());
+        assert_eq!(d.sys.read_file(light).unwrap(), FILES.light_css.as_bytes());
+        assert!(d.stock_designs.files_up_button()); // Invalid raw bundle falls back.
+        assert!(d.sys.read_file_prefix(FILES_SPEC.backup, 1).unwrap().is_none());
     }
 
     #[test]

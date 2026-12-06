@@ -1,0 +1,90 @@
+//! Seed and inspect a disposable OrbitaFS image for the Files design smoke.
+use std::{
+    env,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
+
+const SECTORS: u32 = 32768;
+
+struct Image(File);
+
+impl SectorDevice for Image {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.0
+            .seek(SeekFrom::Start(u64::from(lba) * SECTOR as u64))
+            .and_then(|_| self.0.read_exact(out))
+            .is_ok()
+    }
+    fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool {
+        self.0
+            .seek(SeekFrom::Start(u64::from(lba) * SECTOR as u64))
+            .and_then(|_| self.0.write_all(data))
+            .is_ok()
+    }
+}
+
+
+const LAYOUT: &str = include_str!("../../orbita-ui/designs/files/layout.html");
+const DARK: &str = include_str!("../../orbita-ui/designs/files/dark.css");
+const LIGHT: &str = include_str!("../../orbita-ui/designs/files/light.css");
+const SNAPSHOT: &str = "/etc/orbita/ui/files.ods";
+
+/// Return the known valid hidden-button layout and deliberately misplaced action.
+fn variants() -> [String; 2] {
+    let button = r#"<button data-action="files.up"></button>"#;
+    assert_eq!(LAYOUT.matches(button).count(), 1);
+    let hidden = LAYOUT.replace(button, "");
+    let invalid = hidden.replace(
+        r#"<main id="content">"#,
+        &format!(r#"<main id="content">{button}"#),
+    );
+    assert_ne!(hidden, invalid);
+    [hidden, invalid]
+}
+
+/// Encode exactly one ODS1 snapshot containing the supplied HTML and stock CSS.
+fn expected_snapshot(html: &str) -> Vec<u8> {
+    let sources = [html, DARK, LIGHT];
+    let mut expected = b"ODS1".to_vec();
+    for source in sources {
+        expected.extend_from_slice(&u16::try_from(source.len()).unwrap().to_le_bytes());
+    }
+    for source in sources {
+        expected.extend_from_slice(source.as_bytes());
+    }
+    expected
+}
+
+/// Seed only clipboard fixture files, or verify a read-only disk view.
+fn main() {
+    let mut args = env::args().skip(1);
+    let mode = args.next().expect("seed, hidden, rejected, or restored");
+    let disk = args.next().expect("disposable disk path");
+    assert!(args.next().is_none(), "unexpected argument");
+    let [hidden, invalid] = variants();
+    if mode == "seed" {
+        let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
+        image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+        OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT)] {
+            assert!(fs.write_file(&mut image, &format!("/home/user/{name}"), html.as_bytes()));
+        }
+        image.0.sync_all().unwrap();
+        return;
+    }
+    let mut image = Image(File::open(disk).unwrap());
+    let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+    let (html, file, cwd) = match mode.as_str() {
+        "hidden" => (hidden.as_str(), "/home/user/up1", "/home/user"),
+        "rejected" => (hidden.as_str(), "/home/user/up2", "/home/user"),
+        "restored" => (LAYOUT, "/home/up3", "/home"),
+        _ => panic!("unknown verifier mode: {mode}"),
+    };
+    assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_snapshot(html));
+    assert_eq!(fs.read_file(&mut image, file).unwrap(), cwd.as_bytes());
+    println!("Verified {mode}: exact last-good ODS1 snapshot and working directory {cwd}");
+}

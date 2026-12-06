@@ -439,3 +439,22 @@ UTF-8** и не реализация `<wchar.h>` или смены локали.
 `wchar_t dst[4]` после `wcsncpy(dst, L"AB", 4)` содержимое равно
 `{L'A', L'B', 0, 0}`.
 [WG14 N1570 §7.29.4.2–3, §7.29.4.6](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+
+#### Классификация широких символов в локали C
+
+В частичном `<wctype.h>` есть `iswalnum`, `iswalpha`, `iswblank`,
+`iswcntrl`, `iswdigit`, `iswgraph`, `iswlower`, `iswprint`,
+`iswpunct`, `iswspace`, `iswupper`, `iswxdigit`, `towlower` и
+`towupper`. Они используют тот же `wint_t` и `WEOF`, что и
+`<wchar.h>`. Классификация выполняется только после проверки
+представимости в ASCII; большие значения не превращаются в свой
+младший байт. Предикаты возвращают ноль для `WEOF` и любых значений за
+пределами ASCII. Смена регистра возвращает такие значения без изменений.
+`errno` не меняется, память не выделяется.
+
+Например, `iswblank(L'\t')` истинен, `iswblank(L'\n')` ложен,
+`towlower(L'Z') == L'z'`, а `towupper(WEOF) == WEOF`.
+Это фиксированная C-локаль, не Unicode-классификация, не декодирование
+UTF-8 и не полный `<wctype.h>`: дескрипторы классов/преобразований,
+смена локали и обёртка C++ `<cwctype>` не реализованы.
+[WG14, раздел 7.30](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=342).
