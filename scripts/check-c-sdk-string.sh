@@ -120,3 +120,11 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/wctype-host.c" "$out/wctype.o" "$out/wchar.o" "$out/ctype.o" "$out/string.o" -o "$out/check-wctype"
 "$out/check-wctype"
+
+# Compare native formatting conventions without interposing the host locale API.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dsetlocale=orb_test_setlocale -Dlocaleconv=orb_test_localeconv \
+  -c "$root/sdk/c/locale.c" -o "$out/locale.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/locale-host.c" "$out/locale.o" -o "$out/check-locale"
+"$out/check-locale"

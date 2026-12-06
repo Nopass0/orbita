@@ -7,6 +7,7 @@ strtoint.c
 mbascii.c
 wchar.c
 wctype.c
+locale.c
 sort_search.c
 int_arithmetic.c
 heap.c

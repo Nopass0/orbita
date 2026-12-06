@@ -106,7 +106,7 @@ class BootOnlyTest(unittest.TestCase):
 
 
 class BootEvidenceTest(unittest.TestCase):
-    def exercise(self, verify, change):
+    def exercise(self, verify, change, *, late_fault=False):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             args = SimpleNamespace(boot_only=True, server_disk=root / "server.img",
@@ -127,6 +127,9 @@ class BootEvidenceTest(unittest.TestCase):
                     # Simulate a changed source manifest at the cleanup boundary.
                     if change and self.role == "client":
                         args.client_disk.write_bytes(b"changed")
+                    if late_fault and self.role == "client":
+                        with (args.out / "client.serial").open("a") as log:
+                            log.write("PANIC: late guest fault after first frame\n")
                     events.append(("waited", self.role))
                     assert not (args.out / "boot-evidence.json").exists()
 
@@ -144,6 +147,10 @@ class BootEvidenceTest(unittest.TestCase):
                         SMOKE["run"](args)
                     self.assertFalse((args.out / "boot-evidence.json").exists())
                     self.assertFalse(json.loads((args.out / "input-integrity.json").read_text())["unchanged"])
+                elif late_fault:
+                    with self.assertRaisesRegex(ValueError, "client: guest fault"):
+                        SMOKE["run"](args)
+                    self.assertFalse((args.out / "boot-evidence.json").exists())
                 else:
                     SMOKE["run"](args)
                     proof = json.loads((args.out / "boot-evidence.json").read_text())
@@ -160,6 +167,9 @@ class BootEvidenceTest(unittest.TestCase):
 
     def test_changed_input_never_produces_boot_success_report(self):
         self.exercise(verify=True, change=True)
+
+    def test_late_fault_after_first_frame_is_not_reported_as_success(self):
+        self.exercise(verify=True, change=False, late_fault=True)
 
 
 class ImageInputTest(unittest.TestCase):

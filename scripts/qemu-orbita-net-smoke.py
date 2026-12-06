@@ -201,6 +201,10 @@ def run(args):
     before = None
     if args.verify_small_inputs:
         before = {label: image_digest(path, label) for label, path in sources.items()}
+    def ready(role, serial):
+        raw = read_serial(serial)
+        return boot_only_ready(raw, role) if boot_only else transcript_ready(raw, role, args.challenge)
+
     complete = {}
     # Empty new output prevents stale logs (including otherwise valid old tokens).
     args.out.mkdir(parents=True, exist_ok=False)
@@ -226,9 +230,7 @@ def run(args):
 
         while time.monotonic() < deadline:
             for role, (proc, serial) in guests.items():
-                raw = read_serial(serial)
-                complete[role] = (boot_only_ready(raw, role) if boot_only
-                                  else transcript_ready(raw, role, args.challenge))
+                complete[role] = ready(role, serial)
                 status = proc.poll()
                 if status is not None:
                     raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
@@ -250,6 +252,12 @@ def run(args):
                 proc.wait()
         if before is not None:
             verify_unchanged(before, sources, args.out / "input-integrity.json")
+
+    # Recheck the final serial bytes after reaping: a first frame does not
+    # make a later panic or reboot harmless. Never publish a partial success.
+    for role, (_, serial) in guests.items():
+        if not ready(role, serial):
+            raise RuntimeError(f"{role}: final serial log lost required evidence")
 
     # A failed cleanup or hash verification must not leave a success report.
     # Write only after both guests have been reaped and all requested checks pass.
