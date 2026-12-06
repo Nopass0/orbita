@@ -1,0 +1,41 @@
+#ifndef ORBITA_MBASCII_PROBE_H
+#define ORBITA_MBASCII_PROBE_H
+
+#include <errno.h>
+#include <stdlib.h>
+
+static int mbascii_probe(void) {
+    const char invalid[] = { 'A', (char)0x80, 0 };
+    const wchar_t invalid_w[] = { L'A', (wchar_t)0x100, 0 };
+    wchar_t w = L'#';
+    char c = '#';
+    errno = EDOM;
+    if (MB_CUR_MAX != 1 || mblen(NULL, 0) != 0 ||
+        mbtowc(&w, NULL, 0) != 0 || w != L'#' || wctomb(NULL, (wchar_t)0x100) != 0) return 0;
+    if (mblen("", 1) != 0 || mblen("A", 0) != -1 ||
+        mbtowc(&w, "A", 0) != -1 || w != L'#' || errno != EDOM) return 0;
+    if (mbtowc(&w, "A", 1) != 1 || w != L'A' || mbtowc(&w, "", 1) != 0 || w != 0 ||
+        wctomb(&c, L'Z') != 1 || c != 'Z' || wctomb(&c, 0) != 1 || c != 0 ||
+        mblen(invalid + 1, 1) != -1 || errno != EILSEQ ||
+        mbtowc(&w, invalid + 1, 1) != -1 || w != 0) return 0;
+    c = '#';
+    if (wctomb(&c, (wchar_t)-1) != -1 || c != '#' || errno != EILSEQ) return 0;
+
+    wchar_t wide[] = { L'#', L'#', L'#', L'#' };
+    char narrow[] = { '#', '#', '#', '#' };
+    if (mbstowcs(wide, "Ab", 2) != 2 || wide[0] != L'A' || wide[1] != L'b' || wide[2] != L'#' ||
+        mbstowcs(wide, "Ab", 3) != 2 || wide[2] != 0 || wide[3] != L'#' ||
+        wcstombs(narrow, L"Ab", 0) != 0 || narrow[0] != '#' ||
+        wcstombs(narrow, L"Ab", 3) != 2 || narrow[2] != 0 || narrow[3] != '#' ||
+        mbstowcs(NULL, "Ab", 0) != 2 || wcstombs(NULL, L"Ab", 0) != 2) return 0;
+
+    wide[1] = L'#';
+    narrow[1] = '#';
+    if (mbstowcs(wide, invalid, 1) != 1 || wcstombs(narrow, invalid_w, 1) != 1 ||
+        wide[1] != L'#' || narrow[1] != '#' ||
+        mbstowcs(wide, invalid, 4) != (size_t)-1 || wide[1] != L'#' || errno != EILSEQ ||
+        wcstombs(narrow, invalid_w, 4) != (size_t)-1 || narrow[1] != '#' || errno != EILSEQ) return 0;
+    return 1;
+}
+
+#endif

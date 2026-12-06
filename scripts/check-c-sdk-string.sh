@@ -78,3 +78,18 @@ done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/intmax-host.c" "$out/int_arithmetic-imax.o" "$out/strtoint-imax.o" -o "$out/check-intmax"
 "$out/check-intmax"
+
+# Compare fixed C-locale wide conversions without interposing host symbols.
+flags=()
+for name in mblen mbtowc wctomb mbstowcs wcstombs; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/mbascii.c" -o "$out/mbascii.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dstrerror=orb_test_strerror \
+  -c "$root/sdk/c/errno.c" -o "$out/mbascii-errno.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/mbascii-host.c" "$out/mbascii.o" "$out/mbascii-errno.o" \
+  -o "$out/check-mbascii"
+"$out/check-mbascii"
