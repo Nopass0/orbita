@@ -47,7 +47,12 @@ fn variants() -> [String; 2] {
 
 /// Encode exactly one ODS1 snapshot containing the supplied HTML and stock CSS.
 fn expected_snapshot(html: &str) -> Vec<u8> {
-    let sources = [html, DARK, LIGHT];
+    expected_with_dark(html, DARK)
+}
+
+/// Encode the snapshot with the exact caller-supplied dark CSS bytes.
+fn expected_with_dark(html: &str, dark: &str) -> Vec<u8> {
+    let sources = [html, dark, LIGHT];
     let mut expected = b"ODS1".to_vec();
     for source in sources {
         expected.extend_from_slice(&u16::try_from(source.len()).unwrap().to_le_bytes());
@@ -71,12 +76,15 @@ fn main() {
     let collapsed = format!("<!-- Files layout -->\n{collapsed}<!-- end layout -->\n");
     assert_ne!(wider, LAYOUT);
     assert_ne!(collapsed, LAYOUT);
+    let css = format!("/* before {{ ; }} */\n{}/* between rules }} */\n#content {{ background-color: #214563; }}\n/* after */\n",
+        DARK.split_once("#content").expect("stock content rule").0);
+    let invalid_css = format!("{}/* unclosed", css.replace("#214563", "#862443"));
     if mode == "seed" {
         let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
         image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
         OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
         let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str()), ("z5", collapsed.as_str())] {
+        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str()), ("z5", collapsed.as_str()), ("z6", css.as_str()), ("z7", invalid_css.as_str())] {
             assert!(fs.write_file(&mut image, &format!("/home/user/{name}"), html.as_bytes()));
         }
         image.0.sync_all().unwrap();
@@ -84,6 +92,13 @@ fn main() {
     }
     let mut image = Image(File::open(disk).unwrap());
     let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+    if mode == "css-valid" || mode == "css-invalid" {
+        let index = if mode == "css-valid" { 8 } else { 9 };
+        assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_with_dark(LAYOUT, &css));
+        assert_eq!(fs.read_file(&mut image, &format!("/home/user/up{index}")).unwrap(), b"/home/user");
+        println!("Verified {mode}: exact CSS comments in ODS1 and unchanged directory");
+        return;
+    }
     if mode == "width-before" {
         assert!(fs.read_file(&mut image, SNAPSHOT).is_none());
         assert_eq!(fs.read_file(&mut image, "/home/user/up4").unwrap(), b"/home/user");

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Real keyboard/pointer and disk assertions for live Files design editing.
 set -euo pipefail
-if [[ $# != 5 && ($# != 6 || ( "$6" != --sidebar-width && "$6" != --sidebar-hidden )) ]]; then
-    echo "Usage: bash scripts/qemu-files-design.sh ESP PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR [--sidebar-width|--sidebar-hidden]" >&2
+if [[ $# != 5 && ($# != 6 || ( "$6" != --sidebar-width && "$6" != --sidebar-hidden && "$6" != --css-comments )) ]]; then
+    echo "Usage: bash scripts/qemu-files-design.sh ESP PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR [--sidebar-width|--sidebar-hidden|--css-comments]" >&2
     exit 2
 fi
 esp="$(realpath "$1")"; pkg="$(realpath "$2")"

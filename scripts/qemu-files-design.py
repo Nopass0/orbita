@@ -15,6 +15,7 @@ parser.add_argument("--verifier", type=Path, required=True)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--sidebar-hidden", action="store_true", help="verify a collapsed sidebar and surviving keyboard navigation")
 mode.add_argument("--sidebar-width", action="store_true", help="verify geometry and expanded mouse target")
+mode.add_argument("--css-comments", action="store_true", help="verify valid CSS comments and last-good CSS after refusal")
 parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
@@ -78,7 +79,7 @@ try:
             shot(f"files-up-command-{label}")
         key("ret")
 
-    def apply_template(number):
+    def apply_template(number, target="layout.html"):
         # Copy the seeded *source only* through the real clipboard. The
         # destination is written solely by the real editor Ctrl+S.
         key("ctrl", "alt", "t")
@@ -87,16 +88,16 @@ try:
         key("ctrl", "a")
         key("ctrl", "c")
         key("ctrl", "w")
-        submit("edit /system/ui/apps/files/layout.html", f"target-{number}")
+        submit(f"edit /system/ui/apps/files/{target}", f"target-{number}")
         shot(f"files-up-opened-{number}")
         key("ctrl", "a")
         key("ctrl", "v")
         shot(f"files-up-pasted-{number}")
         key("ctrl", "s")
         shot(f"files-up-saved-{number}")
-        if number == 2:
-            before = shared["read_ppm"](args.output / "files-up-pasted-2.ppm")
-            after = shared["read_ppm"](args.output / "files-up-saved-2.ppm")
+        if number in (2, 7):
+            before = shared["read_ppm"](args.output / f"files-up-pasted-{number}.ppm")
+            after = shared["read_ppm"](args.output / f"files-up-saved-{number}.ppm")
             assert changed(crop(before, 1610, 136, 1850, 187), crop(after, 1610, 136, 1850, 187)) > 500, "invalid save produced no warning toast"
         key("ctrl", "w")
         key("ctrl", "w")
@@ -126,7 +127,30 @@ try:
     def title(image):
         return crop(image, 500, 237, 600, 264)
 
-    if args.sidebar_hidden:
+    if args.css_comments:
+        def count_color(image, rgb):
+            data = crop(image, 780, 397, 1320, 700)
+            return sum(data[i:i+3] == rgb for i in range(0, len(data), 3))
+        good = bytes.fromhex("214563")
+        rejected_color = bytes.fromhex("862443")
+        assert count_color(baseline, good) == 0
+        apply_template(6, "dark.css")
+        accepted = shot("files-css-comments-accepted")
+        count = count_color(accepted, good)
+        assert count >= 1000, "the exact new material was not drawn"
+        assert changed(title(baseline), title(accepted)) == 0, "the same window lost its title style"
+        record_path(8, "css-valid")
+        apply_template(7, "dark.css")
+        denied = shot("files-css-comments-rejected")
+        assert count_color(denied, good) >= 1000, "invalid CSS replaced the last good material"
+        assert count_color(denied, rejected_color) == 0, "the rejected color was used"
+        assert changed(title(accepted), title(denied)) == 0
+        record_path(9, "css-invalid")
+        (args.output / "files-css-comments.json").write_text(json.dumps({
+            "same_window": True, "accepted_color": "#214563", "accepted_color_pixels": count,
+            "invalid_kept_exact_snapshot": True, "resolution": [width, height],
+        }, indent=2) + "\n")
+    elif args.sidebar_hidden:
         apply_template(5)
         collapsed = shot("files-sidebar-collapsed")
         assert changed(crop(baseline, 490, 622, 650, 657),
