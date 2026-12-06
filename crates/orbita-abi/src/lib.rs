@@ -61,7 +61,7 @@ pub enum AbiStatus {
     Unsupported = 4,
     /// Malformed argument (invalid path, bad handle...).
     InvalidArgument = 5,
-    /// Read descriptor does not belong to the current session or is closed.
+    /// Descriptor is closed, out of session, or lacks the requested access.
     BadDescriptor = 6,
     /// The current session cannot open another descriptor.
     DescriptorLimit = 7,
@@ -181,6 +181,18 @@ pub mod nr {
     /// Query UTF-8 path a1/a2 in the guest volume. Returns 0 (missing), 1
     /// (present, including directories), or a negative status.
     pub const FS_EXISTS: u64 = 31;
+    /// Query the sequential write-descriptor contract, with no arguments.
+    pub const FS_FD_WRITE_CAPS: u64 = 32;
+    /// Create or truncate the UTF-8 path at a1/a2, leaving a3/a4 zero.
+    /// Returns a positive write-only token or a negated status.
+    pub const FS_FD_CREATE: u64 = 33;
+    /// Write a3 bytes from a2 to token a1, with a4 zero.
+    /// Returns a count or a negated status; error leaves position unchanged.
+    pub const FS_FD_WRITE: u64 = 34;
+    /// Exact reply for the sequential-write V1 contract; absent on Live USB.
+    pub const FS_FD_WRITE_V1: u64 = 0x4f52_4246_5700_0001;
+    /// Maximum bytes accepted by one V1 descriptor write.
+    pub const FS_FD_WRITE_MAX: u64 = 64 * 1024;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.
