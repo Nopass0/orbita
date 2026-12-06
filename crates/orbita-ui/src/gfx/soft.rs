@@ -1485,11 +1485,46 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize
     }
 }
 
+/// Return a conservative integer interior of the shadow exclusion mask.
+/// `inst: &Instance` contains the mask rectangle and radii; `area: Rect`
+/// is the clipped integer drawing area. `None` means the full sampler is
+/// required. Every pixel center in a returned rectangle has mask zero.
+fn shadow_exclusion_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    if !(inst.grad0[2] > 0.0 && inst.grad0[3] > 0.0) {
+        return None;
+    }
+    let exclusion = Instance {
+        rect: inst.grad0, radii: inst.grad1,
+        clip: [area.x, area.y, area.right(), area.bottom()],
+        ..Instance::default()
+    };
+    rounded_coverage_core(&exclusion, area, 0.0).filter(|r| r.w * r.h >= 256.0)
+}
+
 /// Draw the clipped shadow `inst` within integer pixel `area` into
-/// `target`, whose row step is `stride`. The reusable work is per row,
-/// with no allocated mask or cross-frame storage; fractional coverage and
-/// premultiplied blending use the same equations as the generic sampler.
+/// `target`, whose row step is `stride`. An entirely excluded interior
+/// leaves the destination untouched; each remaining band uses the same
+/// per-row sampler, fractional coverage and premultiplied blending.
 fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usize) {
+    let Some(core) = shadow_exclusion_core(inst, area) else {
+        return draw_shadow_band(inst, area, target, stride);
+    };
+    let mut draw = |x, y, right, bottom| {
+        let band = Rect::new(x, y, right - x, bottom - y);
+        if !band.is_empty() {
+            draw_shadow_band(inst, band, target, stride);
+        }
+    };
+    draw(area.x, area.y, area.right(), core.y);
+    draw(area.x, core.bottom(), area.right(), area.bottom());
+    draw(area.x, core.y, core.x, core.bottom());
+    draw(core.right(), core.y, area.right(), core.bottom());
+}
+
+/// Draw integer `area` for shadow `inst` into `target` at row step
+/// `stride`, including the original mask, clip and density equations.
+/// Writes only blended pixels; no allocation or cross-frame state.
+fn draw_shadow_band(inst: &Instance, area: Rect, target: &mut [u32], stride: usize) {
     let x0 = area.x as usize;
     let y0 = area.y as usize;
     let x1 = area.right() as usize;
@@ -1874,6 +1909,48 @@ mod tests {
             }
             assert!(visible > 0);
             assert_eq!(hidden == 0, unmasked);
+        }
+    }
+
+    #[test]
+    fn shadow_excluded_core_is_bit_exact_against_full_band() {
+        const STRIDE: usize = 181;
+        for seed in 0..27 {
+            let f = seed as f32;
+            let mut inst = Instance {
+                params: [Kind::Shadow as u32 as f32, 0.0, 0.0, 1.25 + f],
+                uv: [10.25 - f, 20.75, 115.0 + f, 91.0],
+                color0: [0.11, 0.37, 0.08, 0.6],
+                clip: [3.25 + f, 1.75, 164.5, 143.5],
+                extra: [f * 0.25, 0.0, 0.0, 0.0],
+                radii: [5.0, 12.0, 4.0, 3.0],
+                grad0: [4.25 + f, 12.75 - f, 147.5 - f, 111.25],
+                grad1: [0.0, 12.0, 5.75, f * 0.6],
+                ..Instance::default()
+            };
+            let area = Rect::new(9.0, 6.0, 151.0, 116.0);
+            let core = shadow_exclusion_core(&inst, area).expect("large masked interior");
+            for (x, y) in [(core.x, core.y), (core.right()-1.0, core.y),
+                           (core.x, core.bottom()-1.0),
+                           (core.right()-1.0, core.bottom()-1.0)] {
+                assert_eq!(coverage(sd_round_rect(x+0.5,y+0.5,inst.grad0,inst.grad1)), 1.0);
+            }
+            for variant in 0..4 {
+                match variant {
+                    1 => inst.grad1[0] = -1.0,
+                    2 => { inst.grad1[0] = f32::INFINITY; }
+                    3 => { inst.grad1 = [4.0; 4]; inst.grad0 = [33.0, 21.0, 7.0, 5.0]; }
+                    _ => {}
+                }
+                if variant > 0 { assert!(shadow_exclusion_core(&inst, area).is_none()); }
+                let mut want: Vec<u32> = (0..STRIDE * 132)
+                    .map(|i| 0xff00_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff))
+                    .collect();
+                let mut have = want.clone();
+                draw_shadow_band(&inst, area, &mut want, STRIDE);
+                draw_shadow_rows(&inst, area, &mut have, STRIDE);
+                assert_eq!(want, have, "seed {seed}, variant {variant}");
+            }
         }
     }
 
