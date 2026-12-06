@@ -12,6 +12,8 @@ are present. Tooling for provisioning the guest apps is a separate step.
 """
 
 import argparse
+import hashlib
+import json
 import re
 import shutil
 import socket
@@ -36,6 +38,8 @@ HEADLESS = "Orbita OS: net-smoke headless ready"
 MAX_SERIAL_BYTES = 2 * 1024 * 1024
 CHALLENGE = re.compile(r"[0-9a-f]{32}")
 MAX_GUEST_DISK_BYTES = 64 * 1024 * 1024 * 1024
+MAX_VERIFIED_IMAGE_BYTES = 256 * 1024 * 1024
+HASH_CHUNK_BYTES = 1024 * 1024
 
 
 def markers(role, challenge):
@@ -127,6 +131,31 @@ def image_identity(path, description, maximum=None):
     return entry.st_dev, entry.st_ino
 
 
+def image_digest(path, description, maximum=MAX_VERIFIED_IMAGE_BYTES):
+    """Hash a bounded disposable image without reading it into memory at once."""
+    image_identity(path, description, maximum)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        length = 0
+        while chunk := stream.read(HASH_CHUNK_BYTES):
+            length += len(chunk)
+            if length > maximum:
+                raise ValueError(f"{description}: image grew beyond the verification limit")
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_unchanged(before, sources, output):
+    """Write a proof of input integrity after QEMU has been reaped."""
+    after = {label: image_digest(path, label) for label, path in sources.items()}
+    changed = sorted(label for label in sources if before[label] != after[label])
+    with output.open("x", encoding="utf-8") as report:
+        json.dump({"before": before, "after": after, "unchanged": not changed}, report, indent=2)
+        report.write("\n")
+    if changed:
+        raise RuntimeError("input changed during QEMU run: " + ", ".join(changed))
+
+
 def run(args):
     """Launch both VMs, require the full exchange in independent logs, always reap."""
     if not CHALLENGE.fullmatch(args.challenge):
@@ -139,6 +168,11 @@ def run(args):
     image_identity(args.ovmf_vars, "OVMF variables")
     if not 0 < args.timeout <= 300:
         raise ValueError("timeout must be between 1 and 300 seconds")
+    sources = {"server disk": args.server_disk, "client disk": args.client_disk,
+               "OVMF code": args.ovmf_code, "OVMF variables": args.ovmf_vars}
+    before = None
+    if args.verify_small_inputs:
+        before = {label: image_digest(path, label) for label, path in sources.items()}
     complete = {}
     # Empty new output prevents stale logs (including otherwise valid old tokens).
     args.out.mkdir(parents=True, exist_ok=False)
@@ -183,6 +217,8 @@ def run(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        if before is not None:
+            verify_unchanged(before, sources, args.out / "input-integrity.json")
 
 
 def main():
@@ -194,6 +230,8 @@ def main():
     parser.add_argument("--challenge", required=True,
                         help="fresh 16-byte token in lowercase hex, provisioned into both images")
     parser.add_argument("--timeout", default=120, type=int)
+    parser.add_argument("--verify-small-inputs", action="store_true",
+                        help="record before/after SHA-256, at most 256 MiB per image")
     args = parser.parse_args()
     try:
         run(args)

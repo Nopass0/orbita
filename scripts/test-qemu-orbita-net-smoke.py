@@ -1,5 +1,7 @@
 """Tests of host orchestration and transcript validation, not guest networking."""
 
+import hashlib
+import json
 import os
 import runpy
 import socket
@@ -97,6 +99,29 @@ class ImageInputTest(unittest.TestCase):
             for wrong in (alias, fifo, root):
                 with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "regular file"):
                     identity(wrong, "disk")
+
+    def test_small_input_proof_is_bounded_and_detects_changes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            image = root / "guest.img"
+            image.write_bytes(b"test-image")
+            digest = SMOKE["image_digest"]
+            verify = SMOKE["verify_unchanged"]
+            before = {"guest disk": hashlib.sha256(b"test-image").hexdigest()}
+            self.assertEqual(digest(image, "guest disk", 10), before["guest disk"])
+            with self.assertRaisesRegex(ValueError, "size"):
+                digest(image, "guest disk", 9)
+            proof = root / "proof.json"
+            verify(before, {"guest disk": image}, proof)
+            self.assertEqual(json.loads(proof.read_text()),
+                             {"before": before, "after": before, "unchanged": True})
+            image.write_bytes(b"new-image!")
+            changed = root / "changed.json"
+            with self.assertRaisesRegex(RuntimeError, "input changed.*guest disk"):
+                verify(before, {"guest disk": image}, changed)
+            self.assertFalse(json.loads(changed.read_text())["unchanged"])
+            with self.assertRaises(FileExistsError):
+                verify(before, {"guest disk": image}, proof)
 
     def test_alias_rejected_before_launch_and_output_creation(self):
         with tempfile.TemporaryDirectory() as scratch:
