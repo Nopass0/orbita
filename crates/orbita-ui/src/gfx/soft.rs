@@ -1288,6 +1288,10 @@ fn draw_instance(
         return;
     }
     if kind == Kind::Rect as u32 {
+        if let Some(core) = highlight_clear_core(inst, area) {
+            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
+            return;
+        }
         if let Some(core) = flat_rect_core(inst, area) {
             draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
             draw_rect_core(inst, core, target, stride);
@@ -1385,6 +1389,25 @@ fn draw_sampled(
             target[row + x] = pack(src.over(dst));
         }
     }
+}
+
+/// Find a subregion of integer `area` where the downward-shifted
+/// mask of highlight `inst` has exactly unit coverage. The highlight
+/// multiplies by the inverse of this mask, so these pixels are untouched.
+/// No approximation is made at fractional edges or for unusual input.
+fn highlight_clear_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    let shift = inst.extra[3];
+    if !(0.0 < shift && shift <= 65_536.0)
+        || !inst.color0.iter().all(|&v| (0.0..=1.0).contains(&v))
+        || !inst.rect.iter().all(|&v| math::abs(v) <= 65_536.0)
+    {
+        return None;
+    }
+    let mut shifted = *inst;
+    shifted.rect[1] += shift;
+    // The same conservative margin as the ordinary rectangle core covers
+    // half-pixel centres and the bounded difference in subtraction order.
+    rounded_coverage_core(&shifted, area, 0.0)
 }
 
 /// Return an integer subregion of `area` where a rectangle `inst` has
@@ -1745,6 +1768,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn highlight_clear_core_matches_generic_packed_pixels() {
+        let width = 287;
+        let height = 211;
+        let area = Rect::new(3.0, 6.0, 277.0, 197.0);
+        let atlas = &Painter::new().fonts.atlas;
+        let bg = |_, _| Px::default();
+        let seed: Vec<_> = (0..width * height).map(|i|
+            (i as u32).wrapping_mul(0xc736_a99b) & 0x00ff_ffff
+        ).collect();
+        for rect in [[9.25, 12.5, 256.4, 175.75], [-7.75, -30.125, 210.5, 225.0]] {
+            for radii in [[0.0; 4], [19.2, 30.5, 7.0, 16.0], [115.0; 4]] {
+                for shift in [0.25, 1.5, 4.0, 111.0, 700.0] {
+                    for clip_radius in [0.0, 9.75] {
+                        let mut inst = Instance {
+                            params: [Kind::Rect as u32 as f32, 0.0, 0.0, 0.0],
+                            rect, radii,
+                            clip: [5.12, 8.6, 272.0, 194.0],
+                            color0: [0.83, 0.61, 0.2, 0.54],
+                            ..Default::default()
+                        };
+                        inst.extra[0] = clip_radius;
+                        inst.extra[3] = shift;
+                        if shift <= 4.0 && radii[0] < 30.0 {
+                            assert!(highlight_clear_core(&inst, area).is_some());
+                        }
+                        let mut want = seed.clone();
+                        let mut got = seed.clone();
+                        draw_sampled(&inst, &[], atlas, area, &mut want, width, &bg);
+                        draw_instance(&inst, &[], atlas, area, &mut got, width, &bg, &mut Vec::new());
+                        assert_eq!(want, got, "{rect:?} {radii:?} {shift} {clip_radius}");
+                    }
+                }
+            }
+        }
+        let mut inst = Instance::default();
+        inst.rect = [5.0, 5.0, 200.0, 150.0];
+        inst.clip = [0.0, 0.0, 200.0, 150.0];
+        for shift in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+            inst.extra[3] = shift;
+            assert!(highlight_clear_core(&inst, area).is_none());
+        }
+        inst.extra[3] = 1.0;
+        inst.color0[0] = f32::NAN;
+        assert!(highlight_clear_core(&inst, area).is_none());
     }
 
     #[test]
