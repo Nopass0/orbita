@@ -27,6 +27,16 @@ int wcscmp(const wchar_t *a, const wchar_t *b) {
     return *a < *b ? -1 : 1;
 }
 
+int wcscoll(const wchar_t *left, const wchar_t *right) {
+    return wcscmp(left, right);
+}
+
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t count) {
+    size_t len = wcslen(src);
+    if (len < count) wmemcpy(dst, src, len + 1);
+    return len;
+}
+
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count) {
     while (count != 0) {
         if (*a != *b) return *a < *b ? -1 : 1;
