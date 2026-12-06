@@ -55,7 +55,9 @@ guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
 for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk string: C locale collation and length-only transform",
+               "[app] c-sdk string: in-place tokenization and sequence reset",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] c-sdk inttypes: greatest-width conversion and arithmetic",
                "[app] c-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] c-sdk stdio: bounded lines, pushback and unchanged file",
                "[app] c-sdk stdio: 4 KiB line, binary tail and reopen",
@@ -64,7 +66,9 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
                "[app] cpp-sdk string: C locale collation and length-only transform",
+               "[app] cpp-sdk string: in-place tokenization and sequence reset",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] cpp-sdk inttypes: greatest-width conversion and arithmetic",
                "[app] cpp-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] cpp-sdk stdio: bounded lines, pushback and unchanged file",
                "[app] cpp-sdk stdio: 4 KiB line, binary tail and reopen",
@@ -75,6 +79,8 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
     position = guest.index(marker, position) + len(marker)
 print("Verified C and C++ string copy, padding and bounded concatenation in ring 3")
 print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 3")
+print("Verified C and C++ in-place tokenization and restart in ring 3")
+print("Verified greatest-width C and C++ conversions and arithmetic in ring 3")
 print("Verified integer quotient/remainder and live read-only stdio (including lines and pushback) in native C and C++ ring 3")
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
 if argv[2] == "1":

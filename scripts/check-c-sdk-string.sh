@@ -16,7 +16,7 @@ fi
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
-  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm \
+  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
@@ -64,3 +64,17 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
   -Dstrerror=orb_test_strerror "$root/sdk/c/heap.c" "$root/sdk/c/errno.c" \
   "$root/tests/ports/heap-host.c" -o "$out/heap"
 "$out/heap"
+
+# Compare freestanding inttypes functions against host libc without symbol
+# interposition; the local errno slot lets us assert SDK error preservation.
+flags=()
+for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+for source in int_arithmetic strtoint; do
+  "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+    -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/$source.c" -o "$out/$source-imax.o"
+done
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/intmax-host.c" "$out/int_arithmetic-imax.o" "$out/strtoint-imax.o" -o "$out/check-intmax"
+"$out/check-intmax"
