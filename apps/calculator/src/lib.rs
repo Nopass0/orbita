@@ -2,5 +2,8 @@
 //! The evaluator does not depend on the kernel, UI, or guest startup code.
 
 #![no_std]
+extern crate alloc;
+
+pub mod session;
 
 pub use orbita_calc::{CalcError, Decimal, MAX_GROUP_DEPTH, editor, evaluate, evaluate_decimal};
