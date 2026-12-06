@@ -117,10 +117,22 @@ impl ExplorerApp {
         e
     }
 
+    /// Refresh through the system port; the view handles failed listings.
     fn reload(&mut self, sys: &mut dyn SystemPort) {
+        let listing = sys.list_dir(&self.path);
+        self.apply_listing(sys, listing);
+    }
+
+    /// Apply one already-read listing for `self.path`, update tags and disk
+    /// usage, and restore a surviving selection by its name, not its index.
+    /// For example, Enter in the address field reuses its successful lookup.
+    /// On error the view clears the previous listing and displays the error.
+    fn apply_listing(
+        &mut self, sys: &mut dyn SystemPort, listing: Result<Vec<DirEntry>, String>,
+    ) {
         let previous = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.name.clone());
         self.tags = Tags::decode(&sys.read_file(tags::FILE).unwrap_or_default());
-        match sys.list_dir(&self.path) {
+        match listing {
             Ok(v) => {
                 self.entries = v;
                 if let Some(tag) = self.tag {

@@ -1,0 +1,77 @@
+#ifndef ORBITA_FREESTANDING_WCHAR_H
+#define ORBITA_FREESTANDING_WCHAR_H
+
+#include <stddef.h>
+
+/* Partial ISO C header for the Orbita freestanding toolchain. */
+typedef __WINT_TYPE__ wint_t;
+#define WEOF ((wint_t)-1)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Stateless single-byte conversions in Orbita's fixed ASCII C locale.
+ * btowc rejects EOF and non-ASCII input bytes; wctob rejects WEOF and
+ * wide values not representable as one byte, returning EOF in that case. */
+wint_t btowc(int byte);
+int wctob(wint_t value);
+
+/* Wide string operations use wchar_t values, not encoded bytes or locale
+ * collation. Readable input must reach its terminating zero unless the
+ * supplied count ends comparison earlier. */
+size_t wcslen(const wchar_t *s);
+int wcscmp(const wchar_t *a, const wchar_t *b);
+int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count);
+size_t wcsspn(const wchar_t *s, const wchar_t *accept);
+size_t wcscspn(const wchar_t *s, const wchar_t *reject);
+
+/* Compare up to count elements, including zeros. Return ordering by
+ * wchar_t value, not byte order; each input must hold count elements. */
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
+
+/* Copy a terminated string including zero, or exactly count elements
+ * with zero padding and no promised terminator when truncated. The
+ * destination must be large enough and must not overlap the source. */
+wchar_t *wcscpy(wchar_t *dst, const wchar_t *src);
+wchar_t *wcsncpy(wchar_t *dst, const wchar_t *src, size_t count);
+
+/* Append to a terminated destination and write the final zero.
+ * wcsncat copies at most count source elements; count is not capacity.
+ * The source and destination must not overlap. */
+wchar_t *wcscat(wchar_t *dst, const wchar_t *src);
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t count);
+
+/* Copy, move or fill exactly count elements, including embedded zeros.
+ * Only wmemmove permits overlap. These functions return dst. */
+wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t count);
+wchar_t *wmemset(wchar_t *dst, wchar_t value, size_t count);
+
+#ifdef __cplusplus
+}
+/* Bind const-preserving overloads to the same freestanding C symbols. */
+extern "C++" {
+wchar_t *wcschr(wchar_t *s, wchar_t value) __asm__("wcschr");
+const wchar_t *wcschr(const wchar_t *s, wchar_t value) __asm__("wcschr");
+wchar_t *wcsrchr(wchar_t *s, wchar_t value) __asm__("wcsrchr");
+const wchar_t *wcsrchr(const wchar_t *s, wchar_t value) __asm__("wcsrchr");
+wchar_t *wcspbrk(wchar_t *s, const wchar_t *accept) __asm__("wcspbrk");
+const wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept) __asm__("wcspbrk");
+wchar_t *wcsstr(wchar_t *s, const wchar_t *needle) __asm__("wcsstr");
+const wchar_t *wcsstr(const wchar_t *s, const wchar_t *needle) __asm__("wcsstr");
+wchar_t *wmemchr(wchar_t *s, wchar_t value, size_t count) __asm__("wmemchr");
+const wchar_t *wmemchr(const wchar_t *s, wchar_t value, size_t count) __asm__("wmemchr");
+}
+#else
+/* Searches return a pointer into the original input on a match or NULL.
+ * wcschr/wcsrchr can find the terminating zero; wcspbrk excludes it.
+ * An empty wcsstr needle matches at the start of the haystack. */
+wchar_t *wcschr(const wchar_t *s, wchar_t value);
+wchar_t *wcsrchr(const wchar_t *s, wchar_t value);
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept);
+wchar_t *wcsstr(const wchar_t *s, const wchar_t *needle);
+/* Scan at most count readable elements without treating zero as a sentinel. */
+wchar_t *wmemchr(const wchar_t *s, wchar_t value, size_t count);
+#endif
+#endif

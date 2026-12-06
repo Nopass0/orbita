@@ -373,6 +373,63 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "system")]
+    fn valid_restore_reenables_files_parent_in_the_same_window_after_a_rejected_save() {
+        use crate::geom::Vec2;
+        use crate::input::MouseButtons;
+
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/files").unwrap();
+        let mut desktop = Desktop::new(sys);
+        desktop.welcomed = true;
+        desktop.settings.look.animations = false;
+        let id = desktop.open(AppKind::Files, Some("/home/user"));
+        let original = desktop.windows[0].rect;
+        let point = Vec2::new(original.x + 48.0, original.y + super::super::WINDOW_BAR_H + 370.0);
+        let path = FILES_PATHS[0];
+        let tag = r#"<button data-action="files.up"></button>"#;
+        let hidden = FILES.html.replace(tag, "");
+        let invalid = hidden.replace(r#"<main id="content">"#,
+            r#"<main id="content"><button data-action="files.up"></button>"#);
+        let save = |desktop: &mut Desktop, html: &str| {
+            desktop.sys.write_file(path, html.as_bytes()).unwrap();
+            desktop.stock_designs.reload(AppKind::Files, desktop.sys.as_mut())
+        };
+        let click = |desktop: &mut Desktop, time: f64| {
+            for (dt, buttons) in [(0.0, 0), (0.25, MouseButtons::LEFT), (0.5, 0)] {
+                desktop.frame(&FrameInput {
+                    width: 1280, height: 800, scale: 1.0, time: time + dt,
+                    mouse: Some(point), buttons: MouseButtons(buttons), ..Default::default()
+                });
+            }
+        };
+
+        assert!(desktop.stock_designs.files_up_button());
+        save(&mut desktop, &hidden).unwrap();
+        let previous = desktop.sys.read_file(FILES_SPEC.backup).unwrap();
+        assert!(!desktop.stock_designs.files_up_button());
+        click(&mut desktop, 20.0);
+        assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some("/home/user"));
+
+        assert!(save(&mut desktop, &invalid).is_err());
+        assert_eq!(desktop.sys.read_file(FILES_SPEC.backup).unwrap(), previous);
+        assert!(!desktop.stock_designs.files_up_button());
+        click(&mut desktop, 22.0);
+        assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some("/home/user"));
+
+        save(&mut desktop, FILES.html).unwrap();
+        assert_ne!(desktop.sys.read_file(FILES_SPEC.backup).unwrap(), previous);
+        assert!(desktop.stock_designs.files_up_button());
+        assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some("/home/user"));
+        click(&mut desktop, 24.0);
+        assert_eq!(desktop.windows.len(), 1);
+        assert_eq!(desktop.windows[0].id, id);
+        assert_eq!(desktop.focused, Some(id));
+        assert_eq!(desktop.windows[0].rect, original);
+        assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some("/home"));
+    }
+
+    #[test]
     fn title_close_design_controls_mouse_without_disabling_ctrl_w() {
         use crate::{geom::Vec2, input::{Key, KeyEvent, Modifiers, MouseButtons}};
 

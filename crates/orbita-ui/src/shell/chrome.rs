@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Desktop, Notice, Status, TOPBAR_H, status_badge, win_key};
+use super::{Desktop, Notice, Status, TOPBAR_H, WIFI_LABEL, status_badge, win_key};
 use crate::anim::Ease;
 use crate::apps::AppKind;
 use crate::color::Color;
@@ -564,7 +564,7 @@ pub fn control_center(d: &mut Desktop) {
     let tw = (inner.w - 8.0) * 0.5;
     let dark = d.settings.mode == ThemeMode::Dark;
     let tiles: [(Icon, &str, &str, bool); 4] = [
-        (Icon::IWifi, "Wi‑Fi", if d.settings.wifi { "orbita-net" } else { "Выкл" }, d.settings.wifi),
+        (Icon::IWifi, WIFI_LABEL, if d.settings.wifi { "orbita-net" } else { "Выкл" }, d.settings.wifi),
         (Icon::IBell, "Не беспокоить", if d.settings.dnd { "Вкл" } else { "Выкл" }, d.settings.dnd),
         (Icon::ILock, "Защита", "Активна", true),
         (Icon::IDisplay, "Тема", if dark { "Тёмная" } else { "Светлая" }, false),

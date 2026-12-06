@@ -139,7 +139,11 @@ pub mod nr {
     /// Legacy: `ret` = byte length or a positive status (ambiguous).
     /// New callers should use [`FS_READ_SIGNED`].
     pub const FS_READ: u64 = 2;
-    /// Write a file: `a1`/`a2` = path ptr/len, `a3` = data ptr, `a4` = len.
+    /// Replace a regular file: `a1`/`a2` = UTF-8 path ptr/len,
+    /// `a3`/`a4` = data ptr/len. Returns zero on success or a positive
+    /// [`crate::AbiStatus`]. A missing parent reports NotFound; malformed
+    /// paths and directory targets report InvalidArgument. This is not a
+    /// descriptor write or a guarantee that data has reached disk.
     pub const FS_WRITE: u64 = 3;
     /// Legacy directory listing: like [`FS_READ`], entries `\n`-separated.
     pub const FS_LIST: u64 = 4;
@@ -168,6 +172,15 @@ pub mod nr {
     pub const FS_FD_READ: u64 = 17;
     /// Close token `a1`; unused arguments must be zero. Zero or negated status.
     pub const FS_FD_CLOSE: u64 = 18;
+    /// Seek capability query; an exact signature distinguishes older kernels.
+    pub const FS_SEEK_CAPS: u64 = 29;
+    /// Seek token a1 by signed delta a2 from origin a3.
+    pub const FS_SEEK: u64 = 30;
+    /// Exact capability response.
+    pub const FS_SEEK_V1: u64 = 0x4f52425345000001;
+    /// Query UTF-8 path a1/a2 in the guest volume. Returns 0 (missing), 1
+    /// (present, including directories), or a negative status.
+    pub const FS_EXISTS: u64 = 31;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.

@@ -15,7 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
 
@@ -24,8 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-uefi
           components: rust-src
       - name: Build kernel (release, warnings denied)
@@ -42,9 +45,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-none
+          components: rust-src
       - name: Check SDK against the application target
         run: cargo check -p orbita-sdk --target x86_64-unknown-none
       - name: Test calculator arithmetic
@@ -53,6 +58,8 @@ jobs:
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
+      - name: Test C SDK stream reads and logical positioning
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
@@ -65,13 +72,27 @@ jobs:
         with:
           name: orbita-pkg-image
           path: target/orbita-pkg.img
+      - name: Package the native C and C++ guest fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --mixed-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: target/orbita-mixed-smoke-pkg.img
+      - name: Package the upstream Rust std guest fixture
+        run: cargo run --release --locked -p orbita-build -- pack-all --std-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: target/orbita-std-smoke-pkg.img
 
   docs:
     name: rust-doc (no warnings)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
       - name: Build docs, warnings denied
         env:
           RUSTDOCFLAGS: -D warnings
@@ -121,6 +142,24 @@ jobs:
           if [ -n "$OVMF_VARS" ]; then cp "$OVMF_VARS" target/qemu-firmware/edk2-vars.fd; else cp "$OVMF_CODE" target/qemu-firmware/edk2-vars.fd; fi
           cp target/qemu-firmware/edk2-vars.fd target/qemu-firmware/gui-vars.fd
           ls -la target/qemu-firmware target/*.img
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: std-input
+      - name: Verify upstream Rust std and Serde in ring 3
+        run: |
+          bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
+            std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/std-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: mixed-input
+      - name: Verify native C and C++ stream positioning in ring 3
+        run: |
+          ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
+            mixed-input/orbita-mixed-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/mixed-smoke-proof
       - name: Boot and capture serial
         run: |
           timeout 90 qemu-system-x86_64 -machine q35 -m 512M -smp 4 \
@@ -151,7 +190,6 @@ jobs:
           check "autorun sysinfo exit=0"
           check "calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled"
           check "calculator editor smoke: append, backspace, submit and clear ok"
-          check "autorun calculator exit=0"
           check "paging: cr3 switched"
           check "paging: hi-half alias ok"
           check "gdt installed"
@@ -172,6 +210,7 @@ jobs:
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
           check "autorun3 calculator exit=0 ring3"
+          check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
           check "fault-kill ok=true"
@@ -179,7 +218,9 @@ jobs:
           if [ "$BOOTS" -ne 1 ]; then echo "BOOT CYCLES: $BOOTS (expected 1)"; exit 1; fi
           if grep -aq "panic" smoke.log; then echo "PANIC FOUND"; exit 1; fi
           echo "SMOKE PASSED"
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
       - name: Check nested files, scripts, terminal history and calculator clipboard
         env:
           ORBITA_GUI_CALCULATOR: "1"
@@ -195,6 +236,7 @@ jobs:
           name: smoke-log
           path: |
             smoke.log
+            target/std-smoke-proof/serial.log
             target/gui-workflow/serial.log
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
@@ -211,8 +253,9 @@ jobs:
     needs: [apps-build]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-uefi
           components: rust-src
       - uses: actions/download-artifact@v4

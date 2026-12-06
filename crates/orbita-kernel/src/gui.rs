@@ -564,7 +564,6 @@ pub(crate) fn run(
     memory: String,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
-    splash_step(0.9, "Графика");
     let _ = quantum_hz;
     let tsc_hz = calibrate_tsc();
     TSC_HZ.store(tsc_hz.to_bits(), core::sync::atomic::Ordering::Relaxed);
@@ -615,10 +614,21 @@ pub(crate) fn run(
         },
         None => None,
     };
-    splash_end();
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
+    if gpu.is_none() && (width, height) == (1920, 1080) && ui_scale(width, height) == 1.0 {
+        use orbita_ui::{shell::wallpaper, tokens::DARK};
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper"));
+        let len = width as usize * height as usize * 4;
+        if let Ok(raw) = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, len) {
+            if raw.len() == len {
+                let key = wallpaper::cache_key(&DARK, wallpaper::Wallpaper::WallA, width, height, true);
+                let pixels = raw.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
+                soft.seed_static_cache(key, pixels);
+            }
+        }
+    }
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
@@ -782,90 +792,20 @@ fn present_gop(fb: &mut Framebuffer, back: &[u32], width: u32, damage: &[orbita_
 
 // ------------------------------------------------------------------ заставка
 
-/// Загрузочная заставка в стиле дизайн-системы: тёмный `surface-base`,
-/// ambient-свечение, логотип Orbita, название, этап загрузки и полоса
-/// прогресса. Рисуется программно в UEFI GOP — до того, как поднимется
-/// virtio-gpu; перерисовываются только изменившиеся области.
-pub(crate) struct Splash {
-    painter: orbita_ui::gfx::Painter,
-    soft: SoftRenderer,
-    back: Vec<u32>,
-    base: *mut u8,
-    stride_px: usize,
-    w: u32,
-    h: u32,
-    progress: f32,
-    stage: String,
-}
-
-unsafe impl Send for Splash {}
-
-static SPLASH: spin::Mutex<Option<Splash>> = spin::Mutex::new(None);
-
-impl Splash {
-    fn draw(&mut self) {
-        use orbita_ui::gfx::Paint;
-        use orbita_ui::{Color, Rect, tokens};
-        let t = tokens::DARK;
-        let p = &mut self.painter;
-        p.begin_frame(self.w, self.h, 1.0, t.surface_base);
-        let s = p.screen;
-        // Тот же фон, что в первом кадре анимации загрузки оболочки
-        // (`shell::chrome::intro`), — переход GOP → GPU незаметен.
-        p.rect(s, 0.0, Paint::blob(0.5, 1.05, 0.7, 0.84, t.amb_blue.percent(0.6), 0.75));
-        p.rect(s, 0.0, Paint::blob(0.15, -0.05, 0.45, 0.54, t.amb_indigo.percent(0.4), 0.75));
-        p.noise(s, 0.0, 0.05);
-        let c = s.center();
-        // Тот же логотип, что в первом кадре анимации загрузки.
-        orbita_ui::shell::logo::draw(p, c, 128.0, &t, -0.45, 1.0);
-        let _ = Rect::ZERO;
-        let _ = (&self.stage, self.progress);
-        let _ = Color::WHITE;
-        p.end_frame();
-        let dmg = self.soft.render(p.frame(), &p.fonts.atlas, &mut self.back, self.w as usize);
-        for r in &dmg {
-            let x0 = r.x.max(0.0) as usize;
-            let x1 = (r.right() as usize).min(self.w as usize);
-            for y in (r.y.max(0.0) as usize)..(r.bottom() as usize).min(self.h as usize) {
-                let src = &self.back[y * self.w as usize + x0..y * self.w as usize + x1];
-                unsafe {
-                    let dst = (self.base as *mut u32).add(y * self.stride_px + x0);
-                    core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);
-                }
-            }
+/// Draw the build-time logo once, respecting GOP channel order and pitch.
+pub(crate) fn splash_begin(fb: &mut Framebuffer) {
+    use orbita_video::Color;
+    const SIDE: usize = 240;
+    let tile = include_bytes!(concat!(env!("OUT_DIR"), "/boot-logo"));
+    fb.fill(Color::rgb(tile[2], tile[1], tile[0]));
+    let (w, h) = (SIDE.min(fb.width()), SIDE.min(fb.height()));
+    let (left, top) = ((fb.width() - w) / 2, (fb.height() - h) / 2);
+    let mut row = [Color::BLACK; SIDE];
+    for y in 0..h {
+        let offset = ((y + (SIDE - h) / 2) * SIDE + (SIDE - w) / 2) * 4;
+        for (dst, px) in row[..w].iter_mut().zip(tile[offset..].chunks_exact(4)) {
+            *dst = Color::rgb(px[2], px[1], px[0]);
         }
+        fb.write_row(left, top + y, &row[..w]);
     }
-}
-
-/// Показывает заставку на GOP framebuffer (вызывается в начале загрузки).
-pub(crate) fn splash_begin(fb: &Framebuffer) {
-    let info = fb.info;
-    let (w, h) = (info.width as u32, info.height as u32);
-    let mut s = Splash {
-        painter: orbita_ui::gfx::Painter::new(),
-        soft: SoftRenderer::new(w, h),
-        back: vec![0u32; (w * h) as usize],
-        base: info.base,
-        stride_px: info.stride, // UEFI GOP: шаг строки в пикселях
-        w,
-        h,
-        progress: 0.02,
-        stage: String::from("Запуск ядра"),
-    };
-    s.draw();
-    *SPLASH.lock() = Some(s);
-}
-
-/// Обновляет этап и прогресс заставки (`0.0..=1.0`).
-pub(crate) fn splash_step(progress: f32, stage: &str) {
-    if let Some(s) = SPLASH.lock().as_mut() {
-        s.progress = progress.clamp(0.0, 1.0);
-        s.stage = String::from(stage);
-        s.draw();
-    }
-}
-
-/// Убирает заставку и освобождает её память.
-pub(crate) fn splash_end() {
-    *SPLASH.lock() = None;
 }

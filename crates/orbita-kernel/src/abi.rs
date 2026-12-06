@@ -553,16 +553,23 @@ unsafe fn user_text<'a>(address: u64, bytes: u64) -> Option<&'a str> {
     core::str::from_utf8(source).ok()
 }
 
+/// Map volume errors to statuses shared by path writes and read descriptors.
+fn filesystem_status(error: FsError) -> AbiStatus {
+    match error {
+        FsError::NotFound => AbiStatus::NotFound,
+        FsError::Unsupported => AbiStatus::Unsupported,
+        FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
+        | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
+        _ => AbiStatus::IoError,
+    }
+}
+
 /// Map read-descriptor failures onto the additive signed syscall status space.
 fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
     match error {
         ReadDescriptorError::BadDescriptor => AbiStatus::BadDescriptor,
         ReadDescriptorError::Limit => AbiStatus::DescriptorLimit,
-        ReadDescriptorError::Filesystem(FsError::NotFound) => AbiStatus::NotFound,
-        ReadDescriptorError::Filesystem(FsError::Unsupported) => AbiStatus::Unsupported,
-        ReadDescriptorError::Filesystem(FsError::InvalidPath | FsError::InvalidName
-            | FsError::NameTooLong | FsError::IsDirectory | FsError::NotDirectory) => AbiStatus::InvalidArgument,
-        ReadDescriptorError::Filesystem(_) => AbiStatus::IoError,
+        ReadDescriptorError::Filesystem(error) => filesystem_status(error),
     }
 }
 
@@ -587,7 +594,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -615,9 +622,30 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             STDOUT.lock().push(String::from(text));
             0
         }
+        op::FS_EXISTS => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a2 > 4096 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if req.a2 == 0 {
+                return 0;
+            }
+            // The guest is stopped while the kernel reads the checked path.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            volume.try_exists(path).map_or_else(
+                |error| count_error(read_descriptor_status(ReadDescriptorError::Filesystem(error))),
+                u64::from,
+            )
+        }
+        op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
         op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
-        op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE => {
+        op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
@@ -634,6 +662,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(volume) = abi_fs() else {
                 return count_error(AbiStatus::Unsupported);
             };
+            if nr == op::FS_SEEK {
+                return READ_DESCRIPTORS.lock().seek(volume, req.a1, req.a2 as i64, req.a3)
+                    .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
+            }
             if nr == op::FS_FD_OPEN {
                 if req.a3 != 0 {
                     return count_error(AbiStatus::Unsupported);
@@ -726,7 +758,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
-            status_of(fs.replace_file_path(path, data)) as i64 as u64
+            match fs.replace_file_path(path, data) {
+                Ok(()) => 0,
+                Err(error) => filesystem_status(error) as u64,
+            }
         }
         op::FS_DELETE => {
             let Some(fs) = abi_fs() else {
