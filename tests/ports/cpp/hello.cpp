@@ -9,6 +9,7 @@
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
 #include "../mbascii-probe.h"
+#include "../wchar-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -62,6 +63,8 @@ extern "C" int orb_app_main(void) {
 
     static const char mbascii_ok[] = "cpp-sdk stdlib: fixed-C-locale wide conversion";
     if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
+    static const char wchar_ok[] = "cpp-sdk wchar: ASCII byte and wide strings";
+    if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
     static const char atoi_ok[] = "cpp-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 
