@@ -11,6 +11,7 @@
 #include "../mbascii-probe.h"
 #include "../wchar-probe.h"
 #include "../wctype-probe.h"
+#include "../locale-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -73,6 +74,8 @@ extern "C" int orb_app_main(void) {
     static const char wctype_descriptor_ok[] = "cpp-sdk wctype: named ASCII descriptors";
     if (!wctype_descriptor_probe() || orb_stdout_ascii(wctype_descriptor_ok,
             sizeof wctype_descriptor_ok - 1) != 0) return 76;
+    static const char locale_ok[] = "cpp-sdk locale: fixed C categories and formatting conventions";
+    if (!test_c_locale() || orb_stdout_ascii(locale_ok, sizeof locale_ok - 1) != 0) return 77;
     static const char atoi_ok[] = "cpp-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 
