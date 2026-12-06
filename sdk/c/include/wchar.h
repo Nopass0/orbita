@@ -26,7 +26,34 @@ int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count);
 size_t wcsspn(const wchar_t *s, const wchar_t *accept);
 size_t wcscspn(const wchar_t *s, const wchar_t *reject);
 
+/* Compare up to count elements, including zeros. Return ordering by
+ * wchar_t value, not byte order; each input must hold count elements. */
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
+
 #ifdef __cplusplus
 }
+/* Bind const-preserving overloads to the same freestanding C symbols. */
+extern "C++" {
+wchar_t *wcschr(wchar_t *s, wchar_t value) __asm__("wcschr");
+const wchar_t *wcschr(const wchar_t *s, wchar_t value) __asm__("wcschr");
+wchar_t *wcsrchr(wchar_t *s, wchar_t value) __asm__("wcsrchr");
+const wchar_t *wcsrchr(const wchar_t *s, wchar_t value) __asm__("wcsrchr");
+wchar_t *wcspbrk(wchar_t *s, const wchar_t *accept) __asm__("wcspbrk");
+const wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept) __asm__("wcspbrk");
+wchar_t *wcsstr(wchar_t *s, const wchar_t *needle) __asm__("wcsstr");
+const wchar_t *wcsstr(const wchar_t *s, const wchar_t *needle) __asm__("wcsstr");
+wchar_t *wmemchr(wchar_t *s, wchar_t value, size_t count) __asm__("wmemchr");
+const wchar_t *wmemchr(const wchar_t *s, wchar_t value, size_t count) __asm__("wmemchr");
+}
+#else
+/* Searches return a pointer into the original input on a match or NULL.
+ * wcschr/wcsrchr can find the terminating zero; wcspbrk excludes it.
+ * An empty wcsstr needle matches at the start of the haystack. */
+wchar_t *wcschr(const wchar_t *s, wchar_t value);
+wchar_t *wcsrchr(const wchar_t *s, wchar_t value);
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept);
+wchar_t *wcsstr(const wchar_t *s, const wchar_t *needle);
+/* Scan at most count readable elements without treating zero as a sentinel. */
+wchar_t *wmemchr(const wchar_t *s, wchar_t value, size_t count);
 #endif
 #endif
