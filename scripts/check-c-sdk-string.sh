@@ -68,7 +68,7 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
 # Compare freestanding inttypes functions against host libc without symbol
 # interposition; the local errno slot lets us assert SDK error preservation.
 flags=()
-for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax; do
+for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax atoi atol atoll; do
   flags+=("-D${name}=orb_test_${name}")
 done
 for source in int_arithmetic strtoint; do
@@ -78,3 +78,29 @@ done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/intmax-host.c" "$out/int_arithmetic-imax.o" "$out/strtoint-imax.o" -o "$out/check-intmax"
 "$out/check-intmax"
+
+# Compare fixed C-locale wide conversions without interposing host symbols.
+flags=()
+for name in mblen mbtowc wctomb mbstowcs wcstombs; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/mbascii.c" -o "$out/mbascii.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dstrerror=orb_test_strerror \
+  -c "$root/sdk/c/errno.c" -o "$out/mbascii-errno.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/mbascii-host.c" "$out/mbascii.o" "$out/mbascii-errno.o" \
+  -o "$out/check-mbascii"
+"$out/check-mbascii"
+
+# Compare wchar.h operations against the same C locale on the host.
+flags=()
+for name in btowc wctob wcslen wcscmp wcsncmp wcsspn wcscspn wcschr wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy wmemmove wmemset; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/wchar.c" -o "$out/wchar.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/wchar-host.c" "$out/wchar.o" -o "$out/check-wchar"
+"$out/check-wchar"

@@ -53,7 +53,11 @@ assert "PANIC:" not in log
 # accept the feature messages between the real ring-3 start and exit.
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
-for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
+for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
+               "[app] c-sdk wchar: ASCII byte, wide strings and bounded searches",
+               "[app] c-sdk wchar: guarded copy, concat and overlap",
+               "[app] c-sdk stdlib: shorthand decimal conversions",
+               "[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk string: C locale collation and length-only transform",
                "[app] c-sdk string: in-place tokenization and sequence reset",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
@@ -64,6 +68,10 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk stdio: logical seek and tell with unchanged bytes",
                "[app] c-sdk stdio: saved position, rewind and same-file stream",
                "autorun3 c-hello exit=23 ring3",
+               "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
+               "[app] cpp-sdk wchar: ASCII byte, wide strings and bounded searches",
+               "[app] cpp-sdk wchar: guarded copy, concat and overlap",
+               "[app] cpp-sdk stdlib: shorthand decimal conversions",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
                "[app] cpp-sdk string: C locale collation and length-only transform",
                "[app] cpp-sdk string: in-place tokenization and sequence reset",
@@ -77,6 +85,7 @@ for marker in ("[app] c-sdk string: copy, padding and bounded concatenation",
                "autorun3 cpp-hello exit=27 ring3"):
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
+print("Verified C and C++ shorthand decimal conversions in ring 3")
 print("Verified C and C++ string copy, padding and bounded concatenation in ring 3")
 print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 3")
 print("Verified C and C++ in-place tokenization and restart in ring 3")

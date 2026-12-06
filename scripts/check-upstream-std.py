@@ -8,6 +8,7 @@ def verify(log):
         "UEFI entry reached",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
+        "upstream std: whole-file replace, empty write and path errors passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
