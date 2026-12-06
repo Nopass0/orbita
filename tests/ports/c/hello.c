@@ -8,6 +8,7 @@
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../stdio-probe.h"
+#include "../copy-concat-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -54,6 +55,11 @@ int orb_app_main(void) {
         strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char copy_ok[] = "c-sdk string: copy, padding and bounded concatenation";
+    errno = EDOM;
+    if (!orb_test_copy_concat() || errno != EDOM ||
+        orb_stdout_ascii(copy_ok, sizeof copy_ok - 1) != 0) return 20;
 
     static const char arithmetic_ok[] = "c-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;

@@ -129,3 +129,36 @@ char *strstr(const char *text, const char *needle) {
     }
     return NULL;
 }
+
+char *strcpy(char *dst, const char *src) {
+    char *out = dst;
+    while (*src != '\0') *out++ = *src++;
+    *out = '\0';
+    return dst;
+}
+
+char *strncpy(char *dst, const char *src, size_t count) {
+    size_t i = 0;
+    while (i < count && src[i] != '\0') {
+        dst[i] = src[i];
+        ++i;
+    }
+    if (i < count) memset(dst + i, 0, count - i);
+    return dst;
+}
+
+char *strcat(char *dst, const char *src) {
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strncat(char *dst, const char *src, size_t count) {
+    char *out = dst + strlen(dst);
+    size_t i = 0;
+    while (i < count && src[i] != '\0') {
+        out[i] = src[i];
+        ++i;
+    }
+    out[i] = '\0';
+    return dst;
+}
