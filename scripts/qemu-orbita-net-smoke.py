@@ -233,16 +233,11 @@ def run(args):
                 if status is not None:
                     raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
             if len(complete) == 2 and all(complete.values()):
-                if boot_only:
-                    result = {"mode": "desktop-boot-only", "tcp_exercised": False,
-                              "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC}}
-                    with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
-                        json.dump(result, report, indent=2)
-                        report.write("\n")
-                return
+                break
             time.sleep(0.1)
-        incomplete = ", ".join(role for role in guests if not complete.get(role))
-        raise TimeoutError(f"timed out waiting for {incomplete}; see {args.out}")
+        else:
+            incomplete = ", ".join(role for role in guests if not complete.get(role))
+            raise TimeoutError(f"timed out waiting for {incomplete}; see {args.out}")
     finally:
         for proc, _ in guests.values():
             if proc.poll() is None:
@@ -255,6 +250,16 @@ def run(args):
                 proc.wait()
         if before is not None:
             verify_unchanged(before, sources, args.out / "input-integrity.json")
+
+    # A failed cleanup or hash verification must not leave a success report.
+    # Write only after both guests have been reaped and all requested checks pass.
+    if boot_only:
+        result = {"mode": "desktop-boot-only", "tcp_exercised": False,
+                  "input_integrity_verified": before is not None,
+                  "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC}}
+        with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
+            json.dump(result, report, indent=2)
+            report.write("\n")
 
 
 def main():

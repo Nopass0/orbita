@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 SMOKE = runpy.run_path(str(Path(__file__).with_name("qemu-orbita-net-smoke.py")))
 TOKEN = "00112233445566778899aabbccddeeff"
@@ -102,6 +103,63 @@ class BootOnlyTest(unittest.TestCase):
         self.assertEqual(legacy[legacy.index("-vga")+1], "none")
         self.assertEqual(boot[boot.index("-vga")+1], "std")
         self.assertEqual(legacy[legacy.index("-netdev")+1], boot[boot.index("-netdev")+1])
+
+
+class BootEvidenceTest(unittest.TestCase):
+    def exercise(self, verify, change):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            args = SimpleNamespace(boot_only=True, server_disk=root / "server.img",
+                client_disk=root / "client.img", ovmf_code=root / "code.fd",
+                ovmf_vars=root / "vars.fd", qemu="qemu", qemu_data=None, timeout=2,
+                out=root / "out", verify_small_inputs=verify)
+            for f in (args.server_disk, args.client_disk, args.ovmf_code, args.ovmf_vars):
+                f.write_bytes(b"test image")
+            events = []
+            class Guest:
+                def __init__(self, role):
+                    self.role = role
+                def poll(self):
+                    return None
+                def terminate(self):
+                    events.append(("terminated", self.role))
+                def wait(self, timeout=None):
+                    # Simulate a changed source manifest at the cleanup boundary.
+                    if change and self.role == "client":
+                        args.client_disk.write_bytes(b"changed")
+                    events.append(("waited", self.role))
+                    assert not (args.out / "boot-evidence.json").exists()
+
+            def launch(command, **kwargs):
+                serial = Path(command[command.index("-serial") + 1].removeprefix("file:"))
+                role = serial.stem
+                mac = SMOKE["SERVER_MAC"] if role == "server" else SMOKE["CLIENT_MAC"]
+                serial.write_text(f'{SMOKE["BOOT"]}\nOrbita OS: e1000 up at 00:07.0 '
+                                  f'mac={mac} link=true\n{SMOKE["GUI"]}\n')
+                return Guest(role)
+
+            with patch.object(SMOKE["subprocess"], "Popen", side_effect=launch):
+                if change:
+                    with self.assertRaisesRegex(RuntimeError, "input changed.*client disk"):
+                        SMOKE["run"](args)
+                    self.assertFalse((args.out / "boot-evidence.json").exists())
+                    self.assertFalse(json.loads((args.out / "input-integrity.json").read_text())["unchanged"])
+                else:
+                    SMOKE["run"](args)
+                    proof = json.loads((args.out / "boot-evidence.json").read_text())
+                    self.assertEqual(proof["input_integrity_verified"], verify)
+                    self.assertFalse(proof["tcp_exercised"])
+                    self.assertEqual((args.out / "input-integrity.json").exists(), verify)
+            self.assertEqual(events, [("terminated", "server"), ("terminated", "client"),
+                                      ("waited", "server"), ("waited", "client")])
+
+    def test_success_is_written_after_reaping_and_optional_integrity_check(self):
+        for verify in (False, True):
+            with self.subTest(verify=verify):
+                self.exercise(verify=verify, change=False)
+
+    def test_changed_input_never_produces_boot_success_report(self):
+        self.exercise(verify=True, change=True)
 
 
 class ImageInputTest(unittest.TestCase):
