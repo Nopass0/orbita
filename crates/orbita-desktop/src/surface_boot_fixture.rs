@@ -3,6 +3,8 @@
 //! This is deliberately not an application IPC protocol. No arbitrary guest
 //! opens a window via stdout; the explicitly built fixture is the only caller.
 
+mod focus_probe;
+
 use core::num::NonZeroU64;
 use orbita_abi::surface_draft::Tile;
 use crate::sdk_surfaces::{SurfaceId, SurfaceOwner, SurfaceStore};
@@ -83,7 +85,10 @@ mod tests {
         for chunk in frame.pixels().unwrap().chunks_exact(16) {
             assert!(chunk.iter().copied().eq(PALETTE.into_iter().flatten()));
         }
+        assert!(frame.verify_isolated_focus_read());
+        assert!(frame.verify_isolated_focus_read());
         assert_eq!(frame.reclaim(), 1);
+        assert!(!frame.verify_isolated_focus_read());
         assert_eq!(frame.reclaim(), 0);
         assert!(frame.pixels().is_none());
     }

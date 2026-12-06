@@ -437,6 +437,7 @@ def surface_boot_fixture(serial, capture, live):
     log = wait("surface-pilot: reclaimed and desktop restored")
     if live:
         markers = ["surface-live-pilot: suspended before presentation",
+                   "surface-live-pilot: isolated synthetic focus UTF-8 passed",
                    "surface-pilot: fixture tile visible in GOP composition loop",
                    "surface-live-pilot: guest resumed its original main",
                    "surface-live-pilot: host observed exit=Some(41)",

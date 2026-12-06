@@ -646,7 +646,10 @@ pub(crate) fn run(
     let mut live_lease = if single_boot_cpu && gpu.is_none() {
         // SAFETY: the desktop has exclusive access to this boot-local volume
         // here, before processing input or calling its SystemPort.
-        crate::abi::surface_live::start(unsafe { &*k.fs }).map(|(lease, surface)| {
+        crate::abi::surface_live::start(unsafe { &*k.fs }).map(|(lease, mut surface)| {
+            if surface.verify_isolated_focus_read() {
+                println!("surface-live-pilot: isolated synthetic focus UTF-8 passed");
+            }
             pilot_surface = Some(surface);
             lease
         })

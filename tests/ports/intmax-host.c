@@ -4,11 +4,15 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 intmax_t orb_test_strtoimax(const char *, char **, int);
 uintmax_t orb_test_strtoumax(const char *, char **, int);
 intmax_t orb_test_imaxabs(intmax_t);
 imaxdiv_t orb_test_imaxdiv(intmax_t, intmax_t);
+int orb_test_atoi(const char *);
+long orb_test_atol(const char *);
+long long orb_test_atoll(const char *);
 
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
@@ -26,6 +30,42 @@ static void check_parsing(const char *value, int base) {
     error_slot = EDOM;
     assert(orb_test_strtoumax(value, &actual, base) == u &&
            actual == reference && error_slot == errno);
+}
+
+static unsigned compare_shorthand_decimal(void) {
+    unsigned cases = 0;
+    uint32_t state = UINT32_C(0x68fd312a);
+    char input[80];
+    for (unsigned i = 0; i < 4096; ++i) {
+        state = state * UINT32_C(1664525) + UINT32_C(1013904223);
+        const int n = (int)(state % UINT32_C(2000000001)) - 1000000000;
+        snprintf(input, sizeof input, " \t%+d_tail", n);
+        error_slot = EDOM;
+        assert(orb_test_atoi(input) == atoi(input) && error_slot == EDOM);
+        assert(orb_test_atol(input) == atol(input) && error_slot == EDOM);
+        assert(orb_test_atoll(input) == atoll(input) && error_slot == EDOM);
+        cases += 3;
+    }
+
+    /* Exercise each distinct result width without out-of-range host calls. */
+    snprintf(input, sizeof input, "%d;", INT_MIN);
+    assert(orb_test_atoi(input) == atoi(input) && error_slot == EDOM);
+    snprintf(input, sizeof input, "%ld;", LONG_MAX);
+    assert(orb_test_atol(input) == atol(input) && error_slot == EDOM);
+    snprintf(input, sizeof input, "%lld;", LLONG_MIN);
+    assert(orb_test_atoll(input) == atoll(input) && error_slot == EDOM);
+    assert(orb_test_atoi("  +x") == 0 && error_slot == EDOM);
+    assert(orb_test_atoi("  -0x42") == 0 && error_slot == EDOM);
+
+    snprintf(input, sizeof input, "%ju", (uintmax_t)INT_MAX + 1);
+    assert(orb_test_atoi(input) == INT_MAX && error_slot == ERANGE);
+    error_slot = EDOM;
+    snprintf(input, sizeof input, "%ld0", LONG_MIN);
+    assert(orb_test_atol(input) == LONG_MIN && error_slot == ERANGE);
+    error_slot = EDOM;
+    snprintf(input, sizeof input, "%lld0", LLONG_MAX);
+    assert(orb_test_atoll(input) == LLONG_MAX && error_slot == ERANGE);
+    return cases + 3;
 }
 
 int main(void) {
@@ -80,5 +120,6 @@ int main(void) {
             ++quotients;
         }
     }
+    printf("stdlib shorthand decimal: %u host comparisons plus SDK error checks\n", compare_shorthand_decimal());
     printf("inttypes: %u parsing and %u exact quotient/remainder comparisons\n", cases, quotients);
 }

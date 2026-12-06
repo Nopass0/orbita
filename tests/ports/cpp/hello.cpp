@@ -7,6 +7,7 @@
 #include "../sort-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
+#include "../ato-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -57,6 +58,9 @@ extern "C" int orb_app_main(void) {
         strtoull("18446744073709551616001?", &integer_end, 10) != ULLONG_MAX ||
         *integer_end != '?' || errno != ERANGE ||
         orb_stdout_ascii(integer_ok, sizeof integer_ok - 1) != 0) return 19;
+
+    static const char atoi_ok[] = "cpp-sdk stdlib: shorthand decimal conversions";
+    if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 
     static const char copy_ok[] = "cpp-sdk string: copy, padding and bounded concatenation";
     errno = EDOM;
