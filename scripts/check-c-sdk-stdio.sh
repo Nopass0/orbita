@@ -6,7 +6,7 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 cc="${CC:-cc}"
 rename=()
-for name in fopen fclose fread fgetc fgets ungetc ftell fseek feof ferror clearerr; do
+for name in fopen fclose fread fgetc fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr; do
   rename+=("-D$name=orb_test_$name")
 done
 flags=()
