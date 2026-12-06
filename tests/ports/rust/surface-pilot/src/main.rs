@@ -37,6 +37,18 @@ fn run_fixture() -> i32 {
         if orbita_sdk::abi::call(0x1003, record.as_ptr() as u64, record.len() as u64, 0, 0) != 4 {
             return 4;
         }
+        // Present only in the separately enabled boot-key diagnostic.
+        let scalar = orbita_sdk::abi::call(0x1004, 0, 0, 0, 0);
+        if scalar != 4 {
+            if orbita_sdk::abi::call(0x1004, 0, 0, 0, 0) != 0 { return 5; }
+            if scalar == 0 {
+                orbita_sdk::println!("surface-live-pilot: guest had no key");
+            } else {
+                let Ok(value) = u32::try_from(scalar) else { return 6 };
+                if !char::from_u32(value).is_some_and(|c| !c.is_control()) { return 6; }
+                orbita_sdk::println!("surface-live-pilot: guest consumed key scalar={value}");
+            }
+        }
         orbita_sdk::println!("surface-live-pilot: guest resumed its original main");
     }
     41

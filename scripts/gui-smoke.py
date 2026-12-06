@@ -395,7 +395,7 @@ def live_app_flow(args, capture, send):
     return True
 
 
-def surface_boot_fixture(serial, capture, live):
+def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
     """Verify all displayed RGB bytes and the subsequent removal in GOP."""
     def wait(marker):
         until = time.monotonic() + 45
@@ -434,6 +434,8 @@ def surface_boot_fixture(serial, capture, live):
     assert "ring3: cooperative probe state ok=true" in log
     drawn = exact_pixels(capture("surface-pilot-visible"))
     assert drawn == 96 * 64, f"fixture pixels: {drawn}/6144"
+    if send_key is not None:
+        send_key("q")
     log = wait("surface-pilot: reclaimed and desktop restored")
     if live:
         markers = ["surface-live-pilot: suspended before presentation",
@@ -442,6 +444,10 @@ def surface_boot_fixture(serial, capture, live):
                    "surface-live-pilot: guest resumed its original main",
                    "surface-live-pilot: host observed exit=Some(41)",
                    "surface-pilot: reclaimed and desktop restored"]
+        if send_key is not None:
+            markers.insert(3, "surface-live-pilot: guest consumed key scalar=113")
+        if empty:
+            markers.insert(3, "surface-live-pilot: guest had no key")
         assert all(log.count(marker) == 1 for marker in markers)
         assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
     remaining = exact_pixels(capture("surface-pilot-reclaimed"))
@@ -467,10 +473,14 @@ def main():
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--surface-live-fixture", action="store_true",
                         help="verify pixels before and after the fixture resumes")
+    parser.add_argument("--surface-key-check", choices=("q", "empty"),
+                        help="verify the opt-in pinned real-key or empty path")
     parser.add_argument("--surface-boot-fixture", action="store_true",
                         help="verify the opt-in ring-3 package tile and GOP restoration")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
+    if args.surface_key_check and not args.surface_live_fixture:
+        parser.error("--surface-key-check requires --surface-live-fixture")
     if args.live_app and not args.capture_terminal:
         parser.error("--live-app requires --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
@@ -514,7 +524,9 @@ def main():
             raise TimeoutError(f"{label}: observed no expected visual transition")
 
         if args.surface_boot_fixture or args.surface_live_fixture:
-            fixture = surface_boot_fixture(args.serial, capture, args.surface_live_fixture)
+            fixture = surface_boot_fixture(args.serial, capture, args.surface_live_fixture,
+                                           send if args.surface_key_check == "q" else None,
+                                           args.surface_key_check == "empty")
             (args.output / "surface-fixture-result.json").write_text(json.dumps(fixture, indent=2) + "\n")
             print(json.dumps(fixture))
         time.sleep(1.6)

@@ -30,6 +30,9 @@ args=()
 limit=240
 if [[ "${ORBITA_GUI_SURFACE_LIVE:-0}" == 1 ]]; then
   args+=(--surface-live-fixture)
+  if [[ -n "${ORBITA_GUI_SURFACE_KEY:-}" ]]; then
+    args+=(--surface-key-check "$ORBITA_GUI_SURFACE_KEY")
+  fi
 elif [[ "${ORBITA_GUI_SURFACE_FIXTURE:-0}" == 1 ]]; then
   args+=(--surface-boot-fixture)
 fi

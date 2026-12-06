@@ -618,6 +618,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     match nr {
         #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
         surface_live::SUBMIT_OP => surface_live::submit(req),
+        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+        surface_live::TAKE_KEY_OP => surface_live::take_key(req),
         op::STDOUT_WRITE => {
             // SAFETY: the syscall keeps the current app stopped until return.
             let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {

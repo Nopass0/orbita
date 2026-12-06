@@ -9,6 +9,7 @@ authors.workspace = true
 live-usb = []
 resume-probe = ["orbita-arch-x86_64/resume-probe"]
 surface-live-probe = ["resume-probe"]
+surface-live-key-probe = ["surface-live-probe"]
 
 [dependencies]
 spin.workspace = true

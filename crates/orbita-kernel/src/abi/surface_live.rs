@@ -13,6 +13,28 @@ pub(crate) const SUBMIT_OP: u64 = 0x1003;
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 static STAGING: Mutex<Option<Submission>> = Mutex::new(None);
 
+#[cfg(feature = "surface-live-key-probe")]
+pub(crate) const TAKE_KEY_OP: u64 = 0x1004;
+
+// The outer None is unarmed. The inner None is an empty read in the
+// currently running pinned fixture. No guest address is accepted.
+#[cfg(feature = "surface-live-key-probe")]
+static KEY_REPLY: Mutex<Option<Option<char>>> = Mutex::new(None);
+
+/// Consume the one printable value for this pinned interval. A second call
+/// returns zero; a call outside the armed lease returns Unsupported.
+#[cfg(feature = "surface-live-key-probe")]
+pub(super) fn take_key(req: SyscallReq) -> u64 {
+    if !super::RING3_EXEC.load(Ordering::Relaxed) {
+        return AbiStatus::Unsupported as u64;
+    }
+    if [req.a1, req.a2, req.a3, req.a4] != [0; 4] {
+        return AbiStatus::InvalidArgument as u64;
+    }
+    KEY_REPLY.lock().as_mut().map_or(AbiStatus::Unsupported as u64, |slot|
+        slot.take().map_or(0, |c| u64::from(u32::from(c))))
+}
+
 struct Submission {
     owner: NonZeroU64,
     frame: Option<[u8; PIXELS]>,
@@ -97,7 +119,7 @@ pub(crate) fn start(fs: &MemoryVolume) -> Option<(Lease, BootFixture)> {
     } else {
         // The pinned fixture may complete even if presentation failed. Do
         // not leave the architecture probe armed for another process.
-        let _ = lease.resume();
+        let _ = lease.resume(None);
         None
     }
 }
@@ -105,7 +127,9 @@ pub(crate) fn start(fs: &MemoryVolume) -> Option<(Lease, BootFixture)> {
 impl Lease {
     /// Resume the same pinned mapping once, returning its explicit exit code.
     /// Neither filesystem access nor installation is enabled during the lease.
-    pub(crate) fn resume(&mut self) -> Option<i32> {
+    pub(crate) fn resume(&mut self, input: Option<char>) -> Option<i32> {
+        #[cfg(not(feature = "surface-live-key-probe"))]
+        let _ = input;
         let frame = self.1.take(self.0).ok()?;
         if !crate::paging_setup::enter_user_address_space() {
             // SAFETY: this is the sole suspended fixture and nothing ran.
@@ -115,8 +139,12 @@ impl Lease {
         super::RING3_EXEC.store(true, Ordering::Relaxed);
         // SAFETY: only this lease can be resumed; GUI withheld application
         // input since the pause and has not installed any other mapping.
+        #[cfg(feature = "surface-live-key-probe")]
+        { *KEY_REPLY.lock() = Some(input.filter(|c| !c.is_control())); }
         let code = unsafe { resume_probe::finish(frame) };
         super::RING3_EXEC.store(false, Ordering::Relaxed);
+        #[cfg(feature = "surface-live-key-probe")]
+        let consumed = KEY_REPLY.lock().take() == Some(None);
         crate::paging_setup::restore_kernel_address_space();
         orbita_arch_x86_64::cpu::enable_interrupts();
         super::READ_DESCRIPTORS.lock().clear();
@@ -124,8 +152,17 @@ impl Lease {
         let reported = super::REPORTED_EXIT.load(Ordering::Relaxed);
         // Like exec_native, use the explicit SDK report for the numeric
         // exit. The architecture return is only the normal/fault gate.
+        const RESUMED: &str = "surface-live-pilot: guest resumed its original main";
+        #[cfg(not(feature = "surface-live-key-probe"))]
+        let valid = matches!(lines.as_slice(), [line] if line == RESUMED);
+        #[cfg(feature = "surface-live-key-probe")]
+        let valid = consumed && match input {
+            Some(c) => matches!(lines.as_slice(), [key, line] if key == &alloc::format!(
+                "surface-live-pilot: guest consumed key scalar={}", u32::from(c)) && line == RESUMED),
+            None => matches!(lines.as_slice(), [key, line] if
+                key == "surface-live-pilot: guest had no key" && line == RESUMED),
+        };
         (code.is_some_and(|value| value != orbita_arch_x86_64::syscall::FAULT_KILL_SENTINEL)
-            && reported == 41
-            && matches!(lines.as_slice(), [line] if line == "surface-live-pilot: guest resumed its original main")).then_some(reported)
+            && reported == 41 && valid).then_some(reported)
     }
 }

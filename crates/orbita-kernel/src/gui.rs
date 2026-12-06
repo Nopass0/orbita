@@ -629,6 +629,9 @@ pub(crate) fn run(
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
+    #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+    let (mut pilot_keys, mut pilot_key, mut pilot_key_events, mut pilot_text) =
+        (KeyDecoder::new(), None, Vec::new(), String::new());
     let mut keyboard_pointer = KeyboardPointer::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
@@ -686,6 +689,20 @@ pub(crate) fn run(
             #[cfg(not(all(feature = "surface-live-probe", not(feature = "live-usb"))))]
             { true }
         };
+        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+        if live_lease.is_some() {
+            // A distinct decoder and scratch flow are scoped to the modal
+            // test. Nothing enters Desktop::frame until the lease closes.
+            for _ in 0..64 {
+                let Some(sc) = poll_ps2_data() else { break };
+                pilot_key_events.clear();
+                pilot_text.clear();
+                pilot_keys.feed(sc, &mut pilot_key_events, &mut pilot_text);
+                if pilot_first.is_some() && pilot_key.is_none() {
+                    pilot_key = pilot_text.chars().next();
+                }
+            }
+        }
         if accept_input {
             let mut budget = 64;
             while budget > 0 {
@@ -738,7 +755,11 @@ pub(crate) fn run(
                 {
                     #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
                     if let Some(mut lease) = live_lease.take() {
-                        let exit = lease.resume();
+                        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+                        let input = pilot_key.take();
+                        #[cfg(not(feature = "surface-live-key-probe"))]
+                        let input = None;
+                        let exit = lease.resume(input);
                         println!("surface-live-pilot: host observed exit={exit:?}");
                     }
                     removed_pilot = pilot.reclaim() == 1;
