@@ -93,3 +93,14 @@ done
   "$root/tests/ports/mbascii-host.c" "$out/mbascii.o" "$out/mbascii-errno.o" \
   -o "$out/check-mbascii"
 "$out/check-mbascii"
+
+# Compare the first wchar.h operations against the same C locale on the host.
+flags=()
+for name in btowc wctob wcslen wcscmp wcsncmp wcsspn wcscspn; do
+  flags+=("-D${name}=orb_test_${name}")
+done
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/wchar.c" -o "$out/wchar.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/wchar-host.c" "$out/wchar.o" -o "$out/check-wchar"
+"$out/check-wchar"

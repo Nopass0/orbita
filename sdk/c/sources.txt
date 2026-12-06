@@ -5,6 +5,7 @@ errno.c
 file_errno.c
 strtoint.c
 mbascii.c
+wchar.c
 sort_search.c
 int_arithmetic.c
 heap.c
