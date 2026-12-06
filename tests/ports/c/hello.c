@@ -11,6 +11,9 @@
 #include "../ato-probe.h"
 #include "../mbascii-probe.h"
 #include "../wchar-probe.h"
+#include "../wctype-probe.h"
+#include "../locale-probe.h"
+#include "../wide-integer-probe.h"
 #include "../stdio-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
@@ -68,6 +71,15 @@ int orb_app_main(void) {
     if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
     static const char wchar_write_ok[] = "c-sdk wchar: guarded copy, concat and overlap";
     if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
+    static const char wctype_ok[] = "c-sdk wctype: fixed ASCII classes and case mapping";
+    if (!wctype_probe() || orb_stdout_ascii(wctype_ok, sizeof wctype_ok - 1) != 0) return 75;
+    static const char wctype_descriptor_ok[] = "c-sdk wctype: named ASCII descriptors";
+    if (!wctype_descriptor_probe() || orb_stdout_ascii(wctype_descriptor_ok,
+            sizeof wctype_descriptor_ok - 1) != 0) return 76;
+    static const char locale_ok[] = "c-sdk locale: fixed C categories and formatting conventions";
+    if (!test_c_locale() || orb_stdout_ascii(locale_ok, sizeof locale_ok - 1) != 0) return 77;
+    static const char wide_integer_ok[] = "c-sdk wchar: integer bases, boundaries and end pointers";
+    if (!wide_integer_probe() || orb_stdout_ascii(wide_integer_ok, sizeof wide_integer_ok - 1) != 0) return 78;
     static const char atoi_ok[] = "c-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 

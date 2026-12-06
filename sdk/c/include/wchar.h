@@ -17,6 +17,15 @@ extern "C" {
 wint_t btowc(int byte);
 int wctob(wint_t value);
 
+/* Parse fixed C-locale integers from wide code units. Base is 0 or 2..36.
+ * Non-ASCII is not treated as a digit or space. end receives the first
+ * unconsumed position (or input when no digits are found). Range errors
+ * consume the whole digit run, saturate and set ERANGE. */
+long wcstol(const wchar_t *input, wchar_t **end, int base);
+unsigned long wcstoul(const wchar_t *input, wchar_t **end, int base);
+long long wcstoll(const wchar_t *input, wchar_t **end, int base);
+unsigned long long wcstoull(const wchar_t *input, wchar_t **end, int base);
+
 /* Wide string operations use wchar_t values, not encoded bytes or locale
  * collation. Readable input must reach its terminating zero unless the
  * supplied count ends comparison earlier. */
