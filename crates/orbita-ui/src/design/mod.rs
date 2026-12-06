@@ -55,11 +55,15 @@ pub enum Region {
     Content,
 }
 
+/// Compatibility navigation width in logical pixels when no width is declared.
+pub(crate) const DEFAULT_SIDEBAR_WIDTH: u16 = 212;
+
 /// A validated layout and its immutable, pre-resolved styles.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WindowDesign {
     declared_titlebar_controls: bool,
     styles: [WindowStyle; 2],
+    sidebar_width: Option<u16>,
     actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
@@ -93,9 +97,10 @@ impl WindowDesign {
             return Err(DesignError::Action);
         }
         let layout = markup::parse(sources.html, registered)?;
-        let dark = styles::parse(sources.dark_css, layout.sidebar)?;
-        let light = styles::parse(sources.light_css, layout.sidebar)?;
+        let dark = styles::parse(sources.dark_css, layout.sidebar_width.is_some())?;
+        let light = styles::parse(sources.light_css, layout.sidebar_width.is_some())?;
         Ok(Self { styles: [dark, light], actions: layout.actions,
+            sidebar_width: layout.sidebar_width,
             declared_titlebar_controls: layout.declared_titlebar_controls })
     }
 
@@ -108,6 +113,13 @@ impl WindowDesign {
     /// Retrieves a pre-validated dark (`false`) or light (`true`) style.
     pub fn style(&self, light: bool) -> WindowStyle {
         self.styles[usize::from(light)]
+    }
+
+    /// Returns the validated preferred navigation width in logical pixels.
+    /// Returns `None` for layouts without navigation. The renderer may reserve
+    /// space for the content on a window narrower than the preferred split.
+    pub fn sidebar_width(&self) -> Option<u16> {
+        self.sidebar_width
     }
 
     /// Resolves a declared button's ordinal to the caller's action index.
@@ -162,6 +174,27 @@ mod tests {
 
     const FILES_ACTIONS: &[&str] = &["window.close", "files.up", "window.minimize", "window.maximize"];
     const CALC_ACTIONS: &[&str] = &["calculator.clear", "window.close", "window.minimize", "window.maximize"];
+
+    #[test]
+    fn sidebar_width_is_bounded_theme_independent_geometry() {
+        let mut d = WindowDesign::compile(FILES, FILES_ACTIONS).unwrap();
+        assert_eq!(d.sidebar_width(), Some(212));
+        assert_eq!(WindowDesign::compile(CALC, CALC_ACTIONS).unwrap().sidebar_width(), None);
+        for (raw, width) in [("160", 160), ("240", 240), ("280", 280)] {
+            let html = FILES.html.replace(r#"nav id="sidebar""#, &alloc::format!("nav id=\"sidebar\" data-width=\"{raw}\""));
+            d.replace(Sources { html: &html, ..FILES }, FILES_ACTIONS).unwrap();
+            assert_eq!(d.sidebar_width(), Some(width));
+            assert_eq!(d.style(false).sidebar, Some(Material::Glass));
+            assert_eq!(d.style(true).sidebar, Some(Material::Glass));
+        }
+        for value in ["", "0", "159", "281", "220px", "21.2", "+212", "160 ", "２０８"] {
+            let html = FILES.html.replace(r#"nav id="sidebar""#, &alloc::format!("nav id=\"sidebar\" data-width=\"{value}\""));
+            assert_eq!(d.replace(Sources { html: &html, ..FILES }, FILES_ACTIONS), Err(DesignError::Markup));
+            assert_eq!(d.sidebar_width(), Some(280)); // Keep the last-good width.
+        }
+        let wrong_region = FILES.html.replace(r#"main id="content""#, r#"main id="content" data-width="240""#);
+        assert_eq!(d.replace(Sources { html: &wrong_region, ..FILES }, FILES_ACTIONS), Err(DesignError::Markup));
+    }
 
     #[test]
     fn resolves_the_two_stock_designs_and_actions() {

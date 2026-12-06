@@ -656,7 +656,8 @@ impl Desktop {
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
         let kind = self.windows[idx].app.kind();
         if let Some(design) = self.stock_designs.style(kind, t.mode) {
-            design_materials::paint(&mut self.ui, r, rad, design, (max_t < 0.999).then_some(shadow));
+            design_materials::paint(&mut self.ui, r, rad, design, self.stock_designs.sidebar_width(kind),
+                                    (max_t < 0.999).then_some(shadow));
         } else {
             let mut style = self.ui.menu_style();
             style.border = t.stroke_subtle;
@@ -802,7 +803,8 @@ impl Desktop {
             }
             match &mut windows[idx].app {
                 App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button()),
-                App::Files(app) => app.ui_with_design(&mut cx, body, self.stock_designs.files_up_button()),
+                App::Files(app) => app.ui_with_design(&mut cx, body,
+                    self.stock_designs.sidebar_width(AppKind::Files), self.stock_designs.files_up_button()),
                 app => app.ui(&mut cx, body),
             }
         }

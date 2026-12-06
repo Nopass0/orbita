@@ -61,16 +61,18 @@ fn expected_snapshot(html: &str) -> Vec<u8> {
 /// Seed only clipboard fixture files, or verify a read-only disk view.
 fn main() {
     let mut args = env::args().skip(1);
-    let mode = args.next().expect("seed, hidden, rejected, or restored");
+    let mode = args.next().expect("seed, hidden, rejected, restored, width-before or width-after");
     let disk = args.next().expect("disposable disk path");
     assert!(args.next().is_none(), "unexpected argument");
     let [hidden, invalid] = variants();
+    let wider = LAYOUT.replace(r#"<nav id="sidebar">"#, r#"<nav id="sidebar" data-width="270">"#);
+    assert_ne!(wider, LAYOUT);
     if mode == "seed" {
         let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
         image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
         OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
         let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT)] {
+        for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str())] {
             assert!(fs.write_file(&mut image, &format!("/home/user/{name}"), html.as_bytes()));
         }
         image.0.sync_all().unwrap();
@@ -78,10 +80,17 @@ fn main() {
     }
     let mut image = Image(File::open(disk).unwrap());
     let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+    if mode == "width-before" {
+        assert!(fs.read_file(&mut image, SNAPSHOT).is_none());
+        assert_eq!(fs.read_file(&mut image, "/home/user/up4").unwrap(), b"/home/user");
+        println!("Verified width-before: stock target did not change directory");
+        return;
+    }
     let (html, file, cwd) = match mode.as_str() {
         "hidden" => (hidden.as_str(), "/home/user/up1", "/home/user"),
         "rejected" => (hidden.as_str(), "/home/user/up2", "/home/user"),
         "restored" => (LAYOUT, "/home/up3", "/home"),
+        "width-after" => (wider.as_str(), "/home/up5", "/home"),
         _ => panic!("unknown verifier mode: {mode}"),
     };
     assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_snapshot(html));

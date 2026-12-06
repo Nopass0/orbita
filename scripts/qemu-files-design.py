@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove hide, reject and restore of the Files parent button in one guest."""
+"""Prove Files design updates in one guest without reopening the window."""
 import argparse
 import json
 import runpy
@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--disk", type=Path, required=True)
 parser.add_argument("--verifier", type=Path, required=True)
+parser.add_argument("--sidebar-width", action="store_true", help="verify geometry and expanded mouse target")
 parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
@@ -123,32 +124,51 @@ try:
     def title(image):
         return crop(image, 500, 237, 600, 264)
 
-    apply_template(1)
-    hidden = shot("files-up-hidden")
-    assert changed(row(baseline), row(hidden)) > 100, "parent control did not disappear"
-    click(x, y)
-    record_path(1, "hidden")
+    if args.sidebar_width:
+        # Beyond the old sidebar (x ends at 682) but inside the new button.
+        x = 716
+        click(x, y)
+        record_path(4, "width-before")
+        apply_template(4)
+        wider = shot("files-width-270")
+        assert changed(crop(baseline, 690, 329, 724, 444), crop(wider, 690, 329, 724, 444)) > 500, "new sidebar area did not repaint"
+        assert changed(title(baseline), title(wider)) == 0, "Files title moved or lost focus"
+        click(x, y)
+        move(400, 430)
+        shot("files-width-parent")
+        record_path(5, "width-after")
+        (args.output / "files-design-width.json").write_text(json.dumps({
+            "same_window": True, "default_width": 212, "edited_width": 270,
+            "old_target_cwd": "/home/user", "new_target_cwd": "/home",
+            "pointer": [x, y], "resolution": [width, height],
+        }, indent=2) + "\n")
+    else:
+        apply_template(1)
+        hidden = shot("files-up-hidden")
+        assert changed(row(baseline), row(hidden)) > 100, "parent control did not disappear"
+        click(x, y)
+        record_path(1, "hidden")
 
-    apply_template(2)
-    rejected = shot("files-up-rejected")
-    assert changed(row(hidden), row(rejected)) == 0, "invalid layout changed the hidden control"
-    click(x, y)
-    record_path(2, "rejected")
+        apply_template(2)
+        rejected = shot("files-up-rejected")
+        assert changed(row(hidden), row(rejected)) == 0, "invalid layout changed the hidden control"
+        click(x, y)
+        record_path(2, "rejected")
 
-    apply_template(3)
-    restored = shot("files-up-restored")
-    assert changed(row(hidden), row(restored)) > 100, "parent control did not return"
-    for frame in (hidden, rejected, restored):
-        assert changed(title(baseline), title(frame)) == 0, "Files title moved or lost focus"
-    click(x, y)
-    move(400, 430)
-    shot("files-up-parent")
-    record_path(3, "restored")
-    (args.output / "files-design-result.json").write_text(json.dumps({
-        "same_window": True, "invalid_kept_snapshot_and_button_hidden": True,
-        "restored_clicked_at_same_position": True, "subsequent_cwd": "/home",
-        "pointer": [x, y], "resolution": [width, height],
-    }, indent=2) + "\n")
+        apply_template(3)
+        restored = shot("files-up-restored")
+        assert changed(row(hidden), row(restored)) > 100, "parent control did not return"
+        for frame in (hidden, rejected, restored):
+            assert changed(title(baseline), title(frame)) == 0, "Files title moved or lost focus"
+        click(x, y)
+        move(400, 430)
+        shot("files-up-parent")
+        record_path(3, "restored")
+        (args.output / "files-design-result.json").write_text(json.dumps({
+            "same_window": True, "invalid_kept_snapshot_and_button_hidden": True,
+            "restored_clicked_at_same_position": True, "subsequent_cwd": "/home",
+            "pointer": [x, y], "resolution": [width, height],
+        }, indent=2) + "\n")
 finally:
     proc.terminate()
     try:

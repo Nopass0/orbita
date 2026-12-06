@@ -1,8 +1,8 @@
 //! Constrained, non-executable markup decoder for the pilot window format.
-use super::{DesignError, MAX_ACTIONS, Region};
+use super::{DEFAULT_SIDEBAR_WIDTH, DesignError, MAX_ACTIONS, Region};
 
 pub(super) struct Layout {
-    pub sidebar: bool,
+    pub sidebar_width: Option<u16>,
     pub declared_titlebar_controls: bool,
     pub actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
@@ -23,6 +23,7 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     let mut count = 0;
     let mut surfaces = 0u8;
     let mut declared_titlebar_controls = false;
+    let mut sidebar_width = None;
     loop {
         let region = strip_tag(&mut tail)?;
         let (bit, close, region) = match region {
@@ -31,7 +32,23 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
                 declared_titlebar_controls = true;
                 (1, "/header", Region::Titlebar)
             }
-            r#"nav id="sidebar""# => (2, "/nav", Region::Sidebar),
+            r#"nav id="sidebar""# => {
+                sidebar_width = Some(DEFAULT_SIDEBAR_WIDTH);
+                (2, "/nav", Region::Sidebar)
+            }
+            tag if tag.starts_with(r#"nav id="sidebar" data-width=""#) => {
+                let value = tag.strip_prefix(r#"nav id="sidebar" data-width=""#)
+                    .and_then(|rest| rest.strip_suffix('"')).ok_or(Markup)?;
+                if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Markup);
+                }
+                let width = value.parse::<u16>().map_err(|_| Markup)?;
+                if !(160..=280).contains(&width) {
+                    return Err(Markup);
+                }
+                sidebar_width = Some(width);
+                (2, "/nav", Region::Sidebar)
+            }
             r#"main id="content""# => (4, "/main", Region::Content),
             "/section" if tail.trim().is_empty() => break,
             _ => return Err(Markup),
@@ -65,5 +82,5 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     if surfaces & 5 != 5 {
         return Err(Regions);
     }
-    Ok(Layout { sidebar: surfaces & 2 != 0, declared_titlebar_controls, actions })
+    Ok(Layout { sidebar_width, declared_titlebar_controls, actions })
 }

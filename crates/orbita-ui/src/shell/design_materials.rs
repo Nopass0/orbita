@@ -3,7 +3,7 @@
 use alloc::{format, string::String, vec::Vec};
 use crate::apps::AppKind;
 use crate::color::Color;
-use crate::design::{Region, MAX_DOCUMENT, Material, Sources, WindowDesign, WindowStyle};
+use crate::design::{DEFAULT_SIDEBAR_WIDTH, Region, MAX_DOCUMENT, Material, Sources, WindowDesign, WindowStyle};
 use crate::geom::{Radii, Rect};
 use crate::gfx::{Paint, Shadow};
 use crate::system::SystemPort;
@@ -63,8 +63,13 @@ fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'a str) -> Result<&'a str, S
     }
 }
 
-/// Shared geometry for the stock Files navigation and its controls.
-pub(crate) const FILES_SIDEBAR_WIDTH: f32 = 212.0;
+/// Split `body` at the preferred navigation width while reserving 160 LP
+/// for content (or all the available width in a narrower body).
+/// Background paint and clickable content use this same split.
+pub(crate) fn split_sidebar(body: Rect, preferred_width: u16) -> (Rect, Rect) {
+    let width = crate::math::min(f32::from(preferred_width), (body.w - 160.0).max(0.0));
+    body.split_left(width)
+}
 
 struct Spec {
     defaults: Sources<'static>,
@@ -252,6 +257,11 @@ impl StockDesigns {
             .is_none_or(|design| design.action_region(1) == Some(Region::Sidebar))
     }
 
+    /// Resolves the same logical width for painting and input in both themes.
+    pub(super) fn sidebar_width(&self, kind: AppKind) -> u16 {
+        self.current_design(kind).and_then(WindowDesign::sidebar_width).unwrap_or(DEFAULT_SIDEBAR_WIDTH)
+    }
+
     pub(super) fn style(&self, kind: AppKind, theme: ThemeMode) -> Option<WindowStyle> {
         self.current_design(kind).map(|design| design.style(theme == ThemeMode::Light))
     }
@@ -259,7 +269,8 @@ impl StockDesigns {
 
 // Each region owns only its outer corners. At settled opacity the stock
 // Calculator's two identical regions can share one opaque primitive.
-pub(super) fn paint(ui: &mut Ui, bounds: Rect, radius: f32, style: WindowStyle, shadow: Option<Shadow>) {
+pub(super) fn paint(ui: &mut Ui, bounds: Rect, radius: f32, style: WindowStyle,
+                    sidebar_width: u16, shadow: Option<Shadow>) {
     if let Some(shadow) = shadow {
         ui.p.shadow(bounds, radius, shadow);
     }
@@ -270,7 +281,7 @@ pub(super) fn paint(ui: &mut Ui, bounds: Rect, radius: f32, style: WindowStyle, 
     let (bar, body) = bounds.split_top(super::WINDOW_BAR_H);
     material(ui, bar, Radii { tl: radius, tr: radius, bl: 0.0, br: 0.0 }, style.titlebar);
     if let Some(sidebar) = style.sidebar {
-        let (nav, content) = body.split_left(FILES_SIDEBAR_WIDTH);
+        let (nav, content) = split_sidebar(body, sidebar_width);
         material(ui, nav, Radii { tl: 0.0, tr: 0.0, bl: radius, br: 0.0 }, sidebar);
         material(ui, content, Radii { tl: 0.0, tr: 0.0, bl: 0.0, br: radius }, style.content);
     } else {
@@ -309,7 +320,7 @@ mod tests {
             let files = desktop.windows[0].rect;
             let calc = desktop.windows[1].rect;
             let (titlebar, body) = files.split_top(super::super::WINDOW_BAR_H);
-            let (nav, content) = body.split_left(FILES_SIDEBAR_WIDTH);
+            let (nav, content) = split_sidebar(body, DEFAULT_SIDEBAR_WIDTH);
             let frame = desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: 20.0, ..Default::default() });
             let coords = |rect: Rect| [rect.x, rect.y, rect.w, rect.h];
             let opaque = Color::rgb_hex(rgb).to_array();
@@ -429,6 +440,48 @@ mod tests {
         assert_eq!(d.sys.read_file(light).unwrap(), FILES.light_css.as_bytes());
         assert!(d.stock_designs.files_up_button()); // Invalid raw bundle falls back.
         assert!(d.sys.read_file_prefix(FILES_SPEC.backup, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn sidebar_split_reserves_content_in_a_narrow_body() {
+        for (window, preferred, sidebar, content) in [
+            (860.0, 212, 212.0, 648.0), (860.0, 270, 270.0, 590.0),
+            (360.0, 270, 200.0, 160.0), (125.0, 270, 0.0, 125.0),
+        ] {
+            let (left, right) = split_sidebar(Rect::new(40.0, 55.0, window, 500.0), preferred);
+            assert_eq!((left.w, right.w, right.x), (sidebar, content, 40.0 + sidebar));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn wider_sidebar_grows_actual_mouse_hit_target_without_reopening_files() {
+        use crate::geom::Vec2;
+        use crate::input::MouseButtons;
+
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.welcomed = true;
+        d.settings.look.animations = false;
+        let id = d.open(AppKind::Files, Some("/home/user"));
+        let rect = d.windows[0].rect;
+        let point = Vec2::new(rect.x + 244.0, rect.y + super::super::WINDOW_BAR_H + 370.0);
+        let click = |d: &mut Desktop, start: f64| {
+            for (dt, buttons) in [(0.0, 0), (0.2, MouseButtons::LEFT), (0.4, 0)] {
+                d.frame(&FrameInput { width: 1280, height: 800, scale: 1.0, time: start + dt,
+                    mouse: Some(point), buttons: MouseButtons(buttons), ..Default::default() });
+            }
+        };
+        click(&mut d, 20.0);
+        assert_eq!(d.windows[0].app.session_arg().as_deref(), Some("/home/user"));
+        let html = FILES.html.replace(r#"nav id="sidebar""#, r#"nav id="sidebar" data-width="270""#);
+        d.sys.write_file(FILES_PATHS[0], html.as_bytes()).unwrap();
+        d.stock_designs.reload(AppKind::Files, d.sys.as_mut()).unwrap();
+        assert_eq!(d.stock_designs.sidebar_width(AppKind::Files), 270);
+        click(&mut d, 23.0);
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].id, id);
+        assert_eq!(d.windows[0].rect, rect);
+        assert_eq!(d.windows[0].app.session_arg().as_deref(), Some("/home"));
     }
 
     #[test]

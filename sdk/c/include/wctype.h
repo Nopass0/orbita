@@ -29,6 +29,19 @@ int iswxdigit(wint_t wc);
 wint_t towlower(wint_t wc);
 wint_t towupper(wint_t wc);
 
+/* Opaque SDK-local tokens; use only with the matching function family.
+ * Exact, case-sensitive C-locale names are the usual twelve classes
+ * ("alpha", "digit", ...) and the mappings "tolower" / "toupper".
+ * Unknown names return zero. Zero/unrecognized tokens cause no match
+ * or return wc unchanged, respectively. None of these calls sets errno.
+ * Example: iswctype(L'7', wctype("digit")) != 0. */
+typedef unsigned int wctype_t;
+typedef unsigned int wctrans_t;
+wctype_t wctype(const char *property);
+int iswctype(wint_t wc, wctype_t desc);
+wctrans_t wctrans(const char *property);
+wint_t towctrans(wint_t wc, wctrans_t desc);
+
 #ifdef __cplusplus
 }
 #endif

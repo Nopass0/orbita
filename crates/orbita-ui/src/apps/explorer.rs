@@ -297,15 +297,15 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        self.ui_with_design(cx, body, true);
+        self.ui_with_design(cx, body, crate::design::DEFAULT_SIDEBAR_WIDTH, true);
     }
 
-    /// Draws the Files window; `up_button: bool` controls the sidebar's
-    /// parent-directory mouse target. Backspace remains a separate shortcut.
-    /// For example, pass `false` when the layout omits `files.up`.
-    pub(crate) fn ui_with_design(&mut self, cx: &mut AppCx, body: Rect, up_button: bool) {
+    /// Draws and handles input inside the Files `body` using the preferred
+    /// `sidebar_width` from the compiled layout. With `up_button == false`
+    /// only the parent-directory mouse target is hidden; Backspace still works.
+    pub(crate) fn ui_with_design(&mut self, cx: &mut AppCx, body: Rect, sidebar_width: u16, up_button: bool) {
         let t = cx.ui.theme;
-        let (side, rest) = body.split_left(crate::shell::design_materials::FILES_SIDEBAR_WIDTH);
+        let (side, rest) = crate::shell::design_materials::split_sidebar(body, sidebar_width);
         let (main_area, status) = rest.split_bottom(30.0);
         let info_w = if main_area.w > 640.0 { 232.0 } else { 0.0 };
         let (main_area, info) = main_area.split_right(info_w);
