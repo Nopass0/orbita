@@ -64,8 +64,10 @@ int orb_app_main(void) {
 
     static const char mbascii_ok[] = "c-sdk stdlib: fixed-C-locale wide conversion";
     if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
-    static const char wchar_ok[] = "c-sdk wchar: ASCII byte and wide strings";
+    static const char wchar_ok[] = "c-sdk wchar: ASCII byte, wide strings and bounded searches";
     if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
+    static const char wchar_write_ok[] = "c-sdk wchar: guarded copy, concat and overlap";
+    if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
     static const char atoi_ok[] = "c-sdk stdlib: shorthand decimal conversions";
     if (!decimal_ato_probe() || orb_stdout_ascii(atoi_ok, sizeof atoi_ok - 1) != 0) return 71;
 
