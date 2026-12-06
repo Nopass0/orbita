@@ -99,7 +99,7 @@ new file mode 100644
 index 0000000..322adff
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,98 @@
 +// The shared unsupported operations report Unsupported for features outside the
 +// descriptor ABI (e.g. permissions). File and OpenOptions below own real tokens.
 +pub use super::unsupported::*;
@@ -130,6 +130,9 @@ index 0000000..322adff
 +}
 +pub(crate) fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
 +    let name = path.as_os_str().as_encoded_bytes();
++    if name.contains(&0) {
++        return Err(io::ErrorKind::InvalidInput.into());
++    }
 +    let code = unsafe { orb_fs_write(name.as_ptr(), name.len(), data.as_ptr(), data.len()) };
 +    if code == 0 { Ok(()) } else { Err(status(code.into())) }
 +}
