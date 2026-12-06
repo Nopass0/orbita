@@ -436,6 +436,8 @@ def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
     assert drawn == 96 * 64, f"fixture pixels: {drawn}/6144"
     if send_key is not None:
         send_key("q")
+        time.sleep(0.18)  # First key has been released before the second press.
+        send_key("w")
     log = wait("surface-pilot: reclaimed and desktop restored")
     if live:
         markers = ["surface-live-pilot: suspended before presentation",
@@ -445,9 +447,13 @@ def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
                    "surface-live-pilot: host observed exit=Some(41)",
                    "surface-pilot: reclaimed and desktop restored"]
         if send_key is not None:
-            markers.insert(3, "surface-live-pilot: guest consumed key scalar=113")
+            markers[3:3] = [
+                "surface-live-pilot: additional printable input discarded",
+                "surface-live-pilot: guest consumed key scalar=113",
+            ]
         if empty:
             markers.insert(3, "surface-live-pilot: guest had no key")
+            assert "surface-live-pilot: additional printable input discarded" not in log
         assert all(log.count(marker) == 1 for marker in markers)
         assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
     remaining = exact_pixels(capture("surface-pilot-reclaimed"))

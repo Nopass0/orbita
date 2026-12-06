@@ -68,7 +68,7 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
 # Compare freestanding inttypes functions against host libc without symbol
 # interposition; the local errno slot lets us assert SDK error preservation.
 flags=()
-for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax atoi atol atoll; do
+for name in abs labs llabs div ldiv lldiv imaxabs imaxdiv strtol strtoul strtoll strtoull strtoimax strtoumax atoi atol atoll wcstol wcstoul wcstoll wcstoull wcstoimax wcstoumax; do
   flags+=("-D${name}=orb_test_${name}")
 done
 for source in int_arithmetic strtoint; do
@@ -104,3 +104,27 @@ done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/wchar-host.c" "$out/wchar.o" -o "$out/check-wchar"
 "$out/check-wchar"
+
+# Wide predicates/mappings use the actual SDK byte classifier and conversion,
+# not the host libc's narrow symbols. The fixture uses the host wide API.
+flags=(-Dwctob=orb_test_wctob -Dstrcmp=orb_test_strcmp)
+for name in alnum alpha blank cntrl digit graph lower print punct space upper xdigit; do
+  flags+=("-Dis${name}=orb_test_is${name}" "-Disw${name}=orb_test_isw${name}")
+done
+flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
+        -Dtowlower=orb_test_towlower -Dtowupper=orb_test_towupper
+        -Dwctype=orb_test_wctype -Diswctype=orb_test_iswctype
+        -Dwctrans=orb_test_wctrans -Dtowctrans=orb_test_towctrans)
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${flags[@]}" -c "$root/sdk/c/wctype.c" -o "$out/wctype.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/wctype-host.c" "$out/wctype.o" "$out/wchar.o" "$out/ctype.o" "$out/string.o" -o "$out/check-wctype"
+"$out/check-wctype"
+
+# Compare native formatting conventions without interposing the host locale API.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dsetlocale=orb_test_setlocale -Dlocaleconv=orb_test_localeconv \
+  -c "$root/sdk/c/locale.c" -o "$out/locale.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/locale-host.c" "$out/locale.o" -o "$out/check-locale"
+"$out/check-locale"

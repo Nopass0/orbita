@@ -56,6 +56,10 @@ position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] c-sdk wchar: guarded copy, concat and overlap",
+               "[app] c-sdk wctype: fixed ASCII classes and case mapping",
+               "[app] c-sdk wctype: named ASCII descriptors",
+               "[app] c-sdk locale: fixed C categories and formatting conventions",
+               "[app] c-sdk wchar: integer bases, boundaries and end pointers",
                "[app] c-sdk stdlib: shorthand decimal conversions",
                "[app] c-sdk string: copy, padding and bounded concatenation",
                "[app] c-sdk string: C locale collation and length-only transform",
@@ -71,6 +75,10 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] cpp-sdk wchar: guarded copy, concat and overlap",
+               "[app] cpp-sdk wctype: fixed ASCII classes and case mapping",
+               "[app] cpp-sdk wctype: named ASCII descriptors",
+               "[app] cpp-sdk locale: fixed C categories and formatting conventions",
+               "[app] cpp-sdk wchar: integer bases, boundaries and end pointers",
                "[app] cpp-sdk stdlib: shorthand decimal conversions",
                "[app] cpp-sdk string: copy, padding and bounded concatenation",
                "[app] cpp-sdk string: C locale collation and length-only transform",
@@ -85,6 +93,9 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "autorun3 cpp-hello exit=27 ring3"):
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
+print("Verified C and C++ wide integer conversion in ring 3")
+print("Verified C and C++ fixed locale selection and formatting in ring 3")
+print("Verified C and C++ named wide classifiers and transformations in ring 3")
 print("Verified C and C++ shorthand decimal conversions in ring 3")
 print("Verified C and C++ string copy, padding and bounded concatenation in ring 3")
 print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 3")

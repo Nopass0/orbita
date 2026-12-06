@@ -632,6 +632,8 @@ pub(crate) fn run(
     #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
     let (mut pilot_keys, mut pilot_key, mut pilot_key_events, mut pilot_text) =
         (KeyDecoder::new(), None, Vec::new(), String::new());
+    #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+    let mut pilot_extra_printable = false;
     let mut keyboard_pointer = KeyboardPointer::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
@@ -698,8 +700,14 @@ pub(crate) fn run(
                 pilot_key_events.clear();
                 pilot_text.clear();
                 pilot_keys.feed(sc, &mut pilot_key_events, &mut pilot_text);
-                if pilot_first.is_some() && pilot_key.is_none() {
-                    pilot_key = pilot_text.chars().next();
+                if pilot_first.is_some()
+                    && let Some(scalar) = pilot_text.chars().next()
+                {
+                    if pilot_key.is_none() {
+                        pilot_key = Some(scalar);
+                    } else {
+                        pilot_extra_printable = true;
+                    }
                 }
             }
         }
@@ -756,7 +764,12 @@ pub(crate) fn run(
                     #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
                     if let Some(mut lease) = live_lease.take() {
                         #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
-                        let input = pilot_key.take();
+                        let input = {
+                            if core::mem::take(&mut pilot_extra_printable) {
+                                println!("surface-live-pilot: additional printable input discarded");
+                            }
+                            pilot_key.take()
+                        };
                         #[cfg(not(feature = "surface-live-key-probe"))]
                         let input = None;
                         let exit = lease.resume(input);
