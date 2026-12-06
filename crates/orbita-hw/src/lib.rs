@@ -13,6 +13,7 @@ mod apic;
 mod e1000;
 mod irq;
 mod pci;
+pub use pci::bar_resource;
 mod ps2;
 mod smp;
 mod timer;
