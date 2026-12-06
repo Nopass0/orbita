@@ -141,7 +141,11 @@ pub mod nr {
     /// Legacy: `ret` = byte length or a positive status (ambiguous).
     /// New callers should use [`FS_READ_SIGNED`].
     pub const FS_READ: u64 = 2;
-    /// Write a file: `a1`/`a2` = path ptr/len, `a3` = data ptr, `a4` = len.
+    /// Replace a regular file: `a1`/`a2` = UTF-8 path ptr/len,
+    /// `a3`/`a4` = data ptr/len. Returns zero on success or a positive
+    /// [`crate::AbiStatus`]. A missing parent reports NotFound; malformed
+    /// paths and directory targets report InvalidArgument. This is not a
+    /// descriptor write or a guarantee that data has reached disk.
     pub const FS_WRITE: u64 = 3;
     /// Legacy directory listing: like [`FS_READ`], entries `\n`-separated.
     pub const FS_LIST: u64 = 4;
