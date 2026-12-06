@@ -1133,35 +1133,16 @@ fn draw_instance(
         draw_stroke_splat(inst, segs, area, target, stride, stroke_scratch);
         return;
     }
-    if (kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32)
-        && fully_covered_rect(inst, area)
-    {
-        if kind == Kind::Backdrop as u32 {
-            let alpha = inst.color0[3];
-            let sat = inst.extra[1];
-            if alpha <= 0.0005 {
-                return;
-            }
-            for y in y0..y1 {
-                let py = y as f32 + 0.5;
-                for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
-                    let src = backdrop_color(backdrop(x as f32 + 0.5, py), sat, alpha);
-                    *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
-                }
-            }
-        } else {
-            for y in y0..y1 {
-                let py = y as f32 + 0.5;
-                for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
-                    let src = noise_color(hash_noise(x as f32 + 0.5, py), inst.params[2], 1.0);
-                    if src.a <= 0.0005 {
-                        continue;
-                    }
-                    *dst = pack(src.over(unpack(*dst)));
-                }
-            }
+    if kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32 {
+        if fully_covered_rect(inst, area) {
+            draw_material_core(inst, area, target, stride, backdrop);
+            return;
         }
-        return;
+        if let Some(core) = rounded_coverage_core(inst, area, 0.0) {
+            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
+            draw_material_core(inst, core, target, stride, backdrop);
+            return;
+        }
     }
     // Быстрый путь: сплошной прямоугольник без скругления, рамки и отсечения.
     let simple_rect = kind == Kind::Rect as u32
@@ -1195,21 +1176,67 @@ fn draw_instance(
     }
     if kind == Kind::Rect as u32 {
         if let Some(core) = flat_rect_core(inst, area) {
-            let draw_edge = |x, y, right, bottom, target: &mut [u32]| {
-                let band = Rect::new(x, y, right - x, bottom - y);
-                if !band.is_empty() {
-                    draw_sampled(inst, segs, atlas, band, target, stride, backdrop);
-                }
-            };
-            draw_edge(area.x, area.y, area.right(), core.y, target);
-            draw_edge(area.x, core.bottom(), area.right(), area.bottom(), target);
-            draw_edge(area.x, core.y, core.x, core.bottom(), target);
-            draw_edge(core.right(), core.y, area.right(), core.bottom(), target);
+            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
             draw_rect_core(inst, core, target, stride);
             return;
         }
     }
     draw_sampled(inst, segs, atlas, area, target, stride, backdrop);
+}
+
+/// Rasterize the four disjoint edge bands of integer `area`, leaving its
+/// fully covered subrectangle `core` to a specialized painter. `inst`,
+/// `segs`, `atlas`, `target`, `stride` and `backdrop` are the same inputs
+/// as for the original sampler; empty bands do not draw.
+fn draw_sampled_edges(
+    inst: &Instance, segs: &[[f32; 4]], atlas: &Atlas, area: Rect, core: Rect,
+    target: &mut [u32], stride: usize, backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+) {
+    let mut draw = |x, y, right, bottom| {
+        let band = Rect::new(x, y, right - x, bottom - y);
+        if !band.is_empty() {
+            draw_sampled(inst, segs, atlas, band, target, stride, backdrop);
+        }
+    };
+    draw(area.x, area.y, area.right(), core.y);
+    draw(area.x, core.bottom(), area.right(), area.bottom());
+    draw(area.x, core.y, core.x, core.bottom());
+    draw(core.right(), core.y, area.right(), core.bottom());
+}
+
+/// Rasterize the Backdrop or Noise `inst` in a proven full-coverage
+/// integer `core`, blending over `target` at row step `stride`. The
+/// supplied `backdrop` still samples the original blurred wallpaper;
+/// only the geometry checks are omitted for these interior pixels.
+fn draw_material_core(
+    inst: &Instance, core: Rect, target: &mut [u32], stride: usize,
+    backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+) {
+    let x0 = core.x as usize;
+    let x1 = core.right() as usize;
+    let y0 = core.y as usize;
+    let y1 = core.bottom() as usize;
+    if inst.params[0] as u32 == Kind::Backdrop as u32 {
+        let alpha = inst.color0[3];
+        let sat = inst.extra[1];
+        if alpha <= 0.0005 { return; }
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = backdrop_color(backdrop(x as f32 + 0.5, py), sat, alpha);
+                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = noise_color(hash_noise(x as f32 + 0.5, py), inst.params[2], 1.0);
+                if src.a <= 0.0005 { continue; }
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    }
 }
 
 /// Rasterize `inst` with the original shader, clipping and blending for
@@ -1254,18 +1281,28 @@ fn draw_sampled(
 /// width and antialiasing margin. Fall back for unbounded or unusual
 /// geometry, highlights, or when the remaining core is too small.
 fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    if inst.extra[3] != 0.0 || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v)) {
+        return None;
+    }
+    rounded_coverage_core(inst, area, inst.params[1])
+}
+
+/// Find a conservative integer region in `area` with both shape and clip
+/// coverage equal to one. `inst` supplies the rounded geometry, and the
+/// optional positive margin `inset_extra` excludes any border from the
+/// interior. Bounded inputs keep half-pixel coordinates precise; invalid
+/// geometry or a core narrower than eight pixels uses the generic path.
+fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Option<Rect> {
     let bounded = |v: f32| math::abs(v) <= 65_536.0;
-    if inst.extra[3] != 0.0
-        || !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
-        || !inst.radii.iter().chain([&inst.extra[0], &inst.params[1]]).copied().all(|v| bounded(v) && v >= 0.0)
-        || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v))
+    if !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
+        || !inst.radii.iter().copied().chain([inst.extra[0], inset_extra]).all(|v| bounded(v) && v >= 0.0)
     {
         return None;
     }
     let [x, y, w, h] = inst.rect;
     let [cx0, cy0, cx1, cy1] = inst.clip;
     let r = inst.radii.iter().copied().fold(0.0, math::max);
-    let inset = r + inst.params[1] + 2.0;
+    let inset = r + inset_extra + 2.0;
     let clip_inset = inst.extra[0] + 2.0;
     let left = math::ceil(math::max(area.x, math::max(x + inset, cx0 + clip_inset)));
     let top = math::ceil(math::max(area.y, math::max(y + inset, cy0 + clip_inset)));
@@ -1549,6 +1586,47 @@ mod tests {
                             draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
                             draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
                             assert_eq!(want, have, "{rect:?} {radii:?} {clip_r} {border_w} {gradient} {alpha}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_and_noise_core_preserve_fractional_rounded_edges_and_pixels() {
+        let p = Painter::new();
+        let atlas = &p.fonts.atlas;
+        let stride = 97;
+        let area = Rect::new(3.0, 2.0, 87.0, 64.0);
+        let prior: Vec<u32> = (0..stride * 71)
+            .map(|i| 0xff00_0000 | ((i as u32).wrapping_mul(0x2371b51a) & 0xffffff))
+            .collect();
+        let blur: Vec<u32> = (0u32..24*18)
+            .map(|i| 0xff00_0000 | (i.wrapping_mul(0x6d7535db) & 0xffffff)).collect();
+        let bg = |x,y| sample_blur(&blur, 24, 18, x, y);
+        for kind in [Kind::Backdrop, Kind::Noise] {
+            for shape in [[0.25, 1.75, 94.5, 69.75], [-20.0, -7.25, 111.75, 71.25]] {
+                for radii in [[0.0; 4], [3.25, 6.5, 1.5, 5.75], [8.0; 4]] {
+                    for clip_r in [0.0, 5.75] {
+                        for alpha in [0.0, 0.21, 0.92, 1.0] {
+                            for sat in [0.0, 1.0, 1.6] {
+                                let inst = Instance {
+                                    rect: shape, radii,
+                                    clip: [7.25, 5.75, 88.75, 60.25],
+                                    extra: [clip_r, sat, 0.0, 0.0],
+                                    params: [kind as u32 as f32, 0.0, alpha, 0.0],
+                                    color0: [0.0, 0.0, 0.0, alpha],
+                                    ..Default::default()
+                                };
+                                let core = rounded_coverage_core(&inst, area, 0.0).expect("exercises core");
+                                assert!(core.w * core.h >= 600.0);
+                                let mut want = prior.clone();
+                                let mut have = prior.clone();
+                                draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
+                                draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
+                                assert_eq!(want, have, "{kind:?} {shape:?} {radii:?} {clip_r} {alpha} {sat}");
+                            }
                         }
                     }
                 }
