@@ -3,18 +3,52 @@
 mod reference;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
-use std::{env, process::ExitCode};
+use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
 const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
 
-/// Runs a single host-side subcommand.
+/// Runs a host-side subcommand from native arguments, excluding the executable.
+///
+/// `args: Vec<OsString>` contains native command words and paths. The
+/// `new-disk` path is passed to the filesystem without conversion. The size
+/// and other command arguments must be text. Returns `Ok(())` on success or a
+/// diagnostic; does not unwind on arguments that are not Unicode.
+/// Example: `run(vec!["probe".into()])` reports hints without starting a guest.
+fn run(args: Vec<OsString>) -> Result<(), String> {
+    if let [cmd, path, disk] = args.as_slice()
+        && cmd == "new-disk"
+    {
+        let mib: u32 = disk
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or("invalid disk MiB")?;
+        let image = DiskImage::create_new(Path::new(path), u64::from(mib) * 1024 * 1024)
+            .map_err(|error| format!("could not create disk: {error}"))?;
+        println!(
+            "created file-backed volume, logical limit {} bytes",
+            image.capacity()
+        );
+        return Ok(());
+    }
+
+    let text = args
+        .into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "expected text for command, profile and flags")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    run_text(&text)
+}
+
+/// Runs a subcommand whose arguments are required to be Unicode text.
 ///
 /// `args: &[String]` does not include the executable name. Returns `Ok(())`
-/// if the requested check or image creation completed; an error contains
+/// if the requested check or reference launch completed; an error contains
 /// validation or host I/O details. Only run and build-run start a guest.
 ///
-/// Example: `run(&["probe".into()])` reports visible host capability hints.
-fn run(args: &[String]) -> Result<(), String> {
+/// Example: `run_text(&["probe".into()])` reports visible host capability hints.
+fn run_text(args: &[String]) -> Result<(), String> {
     match args {
         [cmd] if cmd == "probe" => {
             let h = HostHints::inspect();
@@ -60,16 +94,6 @@ fn run(args: &[String]) -> Result<(), String> {
             let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
             reference::launch(plan, cmd == "build-run", smoke)
         }
-        [cmd, path, disk] if cmd == "new-disk" => {
-            let mib: u32 = disk.parse().map_err(|_| "invalid disk MiB")?;
-            let image = DiskImage::create_new(path, u64::from(mib) * 1024 * 1024)
-                .map_err(|error| format!("could not create disk: {error}"))?;
-            println!(
-                "created file-backed volume, logical limit {} bytes",
-                image.capacity()
-            );
-            Ok(())
-        }
         [cmd] if cmd == "--help" || cmd == "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -94,8 +118,7 @@ fn parse_plan(backend: CpuBackend, cpus: &str, ram: &str, disk: &str) -> Result<
 ///
 /// Example: `orbita-vm plan kvm 4 512 32`.
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match run(&args) {
+    match run(env::args_os().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
