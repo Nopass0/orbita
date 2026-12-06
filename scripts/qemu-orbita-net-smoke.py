@@ -203,8 +203,7 @@ def run(args):
     before = None
     if args.verify_small_inputs:
         before = {label: image_digest(path, label) for label, path in sources.items()}
-    def ready(role, serial):
-        raw = read_serial(serial)
+    def ready(role, raw):
         return boot_only_ready(raw, role) if boot_only else transcript_ready(raw, role, args.challenge)
 
     complete = {}
@@ -237,7 +236,7 @@ def run(args):
 
         while time.monotonic() < deadline:
             for role, (proc, serial) in guests.items():
-                complete[role] = ready(role, serial)
+                complete[role] = ready(role, read_serial(serial))
                 status = proc.poll()
                 if status is not None:
                     raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
@@ -263,9 +262,17 @@ def run(args):
 
     # Recheck the final serial bytes after reaping: a first frame does not
     # make a later panic or reboot harmless. Never publish a partial success.
+    guest_serial = {}
     for role, (_, serial) in guests.items():
-        if not ready(role, serial):
+        raw = read_serial(serial)
+        if not ready(role, raw):
             raise RuntimeError(f"{role}: final serial log lost required evidence")
+        if boot_only:
+            # Latin-1 is a one-to-one round trip even for firmware log bytes.
+            # Hash the exact snapshot already validated, not a second read.
+            evidence = raw.encode("latin1")
+            guest_serial[role] = {"bytes": len(evidence),
+                                  "sha256": hashlib.sha256(evidence).hexdigest()}
 
     # A failed cleanup or hash verification must not leave a success report.
     # Write only after both guests have been reaped and all requested checks pass.
@@ -273,7 +280,8 @@ def run(args):
         result = {"mode": "desktop-boot-only", "tcp_exercised": False,
                   "input_integrity_verified": before is not None,
                   "temporary_dir_removed": not Path(scratch.name).exists(),
-                  "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC}}
+                  "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC},
+                  "guest_serial": guest_serial}
         with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
             json.dump(result, report, indent=2)
             report.write("\n")

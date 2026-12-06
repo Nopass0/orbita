@@ -4,6 +4,7 @@ use core::fmt::Write;
 
 use orbita_arch_x86_64::io::Port;
 
+pub mod bar_resource;
 mod xhci;
 pub use xhci::{XhciPciProbe, is_xhci_class, probe_xhci_pci};
 

@@ -151,8 +151,9 @@ class BootEvidenceTest(unittest.TestCase):
                 if launch_failure and role == "client":
                     raise OSError("could not start the second guest")
                 mac = SMOKE["SERVER_MAC"] if role == "server" else SMOKE["CLIENT_MAC"]
-                serial.write_text(f'{SMOKE["BOOT"]}\nOrbita OS: e1000 up at 00:07.0 '
-                                  f'mac={mac} link=true\n{SMOKE["GUI"]}\n')
+                serial.write_bytes((f'{SMOKE["BOOT"]}\r\nOrbita OS: e1000 up at 00:07.0 '
+                                    f'mac={mac} link=true\r\n{SMOKE["GUI"]}\r\n'
+                                    'diagnostic byte: \xff\n').encode("latin1"))
                 return Guest(role)
 
             with patch.object(SMOKE["subprocess"], "Popen", side_effect=launch):
@@ -175,6 +176,14 @@ class BootEvidenceTest(unittest.TestCase):
                     self.assertEqual(proof["input_integrity_verified"], verify)
                     self.assertFalse(proof["tcp_exercised"])
                     self.assertTrue(proof["temporary_dir_removed"])
+                    self.assertEqual(set(proof["guest_serial"]), {"server", "client"})
+                    for role, evidence in proof["guest_serial"].items():
+                        raw = (args.out / f"{role}.serial").read_bytes()
+                        self.assertEqual(evidence, {
+                            "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                        })
+                    self.assertNotEqual(proof["guest_serial"]["server"]["sha256"],
+                                        proof["guest_serial"]["client"]["sha256"])
                     self.assertEqual((args.out / "input-integrity.json").exists(), verify)
             self.assertNotEqual(tmp_by_role["server"], tmp_by_role["client"])
             self.assertTrue(all(not p.parent.exists() for p in tmp_by_role.values()))
