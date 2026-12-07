@@ -14,8 +14,46 @@ TARGET = ROOT / "targets/x86_64-unknown-orbita.json"
 REVISION = "064405c5f7fbc7d41aa30b45da1e45a85777bd58"
 
 
+def start_tool(operation, command, *, stage, **kwargs):
+    """Run a tool without a shell and identify it if process creation fails."""
+    try:
+        return operation(command, **kwargs)
+    except FileNotFoundError as error:
+        raise ValueError(f"{stage}: cannot start {os.fspath(command[0])!r}: {error}") from error
+
+
+def resolve_compiler(env, platform, *, which=shutil.which, is_file=Path.is_file):
+    """Resolve the compiler without changing the caller's PATH or installing tools."""
+    override = env.get("ORBITA_CC")
+    windows = platform == "win32"
+    default = "clang.exe" if windows else "clang" if platform == "darwin" else "cc"
+    compiler = which(default if override is None else override) if override != "" else None
+    if compiler:
+        return compiler
+    if override is not None:
+        raise ValueError(
+            f"ORBITA_CC={override!r} is not a usable executable; "
+            "set it to a compiler executable (not a command line), or unset it"
+        )
+    if windows:
+        # LLVM's Windows installer can leave clang out of PATH. Prefer the
+        # native Program Files directory when Python is a 32-bit process.
+        for root in dict.fromkeys(env.get(name) for name in
+                                  ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")):
+            if root:
+                candidate = Path(root) / "LLVM" / "bin" / "clang.exe"
+                if candidate.is_absolute() and is_file(candidate):
+                    return os.fspath(candidate)
+        raise ValueError(
+            "C compiler 'clang.exe' was not found in PATH or Program Files/LLVM/bin. "
+            "Install LLVM for Windows or set ORBITA_CC to the full path to clang.exe."
+        )
+    raise ValueError(f"C compiler {default!r} was not found in PATH; install it or set ORBITA_CC")
+
+
 def sources(cache):
-    version = subprocess.check_output(["rustc", "-vV"], text=True)
+    version = start_tool(subprocess.check_output, ["rustc", "-vV"],
+                         stage="check pinned Rust compiler", text=True)
     if f"commit-hash: {REVISION}" not in version.splitlines():
         raise ValueError("this rust-src port requires nightly-2026-12-03; select that toolchain with rustup")
     # A checkout may have converted this textual patch to CRLF. The
@@ -25,7 +63,8 @@ def sources(cache):
     source = cache / ("library-" + key)
     if source.is_dir():
         return source
-    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    sysroot = start_tool(subprocess.check_output, ["rustc", "--print", "sysroot"],
+                         stage="locate rust-src", text=True).strip()
     original = Path(sysroot) / "lib/rustlib/src/rust/library"
     if not (original / "Cargo.lock").is_file():
         raise ValueError("install rust-src for the selected toolchain")
@@ -34,10 +73,11 @@ def sources(cache):
         shutil.copytree(original, staged)
         # A private git directory makes paths relative to the copied source even
         # when the destination lives in another Git working tree.
-        subprocess.run(["git", "init", "-q"], cwd=staged, check=True)
-        subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"],
-            input=patch, cwd=staged, check=True,
+        start_tool(subprocess.run, ["git", "init", "-q"], stage="prepare a private rust-src tree",
+                   cwd=staged, check=True)
+        start_tool(
+            subprocess.run, ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"],
+            stage="patch rust-src for Orbita", input=patch, cwd=staged, check=True,
         )
         shutil.rmtree(staged / ".git")
         try:
@@ -49,13 +89,13 @@ def sources(cache):
 
 
 def build(manifest, name, output):
+    compiler = resolve_compiler(os.environ, sys.platform)
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
     library = sources(cache)
     env = dict(os.environ, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
-    compiler = os.environ.get("ORBITA_CC", "clang" if os.name == "nt" or sys.platform == "darwin" else "cc")
     cc = [compiler]
-    if "clang" in Path(compiler).stem:
+    if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")
     # The C CRT and SDK must use the guest target's x86-64 baseline.
     # Some host compilers default to AVX, which the guest does not enable.
@@ -70,7 +110,8 @@ def build(manifest, name, output):
         units = [sdk / source for source in (sdk / "sources.txt").read_text().splitlines()]
         for unit in [*units, PORT / "crt.c"]:
             obj = work / (unit.stem + ".o")
-            subprocess.run([*cc, unit, "-o", obj], check=True)
+            start_tool(subprocess.run, [*cc, unit, "-o", obj],
+                       stage=f"compile C unit {unit.name}", check=True)
             objects.append("-Clink-arg=" + str(obj))
         # Use the build graph of this app, including its dependency lockfile.
         # Cargo's pinned nightly accepts a private source root for build-std.
@@ -86,7 +127,8 @@ def build(manifest, name, output):
         command.insert(command.index("--"), "--message-format=json-render-diagnostics")
         import json
         elf = None
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as child:
+        with start_tool(subprocess.Popen, command, stage="build the Rust application",
+                        env=env, stdout=subprocess.PIPE, text=True) as child:
             for line in child.stdout:
                 event = json.loads(line)
                 if event.get("reason") == "compiler-artifact" and event.get("executable") and event["target"]["name"] == name:
