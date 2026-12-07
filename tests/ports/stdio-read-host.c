@@ -18,6 +18,32 @@ static int next_fault;
 static int next_seek_fault;
 static int fd_open;
 
+static unsigned char written[INPUT_SIZE + 5];
+static size_t write_offset;
+static unsigned write_calls;
+static unsigned write_fail_at;
+static int write_short;
+static int write_open;
+static int write_supported;
+
+int64_t orb_fd_create(const char *name, size_t len) {
+    if (!write_supported) return -ORB_FS_UNSUPPORTED;
+    if (write_open || len != 4 || name[0] != '/') return -ORB_FS_NOT_FOUND;
+    write_open = 1;
+    write_offset = 0;
+    return 22;
+}
+
+int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
+    if (token != 22 || !write_open || len > 65536 || len > sizeof written - write_offset)
+        return -ORB_FS_INVALID_ARGUMENT;
+    if (++write_calls == write_fail_at) return -ORB_FS_IO_ERROR;
+    if (write_short && len > 20000) len = 20000;
+    for (size_t i = 0; i < len; ++i) written[write_offset + i] = ((const unsigned char *)data)[i];
+    write_offset += len;
+    return (int64_t)len;
+}
+
 int *orb_errno_location(void) { return &error_slot; }
 
 int64_t orb_fd_open_read(const char *name, size_t len) {
@@ -60,9 +86,52 @@ int64_t orb_fd_seek(uint64_t token, int64_t delta, unsigned origin) {
 }
 
 int orb_fd_close(uint64_t token) {
+    if (token == 22 && write_open) {
+        write_open = 0;
+        return 0;
+    }
     if (token != 21 || !fd_open) return -ORB_FS_BAD_DESCRIPTOR;
     ++close_calls;
     fd_open = 0;
+    return 0;
+}
+
+/* Production stream code, deterministic short writes and failed chunks. */
+static int write_checks(void) {
+    if (fopen("/abc", "w") != NULL || errno != ENOTSUP) return 41;
+    write_supported = 1;
+    FILE *f = fopen("/abc", "wb");
+    if (!f || ftell(f) != 0 || ferror(f) || feof(f)) return 42;
+    for (size_t i = 0; i < INPUT_SIZE; ++i) output[i] = (unsigned char)(i % 251);
+    write_fail_at = 2;
+    if (fwrite(output, 3, 23333, f) != 21845 || write_calls != 2 || write_offset != 65536 ||
+        errno != EIO || !ferror(f) || feof(f) || ftell(f) != 65536) return 43;
+    for (size_t i = 0; i < write_offset; ++i) if (written[i] != output[i]) return 44;
+    clearerr(f);
+    if (fseek(f, 0, SEEK_SET) != -1 || errno != ENOTSUP || ftell(f) != 65536 || ferror(f)) return 45;
+    if (fgetc(f) != EOF || errno != EBADF || !ferror(f) || ftell(f) != 65536) return 46;
+    clearerr(f);
+    if (fclose(f) || write_open) return 47;
+
+    f = fopen("/abc", "w");
+    write_calls = write_fail_at = 0;
+    write_short = 1;
+    errno = EDOM;
+    if (!f || ftell(f) != 0 || errno != EDOM ||
+        fwrite(NULL, 0, SIZE_MAX, f) != 0 || write_calls || errno != EDOM ||
+        fwrite(output, 1, INPUT_SIZE, f) != INPUT_SIZE || write_calls != 4 ||
+        ftell(f) != INPUT_SIZE || ferror(f) || errno != EDOM) return 48;
+    if (fputc(258, f) != 2 || fputs("XYZ", f) != 0 || fputs("", f) != 0 ||
+        written[INPUT_SIZE] != 2 || written[INPUT_SIZE + 1] != 'X' ||
+        written[INPUT_SIZE + 3] != 'Z' || ftell(f) != INPUT_SIZE + 4) return 49;
+    fpos_t saved = {-1};
+    if (fgetpos(f, &saved) != 0 || saved.orbita_offset != INPUT_SIZE + 4 ||
+        fwrite(output, SIZE_MAX, 2, f) != 0 || errno != ERANGE ||
+        !ferror(f) || ftell(f) != INPUT_SIZE + 4 || fclose(f)) return 50;
+
+    FILE *reader = fopen("/abc", "r");
+    if (!reader || fputc('z', reader) != EOF || errno != EBADF || !ferror(reader) ||
+        ftell(reader) != 0 || fclose(reader)) return 51;
     return 0;
 }
 
@@ -175,5 +244,5 @@ int main(void) {
     if (errno != EDOM || ferror(f) || feof(f) || ftell(f) != 0 || fgetc(f) != 0 ||
         fgetpos(f, NULL) != -1 || errno != EINVAL ||
         fsetpos(f, NULL) != -1 || errno != EINVAL || fclose(f) != 0) return 40;
-    return 0;
+    return write_checks();
 }

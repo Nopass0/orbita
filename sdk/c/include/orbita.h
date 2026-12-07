@@ -70,6 +70,16 @@ int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin);
  * These functions do not change errno or claim POSIX compatibility. */
 int orb_fd_close(uint64_t token);
 
+/* Test the separate write descriptor capability; it is off on Live USB.
+ * Create accepts a 1..4096 byte UTF-8 path, replaces an existing regular
+ * file with an empty one or creates it under an existing directory. */
+int orb_fd_write_available(void);
+int64_t orb_fd_create(const char *path, size_t len);
+/* Write up to 64 KiB at the sequential cursor. Returns committed bytes
+ * or a negative orb_fs_status. Close with orb_fd_close. Not POSIX and
+ * does not imply a durable disk flush. */
+int64_t orb_fd_write(uint64_t token, const void *data, size_t len);
+
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);

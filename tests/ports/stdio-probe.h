@@ -12,7 +12,7 @@ static int orb_test_stream_probe(const char *path, size_t path_len, const char *
     const unsigned char expected[] = {0x00, 0xff, 0x17, 0x61, 0x80};
     unsigned char actual[sizeof expected + 1] = {0x42};
     if (orb_fs_write(path, path_len, expected, sizeof expected) != ORB_FS_OK) return 70;
-    if (fopen(path, "wb") != NULL || errno != ENOTSUP) return 71;
+    if (fopen(path, "a") != NULL || errno != ENOTSUP) return 71;
     if (fopen("/home/stdio-fixture-absent", "r") != NULL || errno != ENOENT) return 72;
     errno = EDOM;
     FILE *a = fopen(path, "r");
