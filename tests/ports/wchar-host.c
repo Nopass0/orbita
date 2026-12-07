@@ -105,8 +105,55 @@ static size_t write_checks(void) {
 
 static int sign(int n) { return (n > 0) - (n < 0); }
 
+int orb_test_wcscoll(const wchar_t *, const wchar_t *);
+size_t orb_test_wcsxfrm(wchar_t *, const wchar_t *, size_t);
+
+static size_t collation_checks(void) {
+    static const wchar_t letters[] = { L'A', L'a', L'z', 0x300, 0x3bb, 0x44f, 0x4e2d, 0x1f642 };
+    enum { STRINGS = 64, MAX_LENGTH = 12 };
+    wchar_t corpus[STRINGS][MAX_LENGTH + 1], keys[STRINGS][MAX_LENGTH + 1];
+    size_t checks = 0;
+    for (size_t i = 0; i < STRINGS; ++i) {
+        size_t len = i % (MAX_LENGTH + 1);
+        for (size_t j = 0; j < len; ++j) {
+            corpus[i][j] = letters[(i * 11 + j * 5 + (i >> 3)) % 8];
+        }
+        corpus[i][len] = 0;
+        assert(orb_test_wcsxfrm(NULL, corpus[i], 0) == wcsxfrm(NULL, corpus[i], 0));
+        ++checks;
+        for (size_t cap = 0; cap <= MAX_LENGTH + 2; ++cap) {
+            wchar_t got[ARRAY_LEN], ref[ARRAY_LEN], guard[ARRAY_LEN];
+            reset(got, guard);
+            reset(ref, guard);
+            assert(orb_test_wcsxfrm(got + 1, corpus[i], cap) == wcsxfrm(ref + 1, corpus[i], cap));
+            if (cap > len) {
+                assert(memcmp(got, ref, sizeof got) == 0);
+            } else {
+                /* Insufficient destinations have no portable contents; check
+                 * Orbita's stronger guarantee without examining host output. */
+                assert(memcmp(got, guard, sizeof got) == 0);
+            }
+            ++checks;
+        }
+        assert(orb_test_wcsxfrm(keys[i], corpus[i], MAX_LENGTH + 1) == len);
+        assert(wcscmp(keys[i], corpus[i]) == 0);
+    }
+    for (size_t i = 0; i < STRINGS; ++i) {
+        for (size_t j = 0; j < STRINGS; ++j) {
+            int result = sign(orb_test_wcscoll(corpus[i], corpus[j]));
+            assert(result == sign(wcscoll(corpus[i], corpus[j])));
+            assert(result == sign(wcscmp(keys[i], keys[j])));
+            ++checks;
+        }
+    }
+    return checks;
+}
+
 int main(void) {
     assert(setlocale(LC_ALL, "C"));
+    size_t collation = collation_checks();
+    assert(collation == 5120);
+    printf("wchar C-locale collation: %zu host comparisons and exact key guards\n", collation);
     assert(orb_test_btowc(EOF) == WEOF);
     assert(orb_test_wctob(WEOF) == EOF);
     for (int i = 0; i <= UCHAR_MAX; ++i) {
