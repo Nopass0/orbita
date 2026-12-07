@@ -149,6 +149,49 @@ static size_t collation_checks(void) {
     return checks;
 }
 
+wchar_t *orb_test_wcstok(wchar_t *, const wchar_t *, wchar_t **);
+
+/* Use a new delimiter set on each call and switch buffers every time.
+ * Compare public results and edited buffers, not the private cursor value. */
+static size_t tokenize_checks(void) {
+    static const wchar_t symbols[] = {L'a', L'b', L';', 0x3bb, 0x44f, 0x1f642};
+    static const wchar_t separators[][5] = {
+        L"", L";", L"ab", L"\u03bb\u044f", L";\U0001f642", L"b;\u03bb",
+    };
+    enum { CASES = 1024, LENGTH = 16, NUM_SETS = sizeof separators / sizeof separators[0] };
+    uint32_t random = UINT32_C(0x159c832f);
+    size_t comparisons = 0;
+    for (size_t n = 0; n < CASES; ++n) {
+        wchar_t got[2][LENGTH + 3];
+        wchar_t ref[2][LENGTH + 3];
+        wchar_t *sdk_cursor[2], *host_cursor[2];
+        for (size_t slot = 0; slot < 2; ++slot) {
+            size_t len = (n + slot * 5) % (LENGTH + 1);
+            for (size_t j = 0; j < LENGTH + 3; ++j) {
+                random = random * UINT32_C(1664525) + UINT32_C(1013904223);
+                got[slot][j] = ref[slot][j] = j == len + 1 ? 0 :
+                    j == 0 || j > len + 1 ? 0x5a5a : symbols[(random >> 24) % 6];
+            }
+        }
+        for (size_t call = 0; call < LENGTH + 2; ++call) {
+            for (size_t slot = 0; slot < 2; ++slot) {
+                const wchar_t *sep = separators[(n + slot + call) % NUM_SETS];
+                wchar_t *a = orb_test_wcstok(call == 0 ? got[slot] + 1 : NULL, sep, &sdk_cursor[slot]);
+                wchar_t *b = wcstok(call == 0 ? ref[slot] + 1 : NULL, sep, &host_cursor[slot]);
+                if (b == NULL) {
+                    assert(a == NULL);
+                } else {
+                    assert(a == got[slot] + (b - ref[slot]));
+                    assert(wcscmp(a, b) == 0);
+                }
+                assert(memcmp(got, ref, sizeof got) == 0);
+                ++comparisons;
+            }
+        }
+    }
+    return comparisons;
+}
+
 int main(void) {
     assert(setlocale(LC_ALL, "C"));
     size_t collation = collation_checks();
@@ -209,5 +252,6 @@ int main(void) {
     assert(orb_test_wmemchr(z, L'b', 2) == z + 1);
     printf("wchar: %zu host comparisons, ASCII boundaries and bounded input\n", checks);
     printf("wchar write: %zu host buffer/return comparisons and guards\n", write_checks());
+    printf("wcstok: %zu host token positions and exact buffer comparisons\n", tokenize_checks());
     return 0;
 }
