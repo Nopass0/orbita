@@ -358,31 +358,34 @@ def run(args):
         raw = read_serial(serial)
         if not ready(role, raw):
             raise RuntimeError(f"{role}: final serial log lost required evidence")
-        if boot_only:
-            # Latin-1 is a one-to-one round trip even for firmware log bytes.
-            # Hash the exact snapshot already validated, not a second read.
-            evidence = raw.encode("latin1")
-            guest_serial[role] = {"bytes": len(evidence),
-                                  "sha256": hashlib.sha256(evidence).hexdigest()}
+        # Latin-1 is a one-to-one round trip even for firmware log bytes.
+        # Hash the exact snapshot already validated, not a second read.
+        evidence = raw.encode("latin1")
+        guest_serial[role] = {"bytes": len(evidence),
+                              "sha256": hashlib.sha256(evidence).hexdigest()}
 
     # A failed cleanup or hash verification must not leave a success report.
     # Write only after both guests have been reaped and all requested checks pass.
-    if boot_only:
-        result = {"mode": "desktop-boot-only", "tcp_exercised": False,
-                  "input_integrity_verified": before is not None,
-                  "temporary_dir_removed": not Path(scratch.name).exists(),
-                  "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC},
-                  "guest_serial": guest_serial}
-        if verify_link:
-            evidence = link_evidence(captures)
-            if evidence is None:
-                raise RuntimeError("final link captures lost required evidence")
-            result["ethernet_link"] = {"kind": "dhcp-discover-observed-at-both-qemu-filters",
-                                       "sha256_by_source_mac": evidence,
-                                       "guest_application_receive_verified": False}
-        with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
-            json.dump(result, report, indent=2)
-            report.write("\n")
+    result = {"mode": "desktop-boot-only" if boot_only else "guest-tcp-challenge",
+              "tcp_exercised": not boot_only,
+              "input_integrity_verified": before is not None,
+              "temporary_dir_removed": not Path(scratch.name).exists(),
+              "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC},
+              "guest_serial": guest_serial}
+    if verify_link:
+        evidence = link_evidence(captures)
+        if evidence is None:
+            raise RuntimeError("final link captures lost required evidence")
+        result["ethernet_link"] = {"kind": "dhcp-discover-observed-at-both-qemu-filters",
+                                   "sha256_by_source_mac": evidence,
+                                   "guest_application_receive_verified": False}
+    if not boot_only:
+        result["guest_ips"] = {"server": SERVER_IP, "client": CLIENT_IP}
+        result["challenge_sha256"] = hashlib.sha256(bytes.fromhex(args.challenge)).hexdigest()
+    report_name = "boot-evidence.json" if boot_only else "tcp-evidence.json"
+    with (args.out / report_name).open("x", encoding="utf-8") as report:
+        json.dump(result, report, indent=2)
+        report.write("\n")
 
 
 def main():

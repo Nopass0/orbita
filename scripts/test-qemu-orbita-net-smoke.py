@@ -162,10 +162,11 @@ class LinkCaptureTest(unittest.TestCase):
 
 
 class BootEvidenceTest(unittest.TestCase):
-    def exercise(self, verify, change, *, late_fault=False, launch_failure=False):
+    def exercise(self, verify, change, *, late_fault=False, launch_failure=False, tcp=False):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            args = SimpleNamespace(boot_only=True, server_disk=root / "server.img",
+            report = "tcp-evidence.json" if tcp else "boot-evidence.json"
+            args = SimpleNamespace(boot_only=not tcp, challenge=TOKEN, server_disk=root / "server.img",
                 client_disk=root / "client.img", ovmf_code=root / "code.fd",
                 ovmf_vars=root / "vars.fd", qemu="qemu", qemu_data=None, timeout=2,
                 out=root / "out", verify_small_inputs=verify)
@@ -190,7 +191,7 @@ class BootEvidenceTest(unittest.TestCase):
                     self_tmp = tmp_by_role[self.role]
                     assert (self_tmp / "overlay").is_file()
                     events.append(("waited", self.role))
-                    assert not (args.out / "boot-evidence.json").exists()
+                    assert not (args.out / report).exists()
 
             def launch(command, **kwargs):
                 serial = Path(command[command.index("-serial") + 1].removeprefix("file:"))
@@ -207,30 +208,37 @@ class BootEvidenceTest(unittest.TestCase):
                 if launch_failure and role == "client":
                     raise OSError("could not start the second guest")
                 mac = SMOKE["SERVER_MAC"] if role == "server" else SMOKE["CLIENT_MAC"]
-                serial.write_bytes((f'{SMOKE["BOOT"]}\r\nOrbita OS: e1000 up at 00:07.0 '
-                                    f'mac={mac} link=true\r\n{SMOKE["GUI"]}\r\n'
-                                    'diagnostic byte: \xff\n').encode("latin1"))
+                if tcp:
+                    lines = transcript(role)
+                else:
+                    lines = [SMOKE["BOOT"], f"Orbita OS: e1000 up at 00:07.0 mac={mac} link=true", SMOKE["GUI"]]
+                serial.write_bytes(("\r\n".join(lines) + "\r\ndiagnostic byte: \xff\n").encode("latin1"))
                 return Guest(role)
 
             with patch.object(SMOKE["subprocess"], "Popen", side_effect=launch):
                 if launch_failure:
                     with self.assertRaisesRegex(OSError, "second guest"):
                         SMOKE["run"](args)
-                    self.assertFalse((args.out / "boot-evidence.json").exists())
+                    self.assertFalse((args.out / report).exists())
                 elif change:
                     with self.assertRaisesRegex(RuntimeError, "input changed.*client disk"):
                         SMOKE["run"](args)
-                    self.assertFalse((args.out / "boot-evidence.json").exists())
+                    self.assertFalse((args.out / report).exists())
                     self.assertFalse(json.loads((args.out / "input-integrity.json").read_text())["unchanged"])
                 elif late_fault:
                     with self.assertRaisesRegex(ValueError, "client: guest fault"):
                         SMOKE["run"](args)
-                    self.assertFalse((args.out / "boot-evidence.json").exists())
+                    self.assertFalse((args.out / report).exists())
                 else:
                     SMOKE["run"](args)
-                    proof = json.loads((args.out / "boot-evidence.json").read_text())
+                    proof = json.loads((args.out / report).read_text())
                     self.assertEqual(proof["input_integrity_verified"], verify)
-                    self.assertFalse(proof["tcp_exercised"])
+                    self.assertEqual(proof["tcp_exercised"], tcp)
+                    self.assertFalse((args.out / ("boot-evidence.json" if tcp else "tcp-evidence.json")).exists())
+                    if tcp:
+                        self.assertEqual(proof["guest_ips"], {"server": SMOKE["SERVER_IP"], "client": SMOKE["CLIENT_IP"]})
+                        self.assertEqual(proof["challenge_sha256"], hashlib.sha256(bytes.fromhex(TOKEN)).hexdigest())
+                        self.assertNotIn(TOKEN, (args.out / report).read_text())
                     self.assertTrue(proof["temporary_dir_removed"])
                     self.assertEqual(set(proof["guest_serial"]), {"server", "client"})
                     for role, evidence in proof["guest_serial"].items():
@@ -262,6 +270,13 @@ class BootEvidenceTest(unittest.TestCase):
 
     def test_late_fault_after_first_frame_is_not_reported_as_success(self):
         self.exercise(verify=True, change=False, late_fault=True)
+
+    def test_tcp_success_records_final_byte_digests_and_challenge_hash(self):
+        self.exercise(verify=True, change=False, tcp=True)
+
+    def test_tcp_proof_is_not_written_if_inputs_changed_or_final_guest_faulted(self):
+        self.exercise(verify=True, change=True, tcp=True)
+        self.exercise(verify=True, change=False, late_fault=True, tcp=True)
 
 
 class ImageInputTest(unittest.TestCase):
