@@ -35,6 +35,13 @@ struct tm *gmtime_r(const time_t *timestamp, struct tm *out);
  * The next successful gmtime call overwrites the previous result. */
 struct tm *gmtime(const time_t *timestamp);
 
+/* Normalize a broken-down UTC date and return signed Unix seconds.
+ * Ignores input tm_wday, tm_yday and tm_isdst; updates all fields on success.
+ * Returns -1 on error, with EINVAL or EOVERFLOW and no input changes.
+ * -1 is also a valid timestamp: set errno to zero before calling to
+ * distinguish it from failure. Success does not change errno. */
+time_t timegm(struct tm *value);
+
 #ifdef __cplusplus
 }
 #endif
