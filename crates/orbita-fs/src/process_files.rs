@@ -84,7 +84,37 @@ impl ProcessFiles {
     ) -> Result<u64, ReadDescriptorError> {
         let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
         let slot = self.free_slot()?;
-        Ok(self.install(slot, inode, Access::Append))
+        let offset = volume.regular_file_range(inode, 0, usize::MAX)
+            .map_err(ReadDescriptorError::Filesystem)?.len() as u64;
+        Ok(self.install_at(slot, inode, Access::Append, offset))
+    }
+
+    /// Open a regular file for append, creating an empty file if missing.
+    ///
+    /// The parent directory must exist. The operation never truncates an
+    /// existing file, and a descriptor or token limit cannot create a new one.
+    /// Returns a positive session token. Each write through it uses the
+    /// current end of the same inode, not a saved path or opening length.
+    pub fn open_append_or_create(
+        &mut self, volume: &mut MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let slot = self.free_slot()?;
+        let (inode, offset) = volume.open_or_create_regular_file(path)
+            .map_err(ReadDescriptorError::Filesystem)?;
+        Ok(self.install_at(slot, inode, Access::Append, offset))
+    }
+
+    /// Return the saved absolute position of an open write or append descriptor.
+    ///
+    /// This is initially zero for a truncating descriptor and the opening EOF
+    /// for an append descriptor. Each successful write updates it
+    /// to the end of that write; activity on other descriptors does not move it.
+    /// This does not seek, inspect the backing inode, or change the cursor.
+    pub fn write_position(&self, token: u64) -> Result<u64, ReadDescriptorError> {
+        self.entries.iter().flatten()
+            .find(|entry| entry.token == token && entry.access != Access::Read)
+            .map(|entry| entry.offset)
+            .ok_or(ReadDescriptorError::BadDescriptor)
     }
 
     /// Find a reusable slot without consuming either a slot or a token.
@@ -97,9 +127,14 @@ impl ProcessFiles {
 
     /// Install a descriptor in an already checked vacant slot.
     fn install(&mut self, slot: usize, inode: InodeId, access: Access) -> u64 {
+        self.install_at(slot, inode, access, 0)
+    }
+
+    /// Install at an initial absolute offset after open succeeds.
+    fn install_at(&mut self, slot: usize, inode: InodeId, access: Access, offset: u64) -> u64 {
         let token = self.next;
         self.next += 1;
-        self.entries[slot] = Some(Entry { token, inode, offset: 0, access });
+        self.entries[slot] = Some(Entry { token, inode, offset, access });
         token
     }
 
@@ -310,6 +345,43 @@ mod tests {
     }
 
     #[test]
+    fn append_or_create_preserves_existing_inode_and_obeys_current_eof() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        assert_eq!(files.open_append_or_create(&mut volume, "/absent/file"),
+            Err(ReadDescriptorError::Filesystem(FsError::NotFound)));
+        volume.create_dir_all("/dir").unwrap();
+        assert_eq!(files.open_append_or_create(&mut volume, "/dir"),
+            Err(ReadDescriptorError::Filesystem(FsError::IsDirectory)));
+        assert_eq!(files.next, 1);
+
+        let first = files.open_append_or_create(&mut volume, "/new").unwrap();
+        let inode = volume.resolve_regular_file("/new").unwrap();
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"");
+        assert_eq!(files.write_position(first), Ok(0));
+        assert_eq!(files.write(&mut volume, first, b"first"), Ok(5));
+        let second = files.open_append_or_create(&mut volume, "/new").unwrap();
+        assert_eq!(volume.resolve_regular_file("/new").unwrap(), inode);
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"first");
+        assert_eq!(files.write_position(second), Ok(5));
+        assert_eq!(files.write(&mut volume, second, b"+second"), Ok(7));
+        assert_eq!(files.write_position(first), Ok(5));
+        assert_eq!(files.write_position(second), Ok(12));
+        assert_eq!(files.write(&mut volume, first, &[7; 16384]),
+            Err(ReadDescriptorError::Filesystem(FsError::NoSpace)));
+        assert_eq!(files.write_position(first), Ok(5));
+        assert_eq!(files.write(&mut volume, first, b"!"), Ok(1));
+        assert_eq!(files.write_position(first), Ok(13));
+        assert_eq!(files.write_position(second), Ok(12));
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"first+second!");
+        assert_eq!(files.read(&volume, second, 1), Err(ReadDescriptorError::BadDescriptor));
+        let reader = files.open(&volume, "/new").unwrap();
+        assert_eq!(files.write_position(reader), Err(ReadDescriptorError::BadDescriptor));
+        files.close(second).unwrap();
+        assert_eq!(files.write_position(second), Err(ReadDescriptorError::BadDescriptor));
+    }
+
+    #[test]
     fn invalid_path_and_descriptor_limit_cannot_truncate_or_create() {
         let mut volume = volume();
         let mut files = ProcessFiles::new();
@@ -326,6 +398,7 @@ mod tests {
         }
         assert_eq!(files.create(&mut volume, "/file"), Err(ReadDescriptorError::Limit));
         assert_eq!(files.create(&mut volume, "/new"), Err(ReadDescriptorError::Limit));
+        assert_eq!(files.open_append_or_create(&mut volume, "/new"), Err(ReadDescriptorError::Limit));
         assert_eq!(volume.read_file_path("/file").unwrap(), b"keep");
         assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
         files.close(token).unwrap();
