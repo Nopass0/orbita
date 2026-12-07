@@ -69,4 +69,44 @@ static int restartable_probe(void) {
     return 1;
 }
 
+static int restartable_strings_probe(void) {
+#ifdef __cplusplus
+    mbstate_t state = {};
+#else
+    mbstate_t state = {0};
+#endif
+    const char in[] = "Ab";
+    const wchar_t win[] = L"Ab";
+    const char bad[] = {'Q', (char)0x80, 0};
+    const wchar_t wbad[] = {L'Q', (wchar_t)0x100, 0};
+    const char *src = in;
+    const wchar_t *wsrc = win;
+    wchar_t wide[] = {L'#', L'#', L'#', L'#'};
+    char bytes[] = {'#', '#', '#', '#'};
+    errno = EDOM;
+    if (mbsrtowcs(NULL, &src, 0, &state) != 2 || src != in ||
+        wcsrtombs(NULL, &wsrc, 0, NULL) != 2 || wsrc != win ||
+        mbsrtowcs(wide, &src, 0, NULL) != 0 || src != in || wide[0] != L'#' ||
+        wcsrtombs(bytes, &wsrc, 0, &state) != 0 || wsrc != win || bytes[0] != '#') return 0;
+    if (mbsrtowcs(wide, &src, 1, &state) != 1 || src != in + 1 || wide[1] != L'#' ||
+        wcsrtombs(bytes, &wsrc, 1, &state) != 1 || wsrc != win + 1 || bytes[1] != '#') return 0;
+    if (mbsrtowcs(wide + 1, &src, 1, &state) != 1 || src != in + 2 || wide[2] != L'#' ||
+        wcsrtombs(bytes + 1, &wsrc, 1, &state) != 1 || wsrc != win + 2 || bytes[2] != '#') return 0;
+    if (mbsrtowcs(wide + 2, &src, 1, &state) != 0 || src != NULL || wide[2] != 0 ||
+        wcsrtombs(bytes + 2, &wsrc, 1, NULL) != 0 || wsrc != NULL || bytes[2] != 0 ||
+        wide[0] != L'A' || wide[1] != L'b' || wide[3] != L'#' ||
+        bytes[0] != 'A' || bytes[1] != 'b' || bytes[3] != '#' || errno != EDOM) return 0;
+    src = bad;
+    wsrc = wbad;
+    if (mbsrtowcs(NULL, &src, 0, NULL) != (size_t)-1 || src != bad || errno != EILSEQ) return 0;
+    errno = EDOM;
+    if (wcsrtombs(NULL, &wsrc, 0, &state) != (size_t)-1 || wsrc != wbad || errno != EILSEQ) return 0;
+    errno = EDOM;
+    if (mbsrtowcs(wide, &src, 4, &state) != (size_t)-1 || src != bad + 1 ||
+        wide[0] != L'Q' || wide[1] != L'b' || errno != EILSEQ) return 0;
+    errno = EDOM;
+    return wcsrtombs(bytes, &wsrc, 4, &state) == (size_t)-1 && wsrc == wbad + 1 &&
+           bytes[0] == 'Q' && bytes[1] == 'b' && errno == EILSEQ && mbsinit(&state);
+}
+
 #endif

@@ -33,6 +33,17 @@ size_t mbrlen(const char *src, size_t count, mbstate_t *state);
 size_t mbrtowc(wchar_t *dst, const char *src, size_t count, mbstate_t *state);
 size_t wcrtomb(char *dst, wchar_t value, mbstate_t *state);
 
+/* Restartable strings in the same ASCII locale. src points to a cursor
+ * into a NUL-terminated source; destination and source must not overlap.
+ * Count is capacity in destination elements. The return excludes NUL.
+ * On writing, *src becomes the next unread element, NULL after writing
+ * NUL, or the invalid element on (size_t)-1/EILSEQ. An encoding error
+ * leaves any already-written prefix intact. NULL dst ignores count and
+ * leaves *src unchanged, including on error. Success preserves errno.
+ * State may be NULL or initialized; ASCII has no pending bytes. */
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t count, mbstate_t *state);
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t count, mbstate_t *state);
+
 /* Parse fixed C-locale integers from wide code units. Base is 0 or 2..36.
  * Non-ASCII is not treated as a digit or space. end receives the first
  * unconsumed position (or input when no digits are found). Range errors
