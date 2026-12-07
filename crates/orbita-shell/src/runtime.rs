@@ -1119,10 +1119,22 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
                 );
             }
             let mut lines = Vec::new();
+            let mut failed = false;
             for name in &rest {
-                lines.push(pkg_install_one(fs, name));
+                match pkg_install_one(fs, name) {
+                    Ok(message) => lines.push(message),
+                    Err(message) => {
+                        failed = true;
+                        lines.push(message);
+                    }
+                }
             }
-            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
+            let output = lines.join("\n");
+            if failed {
+                CommandResult::err(&output, Some(String::from("pkg failed")))
+            } else {
+                CommandResult::ok(output, Some(String::from("ok")))
+            }
         }
         "remove" => {
             if rest.is_empty() {
@@ -1195,20 +1207,23 @@ fn is_installed(fs: &mut MemoryVolume, bundle_name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn pkg_install_one(fs: &mut MemoryVolume, name: &str) -> String {
+/// Installs the named delivery bundle, initializing the apps directory only
+/// after the source was found. Returns the command's success or error text.
+fn pkg_install_one(fs: &mut MemoryVolume, name: &str) -> Result<String, String> {
     let stem = package_stem(name);
     let bundle = format!("{PKG_DELIVERY_DIR}/{stem}.orbpkg");
     let bytes = match fs.read_file_path(&bundle) {
         Ok(bytes) => bytes,
-        Err(err) => return format!("pkg install: `{stem}` not in /pkg ({:?})", err),
+        Err(err) => return Err(format!("pkg install: `{stem}` not in /pkg ({err:?})")),
     };
 
     // The bundle payload is an ORBEXEC image: name=value manifest lines
     // followed by the binary. Copy it into /apps as an installable image.
+    fs.create_dir_all(PKG_APPS_DIR)
+        .map_err(|err| format!("pkg install: prepare {PKG_APPS_DIR} failed ({err:?})"))?;
     let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
-    if let Err(err) = fs.create_file_path(&target, &bytes) {
-        return format!("pkg install: write {} failed ({:?})", target, err);
-    }
+    fs.create_file_path(&target, &bytes)
+        .map_err(|err| format!("pkg install: write {target} failed ({err:?})"))?;
 
     // Record in the installed database.
     let mut installed = fs.read_file_path(PKG_DB_INSTALLED).unwrap_or_default();
@@ -1217,7 +1232,7 @@ fn pkg_install_one(fs: &mut MemoryVolume, name: &str) -> String {
     }
     installed.extend_from_slice(stem.as_bytes());
     let _ = fs.create_file_path(PKG_DB_INSTALLED, &installed);
-    format!("pkg: installed `{stem}` -> {}", target)
+    Ok(format!("pkg: installed `{stem}` -> {target}"))
 }
 
 fn pkg_remove_one(fs: &mut MemoryVolume, name: &str) -> String {
@@ -1675,6 +1690,38 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[test]
+    fn first_package_install_creates_apps_without_mutating_delivery() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_dir_all("/var/lib/orbita/pkg").unwrap();
+        let bytes = b"ORBEXEC\0fixture\xff";
+        fs.create_file_path("/pkg/example.orbpkg", bytes).unwrap();
+        assert!(fs.list_path("/apps").is_err());
+        let (status, output) = run(&mut fs, "pkg install missing");
+        assert_ne!(status, 0);
+        assert!(output.contains("not in /pkg"));
+        assert!(fs.list_path("/apps").is_err());
+        let (status, output) = run(&mut fs, "pkg install example.orbpkg");
+        assert_eq!(status, 0);
+        assert!(output.contains("pkg: installed"));
+        assert_eq!(fs.read_file_path("/apps/example.orbexec").unwrap(), bytes);
+        assert_eq!(fs.read_file_path("/pkg/example.orbpkg").unwrap(), bytes);
+        assert_eq!(fs.read_file_path(PKG_DB_INSTALLED).unwrap(), b"example");
+    }
+
+    #[test]
+    fn first_package_install_preserves_a_file_at_the_apps_path() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/example.orbpkg", b"example").unwrap();
+        fs.create_file_path("/apps", b"user file").unwrap();
+        let (status, output) = run(&mut fs, "pkg install example");
+        assert_ne!(status, 0);
+        assert!(output.contains("prepare /apps failed"));
+        assert_eq!(fs.read_file_path("/apps").unwrap(), b"user file");
     }
 
     #[test]

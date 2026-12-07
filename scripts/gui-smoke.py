@@ -395,6 +395,38 @@ def live_app_flow(args, capture, send):
     return True
 
 
+
+def terminal_package_flow(args, capture, send):
+    """Launch the actual packaged native text model from the guest shell."""
+    def command(line, label):
+        def ready():
+            wait_for_gui_cycles(args.serial, count=1)
+
+        ready()
+        type_console_text(line, send, after_key=ready)
+        capture(f"native-terminal-{label}-typed")
+        send("ret")
+
+    name = "terminal-session-probe"
+    marker = "[app] terminal session probe: split UTF-8, bounded scrollback and CR updates verified"
+    before = len(args.serial.read_bytes())
+    command(f"pkg install {name}", "install")
+    wait_for_gui_cycles(args.serial, count=2)
+    capture("native-terminal-installed")
+    command(f"run {name}", "launch")
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        view = args.serial.read_bytes()[before:].decode(errors="replace")
+        if "PANIC:" in view or "Exception Type" in view:
+            raise RuntimeError("guest failed while launching the native terminal probe")
+        if marker in view and f"app {name} exited with code 0" in view:
+            capture("native-terminal-session-probe")
+            return True
+        time.sleep(.25)
+    capture("native-terminal-failure")
+    raise TimeoutError("native terminal package did not emit the exact success marker")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     transport = parser.add_mutually_exclusive_group(required=True)
@@ -412,7 +444,10 @@ def main():
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
+    parser.add_argument("--terminal-package", action="store_true", help="install and run the native terminal text probe")
     args = parser.parse_args()
+    if args.terminal_package and not args.capture_terminal:
+        parser.error("--terminal-package requires --capture-terminal")
     if args.live_app and not args.capture_terminal:
         parser.error("--live-app requires --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
@@ -498,6 +533,8 @@ def main():
                 live_app_flow(args, capture, send)
                 result["live_calculator_ring3"] = True
                 result["live_signed_fs_ring3"] = True
+            if args.terminal_package:
+                result["native_terminal_package"] = terminal_package_flow(args, capture, send)
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
