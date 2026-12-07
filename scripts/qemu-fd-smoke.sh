@@ -55,6 +55,7 @@ guest = log.split("ring3: fault-kill ok=true", 1)[1]
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: restartable ASCII conversion",
+               "[app] c-sdk wchar: restartable ASCII strings",
                "[app] c-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] c-sdk wchar: guarded copy, concat and overlap",
                "[app] c-sdk wctype: fixed ASCII classes and case mapping",
@@ -75,6 +76,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk wchar: restartable ASCII conversion",
+               "[app] cpp-sdk wchar: restartable ASCII strings",
                "[app] cpp-sdk wchar: ASCII byte, wide strings and bounded searches",
                "[app] cpp-sdk wchar: guarded copy, concat and overlap",
                "[app] cpp-sdk wctype: fixed ASCII classes and case mapping",
@@ -96,6 +98,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
 print("Verified C and C++ restartable ASCII conversion in ring 3")
+print("Verified C and C++ restartable ASCII strings in ring 3")
 print("Verified C and C++ wide integer conversion in ring 3")
 print("Verified C and C++ fixed locale selection and formatting in ring 3")
 print("Verified C and C++ named wide classifiers and transformations in ring 3")
