@@ -75,6 +75,8 @@ int orb_app_main(void) {
     if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
     static const char wide_collation_ok[] = "c-sdk wchar: fixed C collation and exact wide keys";
     if (!wchar_collation_probe() || orb_stdout_ascii(wide_collation_ok, sizeof wide_collation_ok - 1) != 0) return 85;
+    static const char wide_tokens_ok[] = "c-sdk wchar: interleaved token cursors and variable separators";
+    if (!wchar_token_probe() || orb_stdout_ascii(wide_tokens_ok, sizeof wide_tokens_ok - 1) != 0) return 86;
     static const char wchar_write_ok[] = "c-sdk wchar: guarded copy, concat and overlap";
     if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
     static const char wctype_ok[] = "c-sdk wctype: fixed ASCII classes and case mapping";
