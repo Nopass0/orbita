@@ -215,8 +215,9 @@ jobs:
             /ring3: fault-kill ok=true/ { ring3 = 1 }
             ring3 && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
             ring3 && /calculator controls smoke: registered actions and owned copy/ { controls++ }
+            ring3 && /calculator view smoke: reflow, verified hit and exact 0\.3/ { views++ }
             ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1; exit }
-            END { if (!exited || count != 1 || controls != 1) exit 1 }
+            END { if (!exited || count != 1 || controls != 1 || views != 1) exit 1 }
           ' smoke.log
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
