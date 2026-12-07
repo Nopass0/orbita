@@ -5,6 +5,7 @@ import json
 import os
 import runpy
 import socket
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +104,61 @@ class BootOnlyTest(unittest.TestCase):
         self.assertEqual(legacy[legacy.index("-vga")+1], "none")
         self.assertEqual(boot[boot.index("-vga")+1], "std")
         self.assertEqual(legacy[legacy.index("-netdev")+1], boot[boot.index("-netdev")+1])
+
+
+class LinkCaptureTest(unittest.TestCase):
+    @staticmethod
+    def dhcp(mac):
+        source = bytes.fromhex(mac.replace(":", ""))
+        payload = bytearray(244)
+        payload[:3] = b"\x01\x01\x06"
+        payload[28:34] = source
+        payload[236:] = bytes.fromhex("63825363350101ff")
+        ip = b"\x45" + b"\x00" * 8 + b"\x11" + b"\x00" * 10
+        udp = struct.pack("!HHHH", 68, 67, 8 + len(payload), 0)
+        return b"\xff" * 6 + source + b"\x08\x00" + ip + udp + payload
+
+    @staticmethod
+    def pcap(*frames, order="<"):
+        ret = struct.pack(order + "IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 1600, 1)
+        for f in frames:
+            ret += struct.pack(order + "IIII", 0, 0, len(f), len(f)) + f
+        return ret
+
+    def test_same_two_frame_hashes_required_at_both_filters(self):
+        s, c = [self.dhcp(SMOKE[role]) for role in ("SERVER_MAC", "CLIENT_MAC")]
+        with tempfile.TemporaryDirectory() as directory:
+            a, b = (Path(directory) / name for name in ("first.pcap", "second.pcap"))
+            a.write_bytes(self.pcap(s, c))
+            endpoints = dict(server=a, client=b)
+            self.assertIsNone(SMOKE["link_evidence"](endpoints))
+            b.write_bytes(self.pcap(s))
+            self.assertIsNone(SMOKE["link_evidence"](endpoints))
+            b.write_bytes(self.pcap(c, s, order=">"))
+            self.assertEqual(SMOKE["link_evidence"](endpoints), {
+                SMOKE["SERVER_MAC"]: hashlib.sha256(s).hexdigest(),
+                SMOKE["CLIENT_MAC"]: hashlib.sha256(c).hexdigest(),
+            })
+
+    def test_complete_fingerprints_ignore_partial_record_and_non_discover(self):
+        s = self.dhcp(SMOKE["SERVER_MAC"])
+        non_discover = s[:-2] + b"\x03\xff"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "link.pcap"
+            path.write_bytes(self.pcap(non_discover, s)[:-3])
+            self.assertEqual(SMOKE["capture_dhcps"](path), {})
+            path.write_bytes(bytes(SMOKE["MAX_CAPTURE_BYTES"] + 1))
+            with self.assertRaisesRegex(ValueError, "evidence budget"):
+                SMOKE["capture_dhcps"](path)
+
+    def test_filter_is_opt_in_and_on_the_private_socket_netdev(self):
+        command = SMOKE["qemu_command"]
+        args = ("qemu", "code", "vars", "disk", "serial", "server", 5)
+        self.assertNotIn("-object", command(*args, boot_only=True))
+        selected = command(*args, boot_only=True, capture="link,server.pcap")
+        self.assertIn("filter-dump,id=linktrace,netdev=link,file=link,,server.pcap,maxlen=1600", selected)
+        self.assertIn("socket,id=link,fd=5", selected)
+        self.assertNotIn("user", selected)
 
 
 class BootEvidenceTest(unittest.TestCase):

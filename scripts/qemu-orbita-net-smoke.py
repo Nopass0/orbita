@@ -11,7 +11,8 @@ endpoints to QEMU. No NIC bridge, Internet adapters or host TCP listener
 are present. Tooling for provisioning the guest apps is a separate step.
 
 Use --boot-only to prove two real Orbita desktops and two configured NICs
-with the same link isolation. It does not exercise a TCP exchange.
+with the same link isolation. Optional --verify-link checks ordinary DHCP
+Discover frames at both virtual filters. Neither mode exercises TCP.
 """
 
 import argparse
@@ -22,6 +23,7 @@ import re
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -41,6 +43,8 @@ STATUSES = (
 )
 HEADLESS = "Orbita OS: net-smoke headless ready"
 MAX_SERIAL_BYTES = 2 * 1024 * 1024
+MAX_CAPTURE_BYTES = 256 * 1024
+MAX_FRAME_BYTES = 1600
 CHALLENGE = re.compile(r"[0-9a-f]{32}")
 MAX_GUEST_DISK_BYTES = 64 * 1024 * 1024 * 1024
 MAX_VERIFIED_IMAGE_BYTES = 256 * 1024 * 1024
@@ -125,7 +129,83 @@ def drive(path, options):
     return f"file={str(path).replace(',', ',,')},{options}"
 
 
-def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None, *, boot_only=False):
+def dhcp_discover_source(frame):
+    """Recognize ordinary untagged IPv4 DHCP Discover broadcasts."""
+    if len(frame) < 282 or frame[:6] != b"\xff" * 6 or frame[12:14] != b"\x08\x00":
+        return None
+    header = (frame[14] & 15) * 4
+    if frame[14] >> 4 != 4 or header < 20 or header > 60 or frame[23] != 17:
+        return None
+    udp = 14 + header
+    if len(frame) < udp + 248 or frame[udp:udp + 4] != b"\x00D\x00C":
+        return None
+    length = int.from_bytes(frame[udp + 4:udp + 6], "big")
+    if length < 252 or udp + length > len(frame):
+        return None
+    packet = frame[udp + 8:udp + length]
+    if (packet[:3] != b"\x01\x01\x06" or packet[28:34] != frame[6:12]
+            or packet[236:240] != b"\x63\x82\x53\x63"):
+        return None
+    cursor = 240
+    while cursor < len(packet):
+        op = packet[cursor]
+        cursor += 1
+        if op == 0:
+            continue
+        if op == 255 or cursor == len(packet):
+            break
+        size = packet[cursor]
+        cursor += 1
+        if cursor + size > len(packet):
+            return None
+        if op == 53:
+            return frame[6:12].hex(":") if size == 1 and packet[cursor] == 1 else None
+        cursor += size
+    return None
+
+
+def capture_dhcps(path):
+    """Return DHCP Discover hashes by source MAC from a bounded QEMU PCAP snapshot."""
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CAPTURE_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    if len(raw) > MAX_CAPTURE_BYTES:
+        raise ValueError("link capture exceeded its evidence budget")
+    if len(raw) < 24:
+        return {}
+    orders = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">"}
+    order = orders.get(raw[:4])
+    if order is None or struct.unpack_from(order + "I", raw, 20)[0] != 1:
+        raise ValueError("link capture is not an Ethernet PCAP")
+    matched = {}
+    cursor = 24
+    while cursor + 16 <= len(raw):
+        kept, wire = struct.unpack_from(order + "II", raw, cursor + 8)
+        cursor += 16
+        if kept > MAX_FRAME_BYTES or kept > wire:
+            raise ValueError("invalid link capture packet length")
+        if cursor + kept > len(raw):
+            break  # The final record can still be in flight.
+        frame = raw[cursor:cursor + kept]
+        cursor += kept
+        if kept == wire and (source := dhcp_discover_source(frame)):
+            matched.setdefault(source, set()).add(hashlib.sha256(frame).hexdigest())
+    return matched
+
+
+def link_evidence(captures):
+    """Require identical Discover bytes from each guest at both guest-facing filters."""
+    first, second = (capture_dhcps(captures[role]) for role in ("server", "client"))
+    shared = {mac: sorted(first.get(mac, set()) & second.get(mac, set()))
+              for mac in (SERVER_MAC, CLIENT_MAC)}
+    if not all(shared.values()):
+        return None
+    return {mac: hashes[0] for mac, hashes in shared.items()}
+
+
+def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None, *, boot_only=False, capture=None):
     """Create a fresh Q35/TCG QEMU command with a single point-to-point e1000 NIC."""
     mac = SERVER_MAC if role == "server" else CLIENT_MAC
     command = [str(qemu), "-machine", "q35", "-accel", "tcg", "-m", "384",
@@ -136,6 +216,9 @@ def qemu_command(qemu, code, vars_image, disk, serial, role, fd, qemu_data=None,
                "-drive", drive(disk, "format=raw,snapshot=on"),
                "-display", "none", "-vga", "none" if role == "server" and not boot_only else "std",
                "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot"]
+    if capture is not None:
+        filename = str(capture).replace(",", ",,")
+        command += ["-object", f"filter-dump,id=linktrace,netdev=link,file={filename},maxlen={MAX_FRAME_BYTES}"]
     if qemu_data is not None:
         command += ["-L", str(qemu_data)]
     return command
@@ -188,6 +271,9 @@ def verify_unchanged(before, sources, output):
 def run(args):
     """Launch both VMs, validate independent logs, and always reap."""
     boot_only = getattr(args, "boot_only", False)
+    verify_link = getattr(args, "verify_link", False)
+    if verify_link and not boot_only:
+        raise ValueError("link evidence is a boot-only check, not a TCP check")
     if not boot_only and not CHALLENGE.fullmatch(args.challenge or ""):
         raise ValueError("challenge must be 32 lowercase hex digits")
     server = image_identity(args.server_disk, "server disk", MAX_GUEST_DISK_BYTES)
@@ -211,6 +297,7 @@ def run(args):
     args.out.mkdir(parents=True, exist_ok=False)
     deadline = time.monotonic() + args.timeout
     guests = {}
+    captures = {}
     scratch = tempfile.TemporaryDirectory(prefix=".qemu-", dir=args.out.resolve())
     try:
         left, right = socket.socketpair()
@@ -221,8 +308,11 @@ def run(args):
                 vars_copy = args.out / f"{role}.vars.fd"
                 shutil.copyfile(args.ovmf_vars, vars_copy)
                 fd = endpoint.fileno()
+                if verify_link:
+                    captures[role] = args.out / f"{role}.pcap"
                 command = qemu_command(args.qemu, args.ovmf_code, vars_copy,
-                                       disk, serial, role, fd, args.qemu_data, boot_only=boot_only)
+                                       disk, serial, role, fd, args.qemu_data, boot_only=boot_only,
+                                       capture=captures.get(role))
                 # Keep any transient overlay in this run's own output tree.
                 # Only the child sees the override, and each role gets its own.
                 child_tmp = Path(scratch.name) / role
@@ -241,11 +331,12 @@ def run(args):
                 if status is not None:
                     raise RuntimeError(f"{role}: QEMU exited early ({status}); see {args.out}")
             if len(complete) == 2 and all(complete.values()):
-                break
+                if not verify_link or link_evidence(captures) is not None:
+                    break
             time.sleep(0.1)
         else:
             incomplete = ", ".join(role for role in guests if not complete.get(role))
-            raise TimeoutError(f"timed out waiting for {incomplete}; see {args.out}")
+            raise TimeoutError(f"timed out waiting for {incomplete or 'twin Ethernet evidence'}; see {args.out}")
     finally:
         for proc, _ in guests.values():
             if proc.poll() is None:
@@ -282,6 +373,13 @@ def run(args):
                   "temporary_dir_removed": not Path(scratch.name).exists(),
                   "guest_macs": {"server": SERVER_MAC, "client": CLIENT_MAC},
                   "guest_serial": guest_serial}
+        if verify_link:
+            evidence = link_evidence(captures)
+            if evidence is None:
+                raise RuntimeError("final link captures lost required evidence")
+            result["ethernet_link"] = {"kind": "dhcp-discover-observed-at-both-qemu-filters",
+                                       "sha256_by_source_mac": evidence,
+                                       "guest_application_receive_verified": False}
         with (args.out / "boot-evidence.json").open("x", encoding="utf-8") as report:
             json.dump(result, report, indent=2)
             report.write("\n")
@@ -296,6 +394,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--challenge", help="fresh 16-byte token in lowercase hex, provisioned into both images")
     mode.add_argument("--boot-only", action="store_true", help="verify two desktops and assigned e1000 MACs; no TCP proof")
+    parser.add_argument("--verify-link", action="store_true",
+                        help="boot-only: verify each Discover at both isolated QEMU Ethernet filters")
     parser.add_argument("--timeout", default=120, type=int)
     parser.add_argument("--verify-small-inputs", action="store_true",
                         help="record before/after SHA-256, at most 256 MiB per image")
@@ -305,6 +405,8 @@ def main():
     except (OSError, ValueError, RuntimeError) as err:
         parser.exit(1, f"Orbita two-guest TCP smoke: {err}\n")
     if args.boot_only:
+        if args.verify_link:
+            print("Both guest NICs emitted a Discover observed at both virtual link endpoints; no lease or guest socket proof")
         print("Orbita two-guest boot smoke: two software desktops and e1000 MACs verified; TCP not tested")
     else:
         print("Orbita two-guest TCP smoke: headless server and desktop client verified")
