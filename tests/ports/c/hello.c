@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../rand-probe.h"
+#include "../time-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
@@ -112,6 +113,9 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
+    static const char utc_ok[] = "c-sdk time: UTC calendar and wide difference";
+    if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
 
     static const char arithmetic_ok[] = "c-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
