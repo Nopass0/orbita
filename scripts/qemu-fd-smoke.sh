@@ -70,6 +70,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk string: in-place tokenization and sequence reset",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
                "[app] c-sdk inttypes: greatest-width conversion and arithmetic",
+               "[app] c-sdk stdio: bounded integer and byte formatting",
                "[app] c-sdk stdio: sequential binary output and truncation",
                "[app] c-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] c-sdk stdio: bounded lines, pushback and unchanged file",
@@ -94,6 +95,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk string: in-place tokenization and sequence reset",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
                "[app] cpp-sdk inttypes: greatest-width conversion and arithmetic",
+               "[app] cpp-sdk stdio: bounded integer and byte formatting",
                "[app] cpp-sdk stdio: sequential binary output and truncation",
                "[app] cpp-sdk stdio: binary streams, EOF, errors and slot reuse",
                "[app] cpp-sdk stdio: bounded lines, pushback and unchanged file",
@@ -115,6 +117,7 @@ print("Verified C and C++ fixed-C-locale collation and transform sizing in ring 
 print("Verified C and C++ in-place tokenization and restart in ring 3")
 print("Verified greatest-width C and C++ conversions and arithmetic in ring 3")
 print("Verified integer quotient/remainder and live read-only stdio (including lines and pushback) in native C and C++ ring 3")
+print("Verified C and C++ bounded integer and byte formatting in native ring 3")
 print("Verified sequential C and C++ ring 3, exact bytes, EOF and restored descriptor budget")
 if argv[2] == "1":
     for package in ("calculator", "hello", "serde-smoke", "sysinfo", "c-hello", "cpp-hello"):
