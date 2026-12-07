@@ -154,10 +154,12 @@ int64_t orb_std_exists(const void *path, size_t len) {
 }
 
 
-/* Private entry points for the Rust std platform layer. The existing C
- * read ABI and its public header remain unchanged. */
-int64_t orb_std_fd_create(const void *path, size_t len) {
-    if (orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) != ORB_FD_WRITE_V1) return -ORB_FS_UNSUPPORTED;
+int orb_fd_write_available(void) {
+    return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;
+}
+
+int64_t orb_fd_create(const char *path, size_t len) {
+    if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
     if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t token = (int64_t)orb_call(ORB_FD_CREATE, (uintptr_t)path, len, 0, 0);
     if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
@@ -173,11 +175,20 @@ int64_t orb_std_fd_append(const void *path, size_t len) {
     return -ORB_FS_IO_ERROR;
 }
 
-int64_t orb_std_fd_write(uint64_t token, const void *data, size_t len) {
-    if (orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) != ORB_FD_WRITE_V1) return -ORB_FS_UNSUPPORTED;
+int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
+    if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
     if ((data == NULL && len != 0) || len > 65536) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t count = (int64_t)orb_call(ORB_FD_WRITE, token, (uintptr_t)data, len, 0);
     if ((count >= 0 && (uint64_t)count <= len) ||
         (count < 0 && count >= -ORB_FS_DESCRIPTOR_LIMIT)) return count;
     return -ORB_FS_IO_ERROR;
+}
+
+/* Keep the entry points used by the pinned upstream Rust std. */
+int64_t orb_std_fd_create(const void *path, size_t len) {
+    return orb_fd_create(path, len);
+}
+
+int64_t orb_std_fd_write(uint64_t token, const void *data, size_t len) {
+    return orb_fd_write(token, data, len);
 }

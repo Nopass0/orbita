@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* Initial Orbita C SDK subset: regular binary reads, ring 3, one thread. */
+/* Orbita C SDK subset: regular binary I/O, ring 3, one thread. */
 typedef struct orb_c_file FILE;
 /* Opaque-to-callers binary stream position; copy or pass it, do not edit it. */
 typedef struct { int64_t orbita_offset; } fpos_t;
@@ -17,8 +17,9 @@ typedef struct { int64_t orbita_offset; } fpos_t;
 #define SEEK_CUR 1
 #define SEEK_END 2
 
-/* Open a NUL-terminated UTF-8 path (up to 4096 bytes) in "r" or "rb" mode.
- * Other modes fail with ENOTSUP. Returns NULL and sets errno on failure. */
+/* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
+ * "w"/"wb" create or truncate a regular file if writable descriptors
+ * are available. Other modes fail with ENOTSUP. Returns NULL on failure. */
 FILE *fopen(const char *path, const char *mode);
 /* Release an open stream. Returns 0, or EOF and errno on failure.
  * The pointer must not be used after this call. */
@@ -28,6 +29,15 @@ int fclose(FILE *stream);
  * The destination must be writable for size * count bytes unless it is zero.
  * A zero request changes neither indicators nor position. */
 size_t fread(void *out, size_t size, size_t count, FILE *stream);
+/* Write count objects of size bytes, sequentially, without buffering.
+ * Return complete objects; a partial last object may be written. An
+ * empty request does not change indicators. No durability guarantee. */
+size_t fwrite(const void *in, size_t size, size_t count, FILE *stream);
+/* Write one converted unsigned byte, returning it as int or EOF. */
+int fputc(int byte, FILE *stream);
+/* Write the terminated string except NUL; no newline is appended.
+ * Return zero on success, EOF and errno on error. */
+int fputs(const char *text, FILE *stream);
 /* Return the next byte as an unsigned char converted to int, or EOF. */
 int fgetc(FILE *stream);
 /* Copy at most capacity - 1 bytes, including a consumed newline, then NUL.
@@ -39,7 +49,8 @@ char *fgets(char *out, int capacity, FILE *stream);
  * Returns the converted byte, or EOF if byte is EOF, the slot is occupied,
  * or the stream is invalid. Neither writes the file nor clears its error flag. */
 int ungetc(int byte, FILE *stream);
-/* Return the logical byte offset after accounting for read-ahead and pushback.
+/* Return the logical byte offset after read-ahead and pushback, or the
+ * number of bytes accepted by a writable stream since it was opened.
  * On error, return -1L and set errno (ERANGE if the offset cannot fit in long).
  * Pushback at byte zero is indeterminate until read or an absolute seek. */
 long ftell(FILE *stream);
