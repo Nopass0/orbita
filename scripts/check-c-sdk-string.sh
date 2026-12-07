@@ -140,7 +140,7 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 # The public UTC ABI is independent of the host's extended struct tm.
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
-  -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime \
+  -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime -Dtimegm=orb_host_timegm \
   -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"

@@ -1,4 +1,5 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#include <limits.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@ struct orb_c_tm {
 struct orb_c_tm *orb_host_gmtime_r(const int64_t *timestamp, struct orb_c_tm *out);
 struct orb_c_tm *orb_host_gmtime(const int64_t *timestamp);
 double orb_host_difftime(int64_t later, int64_t earlier);
+int64_t orb_host_timegm(struct orb_c_tm *stamp);
 
 int *orb_errno_location(void) { return &errno; }
 
@@ -26,6 +28,37 @@ static int compare_date(int64_t stamp) {
         && test.tm_mday == host.tm_mday && test.tm_mon == host.tm_mon && test.tm_year == host.tm_year
         && test.tm_wday == host.tm_wday && test.tm_yday == host.tm_yday
         && !test.tm_isdst && !host.tm_isdst && errno == EDOM;
+}
+
+static int same_fields(const struct orb_c_tm *a, const struct orb_c_tm *b) {
+    return a->tm_year == b->tm_year && a->tm_mon == b->tm_mon && a->tm_mday == b->tm_mday
+        && a->tm_hour == b->tm_hour && a->tm_min == b->tm_min && a->tm_sec == b->tm_sec
+        && a->tm_yday == b->tm_yday && a->tm_wday == b->tm_wday && a->tm_isdst == b->tm_isdst;
+}
+
+static int compare_inverse(struct orb_c_tm input) {
+    struct tm host = {.tm_year = input.tm_year, .tm_mon = input.tm_mon,
+        .tm_mday = input.tm_mday, .tm_hour = input.tm_hour, .tm_min = input.tm_min,
+        .tm_sec = input.tm_sec, .tm_isdst = input.tm_isdst};
+    errno = 0;
+    time_t expected = timegm(&host);
+    int host_error = errno;
+    struct orb_c_tm actual = input;
+    errno = 0;
+    int64_t stamp = orb_host_timegm(&actual);
+    if (host_error) {
+        return host_error == EOVERFLOW && stamp == -1 && errno == EOVERFLOW
+            && same_fields(&actual, &input);
+    }
+    struct orb_c_tm normalized = {.tm_year = host.tm_year, .tm_mon = host.tm_mon,
+        .tm_mday = host.tm_mday, .tm_hour = host.tm_hour, .tm_min = host.tm_min,
+        .tm_sec = host.tm_sec, .tm_wday = host.tm_wday, .tm_yday = host.tm_yday, .tm_isdst = host.tm_isdst};
+    return errno == 0 && stamp == expected && same_fields(&actual, &normalized);
+}
+
+static int bounded_random(uint64_t *state, unsigned span) {
+    *state = *state * UINT64_C(6364136223846793005) + 1;
+    return (int)((*state >> 33) % span) - (int)(span / 2);
 }
 
 int main(void) {
@@ -65,4 +98,42 @@ int main(void) {
     if (orb_host_gmtime_r(NULL, slot) || errno != EINVAL
         || orb_host_gmtime_r(&zero, NULL) || errno != EINVAL) return 6;
     printf("C time: %u UTC date comparisons and 441 wide differences\n", checks);
+    const struct orb_c_tm inverse_edges[] = {
+        {.tm_year = 70, .tm_mday = 1, .tm_sec = -1, .tm_isdst = 1, .tm_wday = 99, .tm_yday = 99},
+        {.tm_year = 100, .tm_mon = 1, .tm_mday = 30},
+        {.tm_year = 0, .tm_mon = 1, .tm_mday = 29},
+        {.tm_year = -1901, .tm_mon = -13, .tm_mday = 0, .tm_hour = -1},
+        {.tm_year = INT_MIN, .tm_mon = -12, .tm_mday = 1},
+        {.tm_year = INT_MAX, .tm_mon = 12, .tm_mday = 1},
+        {.tm_year = INT_MAX, .tm_mon = -12, .tm_mday = INT_MAX, .tm_hour = INT_MIN},
+        {.tm_year = INT_MIN, .tm_mon = INT_MAX, .tm_mday = INT_MIN, .tm_min = INT_MAX},
+        {.tm_year = INT_MAX, .tm_mon = INT_MIN, .tm_mday = INT_MAX, .tm_sec = INT_MIN},
+        {.tm_year = INT_MAX, .tm_mon = 0, .tm_mday = 1},
+        {.tm_year = INT_MIN, .tm_mon = 0, .tm_mday = 1},
+    };
+    unsigned inverse_checks = 0;
+    for (unsigned i = 0; i < sizeof inverse_edges / sizeof *inverse_edges; ++i) {
+        if (!compare_inverse(inverse_edges[i])) return 7;
+        ++inverse_checks;
+    }
+    for (unsigned i = 0; i < 24000; ++i) {
+        struct orb_c_tm parts = {0};
+        parts.tm_year = i & 1 ? bounded_random(&state, 5000000)
+            : (i & 2 ? INT_MAX - (int)(i % 300) : INT_MIN + (int)(i % 300));
+        parts.tm_mon = bounded_random(&state, 9600);
+        parts.tm_mday = bounded_random(&state, 18000);
+        parts.tm_hour = bounded_random(&state, 150000);
+        parts.tm_min = bounded_random(&state, 150000);
+        parts.tm_sec = bounded_random(&state, 150000);
+        parts.tm_yday = -7;
+        parts.tm_wday = 56;
+        parts.tm_isdst = 1;
+        if (!compare_inverse(parts)) {
+            fprintf(stderr, "UTC inverse mismatch: case %u in year-offset %d\n", i, parts.tm_year);
+            return 8;
+        }
+        ++inverse_checks;
+    }
+    if (orb_host_timegm(NULL) != -1 || errno != EINVAL) return 9;
+    printf("C timegm: %u UTC normalization comparisons and EINVAL guard\n", inverse_checks);
 }
