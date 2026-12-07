@@ -59,6 +59,14 @@ unsigned long long wcstoull(const wchar_t *input, wchar_t **end, int base);
 size_t wcslen(const wchar_t *s);
 int wcscmp(const wchar_t *a, const wchar_t *b);
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count);
+/* Fixed C-locale wide collation follows wcscmp ordering. */
+int wcscoll(const wchar_t *left, const wchar_t *right);
+/* Identity key in the fixed C locale. Returns the required length in
+ * wchar_t elements excluding NUL. When count is zero, dst may be NULL.
+ * If count is at most that length, leaves dst unchanged; otherwise
+ * writes the complete key including NUL. Source and destination must
+ * not overlap. Does not encode UTF-8 or perform language collation. */
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t count);
 size_t wcsspn(const wchar_t *s, const wchar_t *accept);
 size_t wcscspn(const wchar_t *s, const wchar_t *reject);
 
