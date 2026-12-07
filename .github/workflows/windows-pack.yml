@@ -10,6 +10,7 @@ on:
       - 'crates/orbita-abi/**'
       - 'crates/orbita-sdk/**'
       - 'scripts/build-std-app.py'
+      - 'scripts/test_build_std_app.py'
       - 'sdk/**'
       - 'targets/**'
       - 'rust-toolchain.toml'
@@ -22,6 +23,7 @@ on:
       - 'crates/orbita-abi/**'
       - 'crates/orbita-sdk/**'
       - 'scripts/build-std-app.py'
+      - 'scripts/test_build_std_app.py'
       - 'sdk/**'
       - 'targets/**'
       - 'rust-toolchain.toml'
@@ -45,14 +47,15 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p orbita-build --bin orbita-build python_host::tests
-      - name: Build packages with the installed Python launcher
+      - name: Verify compiler discovery and missing-tool diagnostics
+        run: py -3 -m unittest discover -s scripts -p test_build_std_app.py
+      - name: Build packages without Python or compiler overrides
         run: |
-          Remove-Item Env:PYTHON -ErrorAction SilentlyContinue
+          Remove-Item Env:PYTHON,Env:ORBITA_CC -ErrorAction SilentlyContinue
           py -0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           py -3 --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction Stop).Source
           cargo run --release --locked -p orbita-build -- pack-all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($file in @('target/orbita-pkg/calculator.orbpkg', 'target/orbita-pkg.img')) {
