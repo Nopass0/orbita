@@ -703,8 +703,29 @@ pub(crate) fn run(
             }
             None => {
                 let frame = desktop.ui.p.frame();
+                #[cfg(not(feature = "wallpaper-timing"))]
                 let dmg = soft.render(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize);
+                #[cfg(feature = "wallpaper-timing")]
+                let (dmg, rebuilt) = {
+                    let mut rebuilt = None;
+                    let dmg = soft.render_with_cache_observer(
+                        frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize,
+                        |key| rebuilt = Some((key, now())),
+                    );
+                    (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
+                };
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "wallpaper-timing")]
+                if let Some((key, end_cache, end_composite)) = rebuilt {
+                    let end_present = now();
+                    println!(
+                        "Orbita OS: wallpaper timing gop key={key:08x} width={width} height={height} ui_ms={:.2} cache_ms={:.2} compose_ms={:.2} present_ms={:.2}",
+                        (t1 - t0) * 1000.0,
+                        (end_cache - t1) * 1000.0,
+                        (end_composite - end_cache) * 1000.0,
+                        (end_present - end_composite) * 1000.0,
+                    );
+                }
                 if !logged_first {
                     logged_first = true;
                     println!("Orbita OS: gui first frame (software)");

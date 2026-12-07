@@ -735,6 +735,22 @@ impl SoftRenderer {
     /// `target` должен вмещать `stride * frame.height` пикселей, а `stride`
     /// быть не меньше ширины кадра. Иначе запись за границей среза может вызвать панику.
     pub fn render(&mut self, frame: &Frame, atlas: &Atlas, target: &mut [u32], stride: usize) -> Vec<Rect> {
+        self.render_with_cache_observer(frame, atlas, target, stride, |_| {})
+    }
+
+    /// Render as in [Self::render], calling `on_rebuild: impl FnMut(u32)`
+    /// with the new nonzero batch key immediately after rebuilding the
+    /// static background and blur, before damage tracking and compositing.
+    /// The observer never runs on a cache hit. It must not advance frame state.
+    /// Returns the same damage and has the same buffer requirements as [Self::render].
+    pub fn render_with_cache_observer(
+        &mut self,
+        frame: &Frame,
+        atlas: &Atlas,
+        target: &mut [u32],
+        stride: usize,
+        mut on_rebuild: impl FnMut(u32),
+    ) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
             *self = SoftRenderer::new(frame.width, frame.height);
         }
@@ -753,6 +769,7 @@ impl SoftRenderer {
                     self.build_cache(frame, atlas, b.start as usize, b.end as usize);
                     self.cache_key = b.cache_key;
                     self.force_full = true;
+                    on_rebuild(b.cache_key);
                 }
                 break;
             }
@@ -1646,6 +1663,31 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn static_cache_observer_reports_only_rebuilds_without_changing_pixels() {
+        let mut painter = Painter::new();
+        let mut plain = SoftRenderer::new(16, 16);
+        let mut observed = SoftRenderer::new(16, 16);
+        let mut plain_pixels = [0; 256];
+        let mut observed_pixels = [0; 256];
+        let mut events = Vec::new();
+        for key in [1, 1, 2, 2] {
+            painter.begin_frame(16, 16, 1.0, Color::BLACK);
+            painter.begin_cached(key);
+            painter.rect(painter.screen, 0.0, Paint::Solid(Color::WHITE));
+            painter.end_cached();
+            painter.end_frame();
+            let frame = painter.frame();
+            let atlas = &painter.fonts.atlas;
+            assert_eq!(
+                plain.render(frame, atlas, &mut plain_pixels, 16),
+                observed.render_with_cache_observer(frame, atlas, &mut observed_pixels, 16, |key| events.push(key)),
+            );
+            assert_eq!(plain_pixels, observed_pixels);
+        }
+        assert_eq!(events, [1, 2]);
+    }
 
     #[test]
     fn stroke_grid_clears_old_cells_and_does_not_retain_large_storage() {
