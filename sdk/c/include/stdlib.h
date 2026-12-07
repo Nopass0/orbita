@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 
+/* The deterministic rand output can use all nonnegative 32-bit int values. */
+#define RAND_MAX 2147483647
+
 /* Orbita's sole, stateless C locale encodes each character as one byte. */
 #define MB_CUR_MAX ((size_t)1)
 
@@ -50,6 +53,13 @@ int wctomb(char *dst, wchar_t value);
  * number converted excluding NUL, or (size_t)-1 on invalid input. */
 size_t mbstowcs(wchar_t *dst, const char *src, size_t count);
 size_t wcstombs(char *dst, const wchar_t *src, size_t count);
+
+/* Deterministic, process-local, single-threaded pseudorandom sequence.
+ * rand returns 0..RAND_MAX inclusive; before srand the seed is 1.
+ * srand restarts the sequence for this unsigned seed. Neither sets errno.
+ * Do not use this sequence for secrets, tokens or cryptography. */
+int rand(void);
+void srand(unsigned int seed);
 
 /* Absolute value of a signed integer. The minimum value of each type is
  * outside the contract because its positive counterpart is unrepresentable. */

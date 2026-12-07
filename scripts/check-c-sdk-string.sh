@@ -128,3 +128,11 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/locale-host.c" "$out/locale.o" -o "$out/check-locale"
 "$out/check-locale"
+
+# Verify the SDK-specific deterministic sequence, not the host libc's rand.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Drand=orb_rand_host_next -Dsrand=orb_rand_host_seed \
+  -c "$root/sdk/c/random.c" -o "$out/random.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/rand-host.c" "$out/random.o" -o "$out/check-rand"
+"$out/check-rand"
