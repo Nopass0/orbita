@@ -25,6 +25,29 @@ static unsigned write_fail_at;
 static int write_short;
 static int write_open;
 static int write_supported;
+static int append_supported;
+static int append_open[2];
+static size_t append_pos[2];
+static unsigned append_queries;
+
+int64_t orb_fd_append_create(const char *name, size_t len) {
+    if (!append_supported) return -ORB_FS_UNSUPPORTED;
+    if (len != 4 || name[0] != '/') return -ORB_FS_NOT_FOUND;
+    for (size_t i = 0; i < 2; ++i) {
+        if (append_open[i]) continue;
+        append_open[i] = 1;
+        append_pos[i] = write_offset;
+        return 23 + (int64_t)i;
+    }
+    return -ORB_FS_DESCRIPTOR_LIMIT;
+}
+
+int64_t orb_fd_write_position(uint64_t token) {
+    ++append_queries;
+    if (token >= 23 && token <= 24 && append_open[token - 23])
+        return (int64_t)append_pos[token - 23];
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int64_t orb_fd_create(const char *name, size_t len) {
     if (!write_supported) return -ORB_FS_UNSUPPORTED;
@@ -35,12 +58,14 @@ int64_t orb_fd_create(const char *name, size_t len) {
 }
 
 int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
-    if (token != 22 || !write_open || len > 65536 || len > sizeof written - write_offset)
-        return -ORB_FS_INVALID_ARGUMENT;
+    const int append = token >= 23 && token <= 24 && append_open[token - 23];
+    if ((!append && (token != 22 || !write_open)) ||
+        len > 65536 || len > sizeof written - write_offset) return -ORB_FS_INVALID_ARGUMENT;
     if (++write_calls == write_fail_at) return -ORB_FS_IO_ERROR;
     if (write_short && len > 20000) len = 20000;
     for (size_t i = 0; i < len; ++i) written[write_offset + i] = ((const unsigned char *)data)[i];
     write_offset += len;
+    if (append) append_pos[token - 23] = write_offset;
     return (int64_t)len;
 }
 
@@ -86,6 +111,10 @@ int64_t orb_fd_seek(uint64_t token, int64_t delta, unsigned origin) {
 }
 
 int orb_fd_close(uint64_t token) {
+    if (token >= 23 && token <= 24 && append_open[token - 23]) {
+        append_open[token - 23] = 0;
+        return 0;
+    }
     if (token == 22 && write_open) {
         write_open = 0;
         return 0;
@@ -132,6 +161,35 @@ static int write_checks(void) {
     FILE *reader = fopen("/abc", "r");
     if (!reader || fputc('z', reader) != EOF || errno != EBADF || !ferror(reader) ||
         ftell(reader) != 0 || fclose(reader)) return 51;
+    return 0;
+}
+
+/* The kernel owns append cursors; FILE may not derive them from byte counts. */
+static int append_checks(void) {
+    const size_t initial = 3;
+    write_offset = initial;
+    written[2] = 0xfe;
+    if (fopen("/abc", "ab") != NULL || errno != ENOTSUP || write_offset != initial ||
+        fopen("/abc", "a+") != NULL || errno != ENOTSUP) return 52;
+    append_supported = 1;
+    FILE *a = fopen("/abc", "a");
+    FILE *b = fopen("/abc", "ab");
+    if (!a || !b || ftell(a) != (long)initial || ftell(b) != (long)initial ||
+        fopen("/abc", "ab") != NULL || errno != EMFILE) return 53;
+    const unsigned before = append_queries;
+    if (fputc(0xaa, a) != 0xaa || append_queries != before ||
+        ftell(b) != (long)initial || ftell(a) != (long)initial + 1) return 54;
+    if (fputc(0x00, b) != 0 || ftell(b) != (long)initial + 2 ||
+        ftell(a) != (long)initial + 1) return 55;
+    write_fail_at = write_calls + 1;
+    if (fputc('!', a) != EOF || errno != EIO || !ferror(a) ||
+        ftell(a) != (long)initial + 1 || write_offset != initial + 2) return 56;
+    clearerr(a);
+    fpos_t saved = {-1};
+    if (fputc('Z', a) != 'Z' || fgetpos(a, &saved) != 0 ||
+        saved.orbita_offset != (int64_t)initial + 3 || ferror(a) ||
+        written[2] != 0xfe || written[3] != 0xaa || written[4] != 0x00 ||
+        written[5] != 'Z' || fclose(a) || fclose(b)) return 57;
     return 0;
 }
 
@@ -244,5 +302,6 @@ int main(void) {
     if (errno != EDOM || ferror(f) || feof(f) || ftell(f) != 0 || fgetc(f) != 0 ||
         fgetpos(f, NULL) != -1 || errno != EINVAL ||
         fsetpos(f, NULL) != -1 || errno != EINVAL || fclose(f) != 0) return 40;
-    return write_checks();
+    const int writes = write_checks();
+    return writes != 0 ? writes : append_checks();
 }

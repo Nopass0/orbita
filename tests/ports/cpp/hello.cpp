@@ -171,6 +171,9 @@ extern "C" int orb_app_main(void) {
         const int write_check = orb_test_stream_write("/home/cpp-sdk-output.bin",
             "cpp-sdk stdio: sequential binary output and truncation");
         if (write_check != 0) return write_check;
+        const int append_check = orb_test_stream_append("/home/cpp-sdk-append.bin",
+            "cpp-sdk stdio: append creates and preserves exact cursor");
+        if (append_check != 0) return append_check;
     }
     if (orb_fd_available()) {
         static const char stdio_path[] = "/home/cpp-sdk-stream.bin";

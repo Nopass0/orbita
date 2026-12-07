@@ -31,7 +31,8 @@ int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
 
 /* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
  * "w"/"wb" create or truncate a regular file if writable descriptors
- * are available. Other modes fail with ENOTSUP. Returns NULL on failure. */
+ * are available; "a"/"ab" append or create without truncation. Other modes
+ * fail with ENOTSUP. Returns NULL on failure. */
 FILE *fopen(const char *path, const char *mode);
 /* Release an open stream. Returns 0, or EOF and errno on failure.
  * The pointer must not be used after this call. */
@@ -62,7 +63,8 @@ char *fgets(char *out, int capacity, FILE *stream);
  * or the stream is invalid. Neither writes the file nor clears its error flag. */
 int ungetc(int byte, FILE *stream);
 /* Return the logical byte offset after read-ahead and pushback, or the
- * number of bytes accepted by a writable stream since it was opened.
+ * absolute write cursor. An append stream opens at EOF; only its own writes
+ * change its reported cursor, even if another stream extends the file.
  * On error, return -1L and set errno (ERANGE if the offset cannot fit in long).
  * Pushback at byte zero is indeterminate until read or an absolute seek. */
 long ftell(FILE *stream);
