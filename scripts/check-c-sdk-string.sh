@@ -145,3 +145,11 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
 "$out/check-time"
+
+# Compare owned C strings without interposing on the host allocator.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dstrdup=orb_host_strdup -Dstrndup=orb_host_strndup \
+  -Dmalloc=orb_host_alloc -c "$root/sdk/c/string_alloc.c" -o "$out/string-alloc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/string-alloc-host.c" "$out/string-alloc.o" -o "$out/check-owned-strings"
+"$out/check-owned-strings"

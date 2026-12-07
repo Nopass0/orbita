@@ -1,5 +1,6 @@
 runtime.c
 string.c
+string_alloc.c
 ctype.c
 errno.c
 file_errno.c

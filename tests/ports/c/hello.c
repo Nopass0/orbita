@@ -20,6 +20,7 @@
 #include "../stdio-write-probe.h"
 #include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
+#include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
 
@@ -113,6 +114,9 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
+    static const char owned_ok[] = "c-sdk string: owned duplication, ENOMEM and heap recovery";
+    if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;
 
     static const char utc_ok[] = "c-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
