@@ -70,6 +70,14 @@ size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t count);
 size_t wcsspn(const wchar_t *s, const wchar_t *accept);
 size_t wcscspn(const wchar_t *s, const wchar_t *reject);
 
+/* Split a writable, zero-terminated wide string without allocating.
+ * Pass s to start or NULL to continue using the same caller-owned
+ * cursor. Separators may change per call. Leading separators are skipped;
+ * only the delimiter ending a token is overwritten by zero. Returns a
+ * pointer into s, or NULL when exhausted. Use a separate cursor for
+ * each sequence. This operates on wchar_t values, not UTF-8 bytes. */
+wchar_t *wcstok(wchar_t *s, const wchar_t *separators, wchar_t **cursor);
+
 /* Compare up to count elements, including zeros. Return ordering by
  * wchar_t value, not byte order; each input must hold count elements. */
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
