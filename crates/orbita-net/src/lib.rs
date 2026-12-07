@@ -24,6 +24,7 @@ pub mod bluetooth;
 pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
+pub mod isolated_link;
 pub mod nic;
 pub mod stack;
 pub mod tcp;
