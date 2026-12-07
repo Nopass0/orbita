@@ -14,6 +14,7 @@
 #include "../locale-probe.h"
 #include "../wide-integer-probe.h"
 #include "../stdio-probe.h"
+#include "../stdio-write-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
@@ -161,6 +162,11 @@ extern "C" int orb_app_main(void) {
         orb_read_file(errno_missing, sizeof errno_missing - 1, errno_out, sizeof errno_out) != -1 ||
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 6;
+    if (orb_fd_write_available()) {
+        const int write_check = orb_test_stream_write("/home/cpp-sdk-output.bin",
+            "cpp-sdk stdio: sequential binary output and truncation");
+        if (write_check != 0) return write_check;
+    }
     if (orb_fd_available()) {
         static const char stdio_path[] = "/home/cpp-sdk-stream.bin";
         const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
