@@ -14,6 +14,7 @@ extern "C" {
 #define EMFILE 24
 #define EDOM 33
 #define ERANGE 34
+#define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSUP 95
 
