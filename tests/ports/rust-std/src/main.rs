@@ -1,5 +1,6 @@
 mod postcard_probe;
 mod replace_probe;
+mod write_probe;
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -41,6 +42,7 @@ fn main() -> io::Result<()> {
     println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
     postcard_probe::verify();
     replace_probe::verify()?;
+    write_probe::verify()?;
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
 }

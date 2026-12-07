@@ -3,12 +3,13 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Initial Orbita C SDK subset: regular binary reads, ring 3, one thread. */
+/* Orbita C SDK subset: regular binary I/O, ring 3, one thread. */
 typedef struct orb_c_file FILE;
 /* Opaque-to-callers binary stream position; copy or pass it, do not edit it. */
 typedef struct { int64_t orbita_offset; } fpos_t;
@@ -17,8 +18,20 @@ typedef struct { int64_t orbita_offset; } fpos_t;
 #define SEEK_CUR 1
 #define SEEK_END 2
 
-/* Open a NUL-terminated UTF-8 path (up to 4096 bytes) in "r" or "rb" mode.
- * Other modes fail with ENOTSUP. Returns NULL and sets errno on failure. */
+/* Bounded fixed-C-locale formatting of integers, byte strings and bytes.
+ * Supports d/i/u/o/x/X, c/s and %%, integer lengths l/ll/j/z, ordinary
+ * width/precision and *. Returns logical byte length excluding NUL; size
+ * zero allows NULL output. Otherwise caller provides size writable bytes.
+ * On error return -1 and publish an empty output string if size is nonzero:
+ * ENOTSUP for unsupported specifiers (including floats, wide I/O and %n),
+ * ERANGE for integer length overflow, EINVAL for malformed arguments.
+ * As in C, argument types must match the format and storage must not overlap. */
+int snprintf(char *buffer, size_t size, const char *format, ...);
+int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
+
+/* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
+ * "w"/"wb" create or truncate a regular file if writable descriptors
+ * are available. Other modes fail with ENOTSUP. Returns NULL on failure. */
 FILE *fopen(const char *path, const char *mode);
 /* Release an open stream. Returns 0, or EOF and errno on failure.
  * The pointer must not be used after this call. */
@@ -28,6 +41,15 @@ int fclose(FILE *stream);
  * The destination must be writable for size * count bytes unless it is zero.
  * A zero request changes neither indicators nor position. */
 size_t fread(void *out, size_t size, size_t count, FILE *stream);
+/* Write count objects of size bytes, sequentially, without buffering.
+ * Return complete objects; a partial last object may be written. An
+ * empty request does not change indicators. No durability guarantee. */
+size_t fwrite(const void *in, size_t size, size_t count, FILE *stream);
+/* Write one converted unsigned byte, returning it as int or EOF. */
+int fputc(int byte, FILE *stream);
+/* Write the terminated string except NUL; no newline is appended.
+ * Return zero on success, EOF and errno on error. */
+int fputs(const char *text, FILE *stream);
 /* Return the next byte as an unsigned char converted to int, or EOF. */
 int fgetc(FILE *stream);
 /* Copy at most capacity - 1 bytes, including a consumed newline, then NUL.
@@ -39,7 +61,8 @@ char *fgets(char *out, int capacity, FILE *stream);
  * Returns the converted byte, or EOF if byte is EOF, the slot is occupied,
  * or the stream is invalid. Neither writes the file nor clears its error flag. */
 int ungetc(int byte, FILE *stream);
-/* Return the logical byte offset after accounting for read-ahead and pushback.
+/* Return the logical byte offset after read-ahead and pushback, or the
+ * number of bytes accepted by a writable stream since it was opened.
  * On error, return -1L and set errno (ERANGE if the offset cannot fit in long).
  * Pushback at byte zero is indeterminate until read or an absolute seek. */
 long ftell(FILE *stream);

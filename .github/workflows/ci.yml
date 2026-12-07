@@ -58,7 +58,7 @@ jobs:
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
-      - name: Test C SDK stream reads and logical positioning
+      - name: Test C SDK streams and bounded formatting
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
@@ -211,6 +211,13 @@ jobs:
           check "autorun3 sysinfo exit=0 ring3"
           check "autorun3 calculator exit=0 ring3"
           check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
+          awk '
+            /ring3: fault-kill ok=true/ { ring3 = 1 }
+            ring3 && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
+            ring3 && /calculator controls smoke: registered actions and owned copy/ { controls++ }
+            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1; exit }
+            END { if (!exited || count != 1 || controls != 1) exit 1 }
+          ' smoke.log
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
           check "fault-kill ok=true"

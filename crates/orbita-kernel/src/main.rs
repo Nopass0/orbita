@@ -51,6 +51,8 @@ mod input;
 mod paging_setup;
 mod hosts;
 mod gui;
+#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+mod xhci_firmware;
 #[cfg(feature = "live-usb")]
 mod live;
 
@@ -131,6 +133,8 @@ fn main() -> Status {
     platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
 
     drop(gop);
+    #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+    xhci_firmware::probe_qemu_xhci();
 
     // Boot services become invalid after this point. We convert every firmware
     // structure we still need into Orbita-owned data before continuing.

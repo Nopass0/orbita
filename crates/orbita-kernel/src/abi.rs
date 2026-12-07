@@ -567,7 +567,7 @@ fn filesystem_status(error: FsError) -> AbiStatus {
     }
 }
 
-/// Map read-descriptor failures onto the additive signed syscall status space.
+/// Map descriptor failures onto the additive signed syscall status space.
 fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
     match error {
         ReadDescriptorError::BadDescriptor => AbiStatus::BadDescriptor,
@@ -597,7 +597,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -652,6 +652,56 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
         op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
+        op::FS_FD_WRITE_CAPS if !cfg!(feature = "live-usb")
+            && RING3_EXEC.load(Ordering::Relaxed)
+            && !ABI_FS.load(Ordering::Relaxed).is_null()
+            && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
+        {
+            op::FS_FD_WRITE_V1
+        }
+        op::FS_FD_APPEND_CAPS if !cfg!(feature = "live-usb")
+            && RING3_EXEC.load(Ordering::Relaxed)
+            && !ABI_FS.load(Ordering::Relaxed).is_null()
+            && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
+        {
+            op::FS_FD_APPEND_V1
+        }
+        op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_WRITE => {
+            if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND) {
+                if req.a3 != 0 || !(1..=4096).contains(&req.a2) {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                // SAFETY: the stopped guest's entire path is checked by user_text.
+                let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                    return count_error(AbiStatus::InvalidArgument);
+                };
+                let mut table = READ_DESCRIPTORS.lock();
+                let result = if nr == op::FS_FD_CREATE { table.create(volume, path) }
+                    else { table.open_append(volume, path) };
+                return result.unwrap_or_else(|error| count_error(read_descriptor_status(error)));
+            }
+            if req.a3 > op::FS_FD_WRITE_MAX || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let bytes = if req.a3 == 0 {
+                &[]
+            } else {
+                // SAFETY: a nonempty source was checked in the current stopped
+                // guest's mapping; it does not alias the kernel-owned volume.
+                unsafe { core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize) }
+            };
+            READ_DESCRIPTORS.lock().write(volume, req.a1, bytes).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |written| written as u64,
+            )
+        }
         op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);

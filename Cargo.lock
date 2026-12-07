@@ -232,6 +232,7 @@ dependencies = [
  "orbita-ui",
  "orbita-video",
  "orbita-virgl",
+ "r-efi",
  "spin",
  "uefi",
 ]
@@ -421,6 +422,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "r-efi"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "scopeguard"

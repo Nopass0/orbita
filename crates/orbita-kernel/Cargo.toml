@@ -10,6 +10,7 @@ live-usb = []
 resume-probe = ["orbita-arch-x86_64/resume-probe"]
 surface-live-probe = ["resume-probe"]
 surface-live-key-probe = ["surface-live-probe"]
+xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]
 spin.workspace = true
@@ -33,6 +34,7 @@ orbita-ui = { path = "../orbita-ui" }
 orbita-virgl = { path = "../orbita-virgl" }
 uefi = { workspace = true, features = ["alloc"] }
 
+r-efi = { version = "=5.3.0", optional = true }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 
 [build-dependencies]

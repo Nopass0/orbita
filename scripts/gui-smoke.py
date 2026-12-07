@@ -395,8 +395,8 @@ def live_app_flow(args, capture, send):
     return True
 
 
-def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
-    """Verify all displayed RGB bytes and the subsequent removal in GOP."""
+def surface_boot_fixture(serial, capture, live, send_key, key_check=None):
+    """Check GOP bytes, cleanup and optional modal input from real QMP keys."""
     def wait(marker):
         until = time.monotonic() + 45
         while time.monotonic() < until:
@@ -434,7 +434,12 @@ def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
     assert "ring3: cooperative probe state ok=true" in log
     drawn = exact_pixels(capture("surface-pilot-visible"))
     assert drawn == 96 * 64, f"fixture pixels: {drawn}/6144"
-    if send_key is not None:
+    if key_check in ("q", "shortcuts"):
+        # None of these may claim the one text slot or reach the desktop.
+        for chord in (("ctrl", "t"), ("alt", "f4"), ("ret",)):
+            send_key(*chord)
+            time.sleep(0.18)
+    if key_check == "q":
         send_key("q")
         time.sleep(0.18)  # First key has been released before the second press.
         send_key("w")
@@ -446,18 +451,19 @@ def surface_boot_fixture(serial, capture, live, send_key=None, empty=False):
                    "surface-live-pilot: guest resumed its original main",
                    "surface-live-pilot: host observed exit=Some(41)",
                    "surface-pilot: reclaimed and desktop restored"]
-        if send_key is not None:
+        if key_check == "q":
             markers[3:3] = [
                 "surface-live-pilot: additional printable input discarded",
                 "surface-live-pilot: input armed only on resume; bad argument rejected",
                 "surface-live-pilot: guest consumed key scalar=113",
             ]
-        if empty:
+        if key_check in ("empty", "shortcuts"):
             markers[3:3] = [
                 "surface-live-pilot: input armed only on resume; bad argument rejected",
                 "surface-live-pilot: guest had no key",
             ]
             assert "surface-live-pilot: additional printable input discarded" not in log
+            assert "surface-live-pilot: guest consumed key scalar=" not in log
         assert all(log.count(marker) == 1 for marker in markers)
         assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
     remaining = exact_pixels(capture("surface-pilot-reclaimed"))
@@ -483,7 +489,7 @@ def main():
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--surface-live-fixture", action="store_true",
                         help="verify pixels before and after the fixture resumes")
-    parser.add_argument("--surface-key-check", choices=("q", "empty"),
+    parser.add_argument("--surface-key-check", choices=("q", "empty", "shortcuts"),
                         help="verify the opt-in pinned real-key or empty path")
     parser.add_argument("--surface-boot-fixture", action="store_true",
                         help="verify the opt-in ring-3 package tile and GOP restoration")
@@ -535,8 +541,7 @@ def main():
 
         if args.surface_boot_fixture or args.surface_live_fixture:
             fixture = surface_boot_fixture(args.serial, capture, args.surface_live_fixture,
-                                           send if args.surface_key_check == "q" else None,
-                                           args.surface_key_check == "empty")
+                                           send, args.surface_key_check)
             (args.output / "surface-fixture-result.json").write_text(json.dumps(fixture, indent=2) + "\n")
             print(json.dumps(fixture))
         time.sleep(1.6)

@@ -14,6 +14,8 @@
 #include "../locale-probe.h"
 #include "../wide-integer-probe.h"
 #include "../stdio-probe.h"
+#include "../stdio-write-probe.h"
+#include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
@@ -66,8 +68,16 @@ extern "C" int orb_app_main(void) {
 
     static const char mbascii_ok[] = "cpp-sdk stdlib: fixed-C-locale wide conversion";
     if (!mbascii_probe() || orb_stdout_ascii(mbascii_ok, sizeof mbascii_ok - 1) != 0) return 72;
+    static const char restartable_ok[] = "cpp-sdk wchar: restartable ASCII conversion";
+    if (!restartable_probe() || orb_stdout_ascii(restartable_ok, sizeof restartable_ok - 1) != 0) return 83;
+    static const char restartable_strings_ok[] = "cpp-sdk wchar: restartable ASCII strings";
+    if (!restartable_strings_probe() || orb_stdout_ascii(restartable_strings_ok, sizeof restartable_strings_ok - 1) != 0) return 84;
     static const char wchar_ok[] = "cpp-sdk wchar: ASCII byte, wide strings and bounded searches";
     if (!wchar_probe() || orb_stdout_ascii(wchar_ok, sizeof wchar_ok - 1) != 0) return 73;
+    static const char wide_collation_ok[] = "cpp-sdk wchar: fixed C collation and exact wide keys";
+    if (!wchar_collation_probe() || orb_stdout_ascii(wide_collation_ok, sizeof wide_collation_ok - 1) != 0) return 85;
+    static const char wide_tokens_ok[] = "cpp-sdk wchar: interleaved token cursors and variable separators";
+    if (!wchar_token_probe() || orb_stdout_ascii(wide_tokens_ok, sizeof wide_tokens_ok - 1) != 0) return 86;
     static const char wchar_write_ok[] = "cpp-sdk wchar: guarded copy, concat and overlap";
     if (!wchar_write_probe() || orb_stdout_ascii(wchar_write_ok, sizeof wchar_write_ok - 1) != 0) return 74;
     static const char wctype_ok[] = "cpp-sdk wctype: fixed ASCII classes and case mapping";
@@ -153,6 +163,15 @@ extern "C" int orb_app_main(void) {
         orb_read_file(errno_missing, sizeof errno_missing - 1, errno_out, sizeof errno_out) != -1 ||
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 6;
+    {
+        const int format_check = orb_test_format("cpp-sdk stdio: bounded integer and byte formatting");
+        if (format_check) return format_check;
+    }
+    if (orb_fd_write_available()) {
+        const int write_check = orb_test_stream_write("/home/cpp-sdk-output.bin",
+            "cpp-sdk stdio: sequential binary output and truncation");
+        if (write_check != 0) return write_check;
+    }
     if (orb_fd_available()) {
         static const char stdio_path[] = "/home/cpp-sdk-stream.bin";
         const int stream_check = orb_test_stream_probe(stdio_path, sizeof stdio_path - 1,
