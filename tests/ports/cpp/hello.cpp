@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
+#include "../rand-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
@@ -106,6 +107,11 @@ extern "C" int orb_app_main(void) {
     if (!c_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
 
+    static const char rand_ok[] = "cpp-sdk stdlib: seeded deterministic rand and default reset";
+    errno = EDOM;
+    if (!rand_probe() || errno != EDOM ||
+        orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
@@ -171,6 +177,9 @@ extern "C" int orb_app_main(void) {
         const int write_check = orb_test_stream_write("/home/cpp-sdk-output.bin",
             "cpp-sdk stdio: sequential binary output and truncation");
         if (write_check != 0) return write_check;
+        const int append_check = orb_test_stream_append("/home/cpp-sdk-append.bin",
+            "cpp-sdk stdio: append creates and preserves exact cursor");
+        if (append_check != 0) return append_check;
     }
     if (orb_fd_available()) {
         static const char stdio_path[] = "/home/cpp-sdk-stream.bin";
