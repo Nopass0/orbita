@@ -1,6 +1,7 @@
 
 mod entry_input;
 mod session_smoke;
+mod view_smoke;
 
 use calculator::{CalcError, editor::Editor, evaluate_decimal};
 
@@ -50,6 +51,12 @@ fn smoke() -> i32 {
             }
             println!("calculator session smoke: exact decimal copy payload and history draft");
             println!("calculator controls smoke: registered actions and owned copy");
+            if !view_smoke::check() {
+                println!("calculator view smoke: failed");
+                return 1;
+            }
+            println!("calculator view smoke: reflow, verified hit and exact 0.3");
+
             0
         }
         _ => {
