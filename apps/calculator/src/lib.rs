@@ -6,5 +6,6 @@ extern crate alloc;
 
 pub mod controls;
 pub mod session;
+pub mod view;
 
 pub use orbita_calc::{CalcError, Decimal, MAX_GROUP_DEPTH, editor, evaluate, evaluate_decimal};
