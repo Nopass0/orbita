@@ -242,6 +242,7 @@ struct ShadowRow {
     step: f32,
     extent: [f32; 4],
     weight: [f32; 4],
+    uniform_extent: bool,
 }
 
 impl ShadowRow {
@@ -264,6 +265,7 @@ impl ShadowRow {
             step,
             extent: [0.0; 4],
             weight: [0.0; 4],
+            uniform_extent: false,
         };
         let mut yy = start + step * 0.5;
         for i in 0..4 {
@@ -272,6 +274,10 @@ impl ShadowRow {
             row.weight[i] = gaussian(yy, sigma);
             yy += step;
         }
+        // On the straight run all four Gauss ordinates have exactly the
+        // same horizontal extent. Detect that once for the entire row.
+        row.uniform_extent = row.extent[0].is_finite()
+            && row.extent[1..].iter().all(|x| x.to_bits() == row.extent[0].to_bits());
         row
     }
 
@@ -280,6 +286,18 @@ impl ShadowRow {
     fn sample(&self, px: f32) -> f32 {
         let x = px - self.center_x;
         let mut v = 0.0;
+        if self.uniform_extent {
+            let extent = self.extent[0];
+            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
+            let horizontal = b - a;
+            // Do not sum weights first: the original multiplication,
+            // addition order, and initial zero affect exact packed RGB.
+            for weight in self.weight {
+                v += horizontal * weight * self.step;
+            }
+            return v;
+        }
         for i in 0..4 {
             let extent = self.extent[i];
             let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
@@ -1875,6 +1893,24 @@ mod tests {
             assert!(visible > 0);
             assert_eq!(hidden == 0, unmasked);
         }
+    }
+
+    #[test]
+    fn equal_shadow_extents_reuse_only_bit_identical_horizontal_terms() {
+        let shape = [140.25, 70.75, 800.0, 720.0];
+        let corner = 28.0;
+        let sigma = 10.0;
+        let mut paths = [0; 2];
+        for y in 41..821 {
+            let py = y as f32 + 0.5;
+            let row = ShadowRow::new(py, shape, corner, sigma);
+            paths[usize::from(row.uniform_extent)] += 1;
+            for px in [110.5, 139.5, 140.5, 165.5, 900.5, 940.5, 970.5] {
+                let want = shadow_density(px, py, shape, corner, sigma);
+                assert_eq!(row.sample(px).to_bits(), want.to_bits(), "({px}, {py})");
+            }
+        }
+        assert!(paths[0] > 0 && paths[1] > 0, "{paths:?}");
     }
 
     #[test]
