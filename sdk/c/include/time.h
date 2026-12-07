@@ -1,0 +1,42 @@
+#ifndef ORBITA_FREESTANDING_TIME_H
+#define ORBITA_FREESTANDING_TIME_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Orbita x86-64 C SDK: seconds from 1970-01-01 00:00:00 UTC, with
+ * a signed range and exactly 86,400 seconds per civil day. */
+typedef int64_t time_t;
+
+struct tm {
+    int tm_sec;   /* 0–59; leap seconds are not represented. */
+    int tm_min;   /* 0–59 */
+    int tm_hour;  /* 0–23 */
+    int tm_mday;  /* 1–31 */
+    int tm_mon;   /* 0–11, January is zero. */
+    int tm_year;  /* Gregorian year minus 1900. */
+    int tm_wday;  /* 0–6, Sunday is zero. */
+    int tm_yday;  /* 0–365, January 1 is zero. */
+    int tm_isdst; /* Always 0 for UTC. */
+};
+
+/* Return later minus earlier in seconds as a double, rounded to the
+ * precision of double. Subtraction never overflows the signed type. */
+double difftime(time_t later, time_t earlier);
+
+/* Convert *timestamp to UTC into caller-owned *out. Returns out on
+ * success, or null with EINVAL for a null pointer or EOVERFLOW for
+ * a year outside tm_year. Failure leaves *out unchanged. */
+struct tm *gmtime_r(const time_t *timestamp, struct tm *out);
+/* Same UTC conversion using one application-local static buffer.
+ * The next successful gmtime call overwrites the previous result. */
+struct tm *gmtime(const time_t *timestamp);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
