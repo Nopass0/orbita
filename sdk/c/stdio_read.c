@@ -3,10 +3,12 @@
 #include "orbita.h"
 #include <limits.h>
 
-enum { STREAM_LIMIT = 16, READ_LIMIT = 65536, PATH_LIMIT = 4096, LINE_READ_AHEAD = 512 };
+enum { STREAM_LIMIT = 16, CHUNK_LIMIT = 65536, PATH_LIMIT = 4096, LINE_READ_AHEAD = 512 };
 
 struct orb_c_file {
     uint64_t token;
+    int64_t write_position;
+    unsigned writable;
     unsigned end_of_file;
     unsigned error;
     unsigned has_pushback;
@@ -37,12 +39,23 @@ static int descriptor_errno(int64_t result) {
     }
 }
 
+/* Wrong-direction I/O is a stream error, without touching the descriptor. */
+static FILE *stream_for_io(FILE *stream, unsigned writing) {
+    FILE *f = active_stream(stream);
+    if (f != NULL && f->writable != writing) {
+        f->error = 1;
+        errno = EBADF;
+        return NULL;
+    }
+    return f;
+}
+
 FILE *fopen(const char *path, const char *mode) {
     if (path == NULL || mode == NULL) {
         errno = EINVAL;
         return NULL;
     }
-    if (mode[0] != 'r' ||
+    if ((mode[0] != 'r' && mode[0] != 'w') ||
         (mode[1] != '\0' && (mode[1] != 'b' || mode[2] != '\0'))) {
         errno = ENOTSUP;
         return NULL;
@@ -55,12 +68,13 @@ FILE *fopen(const char *path, const char *mode) {
     }
     for (size_t i = 0; i < STREAM_LIMIT; ++i) {
         if (streams[i].token != 0) continue;
-        const int64_t token = orb_fd_open_read(path, len);
+        const unsigned writing = mode[0] == 'w';
+        const int64_t token = writing ? orb_fd_create(path, len) : orb_fd_open_read(path, len);
         if (token <= 0) {
             errno = descriptor_errno(token);
             return NULL;
         }
-        streams[i] = (FILE){.token = (uint64_t)token};
+        streams[i] = (FILE){.token = (uint64_t)token, .writable = writing};
         return &streams[i];
     }
     errno = EMFILE;
@@ -106,7 +120,7 @@ static size_t read_bytes(FILE *f, unsigned char *bytes, size_t total, int *faile
     }
     while (done < total && !f->end_of_file) {
         const size_t left = total - done;
-        const size_t chunk = left > READ_LIMIT ? READ_LIMIT : left;
+        const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
         const size_t got = read_chunk(f, bytes + done, chunk, failed);
         if (got == 0) break;
         done += got;
@@ -129,7 +143,7 @@ static size_t read_line_byte(FILE *f, unsigned char *byte, int *failed) {
 
 size_t fread(void *out, size_t size, size_t count, FILE *stream) {
     if (size == 0 || count == 0) return 0;
-    FILE *f = active_stream(stream);
+    FILE *f = stream_for_io(stream, 0);
     if (f == NULL) return 0;
     if (out == NULL || count > SIZE_MAX / size) {
         f->error = 1;
@@ -140,13 +154,67 @@ size_t fread(void *out, size_t size, size_t count, FILE *stream) {
     return read_bytes(f, out, count * size, &failed) / size;
 }
 
+/* Stream writes are unbuffered. Every positive result advances by exactly
+ * the committed prefix, even if the next chunk fails. */
+static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
+    size_t done = 0;
+    while (done < total) {
+        const size_t left = total - done;
+        const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
+        if (f->write_position > INT64_MAX - (int64_t)chunk) {
+            f->error = 1;
+            errno = ERANGE;
+            break;
+        }
+        const int64_t wrote = orb_fd_write(f->token, bytes + done, chunk);
+        if (wrote <= 0 || (uint64_t)wrote > chunk) {
+            f->error = 1;
+            errno = descriptor_errno(wrote);
+            break;
+        }
+        done += (size_t)wrote;
+        f->write_position += wrote;
+    }
+    return done;
+}
+
+size_t fwrite(const void *in, size_t size, size_t count, FILE *stream) {
+    if (size == 0 || count == 0) return 0;
+    FILE *f = stream_for_io(stream, 1);
+    if (f == NULL) return 0;
+    if (in == NULL || count > SIZE_MAX / size) {
+        f->error = 1;
+        errno = in == NULL ? EINVAL : ERANGE;
+        return 0;
+    }
+    return write_bytes(f, in, count * size) / size;
+}
+
+int fputc(int byte, FILE *stream) {
+    const unsigned char converted = (unsigned char)byte;
+    return fwrite(&converted, 1, 1, stream) == 1 ? (int)converted : EOF;
+}
+
+int fputs(const char *text, FILE *stream) {
+    FILE *f = stream_for_io(stream, 1);
+    if (f == NULL) return EOF;
+    if (text == NULL) {
+        errno = EINVAL;
+        f->error = 1;
+        return EOF;
+    }
+    size_t len = 0;
+    while (text[len] != '\0') ++len;
+    return write_bytes(f, (const unsigned char *)text, len) == len ? 0 : EOF;
+}
+
 int fgetc(FILE *stream) {
     unsigned char byte;
     return fread(&byte, 1, 1, stream) == 1 ? (int)byte : EOF;
 }
 
 char *fgets(char *out, int capacity, FILE *stream) {
-    FILE *f = active_stream(stream);
+    FILE *f = stream_for_io(stream, 0);
     if (f == NULL) return NULL;
     if (out == NULL || capacity <= 0) {
         errno = EINVAL;
@@ -171,7 +239,7 @@ char *fgets(char *out, int capacity, FILE *stream) {
 
 int ungetc(int byte, FILE *stream) {
     if (byte == EOF) return EOF;
-    FILE *f = active_stream(stream);
+    FILE *f = stream_for_io(stream, 0);
     if (f == NULL || f->has_pushback) return EOF;
     f->pushed_byte = (unsigned char)byte;
     f->has_pushback = 1;
@@ -183,6 +251,7 @@ int ungetc(int byte, FILE *stream) {
  * single pushed byte. On binary streams, pushback at byte zero leaves the
  * position unspecified by C; Orbita reports it as an invalid position. */
 static int64_t logical_position(const FILE *f) {
+    if (f->writable) return f->write_position;
     const int64_t cursor = orb_fd_seek(f->token, 0, SEEK_CUR);
     if (cursor < 0) {
         errno = descriptor_errno(cursor);
@@ -210,6 +279,10 @@ long ftell(FILE *stream) {
 
 /* Apply an already validated seek and reset cached input only on success. */
 static int reposition(FILE *f, int64_t delta, unsigned origin) {
+    if (f->writable) {
+        errno = ENOTSUP;
+        return -1;
+    }
     const int64_t result = orb_fd_seek(f->token, delta, origin);
     if (result < 0) {
         errno = descriptor_errno(result);
