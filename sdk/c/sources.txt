@@ -9,6 +9,7 @@ wchar.c
 wctype.c
 locale.c
 sort_search.c
+random.c
 int_arithmetic.c
 heap.c
 stdio_read.c

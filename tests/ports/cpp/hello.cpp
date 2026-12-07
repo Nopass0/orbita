@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
+#include "../rand-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
@@ -105,6 +106,11 @@ extern "C" int orb_app_main(void) {
     static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
     if (!c_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+
+    static const char rand_ok[] = "cpp-sdk stdlib: seeded deterministic rand and default reset";
+    errno = EDOM;
+    if (!rand_probe() || errno != EDOM ||
+        orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
 
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
