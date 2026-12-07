@@ -23,6 +23,28 @@ static int utc_probe(void) {
     if (gmtime_r(&beyond, &value) || errno != EOVERFLOW || value.tm_mday != 31
         || gmtime_r(&below, &value) || errno != EOVERFLOW || value.tm_sec != 59) return 0;
     if (gmtime_r(0, &value) || errno != EINVAL || gmtime_r(&leap, 0) || errno != EINVAL) return 0;
+    struct tm inverse = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    inverse.tm_year = 70;
+    inverse.tm_mday = 1;
+    inverse.tm_sec = -1;
+    inverse.tm_isdst = 1;
+    errno = 0;
+    if (timegm(&inverse) != -1 || errno || inverse.tm_year != 69
+        || inverse.tm_mon != 11 || inverse.tm_mday != 31 || inverse.tm_sec != 59
+        || inverse.tm_wday != 3 || inverse.tm_yday != 364 || inverse.tm_isdst) return 0;
+    inverse.tm_year = 100;
+    inverse.tm_mon = 1;
+    inverse.tm_mday = 30;
+    inverse.tm_hour = 0;
+    inverse.tm_min = 0;
+    inverse.tm_sec = 0;
+    if (timegm(&inverse) != INT64_C(951868800) || inverse.tm_mon != 2
+        || inverse.tm_mday != 1 || inverse.tm_wday != 3 || inverse.tm_yday != 60) return 0;
+    inverse.tm_year = INT32_MAX;
+    inverse.tm_mon = 12;
+    if (timegm(&inverse) != -1 || errno != EOVERFLOW || inverse.tm_mon != 12
+        || inverse.tm_year != INT32_MAX || inverse.tm_mday != 1) return 0;
+    if (timegm(0) != -1 || errno != EINVAL) return 0;
     errno = EDOM;
     return 1;
 }
