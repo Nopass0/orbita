@@ -68,6 +68,26 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject) {
     return n;
 }
 
+wchar_t *wcstok(wchar_t *s, const wchar_t *separators, wchar_t **cursor) {
+    wchar_t *token = s != NULL ? s : *cursor;
+    if (token == NULL) return NULL;
+
+    token += wcsspn(token, separators);
+    if (*token == 0) {
+        *cursor = NULL;
+        return NULL;
+    }
+
+    wchar_t *end = token + wcscspn(token, separators);
+    if (*end != 0) {
+        *end = 0;
+        *cursor = end + 1;
+    } else {
+        *cursor = NULL;
+    }
+    return token;
+}
+
 wchar_t *wcschr(const wchar_t *s, wchar_t value) {
     for (;; ++s) {
         if (*s == value) return (wchar_t *)s;

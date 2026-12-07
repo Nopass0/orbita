@@ -87,4 +87,27 @@ static int wchar_collation_probe(void) {
            front[2] == (wchar_t)0x3bb;
 }
 
+static int wchar_token_probe(void) {
+    wchar_t left[] = L"#;\u03bb;;;\u044fx,\u4e2d!";
+    wchar_t right[] = L"/one//two";
+    wchar_t *a, *b;
+    if (wcstok(left + 1, L";", &a) != left + 2 || left[3] != 0 ||
+        wcstok(right, L"/", &b) != right + 1 || right[4] != 0 ||
+        wcstok(NULL, L",", &a) != left + 4 || left[4] != L';' ||
+        left[5] != L';' || left[8] != 0 ||
+        wcstok(NULL, L"/", &b) != right + 6 ||
+        wcstok(NULL, L"!", &a) != left + 9 || left[10] != 0 ||
+        wcstok(NULL, L";", &a) != NULL ||
+        wcstok(NULL, L"/", &b) != NULL ||
+        left[0] != L'#' || left[1] != L';' || right[0] != L'/') return 0;
+
+    wchar_t empty[] = L"";
+    wchar_t only[] = L"\u03bb\u03bb";
+    return wcstok(empty, L";", &a) == NULL &&
+           wcstok(only, L"\u03bb", &a) == NULL &&
+           wcstok(only, L"", &a) == only &&
+           wcstok(NULL, L"", &a) == NULL &&
+           only[0] == 0x3bb && only[1] == 0x3bb;
+}
+
 #endif
