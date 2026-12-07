@@ -16,6 +16,7 @@
 #include "../wide-integer-probe.h"
 #include "../stdio-probe.h"
 #include "../stdio-write-probe.h"
+#include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
@@ -199,6 +200,10 @@ int orb_app_main(void) {
         orb_read_file(errno_missing, sizeof errno_missing - 1, errno_out, sizeof errno_out) != -1 ||
         errno != ENOENT || strcmp(strerror(errno), "File not found") != 0 ||
         orb_write_file(NULL, 0, NULL, 0) != -1 || errno != EINVAL) return 10;
+    {
+        const int format_check = orb_test_format("c-sdk stdio: bounded integer and byte formatting");
+        if (format_check) return format_check;
+    }
     if (orb_fd_write_available()) {
         const int write_check = orb_test_stream_write("/home/c-sdk-output.bin",
             "c-sdk stdio: sequential binary output and truncation");

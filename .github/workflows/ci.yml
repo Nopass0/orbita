@@ -58,7 +58,7 @@ jobs:
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
-      - name: Test C SDK stream reads and logical positioning
+      - name: Test C SDK streams and bounded formatting
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |

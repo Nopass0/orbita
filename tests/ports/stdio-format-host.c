@@ -1,0 +1,80 @@
+#include <assert.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+static int orb_error;
+int *orb_errno_location(void) { return &orb_error; }
+int orb_test_snprintf(char *, size_t, const char *, ...);
+int orb_test_vsnprintf(char *, size_t, const char *, va_list);
+
+static unsigned count;
+static void compare(size_t size, const char *format, ...) {
+    char model[112], actual[112], second[112];
+    assert(size <= sizeof actual && format != NULL);
+    memset(model, 0x59, sizeof model);
+    memset(actual, 0x59, sizeof actual);
+    memset(second, 0x59, sizeof second);
+    va_list source, host;
+    va_start(source, format);
+    va_copy(host, source);
+    int expected = vsnprintf(size ? model : NULL, size, format, host);
+    va_end(host);
+    orb_error = EDOM;
+    const int output = orb_test_vsnprintf(size ? actual : NULL, size, format, source);
+    const int replay = orb_test_vsnprintf(size ? second : NULL, size, format, source);
+    va_end(source);
+    if (expected != output || output != replay || orb_error != EDOM ||
+        memcmp(model, actual, sizeof model) || memcmp(model, second, sizeof model)) {
+        fprintf(stderr, "mismatch for %s capacity %zu: %d / %d / %d\n",
+                format, size, expected, output, replay);
+        assert(0);
+    }
+    ++count;
+}
+
+int main(void) {
+    const char *sign[] = {"%*d", "%+*.*d", "% *.*i", "%0*d", "%-0*.*d"};
+    const char *bases[] = {"%*u", "%#*.*x", "%#*.*X", "%#0*x", "%#*.*o"};
+    const int ints[] = {INT_MIN, -42, -1, 0, 1, 12345, INT_MAX};
+    const unsigned uints[] = {0u, 1u, 8u, 255u, UINT_MAX};
+    for (size_t n = 0; n <= 23; ++n) {
+        for (int w = -12; w <= 12; w += 4) {
+            for (int p = -2; p <= 9; p += 2) {
+                for (size_t i = 0; i < sizeof ints / sizeof *ints; ++i) {
+                    for (size_t k = 0; k < 5; ++k) {
+                        if (k == 0 || k == 3) compare(n, sign[k], w, ints[i]);
+                        else compare(n, sign[k], w, p, ints[i]);
+                    }
+                }
+                for (size_t i = 0; i < sizeof uints / sizeof *uints; ++i) {
+                    for (size_t k = 0; k < 5; ++k) {
+                        if (k == 0 || k == 3) compare(n, bases[k], w, uints[i]);
+                        else compare(n, bases[k], w, p, uints[i]);
+                    }
+                }
+                compare(n, "|%-*.*s|%*c|%%", w, p, "abcdef", w, 0);
+            }
+        }
+        compare(n, "%ld|%lld|%ju|%zu", LONG_MIN, LLONG_MAX, UINTMAX_MAX, (size_t)5432);
+        compare(n, "%zd|%#llX|%#.0o|%#.0x", (ptrdiff_t)-123, ULLONG_MAX, 0u, 0u);
+        compare(n, "%.3s", (const char[3]){'a','b','c'}); /* No NUL within the bound. */
+    }
+    char buf[5];
+    int sentinel = 92;
+    assert(orb_test_snprintf(buf, sizeof buf, "pre%n", &sentinel) == -1 &&
+           sentinel == 92 && !buf[0] && orb_error == ENOTSUP);
+    assert(orb_test_snprintf(buf, sizeof buf, "%f", 1.0) == -1 && orb_error == ENOTSUP);
+    assert(orb_test_snprintf(buf, sizeof buf, "bad%") == -1 && orb_error == EINVAL);
+    assert(orb_test_snprintf(buf, sizeof buf, "%2147483648d", 0) == -1 && orb_error == ERANGE);
+    assert(orb_test_snprintf(buf, sizeof buf, "%*d", INT_MIN, 1) == -1 && orb_error == ERANGE);
+    assert(orb_test_snprintf(buf, sizeof buf, "%*d!", INT_MAX, 1) == -1 && orb_error == ERANGE);
+    assert(orb_test_snprintf(buf, sizeof buf, "%*d", INT_MAX, 1) == INT_MAX && !strcmp(buf, "    "));
+    assert(orb_test_snprintf(NULL, 1, "%d", 1) == -1 && orb_error == EINVAL);
+    printf("C stdio format: %u exact host comparisons plus bounds and error checks\n", count);
+    return 0;
+}

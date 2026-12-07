@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,6 +17,17 @@ typedef struct { int64_t orbita_offset; } fpos_t;
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+
+/* Bounded fixed-C-locale formatting of integers, byte strings and bytes.
+ * Supports d/i/u/o/x/X, c/s and %%, integer lengths l/ll/j/z, ordinary
+ * width/precision and *. Returns logical byte length excluding NUL; size
+ * zero allows NULL output. Otherwise caller provides size writable bytes.
+ * On error return -1 and publish an empty output string if size is nonzero:
+ * ENOTSUP for unsupported specifiers (including floats, wide I/O and %n),
+ * ERANGE for integer length overflow, EINVAL for malformed arguments.
+ * As in C, argument types must match the format and storage must not overlap. */
+int snprintf(char *buffer, size_t size, const char *format, ...);
+int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
 
 /* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
  * "w"/"wb" create or truncate a regular file if writable descriptors
