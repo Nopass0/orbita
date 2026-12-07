@@ -9,6 +9,23 @@ static int leap_year(int64_t year) {
     return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
 }
 
+/* Return the length of zero-based Gregorian month 0 through 11. */
+static int utc_month_days(int64_t year, int month) {
+    static const unsigned char lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    return lengths[month] + (month == 1 && leap_year(year));
+}
+
+/* Floor division for any signed value and a positive divisor. */
+static int64_t floor_div(int64_t value, int64_t divisor) {
+    return value / divisor - (value % divisor < 0);
+}
+
+/* Cumulative Gregorian leap days strictly before January 1 of year. */
+static int64_t leaps_before(int64_t year) {
+    int64_t last = year - 1;
+    return floor_div(last, 4) - floor_div(last, 100) + floor_div(last, 400);
+}
+
 double difftime(time_t later, time_t earlier) {
     /* Unsigned subtraction represents the full nonnegative difference
        even when the operands straddle zero. Round only once, at conversion. */
@@ -52,9 +69,8 @@ struct tm *gmtime_r(const time_t *timestamp, struct tm *out) {
     value.tm_yday = day;
     value.tm_wday = (int)((days + 4) % 7);
     if (value.tm_wday < 0) value.tm_wday += 7;
-    static const unsigned char month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
     for (int month = 0; month < 12; ++month) {
-        int count = month_days[month] + (month == 1 && leap_year(year));
+        int count = utc_month_days(year, month);
         if (day < count) {
             value.tm_mon = month;
             value.tm_mday = day + 1;
@@ -72,4 +88,27 @@ struct tm *gmtime_r(const time_t *timestamp, struct tm *out) {
 struct tm *gmtime(const time_t *timestamp) {
     static struct tm result;
     return gmtime_r(timestamp, &result);
+}
+
+time_t timegm(struct tm *value) {
+    if (!value) {
+        errno = EINVAL;
+        return (time_t)-1;
+    }
+    /* For 32-bit tm fields, normalizing months gives |year| < 2.4e9.
+       The complete day-to-second conversion, including any signed field
+       offsets, therefore stays below 8e16 seconds in magnitude. */
+    _Static_assert(INT_MAX == 2147483647 && INT_MIN == (-2147483647 - 1),
+                   "Orbita struct tm normalization assumes 32-bit int fields");
+    int64_t shift = floor_div(value->tm_mon, 12);
+    int64_t year = (int64_t)value->tm_year + 1900 + shift;
+    int month = (int)((int64_t)value->tm_mon - shift * 12);
+    int64_t days = (year - 1970) * 365 + leaps_before(year) - leaps_before(1970);
+    for (int m = 0; m < month; ++m) days += utc_month_days(year, m);
+    days += (int64_t)value->tm_mday - 1;
+    time_t stamp = days * SECONDS_PER_DAY + (int64_t)value->tm_hour * 3600
+        + (int64_t)value->tm_min * 60 + value->tm_sec;
+    /* This also checks the final encoded tm_year (after every carry),
+       and leaves all input fields alone if the result is out of range. */
+    return gmtime_r(&stamp, value) ? stamp : (time_t)-1;
 }
