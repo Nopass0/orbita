@@ -25,12 +25,14 @@ enum {
     ORB_FD_CAPS = 15, ORB_FD_OPEN = 16, ORB_FD_READ = 17, ORB_FD_CLOSE = 18,
     ORB_FD_WRITE_CAPS = 32, ORB_FD_CREATE = 33, ORB_FD_WRITE = 34,
     ORB_FD_APPEND_CAPS = 35, ORB_FD_APPEND = 36,
+    ORB_FD_APPEND_CREATE_CAPS = 37, ORB_FD_APPEND_CREATE = 38, ORB_FD_WRITE_POSITION = 39,
     ORB_MAX_LINE = 1024
 };
 #define ORB_FILE_SIGNED_V1 UINT64_C(0x4f52424653000001)
 #define ORB_FD_V1 UINT64_C(0x4f52424644000001)
 #define ORB_FD_WRITE_V1 UINT64_C(0x4f52424657000001)
 #define ORB_FD_APPEND_V1 UINT64_C(0x4f52424641000001)
+#define ORB_FD_APPEND_CREATE_V1 UINT64_C(0x4f52424643000001)
 
 /* Send the operation and four arguments through a stack-owned request.
  * Returns the raw 64-bit result from the Orbita gate. */
@@ -173,6 +175,24 @@ int64_t orb_std_fd_append(const void *path, size_t len) {
     const int64_t token = (int64_t)orb_call(ORB_FD_APPEND, (uintptr_t)path, len, 0, 0);
     if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
     return -ORB_FS_IO_ERROR;
+}
+
+int orb_fd_append_create_available(void) {
+    return orb_call(ORB_FD_APPEND_CREATE_CAPS, 0, 0, 0, 0) == ORB_FD_APPEND_CREATE_V1;
+}
+
+int64_t orb_fd_append_create(const char *path, size_t len) {
+    if (!orb_fd_append_create_available()) return -ORB_FS_UNSUPPORTED;
+    if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t token = (int64_t)orb_call(ORB_FD_APPEND_CREATE, (uintptr_t)path, len, 0, 0);
+    if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
+    return -ORB_FS_IO_ERROR;
+}
+
+int64_t orb_fd_write_position(uint64_t token) {
+    if (!orb_fd_append_create_available()) return -ORB_FS_UNSUPPORTED;
+    const int64_t result = (int64_t)orb_call(ORB_FD_WRITE_POSITION, token, 0, 0, 0);
+    return result >= -ORB_FS_DESCRIPTOR_LIMIT ? result : -ORB_FS_IO_ERROR;
 }
 
 int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {

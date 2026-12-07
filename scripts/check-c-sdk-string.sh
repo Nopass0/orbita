@@ -128,3 +128,20 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/locale-host.c" "$out/locale.o" -o "$out/check-locale"
 "$out/check-locale"
+
+# Verify the SDK-specific deterministic sequence, not the host libc's rand.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Drand=orb_rand_host_next -Dsrand=orb_rand_host_seed \
+  -c "$root/sdk/c/random.c" -o "$out/random.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/rand-host.c" "$out/random.o" -o "$out/check-rand"
+"$out/check-rand"
+
+# The public UTC ABI is independent of the host's extended struct tm.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
+  -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime \
+  -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
+"$out/check-time"

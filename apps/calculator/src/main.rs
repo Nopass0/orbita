@@ -49,6 +49,7 @@ fn smoke() -> i32 {
                 return 1;
             }
             println!("calculator session smoke: exact decimal copy payload and history draft");
+            println!("calculator controls smoke: registered actions and owned copy");
             0
         }
         _ => {
