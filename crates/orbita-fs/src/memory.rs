@@ -243,6 +243,28 @@ impl MemoryVolume {
         Ok(inode)
     }
 
+    // A single mutable volume borrow covers the lookup and optional create.
+    // Unlike replace_regular_file, the existing regular inode is not modified.
+    pub(crate) fn open_or_create_regular_file(
+        &mut self, path: &str,
+    ) -> Result<(InodeId, u64), FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        match self.lookup_child(parent, name)? {
+            Some(inode) => {
+                let node = self.node(inode)?;
+                if !node.metadata.is_file() {
+                    return Err(FsError::IsDirectory);
+                }
+                Ok((inode, node.metadata.size_bytes))
+            }
+            None => {
+                let parent_handle = DirectoryHandle(self.handle_for_inode(parent));
+                let inode = self.create_file(parent_handle, name, FileCreateOptions::default())?.inode;
+                Ok((inode, 0))
+            }
+        }
+    }
+
     /// Write at a sequential descriptor's current position in a known inode.
     ///
     /// Existing suffix bytes are preserved when a second writer has grown

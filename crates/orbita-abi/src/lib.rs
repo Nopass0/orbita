@@ -201,6 +201,16 @@ pub mod nr {
     pub const FS_FD_APPEND: u64 = 36;
     /// Exact append capability response; absent on Live USB.
     pub const FS_FD_APPEND_V1: u64 = 0x4f52_4246_4100_0001;
+    /// Query append-or-create and writable position, without arguments.
+    pub const FS_FD_APPEND_CREATE_CAPS: u64 = 37;
+    /// Open UTF-8 path a1/a2 for append without truncating, creating if absent.
+    /// Returns a write token or a negated status. Reserved a3/a4 must be zero.
+    pub const FS_FD_APPEND_CREATE: u64 = 38;
+    /// Return the absolute cursor of owned write token a1 or a negated status.
+    /// Reserved a2/a3/a4 must be zero; the operation never seeks.
+    pub const FS_FD_WRITE_POSITION: u64 = 39;
+    /// Exact capability response; absent on Live USB.
+    pub const FS_FD_APPEND_CREATE_V1: u64 = 0x4f52_4246_4300_0001;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.

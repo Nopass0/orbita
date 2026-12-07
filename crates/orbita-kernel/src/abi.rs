@@ -594,7 +594,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -659,7 +659,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         {
             op::FS_FD_APPEND_V1
         }
-        op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_WRITE => {
+        op::FS_FD_APPEND_CREATE_CAPS if !cfg!(feature = "live-usb")
+            && RING3_EXEC.load(Ordering::Relaxed)
+            && !ABI_FS.load(Ordering::Relaxed).is_null()
+            && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
+        {
+            op::FS_FD_APPEND_CREATE_V1
+        }
+        op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE |
+        op::FS_FD_WRITE | op::FS_FD_WRITE_POSITION => {
             if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
@@ -667,7 +675,14 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
-            if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND) {
+            if nr == op::FS_FD_WRITE_POSITION {
+                if req.a2 != 0 || req.a3 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                return READ_DESCRIPTORS.lock().write_position(req.a1)
+                    .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
+            }
+            if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE) {
                 if req.a3 != 0 || !(1..=4096).contains(&req.a2) {
                     return count_error(AbiStatus::InvalidArgument);
                 }
@@ -676,8 +691,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     return count_error(AbiStatus::InvalidArgument);
                 };
                 let mut table = READ_DESCRIPTORS.lock();
-                let result = if nr == op::FS_FD_CREATE { table.create(volume, path) }
-                    else { table.open_append(volume, path) };
+                let result = match nr {
+                    op::FS_FD_CREATE => table.create(volume, path),
+                    op::FS_FD_APPEND => table.open_append(volume, path),
+                    _ => table.open_append_or_create(volume, path),
+                };
                 return result.unwrap_or_else(|error| count_error(read_descriptor_status(error)));
             }
             if req.a3 > op::FS_FD_WRITE_MAX || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
