@@ -47,6 +47,9 @@ orbita_syscall_kernel_stack:
     .zero 16384
 orbita_syscall_kernel_stack_end:
     .align 8
+.if {resume_probe}
+    .global orbita_syscall_user_rsp
+    .endif
 orbita_syscall_user_rsp:
     .zero 8
     .align 8
@@ -87,6 +90,24 @@ orbita_ring3_saved_r15:
     .align 16
 orbita_xmm_save:
     .zero 160
+    .if {resume_probe}
+    .align 16
+orbita_probe_kernel_fx:
+    .zero 512
+orbita_probe_user_fx:
+    .zero 512
+orbita_probe_gprs:
+    .zero 96
+    .global orbita_probe_user_rip
+orbita_probe_user_rip:
+    .zero 8
+    .global orbita_probe_user_flags
+orbita_probe_user_flags:
+    .zero 8
+    .global orbita_probe_state
+orbita_probe_state:
+    .zero 1
+    .endif
     .section .text
 
     # Kill path for user-mode CPU faults (roadmap A.7): the fault handler
@@ -97,6 +118,18 @@ orbita_xmm_save:
     # handler's own epilogue, so its working registers must not leak.
     .global orbita_x86_64_ring3_kill_restore
 orbita_x86_64_ring3_kill_restore:
+    .if {resume_probe}
+    # 1 = first execution, 2 = suspended, 3 = resuming. The suspension
+    # path already restored host FP state and must retain its saved frame.
+    cmp byte ptr [rip + orbita_probe_state], 1
+    je 91f
+    cmp byte ptr [rip + orbita_probe_state], 3
+    jne 92f
+91:
+    fxrstor64 [rip + orbita_probe_kernel_fx]
+    mov byte ptr [rip + orbita_probe_state], 0
+92:
+    .endif
     mov qword ptr [rip + orbita_ring3_finished], 0
     mov rdi, [rip + orbita_ring3_saved_rdi]
     mov rsi, [rip + orbita_ring3_saved_rsi]
@@ -125,6 +158,35 @@ orbita_x86_64_syscall_entry:
     # rax = nr, rdi/rsi/rdx = args (SysV), rcx = user rip, r11 = user rflags.
     mov [rip + orbita_syscall_user_rsp], rsp
     lea rsp, [rip + orbita_syscall_kernel_stack_end]
+    .if {resume_probe}
+    # Only the trusted boot fixture arms this alternate return path.
+    cmp byte ptr [rip + orbita_probe_state], 1
+    jne 93f
+    cmp rax, 0x1002
+    jne 93f
+    cmp byte ptr [rip + orbita_syscall_ring0], 0
+    jne 93f
+    mov [rip + orbita_probe_user_rip], rcx
+    mov [rip + orbita_probe_user_flags], r11
+    mov [rip + orbita_probe_gprs + 0], rbx
+    mov [rip + orbita_probe_gprs + 8], rbp
+    mov [rip + orbita_probe_gprs + 16], rdi
+    mov [rip + orbita_probe_gprs + 24], rsi
+    mov [rip + orbita_probe_gprs + 32], rdx
+    mov [rip + orbita_probe_gprs + 40], r8
+    mov [rip + orbita_probe_gprs + 48], r9
+    mov [rip + orbita_probe_gprs + 56], r10
+    mov [rip + orbita_probe_gprs + 64], r12
+    mov [rip + orbita_probe_gprs + 72], r13
+    mov [rip + orbita_probe_gprs + 80], r14
+    mov [rip + orbita_probe_gprs + 88], r15
+    fxsave64 [rip + orbita_probe_user_fx]
+    fxrstor64 [rip + orbita_probe_kernel_fx]
+    mov byte ptr [rip + orbita_probe_state], 2
+    mov eax, 0xCAFEF152
+    jmp orbita_syscall_done_path
+93:
+    .endif
     push rcx
     push r11
     mov rcx, rax        # nr    -> Win64 arg1
@@ -169,6 +231,18 @@ orbita_syscall_ring0_return:
     popfq
     jmp rcx
 orbita_syscall_done_path:
+    .if {resume_probe}
+    # 1 = first execution, 2 = suspended, 3 = resuming. The suspension
+    # path already restored host FP state and must retain its saved frame.
+    cmp byte ptr [rip + orbita_probe_state], 1
+    je 91f
+    cmp byte ptr [rip + orbita_probe_state], 3
+    jne 92f
+91:
+    fxrstor64 [rip + orbita_probe_kernel_fx]
+    mov byte ptr [rip + orbita_probe_state], 0
+92:
+    .endif
     # Ring-3 execution finished (EXIT syscall / self-test DONE): resume
     # the kernel context that entered ring 3. RDI/RSI and XMM6-15 are
     # Win64-callee-saved but SysV-volatile (the application clobbers
@@ -220,18 +294,94 @@ orbita_x86_64_enter_ring3:
     movaps [rip + orbita_xmm_save + 112], xmm13
     movaps [rip + orbita_xmm_save + 128], xmm14
     movaps [rip + orbita_xmm_save + 144], xmm15
+    .if {resume_probe}
+    cmp byte ptr [rip + orbita_probe_state], 0
+    je 94f
+    fxsave64 [rip + orbita_probe_kernel_fx]
+    cmp byte ptr [rip + orbita_probe_state], 3
+    jne 94f
+    # Resume uses the fixed user selectors and kernel-validated frame.
+    push 0x23
+    push rdx
+    push r8
+    push 0x2B
+    push rcx
+    fxrstor64 [rip + orbita_probe_user_fx]
+    mov rbx, [rip + orbita_probe_gprs + 0]
+    mov rbp, [rip + orbita_probe_gprs + 8]
+    mov rdi, [rip + orbita_probe_gprs + 16]
+    mov rsi, [rip + orbita_probe_gprs + 24]
+    mov rdx, [rip + orbita_probe_gprs + 32]
+    mov r8, [rip + orbita_probe_gprs + 40]
+    mov r9, [rip + orbita_probe_gprs + 48]
+    mov r10, [rip + orbita_probe_gprs + 56]
+    mov r12, [rip + orbita_probe_gprs + 64]
+    mov r13, [rip + orbita_probe_gprs + 72]
+    mov r14, [rip + orbita_probe_gprs + 80]
+    mov r15, [rip + orbita_probe_gprs + 88]
+    # SYSCALL clobbers RCX/R11 by contract; return success in RAX.
+    xor eax, eax
+    iretq
+94:
+    .endif
     push 0x23           # user SS
     push rdx            # user RSP
     push 0x202          # RFLAGS: interrupts enabled
     push 0x2B           # user CS
     push rcx            # user RIP
     iretq
+
+    .if {resume_probe}
+    .global orbita_resume_test_start
+orbita_resume_test_start:
+    push 0x42
+    mov rbx, 111
+    mov rdi, 222
+    mov r8, 333
+    mov r12, 444
+    mov r15, 555
+    movq xmm0, r12
+    movq xmm15, r15
+    mov eax, 0x1002
+    stc
+    syscall
+    jnc 95f
+    test rax, rax
+    jne 95f
+    cmp rbx, 111
+    jne 95f
+    cmp rdi, 222
+    jne 95f
+    cmp r8, 333
+    jne 95f
+    cmp r12, 444
+    jne 95f
+    cmp r15, 555
+    jne 95f
+    movq rax, xmm0
+    cmp rax, 444
+    jne 95f
+    movq rax, xmm15
+    cmp rax, 555
+    jne 95f
+    pop rax
+    cmp rax, 0x42
+    jne 95f
+    mov qword ptr [rsp - 16], 0x4f4b
+95:
+    mov eax, 0x1001
+    syscall
+    ud2
+    .global orbita_resume_test_end
+orbita_resume_test_end:
+    .endif
     "#,
+    resume_probe = const cfg!(all(feature = "resume-probe", target_os = "uefi")) as u8,
 );
 
 unsafe extern "C" {
     fn orbita_x86_64_syscall_entry() -> !;
-    fn orbita_x86_64_enter_ring3(user_rip: u64, user_rsp: u64) -> u64;
+    fn orbita_x86_64_enter_ring3(user_rip: u64, user_rsp: u64, rflags: u64) -> u64;
     fn orbita_x86_64_ring3_kill_restore() -> !;
     /// Finish flag shared with the syscall asm epilogue — MUST be the
     /// same storage the asm reads (a Rust-side twin stays invisible to
@@ -357,7 +507,7 @@ pub fn install_syscall_gate() {
 pub unsafe fn enter_ring3(user_rip: u64, user_rsp: u64) -> u64 {
     RING3_ACTIVE.store(true, Ordering::SeqCst);
     // SAFETY: see contract above; the finish/kill path resumes this frame.
-    let code = unsafe { orbita_x86_64_enter_ring3(user_rip, user_rsp) };
+    let code = unsafe { orbita_x86_64_enter_ring3(user_rip, user_rsp, 0x202) };
     RING3_ACTIVE.store(false, Ordering::SeqCst);
     code
 }
@@ -370,4 +520,88 @@ pub unsafe fn ring3_roundtrip(user_rip: u64, user_rsp: u64) -> u64 {
 /// Syscalls dispatched since boot (boot log telemetry).
 pub fn syscall_count() -> u64 {
     SYSCALL_COUNT.load(Ordering::Relaxed)
+}
+
+/// Single-session UEFI boot fixture, never armed by an application.
+#[cfg(all(feature = "resume-probe", target_os = "uefi"))]
+pub mod resume_probe {
+    use core::ptr::{addr_of, addr_of_mut};
+    use super::{RING3_ACTIVE, Ordering, enter_ring3};
+    use crate::resume_draft::{ReturnFrame, UserRegions};
+
+    unsafe extern "C" {
+        static orbita_resume_test_start: u8;
+        static orbita_resume_test_end: u8;
+        static mut orbita_probe_state: u8;
+        static orbita_probe_user_rip: u64;
+        #[link_name = "orbita_syscall_user_rsp"]
+        static orbita_probe_user_rsp: u64;
+        static orbita_probe_user_flags: u64;
+    }
+
+    const PAUSED: u64 = 0xcafe_f152;
+
+    /// Position-independent test payload, copied into the reserved user region.
+    pub fn payload() -> &'static [u8] {
+        let start = addr_of!(orbita_resume_test_start);
+        let end = addr_of!(orbita_resume_test_end);
+        let len = end as usize - start as usize;
+        // SAFETY: both symbol addresses delimit one contiguous assembly blob.
+        unsafe { core::slice::from_raw_parts(start, len) }
+    }
+
+    /// Enter the one-shot fixture and return its validated saved target.
+    ///
+    /// # Safety
+    /// The boot kernel must own the mapping and the only executing user
+    /// context. No other CPU may enter the syscall gate during the test.
+    pub unsafe fn pause(regions: &UserRegions, rip: u64, rsp: u64) -> Option<ReturnFrame> {
+        regions.frame(rip, rsp, 0).ok()?;
+        unsafe { addr_of_mut!(orbita_probe_state).write_volatile(1); }
+        let result = unsafe { enter_ring3(rip, rsp) };
+        if result != PAUSED {
+            unsafe { addr_of_mut!(orbita_probe_state).write_volatile(0); }
+            return None;
+        }
+        let frame = unsafe {
+            regions.frame(
+                addr_of!(orbita_probe_user_rip).read_volatile(),
+                addr_of!(orbita_probe_user_rsp).read_volatile(),
+                addr_of!(orbita_probe_user_flags).read_volatile(),
+            )
+        };
+        if frame.is_err() {
+            unsafe { addr_of_mut!(orbita_probe_state).write_volatile(0); }
+        }
+        frame.ok()
+    }
+
+    /// Discard a suspended test when the caller cannot resume its mapping.
+    ///
+    /// # Safety
+    /// No CPU or syscall path may be executing the probe; the exclusive
+    /// owner of the single test context must be calling this method.
+    pub unsafe fn discard_suspension() {
+        if unsafe { addr_of!(orbita_probe_state).read_volatile() } == 2 {
+            unsafe { addr_of_mut!(orbita_probe_state).write_volatile(0); }
+        }
+    }
+
+    /// Resume the fixture once and return its normal or fault exit result.
+    ///
+    /// # Safety
+    /// Use only the validated frame for the sole suspended test, under
+    /// the same unchanged address space. The caller must serialize CPU entry.
+    pub unsafe fn finish(frame: ReturnFrame) -> Option<u64> {
+        if unsafe { addr_of!(orbita_probe_state).read_volatile() } != 2 {
+            return None;
+        }
+        let [rip, _, flags, rsp, _] = frame.words();
+        unsafe { addr_of_mut!(orbita_probe_state).write_volatile(3); }
+        RING3_ACTIVE.store(true, Ordering::SeqCst);
+        let result = unsafe { super::orbita_x86_64_enter_ring3(rip, rsp, flags) };
+        RING3_ACTIVE.store(false, Ordering::SeqCst);
+        unsafe { addr_of_mut!(orbita_probe_state).write_volatile(0); }
+        Some(result)
+    }
 }

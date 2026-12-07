@@ -3,6 +3,8 @@
 pub mod smp_ap;
 pub mod gdt;
 pub mod syscall;
+#[doc(hidden)]
+pub mod resume_draft;
 
 pub mod cpu {
     use core::arch::{asm, global_asm};

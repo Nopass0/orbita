@@ -25,6 +25,9 @@ use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
 use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
 use orbita_std::format;
 
+#[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+pub(crate) mod surface_live;
+
 /// Disable the firmware's NX policy: UEFI maps loader-data pages (where
 /// native applications are loaded) as non-executable. After
 /// `ExitBootServices` the kernel owns the machine; clearing `EFER.NXE`
@@ -613,6 +616,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+        surface_live::SUBMIT_OP => surface_live::submit(req),
+        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+        surface_live::TAKE_KEY_OP => surface_live::take_key(req),
         op::STDOUT_WRITE => {
             // SAFETY: the syscall keeps the current app stopped until return.
             let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {

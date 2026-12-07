@@ -524,6 +524,9 @@ pub(crate) fn maybe_ring3_selftest(
         }
     }
 
+    #[cfg(feature = "resume-probe")]
+    run_cooperative_probe(BASE, REGION_PAGES);
+
     // Negative ELF-loader test (portion 10, security): a PT_LOAD aimed at
     // kernel memory must be rejected before any byte is written.
     let mut fake = [0u8; 128];
@@ -551,4 +554,44 @@ pub(crate) fn maybe_ring3_selftest(
             ));
         }
     }
+}
+
+
+/// Exercise one stage-A guest's split execution on unchanged page tables.
+#[cfg(feature = "resume-probe")]
+fn run_cooperative_probe(base: u64, pages: u64) {
+    use core::num::NonZeroU64;
+    use orbita_arch_x86_64::{resume_draft::{SuspendedReturn, UserRegions}, syscall::resume_probe};
+    let end = base + pages * orbita_mm::PAGE_SIZE as u64;
+    let stack = end - 0x100;
+    let marker = (stack - 16) as *mut u64;
+    let payload = resume_probe::payload();
+    let owner = NonZeroU64::new(1).unwrap();
+    let regions = UserRegions::new(base..base + payload.len() as u64, end - 0x1000..end).unwrap();
+    // SAFETY: this is the reserved test application region, the single boot
+    // CPU owns it and no other process is loaded until the probe terminates.
+    let success = unsafe {
+        core::ptr::copy_nonoverlapping(payload.as_ptr(), base as *mut u8, payload.len());
+        marker.write_volatile(0);
+        if enter_user_address_space() {
+            let frame = resume_probe::pause(&regions, base, stack);
+            restore_kernel_address_space();
+            if let Some(frame) = frame {
+                let mut saved = SuspendedReturn::new(owner, frame);
+                orbita_platform::log_line("ring3: cooperative probe returned to kernel between slices");
+                // Check that kernel work can change its own volatile SSE
+                // register without changing the guest snapshot.
+                core::arch::asm!("pxor xmm0, xmm0", out("xmm0") _, options(nostack));
+                if let Ok(frame) = saved.take(owner) {
+                    if enter_user_address_space() {
+                        let exit = resume_probe::finish(frame);
+                        restore_kernel_address_space();
+                        exit == Some(0) && marker.read_volatile() == 0x4f4b
+                    } else { false }
+                } else { false }
+            } else { false }
+        } else { false }
+    };
+    orbita_arch_x86_64::cpu::enable_interrupts();
+    orbita_platform::log_line_fmt(format_args!("ring3: cooperative probe state ok={success}"));
 }

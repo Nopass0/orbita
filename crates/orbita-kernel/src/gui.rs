@@ -555,6 +555,10 @@ pub(crate) fn run(
     quantum_hz: u64,
     cpus: u32,
     memory: String,
+    #[cfg(feature = "resume-probe")]
+    mut pilot_surface: Option<orbita_desktop::surface_boot_fixture::BootFixture>,
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    single_boot_cpu: bool,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
     let _ = quantum_hz;
@@ -625,6 +629,11 @@ pub(crate) fn run(
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
+    #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+    let (mut pilot_keys, mut pilot_key, mut pilot_key_events, mut pilot_text) =
+        (KeyDecoder::new(), None, Vec::new(), String::new());
+    #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+    let mut pilot_extra_printable = false;
     let mut keyboard_pointer = KeyboardPointer::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
@@ -636,6 +645,22 @@ pub(crate) fn run(
     let mut dhcp_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
+    #[cfg(feature = "resume-probe")]
+    let mut pilot_first: Option<f64> = None;
+    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+    let mut live_lease = if single_boot_cpu && gpu.is_none() {
+        // SAFETY: the desktop has exclusive access to this boot-local volume
+        // here, before processing input or calling its SystemPort.
+        crate::abi::surface_live::start(unsafe { &*k.fs }).map(|(lease, mut surface)| {
+            if surface.verify_isolated_focus_read() {
+                println!("surface-live-pilot: isolated synthetic focus UTF-8 passed");
+            }
+            pilot_surface = Some(surface);
+            lease
+        })
+    } else {
+        None
+    };
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
@@ -660,21 +685,49 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text);
+        let accept_input = {
+            #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+            { live_lease.is_none() }
+            #[cfg(not(all(feature = "surface-live-probe", not(feature = "live-usb"))))]
+            { true }
+        };
+        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+        if live_lease.is_some() {
+            // A distinct decoder and scratch flow are scoped to the modal
+            // test. Nothing enters Desktop::frame until the lease closes.
+            for _ in 0..64 {
+                let Some(sc) = poll_ps2_data() else { break };
+                pilot_key_events.clear();
+                pilot_text.clear();
+                pilot_keys.feed(sc, &mut pilot_key_events, &mut pilot_text);
+                if pilot_first.is_some()
+                    && let Some(scalar) = pilot_text.chars().next()
+                {
+                    if pilot_key.is_none() {
+                        pilot_key = Some(scalar);
+                    } else {
+                        pilot_extra_printable = true;
+                    }
+                }
+            }
         }
-        input.mods = keys.mods;
-        if let Some(t) = tablet.as_mut() {
-            let s = t.poll();
-            // Указатель — в логических пикселях интерфейса.
-            input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
-            input.buttons = MouseButtons(s.buttons);
-            input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
-        } else {
-            keyboard_pointer.apply(&mut input);
+        if accept_input {
+            let mut budget = 64;
+            while budget > 0 {
+                let Some(sc) = poll_ps2_data() else { break };
+                budget -= 1;
+                keys.feed(sc, &mut input.keys, &mut input.text);
+            }
+            input.mods = keys.mods;
+            if let Some(t) = tablet.as_mut() {
+                let s = t.poll();
+                // Указатель — в логических пикселях интерфейса.
+                input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
+                input.buttons = MouseButtons(s.buttons);
+                input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+            } else {
+                keyboard_pointer.apply(&mut input);
+            }
         }
         input.fps = fps;
         input.cpu_ms = cpu_ms;
@@ -702,9 +755,46 @@ pub(crate) fn run(
                 updated
             }
             None => {
+                #[cfg(feature = "resume-probe")]
+                let mut removed_pilot = false;
+                #[cfg(feature = "resume-probe")]
+                if pilot_first.is_some_and(|first| now() - first >= 6.0)
+                    && let Some(mut pilot) = pilot_surface.take()
+                {
+                    #[cfg(all(feature = "surface-live-probe", not(feature = "live-usb")))]
+                    if let Some(mut lease) = live_lease.take() {
+                        #[cfg(all(feature = "surface-live-key-probe", not(feature = "live-usb")))]
+                        let input = {
+                            if core::mem::take(&mut pilot_extra_printable) {
+                                println!("surface-live-pilot: additional printable input discarded");
+                            }
+                            pilot_key.take()
+                        };
+                        #[cfg(not(feature = "surface-live-key-probe"))]
+                        let input = None;
+                        let exit = lease.resume(input);
+                        println!("surface-live-pilot: host observed exit={exit:?}");
+                    }
+                    removed_pilot = pilot.reclaim() == 1;
+                    soft.force_full = true;
+                }
                 let frame = desktop.ui.p.frame();
                 let dmg = soft.render(frame, &desktop.ui.p.fonts.atlas, &mut back, width as usize);
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "resume-probe")]
+                if removed_pilot {
+                    println!("surface-pilot: reclaimed and desktop restored");
+                }
+                #[cfg(feature = "resume-probe")]
+                if !dmg.is_empty()
+                    && let Some(pixels) = pilot_surface.as_ref().and_then(|pilot| pilot.pixels())
+                {
+                    present_fixture(framebuffer, pixels);
+                    if pilot_first.is_none() {
+                        pilot_first = Some(now());
+                        println!("surface-pilot: fixture tile visible in GOP composition loop");
+                    }
+                }
                 if !logged_first {
                     logged_first = true;
                     println!("Orbita OS: gui first frame (software)");
@@ -761,6 +851,22 @@ fn ui_scale(w: u32, h: u32) -> f32 {
         2000..=2399 => 1.25,
         2400..=3199 => 1.5,
         _ => 2.0,
+    }
+}
+
+/// Composite the fixture's opaque BGRX tile onto a GOP test overlay
+/// without modifying the renderer's retained desktop back buffer.
+#[cfg(feature = "resume-probe")]
+fn present_fixture(fb: &mut Framebuffer, pixels: &[u8]) {
+    use orbita_desktop::surface_boot_fixture::WIDTH;
+    use orbita_video::{Color, Rect};
+    const SCALE: usize = 8;
+    for (index, rgba) in pixels.chunks_exact(4).enumerate() {
+        let (x, y) = (index % WIDTH as usize, index / WIDTH as usize);
+        fb.fill_rect(
+            Rect::new(64 + x * SCALE, 64 + y * SCALE, SCALE, SCALE),
+            Color::rgb(rgba[2], rgba[1], rgba[0]),
+        );
     }
 }
 
