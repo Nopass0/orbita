@@ -64,8 +64,15 @@ impl EditorApp {
 
     /// Заголовок окна: имя файла и признак изменений.
     pub fn title(&self) -> String {
-        let name = self.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("Без имени");
-        format!("{}{} — Редактор", name, if self.dirty { " •" } else { "" })
+        self.title_in(orbita_abi::appearance::Language::Russian)
+    }
+
+    /// Localize the caption without modifying the document name or dirty state.
+    pub fn title_in(&self, language: orbita_abi::appearance::Language) -> String {
+        let name = self.path.as_deref().and_then(|p| p.rsplit('/').next())
+            .unwrap_or_else(|| language.text("Без имени", "Untitled"));
+        format!("{}{} — {}", name, if self.dirty { " •" } else { "" },
+                language.text("Редактор", "Editor"))
     }
 
     /// Сохраняет документ и показывает результат на панели и в уведомлении.

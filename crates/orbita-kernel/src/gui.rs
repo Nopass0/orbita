@@ -584,6 +584,8 @@ pub(crate) fn run(
         }
     }
     let mut desktop = Desktop::new(Box::new(port));
+    let mut persisted_appearance = crate::appearance::current().appearance;
+    desktop.settings.set_appearance(persisted_appearance);
 
     let mut tablet = pci
         .devices()
@@ -682,6 +684,7 @@ pub(crate) fn run(
 
         let t0 = now();
         desktop.frame(&input);
+        crate::appearance::publish(desktop.settings.appearance());
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
@@ -761,6 +764,13 @@ pub(crate) fn run(
             }
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
+                    let value = desktop.settings.appearance();
+                    if value != persisted_appearance
+                        && diskfs.write_file(disk, crate::appearance::PATH, &crate::appearance::persist(value))
+                    {
+                        persisted_appearance = value;
+                        println!("Orbita OS: appearance saved");
+                    }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {
                         println!("Orbita OS: vfs sync wrote {n} file(s) to disk");

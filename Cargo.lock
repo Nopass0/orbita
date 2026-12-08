@@ -331,6 +331,7 @@ version = "0.1.0"
 name = "orbita-ui"
 version = "0.1.0"
 dependencies = [
+ "orbita-abi",
  "ab_glyph",
  "hashbrown",
  "libm",

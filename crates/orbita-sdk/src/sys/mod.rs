@@ -7,6 +7,7 @@
 //! - [`time`] — monotonic time
 //! - [`os`] — kernel/OS information
 
+pub mod appearance;
 pub mod file;
 pub mod fs;
 pub mod net;

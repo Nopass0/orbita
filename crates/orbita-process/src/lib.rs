@@ -39,6 +39,7 @@ extern crate alloc;
 
 pub mod exec;
 pub mod format;
+pub mod native_lifetime;
 
 pub use exec::{ExitStatus, FdChannel, FdTable, Pid, Privileges, Process, ProcessEngine, ProcessHost, ProcessState, SpawnError};
 pub use format::{OrbExec, OrbExecBuilder, ORBEXEC_API_VERSION};

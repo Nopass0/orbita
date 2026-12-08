@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::format;
+use orbita_abi::appearance::Language;
 
 use super::AppCx;
 use crate::color::Color;
@@ -32,10 +33,12 @@ pub enum Section {
     Account,
     /// О системе.
     About,
+    /// Предпочтительный язык.
+    Language,
 }
 
 impl Section {
-    const ALL: [Section; 7] = [
+    const ALL: [Section; 8] = [
         Section::Display,
         Section::Appearance,
         Section::Network,
@@ -43,17 +46,19 @@ impl Section {
         Section::Security,
         Section::Account,
         Section::About,
+        Section::Language,
     ];
 
-    fn title(self) -> &'static str {
+    fn title(self, language: Language) -> &'static str {
         match self {
-            Section::Display => "Экран",
-            Section::Appearance => "Оформление",
-            Section::Network => "Сеть",
-            Section::Notifications => "Уведомления",
-            Section::Security => "Безопасность",
-            Section::Account => "Аккаунт",
-            Section::About => "О системе",
+            Section::Display => language.text("Экран", "Display"),
+            Section::Appearance => language.text("Оформление", "Appearance"),
+            Section::Network => language.text("Сеть", "Network"),
+            Section::Notifications => language.text("Уведомления", "Notifications"),
+            Section::Security => language.text("Безопасность", "Security"),
+            Section::Account => language.text("Аккаунт", "Account"),
+            Section::About => language.text("О системе", "About"),
+            Section::Language => language.text("Язык", "Language"),
         }
     }
 
@@ -66,6 +71,7 @@ impl Section {
             Section::Security => Icon::ILock,
             Section::Account => Icon::IUser,
             Section::About => Icon::IOrbit,
+            Section::Language => Icon::ITune,
         }
     }
 
@@ -78,6 +84,7 @@ impl Section {
             Section::Security => "security",
             Section::Account => "account",
             Section::About => "about",
+            Section::Language => "language",
         }
     }
 }
@@ -108,17 +115,18 @@ impl SettingsApp {
         let t = cx.ui.theme;
         let (side, main) = body.split_left(220.0);
         cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
+        let language = cx.settings.language;
         let sx = side.x + 12.0;
         let sid = cx.id("search");
-        cx.ui.text_field(sid, Rect::new(sx, side.y + 8.0, side.w - 24.0, 36.0), &mut self.search, "Поиск", Some(Icon::ISearch));
+        cx.ui.text_field(sid, Rect::new(sx, side.y + 8.0, side.w - 24.0, 36.0), &mut self.search, language.text("Поиск", "Search"), Some(Icon::ISearch));
         let q = self.search.text.to_lowercase();
         let mut y = side.y + 56.0;
         for (i, s) in Section::ALL.iter().enumerate() {
-            if !q.is_empty() && !s.title().to_lowercase().contains(&q) {
+            if !q.is_empty() && !s.title(language).to_lowercase().contains(&q) && !s.key().contains(&q) {
                 continue;
             }
             let r = Rect::new(sx, y, side.w - 24.0, 34.0);
-            if cx.ui.nav_item(id2(cx.id("sec"), i as u64), r, Some(s.icon()), s.title(), self.section == *s).clicked {
+            if cx.ui.nav_item(id2(cx.id("sec"), i as u64), r, Some(s.icon()), s.title(language), self.section == *s).clicked {
                 self.section = *s;
                 self.scroll = 0.0;
             }
@@ -143,13 +151,30 @@ impl SettingsApp {
             Section::Security => self.security(cx, area),
             Section::Account => self.account(cx, area),
             Section::About => super::about::about_page(cx, area),
+            Section::Language => self.language(cx, area),
         }
         cx.ui.pop_clip();
     }
 
+    fn language(&self, cx: &mut AppCx, a: Rect) {
+        let language = cx.settings.language;
+        let t = cx.ui.theme;
+        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, Section::Language.title(language), t.ink);
+        let g = Rect::new(a.x, a.y + 46.0, a.w, 72.0);
+        group(&mut cx.ui, g);
+        row_label(&mut cx.ui, g, g.y + 4.0,
+                  language.text("Язык интерфейса", "Interface language"),
+                  Some(language.text("Переводится не весь интерфейс", "Some screens are not translated yet")));
+        let mut selected = usize::from(language == Language::English);
+        let selector = Rect::new(g.right() - 246.0, g.y + 18.0, 230.0, 36.0);
+        if cx.ui.segmented(cx.id("language"), selector, &["Русский", "English"], &mut selected) {
+            cx.settings.language = if selected == 1 { Language::English } else { Language::Russian };
+        }
+    }
+
     fn appearance(&mut self, cx: &mut AppCx, a: Rect) {
         let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, "Оформление", t.ink);
+        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, Section::Appearance.title(cx.settings.language), t.ink);
         // Превью обоев — те же обои, уменьшенные трансформацией.
         let mut x = a.x;
         let y = a.y + 46.0;

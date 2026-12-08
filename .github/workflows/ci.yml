@@ -247,6 +247,11 @@ jobs:
             --ovmf-code target/qemu-firmware/edk2-x86_64-code.fd \
             --ovmf-vars target/qemu-firmware/gui-vars.fd \
             --seed target/release/examples/vm_link_role_disk --out target/vm-static-link
+      - name: Verify desktop appearance in the SDK and after restart
+        run: |
+          bash scripts/qemu-appearance.sh kernel/orbita-kernel.efi target/orbita-pkg.img \
+            target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
+            target/appearance-proof
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -265,6 +270,10 @@ jobs:
             target/gui-workflow/workspace-result.json
             target/vm-static-link/*/serial.log
             target/vm-static-link/*/link.pcap
+            target/appearance-proof/first.log
+            target/appearance-proof/second.log
+            target/appearance-proof/first/result.json
+            target/appearance-proof/first/appearance-settings-en.ppm
 
   live-usb:
     name: QEMU live USB (no internal writes)
