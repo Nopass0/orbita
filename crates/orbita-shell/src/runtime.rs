@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use orbita_core::builtin_apps;
+use orbita_fs::diskfs::manual_packages::PackageName;
 use orbita_fs::{DirectoryOpenOptions, FileOpenOptions, FilesystemVolume, FsError, MemoryVolume, VolumeInspector};
 
 use crate::command::{CommandArg, RedirectKind, ShellScript, SimpleCommand};
@@ -148,6 +149,17 @@ impl ShellEnvironment {
     }
 }
 
+/// Storage outcome for a manually installed image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManualRemoval {
+    /// No authoritative image was installed.
+    Absent,
+    /// The manual image was removed.
+    Removed,
+    /// Removed from inventory; backing-sector reclaim needs maintenance.
+    ReclaimDeferred,
+}
+
 /// Kernel-side services the shell can invoke.
 ///
 /// Implemented by the kernel terminal host: native application execution
@@ -159,6 +171,21 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Return authoritative package names, or None in volatile mode.
+    fn manual_packages(&mut self) -> Option<Vec<String>> { None }
+    /// Validate and save a named delivery image to persistent storage.
+    fn install_manual(&mut self, _name: PackageName<'_>, _bytes: &[u8]) -> Result<(), String> {
+        Err(String::from("manual package storage unavailable"))
+    }
+    /// Unpublish a named persistent package and report the removal outcome.
+    fn remove_manual(&mut self, _name: PackageName<'_>) -> Result<ManualRemoval, String> {
+        Ok(ManualRemoval::Absent)
+    }
+    /// Execute a checked image from the authoritative store. Return None only
+    /// when no such image exists or this host uses volatile installation.
+    fn exec_manual(
+        &mut self, _fs: &mut MemoryVolume, _name: PackageName<'_>,
+    ) -> Result<Option<(i32, String)>, String> { Ok(None) }
     /// Snapshot of the process table (pid, name, state) for `ps`.
     fn process_rows(&mut self) -> Vec<(u32, String, String)>;
     /// Send one ICMP echo request and return a human-readable result line.
@@ -355,7 +382,7 @@ impl ShellRuntime {
             "netcfg" => command_netcfg(fs),
             "ping" => command_ping(host, &args),
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
-                command_package_manager(fs, name.word.as_str(), &args)
+                command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args),
             "ps" => command_ps(host),
@@ -1053,12 +1080,11 @@ pub fn builtin_command_names() -> &'static [&'static str] {
 // ---------------------------------------------------------------------------
 // Package manager (real): operates on the delivery directory `/pkg`
 // (`.orbpkg` bundles staged by the host build) and the application
-// directory `/apps` inside the persistent volume.
+// namespace of the host; /apps remains a separate volatile staging area.
 // ---------------------------------------------------------------------------
 
 const PKG_DELIVERY_DIR: &str = "/pkg";
 const PKG_APPS_DIR: &str = "/apps";
-const PKG_DB_INSTALLED: &str = "/var/lib/orbita/pkg/installed.txt";
 
 /// Strip `.orbpkg` / `.orbexec` suffixes from a file name.
 fn package_stem(name: &str) -> String {
@@ -1071,7 +1097,7 @@ fn package_stem(name: &str) -> String {
     stem.to_string()
 }
 
-fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]) -> CommandResult {
+fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, manager: &str, args: &[String]) -> CommandResult {
     // Normalize the different front-end verbs onto one action set.
     let action = match (manager, args.first().map(String::as_str)) {
         (_, Some("install")) | (_, Some("add")) | ("pacman", Some("-S")) => "install",
@@ -1086,6 +1112,7 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
     };
     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
 
+    let manual = host.manual_packages();
     match action {
         "list" => {
             let mut lines = Vec::from([String::from("packages in /pkg (delivery):")]);
@@ -1095,7 +1122,7 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
                         lines.push(String::from("  (empty - stage .orbpkg bundles with `dm pkgbuild`)"));
                     }
                     for entry in listing.entries {
-                        let installed = is_installed(fs, &entry.name);
+                        let installed = is_installed(fs, manual.as_deref(), &entry.name);
                         lines.push(format!("  {}{}", entry.name, if installed { " [installed]" } else { "" }));
                     }
                 }
@@ -1103,7 +1130,11 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
                     lines.push(format!("  /pkg unavailable: {:?}", err));
                 }
             }
-            lines.push(String::from("installed apps in /apps:"));
+            if let Some(names) = manual.as_ref() {
+                lines.push(String::from("persistent manual apps:"));
+                lines.extend(names.iter().map(|name| format!("  {name}")));
+            }
+            lines.push(String::from("volatile apps in /apps:"));
             if let Ok(listing) = fs.list_path(PKG_APPS_DIR) {
                 for entry in listing.entries {
                     lines.push(format!("  {}", entry.name));
@@ -1121,7 +1152,7 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
             let mut lines = Vec::new();
             let mut failed = false;
             for name in &rest {
-                match pkg_install_one(fs, name) {
+                match pkg_install_one(fs, host, manual.is_some(), name) {
                     Ok(message) => lines.push(message),
                     Err(message) => {
                         failed = true;
@@ -1144,10 +1175,22 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
                 );
             }
             let mut lines = Vec::new();
+            let mut failed = false;
             for name in &rest {
-                lines.push(pkg_remove_one(fs, name));
+                match pkg_remove_one(fs, host, manual.is_some(), name) {
+                    Ok(message) => lines.push(message),
+                    Err(message) => {
+                        failed = true;
+                        lines.push(message);
+                    }
+                }
             }
-            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
+            let output = lines.join("\n");
+            if failed {
+                CommandResult::err(&output, Some(String::from("pkg failed")))
+            } else {
+                CommandResult::ok(output, Some(String::from("ok")))
+            }
         }
         "info" => {
             let Some(name) = rest.first() else {
@@ -1164,7 +1207,7 @@ fn command_package_manager(fs: &mut MemoryVolume, manager: &str, args: &[String]
                     if let Some(line) = manifest_lookup_line(&bytes, "description") {
                         lines.push(format!("description={}", line));
                     }
-                    lines.push(format!("installed={}", is_installed(fs, &format!("{stem}.orbpkg"))));
+                    lines.push(format!("installed={}", is_installed(fs, manual.as_deref(), stem.as_str())));
                     CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
                 }
                 Err(_) => CommandResult::err(
@@ -1196,58 +1239,49 @@ fn manifest_lookup_line(bytes: &[u8], key: &str) -> Option<String> {
     None
 }
 
-fn is_installed(fs: &mut MemoryVolume, bundle_name: &str) -> bool {
+fn is_installed(fs: &mut MemoryVolume, manual: Option<&[String]>, bundle_name: &str) -> bool {
     let stem = package_stem(bundle_name);
-    fs.read_file_path(PKG_DB_INSTALLED)
-        .map(|bytes| {
-            core::str::from_utf8(&bytes)
-                .map(|text| text.lines().any(|line| line.trim() == stem))
-                .unwrap_or(false)
+    manual.is_some_and(|names| names.contains(&stem))
+        || fs.list_path(PKG_APPS_DIR).is_ok_and(|listing| {
+            let image = format!("{stem}.orbexec");
+            listing.entries.iter().any(|entry| entry.name == image && !entry.metadata.is_directory())
         })
-        .unwrap_or(false)
 }
 
-/// Installs the named delivery bundle, initializing the apps directory only
-/// after the source was found. Returns the command's success or error text.
-fn pkg_install_one(fs: &mut MemoryVolume, name: &str) -> Result<String, String> {
+/// Install to the managed disk store when available, or stage only in RAM
+/// for an explicitly volatile host (including Live USB).
+fn pkg_install_one(fs: &mut MemoryVolume, host: &mut dyn ShellHost, persistent: bool, name: &str) -> Result<String, String> {
     let stem = package_stem(name);
+    let key = PackageName::parse(&stem).ok_or_else(|| format!("pkg install: invalid package name `{stem}`"))?;
     let bundle = format!("{PKG_DELIVERY_DIR}/{stem}.orbpkg");
-    let bytes = match fs.read_file_path(&bundle) {
-        Ok(bytes) => bytes,
-        Err(err) => return Err(format!("pkg install: `{stem}` not in /pkg ({err:?})")),
-    };
+    let bytes = fs.read_file_path(&bundle)
+        .map_err(|err| format!("pkg install: `{stem}` not in /pkg ({err:?})"))?;
 
-    // The bundle payload is an ORBEXEC image: name=value manifest lines
-    // followed by the binary. Copy it into /apps as an installable image.
+    if persistent {
+        host.install_manual(key, &bytes).map_err(|err| format!("pkg install: `{stem}`: {err}"))?;
+        return Ok(format!("pkg: installed `{stem}` (persistent)"));
+    }
     fs.create_dir_all(PKG_APPS_DIR)
         .map_err(|err| format!("pkg install: prepare {PKG_APPS_DIR} failed ({err:?})"))?;
     let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
     fs.create_file_path(&target, &bytes)
         .map_err(|err| format!("pkg install: write {target} failed ({err:?})"))?;
-
-    // Record in the installed database.
-    let mut installed = fs.read_file_path(PKG_DB_INSTALLED).unwrap_or_default();
-    if !installed.is_empty() {
-        installed.push(b'\n');
-    }
-    installed.extend_from_slice(stem.as_bytes());
-    let _ = fs.create_file_path(PKG_DB_INSTALLED, &installed);
-    Ok(format!("pkg: installed `{stem}` -> {target}"))
+    Ok(format!("pkg: installed `{stem}` -> {target} (volatile)"))
 }
 
-fn pkg_remove_one(fs: &mut MemoryVolume, name: &str) -> String {
+fn pkg_remove_one(fs: &mut MemoryVolume, host: &mut dyn ShellHost, persistent: bool, name: &str) -> Result<String, String> {
     let stem = package_stem(name);
-    let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
-    match fs.remove_path(&target) {
-        Ok(()) => {
-            let installed = fs.read_file_path(PKG_DB_INSTALLED).unwrap_or_default();
-            let text = String::from_utf8_lossy(&installed).to_string();
-            let kept: Vec<&str> = text.lines().filter(|line| line.trim() != stem).collect();
-            let _ = fs.create_file_path(PKG_DB_INSTALLED, kept.join("\n").as_bytes());
-            format!("pkg: removed `{stem}`")
-        }
-        Err(err) => format!("pkg remove: `{stem}` not installed ({:?})", err),
+    let key = PackageName::parse(&stem).ok_or_else(|| format!("pkg remove: invalid package name `{stem}`"))?;
+    if persistent {
+        return match host.remove_manual(key).map_err(|err| format!("pkg remove: `{stem}`: {err}"))? {
+            ManualRemoval::Absent => Err(format!("pkg remove: `{stem}` not installed manually")),
+            ManualRemoval::Removed => Ok(format!("pkg: removed `{stem}`")),
+            ManualRemoval::ReclaimDeferred => Ok(format!("pkg: removed `{stem}` (sector reclaim deferred)")),
+        };
     }
+    let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
+    fs.remove_path(&target).map_err(|err| format!("pkg remove: `{stem}` not installed ({err:?})"))?;
+    Ok(format!("pkg: removed `{stem}`"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1264,36 +1298,46 @@ fn command_run(
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
     };
     let stem = package_stem(name);
+    // Explicit paths keep their original direct-file behavior. Canonical
+    // package names resolve to the managed image before transient staging.
     let direct = resolve_path(env.cwd(), name);
+    if let Some(key) = PackageName::parse(&stem) {
+        match host.exec_manual(fs, key) {
+            Ok(Some(execution)) => return run_result(&stem, Ok(execution)),
+            Ok(None) => {}
+            Err(message) => return run_result(&stem, Err(message)),
+        }
+    }
     let candidates = [
-        direct.clone(),
+        direct,
         format!("{PKG_APPS_DIR}/{stem}.orbexec"),
         format!("/bin/{}.orbexec", stem),
     ];
     for candidate in &candidates {
         if fs.read_file_path(candidate).is_ok() {
-            return match host.exec_app(env, fs, candidate, &args[1..]) {
-                Ok((code, app_stdout)) => {
-                    let mut stdout = app_stdout;
-                    if !stdout.is_empty() {
-                        stdout.push('\n');
-                    }
-                    stdout.push_str(&format!("{} exited with code {}", stem, code));
-                    CommandResult {
-                        stdout,
-                        status: code.unsigned_abs(),
-                        status_text: Some(String::from("ok")),
-                        clear_screen: false,
-                    }
-                }
-                Err(message) => CommandResult::err(&message, Some(String::from("run failed"))),
-            };
+            return run_result(&stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
     }
     CommandResult::err(
         &format!("run: application `{stem}` not found (pkg install it first)"),
         Some(String::from("run failed")),
     )
+}
+
+fn run_result(stem: &str, result: Result<(i32, String), String>) -> CommandResult {
+    match result {
+        Ok((code, mut stdout)) => {
+            if !stdout.is_empty() {
+                stdout.push('\n');
+            }
+            stdout.push_str(&format!("{stem} exited with code {code}"));
+            CommandResult {
+                stdout, status: code.unsigned_abs(), status_text: Some(String::from("ok")),
+                clear_screen: false,
+            }
+        }
+        Err(message) => CommandResult::err(&message, Some(String::from("run failed"))),
+    }
 }
 
 fn command_ps(host: &mut dyn ShellHost) -> CommandResult {
@@ -1676,11 +1720,15 @@ mod file_command_tests {
 
     /// Executes file commands through the actual parser, pipeline and VFS.
     fn run(fs: &mut MemoryVolume, line: &str) -> (u32, String) {
+        run_with_host(fs, &mut NoopShellHost, line)
+    }
+
+    fn run_with_host(fs: &mut MemoryVolume, host: &mut dyn ShellHost, line: &str) -> (u32, String) {
         let runtime = ShellRuntime::new();
         let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
         env.set_cwd("/work");
         let mut out = CapturedOutput::default();
-        runtime.execute_line(&mut env, fs, &mut out, &mut NoopShellHost, line);
+        runtime.execute_line(&mut env, fs, &mut out, host, line);
         (env.last_status(), out.text)
     }
 
@@ -1690,6 +1738,74 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[derive(Default)]
+    struct ManualTestHost {
+        images: BTreeMap<String, Vec<u8>>,
+        fail: bool,
+    }
+
+    impl ShellHost for ManualTestHost {
+        fn exec_app(&mut self, _: &mut ShellEnvironment, _: &mut MemoryVolume, _: &str, _: &[String])
+            -> Result<(i32, String), String>
+        {
+            Ok((0, String::from("volatile")))
+        }
+        fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
+        fn ping(&mut self, _: &str) -> String { String::new() }
+        fn manual_packages(&mut self) -> Option<Vec<String>> {
+            Some(self.images.keys().cloned().collect())
+        }
+        fn install_manual(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), String> {
+            if self.fail { return Err(String::from("test storage error")); }
+            self.images.insert(String::from(name.as_str()), bytes.to_vec());
+            Ok(())
+        }
+        fn remove_manual(&mut self, name: PackageName<'_>) -> Result<ManualRemoval, String> {
+            Ok(if self.images.remove(name.as_str()).is_some() { ManualRemoval::Removed } else { ManualRemoval::Absent })
+        }
+        fn exec_manual(&mut self, _: &mut MemoryVolume, name: PackageName<'_>) -> Result<Option<(i32, String)>, String> {
+            if self.fail { return Err(String::from("test storage error")); }
+            Ok(self.images.get(name.as_str()).map(|bytes| (0, String::from_utf8_lossy(bytes).into_owned())))
+        }
+    }
+
+    #[test]
+    fn manual_commands_ignore_stale_registry_and_preserve_volatile_packages() {
+        let mut fs = volume();
+        for dir in ["/pkg", "/apps", "/var/lib/orbita/pkg"] { fs.create_dir_all(dir).unwrap(); }
+        fs.create_file_path("/pkg/example.orbpkg", b"persistent").unwrap();
+        fs.create_file_path("/pkg/ghost.orbpkg", b"not installed").unwrap();
+        fs.create_file_path("/apps/example.orbexec", b"volatile").unwrap();
+        fs.create_file_path("/var/lib/orbita/pkg/installed.txt", b"ghost").unwrap();
+        let mut host = ManualTestHost::default();
+        let (_, list) = run_with_host(&mut fs, &mut host, "pkg list");
+        assert!(list.contains("ghost.orbpkg\n"));
+        assert_eq!(run_with_host(&mut fs, &mut host, "pkg install example").0, 0);
+        let (_, list) = run_with_host(&mut fs, &mut host, "pkg list");
+        assert!(list.contains("persistent manual apps:\n  example\n"));
+        assert!(run_with_host(&mut fs, &mut host, "run example").1.starts_with("persistent\n"));
+        assert!(run_with_host(&mut fs, &mut host, "run /apps/example.orbexec").1.starts_with("volatile\n"));
+        assert_eq!(run_with_host(&mut fs, &mut host, "pkg remove example").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "pkg remove example").0, 0);
+        assert_eq!(fs.read_file_path("/apps/example.orbexec").unwrap(), b"volatile");
+    }
+
+    #[test]
+    fn a_persistent_error_must_not_fall_back_to_a_volatile_image() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/pkg/example.orbpkg", b"new").unwrap();
+        fs.create_file_path("/apps/example.orbexec", b"volatile").unwrap();
+        let mut host = ManualTestHost { fail: true, ..ManualTestHost::default() };
+        assert_ne!(run_with_host(&mut fs, &mut host, "pkg install example").0, 0);
+        let (status, output) = run_with_host(&mut fs, &mut host, "run example");
+        assert_ne!(status, 0);
+        assert!(output.contains("test storage error"));
+        assert!(!output.contains("volatile"));
+        assert!(host.images.is_empty());
     }
 
     #[test]
@@ -1709,7 +1825,7 @@ mod file_command_tests {
         assert!(output.contains("pkg: installed"));
         assert_eq!(fs.read_file_path("/apps/example.orbexec").unwrap(), bytes);
         assert_eq!(fs.read_file_path("/pkg/example.orbpkg").unwrap(), bytes);
-        assert_eq!(fs.read_file_path(PKG_DB_INSTALLED).unwrap(), b"example");
+        assert!(fs.read_file_path("/var/lib/orbita/pkg/installed.txt").is_err());
     }
 
     #[test]

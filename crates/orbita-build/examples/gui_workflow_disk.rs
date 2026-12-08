@@ -35,7 +35,7 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        "seed" => {
+        "seed" | "seed-appearance" => {
             let mut image = Image(
                 OpenOptions::new()
                     .read(true)
@@ -47,9 +47,36 @@ fn main() {
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
-            assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            if action == "seed-appearance" {
+                // Stored fixture intentionally exceeds the eight-byte record;
+                // the app must see the default, not a shell-visible shadow.
+                assert!(fs.write_file(&mut image, "/etc/orbita-appearance.dat", &[0x41; 4096]));
+            } else {
+                assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
+                assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            }
             image.0.sync_all().unwrap();
+        }
+        "verify-manual-installed" | "verify-manual-removed" | "verify-manual-reboot" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let name = PackageName::parse("terminal-session-probe").unwrap();
+            let installed = action == "verify-manual-installed";
+            let mut store = ManualPackageStore::new(&mut fs, &mut image);
+            let bytes = store.load(name).unwrap();
+            assert_eq!(store.names().iter().any(|entry| entry == name.as_str()), installed);
+            assert_eq!(bytes.is_some(), installed);
+            if let Some(bytes) = bytes {
+                assert!(bytes.starts_with(b"ORBEXEC\0"));
+            }
+            assert!(fs.read_file(&mut image, "/apps/terminal-session-probe.orbexec").is_none());
+            assert!(fs.read_file(&mut image, "/var/lib/orbita/pkg/installed.txt").is_none());
+            if !installed {
+                let status = if action == "verify-manual-reboot" { ("/home/last", b"1") } else { ("/home/del", b"0") };
+                assert_eq!(fs.read_file(&mut image, status.0).as_deref(), Some(&status.1[..]));
+            }
+            println!("Verified {action} against freshly mounted OrbitaFS");
         }
         "verify-calculator" => {
             let mut image = Image(File::open(path).unwrap());

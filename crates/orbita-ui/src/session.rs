@@ -33,6 +33,7 @@ pub fn save(d: &Desktop) -> String {
     let mut out = String::new();
     let b = |v: bool| if v { 1 } else { 0 };
     out.push_str(&format!("mode={}\n", if s.mode == ThemeMode::Dark { "dark" } else { "light" }));
+    out.push_str(&format!("lang={}\n", s.language.key()));
     out.push_str(&format!("accent={}\n", s.accent.index()));
     out.push_str(&format!("wallpaper={}\n", s.wallpaper.index()));
     out.push_str(&format!("blur={}\n", s.look.blur));
@@ -69,6 +70,11 @@ pub fn restore(d: &mut Desktop, text: &str) {
         let s = &mut d.settings;
         match k {
             "mode" => s.mode = if v == "light" { ThemeMode::Light } else { ThemeMode::Dark },
+            "lang" => {
+                if let Some(language) = orbita_abi::appearance::Language::from_key(v) {
+                    s.language = language;
+                }
+            }
             "accent" => s.accent = AccentChoice::from_index(v.parse().unwrap_or(0)),
             "wallpaper" => s.wallpaper = Wallpaper::from_index(v.parse().unwrap_or(0)),
             "blur" => s.look.blur = v.parse().unwrap_or(1.0),
@@ -94,5 +100,38 @@ pub fn restore(d: &mut Desktop, text: &str) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use orbita_abi::appearance::{Appearance, Language, Theme};
+
+    #[test]
+    fn session_round_trip_preserves_language_theme_and_open_document() {
+        let mut original = Desktop::new(crate::system::DemoSystem::boxed());
+        let expected = Appearance { theme: Theme::Light, language: Language::English };
+        original.settings.set_appearance(expected);
+        original.open(AppKind::Editor, Some("/home/user/test.txt"));
+        let saved = save(&original);
+        let mut next = Desktop::new(crate::system::DemoSystem::boxed());
+        restore(&mut next, &saved);
+        assert_eq!(next.settings.appearance(), expected);
+        assert_eq!(next.windows[0].app.session_arg().as_deref(), Some("/home/user/test.txt"));
+        restore(&mut next, "lang=unknown\n");
+        assert_eq!(next.settings.language, Language::English);
+    }
+
+    #[test]
+    fn shell_language_commands_change_only_the_language_and_reject_invalid_arguments() {
+        let mut settings = crate::shell::Settings::default();
+        Desktop::shell_command(&mut settings, "lang en");
+        assert_eq!(settings.language, Language::English);
+        assert_eq!(settings.mode, ThemeMode::Dark);
+        Desktop::shell_command(&mut settings, "lang ru extra");
+        assert_eq!(settings.language, Language::English);
+        Desktop::shell_command(&mut settings, "lang ru");
+        assert_eq!(settings.language, Language::Russian);
     }
 }

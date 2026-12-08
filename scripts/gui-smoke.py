@@ -208,6 +208,47 @@ def type_console_text(value, send, after_key=None):
             after_key()
 
 
+def appearance_flow(args, capture, send, observe):
+    """Read changed preferences from a normal native app, then show the new settings pane."""
+    def wait_line(text):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            if text in args.serial.read_text(errors="replace"):
+                return
+            time.sleep(.3)
+        raise TimeoutError(f"appearance: missing {text}")
+
+    def command(line, label, fence_each_key=False):
+        # Large theme redraws in software QEMU can delay input polling.
+        # Fence the native launch command at the guest rather than assuming
+        # the host has delivered every short press in a single frame.
+        if fence_each_key:
+            type_console_text(line, send, after_key=lambda: wait_for_gui_cycles(args.serial, count=1))
+        else:
+            for char in line:
+                send("spc" if char == " " else char, hold=155)
+                time.sleep(.57)
+        wait_for_gui_cycles(args.serial, count=1)
+        capture(f"appearance-input-{label}")
+        send("ret")
+        wait_for_gui_cycles(args.serial, count=1)
+        capture(f"appearance-command-{label}")
+
+    wait_line("[app] appearance SDK: theme=dark lang=ru revision=0")
+    command("theme light", "theme")
+    wait_line("appearance theme=light lang=ru revision=1")
+    command("lang en", "language")
+    wait_line("appearance theme=light lang=en revision=2")
+    command("pkg install sysinfo", "install")
+    command("run sysinfo", "native", fence_each_key=True)
+    wait_line("[app] appearance SDK: theme=light lang=en revision=2")
+    wait_line("Orbita OS: appearance saved")
+    terminal = capture("appearance-terminal")
+    command("open settings language", "settings")
+    observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    return True
+
+
 def terminal_history_flow(args, capture, send):
     """Prove which command Up selected and which draft Down restored, on disk."""
     before = disk_sync_count(args.serial)
@@ -373,11 +414,12 @@ def live_app_flow(args, capture, send):
         wait_for_gui_cycles(args.serial)
         send("ret")
 
-    def verify(marker, status):
+    def verify(marker, status, after=0):
         start = time.monotonic()
         while time.monotonic() - start < 30:
-            log = args.serial.read_text(errors="replace")
-            if "PANIC:" in log or "Exception Type" in log:
+            log = args.serial.read_bytes()[after:].decode(errors="replace")
+            if ("PANIC:" in log or "Orbita OS panic" in log or
+                    "Exception Type" in log):
                 raise RuntimeError("guest stopped during the live native application test")
             if marker in log and status in log:
                 return
@@ -392,6 +434,26 @@ def live_app_flow(args, capture, send):
     verify("[app] signed filesystem count smoke passed", "app hello exited with code 0")
     wait_for_gui_cycles(args.serial)
     capture("live-native-files")
+
+    if args.live_package_lifecycle:
+        command("pkg remove calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-removed")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        wait_for_gui_cycles(args.serial, count=2)
+        removed = args.serial.read_bytes()[before:].decode(errors="replace")
+        assert "app calculator exited with code 0" not in removed
+        capture("live-package-absent")
+
+        command("pkg install calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-volatile")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        verify("[app] calculator smoke:", "app calculator exited with code 0", before)
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-restored")
     return True
 
 
@@ -443,13 +505,16 @@ def main():
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
+    parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
+    parser.add_argument("--live-package-lifecycle", action="store_true",
+                        help="also remove, verify absence and reinstall the calculator in RAM")
     parser.add_argument("--terminal-package", action="store_true", help="install and run the native terminal text probe")
     args = parser.parse_args()
-    if args.terminal_package and not args.capture_terminal:
-        parser.error("--terminal-package requires --capture-terminal")
-    if args.live_app and not args.capture_terminal:
-        parser.error("--live-app requires --capture-terminal")
+    if args.live_package_lifecycle and not args.live_app:
+        parser.error("--live-package-lifecycle requires --live-app")
+    if (args.terminal_package or args.live_app or args.appearance_session) and not args.capture_terminal:
+        parser.error("terminal, live app and appearance checks require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
     if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
@@ -529,6 +594,8 @@ def main():
             capture("terminal")
             result["terminal_pixel_delta"] = round(changed, 4)
             result["terminal_observed_seconds"] = round(duration, 3)
+            if args.appearance_session:
+                result["appearance_session"] = appearance_flow(args, capture, send, observe)
             if args.live_app:
                 live_app_flow(args, capture, send)
                 result["live_calculator_ring3"] = True

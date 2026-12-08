@@ -106,7 +106,12 @@ impl SystemPort for KernelPort {
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
-            KernelShellHost { process_engine: &mut *self.k.procs, net_stack: &mut *self.k.net, live_nic: &mut *self.k.nic }
+            KernelShellHost {
+                process_engine: &mut *self.k.procs,
+                net_stack: &mut *self.k.net,
+                live_nic: &mut *self.k.nic,
+                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
+            }
         };
         self.runtime.execute_line(env, fs, &mut out, &mut host, line);
         ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
@@ -584,6 +589,8 @@ pub(crate) fn run(
         }
     }
     let mut desktop = Desktop::new(Box::new(port));
+    let mut persisted_appearance = crate::appearance::current().appearance;
+    desktop.settings.set_appearance(persisted_appearance);
 
     let mut tablet = pci
         .devices()
@@ -682,6 +689,7 @@ pub(crate) fn run(
 
         let t0 = now();
         desktop.frame(&input);
+        crate::appearance::publish(desktop.settings.appearance());
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
@@ -761,6 +769,13 @@ pub(crate) fn run(
             }
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
+                    let value = desktop.settings.appearance();
+                    if value != persisted_appearance
+                        && diskfs.write_file(disk, crate::appearance::PATH, &crate::appearance::persist(value))
+                    {
+                        persisted_appearance = value;
+                        println!("Orbita OS: appearance saved");
+                    }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {
                         println!("Orbita OS: vfs sync wrote {n} file(s) to disk");

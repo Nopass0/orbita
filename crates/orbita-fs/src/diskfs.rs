@@ -14,6 +14,8 @@
 //!
 //! The on-disk format is versioned: `ORBFS1`.
 
+pub mod manual_packages;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -307,9 +309,20 @@ impl OrbitaDiskFs {
         device: &mut D,
         name: &str,
     ) -> Option<Vec<u8>> {
+        self.read_file_limited(device, name, usize::MAX)
+    }
+
+    /// Read a file only if its recorded size is at most `limit` bytes.
+    /// Oversized files and directories return `None` before reading data sectors.
+    pub fn read_file_limited<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        name: &str,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
         let inode = self.find_inode(name)?;
-        if inode.kind != INODE_KIND_FILE {
-            return None; // directories have no byte content
+        if inode.kind != INODE_KIND_FILE || inode.size as usize > limit {
+            return None;
         }
         let mut out = Vec::new();
         let mut remaining = inode.size as usize;
@@ -821,6 +834,18 @@ mod tests {
                 _ => false,
             }
         }
+    }
+
+    #[test]
+    fn bounded_reads_accept_exact_size_and_reject_larger_or_nonfiles() {
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/config/prefs", b"12345678"));
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/prefs", 8).as_deref(), Some(&b"12345678"[..]));
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/prefs", 7), None);
+        assert_eq!(fs.read_file_limited(&mut disk, "/config", 8), None);
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/missing", 8), None);
     }
 
     #[test]
