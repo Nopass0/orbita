@@ -2,6 +2,7 @@
 #![no_main]
 
 mod appearance_probe;
+mod locale_probe;
 
 use orbita_sdk::println;
 use orbita_sdk::sys::{appearance, fs, net, os, time};
@@ -11,6 +12,11 @@ orbita_sdk::entry! {
         println!("== orbita sysinfo ==");
         println!("{}", os::info());
         println!("boot ms: {}", time::now_ms());
+        if !locale_probe::verify() {
+            println!("language catalog SDK: verification failed");
+            return 1;
+        }
+        println!("language catalog SDK: de-DE UTF-8, missing key and malformed input verified");
         if let Some(current) = appearance::snapshot() {
             println!("appearance SDK: theme={} lang={} revision={}",
                      current.appearance.theme.key(), current.appearance.language.key(), current.revision);
