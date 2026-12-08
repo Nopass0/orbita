@@ -36,12 +36,14 @@ pub struct BootSummary {
 impl BootSummary {
     pub fn from_boot_info(info: &BootInfo) -> Self {
         let stats = info.memory_statistics();
+        let (width, height, stride) = info.framebuffer
+            .map_or((0, 0, 0), |fb| (fb.width, fb.height, fb.stride));
         Self {
             total_memory_bytes: stats.total_bytes,
             usable_memory_bytes: stats.usable_bytes,
-            framebuffer_width: info.framebuffer.width,
-            framebuffer_height: info.framebuffer.height,
-            framebuffer_stride: info.framebuffer.stride,
+            framebuffer_width: width,
+            framebuffer_height: height,
+            framebuffer_stride: stride,
         }
     }
 

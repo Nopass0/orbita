@@ -51,6 +51,7 @@ mod input;
 mod paging_setup;
 mod hosts;
 mod gui;
+mod headless;
 #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
 mod xhci_firmware;
 #[cfg(feature = "live-usb")]
@@ -87,25 +88,26 @@ fn main() -> Status {
     platform::init_early_console();
     platform::log_line("Orbita OS: UEFI entry reached");
 
-    let mut gop = open_graphics_output().unwrap_or_else(|status| {
-        platform::log_line("Orbita OS: GOP unavailable");
-        halt_with_status(status)
+    let mut gop = if cfg!(feature = "headless-server") {
+        platform::log_line("Orbita OS: headless profile skips UEFI GOP");
+        None
+    } else {
+        Some(open_graphics_output().unwrap_or_else(|status| {
+            platform::log_line("Orbita OS: GOP unavailable");
+            halt_with_status(status)
+        }))
+    };
+
+    let framebuffer = gop.as_mut().map(|gop| {
+        select_best_mode(gop);
+        let info = framebuffer_from_gop(gop).unwrap_or_else(|status| {
+            platform::log_line("Orbita OS: framebuffer mode unsupported");
+            halt_with_status(status)
+        });
+        println!("Orbita OS: framebuffer {}x{} stride={} bpp={}",
+            info.width, info.height, info.stride, info.bytes_per_pixel * 8);
+        info
     });
-
-    select_best_mode(&mut gop);
-
-    let framebuffer = framebuffer_from_gop(&mut gop).unwrap_or_else(|status| {
-        platform::log_line("Orbita OS: framebuffer mode unsupported");
-        halt_with_status(status)
-    });
-
-    println!(
-        "Orbita OS: framebuffer {}x{} stride={} bpp={}",
-        framebuffer.width,
-        framebuffer.height,
-        framebuffer.stride,
-        framebuffer.bytes_per_pixel * 8
-    );
 
     // Reserve the native-application load region (matches the orbita-build
     // linker base) BEFORE the heap allocation, so UEFI never hands these
@@ -140,7 +142,10 @@ fn main() -> Status {
     // structure we still need into Orbita-owned data before continuing.
     let memory_map = unsafe { uefi_boot::exit_boot_services(Some(UefiMemoryType::LOADER_DATA)) };
 
-    let mut boot_info = BootInfo::new(PlatformKind::X86_64Uefi, framebuffer);
+    let mut boot_info = match framebuffer {
+        Some(info) => BootInfo::new(PlatformKind::X86_64Uefi, info),
+        None => BootInfo::headless(PlatformKind::X86_64Uefi),
+    };
     for descriptor in memory_map.entries() {
         let region = map_memory_region(descriptor);
         let _ = boot_info.push_memory_region(region);
@@ -157,15 +162,14 @@ fn main() -> Status {
 
 fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
     platform::log_line("Orbita OS: boot services exited");
-    platform::log_line("Orbita OS: GUI desktop build active");
-
     let summary = BootSummary::from_boot_info(&boot_info);
-    let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
-    platform::log_line("Orbita OS: drawing framebuffer scene");
-    // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
-    gui::splash_begin(&mut framebuffer);
-    let _ = &summary;
-    platform::log_line("Orbita OS: framebuffer scene ready");
+    let mut framebuffer = boot_info.framebuffer.map(Framebuffer::new);
+    if let Some(fb) = framebuffer.as_mut() {
+        platform::log_line("Orbita OS: GUI desktop build active");
+        platform::log_line("Orbita OS: drawing framebuffer scene");
+        gui::splash_begin(fb);
+        platform::log_line("Orbita OS: framebuffer scene ready");
+    }
 
     let mut frame_allocator = BootstrapFrameAllocator::new(boot_info.memory_regions());
     let mut sample_frames = Vec::new();
@@ -229,7 +233,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
 
     let pci_inventory = PciInventory::scan();
     let gpu_identity = detect_primary_gpu(&pci_inventory);
-    let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref());
+    let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref(), framebuffer.is_some());
     for line in &pci_inventory_lines {
         platform::log_line(line);
     }
@@ -250,13 +254,15 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
         });
     }
     device_manager.observe_all(&observations);
-    device_manager
-        .monitors
-        .push_firmware(summary.framebuffer_width as u32, summary.framebuffer_height as u32);
-    if let Some(gpu) = gpu_identity.as_deref() {
+    if framebuffer.is_some() {
         device_manager
             .monitors
-            .push_virtual(gpu, summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+            .push_firmware(summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+        if let Some(gpu) = gpu_identity.as_deref() {
+            device_manager
+                .monitors
+                .push_virtual(gpu, summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+        }
     }
     for line in &device_manager.report_lines() {
         platform::log_line(line);
@@ -309,52 +315,54 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     // Stage-D portion 3: socket syscalls need the live stack + an echo
     // service on 127.0.0.1:9090 so SDK `TcpStream` apps have a peer.
     abi::install_net_stack(&mut net_stack);
-    ECHO_LISTENER.store(net_stack.tcp_listen(9090), core::sync::atomic::Ordering::Relaxed);
-    // SAFETY: plain fn pointer, alive for the whole boot.
-    abi::TCP_SERVICE.store(tcp_echo_service as *mut (), core::sync::atomic::Ordering::Relaxed);
-    // Stage-D portion 2: TCP loopback self-test — full software path
-    // (handshake → echo → close) through the real frame/checksum code,
-    // no NIC involved.
-    {
-        let listener = net_stack.tcp_listen(8080);
-        match net_stack.tcp_connect(Ipv4Address::LOCALHOST, 8080) {
-            Some(client) => {
-                net_stack.tcp_pump();
-                match net_stack.tcp_accept(listener) {
-                    Some(server) => {
-                        println!("Orbita OS: tcp loopback connect ok (established)");
-                        let echoed = if net_stack.tcp_send(client, b"orbita-tcp-loopback") {
-                            net_stack.tcp_pump();
-                            let data = net_stack.tcp_take_rx(server);
-                            if data.as_slice() == b"orbita-tcp-loopback"
-                                && net_stack.tcp_send(server, &data)
-                            {
+    if framebuffer.is_some() {
+        ECHO_LISTENER.store(net_stack.tcp_listen(9090), core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: plain fn pointer, alive for the whole boot.
+        abi::TCP_SERVICE.store(tcp_echo_service as *mut (), core::sync::atomic::Ordering::Relaxed);
+        // Stage-D portion 2: TCP loopback self-test — full software path
+        // (handshake → echo → close) through the real frame/checksum code,
+        // no NIC involved.
+        {
+            let listener = net_stack.tcp_listen(8080);
+            match net_stack.tcp_connect(Ipv4Address::LOCALHOST, 8080) {
+                Some(client) => {
+                    net_stack.tcp_pump();
+                    match net_stack.tcp_accept(listener) {
+                        Some(server) => {
+                            println!("Orbita OS: tcp loopback connect ok (established)");
+                            let echoed = if net_stack.tcp_send(client, b"orbita-tcp-loopback") {
                                 net_stack.tcp_pump();
-                                net_stack.tcp_take_rx(client)
+                                let data = net_stack.tcp_take_rx(server);
+                                if data.as_slice() == b"orbita-tcp-loopback"
+                                    && net_stack.tcp_send(server, &data)
+                                {
+                                    net_stack.tcp_pump();
+                                    net_stack.tcp_take_rx(client)
+                                } else {
+                                    Vec::new()
+                                }
                             } else {
                                 Vec::new()
+                            };
+                            if echoed.as_slice() == b"orbita-tcp-loopback" {
+                                println!("Orbita OS: tcp loopback echo ok ({} bytes)", echoed.len());
+                            } else {
+                                println!("Orbita OS: tcp loopback echo FAILED");
                             }
-                        } else {
-                            Vec::new()
-                        };
-                        if echoed.as_slice() == b"orbita-tcp-loopback" {
-                            println!("Orbita OS: tcp loopback echo ok ({} bytes)", echoed.len());
-                        } else {
-                            println!("Orbita OS: tcp loopback echo FAILED");
+                            net_stack.tcp_close(client);
+                            net_stack.tcp_close(server);
+                            net_stack.tcp_pump();
+                            println!(
+                                "Orbita OS: tcp loopback close client={:?} server={:?}",
+                                net_stack.tcp_state(client),
+                                net_stack.tcp_state(server)
+                            );
                         }
-                        net_stack.tcp_close(client);
-                        net_stack.tcp_close(server);
-                        net_stack.tcp_pump();
-                        println!(
-                            "Orbita OS: tcp loopback close client={:?} server={:?}",
-                            net_stack.tcp_state(client),
-                            net_stack.tcp_state(server)
-                        );
+                        None => println!("Orbita OS: tcp loopback connect FAILED (no accept)"),
                     }
-                    None => println!("Orbita OS: tcp loopback connect FAILED (no accept)"),
                 }
+                None => println!("Orbita OS: tcp loopback connect FAILED (no route)"),
             }
-            None => println!("Orbita OS: tcp loopback connect FAILED (no route)"),
         }
     }
     // Stage-A portion 6: kernel/user GDT + TSS (rsp0/IST). Selectors are
@@ -424,10 +432,11 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
 
     let timer_plan = bootstrap_plan();
     abi::set_time_scale(1000 / timer_plan.quantum_hz.max(1) as u64);
+    let renderer_name = if framebuffer.is_some() { "software-framebuffer" } else { "none" };
     let update_os_summary = |cpus: u32| {
         abi::set_os_summary(format!(
-            "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
-            cpus, heap_pages
+            "Orbita OS 0.1.0 x86_64-uefi | renderer={} | cpus={} | heap_pages={}",
+            renderer_name, cpus, heap_pages
         ));
     };
     update_os_summary(started_cpus_at_entry);
@@ -691,11 +700,11 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 1 << 30, // dry-run covers low 1 GiB
             );
             // Stage-A portion 4: switch CR3 to the kernel identity map.
-            let fb = framebuffer.info;
+            let physical_framebuffer = framebuffer.as_ref().map(|fb| (fb.info.base as u64, fb.info.size_bytes as u64));
             let switched = paging_setup::maybe_switch_cr3(
                 &mut frame_allocator,
                 boot_info.memory_regions(),
-                Some((fb.base as u64, fb.size_bytes as u64)),
+                physical_framebuffer,
                 &{
                     // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
                     // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
@@ -790,7 +799,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     if _apps_reserved {
         // The normal mode establishes app paging after opening its persistent
         // volume; live mode must establish it independently or disable apps.
-        let fb = framebuffer.info;
+        let physical_framebuffer = framebuffer.as_ref().map(|fb| (fb.info.base as u64, fb.info.size_bytes as u64));
         let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
         for dev in pci_inventory.devices() {
             for bar in dev.bars.iter().flatten() {
@@ -801,7 +810,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
         }
         if paging_setup::maybe_switch_cr3(
             &mut frame_allocator, boot_info.memory_regions(),
-            Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(),
+            physical_framebuffer, &extra, orbita_conf_default(),
         ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
@@ -875,6 +884,10 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             "sh /etc/demo.sh",
         );
     }
+
+    let Some(mut framebuffer) = framebuffer else {
+        headless::run(&mut net_stack, &mut live_nic);
+    };
 
     console.push_line("Orbita Console ready.");
     console.push_line("Type help to see available commands.");
@@ -1192,22 +1205,17 @@ fn detect_primary_gpu(pci_inventory: &PciInventory) -> Option<String> {
     pci_inventory.primary_gpu().map(|device| device.summary_line())
 }
 
+/// Describe detected devices and the actual boot display handoff, if present.
 fn build_pci_inventory_report(
     pci_inventory: &PciInventory,
     gpu_identity: Option<&str>,
+    has_framebuffer: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push(format!("Orbita OS: {}", pci_inventory.inventory_summary()));
-
-    match gpu_identity {
-        Some(identity) => lines.push(format!(
-            "Orbita OS: gpu summary primary={} framebuffer={}",
-            identity, "UEFI GOP"
-        )),
-        None => lines.push(String::from(
-            "Orbita OS: gpu summary primary=none framebuffer=UEFI GOP",
-        )),
-    }
+    let display = if has_framebuffer { "UEFI GOP" } else { "none" };
+    lines.push(format!("Orbita OS: gpu summary primary={} framebuffer={}",
+        gpu_identity.unwrap_or("none"), display));
 
     for gpu in pci_inventory.gpu_devices() {
         lines.push(format!("  gpu candidate {}", gpu.summary_line()));

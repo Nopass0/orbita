@@ -144,5 +144,59 @@ QEMU остаётся эталоном для сравнения поведен�
 
 `qemu-vm-static-link.py` проверяет две разные роли на отдельной парной
 линии, отсутствие DHCP на ней и обычный профиль в изолированном NAT.
-Это не загрузка без GOP и не тест обмена между приложениями по TCP;
-у них отдельные критерии [#90](https://github.com/Nopass0/orbita/issues/90).
+По умолчанию обе роли используют рабочий стол. Опция `--headless-efi`
+переключает только сервер на отдельную сборку без GOP; клиент остаётся
+графическим. Это проверка загрузки и сетевой конфигурации, не обмена
+между приложениями по TCP ([#90](https://github.com/Nopass0/orbita/issues/90)).
+
+## Эталонный запуск без GOP
+
+Экспериментальный `headless-server` собирает отдельный EFI. Он не ищет
+GOP, не отображает область framebuffer и не запускает рабочий стол.
+Обычная сборка по-прежнему требует настоящий GOP. В headless-профиле
+сохраняются общие шаги загрузки, включая OrbitaFS и виртуальный e1000.
+Это QEMU reference, не собственный гипервизор, и пока не интерактивная
+serial-консоль и не отдельный нативный сервер с SDK TCP. Отладочные
+TCP-слушатели рабочего стола в этом профиле не открываются.
+
+Из корня репозитория соберите два EFI и утилиту одноразового диска.
+Укажите пути установленного QEMU и совместимые образы OVMF:
+
+```bash
+cargo kernel --locked
+cp target/x86_64-orbita-uefi/release/orbita-kernel.efi /tmp/orbita-desktop.efi
+cargo kernel --locked --features headless-server
+cp target/x86_64-orbita-uefi/release/orbita-kernel.efi /tmp/orbita-headless.efi
+cargo build --release --locked -p orbita-build --example vm_link_role_disk
+python3 scripts/qemu-vm-no-gop.py /tmp/orbita-no-gop-proof \
+  "$(command -v qemu-system-x86_64)" "$QEMU_DATA" "$OVMF_CODE" "$OVMF_VARS" \
+  target/release/examples/vm_link_role_disk /tmp/orbita-desktop.efi /tmp/orbita-headless.efi
+```
+
+Выходной каталог должен быть новым. При `-vga none -display none`
+обычный EFI останавливается до выхода из boot services, а headless
+доходит до readiness-маркера, читает гостевой профиль
+`10.77.0.1/24` с диска и не отправляет DHCP Discover. Скрипт не
+подключает физический GPU, накопитель или сеть пользователя; входные
+файлы проверяются по SHA256. Сквозной сетевой сценарий [#90](https://github.com/Nopass0/orbita/issues/90) требует отдельного
+приложения-сервера и приложения-клиента, которых этот тест не подменяет.
+
+
+Для одновременной загрузки обеих ролей на одной изолированной линии
+используйте те же входы, но другой новый выходной каталог:
+
+```bash
+python3 scripts/qemu-vm-static-link.py \
+  --qemu "$(command -v qemu-system-x86_64)" --qemu-data "$QEMU_DATA" \
+  --efi /tmp/orbita-desktop.efi --headless-efi /tmp/orbita-headless.efi \
+  --ovmf-code "$OVMF_CODE" --ovmf-vars "$OVMF_VARS" \
+  --seed target/release/examples/vm_link_role_disk --out /tmp/orbita-pair-proof
+```
+
+Успех записывается в `static-boot-evidence.json` только после остановки
+обоих гостей, финальной проверки их журналов, Ethernet PCAP и хешей
+входов. В отчёте есть роль, MAC, IP, профиль и SHA-256 журналов, а
+`tcp_exercised: false` явно отличает эту проверку от обмена через SDK.
+В том же прогоне остаются контрольная загрузка с DHCP и отказ от
+двусмысленной конфигурации. Без `--headless-efi` проверяются два
+графических гостя, как и раньше.

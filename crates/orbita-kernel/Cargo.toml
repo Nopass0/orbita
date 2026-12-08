@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+headless-server = []
 live-usb = []
 wallpaper-timing = []
 xhci-firmware-probe = ["dep:r-efi"]
