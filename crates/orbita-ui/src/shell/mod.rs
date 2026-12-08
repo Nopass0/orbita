@@ -862,6 +862,8 @@ impl Desktop {
                 settings.wallpaper = match arg {
                     "alpine" => Wallpaper::Alpine,
                     "rainforest" => Wallpaper::Rainforest,
+                    "rice-terraces" => Wallpaper::RiceTerraces,
+                    "pixel-castle" => Wallpaper::PixelCastle,
                     _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
                         (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
                 };

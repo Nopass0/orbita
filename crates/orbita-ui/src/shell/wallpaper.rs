@@ -36,11 +36,15 @@ pub enum Wallpaper {
     Alpine,
     /// PNG «Туманный лес».
     Rainforest,
+    /// Рисованные террасы в сумерках.
+    RiceTerraces,
+    /// Пиксельный замок над рекой.
+    PixelCastle,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 9] = [
+    pub const ALL: [Wallpaper; 11] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -50,6 +54,8 @@ impl Wallpaper {
         Wallpaper::Flat,
         Wallpaper::Alpine,
         Wallpaper::Rainforest,
+        Wallpaper::RiceTerraces,
+        Wallpaper::PixelCastle,
     ];
 
     /// Название для списка выбора.
@@ -64,6 +70,8 @@ impl Wallpaper {
             Wallpaper::Flat => "Без градиента",
             Wallpaper::Alpine => "Альпийское озеро · PNG",
             Wallpaper::Rainforest => "Туманный лес · PNG",
+            Wallpaper::RiceTerraces => "Рисовые террасы · PNG",
+            Wallpaper::PixelCastle => "Пиксельный замок · PNG",
         }
     }
 
@@ -81,9 +89,13 @@ impl Wallpaper {
     pub(crate) fn png(self) -> Option<&'static [u8]> {
         const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
         const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
+        const RICE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rice-terraces.png"));
+        const CASTLE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/pixel-castle.png"));
         match self {
             Self::Alpine => Some(ALPINE),
             Self::Rainforest => Some(RAINFOREST),
+            Self::RiceTerraces => Some(RICE),
+            Self::PixelCastle => Some(CASTLE),
             _ => None,
         }
     }
@@ -191,7 +203,7 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle => {}
     }
     if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
@@ -292,7 +304,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle => mix_palette(None, &[t.surface_base]),
     }
     k | 1
 }
@@ -356,26 +368,30 @@ mod tests {
     fn builtin_pngs_fill_the_cached_background_for_both_renderer_paths() {
         let mut d = Desktop::new(DemoSystem::boxed());
         let input = FrameInput { width: 320, height: 180, scale: 1.0, time: 3.0, ..Default::default() };
-        let mut bg_bgra = [
-            alloc::vec![0; 320 * 180],
-            alloc::vec![0; 320 * 180],
-        ];
+        let mut rendered = Vec::new();
         let mut on_screen = alloc::vec![0; 320 * 180];
         let mut software = SoftRenderer::new(320, 180);
-        for (i, variant) in [Wallpaper::Alpine, Wallpaper::Rainforest].into_iter().enumerate() {
-            assert_eq!(Wallpaper::from_index(7 + i), variant);
+        for (index, variant, dimensions) in [
+            (7, Wallpaper::Alpine, (1280, 720)),
+            (8, Wallpaper::Rainforest, (1280, 720)),
+            (9, Wallpaper::RiceTerraces, (960, 540)),
+            (10, Wallpaper::PixelCastle, (960, 540)),
+        ] {
+            assert_eq!(Wallpaper::from_index(index), variant);
+            assert_eq!(variant.index(), index);
             d.settings.wallpaper = variant;
             {
                 let frame = d.frame(&input);
                 let photo = frame.bitmap_background.as_ref().unwrap();
-                assert_eq!(photo.dimensions(), (1280, 720));
+                assert_eq!(photo.dimensions(), dimensions);
                 assert_eq!(frame.batches[0].start, 0);
                 assert_eq!(frame.batches[0].end, 0);
             }
             let frame = d.ui.p.frame();
             let atlas = &d.ui.p.fonts.atlas;
-            rasterize_range(frame, atlas, 0, 0, &mut bg_bgra[i], 320, 180);
-            assert!(bg_bgra[i].windows(2).filter(|p| p[0] != p[1]).count() > 1000);
+            let mut bg_bgra = alloc::vec![0; 320 * 180];
+            rasterize_range(frame, atlas, 0, 0, &mut bg_bgra, 320, 180);
+            assert!(bg_bgra.windows(2).filter(|p| p[0] != p[1]).count() > 1000);
             let static_only = crate::gfx::Frame {
                 width: frame.width,
                 height: frame.height,
@@ -385,11 +401,12 @@ mod tests {
                 ..Default::default()
             };
             software.render(&static_only, atlas, &mut on_screen, 320);
-            assert_eq!(bg_bgra[i], on_screen, "both renderers receive the same static image");
+            assert_eq!(bg_bgra, on_screen, "both renderers receive the same static image");
+            assert!(rendered.iter().all(|previous| previous != &bg_bgra));
+            rendered.push(bg_bgra);
             let photo = frame.bitmap_background.as_ref().unwrap().clone();
             assert!(Arc::ptr_eq(&photo, d.frame(&input).bitmap_background.as_ref().unwrap()));
         }
-        assert_ne!(bg_bgra[0], bg_bgra[1]);
         d.settings.wallpaper = Wallpaper::WallA;
         assert!(d.frame(&input).bitmap_background.is_none());
     }

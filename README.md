@@ -33,6 +33,14 @@
 <td><strong>Альпийское озеро</strong></td>
 <td><strong>Лесная река</strong></td>
 </tr>
+<tr>
+<td><img src="docs/media/qemu-wallpaper-rice-terraces.webp" alt="Рисовые террасы в Orbita" width="100%"></td>
+<td><img src="docs/media/qemu-wallpaper-pixel-castle.webp" alt="Пиксельный замок в Orbita" width="100%"></td>
+</tr>
+<tr>
+<td><strong>Рисовые террасы</strong></td>
+<td><strong>Пиксельный замок</strong></td>
+</tr>
 </table>
 
 [Живая миниатюра окна в доке](docs/screenshots.md#11-док) ·

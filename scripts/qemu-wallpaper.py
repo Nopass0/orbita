@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select both built-in Orbita photos in a fresh QEMU guest and compare GOP pixels."""
+"""Select all four built-in Orbita PNG wallpapers in a fresh QEMU guest and compare GOP pixels."""
 
 import argparse
 import json
@@ -66,7 +66,8 @@ def main():
             wait_for_gui_cycles(args.serial, count=1)
 
         result = {}
-        for number, name in [(7, "alpine"), (8, "rainforest")]:
+        for number, name in [(7, "alpine"), (8, "rainforest"),
+                             (9, "rice-terraces"), (10, "pixel-castle")]:
             step("ctrl", "alt", "t")
             type_console_text(f"wallpaper {number}", send)
             wait_for_gui_cycles(args.serial, count=1)
