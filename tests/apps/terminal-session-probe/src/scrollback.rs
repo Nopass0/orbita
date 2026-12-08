@@ -1,6 +1,6 @@
 //! Bounded plain-text scrollback. This is not an ANSI/VT interpreter.
 
-use crate::output::Decoder;
+use crate::control::TextFilter;
 use std::collections::VecDeque;
 
 const HARD_LINES: usize = 4096;
@@ -26,7 +26,7 @@ pub struct Scrollback {
     at: usize,
     lines_cap: usize,
     line_bytes_cap: usize,
-    decoder: Decoder,
+    filter: TextFilter,
 }
 
 impl Scrollback {
@@ -43,23 +43,23 @@ impl Scrollback {
             at: 0,
             lines_cap: lines,
             line_bytes_cap: bytes,
-            decoder: Decoder::default(),
+            filter: TextFilter::default(),
         })
     }
 
     /// Feed one arbitrary byte chunk; preserve incomplete UTF-8 for the next.
-    /// Ignores control characters other than LF, CR, BS and HT; callers
-    /// must strip ANSI sequences before using it for VT device output.
+    /// Strips supported 7-bit CSI and control strings without interpreting
+    /// their payload. Plain LF, CR, BS and HT retain their normal meaning.
     pub fn push(&mut self, bytes: &[u8]) {
-        let mut decoder = core::mem::take(&mut self.decoder);
-        decoder.push(bytes, |c| self.character(c));
-        self.decoder = decoder;
+        let mut filter = core::mem::take(&mut self.filter);
+        filter.push(bytes, |c| self.character(c));
+        self.filter = filter;
     }
 
     /// Flush any partial UTF-8 at end of stream without committing the live row.
     pub fn finish(&mut self) {
-        let mut decoder = core::mem::take(&mut self.decoder);
-        decoder.finish(|c| self.character(c));
+        let mut filter = core::mem::take(&mut self.filter);
+        filter.finish(|c| self.character(c));
     }
 
     /// Borrow completed rows from oldest to newest.
