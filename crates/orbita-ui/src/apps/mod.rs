@@ -75,6 +75,21 @@ impl AppKind {
         }
     }
 
+    /// Shell caption for a built-in application in the selected language.
+    pub fn title_in(self, language: orbita_abi::appearance::Language) -> &'static str {
+        use orbita_abi::appearance::Language;
+        if language == Language::Russian { return self.title(); }
+        match self {
+            Self::About => "Orbita",
+            Self::Files => "Files",
+            Self::Terminal => "Terminal",
+            Self::Editor => "Editor",
+            Self::Monitor => "Monitor",
+            Self::Settings => "Settings",
+            Self::Calculator => "Calculator",
+        }
+    }
+
     /// Белый глиф на иконке.
     pub fn glyph(self) -> Icon {
         match self {
@@ -268,10 +283,15 @@ impl App {
 
     /// Заголовок окна.
     pub fn title(&self) -> String {
+        self.title_in(orbita_abi::appearance::Language::Russian)
+    }
+
+    /// Localize static captions while preserving the terminal path or document title.
+    pub fn title_in(&self, language: orbita_abi::appearance::Language) -> String {
         match self {
             App::Terminal(t) => t.title(),
-            App::Editor(e) => e.title(),
-            _ => String::from(self.kind().title()),
+            App::Editor(e) => e.title_in(language),
+            _ => String::from(self.kind().title_in(language)),
         }
     }
 

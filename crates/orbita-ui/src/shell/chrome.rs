@@ -214,15 +214,17 @@ pub fn topbar(d: &mut Desktop) {
 
     // Имя активного приложения (полужирное) и меню.
     let fi = d.focused_index();
-    let app_name = fi.map(|i| String::from(d.windows[i].app.kind().title())).unwrap_or_else(|| String::from("Рабочий стол"));
+    let language = d.settings.language;
+    let app_name = fi.map(|i| d.windows[i].app.kind().title_in(language))
+        .unwrap_or_else(|| language.text("Рабочий стол", "Desktop"));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
-    let w = d.ui.p.measure(&st_app, &app_name) + 20.0;
+    let w = d.ui.p.measure(&st_app, app_name) + 20.0;
     let r = Rect::new(x, cy, w, 30.0);
     chip(d, id("tb-app"), r, false);
-    d.ui.p.text_in(r, &st_app, &app_name, t.ink, 0.5);
+    d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
     let menus = fi.map(|i| d.windows[i].app.menus());
-    let menu_names = ["Файл", "Правка", "Вид"];
+    let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
     for (mi, name) in menu_names.iter().enumerate() {
         let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
         let r = Rect::new(x, cy, w, 30.0);
@@ -384,6 +386,22 @@ struct LaunchEntry {
     style: u8,
 }
 
+impl LaunchEntry {
+    /// Localize a launcher shortcut without changing its stable destination.
+    fn localized(&self, language: orbita_abi::appearance::Language) -> &'static str {
+        let english = match self.arg {
+            Some("/home/user/Изображения") => "Photos",
+            Some("/home/user/Загрузки") => "Archives",
+            Some("network") => "Network",
+            Some("display") => "Display",
+            Some("appearance") => "Appearance",
+            Some("security") => "Security",
+            _ => self.kind.title_in(orbita_abi::appearance::Language::English),
+        };
+        language.text(self.title, english)
+    }
+}
+
 const LAUNCH: [LaunchEntry; 13] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
@@ -446,7 +464,9 @@ pub fn launcher(d: &mut Desktop) {
     d.ui.p.stroke_rect(sr, radius::PILL, 1.0, t.stroke_subtle);
     let mut search = core::mem::take(&mut d.launcher.search);
     d.ui.focus = Some(sid);
-    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search, "Поиск приложений и файлов", Some(Icon::ISearch));
+    let language = d.settings.language;
+    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search,
+                              language.text("Поиск приложений и файлов", "Search apps and files"), Some(Icon::ISearch));
     let q = search.text.to_lowercase();
     d.launcher.search = search;
 
@@ -460,7 +480,9 @@ pub fn launcher(d: &mut Desktop) {
     let mut shown = 0usize;
     let mut first: Option<(AppKind, Option<&'static str>)> = None;
     for (i, e) in LAUNCH.iter().enumerate() {
-        if !q.is_empty() && !e.title.to_lowercase().contains(&q) {
+        let title = e.localized(language);
+        if !q.is_empty() && !title.to_lowercase().contains(&q)
+            && !e.title.to_lowercase().contains(&q) && !e.kind.key().contains(&q) {
             continue;
         }
         if first.is_none() {
@@ -482,7 +504,7 @@ pub fn launcher(d: &mut Desktop) {
         let ir = Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0);
         launch_icon(d, e, ir);
         let lr = Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0);
-        d.ui.p.text_in(lr, &text::LABEL_SM, e.title, t.ink, 0.5);
+        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, 0.5);
         d.ui.p.pop_transform();
         if r.clicked {
             launched = Some((e.kind, e.arg));
@@ -493,7 +515,7 @@ pub fn launcher(d: &mut Desktop) {
     }
     if shown == 0 {
         let r = Rect::new(0.0, gy + 40.0, screen.w, 24.0);
-        d.ui.p.text_in(r, &text::BODY_LG, "Ничего не найдено", t.ink_muted, 0.5);
+        d.ui.p.text_in(r, &text::BODY_LG, language.text("Ничего не найдено", "No results"), t.ink_muted, 0.5);
     }
     if resp.clicked {
         launched = first;

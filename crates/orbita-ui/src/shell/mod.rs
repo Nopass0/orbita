@@ -23,6 +23,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use orbita_abi::appearance::{Appearance, Language, Theme};
+
 use crate::anim::Ease;
 use crate::apps::{App, AppCx, AppKind, Request};
 use crate::color::Color;
@@ -56,6 +58,8 @@ pub const WINDOW_BAR_H: f32 = 46.0;
 pub struct Settings {
     /// Тема.
     pub mode: ThemeMode,
+    /// Предпочтительный язык пользовательского интерфейса.
+    pub language: Language,
     /// Акцентный цвет.
     pub accent: AccentChoice,
     /// Обои.
@@ -78,6 +82,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             mode: ThemeMode::Dark,
+            language: Language::Russian,
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),
@@ -87,6 +92,20 @@ impl Default for Settings {
             volume: 0.62,
             wifi: true,
         }
+    }
+}
+
+impl Settings {
+    /// Return a coherent copy of theme and language without other settings.
+    pub fn appearance(&self) -> Appearance {
+        let theme = if self.mode == ThemeMode::Light { Theme::Light } else { Theme::Dark };
+        Appearance { theme, language: self.language }
+    }
+
+    /// Apply only theme and language, keeping wallpaper, focus and other settings.
+    pub fn set_appearance(&mut self, value: Appearance) {
+        self.mode = if value.theme == Theme::Light { ThemeMode::Light } else { ThemeMode::Dark };
+        self.language = value.language;
     }
 }
 
@@ -662,7 +681,7 @@ impl Desktop {
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
-        let title = self.windows[idx].app.title();
+        let title = self.windows[idx].app.title_in(self.settings.language);
         let kind = self.windows[idx].app.kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
@@ -828,6 +847,16 @@ impl Desktop {
                     }
                 };
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
+            }
+            "lang" => {
+                if !arg.is_empty() {
+                    if let Some(language) = Language::from_key(arg).filter(|_| parts.next().is_none()) {
+                        settings.language = language;
+                    } else {
+                        return Some(alloc::vec![String::from("lang [ru|en]")]);
+                    }
+                }
+                format!("language: {}", settings.language.key())
             }
             "wallpaper" => {
                 settings.wallpaper = match arg {

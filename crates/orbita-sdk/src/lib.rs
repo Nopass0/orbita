@@ -33,6 +33,7 @@
 extern crate alloc;
 
 pub mod abi;
+pub mod localization;
 pub mod sys;
 
 /// Entry-point generator: wraps `fn main() -> i32` in the C-ABI
