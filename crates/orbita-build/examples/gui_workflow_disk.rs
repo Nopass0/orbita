@@ -64,6 +64,13 @@ fn main() {
             assert_eq!(actual, "аxorbita-workflow\r\n".as_bytes());
             println!("Verified Cyrillic and Latin bytes in the same editor window");
         }
+        "verify-keyboard-menu" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxаorbita-workflow\r\n".as_bytes());
+            println!("Verified keyboard and mouse layout selection without lost editor input");
+        }
         "verify-manual-installed" | "verify-manual-removed" | "verify-manual-reboot" => {
             use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
             let mut image = Image(File::open(path).unwrap());
