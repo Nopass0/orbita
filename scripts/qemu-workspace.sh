@@ -32,7 +32,7 @@ limit=240
 if [[ "${ORBITA_GUI_LAYOUT:-0}" == 1 ]]; then
   args+=(--workspace-keyboard-layout)
   keyboard+=(-device virtio-tablet-pci -fw_cfg opt/ovmf/XResolution,string=1920 -fw_cfg opt/ovmf/YResolution,string=1080)
-  limit=420
+  limit=620
 fi
 if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
