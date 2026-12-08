@@ -58,11 +58,17 @@ pub(crate) fn seed_system_layout<D: orbita_fs::diskfs::SectorDevice>(
 /// Trees that are user-writable and synced RAM -> disk.
 pub(crate) const SYNCED_TREES: &[&str] = &["/etc", "/home", "/var", "/root"];
 
-/// Keep disk-owned package bytes out of RAM mirroring in both directions.
+/// Private disk record for the built-in keyboard layout. Its bytes are read
+/// only by the desktop's bounded configuration path.
+pub(crate) const KEYBOARD_LAYOUT_PATH: &str = "/etc/orbita-keyboard-layout.dat";
+
+/// Keep disk-owned package bytes and desktop settings out of RAM mirroring.
 fn generic_sync_path(path: &str) -> bool {
     path != manual_packages::DIRECTORY
         && path != "/var/lib/orbita/pkg/installed.txt"
         && path != "/apps"
+        && path != crate::appearance::PATH
+        && path != KEYBOARD_LAYOUT_PATH
 }
 
 /// Recursively collects files under `path` on the persistent volume.
@@ -76,8 +82,6 @@ pub(crate) fn collect_disk_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for name in entries {
         let child = format!("{}/{}", base, name);
-        // Appearance has a dedicated, eight-byte bounded reader.
-        if child == crate::appearance::PATH { continue; }
         if !generic_sync_path(&child) { continue; }
         if fs.is_dir(&child) {
             collect_disk_files(fs, disk, &child, out);
@@ -118,8 +122,6 @@ pub(crate) fn collect_ram_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for entry in listing.entries {
         let child = format!("{}/{}", base, entry.name);
-        // Never mirror the system-owned record back from the shell volume.
-        if child == crate::appearance::PATH { continue; }
         if !generic_sync_path(&child) { continue; }
         if let Ok(bytes) = ram.read_file_path(child.as_str()) {
             out.push((child.clone(), bytes));

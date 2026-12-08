@@ -452,6 +452,7 @@ impl Desktop {
             self.focus(r);
         }
         self.ui.begin(input);
+        self.ui.route_popup_keyboard();
         let screen = self.ui.screen();
 
         if !self.welcomed {
