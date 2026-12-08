@@ -414,11 +414,12 @@ def live_app_flow(args, capture, send):
         wait_for_gui_cycles(args.serial)
         send("ret")
 
-    def verify(marker, status):
+    def verify(marker, status, after=0):
         start = time.monotonic()
         while time.monotonic() - start < 30:
-            log = args.serial.read_text(errors="replace")
-            if "PANIC:" in log or "Exception Type" in log:
+            log = args.serial.read_bytes()[after:].decode(errors="replace")
+            if ("PANIC:" in log or "Orbita OS panic" in log or
+                    "Exception Type" in log):
                 raise RuntimeError("guest stopped during the live native application test")
             if marker in log and status in log:
                 return
@@ -433,7 +434,59 @@ def live_app_flow(args, capture, send):
     verify("[app] signed filesystem count smoke passed", "app hello exited with code 0")
     wait_for_gui_cycles(args.serial)
     capture("live-native-files")
+
+    if args.live_package_lifecycle:
+        command("pkg remove calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-removed")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        wait_for_gui_cycles(args.serial, count=2)
+        removed = args.serial.read_bytes()[before:].decode(errors="replace")
+        assert "app calculator exited with code 0" not in removed
+        capture("live-package-absent")
+
+        command("pkg install calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-volatile")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        verify("[app] calculator smoke:", "app calculator exited with code 0", before)
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-restored")
     return True
+
+
+
+def terminal_package_flow(args, capture, send):
+    """Launch the actual packaged native text model from the guest shell."""
+    def command(line, label):
+        def ready():
+            wait_for_gui_cycles(args.serial, count=1)
+
+        ready()
+        type_console_text(line, send, after_key=ready)
+        capture(f"native-terminal-{label}-typed")
+        send("ret")
+
+    name = "terminal-session-probe"
+    marker = "[app] terminal session probe: split UTF-8, bounded scrollback and CR updates verified"
+    before = len(args.serial.read_bytes())
+    command(f"pkg install {name}", "install")
+    wait_for_gui_cycles(args.serial, count=2)
+    capture("native-terminal-installed")
+    command(f"run {name}", "launch")
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        view = args.serial.read_bytes()[before:].decode(errors="replace")
+        if "PANIC:" in view or "Exception Type" in view:
+            raise RuntimeError("guest failed while launching the native terminal probe")
+        if marker in view and f"app {name} exited with code 0" in view:
+            capture("native-terminal-session-probe")
+            return True
+        time.sleep(.25)
+    capture("native-terminal-failure")
+    raise TimeoutError("native terminal package did not emit the exact success marker")
 
 
 def main():
@@ -454,9 +507,14 @@ def main():
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
+    parser.add_argument("--live-package-lifecycle", action="store_true",
+                        help="also remove, verify absence and reinstall the calculator in RAM")
+    parser.add_argument("--terminal-package", action="store_true", help="install and run the native terminal text probe")
     args = parser.parse_args()
-    if (args.live_app or args.appearance_session) and not args.capture_terminal:
-        parser.error("--live-app and --appearance-session require --capture-terminal")
+    if args.live_package_lifecycle and not args.live_app:
+        parser.error("--live-package-lifecycle requires --live-app")
+    if (args.terminal_package or args.live_app or args.appearance_session) and not args.capture_terminal:
+        parser.error("terminal, live app and appearance checks require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
     if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
@@ -542,6 +600,8 @@ def main():
                 live_app_flow(args, capture, send)
                 result["live_calculator_ring3"] = True
                 result["live_signed_fs_ring3"] = True
+            if args.terminal_package:
+                result["native_terminal_package"] = terminal_package_flow(args, capture, send)
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:

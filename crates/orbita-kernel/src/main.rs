@@ -1041,6 +1041,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                     &mut process_engine,
                     &mut net_stack,
                     &mut live_nic,
+                    persistent_fs.as_mut().map(|(fs, disk, _)| (fs, disk)),
                     &shell_runtime,
                     &mut shell_env,
                     &mut app_launch,

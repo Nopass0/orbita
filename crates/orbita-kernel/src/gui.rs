@@ -106,7 +106,12 @@ impl SystemPort for KernelPort {
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
-            KernelShellHost { process_engine: &mut *self.k.procs, net_stack: &mut *self.k.net, live_nic: &mut *self.k.nic }
+            KernelShellHost {
+                process_engine: &mut *self.k.procs,
+                net_stack: &mut *self.k.net,
+                live_nic: &mut *self.k.nic,
+                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
+            }
         };
         self.runtime.execute_line(env, fs, &mut out, &mut host, line);
         ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
