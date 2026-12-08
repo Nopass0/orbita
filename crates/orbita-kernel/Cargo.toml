@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []
 xhci-firmware-probe = ["dep:r-efi"]

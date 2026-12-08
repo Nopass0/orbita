@@ -48,7 +48,7 @@ expected = [
 for marker in expected:
     assert log.count(marker) == 1, (marker, log[-5000:])
 assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected)
-assert "PANIC:" not in log
+assert not any(fault in log for fault in ("PANIC:", "Orbita OS panic", "Exception Type"))
 # The same packages are briefly exercised before entering ring 3. Only
 # accept the feature messages between the real ring-3 start and exit.
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
@@ -69,6 +69,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk string: C locale collation and length-only transform",
                "[app] c-sdk string: in-place tokenization and sequence reset",
                "[app] c-sdk stdlib: seeded deterministic rand and default reset",
+               "[app] c-sdk string: bounded delimiter copy and untouched tail",
                "[app] c-sdk string: owned duplication, ENOMEM and heap recovery",
                "[app] c-sdk time: UTC calendar and wide difference",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
@@ -98,6 +99,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk string: C locale collation and length-only transform",
                "[app] cpp-sdk string: in-place tokenization and sequence reset",
                "[app] cpp-sdk stdlib: seeded deterministic rand and default reset",
+               "[app] cpp-sdk string: bounded delimiter copy and untouched tail",
                "[app] cpp-sdk string: owned duplication, ENOMEM and heap recovery",
                "[app] cpp-sdk time: UTC calendar and wide difference",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
@@ -113,6 +115,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "autorun3 cpp-hello exit=27 ring3"):
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
+print("Verified C and C++ bounded delimiter copy and untouched tail in ring 3")
 print("Verified C and C++ owned duplication, ENOMEM and heap recovery in ring 3")
 print("Verified C and C++ restartable ASCII conversion in ring 3")
 print("Verified C and C++ restartable ASCII strings in ring 3")

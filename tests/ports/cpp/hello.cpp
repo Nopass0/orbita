@@ -19,6 +19,7 @@
 #include "../stdio-write-probe.h"
 #include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
+#include "../memccpy-probe.h"
 #include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
@@ -113,6 +114,11 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
+    static const char delimiter_ok[] = "cpp-sdk string: bounded delimiter copy and untouched tail";
+    errno = EDOM;
+    if (!orb_memccpy_probe() || errno != EDOM ||
+        orb_stdout_ascii(delimiter_ok, sizeof delimiter_ok - 1) != 0) return 90;
 
     static const char owned_ok[] = "cpp-sdk string: owned duplication, ENOMEM and heap recovery";
     if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;

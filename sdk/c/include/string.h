@@ -9,6 +9,10 @@ extern "C" {
 
 /* Copy count bytes between valid, non-overlapping ranges; return dst. */
 void *memcpy(void *dst, const void *src, size_t count);
+/* Copy at most count bytes through the first (unsigned char)value,
+ * including that byte. Return the next destination byte on a match
+ * or NULL otherwise. Source and destination ranges must not overlap. */
+void *memccpy(void *dst, const void *src, int value, size_t count);
 /* Copy count bytes between valid ranges, including overlap; return dst. */
 void *memmove(void *dst, const void *src, size_t count);
 /* Fill count writable bytes with (unsigned char)value; return dst. */

@@ -205,7 +205,8 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
             let size = 35.0;
             draw_app_icon(&mut d.ui, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
         }
-        let label = if w.minimized { format!("↘ {}", w.app.title()) } else { w.app.title() };
+        let title = w.app.title_in(d.settings.language);
+        let label = if w.minimized { format!("↘ {title}") } else { title };
         let label_rect = Rect::new(card.x + 5.0, image.bottom() + 1.0, card.w - 10.0, 24.0);
         d.ui.push_clip(label_rect, 0.0);
         d.ui.p.text_in(label_rect, &text::LABEL_SM, &label, t.ink, 0.5);
@@ -268,7 +269,7 @@ pub(super) fn draw(d: &mut Desktop) {
             d.ui.cursor = CursorKind::Hand;
             if running == 0 {
                 d.dock.hover = None;
-                d.ui.show_tooltip(kind.title(), ic);
+                d.ui.show_tooltip(kind.title_in(d.settings.language), ic);
             } else if d.dock.hover != Some(kind) {
                 d.dock.hover = Some(kind);
                 d.dock.hover_since = d.ui.now;

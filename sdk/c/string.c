@@ -12,6 +12,18 @@ void *memcpy(void *dst, const void *src, size_t count) {
     return dst;
 }
 
+void *memccpy(void *dst, const void *src, int value, size_t count) {
+    unsigned char *to = dst;
+    const unsigned char *from = src;
+    const unsigned char delimiter = (unsigned char)value;
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned char byte = from[i];
+        to[i] = byte;
+        if (byte == delimiter) return to + i + 1;
+    }
+    return NULL;
+}
+
 void *memmove(void *dst, const void *src, size_t count) {
     unsigned char *to = dst;
     const unsigned char *from = src;

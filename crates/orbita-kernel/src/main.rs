@@ -40,6 +40,7 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod appearance;
 mod boot;
 mod console;
 mod config;
@@ -702,6 +703,11 @@ fn kernel_main(
                 Ok(Some(role)) => println!("Orbita OS: VM link role={} inactive: requires one active NIC before DHCP", role.key()),
                 Ok(None) => {}
                 Err(error) => println!("Orbita OS: VM link ignored: {error:?}"),
+            }
+            if let Some(value) = diskfs.read_file_limited(&mut disk, appearance::PATH, appearance::FILE_SIZE)
+                .and_then(|bytes| appearance::restore(&bytes))
+            {
+                appearance::publish(value);
             }
             // Stage-A: prove the frame supply + mapper end-to-end (no CR3 switch).
             paging_setup::maybe_run_dry_run(
