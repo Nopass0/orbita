@@ -209,6 +209,7 @@ jobs:
           check "dhcp bound ok"
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
+          check "language catalog SDK: de-DE UTF-8, missing key and malformed input verified"
           check "autorun3 calculator exit=0 ring3"
           check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
           awk '
