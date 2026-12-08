@@ -60,6 +60,8 @@ pub struct Settings {
     pub mode: ThemeMode,
     /// Предпочтительный язык пользовательского интерфейса.
     pub language: Language,
+    /// Active keyboard layout, independent of interface language.
+    pub keyboard_layout: crate::input::layout_shortcut::KeyboardLayout,
     /// Акцентный цвет.
     pub accent: AccentChoice,
     /// Обои.
@@ -83,6 +85,7 @@ impl Default for Settings {
         Settings {
             mode: ThemeMode::Dark,
             language: Language::Russian,
+            keyboard_layout: crate::input::layout_shortcut::KeyboardLayout::default(),
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),

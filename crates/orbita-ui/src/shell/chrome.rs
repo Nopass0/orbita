@@ -308,6 +308,18 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.icon(icon, r.center_box(18.0, 18.0), c);
         rx = r.x - 2.0;
     }
+    // The language of the shell is not the keyboard layout.
+    let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
+    let layout = chip(d, id("tb-input-layout"), layout_rect, false);
+    if layout.clicked {
+        d.settings.keyboard_layout = d.settings.keyboard_layout.next();
+    }
+    if layout.hovered {
+        d.ui.cursor = CursorKind::Hand;
+    }
+    d.ui.p.text_in(layout_rect, &text::LABEL_MD, d.settings.keyboard_layout.label(), t.ink, 0.5);
+    rx = layout_rect.x - 2.0;
+
     // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
     if d.settings.show_fps {
         let s = format!("{:>4.0} обн/с", d.stats.fps);
