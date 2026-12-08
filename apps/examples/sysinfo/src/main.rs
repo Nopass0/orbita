@@ -1,14 +1,25 @@
 #![no_std]
 #![no_main]
 
+mod appearance_probe;
+
 use orbita_sdk::println;
-use orbita_sdk::sys::{fs, net, os, time};
+use orbita_sdk::sys::{appearance, fs, net, os, time};
 
 orbita_sdk::entry! {
     fn main() -> i32 {
         println!("== orbita sysinfo ==");
         println!("{}", os::info());
         println!("boot ms: {}", time::now_ms());
+        if let Some(current) = appearance::snapshot() {
+            println!("appearance SDK: theme={} lang={} revision={}",
+                     current.appearance.theme.key(), current.appearance.language.key(), current.revision);
+            if !appearance_probe::verify(current) {
+                println!("appearance SDK override: mismatched system or local preference");
+                return 1;
+            }
+            println!("appearance SDK override: independent, inherited and reset correctly");
+        }
         for interface in net::interfaces() {
             println!("net: {}", interface.summary);
         }

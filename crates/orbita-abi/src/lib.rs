@@ -26,6 +26,8 @@
 /// compiled-in version differs from the kernel's.
 pub const ABI_VERSION: u32 = 1;
 
+pub mod appearance;
+
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
 pub struct AbiStr {
@@ -209,6 +211,9 @@ pub mod nr {
     /// Return the absolute cursor of owned write token a1 or a negated status.
     /// Reserved a2/a3/a4 must be zero; the operation never seeks.
     pub const FS_FD_WRITE_POSITION: u64 = 39;
+    /// Read-only appearance snapshot; all four request arguments must be zero.
+    /// Returns an `appearance::Snapshot` encoded as one tagged register.
+    pub const APPEARANCE_SNAPSHOT: u64 = 40;
     /// Exact capability response; absent on Live USB.
     pub const FS_FD_APPEND_CREATE_V1: u64 = 0x4f52_4246_4300_0001;
     /// Exact feature response for read-only session-local descriptors.

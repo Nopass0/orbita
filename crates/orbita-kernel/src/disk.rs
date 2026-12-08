@@ -69,6 +69,8 @@ pub(crate) fn collect_disk_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for name in entries {
         let child = format!("{}/{}", base, name);
+        // Appearance has a dedicated, eight-byte bounded reader.
+        if child == crate::appearance::PATH { continue; }
         if fs.is_dir(&child) {
             collect_disk_files(fs, disk, &child, out);
         } else if let Some(bytes) = fs.read_file(disk, &child) {
@@ -108,6 +110,8 @@ pub(crate) fn collect_ram_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for entry in listing.entries {
         let child = format!("{}/{}", base, entry.name);
+        // Never mirror the system-owned record back from the shell volume.
+        if child == crate::appearance::PATH { continue; }
         if let Ok(bytes) = ram.read_file_path(child.as_str()) {
             out.push((child.clone(), bytes));
         }
