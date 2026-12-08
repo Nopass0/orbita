@@ -17,6 +17,13 @@ void *memset(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+/* Allocate independent, writable NUL-terminated copies, released by free.
+ * strdup reads a readable terminated string; strndup reads no more than
+ * limit bytes (stops at NUL earlier). A zero limit reads nothing and
+ * still allocates the empty string. On allocation failure return NULL
+ * with ENOMEM. Successful calls leave errno unchanged. */
+char *strdup(const char *source);
+char *strndup(const char *source, size_t limit);
 
 /* Copy src including its NUL. dst must hold strlen(src) + 1 bytes. */
 char *strcpy(char *dst, const char *src);
