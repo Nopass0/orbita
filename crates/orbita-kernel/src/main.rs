@@ -1061,6 +1061,7 @@ fn kernel_main(
                     &mut process_engine,
                     &mut net_stack,
                     &mut live_nic,
+                    persistent_fs.as_mut().map(|(fs, disk, _)| (fs, disk)),
                     &shell_runtime,
                     &mut shell_env,
                     &mut app_launch,
