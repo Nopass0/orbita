@@ -10,7 +10,7 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   string_flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
 "$cc" "${string_flags[@]}" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
-  -Dmemcpy=orb_test_memcpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
+  -Dmemcpy=orb_test_memcpy -Dmemccpy=orb_test_memccpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
   -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen \
   -Dmemchr=orb_test_memchr -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
@@ -20,6 +20,10 @@ fi
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/memccpy-host.c" "$out/string.o" -o "$out/check-memccpy"
+"$out/check-memccpy"
 
 # Run in the same existing host CI gate; names do not interpose host libc.
 flags=()
@@ -145,3 +149,11 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
 "$out/check-time"
+
+# Compare owned C strings without interposing on the host allocator.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dstrdup=orb_host_strdup -Dstrndup=orb_host_strndup \
+  -Dmalloc=orb_host_alloc -c "$root/sdk/c/string_alloc.c" -o "$out/string-alloc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/string-alloc-host.c" "$out/string-alloc.o" -o "$out/check-owned-strings"
+"$out/check-owned-strings"

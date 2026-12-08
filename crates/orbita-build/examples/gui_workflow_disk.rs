@@ -35,7 +35,7 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        "seed" => {
+        "seed" | "seed-appearance" => {
             let mut image = Image(
                 OpenOptions::new()
                     .read(true)
@@ -47,8 +47,14 @@ fn main() {
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
-            assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            if action == "seed-appearance" {
+                // Stored fixture intentionally exceeds the eight-byte record;
+                // the app must see the default, not a shell-visible shadow.
+                assert!(fs.write_file(&mut image, "/etc/orbita-appearance.dat", &[0x41; 4096]));
+            } else {
+                assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
+                assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            }
             image.0.sync_all().unwrap();
         }
         "verify-calculator" => {

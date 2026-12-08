@@ -9,6 +9,10 @@ extern "C" {
 
 /* Copy count bytes between valid, non-overlapping ranges; return dst. */
 void *memcpy(void *dst, const void *src, size_t count);
+/* Copy at most count bytes through the first (unsigned char)value,
+ * including that byte. Return the next destination byte on a match
+ * or NULL otherwise. Source and destination ranges must not overlap. */
+void *memccpy(void *dst, const void *src, int value, size_t count);
 /* Copy count bytes between valid ranges, including overlap; return dst. */
 void *memmove(void *dst, const void *src, size_t count);
 /* Fill count writable bytes with (unsigned char)value; return dst. */
@@ -17,6 +21,13 @@ void *memset(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+/* Allocate independent, writable NUL-terminated copies, released by free.
+ * strdup reads a readable terminated string; strndup reads no more than
+ * limit bytes (stops at NUL earlier). A zero limit reads nothing and
+ * still allocates the empty string. On allocation failure return NULL
+ * with ENOMEM. Successful calls leave errno unchanged. */
+char *strdup(const char *source);
+char *strndup(const char *source, size_t limit);
 
 /* Copy src including its NUL. dst must hold strlen(src) + 1 bytes. */
 char *strcpy(char *dst, const char *src);

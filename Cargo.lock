@@ -335,6 +335,7 @@ dependencies = [
  "hashbrown",
  "libm",
  "miniz_oxide 0.8.9",
+ "orbita-abi",
  "orbita-calc",
  "orbita-fs",
  "orbita-shell",

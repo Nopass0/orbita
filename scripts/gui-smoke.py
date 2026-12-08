@@ -208,6 +208,47 @@ def type_console_text(value, send, after_key=None):
             after_key()
 
 
+def appearance_flow(args, capture, send, observe):
+    """Read changed preferences from a normal native app, then show the new settings pane."""
+    def wait_line(text):
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            if text in args.serial.read_text(errors="replace"):
+                return
+            time.sleep(.3)
+        raise TimeoutError(f"appearance: missing {text}")
+
+    def command(line, label, fence_each_key=False):
+        # Large theme redraws in software QEMU can delay input polling.
+        # Fence the native launch command at the guest rather than assuming
+        # the host has delivered every short press in a single frame.
+        if fence_each_key:
+            type_console_text(line, send, after_key=lambda: wait_for_gui_cycles(args.serial, count=1))
+        else:
+            for char in line:
+                send("spc" if char == " " else char, hold=155)
+                time.sleep(.57)
+        wait_for_gui_cycles(args.serial, count=1)
+        capture(f"appearance-input-{label}")
+        send("ret")
+        wait_for_gui_cycles(args.serial, count=1)
+        capture(f"appearance-command-{label}")
+
+    wait_line("[app] appearance SDK: theme=dark lang=ru revision=0")
+    command("theme light", "theme")
+    wait_line("appearance theme=light lang=ru revision=1")
+    command("lang en", "language")
+    wait_line("appearance theme=light lang=en revision=2")
+    command("pkg install sysinfo", "install")
+    command("run sysinfo", "native", fence_each_key=True)
+    wait_line("[app] appearance SDK: theme=light lang=en revision=2")
+    wait_line("Orbita OS: appearance saved")
+    terminal = capture("appearance-terminal")
+    command("open settings language", "settings")
+    observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    return True
+
+
 def terminal_history_flow(args, capture, send):
     """Prove which command Up selected and which draft Down restored, on disk."""
     before = disk_sync_count(args.serial)
@@ -411,10 +452,11 @@ def main():
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
+    parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
     args = parser.parse_args()
-    if args.live_app and not args.capture_terminal:
-        parser.error("--live-app requires --capture-terminal")
+    if (args.live_app or args.appearance_session) and not args.capture_terminal:
+        parser.error("--live-app and --appearance-session require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
     if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
@@ -494,6 +536,8 @@ def main():
             capture("terminal")
             result["terminal_pixel_delta"] = round(changed, 4)
             result["terminal_observed_seconds"] = round(duration, 3)
+            if args.appearance_session:
+                result["appearance_session"] = appearance_flow(args, capture, send, observe)
             if args.live_app:
                 live_app_flow(args, capture, send)
                 result["live_calculator_ring3"] = True
