@@ -57,6 +57,13 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
+        "verify-keyboard-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxorbita-workflow\r\n".as_bytes());
+            println!("Verified Cyrillic and Latin bytes in the same editor window");
+        }
         "verify-calculator" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();

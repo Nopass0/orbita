@@ -115,7 +115,7 @@ def wait_for_gui_cycles(path, count=2, timeout=65):
     raise TimeoutError("the guest did not finish processing input")
 
 
-def workspace_flow(args, capture, send, observe):
+def workspace_flow(args, capture, send, observe, click):
     """Navigate actual windows via QMP; verify edited text and script on disk."""
     image = args.workspace_disk
     verifier = args.workspace_verifier
@@ -153,8 +153,30 @@ def workspace_flow(args, capture, send, observe):
     wait_for_gui_cycles(args.serial, count=1)
     open_first("editor")
     before = disk_sync_count(args.serial)
-    send("x")
-    wait_for_gui_cycles(args.serial)
+    if args.workspace_keyboard_layout:
+        assert start[:2] == (1920, 1080), "layout click coordinates require 1920×1080"
+        assert "pointer = virtio-tablet" in args.serial.read_text(errors="replace")
+        send("alt", "shift")
+        wait_for_gui_cycles(args.serial)
+        send("f")  # ЙЦУКЕН physical F -> Cyrillic а
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-ru")
+        click(1692, 20)  # EN/RU tray control; does not activate a window
+        wait_for_gui_cycles(args.serial)
+        send("x")
+        wait_for_gui_cycles(args.serial)
+        send("ctrl", "s")
+        wait_for_disk_sync(args.serial, before)
+        subprocess.run([verifier, "verify-keyboard-layout", image], check=True)
+        capture("workspace-keyboard-layout-en")
+        before = disk_sync_count(args.serial)
+        send("home")
+        wait_for_gui_cycles(args.serial)
+        send("delete")  # Remove only the Cyrillic character before the standard scenario.
+        wait_for_gui_cycles(args.serial)
+    else:
+        send("x")
+        wait_for_gui_cycles(args.serial)
     # A real multiline cut/paste must round-trip the old text. Inserting
     # "z" before pasting makes an ignored cut or paste distinguishable.
     send("ctrl", "a")
@@ -191,7 +213,8 @@ def workspace_flow(args, capture, send, observe):
         capture("workspace-script")
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
-            "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
+            "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True,
+            **({"keyboard_layout_shortcut_and_tray": True} if args.workspace_keyboard_layout else {})}
 
 
 def type_console_text(value, send, after_key=None):
@@ -450,6 +473,8 @@ def main():
                         help="open the terminal with Ctrl+Alt+T and capture it")
     parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
+    parser.add_argument("--workspace-keyboard-layout", action="store_true",
+                        help="verify a layout shortcut and mouse switch before the nested workflow")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
@@ -459,7 +484,7 @@ def main():
         parser.error("--live-app and --appearance-session require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
-    if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
+    if (args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout) and args.workspace_disk is None:
         parser.error("workspace extensions require the workspace disk and verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
@@ -488,6 +513,16 @@ def main():
             qmp.call("send-key", keys=[{"type": "qcode", "data": name} for name in names],
                      **{"hold-time": hold})
 
+        def click(x, y):
+            qmp.call("input-send-event", events=[
+                {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / length)}}
+                for axis, v, length in (("x", x, 1920), ("y", y, 1080))])
+            wait_for_gui_cycles(args.serial)
+            for down in (True, False):
+                qmp.call("input-send-event", events=[
+                    {"type": "btn", "data": {"down": down, "button": "left"}}])
+                wait_for_gui_cycles(args.serial)
+
         def observe(base, test, label, timeout=20):
             start = time.monotonic()
             while time.monotonic() - start < timeout:
@@ -499,7 +534,7 @@ def main():
 
         time.sleep(1.6)
         if args.workspace_disk is not None:
-            result = workspace_flow(args, capture, send, observe)
+            result = workspace_flow(args, capture, send, observe, click)
             if args.workspace_terminal_history:
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
                 result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
