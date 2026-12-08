@@ -435,6 +435,8 @@ pub struct Ui {
     /// Открытое всплывающее меню.
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
+    popup_keyboard_row: Option<usize>,
+    popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
     pub keys_taken: bool,
     /// Текст-подсказка под курсором (рисуется поверх всего).
@@ -471,6 +473,8 @@ impl Ui {
             clipboard: Clipboard::default(),
             popup: None,
             popup_result: None,
+            popup_keyboard_row: None,
+            popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
         }
@@ -661,6 +665,73 @@ impl Ui {
         let now = self.now;
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
         self.popup = Some(Popup { owner, at, min_w, items, opened: now });
+        self.popup_keyboard_row = None;
+    }
+
+    /// Opens a menu with arrow/Enter/Escape navigation. The checked enabled
+    /// item is selected initially, otherwise the first enabled item.
+    pub(crate) fn open_keyboard_popup(&mut self, owner: Id, at: Vec2, min_w: f32, items: Vec<MenuItem>) {
+        let eligible = |it: &MenuItem| !it.disabled && !it.separator;
+        let first = items.iter().position(|it| it.checked && eligible(it))
+            .or_else(|| items.iter().position(eligible));
+        self.open_popup(owner, at, min_w, items);
+        self.popup_keyboard_row = first;
+    }
+
+    /// Routes the current frame's input before global shortcuts and windows.
+    /// Preserves the window's focus and drops text from the menu's modal frame.
+    pub(crate) fn route_popup_keyboard(&mut self) {
+        if self.popup_consumed_until_release != 0 {
+            let mut held = self.popup_consumed_until_release;
+            self.input.keys.retain(|event| {
+                let bit = Self::popup_completion_bit(event.key);
+                if held & bit == 0 { return true; }
+                if !event.down { held &= !bit; }
+                false
+            });
+            self.popup_consumed_until_release = held;
+        }
+        let (Some(popup), Some(mut row)) = (&self.popup, self.popup_keyboard_row) else { return };
+        let mut completion = None;
+        let mut choice = None;
+        for (index, ev) in self.input.keys.iter().enumerate().filter(|(_, ev)| ev.down) {
+            if ev.mods.ctrl || ev.mods.alt || ev.mods.logo { continue; }
+            match ev.key {
+                Key::Down | Key::Up => {
+                    let n = popup.items.len();
+                    let next = (1..=n).map(|step| {
+                        if ev.key == Key::Down { (row + step) % n } else { (row + n - step) % n }
+                    }).find(|&idx| !popup.items[idx].disabled && !popup.items[idx].separator);
+                    if let Some(next) = next { row = next; }
+                }
+                Key::Enter | Key::Escape => {
+                    if ev.key == Key::Enter { choice = Some((popup.owner, row)); }
+                    completion = Some((index, ev.key));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some((index, key)) = completion {
+            if !self.input.keys[index + 1..].iter().any(|ev| ev.key == key && !ev.down) {
+                self.popup_consumed_until_release |= Self::popup_completion_bit(key);
+            }
+        }
+        self.input.keys.clear();
+        self.input.text.clear();
+        self.keys_taken = true;
+        if completion.is_some() {
+            self.popup_result = choice;
+            self.popup = None;
+            self.popup_keyboard_row = None;
+        } else {
+            self.popup_keyboard_row = Some(row);
+        }
+    }
+
+    /// Keys that close an opt-in keyboard popup are consumed until release.
+    fn popup_completion_bit(key: Key) -> u8 {
+        match key { Key::Enter => 1, Key::Escape => 2, _ => 0 }
     }
 
     /// Открыто ли меню, принадлежащее `owner`.
@@ -1086,10 +1157,10 @@ impl Ui {
     }
 
     /// Пункт меню-поповера; возвращает true при клике.
-    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32) -> bool {
+    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool) -> bool {
         let resp = self.interact(id, r);
         let t = self.theme;
-        let h = if item.disabled { 0.0 } else { self.hover_t(id, resp.hovered) };
+        let h = if item.disabled { 0.0 } else { self.hover_t(id, resp.hovered || keyboard_focus) };
         let bg = if item.danger { t.danger.with_alpha(0.16 * h) } else { t.accent_soft.fade(h) };
         self.p.rect(r, radius::SM, Paint::Solid(bg));
         if item.disabled {
@@ -1167,7 +1238,7 @@ impl Ui {
                 continue;
             }
             let row = Rect::new(r.x + 6.0, yy + 1.0, r.w - 12.0, 34.0);
-            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w) {
+            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i)) {
                 chosen = Some(i);
             }
             yy += 36.0;
@@ -1376,5 +1447,90 @@ mod tests {
             ui.end();
         }
         assert!(on);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_popup_tests {
+    use super::*;
+    use crate::input::{KeyEvent, Modifiers};
+
+    fn menu() -> Vec<MenuItem> {
+        let mut disabled = MenuItem::new("Unavailable", None);
+        disabled.disabled = true;
+        alloc::vec![
+            MenuItem::new("English", None),
+            MenuItem::new("Russian", None).checked(true),
+            MenuItem::sep(),
+            disabled,
+            MenuItem::new("Language settings", None),
+        ]
+    }
+
+    fn frame_with(keys: &[Key]) -> FrameInput {
+        FrameInput {
+            width: 1024, height: 768, scale: 1.0, time: 1.0,
+            keys: keys.iter().map(|&key| KeyEvent { key, down: true, mods: Modifiers::default() }).collect(),
+            text: String::from("ignored"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn checked_row_is_initial_and_navigation_skips_non_actions() {
+        let mut ui = Ui::new();
+        let owner = id("layout");
+        ui.focus = Some(id("editor"));
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220.0, menu());
+        assert_eq!(ui.popup_keyboard_row, Some(1));
+        ui.begin(&frame_with(&[Key::Down, Key::Enter]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.take_popup_result(owner), Some(4));
+        assert_eq!(ui.take_popup_result(owner), None);
+        assert!(ui.popup.is_none() && ui.input.keys.is_empty() && ui.input.text.is_empty());
+        assert_eq!(ui.focus, Some(id("editor")));
+    }
+
+    #[test]
+    fn escape_cancels_and_regular_popups_keep_their_input_rules() {
+        let mut ui = Ui::new();
+        let owner = id("layout");
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220.0, menu());
+        ui.begin(&frame_with(&[Key::Up, Key::Up]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.popup_keyboard_row, Some(4));
+        ui.begin(&frame_with(&[Key::Escape]));
+        ui.route_popup_keyboard();
+        assert!(ui.popup.is_none());
+        assert_eq!(ui.take_popup_result(owner), None);
+        ui.open_popup(owner, Vec2::ZERO, 220.0, menu());
+        ui.begin(&frame_with(&[Key::Up]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.input.keys.len(), 1);
+        assert_eq!(ui.input.text, "ignored");
+    }
+
+    #[test]
+    fn closing_key_does_not_repeat_into_the_editor() {
+        let mut ui = Ui::new();
+        let owner = id("layout");
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220.0, menu());
+        ui.begin(&frame_with(&[Key::Enter]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.take_popup_result(owner), Some(1));
+        let mut next = frame_with(&[Key::Enter, Key::Char('x'), Key::Enter, Key::Enter]);
+        next.keys[2].down = false; // consume release, not the next physical press.
+        ui.begin(&next);
+        ui.route_popup_keyboard();
+        assert_eq!(ui.input.keys.iter().map(|event| event.key).collect::<Vec<_>>(), [Key::Char('x'), Key::Enter]);
+
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220.0, menu());
+        let mut completed = frame_with(&[Key::Escape, Key::Escape]);
+        completed.keys[1].down = false;
+        ui.begin(&completed);
+        ui.route_popup_keyboard();
+        ui.begin(&frame_with(&[Key::Escape]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.input.keys.len(), 1); // release in the same frame also clears capture.
     }
 }
