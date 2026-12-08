@@ -1314,11 +1314,7 @@ fn draw_instance(
         } else {
             // Integral, unrounded flat tint (including the launcher dim layer):
             // geometry coverage is exactly one at each pixel in the bounds.
-            for y in y0..y1 {
-                for pixel in &mut target[y * stride + x0..y * stride + x1] {
-                    *pixel = pack(c.over(unpack(*pixel)));
-                }
-            }
+            blend_solid_rows(c, area, target, stride);
         }
         return;
     }
@@ -1483,6 +1479,45 @@ fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Optio
         .then(|| Rect::new(left, top, right - left, bottom - top))
 }
 
+/// Blend a solid already-premultiplied source over integer `area` in
+/// `target`. On large regions the packed value of a channel depends only
+/// on its original byte, so calculate all 256 mappings for each channel.
+/// Small regions use scalar mixing and don't construct the lookup arrays.
+fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], stride: usize) {
+    let x0 = area.x as usize;
+    let y0 = area.y as usize;
+    let x1 = area.right() as usize;
+    let y1 = area.bottom() as usize;
+    if (x1 - x0).saturating_mul(y1 - y0) >= 8192 {
+        let color = solid_blend_map(src);
+        for y in y0..y1 {
+            for dst in &mut target[y * stride + x0..y * stride + x1] {
+                let b = (*dst & 0xff) as usize;
+                let g = ((*dst >> 8) & 0xff) as usize;
+                let r = ((*dst >> 16) & 0xff) as usize;
+                *dst = (color[r] & 0xffff_0000) | (color[g] & 0xff00) | (color[b] & 0xff);
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            for dst in &mut target[y * stride + x0..y * stride + x1] {
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    }
+}
+
+/// For each possible background byte, precompute the three channels with
+/// the existing exact unpack/mix/pack path. The high byte stays opaque.
+fn solid_blend_map(src: Px) -> [u32; 256] {
+    let mut map = [0; 256];
+    for (i, value) in map.iter_mut().enumerate() {
+        let gray = i as u32 * 0x01_01_01;
+        *value = pack(src.over(unpack(gray)));
+    }
+    map
+}
+
 /// Blend just the paint of `inst` over its proven-opaque-coverage integer
 /// `core`. Write rows to `target` with the given `stride`. Shape, clip and
 /// border SDF evaluations are unnecessary here, not on the edge bands.
@@ -1496,15 +1531,13 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize
         if src.a <= 0.0005 {
             return;
         }
-        for y in y0..y1 {
-            let row = &mut target[y * stride + x0..y * stride + x1];
-            if src.a == 1.0 {
-                row.fill(pack(src));
-            } else {
-                for dst in row {
-                    *dst = pack(src.over(unpack(*dst)));
-                }
+        if src.a == 1.0 {
+            let color = pack(src);
+            for y in y0..y1 {
+                target[y * stride + x0..y * stride + x1].fill(color);
             }
+        } else {
+            blend_solid_rows(src, core, target, stride);
         }
     } else {
         for y in y0..y1 {
@@ -1687,6 +1720,29 @@ mod tests {
             assert_eq!(plain_pixels, observed_pixels);
         }
         assert_eq!(events, [1, 2]);
+    }
+
+    #[test]
+    fn large_solid_lookup_matches_the_old_path_and_keeps_stride_padding() {
+        let area = Rect::new(3.0, 1.0, 128.0, 80.0);
+        let stride = 137;
+        for tint in [
+            [0.0, 0.0, 0.0, 0.48], [0.18, 0.42, 1.0, 0.63],
+            [0.64, 0.2, 0.37, 0.13], [1.0, 1.0, 1.0, 0.999],
+            [1.0, 0.89, 0.0, 0.001],
+        ] {
+            let mut got = (0..stride*83).map(|i| (i as u32).wrapping_mul(0x6d2b_79f5))
+                .collect::<Vec<_>>();
+            let mut expected = got.clone();
+            let src = Px::premul(tint);
+            for y in 1..81 {
+                for pixel in &mut expected[y*stride+3..y*stride+131] {
+                    *pixel = pack(src.over(unpack(*pixel)));
+                }
+            }
+            blend_solid_rows(src, area, &mut got, stride);
+            assert_eq!(got, expected, "{tint:?}");
+        }
     }
 
     #[test]

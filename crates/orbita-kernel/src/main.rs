@@ -692,6 +692,17 @@ fn kernel_main(
                 conf_text
             };
             apply_orbita_conf(&conf_text, &mut console, &mut shell_fs);
+            // The test profile is boot-only and never stored by Live USB.
+            use orbita_net::isolated_link::VmLinkRole;
+            match VmLinkRole::parse_config(&conf_text) {
+                Ok(Some(role)) if net_stack.configure_vm_link(role) => {
+                    println!("Orbita OS: VM link role={} ip={}/24 gateway=none dhcp=off",
+                        role.key(), role.address().text());
+                }
+                Ok(Some(role)) => println!("Orbita OS: VM link role={} inactive: requires one active NIC before DHCP", role.key()),
+                Ok(None) => {}
+                Err(error) => println!("Orbita OS: VM link ignored: {error:?}"),
+            }
             // Stage-A: prove the frame supply + mapper end-to-end (no CR3 switch).
             paging_setup::maybe_run_dry_run(
                 &mut frame_allocator,
