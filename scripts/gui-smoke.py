@@ -158,21 +158,42 @@ def workspace_flow(args, capture, send, observe, click):
         assert "pointer = virtio-tablet" in args.serial.read_text(errors="replace")
         send("alt", "shift")
         wait_for_gui_cycles(args.serial)
-        send("f")  # ЙЦУКЕН physical F -> Cyrillic а
+        click(1692, 20)  # Open the layout menu without changing the layout or editor focus.
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-menu")
+        send("esc")
+        wait_for_gui_cycles(args.serial)
+        send("f")  # ЙЦУКЕН physical F -> Cyrillic а; Escape did not change RU.
         wait_for_gui_cycles(args.serial)
         capture("workspace-keyboard-layout-ru")
-        click(1692, 20)  # EN/RU tray control; does not activate a window
+        click(1692, 20)
+        wait_for_gui_cycles(args.serial)
+        send("up")  # Keyboard: from checked Russian to English.
+        wait_for_gui_cycles(args.serial)
+        send("ret", hold=800)  # Selection must not insert a newline in the editor.
         wait_for_gui_cycles(args.serial)
         send("x")
         wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-en")
+        click(1692, 20)
+        wait_for_gui_cycles(args.serial)
+        click(1750, 104)  # Mouse: back to Russian using the second row.
+        wait_for_gui_cycles(args.serial)
+        send("f")
+        wait_for_gui_cycles(args.serial)
         send("ctrl", "s")
         wait_for_disk_sync(args.serial, before)
-        subprocess.run([verifier, "verify-keyboard-layout", image], check=True)
-        capture("workspace-keyboard-layout-en")
+        subprocess.run([verifier, "verify-keyboard-menu", image], check=True)
+        send("alt", "shift")  # Restore EN for the unchanged workspace scenario.
+        wait_for_gui_cycles(args.serial)
         before = disk_sync_count(args.serial)
         send("home")
         wait_for_gui_cycles(args.serial)
-        send("delete")  # Remove only the Cyrillic character before the standard scenario.
+        send("delete")
+        wait_for_gui_cycles(args.serial)
+        send("right")
+        wait_for_gui_cycles(args.serial)
+        send("delete")
         wait_for_gui_cycles(args.serial)
     else:
         send("x")
@@ -214,7 +235,7 @@ def workspace_flow(args, capture, send, observe, click):
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True,
-            **({"keyboard_layout_shortcut_and_tray": True} if args.workspace_keyboard_layout else {})}
+            **({"keyboard_layout_shortcut_and_tray": True, "keyboard_layout_menu": True} if args.workspace_keyboard_layout else {})}
 
 
 def type_console_text(value, send, after_key=None):
