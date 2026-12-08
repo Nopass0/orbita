@@ -57,6 +57,29 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
+        "verify-stored-layout-ru" | "verify-restored-layout-text" | "verify-invalid-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let expected: &[u8] = match action.as_str() {
+                "verify-stored-layout-ru" => b"OKL\x01RU",
+                "verify-restored-layout-text" => b"OKL\x01EN",
+                _ => b"OKL\x01RU!",
+            };
+            assert_eq!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").as_deref(), Some(expected));
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none(),
+                    "choosing a keyboard layout must not write appearance settings");
+            if action == "verify-restored-layout-text" {
+                let text = fs.read_file(&mut image, "/home/kbd.txt").unwrap();
+                assert_eq!(text, "а".as_bytes(), "actual PS/2 text after cold startup");
+            }
+        }
+        "seed-invalid-layout" => {
+            // Test harness only: alter a disposable guest image while it is off.
+            let mut image = Image(OpenOptions::new().read(true).write(true).open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x01RU!"));
+            image.0.sync_all().unwrap();
+        }
         "verify-keyboard-layout" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
