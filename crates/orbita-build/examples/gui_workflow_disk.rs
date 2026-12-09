@@ -35,6 +35,28 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-layout-read" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let dir = "/home/user/!layout-probe";
+            let valid = "orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n";
+            let malformed = b"orbita-keyboard-layout-v1\ndemo\nDemo\n28\t0061\t0041\n";
+            let mut oversize = [b' '; 4097];
+            oversize[..valid.len()].copy_from_slice(valid.as_bytes());
+            for (name, bytes) in [
+                ("valid", valid.as_bytes()),
+                ("es", &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
+                ("oversize", oversize.as_slice()),
+                ("malformed", malformed.as_slice()),
+            ] {
+                assert!(fs.write_file(&mut image, &format!("{dir}/{name}.orblayout"), bytes));
+            }
+            image.0.sync_all().unwrap();
+        }
         "seed" | "seed-appearance" => {
             let mut image = Image(
                 OpenOptions::new()
