@@ -51,6 +51,7 @@ pub mod clipboard;
 pub mod input;
 pub mod math;
 pub mod session;
+pub mod screenshot;
 pub mod shell;
 pub mod system;
 pub mod tokens;
