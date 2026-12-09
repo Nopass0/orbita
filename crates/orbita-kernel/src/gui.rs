@@ -48,7 +48,7 @@ use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, sync_ram_to_disk};
+use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH, sync_ram_to_disk};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -582,6 +582,22 @@ pub(crate) fn run(
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
 
+    // SAFETY: no other user of KernelRefs holds a reference to the disk
+    // during desktop setup. Live boots have no persistent storage.
+    let restored_layout = if cfg!(feature = "live-usb") {
+        None
+    } else {
+        unsafe { (*k.disk).as_mut() }.and_then(|(diskfs, disk, _)| {
+            diskfs.read_file_limited(disk, KEYBOARD_LAYOUT_PATH, KeyboardLayout::PREFERENCE_SIZE)
+                .and_then(|bytes| KeyboardLayout::from_preference(&bytes))
+        })
+    };
+    let mut persisted_layout = restored_layout.unwrap_or_default();
+    let mut reported_layout = persisted_layout;
+    desktop.settings.keyboard_layout = persisted_layout;
+    println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.label(),
+             if restored_layout.is_some() { "disk" } else { "default" });
+
     let mut tablet = pci
         .devices()
         .iter()
@@ -680,6 +696,11 @@ pub(crate) fn run(
         let t0 = now();
         desktop.frame(&input);
         crate::appearance::publish(desktop.settings.appearance());
+        let layout = desktop.settings.keyboard_layout;
+        if layout != reported_layout {
+            reported_layout = layout;
+            println!("Orbita OS: keyboard layout active={}", layout.label());
+        }
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
@@ -765,6 +786,12 @@ pub(crate) fn run(
                     {
                         persisted_appearance = value;
                         println!("Orbita OS: appearance saved");
+                    }
+                    if !cfg!(feature = "live-usb") && layout != persisted_layout
+                        && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &layout.preference_bytes())
+                    {
+                        persisted_layout = layout;
+                        println!("Orbita OS: keyboard layout saved={}", layout.label());
                     }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {

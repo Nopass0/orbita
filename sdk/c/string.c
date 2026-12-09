@@ -55,6 +55,17 @@ void *memset(void *dst, int value, size_t count) {
     return dst;
 }
 
+void *memset_explicit(void *dst, int value, size_t count) {
+    /* Each byte store is observable even if no later C expression reads
+     * the bytes. Do not forward to ordinary memset, including under LTO. */
+    volatile unsigned char *to = dst;
+    const unsigned char byte = (unsigned char)value;
+    for (size_t i = 0; i < count; ++i) {
+        to[i] = byte;
+    }
+    return dst;
+}
+
 int memcmp(const void *left, const void *right, size_t count) {
     const unsigned char *a = left;
     const unsigned char *b = right;

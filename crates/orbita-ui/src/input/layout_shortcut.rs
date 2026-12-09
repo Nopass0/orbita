@@ -13,6 +13,33 @@ pub enum KeyboardLayout {
 }
 
 impl KeyboardLayout {
+    /// Length of the private desktop layout setting's version-one record.
+    pub const PREFERENCE_SIZE: usize = 6;
+
+    /// Encode a layout for the local desktop settings file, separate from the
+    /// appearance snapshot and guest application ABI.
+    ///
+    /// ```
+    /// use orbita_ui::input::layout_shortcut::KeyboardLayout;
+    /// assert_eq!(KeyboardLayout::Russian.preference_bytes(), *b"OKL\x01RU");
+    /// ```
+    pub const fn preference_bytes(self) -> [u8; Self::PREFERENCE_SIZE] {
+        match self {
+            Self::English => *b"OKL\x01EN",
+            Self::Russian => *b"OKL\x01RU",
+        }
+    }
+
+    /// Read an exact version-one setting. Unknown layout IDs, versions and
+    /// lengths return `None`; callers keep the built-in default.
+    pub fn from_preference(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            b"OKL\x01EN" => Some(Self::English),
+            b"OKL\x01RU" => Some(Self::Russian),
+            _ => None,
+        }
+    }
+
     /// Two-letter label for the top bar.
     pub const fn label(self) -> &'static str {
         match self { Self::English => "EN", Self::Russian => "RU" }
@@ -127,6 +154,20 @@ mod tests {
         assert_eq!(s.feed(false, 0x38, true), ModifierEvent::Handled);
         s.feed(false, 0x1d, false);
         assert_eq!(s.feed(false, 0x38, true), ModifierEvent::Handled);
+    }
+
+    #[test]
+    fn layout_preference_is_exact_and_versioned() {
+        for value in [KeyboardLayout::English, KeyboardLayout::Russian] {
+            let valid = value.preference_bytes();
+            assert_eq!(KeyboardLayout::from_preference(&valid), Some(value));
+            for len in 0..valid.len() {
+                assert_eq!(KeyboardLayout::from_preference(&valid[..len]), None);
+            }
+        }
+        for invalid in [b"OKL\x00RU".as_slice(), b"OKL\x01DE", b"OKL\x01ru", b"OKL\x01RU!", b"BAD\x01RU"] {
+            assert_eq!(KeyboardLayout::from_preference(invalid), None);
+        }
     }
 
     #[test]
