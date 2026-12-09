@@ -11,6 +11,8 @@ void *orb_test_memset(void *, int, size_t);
 int orb_test_memcmp(const void *, const void *, size_t);
 size_t orb_test_strlen(const char *);
 size_t orb_test_strnlen(const char *, size_t);
+char *orb_test_stpcpy(char *, const char *);
+char *orb_test_stpncpy(char *, const char *, size_t);
 void *orb_test_memchr(const void *, int, size_t);
 int orb_test_strcmp(const char *, const char *);
 int orb_test_strncmp(const char *, const char *, size_t);
@@ -223,7 +225,31 @@ static unsigned compare_c_locale_case(void) {
     return cases;
 }
 
+static unsigned compare_copy_end(void) {
+    unsigned cases = 0;
+    for (size_t length = 0; length <= 64; ++length) {
+        char src[65];
+        for (size_t i = 0; i < length; ++i) src[i] = (char)(160 + i);
+        src[length] = '\0';
+        char a[72], b[72];
+        memset(a, 0x7f, sizeof a);
+        memset(b, 0x7f, sizeof b);
+        if (orb_test_stpcpy(a + 1, src) - a != stpcpy(b + 1, src) - b ||
+            memcmp(a, b, sizeof a) != 0) abort();
+        ++cases;
+        for (size_t count = 0; count <= 68; ++count) {
+            memset(a, 0x7f, sizeof a);
+            memset(b, 0x7f, sizeof b);
+            if (orb_test_stpncpy(a + 1, src, count) - a != stpncpy(b + 1, src, count) - b ||
+                memcmp(a, b, sizeof a) != 0) abort();
+            ++cases;
+        }
+    }
+    return cases;
+}
+
 int main(void) {
+    printf("%u copy-end and sentinel fixtures\n", compare_copy_end());
     printf("%u C-locale case comparison fixtures\n", compare_c_locale_case());
     printf("%u bounded length comparisons\n", compare_bounded_length());
     printf("%u interleaved strtok_r differential calls\n", compare_reentrant_tokens());
