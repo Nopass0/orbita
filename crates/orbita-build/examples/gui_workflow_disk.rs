@@ -57,6 +57,64 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
+        "verify-stored-layout-ru" | "verify-restored-layout-text" | "verify-invalid-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let expected: &[u8] = match action.as_str() {
+                "verify-stored-layout-ru" => b"OKL\x01RU",
+                "verify-restored-layout-text" => b"OKL\x01EN",
+                _ => b"OKL\x01RU!",
+            };
+            assert_eq!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").as_deref(), Some(expected));
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none(),
+                    "choosing a keyboard layout must not write appearance settings");
+            if action == "verify-restored-layout-text" {
+                let text = fs.read_file(&mut image, "/home/kbd.txt").unwrap();
+                assert_eq!(text, "а".as_bytes(), "actual PS/2 text after cold startup");
+            }
+        }
+        "seed-invalid-layout" => {
+            // Test harness only: alter a disposable guest image while it is off.
+            let mut image = Image(OpenOptions::new().read(true).write(true).open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x01RU!"));
+            image.0.sync_all().unwrap();
+        }
+        "verify-keyboard-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxorbita-workflow\r\n".as_bytes());
+            println!("Verified Cyrillic and Latin bytes in the same editor window");
+        }
+        "verify-keyboard-menu" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxаorbita-workflow\r\n".as_bytes());
+            println!("Verified keyboard and mouse layout selection without lost editor input");
+        }
+        "verify-manual-installed" | "verify-manual-removed" | "verify-manual-reboot" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let name = PackageName::parse("terminal-session-probe").unwrap();
+            let installed = action == "verify-manual-installed";
+            let mut store = ManualPackageStore::new(&mut fs, &mut image);
+            let bytes = store.load(name).unwrap();
+            assert_eq!(store.names().iter().any(|entry| entry == name.as_str()), installed);
+            assert_eq!(bytes.is_some(), installed);
+            if let Some(bytes) = bytes {
+                assert!(bytes.starts_with(b"ORBEXEC\0"));
+            }
+            assert!(fs.read_file(&mut image, "/apps/terminal-session-probe.orbexec").is_none());
+            assert!(fs.read_file(&mut image, "/var/lib/orbita/pkg/installed.txt").is_none());
+            if !installed {
+                let status = if action == "verify-manual-reboot" { ("/home/last", b"1") } else { ("/home/del", b"0") };
+                assert_eq!(fs.read_file(&mut image, status.0).as_deref(), Some(&status.1[..]));
+            }
+            println!("Verified {action} against freshly mounted OrbitaFS");
+        }
         "verify-calculator" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();

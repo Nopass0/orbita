@@ -277,3 +277,17 @@ Software/GOP 1920×1080, уменьшен для галереи. Сам кадр
 
 ![Рисовые террасы в Orbita](media/qemu-wallpaper-rice-terraces.webp)
 ![Пиксельный замок в Orbita](media/qemu-wallpaper-pixel-castle.webp)
+
+### Раскладка в верхней панели
+
+В QEMU (Software/GOP, 1920×1080) Alt+Shift меняет индикатор на RU,
+а выбор в меню возвращает EN. Кадры RU и EN сняты в том же окне редактора;
+язык меню в обоих случаях русский. [Проверка байтов](localization-packs.md#две-встроенные-раскладки-рабочего-стола).
+
+![RU в верхней панели Orbita](media/qemu-keyboard-layout-ru.webp)
+![EN в верхней панели Orbita](media/qemu-keyboard-layout-en.webp)
+
+Меню раскладок с отметкой RU: фрагмент 480×245 из гостевого кадра
+Software/GOP 1920×1080; редактор за меню сохраняет фокус.
+
+![Меню выбора раскладки Orbita с отмеченной русской раскладкой](media/qemu-keyboard-layout-menu.webp)

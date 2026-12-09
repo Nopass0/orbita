@@ -41,13 +41,14 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
-use orbita_ui::input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
+use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, ModifierEvent};
+use orbita_ui::input::{FrameInput, Key, KeyEvent, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, sync_ram_to_disk};
+use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH, sync_ram_to_disk};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -106,7 +107,12 @@ impl SystemPort for KernelPort {
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
-            KernelShellHost { process_engine: &mut *self.k.procs, net_stack: &mut *self.k.net, live_nic: &mut *self.k.nic }
+            KernelShellHost {
+                process_engine: &mut *self.k.procs,
+                net_stack: &mut *self.k.net,
+                live_nic: &mut *self.k.nic,
+                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
+            }
         };
         self.runtime.execute_line(env, fs, &mut out, &mut host, line);
         ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
@@ -425,8 +431,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
 /// Декодер PS/2 set 1 → события `orbita-ui` (модификаторы, раскладка RU/EN).
 struct KeyDecoder {
     ext: bool,
-    mods: Modifiers,
-    russian: bool,
+    mods: LayoutModifiers,
 }
 
 const RU_LOWER: &[(u8, char)] = &[
@@ -439,11 +444,11 @@ const RU_LOWER: &[(u8, char)] = &[
 
 impl KeyDecoder {
     fn new() -> KeyDecoder {
-        KeyDecoder { ext: false, mods: Modifiers::default(), russian: false }
+        KeyDecoder { ext: false, mods: LayoutModifiers::default() }
     }
 
     /// Обрабатывает байт: добавляет события и набранный текст.
-    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String) {
+    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout) {
         if sc == 0xE0 {
             self.ext = true;
             return;
@@ -451,25 +456,15 @@ impl KeyDecoder {
         let down = sc & 0x80 == 0;
         let code = sc & 0x7F;
         let ext = core::mem::replace(&mut self.ext, false);
-        match (ext, code) {
-            (_, 0x2A) | (_, 0x36) => {
-                self.mods.shift = down;
+        match self.mods.feed(ext, code, down) {
+            ModifierEvent::SwitchLayout => {
+                *layout = layout.next();
                 return;
             }
-            (_, 0x1D) => {
-                self.mods.ctrl = down;
-                return;
-            }
-            (_, 0x38) => {
-                // Alt+Shift — переключение раскладки.
-                if down && self.mods.shift {
-                    self.russian = !self.russian;
-                }
-                self.mods.alt = down;
-                return;
-            }
-            _ => {}
+            ModifierEvent::Handled => return,
+            ModifierEvent::Other => {}
         }
+        let mods = self.mods.logical();
         let key = if ext {
             match code {
                 0x48 => Some(Key::Up),
@@ -499,23 +494,23 @@ impl KeyDecoder {
             }
         };
         if let Some(k) = key {
-            keys.push(KeyEvent { key: k, down, mods: self.mods });
+            keys.push(KeyEvent { key: k, down, mods });
         }
-        if !down || self.mods.ctrl || self.mods.alt || ext {
+        if !down || mods.ctrl || mods.alt || ext {
             return;
         }
         if code == 0x39 {
             text.push(' ');
             return;
         }
-        if self.russian {
+        if *layout == KeyboardLayout::Russian {
             if let Some((_, c)) = RU_LOWER.iter().find(|(s, _)| *s == code) {
-                let c = if self.mods.shift { c.to_uppercase().next().unwrap_or(*c) } else { *c };
+                let c = if mods.shift { c.to_uppercase().next().unwrap_or(*c) } else { *c };
                 text.push(c);
                 return;
             }
         }
-        if let Some(c) = crate::console::map_scancode_set1(code, self.mods.shift) {
+        if let Some(c) = crate::console::map_scancode_set1(code, mods.shift) {
             if !c.is_control() {
                 text.push(c);
             }
@@ -586,6 +581,22 @@ pub(crate) fn run(
     let mut desktop = Desktop::new(Box::new(port));
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
+
+    // SAFETY: no other user of KernelRefs holds a reference to the disk
+    // during desktop setup. Live boots have no persistent storage.
+    let restored_layout = if cfg!(feature = "live-usb") {
+        None
+    } else {
+        unsafe { (*k.disk).as_mut() }.and_then(|(diskfs, disk, _)| {
+            diskfs.read_file_limited(disk, KEYBOARD_LAYOUT_PATH, KeyboardLayout::PREFERENCE_SIZE)
+                .and_then(|bytes| KeyboardLayout::from_preference(&bytes))
+        })
+    };
+    let mut persisted_layout = restored_layout.unwrap_or_default();
+    let mut reported_layout = persisted_layout;
+    desktop.settings.keyboard_layout = persisted_layout;
+    println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.label(),
+             if restored_layout.is_some() { "disk" } else { "default" });
 
     let mut tablet = pci
         .devices()
@@ -666,9 +677,9 @@ pub(crate) fn run(
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout);
         }
-        input.mods = keys.mods;
+        input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
             // Указатель — в логических пикселях интерфейса.
@@ -685,6 +696,11 @@ pub(crate) fn run(
         let t0 = now();
         desktop.frame(&input);
         crate::appearance::publish(desktop.settings.appearance());
+        let layout = desktop.settings.keyboard_layout;
+        if layout != reported_layout {
+            reported_layout = layout;
+            println!("Orbita OS: keyboard layout active={}", layout.label());
+        }
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
@@ -770,6 +786,12 @@ pub(crate) fn run(
                     {
                         persisted_appearance = value;
                         println!("Orbita OS: appearance saved");
+                    }
+                    if !cfg!(feature = "live-usb") && layout != persisted_layout
+                        && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &layout.preference_bytes())
+                    {
+                        persisted_layout = layout;
+                        println!("Orbita OS: keyboard layout saved={}", layout.label());
                     }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {

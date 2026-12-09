@@ -15,7 +15,7 @@ use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{GlassStyle, Paint, Shadow};
 use crate::icons::Icon;
-use crate::input::MouseButtons;
+use crate::input::{MouseButtons, layout_shortcut::KeyboardLayout};
 use crate::math;
 use crate::system::WallClock;
 use crate::tokens::{ThemeMode, blur, motion, radius, text};
@@ -308,6 +308,30 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.icon(icon, r.center_box(18.0, 18.0), c);
         rx = r.x - 2.0;
     }
+    // The language of the shell is not the keyboard layout.
+    let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
+    let layout_id = id("tb-input-layout");
+    let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
+    if layout.clicked {
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, alloc::vec![
+            MenuItem::new("English (US)", None).checked(d.settings.keyboard_layout == KeyboardLayout::English),
+            MenuItem::new("Русская (ЙЦУКЕН)", None).checked(d.settings.keyboard_layout == KeyboardLayout::Russian),
+            MenuItem::sep(),
+            MenuItem::new(language.text("Настройки языка", "Language settings"), Some(Icon::ITune)),
+        ]);
+    }
+    match d.ui.take_popup_result(layout_id) {
+        Some(0) => d.settings.keyboard_layout = KeyboardLayout::English,
+        Some(1) => d.settings.keyboard_layout = KeyboardLayout::Russian,
+        Some(3) => { d.open(AppKind::Settings, Some("language")); }
+        _ => {}
+    }
+    if layout.hovered {
+        d.ui.cursor = CursorKind::Hand;
+    }
+    d.ui.p.text_in(layout_rect, &text::LABEL_MD, d.settings.keyboard_layout.label(), t.ink, 0.5);
+    rx = layout_rect.x - 2.0;
+
     // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
     if d.settings.show_fps {
         let s = format!("{:>4.0} обн/с", d.stats.fps);
