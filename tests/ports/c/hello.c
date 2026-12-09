@@ -25,6 +25,7 @@
 #include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
+#include "../byte-case-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -111,6 +112,9 @@ int orb_app_main(void) {
     static const char tokenize_ok[] = "c-sdk string: in-place tokenization and sequence reset";
     if (!c_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+    static const char case_ok[] = "c-sdk strings: case comparison in the C locale";
+    if (!c_byte_case_probe() || errno != EDOM ||
+        orb_stdout_ascii(case_ok, sizeof case_ok - 1) != 0) return 94;
     static const char length_ok[] = "c-sdk string: bounded byte length";
     const char bytes[] = {'a', (char)0xe9, 'b'};
     const char stopped[] = {'a', 0, 'b'};
