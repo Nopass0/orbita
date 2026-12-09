@@ -35,7 +35,11 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        "seed-layout-read" => {
+        "seed-layout-read"
+        | "seed-layout-candidate"
+        | "seed-layout-candidate-malformed"
+        | "seed-layout-candidate-oversize"
+        | "seed-layout-candidate-reserved" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
             );
@@ -47,6 +51,19 @@ fn main() {
             let malformed = b"orbita-keyboard-layout-v1\ndemo\nDemo\n28\t0061\t0041\n";
             let mut oversize = [b' '; 4097];
             oversize[..valid.len()].copy_from_slice(valid.as_bytes());
+            let candidate_data = match action.as_str() {
+                "seed-layout-candidate" => Some(valid.as_bytes()),
+                "seed-layout-candidate-malformed" => Some(malformed.as_slice()),
+                "seed-layout-candidate-oversize" => Some(oversize.as_slice()),
+                "seed-layout-candidate-reserved" => {
+                    Some(b"orbita-keyboard-layout-v1\nen\nEnglish\n1F\t0061\t0041\n".as_slice())
+                }
+                _ => None,
+            };
+            if let Some(bytes) = candidate_data {
+                // A disposable test image only. No system preference is written.
+                assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout", bytes));
+            }
             for (name, bytes) in [
                 ("valid", valid.as_bytes()),
                 ("es", &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
