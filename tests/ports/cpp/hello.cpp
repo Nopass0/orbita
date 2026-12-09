@@ -25,6 +25,7 @@
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
 #include "../byte-case-probe.h"
+#include "../byte-copy-end-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -114,6 +115,9 @@ extern "C" int orb_app_main(void) {
     static const char case_ok[] = "cpp-sdk strings: case comparison in the C locale";
     if (!c_byte_case_probe() || errno != EDOM ||
         orb_stdout_ascii(case_ok, sizeof case_ok - 1) != 0) return 94;
+    static const char copy_end_ok[] = "cpp-sdk string: copy returns exact destination end";
+    if (!c_byte_copy_end_probe() || errno != EDOM ||
+        orb_stdout_ascii(copy_end_ok, sizeof copy_end_ok - 1) != 0) return 95;
     static const char length_ok[] = "cpp-sdk string: bounded byte length";
     const char bytes[] = {'a', (char)0xe9, 'b'};
     const char stopped[] = {'a', 0, 'b'};
