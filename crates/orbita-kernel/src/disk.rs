@@ -64,6 +64,11 @@ pub(crate) const KEYBOARD_LAYOUT_PATH: &str = "/etc/orbita-keyboard-layout.dat";
 
 /// Keep disk-owned package bytes and desktop settings out of RAM mirroring.
 fn generic_sync_path(path: &str) -> bool {
+    #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+    if path == crate::keyboard_candidate::PATH {
+        return false;
+    }
+
     path != manual_packages::DIRECTORY
         && path != "/var/lib/orbita/pkg/installed.txt"
         && path != "/apps"

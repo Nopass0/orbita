@@ -222,6 +222,22 @@ char *strncat(char *dst, const char *src, size_t count) {
     return dst;
 }
 
+size_t strlcpy(char *dst, const char *src, size_t capacity) {
+    size_t length = strlen(src);
+    if (capacity != 0) {
+        size_t written = length < capacity - 1 ? length : capacity - 1;
+        memcpy(dst, src, written);
+        dst[written] = '\0';
+    }
+    return length;
+}
+
+size_t strlcat(char *dst, const char *src, size_t capacity) {
+    size_t used = capacity == 0 ? 0 : strnlen(dst, capacity);
+    if (used == capacity) return used + strlen(src);
+    return used + strlcpy(dst + used, src, capacity - used);
+}
+
 /* The freestanding SDK uses the C locale, whose collation is byte order. */
 int strcoll(const char *left, const char *right) {
     return strcmp(left, right);
@@ -252,6 +268,19 @@ char *strtok_r(char *input, const char *separators, char **cursor) {
         *cursor = NULL;
     }
     return token;
+}
+
+char *strsep(char **cursor, const char *separators) {
+    char *field = *cursor;
+    if (field == NULL) return NULL;
+    char *end = field + strcspn(field, separators);
+    if (*end == '\0') {
+        *cursor = NULL;
+    } else {
+        *end = '\0';
+        *cursor = end + 1;
+    }
+    return field;
 }
 
 /* A single continuation is private to this loaded C application. */

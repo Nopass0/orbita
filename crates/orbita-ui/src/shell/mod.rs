@@ -241,6 +241,8 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    /// An optional trusted boot candidate, never part of persisted settings.
+    pub session_keyboard_layout: Option<crate::input::session_layout::SessionLayout>,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -286,6 +288,7 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            session_keyboard_layout: None,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),

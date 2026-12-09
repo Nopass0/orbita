@@ -114,3 +114,30 @@ fn registry_capacity_rejects_new_packs_without_changes() {
     assert_eq!(set.entries().len(), MAX_LAYOUTS);
     assert_eq!(set.active().unwrap().id(), "demo-0");
 }
+
+#[test]
+fn owned_copy_outlives_overwritten_source() {
+    let raw = "orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1E\t0031\t0021\r\n1F\t00E9\t00C9\r\n";
+    let expected = Layout::parse(raw.as_bytes()).unwrap();
+    let owned = {
+        let mut bytes = raw.as_bytes().to_vec();
+        let owned = OwnedLayout::parse(&bytes).unwrap();
+        bytes.fill(0);
+        owned
+    };
+    assert_eq!((owned.id(), owned.label()), (expected.id(), expected.label()));
+    for usage in u8::MIN..=u8::MAX {
+        for shift in [false, true] {
+            assert_eq!(owned.text_for(usage, shift), expected.text_for(usage, shift));
+        }
+    }
+}
+
+#[test]
+fn owned_copy_rejects_the_same_invalid_inputs() {
+    let oversized = [b'x'; MAX_BYTES + 1];
+    for bytes in [&oversized[..], &[0xff], b"orbita-keyboard-layout-v1\nid\nLabel\n28\t0061\t0041"] {
+        let cause = Layout::parse(bytes).unwrap_err();
+        assert_eq!(OwnedLayout::parse(bytes).unwrap_err(), OwnedLayoutError::Invalid(cause));
+    }
+}
