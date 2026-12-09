@@ -13,6 +13,7 @@ gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
 Qmp = gui["Qmp"]
 NAME = "terminal-session-probe"
 APP_OK = "terminal session probe: split UTF-8, bounded scrollback and CR updates verified"
+APP_CONTROL_OK = "terminal session probe: fragmented CSI and OSC skipped in preview"
 APP_EXIT = f"app {NAME} exited with code 0"
 
 
@@ -77,7 +78,12 @@ def run_boot(args, boot, disk):
             elif boot == 2:
                 command(f"run {NAME}")
                 log = serial.read_text(errors="replace")
-                assert APP_OK in log and APP_EXIT in log, "cold launch did not run the native app"
+                expected = tuple(f"[app] {marker}" for marker in (APP_OK, APP_CONTROL_OK))
+                markers = (*expected, f"Orbita OS: {APP_EXIT}")
+                lines = log.splitlines()
+                assert all(lines.count(marker) == 1 for marker in markers), "cold launch lacked exact native markers"
+                offsets = [lines.index(marker) for marker in markers]
+                assert offsets == sorted(offsets), "unexpected native marker order"
                 prior_sync = gui["disk_sync_count"](serial)
                 command(f"pkg remove {NAME}")
                 command("echo $? > /home/del")
@@ -88,7 +94,8 @@ def run_boot(args, boot, disk):
                 command("echo $? > /home/last")
                 gui["wait_for_disk_sync"](serial, prior_sync)
                 log = serial.read_text(errors="replace")
-                assert APP_OK not in log and APP_EXIT not in log, "removed package still executed"
+                reported = any(marker in log for marker in (APP_OK, APP_CONTROL_OK, APP_EXIT))
+                assert not reported, "removed package still executed"
             qmp.call("screendump", filename=str((folder / "terminal.ppm").resolve()))
             qmp.call("quit")
             assert vm.wait(timeout=10) == 0
