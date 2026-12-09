@@ -180,20 +180,29 @@ char *strstr(const char *text, const char *needle) {
     return NULL;
 }
 
-char *strcpy(char *dst, const char *src) {
-    char *out = dst;
-    while (*src != '\0') *out++ = *src++;
-    *out = '\0';
+char *stpcpy(char *dst, const char *src) {
+    while (*src != '\0') *dst++ = *src++;
+    *dst = '\0';
     return dst;
 }
 
-char *strncpy(char *dst, const char *src, size_t count) {
+char *strcpy(char *dst, const char *src) {
+    (void)stpcpy(dst, src);
+    return dst;
+}
+
+char *stpncpy(char *dst, const char *src, size_t count) {
     size_t i = 0;
     while (i < count && src[i] != '\0') {
         dst[i] = src[i];
         ++i;
     }
     if (i < count) memset(dst + i, 0, count - i);
+    return dst + i;
+}
+
+char *strncpy(char *dst, const char *src, size_t count) {
+    (void)stpncpy(dst, src, count);
     return dst;
 }
 

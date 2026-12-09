@@ -42,6 +42,13 @@ char *strcpy(char *dst, const char *src);
 /* Write exactly count bytes, padding with NUL if src ends early.
  * If src has no NUL in count bytes, dst is not terminated. */
 char *strncpy(char *dst, const char *src, size_t count);
+/* Copy through the source NUL and return its location in dst. As for
+ * strcpy, ranges do not overlap and dst has strlen(src) + 1 bytes. */
+char *stpcpy(char *dst, const char *src);
+/* Write exactly count bytes like strncpy. Return the first destination
+ * NUL, or dst + count if no NUL was copied. Zero reads and writes nothing
+ * and returns dst. Neither function allocates or changes errno. */
+char *stpncpy(char *dst, const char *src, size_t count);
 /* Append src including its NUL. dst must already be terminated and
  * have room for both strings and the final NUL. */
 char *strcat(char *dst, const char *src);
