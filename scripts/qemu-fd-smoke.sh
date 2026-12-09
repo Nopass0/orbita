@@ -70,6 +70,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk string: in-place tokenization and sequence reset",
                "[app] c-sdk stdlib: seeded deterministic rand and default reset",
                "[app] c-sdk string: bounded delimiter copy and untouched tail",
+               "[app] c-sdk string: explicit fill preserved",
                "[app] c-sdk string: owned duplication, ENOMEM and heap recovery",
                "[app] c-sdk time: UTC calendar and wide difference",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
@@ -100,6 +101,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk string: in-place tokenization and sequence reset",
                "[app] cpp-sdk stdlib: seeded deterministic rand and default reset",
                "[app] cpp-sdk string: bounded delimiter copy and untouched tail",
+               "[app] cpp-sdk string: explicit fill preserved",
                "[app] cpp-sdk string: owned duplication, ENOMEM and heap recovery",
                "[app] cpp-sdk time: UTC calendar and wide difference",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
@@ -116,6 +118,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)
 print("Verified C and C++ bounded delimiter copy and untouched tail in ring 3")
+print("Verified C and C++ explicit fills in ring 3")
 print("Verified C and C++ owned duplication, ENOMEM and heap recovery in ring 3")
 print("Verified C and C++ restartable ASCII conversion in ring 3")
 print("Verified C and C++ restartable ASCII strings in ring 3")
