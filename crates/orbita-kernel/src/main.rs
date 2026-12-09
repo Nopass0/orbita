@@ -690,11 +690,15 @@ fn kernel_main(
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
     }
+    #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+    let mut session_layout = None;
+    #[cfg(not(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"))))]
+    let session_layout = None;
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
             #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
-            keyboard_candidate::probe(&diskfs, &mut disk);
+            { session_layout = keyboard_candidate::probe(&diskfs, &mut disk); }
 
             // Load the REAL configuration from disk and apply it live.
             let conf_text = String::from_utf8(
@@ -1016,6 +1020,7 @@ fn kernel_main(
             &mut framebuffer,
             timer_plan.quantum_hz as u64,
             started_cpus,
+            session_layout,
             format!(
                 "{} из {}",
                 diagnostics::format_bytes(summary.usable_memory_bytes),

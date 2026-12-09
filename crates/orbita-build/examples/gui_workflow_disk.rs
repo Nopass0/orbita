@@ -132,6 +132,20 @@ fn main() {
                        Some("xааx".as_bytes()), "only deliberate keys reached the editor");
             assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
         }
+        "verify-candidate-session" | "verify-candidate-restart" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(fs.read_file(&mut image, "/home/user/session-layout.txt").as_deref(),
+                       Some("xéÉ32".as_bytes()));
+            if action == "verify-candidate-restart" {
+                assert_eq!(fs.read_file(&mut image, "/home/user/session-reboot.txt").as_deref(),
+                           Some(b"2".as_slice()));
+            }
+            assert!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").is_none());
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
+            let candidate = fs.read_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout");
+            assert_eq!(candidate.as_deref(), Some("orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n".as_bytes()));
+        }
         "verify-keyboard-layout" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();

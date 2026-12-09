@@ -5,10 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import runpy
 import socket
-import struct
 import subprocess
 import time
+
+from vm_icmp_evidence import ethernet_packets, fixture_exchange
 
 ROLES = {"server": (1, "52:54:00:77:00:01"), "client": (2, "52:54:00:77:00:02")}
 GUI = "Orbita OS: gui first frame (software)"
@@ -90,26 +92,8 @@ def sha(path):
 
 def dhcp_discoveries(trace):
     """Count ordinary outgoing DHCP frames in the QEMU Ethernet PCAP."""
-    with trace.open("rb") as stream:
-        data = stream.read(1048576)
-    if not 24 <= len(data) < 1048576:
-        raise ValueError("invalid or oversized Ethernet capture")
-    magic = data[:4]
-    if magic not in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4"):
-        raise ValueError("unsupported Ethernet capture format")
-    endian = "<" if magic[0] == 212 else ">"
-    if struct.unpack_from(endian + "I", data, 20)[0] != 1:
-        raise ValueError("capture does not contain Ethernet")
-    pos, count = 24, 0
-    while pos < len(data):
-        if pos + 16 > len(data):
-            raise ValueError("truncated Ethernet capture record")
-        length = struct.unpack_from(endian + "I", data, pos + 8)[0]
-        pos += 16
-        if length > 2048 or pos + length > len(data):
-            raise ValueError("invalid Ethernet capture packet length")
-        packet = data[pos:pos+length]
-        pos += length
+    count = 0
+    for packet in ethernet_packets(trace):
         if len(packet) < 38 or packet[12:14] != b"\x08\x00" or packet[23] != 17:
             continue
         offset = 14 + 4 * (packet[14] & 15)
@@ -122,6 +106,8 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
     """Boot both static roles or one legacy configuration without sharing files."""
     deadline = time.monotonic() + 100
     guests = []
+    qmp = None
+    ping_enabled = isolated and getattr(args, 'icmp_link', False)
     left, right = socket.socketpair()
     with left, right:
         try:
@@ -171,8 +157,15 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 if args.qemu_data:
                     command.extend(["-L", args.qemu_data])
                 with (state / "qemu.log").open("xb") as log:
-                    proc = subprocess.Popen(command, stdout=log, stderr=log, pass_fds=keep)
+                    is_ping_client = ping_enabled and role == "client"
+                    if is_ping_client:
+                        command.extend(["-qmp", "stdio"])
+                    proc = subprocess.Popen(command, stdout=subprocess.PIPE if is_ping_client else log,
+                                            stdin=subprocess.PIPE if is_ping_client else None, stderr=log, pass_fds=keep)
                 guests.append((role, mac, proc, serial, disk, fingerprint, headless))
+                if is_ping_client:
+                    helper = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
+                    qmp = helper["Qmp"](proc.stdout, proc.stdin)
             ready_since = None
             while time.monotonic() < deadline:
                 ready = []
@@ -187,6 +180,28 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 time.sleep(.2)
             else:
                 raise TimeoutError("guest role and GUI milestones did not arrive")
+            if ping_enabled:
+                assert qmp is not None
+                def send(*keys, hold=80):
+                    qmp.call("send-key", keys=[{"type":"qcode","data":k} for k in keys], **{"hold-time":hold})
+                    time.sleep(.14)
+                send("ctrl", "alt", "t")
+                client_serial = results / "client" / "serial.log"
+                helper["wait_for_gui_cycles"](client_serial, count=1, timeout=15)
+                helper["type_console_text"]("ping 10.77.0.1", send)
+                send("ret")
+                echo_deadline = time.monotonic() + 15
+                while time.monotonic() < echo_deadline:
+                    try:
+                        complete = all(fixture_exchange(results / name / "link.pcap") for name in ("server", "client"))
+                    except ValueError:
+                        # QEMU may be in the middle of writing a PCAP record.
+                        complete = False
+                    if complete:
+                        break
+                    if any(g[2].poll() is not None for g in guests):
+                        raise RuntimeError("isolated guest exited during ICMP check")
+                    time.sleep(.3)
         finally:
             for _, _, proc, _, _, _, _ in guests:
                 if proc.poll() is None:
@@ -218,6 +233,11 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 "outgoing_dhcp_frames": count,
             }
             print(f"{role}: proved address and DHCP frames={count}")
+        if ping_enabled:
+            for role in roles:
+                if not fixture_exchange(results / role / "link.pcap"):
+                    raise ValueError(f"{role}: no exact ICMP request and reply in the isolated trace")
+            print("verified exact ICMP round trip between the two Orbita guests")
         return evidence
 
 
@@ -231,7 +251,11 @@ def main():
                         help="opt in to a no-VGA server paired with the normal graphical client")
     parser.add_argument("--headless-packages", type=Path,
                         help="attach only a trusted pack-all fixture to the no-VGA server")
+    parser.add_argument("--icmp-link", action="store_true",
+                        help="send a fixed ping from the GUI client to this isolated no-GOP server")
     args = parser.parse_args()
+    if args.icmp_link and not args.headless_efi:
+        parser.error("--icmp-link requires --headless-efi")
     package_copy = None
     if args.headless_packages and not args.headless_efi:
         parser.error("--headless-packages requires --headless-efi")
@@ -265,6 +289,7 @@ def main():
         raise RuntimeError("protected EFI, firmware or package input changed")
     report = {
         "mode": "headless-and-desktop" if args.headless_efi else "two-desktops",
+        "icmp_link_verified": args.icmp_link,
         "tcp_exercised": False,
         "guest_application_exchange_verified": False,
         "efi_and_firmware_inputs_unchanged": True,
