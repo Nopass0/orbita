@@ -68,6 +68,13 @@ size_t strcspn(const char *text, const char *reject);
  * allocation, reentrancy or thread safety. Input and separators must
  * not overlap. This is not Unicode or CSV parsing. */
 char *strtok(char *input, const char *separators);
+/* Reentrant POSIX-style byte tokenizer. Write continuation to *cursor;
+ * supply separate writable cursor and input storage per sequence. Start with
+ * a non-NULL input (the prior cursor value is ignored), then pass NULL with
+ * the same cursor. Separators may vary. Tokens alias the input and must not
+ * outlive it; no empty tokens, allocation or errno changes. Return NULL when
+ * exhausted. Cursor storage, input and separators must be disjoint. */
+char *strtok_r(char *input, const char *separators, char **cursor);
 
 #ifdef __cplusplus
 }

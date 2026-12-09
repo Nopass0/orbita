@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <locale.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@ char *orb_test_strrchr(const char *, int);
 size_t orb_test_strspn(const char *, const char *);
 size_t orb_test_strcspn(const char *, const char *);
 char *orb_test_strtok(char *, const char *);
+char *orb_test_strtok_r(char *, const char *, char **);
 char *orb_test_strpbrk(const char *, const char *);
 char *orb_test_strstr(const char *, const char *);
 
@@ -127,7 +129,43 @@ static unsigned compare_tokenize(void) {
     return sequences;
 }
 
+static unsigned compare_reentrant_tokens(void) {
+    static const char alphabet[] = {'a', 'b', ',', (char)0xe9};
+    static const char *const separators[] = {"", ",", "a", "b,", "\xe9", "ab,", "aab"};
+    const size_t seps = sizeof separators / sizeof *separators;
+    unsigned calls = 0;
+    for (size_t n = 0; n <= 5; ++n) {
+        for (unsigned word = 0; word < (1u << (2u * n)); ++word) {
+            for (size_t shift = 0; shift < seps; ++shift) {
+                char a[2][8], b[2][8];
+                char *ac[2] = {NULL, NULL}, *bc[2] = {NULL, NULL};
+                memset(a, '#', sizeof a);
+                for (size_t j = 0; j < n; ++j) {
+                    const unsigned ch = (word >> (2u * j)) & 3u;
+                    a[0][j+1] = alphabet[ch];
+                    a[1][j+1] = alphabet[(ch + 1u) & 3u];
+                }
+                a[0][n+1] = a[1][n+1] = 0;
+                memcpy(b, a, sizeof a);
+                for (size_t step = 0; step < n + 3; ++step) {
+                    for (size_t row = 0; row < 2; ++row) {
+                        const char *sep = separators[(shift + step + row) % seps];
+                        char *got = orb_test_strtok_r(step ? NULL : a[row]+1, sep, &ac[row]);
+                        char *want = strtok_r(step ? NULL : b[row]+1, sep, &bc[row]);
+                        if ((got != NULL) != (want != NULL) ||
+                            (got && (got - a[row] != want - b[row] || strcmp(got, want))) ||
+                            memcmp(a, b, sizeof a)) abort();
+                        ++calls;
+                    }
+                }
+            }
+        }
+    }
+    return calls;
+}
+
 int main(void) {
+    printf("%u interleaved strtok_r differential calls\n", compare_reentrant_tokens());
     unsigned char a[512], b[512], seed[512];
     char txt[257];
     unsigned checks = 0;
