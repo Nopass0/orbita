@@ -199,22 +199,27 @@ size_t strxfrm(char *dst, const char *src, size_t count) {
     return length;
 }
 
-/* A single continuation is private to this loaded C application. */
-char *strtok(char *input, const char *separators) {
-    static char *next;
-    if (input) next = input;
+char *strtok_r(char *input, const char *separators, char **cursor) {
+    /* The first call need not initialize or read the saved pointer. */
+    char *next = input ? input : *cursor;
     if (!next) return NULL;
     char *token = next + strspn(next, separators);
     if (!*token) {
-        next = NULL;
+        *cursor = NULL;
         return NULL;
     }
     char *end = token + strcspn(token, separators);
     if (*end) {
         *end = '\0';
-        next = end + 1;
+        *cursor = end + 1;
     } else {
-        next = NULL;
+        *cursor = NULL;
     }
     return token;
+}
+
+/* A single continuation is private to this loaded C application. */
+char *strtok(char *input, const char *separators) {
+    static char *next;
+    return strtok_r(input, separators, &next);
 }
