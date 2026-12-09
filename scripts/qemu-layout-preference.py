@@ -5,6 +5,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 import runpy
+import re
 import shutil
 import subprocess
 import time
@@ -99,9 +100,86 @@ def test_boot(args, phase, disk, esp):
                 assert gui["read_ppm"](path)[:2] == (1920, 1080)
 
             gui["wait_ready"](serial, "software", 90)
-            marker = "RU source=disk" if phase == "restore" else "EN source=default"
+            marker = {
+                "restore": "RU source=disk",
+                "restored-preset": "EN source=disk",
+                "off": "EN source=disk",
+            }.get(phase, "EN source=default")
             wait_line(serial, "Orbita OS: keyboard layout startup=" + marker)
-            if phase == "store":
+            if phase in ("preset", "restored-preset", "off"):
+                def key(*names, hold=155):
+                    send(*names, hold=hold)
+                    tick()
+
+                def settings():
+                    click(1692, 20)
+                    key("up")
+                    key("ret")
+                    tick()
+                    tick()
+
+                def active():
+                    return re.findall(r"^Orbita OS: keyboard layout active=(EN|RU)$",
+                                      serial.read_text(errors="replace"), re.MULTILINE)
+
+                if phase == "preset":
+                    settings()
+                    click(1004, 466)  # Ctrl+Shift+Space in Settings → Language
+                    shot("alternate-shortcut")
+                    wait_line(serial, "Orbita OS: keyboard layout saved=EN")
+                    key("ctrl", "alt", "t")
+                    gui["type_console_text"]("edit /home/user/hotkey.txt", send)
+                    tick()
+                    key("ret")
+                    tick()
+                    key("x")
+                    key("ctrl", "shift", "spc", hold=860)
+                    wait_line(serial, "Orbita OS: keyboard layout active=RU")
+                    time.sleep(1)
+                    tick()
+                    assert active() == ["RU"], active()
+                    key("f")
+                    key("alt", "shift")
+                    assert active() == ["RU"], active()
+                    key("f")
+                    key("ctrl", "shift", "spc", hold=860)
+                    wait_line(serial, "Orbita OS: keyboard layout active=EN")
+                    time.sleep(1)
+                    tick()
+                    assert active() == ["RU", "EN"], active()
+                    key("x")
+                    shot("editor-exact")
+                    previous = gui["disk_sync_count"](serial)
+                    key("ctrl", "s")
+                    gui["wait_for_disk_sync"](serial, previous)
+                elif phase == "restored-preset":
+                    key("alt", "shift")
+                    assert not active(), active()
+                    key("ctrl", "shift", "spc")
+                    wait_line(serial, "Orbita OS: keyboard layout active=RU")
+                    key("ctrl", "shift", "spc")
+                    wait_line(serial, "Orbita OS: keyboard layout active=EN")
+                    settings()
+                    previous = serial.read_text(errors="replace").count("keyboard layout saved=EN")
+                    click(1198, 466)  # Disable the shortcut; the tray remains available
+                    shot("shortcut-disabled")
+                    deadline = time.monotonic() + 40
+                    while serial.read_text(errors="replace").count("keyboard layout saved=EN") <= previous:
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("missing persisted Off selection")
+                        time.sleep(.2)
+                else:
+                    key("alt", "shift")
+                    key("ctrl", "shift", "spc", hold=860)
+                    tick()
+                    assert not active(), active()
+                    click(1692, 20)
+                    shot("disabled-tray-menu")
+                    key("down")  # From the checked EN row to RU.
+                    key("ret")
+                    wait_line(serial, "Orbita OS: keyboard layout active=RU")
+                    wait_line(serial, "Orbita OS: keyboard layout saved=RU")
+            elif phase == "store":
                 shot("desktop")
                 click(1692, 20)
                 click(1750, 104)   # Русская (ЙЦУКЕН), the second row.
@@ -153,6 +231,8 @@ def main():
     for name in ("qemu", "efi", "live", "code", "vars", "verifier", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--qemu-data", type=Path)
+    parser.add_argument("--shortcut-presets", action="store_true",
+                        help="exercise the alternate shortcut, editor bytes and Off in three boots")
     args = parser.parse_args()
     args.output = args.output.resolve()
     args.output.mkdir()
@@ -167,19 +247,30 @@ def main():
         subprocess.run([args.verifier, mode, disk], check=True)
 
     verify("seed")
-    test_boot(args, "store", disk, esp)
-    verify("verify-stored-layout-ru")
-    # Supply an actual disk with RU saved to Live; it must ignore and not modify it.
-    live_disk = args.output / "live-sata-guard.img"
-    shutil.copyfile(disk, live_disk)
-    test_boot(args, "restore", disk, esp)
-    verify("verify-restored-layout-text")
-    verify("seed-invalid-layout")
-    test_boot(args, "invalid", disk, esp)
-    verify("verify-invalid-layout")
-    test_boot(args, "live", live_disk, esp)
+    if args.shortcut_presets:
+        test_boot(args, "preset", disk, esp)
+        verify("verify-alt-hotkey-editor")
+        test_boot(args, "restored-preset", disk, esp)
+        verify("verify-hotkey-off")
+        test_boot(args, "off", disk, esp)
+        verify("verify-hotkey-off-tray-ru")
+    else:
+        test_boot(args, "store", disk, esp)
+        verify("verify-stored-layout-ru")
+        # Supply an actual disk with RU saved to Live; it must ignore and not modify it.
+        live_disk = args.output / "live-sata-guard.img"
+        shutil.copyfile(disk, live_disk)
+        test_boot(args, "restore", disk, esp)
+        verify("verify-restored-layout-text")
+        verify("seed-invalid-layout")
+        test_boot(args, "invalid", disk, esp)
+        verify("verify-invalid-layout")
+        test_boot(args, "live", live_disk, esp)
     assert before == list(map(digest, protected)), "host source changed"
-    print("Verified exact layout bytes, Cyrillic input after cold restart, invalid fallback, and Live no-write")
+    if args.shortcut_presets:
+        print("Verified held chord, exact editor bytes, two cold restores and tray with shortcut Off")
+    else:
+        print("Verified exact layout bytes, Cyrillic input after cold restart, invalid fallback, and Live no-write")
 
 
 if __name__ == "__main__":
