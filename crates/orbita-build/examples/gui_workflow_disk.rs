@@ -49,6 +49,7 @@ fn main() {
             oversize[..valid.len()].copy_from_slice(valid.as_bytes());
             for (name, bytes) in [
                 ("valid", valid.as_bytes()),
+                ("es", &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
                 ("oversize", oversize.as_slice()),
                 ("malformed", malformed.as_slice()),
             ] {

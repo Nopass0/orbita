@@ -66,6 +66,7 @@ with (out / "qemu.log").open("wb") as errors:
         markers = (
             "gui first frame (software)",
             "[app] layout read SDK: closed-file mapping, oversize, malformed and missing verified",
+            "[app] layout registry SDK: reorder, duplicate guard and fallback verified",
             "app layout-read-probe exited with code 0",
         )
         assert all(log.count(marker) == 1 for marker in markers), log[-6500:]
