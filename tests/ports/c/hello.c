@@ -21,6 +21,7 @@
 #include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
 #include "../memccpy-probe.h"
+#include "../memset-explicit-probe.h"
 #include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
@@ -120,6 +121,11 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!orb_memccpy_probe() || errno != EDOM ||
         orb_stdout_ascii(delimiter_ok, sizeof delimiter_ok - 1) != 0) return 90;
+
+    static const char wipe_ok[] = "c-sdk string: explicit fill preserved";
+    errno = EDOM;
+    if (!orb_memset_explicit_probe() || errno != EDOM ||
+        orb_stdout_ascii(wipe_ok, sizeof wipe_ok - 1) != 0) return 91;
 
     static const char owned_ok[] = "c-sdk string: owned duplication, ENOMEM and heap recovery";
     if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;

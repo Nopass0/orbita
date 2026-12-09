@@ -11,7 +11,7 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
 fi
 "$cc" "${string_flags[@]}" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
   -Dmemcpy=orb_test_memcpy -Dmemccpy=orb_test_memccpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
-  -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen \
+  -Dmemset_explicit=orb_test_memset_explicit -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen \
   -Dmemchr=orb_test_memchr -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
@@ -24,6 +24,10 @@ fi
 "$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
   "$root/tests/ports/memccpy-host.c" "$out/string.o" -o "$out/check-memccpy"
 "$out/check-memccpy"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/memset-explicit-host.c" "$out/string.o" -o "$out/check-memset-explicit"
+"$out/check-memset-explicit"
 
 # Run in the same existing host CI gate; names do not interpose host libc.
 flags=()
