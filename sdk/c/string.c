@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "string.h"
+#include "strings.h"
 
 /* Ordinary C caller-owned memory contracts apply. This is a userspace
  * library, not a validator for untrusted pointers or an OS syscall. */
@@ -114,6 +115,26 @@ int strncmp(const char *left, const char *right, size_t count) {
         if (a[i] == 0) break;
     }
     return 0;
+}
+
+/* The SDK's fixed C locale never folds a byte outside ASCII A–Z. */
+static unsigned char ascii_lower(unsigned char byte) {
+    return byte >= (unsigned char)'A' && byte <= (unsigned char)'Z'
+        ? (unsigned char)(byte + ('a' - 'A')) : byte;
+}
+
+int strncasecmp(const char *left, const char *right, size_t limit) {
+    for (size_t i = 0; i < limit; ++i) {
+        unsigned char a = ascii_lower((unsigned char)left[i]);
+        unsigned char b = ascii_lower((unsigned char)right[i]);
+        if (a != b) return (int)a - (int)b;
+        if (!a) return 0;
+    }
+    return 0;
+}
+
+int strcasecmp(const char *left, const char *right) {
+    return strncasecmp(left, right, SIZE_MAX);
 }
 
 char *strchr(const char *text, int value) {
