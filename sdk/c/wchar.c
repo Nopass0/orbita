@@ -27,6 +27,16 @@ int wcscmp(const wchar_t *a, const wchar_t *b) {
     return *a < *b ? -1 : 1;
 }
 
+int wcscoll(const wchar_t *left, const wchar_t *right) {
+    return wcscmp(left, right);
+}
+
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t count) {
+    size_t len = wcslen(src);
+    if (len < count) wmemcpy(dst, src, len + 1);
+    return len;
+}
+
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count) {
     while (count != 0) {
         if (*a != *b) return *a < *b ? -1 : 1;
@@ -56,6 +66,26 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject) {
     size_t n = 0;
     while (s[n] != 0 && !contains(reject, s[n])) ++n;
     return n;
+}
+
+wchar_t *wcstok(wchar_t *s, const wchar_t *separators, wchar_t **cursor) {
+    wchar_t *token = s != NULL ? s : *cursor;
+    if (token == NULL) return NULL;
+
+    token += wcsspn(token, separators);
+    if (*token == 0) {
+        *cursor = NULL;
+        return NULL;
+    }
+
+    wchar_t *end = token + wcscspn(token, separators);
+    if (*end != 0) {
+        *end = 0;
+        *cursor = end + 1;
+    } else {
+        *cursor = NULL;
+    }
+    return token;
 }
 
 wchar_t *wcschr(const wchar_t *s, wchar_t value) {

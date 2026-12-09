@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "string.h"
+#include "strings.h"
 
 /* Ordinary C caller-owned memory contracts apply. This is a userspace
  * library, not a validator for untrusted pointers or an OS syscall. */
@@ -10,6 +11,18 @@ void *memcpy(void *dst, const void *src, size_t count) {
         to[i] = from[i];
     }
     return dst;
+}
+
+void *memccpy(void *dst, const void *src, int value, size_t count) {
+    unsigned char *to = dst;
+    const unsigned char *from = src;
+    const unsigned char delimiter = (unsigned char)value;
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned char byte = from[i];
+        to[i] = byte;
+        if (byte == delimiter) return to + i + 1;
+    }
+    return NULL;
 }
 
 void *memmove(void *dst, const void *src, size_t count) {
@@ -43,6 +56,17 @@ void *memset(void *dst, int value, size_t count) {
     return dst;
 }
 
+void *memset_explicit(void *dst, int value, size_t count) {
+    /* Each byte store is observable even if no later C expression reads
+     * the bytes. Do not forward to ordinary memset, including under LTO. */
+    volatile unsigned char *to = dst;
+    const unsigned char byte = (unsigned char)value;
+    for (size_t i = 0; i < count; ++i) {
+        to[i] = byte;
+    }
+    return dst;
+}
+
 int memcmp(const void *left, const void *right, size_t count) {
     const unsigned char *a = left;
     const unsigned char *b = right;
@@ -59,6 +83,12 @@ size_t strlen(const char *text) {
     while (text[n] != '\0') {
         ++n;
     }
+    return n;
+}
+
+size_t strnlen(const char *text, size_t limit) {
+    size_t n = 0;
+    while (n < limit && text[n] != '\0') ++n;
     return n;
 }
 
@@ -85,6 +115,26 @@ int strncmp(const char *left, const char *right, size_t count) {
         if (a[i] == 0) break;
     }
     return 0;
+}
+
+/* The SDK's fixed C locale never folds a byte outside ASCII A–Z. */
+static unsigned char ascii_lower(unsigned char byte) {
+    return byte >= (unsigned char)'A' && byte <= (unsigned char)'Z'
+        ? (unsigned char)(byte + ('a' - 'A')) : byte;
+}
+
+int strncasecmp(const char *left, const char *right, size_t limit) {
+    for (size_t i = 0; i < limit; ++i) {
+        unsigned char a = ascii_lower((unsigned char)left[i]);
+        unsigned char b = ascii_lower((unsigned char)right[i]);
+        if (a != b) return (int)a - (int)b;
+        if (!a) return 0;
+    }
+    return 0;
+}
+
+int strcasecmp(const char *left, const char *right) {
+    return strncasecmp(left, right, SIZE_MAX);
 }
 
 char *strchr(const char *text, int value) {
@@ -130,20 +180,29 @@ char *strstr(const char *text, const char *needle) {
     return NULL;
 }
 
-char *strcpy(char *dst, const char *src) {
-    char *out = dst;
-    while (*src != '\0') *out++ = *src++;
-    *out = '\0';
+char *stpcpy(char *dst, const char *src) {
+    while (*src != '\0') *dst++ = *src++;
+    *dst = '\0';
     return dst;
 }
 
-char *strncpy(char *dst, const char *src, size_t count) {
+char *strcpy(char *dst, const char *src) {
+    (void)stpcpy(dst, src);
+    return dst;
+}
+
+char *stpncpy(char *dst, const char *src, size_t count) {
     size_t i = 0;
     while (i < count && src[i] != '\0') {
         dst[i] = src[i];
         ++i;
     }
     if (i < count) memset(dst + i, 0, count - i);
+    return dst + i;
+}
+
+char *strncpy(char *dst, const char *src, size_t count) {
+    (void)stpncpy(dst, src, count);
     return dst;
 }
 
@@ -163,6 +222,22 @@ char *strncat(char *dst, const char *src, size_t count) {
     return dst;
 }
 
+size_t strlcpy(char *dst, const char *src, size_t capacity) {
+    size_t length = strlen(src);
+    if (capacity != 0) {
+        size_t written = length < capacity - 1 ? length : capacity - 1;
+        memcpy(dst, src, written);
+        dst[written] = '\0';
+    }
+    return length;
+}
+
+size_t strlcat(char *dst, const char *src, size_t capacity) {
+    size_t used = capacity == 0 ? 0 : strnlen(dst, capacity);
+    if (used == capacity) return used + strlen(src);
+    return used + strlcpy(dst + used, src, capacity - used);
+}
+
 /* The freestanding SDK uses the C locale, whose collation is byte order. */
 int strcoll(const char *left, const char *right) {
     return strcmp(left, right);
@@ -176,22 +251,40 @@ size_t strxfrm(char *dst, const char *src, size_t count) {
     return length;
 }
 
-/* A single continuation is private to this loaded C application. */
-char *strtok(char *input, const char *separators) {
-    static char *next;
-    if (input) next = input;
+char *strtok_r(char *input, const char *separators, char **cursor) {
+    /* The first call need not initialize or read the saved pointer. */
+    char *next = input ? input : *cursor;
     if (!next) return NULL;
     char *token = next + strspn(next, separators);
     if (!*token) {
-        next = NULL;
+        *cursor = NULL;
         return NULL;
     }
     char *end = token + strcspn(token, separators);
     if (*end) {
         *end = '\0';
-        next = end + 1;
+        *cursor = end + 1;
     } else {
-        next = NULL;
+        *cursor = NULL;
     }
     return token;
+}
+
+char *strsep(char **cursor, const char *separators) {
+    char *field = *cursor;
+    if (field == NULL) return NULL;
+    char *end = field + strcspn(field, separators);
+    if (*end == '\0') {
+        *cursor = NULL;
+    } else {
+        *end = '\0';
+        *cursor = end + 1;
+    }
+    return field;
+}
+
+/* A single continuation is private to this loaded C application. */
+char *strtok(char *input, const char *separators) {
+    static char *next;
+    return strtok_r(input, separators, &next);
 }

@@ -12,7 +12,7 @@ static int orb_test_stream_probe(const char *path, size_t path_len, const char *
     const unsigned char expected[] = {0x00, 0xff, 0x17, 0x61, 0x80};
     unsigned char actual[sizeof expected + 1] = {0x42};
     if (orb_fs_write(path, path_len, expected, sizeof expected) != ORB_FS_OK) return 70;
-    if (fopen(path, "wb") != NULL || errno != ENOTSUP) return 71;
+    if (fopen(path, "a+") != NULL || errno != ENOTSUP) return 71;
     if (fopen("/home/stdio-fixture-absent", "r") != NULL || errno != ENOENT) return 72;
     errno = EDOM;
     FILE *a = fopen(path, "r");
@@ -45,6 +45,39 @@ static int orb_test_stream_probe(const char *path, size_t path_len, const char *
     }
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 83;
 }
+/* Exercise append-or-create through actual stdio and native descriptors.
+ * Different filenames keep the independently executed C and C++ cases separate. */
+static int orb_test_stream_append(const char *path, const char *marker) {
+    if (!orb_fd_append_create_available()) return 141;
+    if (fopen("/home/no-append-test-dir/file", "ab") != NULL || errno != ENOENT) return 142;
+    if (fopen(path, "rb") != NULL || errno != ENOENT) return 143;
+
+    FILE *first = fopen(path, "ab");
+    if (first == NULL || ftell(first) != 0L || fputc(0x80, first) != 0x80) return 144;
+    FILE *second = fopen(path, "a");
+    if (second == NULL || ftell(second) != 1L || ftell(first) != 1L) return 145;
+    const unsigned char tail[] = {0x00, 0xff};
+    if (fwrite(tail, 1, sizeof tail, second) != sizeof tail ||
+        ftell(second) != 3L || ftell(first) != 1L) return 146;
+    if (fputs("Z", first) == EOF || ftell(first) != 4L || ftell(second) != 3L) return 147;
+    fpos_t saved;
+    if (fgetpos(first, &saved) != 0 || fseek(first, 0, SEEK_SET) == 0 ||
+        errno != ENOTSUP || ftell(first) != 4L || fclose(first) != 0 ||
+        fclose(second) != 0) return 148;
+
+    FILE *reader = fopen(path, "rb");
+    const unsigned char expected[] = {0x80, 0x00, 0xff, 'Z'};
+    unsigned char actual[sizeof expected];
+    if (reader == NULL || fread(actual, 1, sizeof actual, reader) != sizeof actual ||
+        memcmp(actual, expected, sizeof expected) != 0 ||
+        fgetc(reader) != EOF || !feof(reader) || fclose(reader) != 0) return 149;
+    const int64_t rd = orb_fd_open_read(path, strlen(path));
+    if (rd <= 0 || orb_fd_write_position((uint64_t)rd) != -ORB_FS_BAD_DESCRIPTOR ||
+        orb_fd_close((uint64_t)rd) != 0 ||
+        orb_fd_write_position((uint64_t)rd) != -ORB_FS_BAD_DESCRIPTOR) return 150;
+    return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 151;
+}
+
 /* The filesystem is shared by the two FILEs but pushback and cursors are not. */
 static int orb_test_stream_lines(const char *path, size_t path_len, const char *marker) {
     const unsigned char source[] = {'A', '\r', '\n', 'B', 0, 255, '\n', 'C'};

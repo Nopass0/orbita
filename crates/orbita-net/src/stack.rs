@@ -9,6 +9,7 @@ use crate::arp::{ArpCache, ArpOperation, ArpPacket};
 use crate::ethernet::{EthernetFrame, EtherType, MacAddress};
 use crate::icmp::{IcmpKind, IcmpMessage};
 use crate::ipv4::{protocol, Ipv4Address, Ipv4Header};
+use crate::isolated_link::VmLinkRole;
 use crate::nic::{NicDriverKind, NicInfo};
 use crate::tcp::{TcpFlags, TcpSegment};
 use crate::tcp_socket::{find_endpoint, TcpEndpoint};
@@ -107,6 +108,8 @@ pub struct NetworkStack {
     pub dhcp: Option<crate::dhcp::DhcpClient>,
     /// True after the DHCP lease configured an interface (marker).
     pub dhcp_bound: bool,
+    /// Explicit lab roles suppress automatic lease discovery.
+    isolated_link: bool,
     /// Accepted child connections per listener, ready for `tcp_accept`.
     tcp_accepted: Vec<(usize, usize)>,
     /// Frames addressed to our own IP: software-looped back into
@@ -126,6 +129,7 @@ impl NetworkStack {
             tcp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
+            isolated_link: false,
             tcp_accepted: Vec::new(),
             loopback_rx: Vec::new(),
             next_ip_id: 1,
@@ -139,6 +143,25 @@ impl NetworkStack {
     /// Adds an interface.
     pub fn add_interface(&mut self, interface: NetworkInterface) {
         self.interfaces.push(interface);
+    }
+
+    /// Apply a disposable VM role before network polling starts.
+    /// Returns false without changes if DHCP has started, a role is set,
+    /// or there is not exactly one active Ethernet interface.
+    pub fn configure_vm_link(&mut self, role: VmLinkRole) -> bool {
+        if self.isolated_link || self.dhcp.is_some() || self.dhcp_bound {
+            return false;
+        }
+        let mut ethernet = self.interfaces.iter_mut().filter(|i| i.kind == InterfaceKind::Ethernet);
+        let Some(interface) = ethernet.next() else { return false };
+        if ethernet.next().is_some() || !interface.up {
+            return false;
+        }
+        interface.address = role.address();
+        interface.prefix = 24;
+        interface.gateway = None;
+        self.isolated_link = true;
+        true
     }
 
     /// The interface holding `ip`, if any.
@@ -597,6 +620,9 @@ impl NetworkStack {
     /// Starts a DHCP exchange from the first up Ethernet interface (its
     /// MAC becomes the client id). Safe to call once at boot.
     pub fn dhcp_start(&mut self) -> bool {
+        if self.isolated_link {
+            return false;
+        }
         let Some(interface) = self
             .interfaces
             .iter()
@@ -864,6 +890,44 @@ mod tests {
             24,
         ));
         stack
+    }
+
+    #[test]
+    fn isolated_roles_route_to_each_other_without_a_gateway_or_dhcp() {
+        for (local, peer) in [(VmLinkRole::Server, VmLinkRole::Client), (VmLinkRole::Client, VmLinkRole::Server)] {
+            let mut stack = stack_with_nic();
+            assert!(stack.configure_vm_link(local));
+            assert!(!stack.configure_vm_link(peer));
+            let (interface, next) = stack.route(peer.address()).unwrap();
+            assert_eq!(interface.address, local.address());
+            assert_eq!(next, peer.address());
+            assert_eq!(interface.gateway, None);
+            assert!(stack.route(Ipv4Address::new([10, 0, 2, 2])).is_none());
+            assert!(stack.route(Ipv4Address::LOCALHOST).is_some());
+            assert!(!stack.dhcp_start());
+            assert!(stack.dhcp.is_none());
+            assert!(stack.take_tx_frame().is_none());
+        }
+    }
+
+    #[test]
+    fn default_route_and_dhcp_keep_their_normal_behavior() {
+        let mut stack = stack_with_nic();
+        let (_, next) = stack.route(Ipv4Address::new([192, 0, 2, 10])).unwrap();
+        assert_eq!(next, Ipv4Address::new([10, 0, 2, 2]));
+        assert!(stack.dhcp_start());
+        assert!(!stack.configure_vm_link(VmLinkRole::Server));
+        assert!(stack.take_tx_frame().is_some());
+    }
+
+    #[test]
+    fn absent_or_ambiguous_ethernet_never_marks_the_static_role_active() {
+        let mut empty = NetworkStack::new();
+        assert!(!empty.configure_vm_link(VmLinkRole::Server));
+        let mut multiple = stack_with_nic();
+        multiple.add_interface(NetworkInterface::from_nic(&nic(), Ipv4Address::new([10, 0, 2, 16]), None, 24));
+        assert!(!multiple.configure_vm_link(VmLinkRole::Server));
+        assert_eq!(multiple.interfaces[1].address, Ipv4Address::new([10, 0, 2, 15]));
     }
 
     /// Builds a full ARP request frame aimed at our IP.

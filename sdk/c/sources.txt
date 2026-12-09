@@ -1,5 +1,6 @@
 runtime.c
 string.c
+string_alloc.c
 ctype.c
 errno.c
 file_errno.c
@@ -9,6 +10,9 @@ wchar.c
 wctype.c
 locale.c
 sort_search.c
+random.c
+time_utc.c
 int_arithmetic.c
 heap.c
 stdio_read.c
+stdio_format.c

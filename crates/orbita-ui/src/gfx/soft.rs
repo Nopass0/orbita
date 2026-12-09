@@ -242,6 +242,7 @@ struct ShadowRow {
     step: f32,
     extent: [f32; 4],
     weight: [f32; 4],
+    uniform_extent: bool,
 }
 
 impl ShadowRow {
@@ -264,6 +265,7 @@ impl ShadowRow {
             step,
             extent: [0.0; 4],
             weight: [0.0; 4],
+            uniform_extent: false,
         };
         let mut yy = start + step * 0.5;
         for i in 0..4 {
@@ -272,6 +274,10 @@ impl ShadowRow {
             row.weight[i] = gaussian(yy, sigma);
             yy += step;
         }
+        // On the straight run all four Gauss ordinates have exactly the
+        // same horizontal extent. Detect that once for the entire row.
+        row.uniform_extent = row.extent[0].is_finite()
+            && row.extent[1..].iter().all(|x| x.to_bits() == row.extent[0].to_bits());
         row
     }
 
@@ -280,6 +286,18 @@ impl ShadowRow {
     fn sample(&self, px: f32) -> f32 {
         let x = px - self.center_x;
         let mut v = 0.0;
+        if self.uniform_extent {
+            let extent = self.extent[0];
+            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
+            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
+            let horizontal = b - a;
+            // Do not sum weights first: the original multiplication,
+            // addition order, and initial zero affect exact packed RGB.
+            for weight in self.weight {
+                v += horizontal * weight * self.step;
+            }
+            return v;
+        }
         for i in 0..4 {
             let extent = self.extent[i];
             let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
@@ -717,6 +735,22 @@ impl SoftRenderer {
     /// `target` должен вмещать `stride * frame.height` пикселей, а `stride`
     /// быть не меньше ширины кадра. Иначе запись за границей среза может вызвать панику.
     pub fn render(&mut self, frame: &Frame, atlas: &Atlas, target: &mut [u32], stride: usize) -> Vec<Rect> {
+        self.render_with_cache_observer(frame, atlas, target, stride, |_| {})
+    }
+
+    /// Render as in [Self::render], calling `on_rebuild: impl FnMut(u32)`
+    /// with the new nonzero batch key immediately after rebuilding the
+    /// static background and blur, before damage tracking and compositing.
+    /// The observer never runs on a cache hit. It must not advance frame state.
+    /// Returns the same damage and has the same buffer requirements as [Self::render].
+    pub fn render_with_cache_observer(
+        &mut self,
+        frame: &Frame,
+        atlas: &Atlas,
+        target: &mut [u32],
+        stride: usize,
+        mut on_rebuild: impl FnMut(u32),
+    ) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
             *self = SoftRenderer::new(frame.width, frame.height);
         }
@@ -735,6 +769,7 @@ impl SoftRenderer {
                     self.build_cache(frame, atlas, b.start as usize, b.end as usize);
                     self.cache_key = b.cache_key;
                     self.force_full = true;
+                    on_rebuild(b.cache_key);
                 }
                 break;
             }
@@ -1279,11 +1314,7 @@ fn draw_instance(
         } else {
             // Integral, unrounded flat tint (including the launcher dim layer):
             // geometry coverage is exactly one at each pixel in the bounds.
-            for y in y0..y1 {
-                for pixel in &mut target[y * stride + x0..y * stride + x1] {
-                    *pixel = pack(c.over(unpack(*pixel)));
-                }
-            }
+            blend_solid_rows(c, area, target, stride);
         }
         return;
     }
@@ -1448,6 +1479,45 @@ fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Optio
         .then(|| Rect::new(left, top, right - left, bottom - top))
 }
 
+/// Blend a solid already-premultiplied source over integer `area` in
+/// `target`. On large regions the packed value of a channel depends only
+/// on its original byte, so calculate all 256 mappings for each channel.
+/// Small regions use scalar mixing and don't construct the lookup arrays.
+fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], stride: usize) {
+    let x0 = area.x as usize;
+    let y0 = area.y as usize;
+    let x1 = area.right() as usize;
+    let y1 = area.bottom() as usize;
+    if (x1 - x0).saturating_mul(y1 - y0) >= 8192 {
+        let color = solid_blend_map(src);
+        for y in y0..y1 {
+            for dst in &mut target[y * stride + x0..y * stride + x1] {
+                let b = (*dst & 0xff) as usize;
+                let g = ((*dst >> 8) & 0xff) as usize;
+                let r = ((*dst >> 16) & 0xff) as usize;
+                *dst = (color[r] & 0xffff_0000) | (color[g] & 0xff00) | (color[b] & 0xff);
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            for dst in &mut target[y * stride + x0..y * stride + x1] {
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    }
+}
+
+/// For each possible background byte, precompute the three channels with
+/// the existing exact unpack/mix/pack path. The high byte stays opaque.
+fn solid_blend_map(src: Px) -> [u32; 256] {
+    let mut map = [0; 256];
+    for (i, value) in map.iter_mut().enumerate() {
+        let gray = i as u32 * 0x01_01_01;
+        *value = pack(src.over(unpack(gray)));
+    }
+    map
+}
+
 /// Blend just the paint of `inst` over its proven-opaque-coverage integer
 /// `core`. Write rows to `target` with the given `stride`. Shape, clip and
 /// border SDF evaluations are unnecessary here, not on the edge bands.
@@ -1461,15 +1531,13 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize
         if src.a <= 0.0005 {
             return;
         }
-        for y in y0..y1 {
-            let row = &mut target[y * stride + x0..y * stride + x1];
-            if src.a == 1.0 {
-                row.fill(pack(src));
-            } else {
-                for dst in row {
-                    *dst = pack(src.over(unpack(*dst)));
-                }
+        if src.a == 1.0 {
+            let color = pack(src);
+            for y in y0..y1 {
+                target[y * stride + x0..y * stride + x1].fill(color);
             }
+        } else {
+            blend_solid_rows(src, core, target, stride);
         }
     } else {
         for y in y0..y1 {
@@ -1628,6 +1696,54 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn static_cache_observer_reports_only_rebuilds_without_changing_pixels() {
+        let mut painter = Painter::new();
+        let mut plain = SoftRenderer::new(16, 16);
+        let mut observed = SoftRenderer::new(16, 16);
+        let mut plain_pixels = [0; 256];
+        let mut observed_pixels = [0; 256];
+        let mut events = Vec::new();
+        for key in [1, 1, 2, 2] {
+            painter.begin_frame(16, 16, 1.0, Color::BLACK);
+            painter.begin_cached(key);
+            painter.rect(painter.screen, 0.0, Paint::Solid(Color::WHITE));
+            painter.end_cached();
+            painter.end_frame();
+            let frame = painter.frame();
+            let atlas = &painter.fonts.atlas;
+            assert_eq!(
+                plain.render(frame, atlas, &mut plain_pixels, 16),
+                observed.render_with_cache_observer(frame, atlas, &mut observed_pixels, 16, |key| events.push(key)),
+            );
+            assert_eq!(plain_pixels, observed_pixels);
+        }
+        assert_eq!(events, [1, 2]);
+    }
+
+    #[test]
+    fn large_solid_lookup_matches_the_old_path_and_keeps_stride_padding() {
+        let area = Rect::new(3.0, 1.0, 128.0, 80.0);
+        let stride = 137;
+        for tint in [
+            [0.0, 0.0, 0.0, 0.48], [0.18, 0.42, 1.0, 0.63],
+            [0.64, 0.2, 0.37, 0.13], [1.0, 1.0, 1.0, 0.999],
+            [1.0, 0.89, 0.0, 0.001],
+        ] {
+            let mut got = (0..stride*83).map(|i| (i as u32).wrapping_mul(0x6d2b_79f5))
+                .collect::<Vec<_>>();
+            let mut expected = got.clone();
+            let src = Px::premul(tint);
+            for y in 1..81 {
+                for pixel in &mut expected[y*stride+3..y*stride+131] {
+                    *pixel = pack(src.over(unpack(*pixel)));
+                }
+            }
+            blend_solid_rows(src, area, &mut got, stride);
+            assert_eq!(got, expected, "{tint:?}");
+        }
+    }
 
     #[test]
     fn stroke_grid_clears_old_cells_and_does_not_retain_large_storage() {
@@ -1875,6 +1991,24 @@ mod tests {
             assert!(visible > 0);
             assert_eq!(hidden == 0, unmasked);
         }
+    }
+
+    #[test]
+    fn equal_shadow_extents_reuse_only_bit_identical_horizontal_terms() {
+        let shape = [140.25, 70.75, 800.0, 720.0];
+        let corner = 28.0;
+        let sigma = 10.0;
+        let mut paths = [0; 2];
+        for y in 41..821 {
+            let py = y as f32 + 0.5;
+            let row = ShadowRow::new(py, shape, corner, sigma);
+            paths[usize::from(row.uniform_extent)] += 1;
+            for px in [110.5, 139.5, 140.5, 165.5, 900.5, 940.5, 970.5] {
+                let want = shadow_density(px, py, shape, corner, sigma);
+                assert_eq!(row.sample(px).to_bits(), want.to_bits(), "({px}, {py})");
+            }
+        }
+        assert!(paths[0] > 0 && paths[1] > 0, "{paths:?}");
     }
 
     #[test]

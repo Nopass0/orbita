@@ -23,6 +23,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use orbita_abi::appearance::{Appearance, Language, Theme};
+
 use crate::anim::Ease;
 use crate::apps::{App, AppCx, AppKind, Request};
 use crate::color::Color;
@@ -56,6 +58,12 @@ pub const WINDOW_BAR_H: f32 = 46.0;
 pub struct Settings {
     /// Тема.
     pub mode: ThemeMode,
+    /// Предпочтительный язык пользовательского интерфейса.
+    pub language: Language,
+    /// Active keyboard layout, independent of interface language.
+    pub keyboard_layout: crate::input::layout_shortcut::KeyboardLayout,
+    /// Physical hotkey preset for switching layouts.
+    pub layout_shortcut: crate::input::layout_shortcut::LayoutShortcut,
     /// Акцентный цвет.
     pub accent: AccentChoice,
     /// Обои.
@@ -78,6 +86,9 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             mode: ThemeMode::Dark,
+            language: Language::Russian,
+            keyboard_layout: crate::input::layout_shortcut::KeyboardLayout::default(),
+            layout_shortcut: crate::input::layout_shortcut::LayoutShortcut::default(),
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),
@@ -87,6 +98,20 @@ impl Default for Settings {
             volume: 0.62,
             wifi: true,
         }
+    }
+}
+
+impl Settings {
+    /// Return a coherent copy of theme and language without other settings.
+    pub fn appearance(&self) -> Appearance {
+        let theme = if self.mode == ThemeMode::Light { Theme::Light } else { Theme::Dark };
+        Appearance { theme, language: self.language }
+    }
+
+    /// Apply only theme and language, keeping wallpaper, focus and other settings.
+    pub fn set_appearance(&mut self, value: Appearance) {
+        self.mode = if value.theme == Theme::Light { ThemeMode::Light } else { ThemeMode::Dark };
+        self.language = value.language;
     }
 }
 
@@ -216,6 +241,8 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    /// An optional trusted boot candidate, never part of persisted settings.
+    pub session_keyboard_layout: Option<crate::input::session_layout::SessionLayout>,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -261,6 +288,7 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            session_keyboard_layout: None,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -430,6 +458,7 @@ impl Desktop {
             self.focus(r);
         }
         self.ui.begin(input);
+        self.ui.route_popup_keyboard();
         let screen = self.ui.screen();
 
         if !self.welcomed {
@@ -532,7 +561,9 @@ impl Desktop {
             }
             match k.key {
                 Key::Super => self.toggle_launcher(),
-                Key::Space if k.mods.ctrl => self.toggle_launcher(),
+                // Ctrl+Shift+Space is a separate chord even when the layout
+                // shortcut is disabled; it must not open the app launcher.
+                Key::Space if k.mods.ctrl && !k.mods.shift => self.toggle_launcher(),
                 Key::Escape => {
                     if self.launcher.open {
                         self.launcher.open = false;
@@ -662,7 +693,7 @@ impl Desktop {
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
-        let title = self.windows[idx].app.title();
+        let title = self.windows[idx].app.title_in(self.settings.language);
         let kind = self.windows[idx].app.kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
@@ -828,6 +859,16 @@ impl Desktop {
                     }
                 };
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
+            }
+            "lang" => {
+                if !arg.is_empty() {
+                    if let Some(language) = Language::from_key(arg).filter(|_| parts.next().is_none()) {
+                        settings.language = language;
+                    } else {
+                        return Some(alloc::vec![String::from("lang [ru|en]")]);
+                    }
+                }
+                format!("language: {}", settings.language.key())
             }
             "wallpaper" => {
                 settings.wallpaper = match arg {
