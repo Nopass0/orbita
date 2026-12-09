@@ -18,10 +18,24 @@ fi
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
-  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r \
+  -Dstrlcpy=orb_test_strlcpy -Dstrlcat=orb_test_strlcat \
+  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r -Dstrsep=orb_test_strsep \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
+
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/strsep-host.c" "$out/string.o" -o "$out/check-strsep"
+"$out/check-strsep"
+
+strl_host=()
+if [[ "${ORBITA_COMPARE_HOST_STRL:-0}" == 1 ]]; then
+  strl_host=(-DORBITA_COMPARE_HOST_STRL)
+fi
+"$cc" "${string_flags[@]}" "${strl_host[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/bounded-copy-host.c" "$out/string.o" -o "$out/check-bounded-copy"
+"$out/check-bounded-copy"
 
 "$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
   "$root/tests/ports/memccpy-host.c" "$out/string.o" -o "$out/check-memccpy"

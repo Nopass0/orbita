@@ -10,6 +10,7 @@
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
+//! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
 //! - `orbita-build pack-all --terminal-smoke` — create a test-only terminal fixture image
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
@@ -47,6 +48,7 @@ fn main() {
             let mut bundles = Vec::new();
             pack_port_into(Path::new(&args[1]), false, &mut bundles);
         }
+        Some("pack-all") if args.len() == 2 && args[1] == "--layout-smoke" => cmd_pack_all(Some(Smoke::Layout)),
         Some("pack-all") if args.len() == 2 && args[1] == "--terminal-smoke" => cmd_pack_all(Some(Smoke::Terminal)),
         Some("pack-all") if args.len() == 1 => cmd_pack_all(None),
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
@@ -54,7 +56,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke]>");
             std::process::exit(2);
         }
     }
@@ -337,12 +339,12 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal }
+enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
-/// `Terminal` emits just the manually launched test fixture.
+/// `Terminal` and `Layout` emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -368,7 +370,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal)) {
+    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);
             packed += 1;
@@ -381,6 +383,12 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, Some("orbita-pkg"), &mut packed_files);
             packed += 1;
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::Layout) => {
+            let elf = build_app(&root.join("tests/apps/layout-read-probe"));
+            pack_elf("layout-read-probe", &elf, false, true, None, &mut packed_files);
+            packed += 1;
+            "orbita-layout-smoke-pkg.img"
         }
         Some(Smoke::Terminal) => {
             pack_std(
@@ -408,7 +416,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal => unreachable!("handled by the combined-image branch"),
+                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;

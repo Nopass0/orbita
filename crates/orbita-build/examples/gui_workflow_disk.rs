@@ -35,6 +35,45 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-layout-read"
+        | "seed-layout-candidate"
+        | "seed-layout-candidate-malformed"
+        | "seed-layout-candidate-oversize"
+        | "seed-layout-candidate-reserved" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let dir = "/home/user/!layout-probe";
+            let valid = "orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n";
+            let malformed = b"orbita-keyboard-layout-v1\ndemo\nDemo\n28\t0061\t0041\n";
+            let mut oversize = [b' '; 4097];
+            oversize[..valid.len()].copy_from_slice(valid.as_bytes());
+            let candidate_data = match action.as_str() {
+                "seed-layout-candidate" => Some(valid.as_bytes()),
+                "seed-layout-candidate-malformed" => Some(malformed.as_slice()),
+                "seed-layout-candidate-oversize" => Some(oversize.as_slice()),
+                "seed-layout-candidate-reserved" => {
+                    Some(b"orbita-keyboard-layout-v1\nen\nEnglish\n1F\t0061\t0041\n".as_slice())
+                }
+                _ => None,
+            };
+            if let Some(bytes) = candidate_data {
+                // A disposable test image only. No system preference is written.
+                assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout", bytes));
+            }
+            for (name, bytes) in [
+                ("valid", valid.as_bytes()),
+                ("es", &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
+                ("oversize", oversize.as_slice()),
+                ("malformed", malformed.as_slice()),
+            ] {
+                assert!(fs.write_file(&mut image, &format!("{dir}/{name}.orblayout"), bytes));
+            }
+            image.0.sync_all().unwrap();
+        }
         "seed" | "seed-appearance" => {
             let mut image = Image(
                 OpenOptions::new()
@@ -92,6 +131,20 @@ fn main() {
             assert_eq!(fs.read_file(&mut image, "/home/user/hotkey.txt").as_deref(),
                        Some("xааx".as_bytes()), "only deliberate keys reached the editor");
             assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
+        }
+        "verify-candidate-session" | "verify-candidate-restart" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(fs.read_file(&mut image, "/home/user/session-layout.txt").as_deref(),
+                       Some("xéÉ32".as_bytes()));
+            if action == "verify-candidate-restart" {
+                assert_eq!(fs.read_file(&mut image, "/home/user/session-reboot.txt").as_deref(),
+                           Some(b"2".as_slice()));
+            }
+            assert!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").is_none());
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
+            let candidate = fs.read_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout");
+            assert_eq!(candidate.as_deref(), Some("orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n".as_bytes()));
         }
         "verify-keyboard-layout" => {
             let mut image = Image(File::open(path).unwrap());

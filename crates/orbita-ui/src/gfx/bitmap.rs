@@ -232,7 +232,7 @@ const fn crc_table() -> [u32; 256] {
 }
 
 /// Computes the CRC over a chunk type and payload.
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = crc_table();
     !bytes.iter().fold(u32::MAX, |acc, byte| (acc >> 8) ^ TABLE[((acc ^ u32::from(*byte)) & 255) as usize])
 }
