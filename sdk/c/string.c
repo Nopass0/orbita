@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "string.h"
+#include "strings.h"
 
 /* Ordinary C caller-owned memory contracts apply. This is a userspace
  * library, not a validator for untrusted pointers or an OS syscall. */
@@ -85,6 +86,12 @@ size_t strlen(const char *text) {
     return n;
 }
 
+size_t strnlen(const char *text, size_t limit) {
+    size_t n = 0;
+    while (n < limit && text[n] != '\0') ++n;
+    return n;
+}
+
 void *memchr(const void *buf, int value, size_t count) {
     const unsigned char *bytes = buf;
     for (size_t i = 0; i < count; ++i) {
@@ -108,6 +115,26 @@ int strncmp(const char *left, const char *right, size_t count) {
         if (a[i] == 0) break;
     }
     return 0;
+}
+
+/* The SDK's fixed C locale never folds a byte outside ASCII A–Z. */
+static unsigned char ascii_lower(unsigned char byte) {
+    return byte >= (unsigned char)'A' && byte <= (unsigned char)'Z'
+        ? (unsigned char)(byte + ('a' - 'A')) : byte;
+}
+
+int strncasecmp(const char *left, const char *right, size_t limit) {
+    for (size_t i = 0; i < limit; ++i) {
+        unsigned char a = ascii_lower((unsigned char)left[i]);
+        unsigned char b = ascii_lower((unsigned char)right[i]);
+        if (a != b) return (int)a - (int)b;
+        if (!a) return 0;
+    }
+    return 0;
+}
+
+int strcasecmp(const char *left, const char *right) {
+    return strncasecmp(left, right, SIZE_MAX);
 }
 
 char *strchr(const char *text, int value) {
@@ -199,22 +226,27 @@ size_t strxfrm(char *dst, const char *src, size_t count) {
     return length;
 }
 
-/* A single continuation is private to this loaded C application. */
-char *strtok(char *input, const char *separators) {
-    static char *next;
-    if (input) next = input;
+char *strtok_r(char *input, const char *separators, char **cursor) {
+    /* The first call need not initialize or read the saved pointer. */
+    char *next = input ? input : *cursor;
     if (!next) return NULL;
     char *token = next + strspn(next, separators);
     if (!*token) {
-        next = NULL;
+        *cursor = NULL;
         return NULL;
     }
     char *end = token + strcspn(token, separators);
     if (*end) {
         *end = '\0';
-        next = end + 1;
+        *cursor = end + 1;
     } else {
-        next = NULL;
+        *cursor = NULL;
     }
     return token;
+}
+
+/* A single continuation is private to this loaded C application. */
+char *strtok(char *input, const char *separators) {
+    static char *next;
+    return strtok_r(input, separators, &next);
 }
