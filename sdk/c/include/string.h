@@ -25,6 +25,10 @@ void *memset_explicit(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+/* Count bytes before the first NUL, never reading at or beyond limit.
+ * Return limit if no NUL occurs in that range. Zero limit reads nothing.
+ * Bytes actually examined must be readable; no allocation or errno changes. */
+size_t strnlen(const char *text, size_t limit);
 /* Allocate independent, writable NUL-terminated copies, released by free.
  * strdup reads a readable terminated string; strndup reads no more than
  * limit bytes (stops at NUL earlier). A zero limit reads nothing and

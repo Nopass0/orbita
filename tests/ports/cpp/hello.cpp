@@ -24,6 +24,7 @@
 #include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
+#include "../byte-case-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -110,6 +111,15 @@ extern "C" int orb_app_main(void) {
     static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
     if (!c_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+    static const char case_ok[] = "cpp-sdk strings: case comparison in the C locale";
+    if (!c_byte_case_probe() || errno != EDOM ||
+        orb_stdout_ascii(case_ok, sizeof case_ok - 1) != 0) return 94;
+    static const char length_ok[] = "cpp-sdk string: bounded byte length";
+    const char bytes[] = {'a', (char)0xe9, 'b'};
+    const char stopped[] = {'a', 0, 'b'};
+    if (strnlen(bytes, 0) != 0 || strnlen(bytes, sizeof bytes) != sizeof bytes ||
+        strnlen(stopped, 1) != 1 || strnlen(stopped, sizeof stopped) != 1 ||
+        errno != EDOM || orb_stdout_ascii(length_ok, sizeof length_ok - 1) != 0) return 93;
     static const char reentrant_ok[] = "cpp-sdk string: independent byte token cursors";
     if (!c_reentrant_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(reentrant_ok, sizeof reentrant_ok - 1) != 0) return 92;

@@ -4,14 +4,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 void *orb_test_memcpy(void *, const void *, size_t);
 void *orb_test_memmove(void *, const void *, size_t);
 void *orb_test_memset(void *, int, size_t);
 int orb_test_memcmp(const void *, const void *, size_t);
 size_t orb_test_strlen(const char *);
+size_t orb_test_strnlen(const char *, size_t);
 void *orb_test_memchr(const void *, int, size_t);
 int orb_test_strcmp(const char *, const char *);
 int orb_test_strncmp(const char *, const char *, size_t);
+int orb_test_strcasecmp(const char *, const char *);
+int orb_test_strncasecmp(const char *, const char *, size_t);
 char *orb_test_strchr(const char *, int);
 char *orb_test_strrchr(const char *, int);
 size_t orb_test_strspn(const char *, const char *);
@@ -164,7 +168,64 @@ static unsigned compare_reentrant_tokens(void) {
     return calls;
 }
 
+/* Exercise allocations ending at the byte limit or the first terminator. */
+static unsigned compare_bounded_length(void) {
+    unsigned cases = 0;
+    for (size_t n = 0; n <= 256; ++n) {
+        char *raw = malloc(n ? n : 1);
+        char *str = malloc(n + 1);
+        if (!raw || !str) abort();
+        memset(raw, 0xe9, n);
+        memset(str, 0xa7, n);
+        str[n] = 0;
+        for (size_t limit = 0; limit <= n; ++limit) {
+            if (orb_test_strnlen(raw, limit) != strnlen(raw, limit) ||
+                orb_test_strnlen(str, limit) != strnlen(str, limit)) abort();
+            cases += 2;
+        }
+        if (orb_test_strnlen(str, n + 32) != strnlen(str, n + 32)) abort();
+        ++cases;
+        free(str);
+        free(raw);
+    }
+    return cases;
+}
+
+static int order_sign(int value) {
+    return (value > 0) - (value < 0);
+}
+
+static unsigned compare_c_locale_case(void) {
+    unsigned cases = 0;
+    if (!setlocale(LC_CTYPE, "C")) abort();
+    for (unsigned i = 0; i < 256; ++i) {
+        for (unsigned j = 0; j < 256; ++j) {
+            const char a[] = {'A', (char)i, 0};
+            const char b[] = {'a', (char)j, 0};
+            if (order_sign(orb_test_strcasecmp(a, b)) != order_sign(strcasecmp(a, b))) abort();
+            ++cases;
+            for (size_t n = 0; n <= sizeof a + 2; ++n) {
+                if (order_sign(orb_test_strncasecmp(a, b, n)) != order_sign(strncasecmp(a, b, n))) abort();
+                ++cases;
+            }
+        }
+    }
+    for (size_t n = 1; n <= 128; ++n) {
+        char *a = malloc(n), *b = malloc(n);
+        if (!a || !b) abort();
+        memset(a, 'A', n);
+        memset(b, 'a', n);
+        if (orb_test_strncasecmp(a, b, n) != 0 || strncasecmp(a, b, n) != 0) abort();
+        ++cases;
+        free(a);
+        free(b);
+    }
+    return cases;
+}
+
 int main(void) {
+    printf("%u C-locale case comparison fixtures\n", compare_c_locale_case());
+    printf("%u bounded length comparisons\n", compare_bounded_length());
     printf("%u interleaved strtok_r differential calls\n", compare_reentrant_tokens());
     unsigned char a[512], b[512], seed[512];
     char txt[257];
