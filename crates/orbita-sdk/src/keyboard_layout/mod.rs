@@ -3,7 +3,7 @@
 
 mod owned;
 mod registry;
-pub use owned::{OwnedLayout, OwnedLayoutError};
+pub use owned::{OwnedLayout, OwnedLayoutError, OwnedLayoutReadError};
 pub use registry::{MAX_LAYOUTS, Registry, RegistryError};
 
 /// Maximum bytes, including the headers and all mappings.
