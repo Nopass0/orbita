@@ -25,6 +25,7 @@ pub mod virtio;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod xhci_layout;
+pub mod xhci_observation;
 
 pub use ahci::{AhciDisk, AhciError, StorageKind, set_debug_hook};
 pub use e1000::{E1000, E1000Error, E1000Stats};

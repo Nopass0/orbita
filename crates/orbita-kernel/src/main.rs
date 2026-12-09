@@ -135,7 +135,7 @@ fn main() -> Status {
 
     drop(gop);
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
-    xhci_firmware::probe_qemu_xhci();
+    let xhci_observation = xhci_firmware::probe_qemu_xhci();
 
     // Boot services become invalid after this point. We convert every firmware
     // structure we still need into Orbita-owned data before continuing.
@@ -153,10 +153,20 @@ fn main() -> Status {
     // Native applications execute from loader-data pages — drop NX.
     abi::disable_nx();
 
-    kernel_main(boot_info, heap_pages, app_region.is_ok())
+    kernel_main(
+        boot_info, heap_pages, app_region.is_ok(),
+        #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+        xhci_observation,
+    )
 }
 
-fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
+fn kernel_main(
+    boot_info: BootInfo,
+    heap_pages: usize,
+    _apps_reserved: bool,
+    #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+    xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
+) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -229,6 +239,16 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     );
 
     let pci_inventory = PciInventory::scan();
+    #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+    if let Some(observation) = xhci_observation {
+        let address = observation.address();
+        let matches = pci_inventory.devices().iter().any(|device| observation.matches_inventory(device));
+        platform::log_line_fmt(format_args!(
+            "xhci post-firmware: inventory={} bdf={:04x}:{:02x}:{:02x}.{} (diagnostic only)",
+            if matches { "match" } else { "mismatch" },
+            address.segment, address.bus, address.device, address.function,
+        ));
+    }
     let gpu_identity = detect_primary_gpu(&pci_inventory);
     let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref());
     for line in &pci_inventory_lines {
