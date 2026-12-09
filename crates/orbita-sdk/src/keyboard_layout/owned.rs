@@ -1,6 +1,7 @@
 //! An independently owned copy of validated keyboard layout data.
 use alloc::string::String;
-use super::{Layout, LayoutError, MAX_BYTES, TABLE_LEN, lookup};
+use orbita_abi::keyboard_layout::MappingTable;
+use super::{Layout, LayoutError, MAX_BYTES};
 use crate::sys::file::{FileError, ReadFile};
 
 /// Why a layout file could not be converted into owned data.
@@ -26,7 +27,7 @@ pub enum OwnedLayoutReadError {
 pub struct OwnedLayout {
     metadata: String,
     id_len: usize,
-    map: [[u32; 2]; TABLE_LEN],
+    map: MappingTable,
 }
 
 impl OwnedLayout {
@@ -54,13 +55,13 @@ impl OwnedLayout {
     /// ```
     pub fn parse(bytes: &[u8]) -> Result<Self, OwnedLayoutError> {
         let borrowed = Layout::parse(bytes).map_err(OwnedLayoutError::Invalid)?;
-        let id_len = borrowed.id.len();
+        let id_len = borrowed.id().len();
         let mut metadata = String::new();
-        metadata.try_reserve_exact(id_len + borrowed.label.len())
+        metadata.try_reserve_exact(id_len + borrowed.label().len())
             .map_err(|_| OwnedLayoutError::Allocation)?;
-        metadata.push_str(borrowed.id);
-        metadata.push_str(borrowed.label);
-        Ok(Self { metadata, id_len, map: borrowed.map })
+        metadata.push_str(borrowed.id());
+        metadata.push_str(borrowed.label());
+        Ok(Self { metadata, id_len, map: borrowed.into_mapping() })
     }
 
     /// Read and parse one layout from the current cursor of `file`.
@@ -118,7 +119,7 @@ impl OwnedLayout {
     ///
     /// Returns the mapped Unicode character or `None` without allocating.
     pub fn text_for(&self, usage: u8, shift: bool) -> Option<char> {
-        lookup(&self.map, usage, shift)
+        self.map.text_for(usage, shift)
     }
 }
 
