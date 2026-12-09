@@ -110,6 +110,10 @@ char *strsep(char **cursor, const char *separators);
 extern "C++" {
 void *memchr(void *buf, int value, size_t count) __asm__("memchr");
 const void *memchr(const void *buf, int value, size_t count) __asm__("memchr");
+void *memrchr(void *buf, int value, size_t count) __asm__("memrchr");
+const void *memrchr(const void *buf, int value, size_t count) __asm__("memrchr");
+char *strchrnul(char *text, int value) __asm__("strchrnul");
+const char *strchrnul(const char *text, int value) __asm__("strchrnul");
 char *strchr(char *text, int value) __asm__("strchr");
 const char *strchr(const char *text, int value) __asm__("strchr");
 char *strrchr(char *text, int value) __asm__("strrchr");
@@ -120,8 +124,13 @@ char *strstr(char *text, const char *needle) __asm__("strstr");
 const char *strstr(const char *text, const char *needle) __asm__("strstr");
 }
 #else
-/* Searches return the matching address, or NULL. memchr reads at most count. */
+/* Searches return the matching address, or NULL. memchr reads at most count.
+ * GNU extensions: memrchr returns the last matching byte in count bytes;
+ * a zero count reads nothing. strchrnul finds the first matching byte or
+ * the terminating NUL. Both interpret value as an unsigned byte. */
 void *memchr(const void *buf, int value, size_t count);
+void *memrchr(const void *buf, int value, size_t count);
+char *strchrnul(const char *text, int value);
 char *strchr(const char *text, int value);
 char *strrchr(const char *text, int value);
 char *strpbrk(const char *text, const char *accept);

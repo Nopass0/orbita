@@ -100,6 +100,16 @@ void *memchr(const void *buf, int value, size_t count) {
     return NULL;
 }
 
+void *memrchr(const void *buf, int value, size_t count) {
+    const unsigned char *bytes = buf;
+    const unsigned char target = (unsigned char)value;
+    while (count != 0) {
+        --count;
+        if (bytes[count] == target) return (void *)(bytes + count);
+    }
+    return NULL;
+}
+
 int strcmp(const char *left, const char *right) {
     const unsigned char *a = (const unsigned char *)left;
     const unsigned char *b = (const unsigned char *)right;
@@ -143,6 +153,13 @@ char *strchr(const char *text, int value) {
         if (*text == target) return (char *)text;
         if (*text == '\0') return NULL;
     }
+}
+
+char *strchrnul(const char *text, int value) {
+    const unsigned char target = (unsigned char)value;
+    const unsigned char *bytes = (const unsigned char *)text;
+    while (*bytes != 0 && *bytes != target) ++bytes;
+    return (char *)bytes;
 }
 
 char *strrchr(const char *text, int value) {
