@@ -314,6 +314,8 @@ impl OrbitaDiskFs {
 
     /// Read a file only if its recorded size is at most `limit` bytes.
     /// Oversized files and directories return `None` before reading data sectors.
+    /// If the declared bytes cannot be read in full, returns `None`
+    /// rather than treating a shorter prefix as the complete file.
     pub fn read_file_limited<D: SectorDevice>(
         &self,
         device: &mut D,
@@ -338,7 +340,7 @@ impl OrbitaDiskFs {
             remaining -= take;
             block = next;
         }
-        Some(out)
+        (remaining == 0).then_some(out)
     }
 
     /// Writes a file (creating or replacing; parent directories are
