@@ -73,6 +73,23 @@ class BootEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ready(reordered)
 
+    def test_package_proof_requires_ring3_not_only_legacy_output(self):
+        base = transcript("server", headless=True).decode().splitlines()
+        ready = base.pop()
+        prefix = base + [h["HELLO"], h["RING3_GUARD"]]
+        for mid, finish, okay in [
+            ([h["HELLO"], h["HELLO_EXIT"]], [ready], True),
+            ([h["HELLO_EXIT"]], [ready], False),
+            ([h["HELLO"], h["HELLO_EXIT"], h["HELLO_EXIT"]], [ready], False),
+            ([ready, h["HELLO"], h["HELLO_EXIT"]], [], False),
+        ]:
+            raw = ("\n".join(prefix + mid + finish) + "\n").encode()
+            if okay:
+                self.assertTrue(h["boot_role_ready"](raw, "server", SERVER_MAC, True, True, True))
+            else:
+                with self.assertRaises(ValueError):
+                    h["boot_role_ready"](raw, "server", SERVER_MAC, True, True, True)
+
     def test_limited_exact_serial_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "serial"

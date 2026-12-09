@@ -124,6 +124,13 @@ python3 scripts/check-c-port-smoke.py target/orbita-pkg/cpp-hello.orbpkg --cpp -
 полноценная стандартная библиотека: stdio поддерживается частично, а
 POSIX и C++ STL не реализованы.
 
+`memset_explicit(dst, value, count)` заполняет ровно `count` байтов
+значением, приведённым к `unsigned char`, и возвращает `dst`. Записи
+выполняются даже если вызывающий код больше не читает этот буфер.
+Это гарантия для данного диапазона, не удаление копий из других
+буферов, регистров или файлов. Например: `memset_explicit(buf, 0, sizeof buf)`.
+[ISO C23, §7.26.6.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=396).
+
 `memccpy(dst, src, value, count)` работает с двоичными данными, а не
 с C-строкой: копирует до `count` байт, включая первый байт, совпавший
 с `(unsigned char)value`. Возвращает указатель сразу за совпадением

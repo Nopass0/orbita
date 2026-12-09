@@ -115,7 +115,7 @@ def wait_for_gui_cycles(path, count=2, timeout=65):
     raise TimeoutError("the guest did not finish processing input")
 
 
-def workspace_flow(args, capture, send, observe):
+def workspace_flow(args, capture, send, observe, click):
     """Navigate actual windows via QMP; verify edited text and script on disk."""
     image = args.workspace_disk
     verifier = args.workspace_verifier
@@ -153,8 +153,51 @@ def workspace_flow(args, capture, send, observe):
     wait_for_gui_cycles(args.serial, count=1)
     open_first("editor")
     before = disk_sync_count(args.serial)
-    send("x")
-    wait_for_gui_cycles(args.serial)
+    if args.workspace_keyboard_layout:
+        assert start[:2] == (1920, 1080), "layout click coordinates require 1920×1080"
+        assert "pointer = virtio-tablet" in args.serial.read_text(errors="replace")
+        send("alt", "shift")
+        wait_for_gui_cycles(args.serial)
+        click(1692, 20)  # Open the layout menu without changing the layout or editor focus.
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-menu")
+        send("esc")
+        wait_for_gui_cycles(args.serial)
+        send("f")  # ЙЦУКЕН physical F -> Cyrillic а; Escape did not change RU.
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-ru")
+        click(1692, 20)
+        wait_for_gui_cycles(args.serial)
+        send("up")  # Keyboard: from checked Russian to English.
+        wait_for_gui_cycles(args.serial)
+        send("ret", hold=800)  # Selection must not insert a newline in the editor.
+        wait_for_gui_cycles(args.serial)
+        send("x")
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-keyboard-layout-en")
+        click(1692, 20)
+        wait_for_gui_cycles(args.serial)
+        click(1750, 104)  # Mouse: back to Russian using the second row.
+        wait_for_gui_cycles(args.serial)
+        send("f")
+        wait_for_gui_cycles(args.serial)
+        send("ctrl", "s")
+        wait_for_disk_sync(args.serial, before)
+        subprocess.run([verifier, "verify-keyboard-menu", image], check=True)
+        send("alt", "shift")  # Restore EN for the unchanged workspace scenario.
+        wait_for_gui_cycles(args.serial)
+        before = disk_sync_count(args.serial)
+        send("home")
+        wait_for_gui_cycles(args.serial)
+        send("delete")
+        wait_for_gui_cycles(args.serial)
+        send("right")
+        wait_for_gui_cycles(args.serial)
+        send("delete")
+        wait_for_gui_cycles(args.serial)
+    else:
+        send("x")
+        wait_for_gui_cycles(args.serial)
     # A real multiline cut/paste must round-trip the old text. Inserting
     # "z" before pasting makes an ignored cut or paste distinguishable.
     send("ctrl", "a")
@@ -191,7 +234,8 @@ def workspace_flow(args, capture, send, observe):
         capture("workspace-script")
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
-            "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True}
+            "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True,
+            **({"keyboard_layout_shortcut_and_tray": True, "keyboard_layout_menu": True} if args.workspace_keyboard_layout else {})}
 
 
 def type_console_text(value, send, after_key=None):
@@ -414,11 +458,12 @@ def live_app_flow(args, capture, send):
         wait_for_gui_cycles(args.serial)
         send("ret")
 
-    def verify(marker, status):
+    def verify(marker, status, after=0):
         start = time.monotonic()
         while time.monotonic() - start < 30:
-            log = args.serial.read_text(errors="replace")
-            if "PANIC:" in log or "Exception Type" in log:
+            log = args.serial.read_bytes()[after:].decode(errors="replace")
+            if ("PANIC:" in log or "Orbita OS panic" in log or
+                    "Exception Type" in log):
                 raise RuntimeError("guest stopped during the live native application test")
             if marker in log and status in log:
                 return
@@ -433,7 +478,59 @@ def live_app_flow(args, capture, send):
     verify("[app] signed filesystem count smoke passed", "app hello exited with code 0")
     wait_for_gui_cycles(args.serial)
     capture("live-native-files")
+
+    if args.live_package_lifecycle:
+        command("pkg remove calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-removed")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        wait_for_gui_cycles(args.serial, count=2)
+        removed = args.serial.read_bytes()[before:].decode(errors="replace")
+        assert "app calculator exited with code 0" not in removed
+        capture("live-package-absent")
+
+        command("pkg install calculator")
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-volatile")
+        before = args.serial.stat().st_size
+        command("run calculator")
+        verify("[app] calculator smoke:", "app calculator exited with code 0", before)
+        wait_for_gui_cycles(args.serial)
+        capture("live-package-restored")
     return True
+
+
+
+def terminal_package_flow(args, capture, send):
+    """Launch the actual packaged native text model from the guest shell."""
+    def command(line, label):
+        def ready():
+            wait_for_gui_cycles(args.serial, count=1)
+
+        ready()
+        type_console_text(line, send, after_key=ready)
+        capture(f"native-terminal-{label}-typed")
+        send("ret")
+
+    name = "terminal-session-probe"
+    marker = "[app] terminal session probe: split UTF-8, bounded scrollback and CR updates verified"
+    before = len(args.serial.read_bytes())
+    command(f"pkg install {name}", "install")
+    wait_for_gui_cycles(args.serial, count=2)
+    capture("native-terminal-installed")
+    command(f"run {name}", "launch")
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        view = args.serial.read_bytes()[before:].decode(errors="replace")
+        if "PANIC:" in view or "Exception Type" in view:
+            raise RuntimeError("guest failed while launching the native terminal probe")
+        if marker in view and f"app {name} exited with code 0" in view:
+            capture("native-terminal-session-probe")
+            return True
+        time.sleep(.25)
+    capture("native-terminal-failure")
+    raise TimeoutError("native terminal package did not emit the exact success marker")
 
 
 def main():
@@ -450,16 +547,23 @@ def main():
                         help="open the terminal with Ctrl+Alt+T and capture it")
     parser.add_argument("--workspace-disk", type=Path, help="run the nested folder workflow against this seeded disk")
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
+    parser.add_argument("--workspace-keyboard-layout", action="store_true",
+                        help="verify a layout shortcut and mouse switch before the nested workflow")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
+    parser.add_argument("--live-package-lifecycle", action="store_true",
+                        help="also remove, verify absence and reinstall the calculator in RAM")
+    parser.add_argument("--terminal-package", action="store_true", help="install and run the native terminal text probe")
     args = parser.parse_args()
-    if (args.live_app or args.appearance_session) and not args.capture_terminal:
-        parser.error("--live-app and --appearance-session require --capture-terminal")
+    if args.live_package_lifecycle and not args.live_app:
+        parser.error("--live-package-lifecycle requires --live-app")
+    if (args.terminal_package or args.live_app or args.appearance_session) and not args.capture_terminal:
+        parser.error("terminal, live app and appearance checks require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
-    if (args.workspace_calculator or args.workspace_terminal_history) and args.workspace_disk is None:
+    if (args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout) and args.workspace_disk is None:
         parser.error("workspace extensions require the workspace disk and verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
@@ -488,6 +592,16 @@ def main():
             qmp.call("send-key", keys=[{"type": "qcode", "data": name} for name in names],
                      **{"hold-time": hold})
 
+        def click(x, y):
+            qmp.call("input-send-event", events=[
+                {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / length)}}
+                for axis, v, length in (("x", x, 1920), ("y", y, 1080))])
+            wait_for_gui_cycles(args.serial)
+            for down in (True, False):
+                qmp.call("input-send-event", events=[
+                    {"type": "btn", "data": {"down": down, "button": "left"}}])
+                wait_for_gui_cycles(args.serial)
+
         def observe(base, test, label, timeout=20):
             start = time.monotonic()
             while time.monotonic() - start < timeout:
@@ -499,7 +613,7 @@ def main():
 
         time.sleep(1.6)
         if args.workspace_disk is not None:
-            result = workspace_flow(args, capture, send, observe)
+            result = workspace_flow(args, capture, send, observe, click)
             if args.workspace_terminal_history:
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
                 result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
@@ -542,6 +656,8 @@ def main():
                 live_app_flow(args, capture, send)
                 result["live_calculator_ring3"] = True
                 result["live_signed_fs_ring3"] = True
+            if args.terminal_package:
+                result["native_terminal_package"] = terminal_package_flow(args, capture, send)
         (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:

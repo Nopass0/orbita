@@ -17,6 +17,10 @@ NO_GOP = "Orbita OS: GOP unavailable"
 HEADLESS = "Orbita OS: headless runtime ready (no framebuffer)"
 ENTRY = "Orbita OS: UEFI entry reached"
 MAX_SERIAL = 1024 * 1024
+MAX_PACKAGE = 16 * 1024 * 1024
+RING3_GUARD = "ring3: fault-kill ok=true (kernel alive)"
+HELLO = "[app] signed filesystem count smoke passed"
+HELLO_EXIT = "Orbita OS: autorun3 hello exit=0 ring3"
 
 
 def serial_snapshot(serial):
@@ -31,7 +35,7 @@ def serial_snapshot(serial):
     return raw
 
 
-def boot_role_ready(raw, role, mac, isolated, headless):
+def boot_role_ready(raw, role, mac, isolated, headless, require_package=False):
     """Validate fresh serial readiness without treating boot as packet exchange."""
     text = raw.decode("utf-8", errors="replace")
     lines = [line.strip() for line in text.split("\n")[:-1]]
@@ -66,6 +70,15 @@ def boot_role_ready(raw, role, mac, isolated, headless):
     if not (text.index(ENTRY) < text.index(nic[0]) < text.index(stage)
             and text.index(ENTRY) < text.index(marker) < text.index(stage)):
         raise ValueError(f"{role}: boot milestones out of order")
+    if require_package:
+        if role != "server" or not headless or not isolated:
+            raise ValueError("package proof is only available for the isolated headless server")
+        # The legacy ring-0 autorun may print the same fixture message.
+        if any(lines.count(mark) != 1 for mark in (RING3_GUARD, HELLO_EXIT, HEADLESS)):
+            raise ValueError("headless server: missing or duplicate ring-3 lifecycle marker")
+        start, end, ready = (lines.index(mark) for mark in (RING3_GUARD, HELLO_EXIT, HEADLESS))
+        if not start < end < ready or lines[start+1:end].count(HELLO) != 1:
+            raise ValueError("headless server: package did not pass in ring 3 before readiness")
     return True
 
 
@@ -105,7 +118,7 @@ def dhcp_discoveries(trace):
     return count
 
 
-def run(args, results, roles, isolated, headless_efi=None):
+def run(args, results, roles, isolated, headless_efi=None, package_img=None):
     """Boot both static roles or one legacy configuration without sharing files."""
     deadline = time.monotonic() + 100
     guests = []
@@ -116,7 +129,8 @@ def run(args, results, roles, isolated, headless_efi=None):
                 state = results / role
                 state.mkdir()
                 disk = state / "original.img"
-                subprocess.run([args.seed, disk, role], check=True, timeout=10)
+                fixture = "server-package" if package_img and role == "server" else role
+                subprocess.run([args.seed, disk, fixture], check=True, timeout=10)
                 fingerprint = sha(disk)
                 code = args.ovmf_code
                 vars_path = state / "vars.fd"
@@ -148,6 +162,11 @@ def run(args, results, roles, isolated, headless_efi=None):
                            "-netdev", net, "-device", f"e1000,netdev=link,mac={mac}"]
                 if headless:
                     command.extend(["-vga", "none"])
+                    if package_img:
+                        command.extend([
+                            "-drive", f"format=raw,if=none,id=serverpkg,snapshot=on,file={package_img}",
+                            "-device", "ide-hd,drive=serverpkg,bus=orbita_ahci.1",
+                        ])
                 command.extend(["-object", f"filter-dump,id=trace,netdev=link,file={state / 'link.pcap'},maxlen=2048"])
                 if args.qemu_data:
                     command.extend(["-L", args.qemu_data])
@@ -160,7 +179,7 @@ def run(args, results, roles, isolated, headless_efi=None):
                 for role, mac, proc, serial, _, _, headless in guests:
                     if proc.poll() is not None:
                         raise RuntimeError(f"{role}: guest exited early")
-                    ready.append(boot_role_ready(serial_snapshot(serial), role, mac, isolated, headless))
+                    ready.append(boot_role_ready(serial_snapshot(serial), role, mac, isolated, headless, bool(headless and package_img)))
                 if all(ready):
                     ready_since = ready_since or time.monotonic()
                     if time.monotonic() - ready_since >= 3:
@@ -181,7 +200,7 @@ def run(args, results, roles, isolated, headless_efi=None):
         evidence = {}
         for role, mac, _, serial, disk, expected, headless in guests:
             raw = serial_snapshot(serial)
-            if not boot_role_ready(raw, role, mac, isolated, headless):
+            if not boot_role_ready(raw, role, mac, isolated, headless, bool(headless and package_img)):
                 raise RuntimeError(f"{role}: final log is incomplete")
             if sha(disk) != expected:
                 raise RuntimeError(f"{role}: protected input disk changed")
@@ -192,6 +211,7 @@ def run(args, results, roles, isolated, headless_efi=None):
                 "profile": "headless-no-vga" if headless else "software-gop",
                 "mac": mac,
                 "ip": f"10.77.0.{ROLES[role][0]}/24" if isolated else "10.0.2.15/24",
+                "native_hello_verified": bool(headless and package_img),
                 "serial_bytes": len(raw),
                 "serial_sha256": hashlib.sha256(raw).hexdigest(),
                 "pcap_sha256": sha(results / role / "link.pcap"),
@@ -209,19 +229,40 @@ def main():
     parser.add_argument("--qemu-data", type=Path)
     parser.add_argument("--headless-efi", type=Path,
                         help="opt in to a no-VGA server paired with the normal graphical client")
+    parser.add_argument("--headless-packages", type=Path,
+                        help="attach only a trusted pack-all fixture to the no-VGA server")
     args = parser.parse_args()
+    package_copy = None
+    if args.headless_packages and not args.headless_efi:
+        parser.error("--headless-packages requires --headless-efi")
+    if "," in str(args.out.resolve()):
+        parser.error("output path must not contain a comma")
+    if args.headless_packages and (
+        not args.headless_packages.is_file()
+        or not 0 < args.headless_packages.stat().st_size <= MAX_PACKAGE
+    ):
+        parser.error("headless fixture must be a regular package image of at most 16 MiB")
     args.out.mkdir()
     sources = [args.efi, args.ovmf_code, args.ovmf_vars]
     if args.headless_efi:
         sources.append(args.headless_efi)
+    if args.headless_packages:
+        sources.append(args.headless_packages)
     initial = {path: sha(path) for path in sources}
+    if args.headless_packages:
+        package_copy = args.out.resolve() / "headless-package-fixture.img"
+        shutil.copyfile(args.headless_packages, package_copy)
+        if sha(package_copy) != initial[args.headless_packages]:
+            raise RuntimeError("package fixture changed during copy")
     if args.headless_efi and initial[args.headless_efi] == initial[args.efi]:
         raise ValueError("server headless and desktop EFI inputs must be different")
-    pair = run(args, args.out, ("server", "client"), isolated=True, headless_efi=args.headless_efi)
+    pair = run(args, args.out, ("server", "client"), isolated=True, headless_efi=args.headless_efi, package_img=package_copy)
     controls = run(args, args.out, ("default",), isolated=False)
     controls.update(run(args, args.out, ("invalid",), isolated=False))
+    if package_copy and sha(package_copy) != initial[args.headless_packages]:
+        raise RuntimeError("protected local package copy changed")
     if not all(sha(path) == digest for path, digest in initial.items()):
-        raise RuntimeError("protected EFI or firmware input changed")
+        raise RuntimeError("protected EFI, firmware or package input changed")
     report = {
         "mode": "headless-and-desktop" if args.headless_efi else "two-desktops",
         "tcp_exercised": False,

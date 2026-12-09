@@ -17,6 +17,10 @@ void *memccpy(void *dst, const void *src, int value, size_t count);
 void *memmove(void *dst, const void *src, size_t count);
 /* Fill count writable bytes with (unsigned char)value; return dst. */
 void *memset(void *dst, int value, size_t count);
+/* C23: write count bytes even when they are not subsequently read.
+ * Returns dst. The caller supplies a valid writable range. This affects
+ * only that range, not other copies, registers, or persistent storage. */
+void *memset_explicit(void *dst, int value, size_t count);
 /* Compare count readable bytes as unsigned; return a signed ordering or zero. */
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
