@@ -85,6 +85,12 @@ size_t strlen(const char *text) {
     return n;
 }
 
+size_t strnlen(const char *text, size_t limit) {
+    size_t n = 0;
+    while (n < limit && text[n] != '\0') ++n;
+    return n;
+}
+
 void *memchr(const void *buf, int value, size_t count) {
     const unsigned char *bytes = buf;
     for (size_t i = 0; i < count; ++i) {
