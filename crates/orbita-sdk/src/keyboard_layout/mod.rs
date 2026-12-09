@@ -1,7 +1,9 @@
 //! Parse data-only Orbita keyboard layout packs. This is an SDK validator,
 //! not a system registry or an input event API.
 
+mod owned;
 mod registry;
+pub use owned::{OwnedLayout, OwnedLayoutError};
 pub use registry::{MAX_LAYOUTS, Registry, RegistryError};
 
 /// Maximum bytes, including the headers and all mappings.
@@ -98,9 +100,13 @@ impl<'a> Layout<'a> {
     /// Returns the mapped character or None for unlisted keys. There is no
     /// implicit fallback, Ctrl/Alt, Caps Lock, composition or event dispatch.
     pub fn text_for(&self, usage: u8, shift: bool) -> Option<char> {
-        let value = self.map.get(usize::from(usage))?[usize::from(shift)];
-        if value == 0 { None } else { char::from_u32(value) }
+        lookup(&self.map, usage, shift)
     }
+}
+
+fn lookup(map: &[[u32; 2]; TABLE_LEN], usage: u8, shift: bool) -> Option<char> {
+    let value = map.get(usize::from(usage))?[usize::from(shift)];
+    if value == 0 { None } else { char::from_u32(value) }
 }
 
 fn valid_id(id: &str) -> bool {
