@@ -56,6 +56,15 @@ char *strcat(char *dst, const char *src);
  * count is a source limit, not the capacity of dst. All four functions
  * return dst and require non-overlapping readable/writable ranges. */
 char *strncat(char *dst, const char *src, size_t count);
+
+/* Size-bounded copy/append. Capacity includes the terminating NUL.
+ * src must be NUL-terminated and must not overlap dst.
+ * strlcpy returns strlen(src); strlcat returns strnlen(dst, capacity)
+ * before the append plus strlen(src). A result >= capacity indicates
+ * truncation. A zero capacity never accesses dst; strlcat does not
+ * write if there is no NUL within the supplied capacity. */
+size_t strlcpy(char *dst, const char *src, size_t capacity);
+size_t strlcat(char *dst, const char *src, size_t capacity);
 /* In the SDK's fixed C locale, collation follows unsigned byte order. */
 int strcoll(const char *left, const char *right);
 /* Return key length excluding NUL. A complete key is written only when

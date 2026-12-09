@@ -106,7 +106,50 @@ def test_boot(args, phase, disk, esp):
                 "off": "EN source=disk",
             }.get(phase, "EN source=default")
             wait_line(serial, "Orbita OS: keyboard layout startup=" + marker)
-            if phase in ("preset", "restored-preset", "off"):
+            if phase in ("candidate-session", "candidate-restart"):
+                wait_line(serial, "Orbita OS: keyboard candidate: validated fr-demo (not applied)")
+
+                def key(*names):
+                    send(*names)
+                    tick()
+
+                def edit(path):
+                    key("ctrl", "alt", "t")
+                    gui["type_console_text"]("edit " + path, send)
+                    tick()
+                    key("ret")
+                    tick()
+
+                def select_candidate():
+                    click(1692, 20)
+                    key("up")  # Last row, from checked built-in EN.
+                    key("ret")
+                    wait_line(serial, "Orbita OS: keyboard session layout=fr-demo")
+
+                if phase == "candidate-session":
+                    edit("/home/user/session-layout.txt")
+                    key("x")
+                    select_candidate()
+                    key("2")
+                    key("shift", "2")
+                    key("3")  # A key absent from the descriptor still uses EN.
+                    key("alt", "shift")
+                    wait_line(serial, "Orbita OS: keyboard session layout=built-in")
+                    key("2")
+                    previous = gui["disk_sync_count"](serial)
+                    key("ctrl", "s")
+                    gui["wait_for_disk_sync"](serial, previous)
+                    select_candidate()  # Deliberately reboot while selected.
+                    shot("session-override")
+                else:
+                    edit("/home/user/session-reboot.txt")
+                    key("2")
+                    previous = gui["disk_sync_count"](serial)
+                    key("ctrl", "s")
+                    gui["wait_for_disk_sync"](serial, previous)
+                    log = serial.read_text(errors="replace")
+                    assert "keyboard session layout=" not in log
+            elif phase in ("preset", "restored-preset", "off"):
                 def key(*names, hold=155):
                     send(*names, hold=hold)
                     tick()
@@ -233,7 +276,10 @@ def main():
     parser.add_argument("--qemu-data", type=Path)
     parser.add_argument("--shortcut-presets", action="store_true",
                         help="exercise the alternate shortcut, editor bytes and Off in three boots")
+    parser.add_argument("--candidate-session", action="store_true")
     args = parser.parse_args()
+    if args.candidate_session and args.shortcut_presets:
+        parser.error("choose one keyboard test mode")
     args.output = args.output.resolve()
     args.output.mkdir()
     disk, esp = args.output / "test-disk.img", args.output / "esp"
@@ -245,6 +291,16 @@ def main():
 
     def verify(mode):
         subprocess.run([args.verifier, mode, disk], check=True)
+
+    if args.candidate_session:
+        verify("seed-layout-candidate")
+        test_boot(args, "candidate-session", disk, esp)
+        verify("verify-candidate-session")
+        test_boot(args, "candidate-restart", disk, esp)
+        verify("verify-candidate-restart")
+        assert before == list(map(digest, protected)), "host source changed"
+        print("LAYOUT1600_REAL_SESSION_MENU_REBOOT_PASS")
+        return
 
     verify("seed")
     if args.shortcut_presets:

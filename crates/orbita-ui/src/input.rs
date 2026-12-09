@@ -13,6 +13,7 @@ use crate::geom::Vec2;
 
 pub mod keyboard_pointer;
 pub mod layout_shortcut;
+pub mod session_layout;
 
 /// Кнопки мыши (битовая маска).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

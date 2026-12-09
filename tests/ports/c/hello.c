@@ -26,6 +26,7 @@
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
 #include "../empty-fields-probe.h"
+#include "../bounded-copy-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 
@@ -132,6 +133,10 @@ int orb_app_main(void) {
     static const char fields_ok[] = "c-sdk string: split preserves empty fields";
     if (!c_empty_fields_probe() || errno != EDOM ||
         orb_stdout_ascii(fields_ok, sizeof fields_ok - 1) != 0) return 94;
+
+    static const char bounded_copy_ok[] = "c-sdk string: size-bounded copy and append";
+    if (!c_bounded_copy_probe() || errno != EDOM ||
+        orb_stdout_ascii(bounded_copy_ok, sizeof bounded_copy_ok - 1) != 0) return 95;
 
     static const char rand_ok[] = "c-sdk stdlib: seeded deterministic rand and default reset";
     errno = EDOM;
