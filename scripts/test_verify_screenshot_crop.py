@@ -1,0 +1,53 @@
+"""Tests for the screenshot verifier's reference data and diagnostic path."""
+import importlib.util
+import struct
+import unittest
+import zlib
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("verify_screenshot_crop",
+    Path(__file__).with_name("verify-screenshot-crop.py"))
+verify = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verify)
+
+
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def fixture(scanlines):
+    return (verify.PNG + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
+
+
+class ComparisonTest(unittest.TestCase):
+    def test_nonzero_offset_uses_rgb_row_stride(self):
+        pixels = bytes(range(36))
+        frame = verify.ppm(b"P6\n4 3\n255\n" + pixels)
+        crop = pixels[15:21] + pixels[27:33]
+        capture = verify.png(fixture(b"\0" + crop[:6] + b"\0" + crop[6:]))
+        self.assertEqual(verify.compare(frame, capture, 1, 1), crop)
+        with self.assertRaisesRegex(ValueError, r"first mismatch at \(0,1\)"):
+            verify.compare(frame, capture, 0, 1)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            verify.compare(frame, capture, 3, 1)
+
+    def test_ppm_preserves_whitespace_as_first_pixel(self):
+        self.assertEqual(bytes(verify.ppm(b"P6\n1 1\n255\n\n\r ")[2]), b"\n\r ")
+
+    def test_rejects_crc_trailing_and_filter(self):
+        data = fixture(bytes(14))
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            verify.png(data[:-1] + bytes([data[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "trailing"):
+            verify.png(data + b"x")
+        with self.assertRaisesRegex(ValueError, "filter 0"):
+            verify.png(fixture(b"\1" + bytes(13)))
+
+    def test_rejects_excess_scanlines(self):
+        with self.assertRaisesRegex(ValueError, "excess"):
+            verify.png(fixture(bytes(200)))
+
+
+if __name__ == "__main__":
+    unittest.main()
