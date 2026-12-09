@@ -33,6 +33,7 @@
 extern crate alloc;
 
 pub mod abi;
+pub mod keyboard_layout;
 pub mod localization;
 pub mod sys;
 
