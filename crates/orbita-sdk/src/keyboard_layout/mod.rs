@@ -2,8 +2,10 @@
 //! not a system registry or an input event API.
 
 mod owned;
+mod owned_registry;
 mod registry;
 pub use owned::{OwnedLayout, OwnedLayoutError, OwnedLayoutReadError};
+pub use owned_registry::{OwnedRegistry, OwnedRegistryError};
 pub use registry::{MAX_LAYOUTS, Registry, RegistryError};
 
 /// Maximum bytes, including the headers and all mappings.
