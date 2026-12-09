@@ -5,7 +5,12 @@
 
 use alloc::vec::Vec;
 use crate::math::{ceil, floor};
+mod interaction;
 mod png;
+mod selection;
+
+pub use interaction::CaptureInteraction;
+pub use selection::{Selection, SelectionEvent};
 
 /// Maximum memory in an individual captured RGB8 image.
 pub const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;

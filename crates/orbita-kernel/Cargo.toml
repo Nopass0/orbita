@@ -9,6 +9,7 @@ authors.workspace = true
 native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []
+screenshot-preview = []
 keyboard-candidate-probe = []
 xhci-firmware-probe = ["dep:r-efi"]
 

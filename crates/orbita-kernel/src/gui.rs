@@ -20,6 +20,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "screenshot-preview")]
+mod screenshot_preview;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -652,6 +655,8 @@ pub(crate) fn run(
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
+    #[cfg(feature = "screenshot-preview")]
+    let mut screenshot = screenshot_preview::GopSelection::default();
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -701,6 +706,10 @@ pub(crate) fn run(
             input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
         } else {
             keyboard_pointer.apply(&mut input);
+        }
+        #[cfg(feature = "screenshot-preview")]
+        if gpu.is_none() && logged_first && screenshot.route(&mut input, framebuffer, &back) {
+            continue;
         }
         input.fps = fps;
         input.cpu_ms = cpu_ms;
