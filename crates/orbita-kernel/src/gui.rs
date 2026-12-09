@@ -41,6 +41,7 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
+use orbita_ui::input::session_layout::SessionLayout;
 use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, LayoutPreference, LayoutShortcut, ModifierEvent};
 use orbita_ui::input::{FrameInput, Key, KeyEvent, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
@@ -448,7 +449,7 @@ impl KeyDecoder {
     }
 
     /// Обрабатывает байт: добавляет события и набранный текст.
-    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, shortcut: LayoutShortcut) {
+    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, external: &mut Option<SessionLayout>, shortcut: LayoutShortcut) {
         if sc == 0xE0 {
             self.ext = true;
             return;
@@ -458,7 +459,11 @@ impl KeyDecoder {
         let ext = core::mem::replace(&mut self.ext, false);
         match self.mods.feed_with_shortcut(ext, code, down, shortcut) {
             ModifierEvent::SwitchLayout => {
-                *layout = layout.next();
+                if let Some(candidate) = external.as_mut().filter(|candidate| candidate.selected()) {
+                    candidate.set_selected(false);
+                } else {
+                    *layout = layout.next();
+                }
                 return;
             }
             ModifierEvent::Handled => return,
@@ -497,6 +502,10 @@ impl KeyDecoder {
             keys.push(KeyEvent { key: k, down, mods });
         }
         if !down || mods.ctrl || mods.alt || ext {
+            return;
+        }
+        if let Some(ch) = external.as_ref().and_then(|candidate| candidate.text_for_set1(code, mods.shift)) {
+            text.push(ch);
             return;
         }
         if code == 0x39 {
@@ -549,6 +558,7 @@ pub(crate) fn run(
     framebuffer: &mut Framebuffer,
     quantum_hz: u64,
     cpus: u32,
+    session_layout: Option<SessionLayout>,
     memory: String,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
@@ -579,6 +589,7 @@ pub(crate) fn run(
         }
     }
     let mut desktop = Desktop::new(Box::new(port));
+    desktop.session_keyboard_layout = session_layout;
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
 
@@ -594,6 +605,7 @@ pub(crate) fn run(
     };
     let mut persisted_layout = restored_layout.unwrap_or_default();
     let mut reported_layout = persisted_layout.layout;
+    let mut reported_session = false;
     desktop.settings.keyboard_layout = persisted_layout.layout;
     desktop.settings.layout_shortcut = persisted_layout.shortcut;
     println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.layout.label(),
@@ -678,7 +690,7 @@ pub(crate) fn run(
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, desktop.settings.layout_shortcut);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, desktop.settings.layout_shortcut);
         }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
@@ -698,6 +710,13 @@ pub(crate) fn run(
         desktop.frame(&input);
         crate::appearance::publish(desktop.settings.appearance());
         let layout = desktop.settings.keyboard_layout;
+        let session_active = desktop.session_keyboard_layout.as_ref().is_some_and(|candidate| candidate.selected());
+        if session_active != reported_session {
+            reported_session = session_active;
+            let id = desktop.session_keyboard_layout.as_ref().filter(|candidate| candidate.selected())
+                .map_or("built-in", |candidate| candidate.id());
+            println!("Orbita OS: keyboard session layout={id}");
+        }
         if layout != reported_layout {
             reported_layout = layout;
             println!("Orbita OS: keyboard layout active={}", layout.label());

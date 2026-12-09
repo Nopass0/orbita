@@ -312,24 +312,43 @@ pub fn topbar(d: &mut Desktop) {
     let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
     let layout_id = id("tb-input-layout");
     let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
+    let external_selected = d.session_keyboard_layout.as_ref().is_some_and(|layout| layout.selected());
     if layout.clicked {
-        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, alloc::vec![
-            MenuItem::new("English (US)", None).checked(d.settings.keyboard_layout == KeyboardLayout::English),
-            MenuItem::new("Русская (ЙЦУКЕН)", None).checked(d.settings.keyboard_layout == KeyboardLayout::Russian),
+        let mut entries = alloc::vec![
+            MenuItem::new("English (US)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::English),
+            MenuItem::new("Русская (ЙЦУКЕН)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::Russian),
             MenuItem::sep(),
             MenuItem::new(language.text("Настройки языка", "Language settings"), Some(Icon::ITune)),
-        ]);
+        ];
+        if let Some(external) = &d.session_keyboard_layout {
+            entries.push(MenuItem::new(external.label(), None).checked(external_selected));
+        }
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
-        Some(0) => d.settings.keyboard_layout = KeyboardLayout::English,
-        Some(1) => d.settings.keyboard_layout = KeyboardLayout::Russian,
+        Some(index @ (0 | 1)) => {
+            if let Some(external) = &mut d.session_keyboard_layout {
+                external.set_selected(false);
+            }
+            d.settings.keyboard_layout = if index == 0 { KeyboardLayout::English } else { KeyboardLayout::Russian };
+        }
         Some(3) => { d.open(AppKind::Settings, Some("language")); }
+        Some(4) => {
+            if let Some(external) = &mut d.session_keyboard_layout {
+                external.set_selected(true);
+            }
+        }
         _ => {}
     }
     if layout.hovered {
         d.ui.cursor = CursorKind::Hand;
     }
-    d.ui.p.text_in(layout_rect, &text::LABEL_MD, d.settings.keyboard_layout.label(), t.ink, 0.5);
+    let label = if d.session_keyboard_layout.as_ref().is_some_and(|layout| layout.selected()) {
+        "EXT"
+    } else {
+        d.settings.keyboard_layout.label()
+    };
+    d.ui.p.text_in(layout_rect, &text::LABEL_MD, label, t.ink, 0.5);
     rx = layout_rect.x - 2.0;
 
     // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
