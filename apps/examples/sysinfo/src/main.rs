@@ -23,6 +23,7 @@ orbita_sdk::entry! {
             return 1;
         }
         println!("keyboard layout SDK: two independent maps and reserved key rejection verified");
+        println!("keyboard registry SDK: distinct selections and rejected replacement verified");
         if let Some(current) = appearance::snapshot() {
             println!("appearance SDK: theme={} lang={} revision={}",
                      current.appearance.theme.key(), current.appearance.language.key(), current.revision);
