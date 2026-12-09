@@ -2,6 +2,7 @@
 #![no_main]
 
 mod appearance_probe;
+mod layout_probe;
 mod locale_probe;
 
 use orbita_sdk::println;
@@ -17,6 +18,11 @@ orbita_sdk::entry! {
             return 1;
         }
         println!("language catalog SDK: de-DE UTF-8, missing key and malformed input verified");
+        if !layout_probe::verify() {
+            println!("keyboard layout SDK: verification failed");
+            return 1;
+        }
+        println!("keyboard layout SDK: two independent maps and reserved key rejection verified");
         if let Some(current) = appearance::snapshot() {
             println!("appearance SDK: theme={} lang={} revision={}",
                      current.appearance.theme.key(), current.appearance.language.key(), current.revision);
