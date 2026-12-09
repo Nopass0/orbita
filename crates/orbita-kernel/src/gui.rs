@@ -41,7 +41,7 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
-use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, ModifierEvent};
+use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, LayoutPreference, LayoutShortcut, ModifierEvent};
 use orbita_ui::input::{FrameInput, Key, KeyEvent, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
 use orbita_ui::{Desktop, Vec2};
@@ -448,7 +448,7 @@ impl KeyDecoder {
     }
 
     /// Обрабатывает байт: добавляет события и набранный текст.
-    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout) {
+    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, shortcut: LayoutShortcut) {
         if sc == 0xE0 {
             self.ext = true;
             return;
@@ -456,7 +456,7 @@ impl KeyDecoder {
         let down = sc & 0x80 == 0;
         let code = sc & 0x7F;
         let ext = core::mem::replace(&mut self.ext, false);
-        match self.mods.feed(ext, code, down) {
+        match self.mods.feed_with_shortcut(ext, code, down, shortcut) {
             ModifierEvent::SwitchLayout => {
                 *layout = layout.next();
                 return;
@@ -588,14 +588,15 @@ pub(crate) fn run(
         None
     } else {
         unsafe { (*k.disk).as_mut() }.and_then(|(diskfs, disk, _)| {
-            diskfs.read_file_limited(disk, KEYBOARD_LAYOUT_PATH, KeyboardLayout::PREFERENCE_SIZE)
-                .and_then(|bytes| KeyboardLayout::from_preference(&bytes))
+            diskfs.read_file_limited(disk, KEYBOARD_LAYOUT_PATH, LayoutPreference::SIZE)
+                .and_then(|bytes| LayoutPreference::decode(&bytes))
         })
     };
     let mut persisted_layout = restored_layout.unwrap_or_default();
-    let mut reported_layout = persisted_layout;
-    desktop.settings.keyboard_layout = persisted_layout;
-    println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.label(),
+    let mut reported_layout = persisted_layout.layout;
+    desktop.settings.keyboard_layout = persisted_layout.layout;
+    desktop.settings.layout_shortcut = persisted_layout.shortcut;
+    println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.layout.label(),
              if restored_layout.is_some() { "disk" } else { "default" });
 
     let mut tablet = pci
@@ -677,7 +678,7 @@ pub(crate) fn run(
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, desktop.settings.layout_shortcut);
         }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
@@ -787,10 +788,11 @@ pub(crate) fn run(
                         persisted_appearance = value;
                         println!("Orbita OS: appearance saved");
                     }
-                    if !cfg!(feature = "live-usb") && layout != persisted_layout
-                        && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &layout.preference_bytes())
+                    let preference = LayoutPreference { layout, shortcut: desktop.settings.layout_shortcut };
+                    if !cfg!(feature = "live-usb") && preference != persisted_layout
+                        && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &preference.encode())
                     {
-                        persisted_layout = layout;
+                        persisted_layout = preference;
                         println!("Orbita OS: keyboard layout saved={}", layout.label());
                     }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);

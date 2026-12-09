@@ -51,6 +51,59 @@ impl KeyboardLayout {
     }
 }
 
+/// System-wide desktop preset for switching the built-in input layouts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LayoutShortcut {
+    /// Left Alt plus either Shift, matching the original desktop shortcut.
+    #[default]
+    LeftAltShift,
+    /// Ctrl+Shift+Space; choosing this reserves the chord in desktop apps.
+    CtrlShiftSpace,
+    /// Switch by using the top-bar menu only.
+    Disabled,
+}
+
+/// Private keyboard settings, stored independently of appearance and SDK ABI.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LayoutPreference {
+    /// Built-in layout selected at shutdown.
+    pub layout: KeyboardLayout,
+    /// System-wide switch shortcut preset.
+    pub shortcut: LayoutShortcut,
+}
+
+impl LayoutPreference {
+    /// Maximum record size. Version 1 (layout only) remains readable.
+    pub const SIZE: usize = 7;
+
+    /// Encode the layout and shortcut as the exact version-2 file record.
+    pub fn encode(self) -> [u8; Self::SIZE] {
+        let layout = self.layout.preference_bytes();
+        let shortcut = match self.shortcut {
+            LayoutShortcut::LeftAltShift => 0,
+            LayoutShortcut::CtrlShiftSpace => 1,
+            LayoutShortcut::Disabled => 2,
+        };
+        [b'O', b'K', b'L', 2, layout[4], layout[5], shortcut]
+    }
+
+    /// Read a bounded v1 or v2 record; an invalid record has no effect.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if let Some(layout) = KeyboardLayout::from_preference(bytes) {
+            return Some(Self { layout, shortcut: LayoutShortcut::default() });
+        }
+        let [b'O', b'K', b'L', 2, a, b, shortcut] = *bytes else { return None };
+        let layout = KeyboardLayout::from_preference(&[b'O', b'K', b'L', 1, a, b])?;
+        let shortcut = match shortcut {
+            0 => LayoutShortcut::LeftAltShift,
+            1 => LayoutShortcut::CtrlShiftSpace,
+            2 => LayoutShortcut::Disabled,
+            _ => return None,
+        };
+        Some(Self { layout, shortcut })
+    }
+}
+
 const LEFT_SHIFT: u8 = 1;
 const SHIFT: u8 = LEFT_SHIFT | 2;
 const CTRL: u8 = 4 | 8;
@@ -64,18 +117,51 @@ pub enum ModifierEvent {
     Other,
     /// Consumed as a modifier, with no text.
     Handled,
-    /// Exactly one fresh left Alt+Shift combination.
+    /// Exactly one fresh activation of the configured layout shortcut.
     SwitchLayout,
 }
 
 /// State keyed by physical side rather than aggregate logical modifiers.
 #[derive(Default)]
-pub struct LayoutModifiers(u8);
+pub struct LayoutModifiers {
+    bits: u8,
+    super_held: u8,
+    space_held: bool,
+    suppress_space: bool,
+}
 
 impl LayoutModifiers {
     /// Update one PS/2 set 1 key. The caller passes the E0 flag, a code
     /// without its release bit, and true on a press (including repeats).
     pub fn feed(&mut self, extended: bool, code: u8, down: bool) -> ModifierEvent {
+        self.feed_with_shortcut(extended, code, down, LayoutShortcut::default())
+    }
+
+    /// Route a physical key with the chosen preset. Once a Space press is
+    /// consumed, its repeats and its release are consumed even if the modifier
+    /// or the selected preset changes first.
+    pub fn feed_with_shortcut(&mut self, extended: bool, code: u8, down: bool, shortcut: LayoutShortcut) -> ModifierEvent {
+        if extended && matches!(code, 0x5b | 0x5c) {
+            let bit = if code == 0x5b { 1 } else { 2 };
+            if down { self.super_held |= bit; } else { self.super_held &= !bit; }
+            return ModifierEvent::Other;
+        }
+        if !extended && code == 0x39 {
+            let first = down && !self.space_held;
+            self.space_held = down;
+            if self.suppress_space {
+                if !down { self.suppress_space = false; }
+                return ModifierEvent::Handled;
+            }
+            if first && shortcut == LayoutShortcut::CtrlShiftSpace
+                && self.bits & CTRL != 0 && self.bits & SHIFT != 0
+                && self.bits & (LEFT_ALT | RIGHT_ALT) == 0 && self.super_held == 0
+            {
+                self.suppress_space = true;
+                return ModifierEvent::SwitchLayout;
+            }
+            return ModifierEvent::Other;
+        }
         let bit = match (extended, code) {
             (false, 0x2a) => LEFT_SHIFT,
             (false, 0x36) => 2,
@@ -85,11 +171,12 @@ impl LayoutModifiers {
             (true, 0x38) => RIGHT_ALT,
             _ => return ModifierEvent::Other,
         };
-        let before = self.0;
-        if down { self.0 |= bit; } else { self.0 &= !bit; }
+        let before = self.bits;
+        if down { self.bits |= bit; } else { self.bits &= !bit; }
         let chord = |b| b & SHIFT != 0 && b & LEFT_ALT != 0;
-        if down && before & bit == 0 && (bit & (SHIFT | LEFT_ALT) != 0)
-            && !chord(before) && chord(self.0) && self.0 & (CTRL | RIGHT_ALT) == 0
+        if shortcut == LayoutShortcut::LeftAltShift && self.super_held == 0
+            && down && before & bit == 0 && (bit & (SHIFT | LEFT_ALT) != 0)
+            && !chord(before) && chord(self.bits) && self.bits & (CTRL | RIGHT_ALT) == 0
         {
             ModifierEvent::SwitchLayout
         } else {
@@ -101,9 +188,9 @@ impl LayoutModifiers {
     /// remains in the desktop driver.
     pub fn logical(&self) -> Modifiers {
         Modifiers {
-            shift: self.0 & SHIFT != 0,
-            ctrl: self.0 & CTRL != 0,
-            alt: self.0 & (LEFT_ALT | RIGHT_ALT) != 0,
+            shift: self.bits & SHIFT != 0,
+            ctrl: self.bits & CTRL != 0,
+            alt: self.bits & (LEFT_ALT | RIGHT_ALT) != 0,
             ..Modifiers::default()
         }
     }
@@ -154,6 +241,44 @@ mod tests {
         assert_eq!(s.feed(false, 0x38, true), ModifierEvent::Handled);
         s.feed(false, 0x1d, false);
         assert_eq!(s.feed(false, 0x38, true), ModifierEvent::Handled);
+    }
+
+    #[test]
+    fn chosen_shortcut_consumes_one_space_and_its_release() {
+        let mut keys = LayoutModifiers::default();
+        let preset = LayoutShortcut::CtrlShiftSpace;
+        let mut feed = |code, down| keys.feed_with_shortcut(false, code, down, preset);
+        assert_eq!(feed(0x1d, true), ModifierEvent::Handled);
+        assert_eq!(feed(0x2a, true), ModifierEvent::Handled);
+        assert_eq!(feed(0x39, true), ModifierEvent::SwitchLayout);
+        assert_eq!(feed(0x39, true), ModifierEvent::Handled);
+        assert_eq!(feed(0x1d, false), ModifierEvent::Handled);
+        assert_eq!(feed(0x39, false), ModifierEvent::Handled);
+        assert_eq!(feed(0x39, true), ModifierEvent::Other);
+        assert_eq!(feed(0x39, false), ModifierEvent::Other);
+    }
+
+    #[test]
+    fn disabled_and_extra_modifier_do_not_capture_space() {
+        for preset in [LayoutShortcut::Disabled, LayoutShortcut::CtrlShiftSpace] {
+            let mut keys = LayoutModifiers::default();
+            keys.feed_with_shortcut(false, 0x1d, true, preset);
+            keys.feed_with_shortcut(false, 0x2a, true, preset);
+            keys.feed_with_shortcut(true, 0x5b, true, preset);
+            assert_eq!(keys.feed_with_shortcut(false, 0x39, true, preset), ModifierEvent::Other);
+        }
+        let mut keys = LayoutModifiers::default();
+        let off = LayoutShortcut::Disabled;
+        keys.feed_with_shortcut(false, 0x38, true, off);
+        assert_eq!(keys.feed_with_shortcut(false, 0x2a, true, off), ModifierEvent::Handled);
+    }
+
+    #[test]
+    fn stored_shortcut_settings_read_v1_and_reject_unknown_presets() {
+        let value = LayoutPreference {layout: KeyboardLayout::Russian, shortcut: LayoutShortcut::CtrlShiftSpace};
+        assert_eq!(LayoutPreference::decode(&value.encode()), Some(value));
+        assert_eq!(LayoutPreference::decode(b"OKL\x01RU").unwrap().shortcut, LayoutShortcut::LeftAltShift);
+        assert_eq!(LayoutPreference::decode(b"OKL\x02RU\x03"), None);
     }
 
     #[test]
