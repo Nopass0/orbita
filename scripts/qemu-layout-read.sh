@@ -15,7 +15,14 @@ mkdir -p "$out/esp/EFI/BOOT"
 cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$packages" "$out/pkgs.img"
 cp "$vars" "$out/vars.fd"
-"$verifier" seed-layout-read "$out/disk.img"
+case "${ORBITA_LAYOUT_CANDIDATE:-off}" in
+    off) "$verifier" seed-layout-read "$out/disk.img" ;;
+    present|ignored) "$verifier" seed-layout-candidate "$out/disk.img" ;;
+    malformed|oversize|reserved)
+        "$verifier" "seed-layout-candidate-${ORBITA_LAYOUT_CANDIDATE}" "$out/disk.img" ;;
+    missing) "$verifier" seed-layout-read "$out/disk.img" ;;
+    *) echo 'Unknown ORBITA_LAYOUT_CANDIDATE profile' >&2; exit 2 ;;
+esac
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
@@ -26,6 +33,7 @@ timeout 240 python3 - "$repo" "$out" "${qemu[@]}" -machine q35 -cpu qemu64 -m 51
     -drive "if=pflash,format=raw,readonly=on,file=$code" \
     -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$out/esp" \
     -display none -monitor none -serial "file:$out/serial.log" -net none -no-reboot -qmp stdio <<'PY'
+from os import environ
 from pathlib import Path
 import runpy
 import subprocess
@@ -71,6 +79,20 @@ with (out / "qemu.log").open("wb") as errors:
         )
         assert all(log.count(marker) == 1 for marker in markers), log[-6500:]
         assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
+        mode = environ.get("ORBITA_LAYOUT_CANDIDATE", "off")
+        lines = log.splitlines()
+        candidate = [line for line in lines if line.startswith("Orbita OS: keyboard candidate:")]
+        expected = {
+            "off": [],
+            "ignored": [],
+            "present": ["Orbita OS: keyboard candidate: validated fr-demo (not applied)"],
+            "missing": ["Orbita OS: keyboard candidate: unavailable"],
+            "malformed": ["Orbita OS: keyboard candidate: rejected"],
+            "oversize": ["Orbita OS: keyboard candidate: unavailable"],
+            "reserved": ["Orbita OS: keyboard candidate: rejected"],
+        }
+        assert candidate == expected[mode], candidate
+        assert lines.count("Orbita OS: keyboard layout startup=EN source=default") == 1
         assert "autorun3 layout-read-probe" not in log, log[-6500:]
         assert not any(fault in log.split(markers[0], 1)[1] for fault in ("PANIC:", "Orbita OS FAULT:"))
         qmp.call("quit")

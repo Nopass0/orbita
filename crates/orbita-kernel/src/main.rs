@@ -44,6 +44,8 @@ mod appearance;
 mod boot;
 mod console;
 mod config;
+#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+mod keyboard_candidate;
 mod disk;
 mod drivers;
 mod seed;
@@ -691,6 +693,9 @@ fn kernel_main(
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
+            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+            keyboard_candidate::probe(&diskfs, &mut disk);
+
             // Load the REAL configuration from disk and apply it live.
             let conf_text = String::from_utf8(
                 diskfs.read_file(&mut disk, ORBITA_CONF).unwrap_or_default(),

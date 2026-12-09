@@ -10,6 +10,7 @@ headless-server = []
 native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []
+keyboard-candidate-probe = []
 xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]
