@@ -1,6 +1,7 @@
 //! An independently owned copy of validated keyboard layout data.
 use alloc::string::String;
-use super::{Layout, LayoutError, TABLE_LEN, lookup};
+use super::{Layout, LayoutError, MAX_BYTES, TABLE_LEN, lookup};
+use crate::sys::file::{FileError, ReadFile};
 
 /// Why a layout file could not be converted into owned data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,6 +10,15 @@ pub enum OwnedLayoutError {
     Invalid(LayoutError),
     /// Memory for the validated ID and label could not be reserved.
     Allocation,
+}
+
+/// Why an already-open layout descriptor could not be consumed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedLayoutReadError {
+    /// The descriptor returned an error before EOF.
+    Read(FileError),
+    /// Read bytes did not describe a valid bounded layout.
+    Layout(OwnedLayoutError),
 }
 
 /// An indexed layout whose metadata and mapping outlive the input buffer.
@@ -53,6 +63,51 @@ impl OwnedLayout {
         Ok(Self { metadata, id_len, map: borrowed.map })
     }
 
+    /// Read and parse one layout from the current cursor of `file`.
+    ///
+    /// The caller opens and owns the descriptor. This function observes at
+    /// most `MAX_BYTES + 1` bytes, continues across short reads, and never
+    /// accepts an oversized valid prefix. It consumes bytes from the
+    /// descriptor even on error and does not install or select the layout.
+    ///
+    /// An I/O error is returned as [OwnedLayoutReadError::Read]; parsing and
+    /// allocation errors are returned as [OwnedLayoutReadError::Layout].
+    ///
+    /// ```ignore
+    /// use orbita_sdk::keyboard_layout::{OwnedLayout, OwnedLayoutReadError};
+    /// use orbita_sdk::sys::file::ReadFile;
+    /// let mut file = ReadFile::open("/home/user/keyboard.orblayout")
+    ///     .map_err(OwnedLayoutReadError::Read)?;
+    /// let layout = OwnedLayout::read_from(&mut file)?;
+    /// file.close().map_err(OwnedLayoutReadError::Read)?;
+    /// println!("{}", layout.label());
+    /// # Ok::<(), OwnedLayoutReadError>(())
+    /// ```
+    pub fn read_from(file: &mut ReadFile) -> Result<Self, OwnedLayoutReadError> {
+        Self::read_chunks(|out| file.read(out))
+    }
+
+    fn read_chunks(mut read: impl FnMut(&mut [u8]) -> Result<usize, FileError>)
+        -> Result<Self, OwnedLayoutReadError>
+    {
+        let mut bytes = [0_u8; MAX_BYTES + 1];
+        let mut used = 0;
+        loop {
+            let chunk = &mut bytes[used..];
+            let count = read(chunk).map_err(OwnedLayoutReadError::Read)?;
+            if count > chunk.len() {
+                return Err(OwnedLayoutReadError::Read(FileError::Io));
+            }
+            if count == 0 {
+                return Self::parse(&bytes[..used]).map_err(OwnedLayoutReadError::Layout);
+            }
+            used += count;
+            if used > MAX_BYTES {
+                return Err(OwnedLayoutReadError::Layout(OwnedLayoutError::Invalid(LayoutError::TooLarge)));
+            }
+        }
+    }
+
     /// Read the validated case-sensitive stable ASCII identifier.
     pub fn id(&self) -> &str { &self.metadata[..self.id_len] }
 
@@ -64,5 +119,62 @@ impl OwnedLayout {
     /// Returns the mapped Unicode character or `None` without allocating.
     pub fn text_for(&self, usage: u8, shift: bool) -> Option<char> {
         lookup(&self.map, usage, shift)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &[u8] = b"orbita-keyboard-layout-v1\ndemo\nDemo\n1E\t0031\t0021\n";
+
+    #[test]
+    fn layout_read_consumes_short_chunks_and_waits_for_eof() {
+        let mut unread = SAMPLE;
+        let mut calls = 0;
+        let layout = OwnedLayout::read_chunks(|out| {
+            let n = unread.len().min(out.len()).min(3);
+            out[..n].copy_from_slice(&unread[..n]);
+            unread = &unread[n..];
+            calls += 1;
+            Ok(n)
+        }).unwrap();
+        assert_eq!(layout.id(), "demo");
+        assert_eq!(layout.text_for(0x1e, true), Some('!'));
+        assert_eq!(calls, SAMPLE.len().div_ceil(3) + 1);
+    }
+
+    #[test]
+    fn layout_read_declines_a_valid_prefix_with_one_excess_byte() {
+        let mut file = [b' '; MAX_BYTES + 1];
+        file[..SAMPLE.len()].copy_from_slice(SAMPLE);
+        let mut pos = 0;
+        let result = OwnedLayout::read_chunks(|out| {
+            let n = (file.len() - pos).min(out.len()).min(4096);
+            out[..n].copy_from_slice(&file[pos..pos + n]);
+            pos += n;
+            Ok(n)
+        });
+        assert!(matches!(result, Err(OwnedLayoutReadError::Layout(
+            OwnedLayoutError::Invalid(LayoutError::TooLarge)
+        ))));
+        assert_eq!(pos, MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn layout_read_keeps_descriptor_errors_and_rejects_bad_counts() {
+        let mut calls = 0;
+        let err = OwnedLayout::read_chunks(|out| {
+            calls += 1;
+            if calls == 1 {
+                out[..SAMPLE.len()].copy_from_slice(SAMPLE);
+                Ok(SAMPLE.len())
+            } else {
+                Err(FileError::BadDescriptor)
+            }
+        }).unwrap_err();
+        assert_eq!(err, OwnedLayoutReadError::Read(FileError::BadDescriptor));
+        assert_eq!(OwnedLayout::read_chunks(|out| Ok(out.len() + 1)).unwrap_err(),
+            OwnedLayoutReadError::Read(FileError::Io));
     }
 }
