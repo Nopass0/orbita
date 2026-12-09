@@ -62,6 +62,8 @@ pub struct Settings {
     pub language: Language,
     /// Active keyboard layout, independent of interface language.
     pub keyboard_layout: crate::input::layout_shortcut::KeyboardLayout,
+    /// Physical hotkey preset for switching layouts.
+    pub layout_shortcut: crate::input::layout_shortcut::LayoutShortcut,
     /// Акцентный цвет.
     pub accent: AccentChoice,
     /// Обои.
@@ -86,6 +88,7 @@ impl Default for Settings {
             mode: ThemeMode::Dark,
             language: Language::Russian,
             keyboard_layout: crate::input::layout_shortcut::KeyboardLayout::default(),
+            layout_shortcut: crate::input::layout_shortcut::LayoutShortcut::default(),
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),
@@ -555,7 +558,9 @@ impl Desktop {
             }
             match k.key {
                 Key::Super => self.toggle_launcher(),
-                Key::Space if k.mods.ctrl => self.toggle_launcher(),
+                // Ctrl+Shift+Space is a separate chord even when the layout
+                // shortcut is disabled; it must not open the app launcher.
+                Key::Space if k.mods.ctrl && !k.mods.shift => self.toggle_launcher(),
                 Key::Escape => {
                     if self.launcher.open {
                         self.launcher.open = false;

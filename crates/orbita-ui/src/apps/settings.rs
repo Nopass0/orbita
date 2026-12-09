@@ -5,6 +5,7 @@ extern crate alloc;
 
 use alloc::format;
 use orbita_abi::appearance::Language;
+use crate::input::layout_shortcut::LayoutShortcut;
 
 use super::AppCx;
 use crate::color::Color;
@@ -169,6 +170,18 @@ impl SettingsApp {
         let selector = Rect::new(g.right() - 246.0, g.y + 18.0, 230.0, 36.0);
         if cx.ui.segmented(cx.id("language"), selector, &["Русский", "English"], &mut selected) {
             cx.settings.language = if selected == 1 { Language::English } else { Language::Russian };
+        }
+        let shortcuts = [LayoutShortcut::LeftAltShift, LayoutShortcut::CtrlShiftSpace, LayoutShortcut::Disabled];
+        let g = Rect::new(a.x, a.y + 130.0, a.w, 108.0);
+        group(&mut cx.ui, g);
+        row_label(&mut cx.ui, g, g.y + 4.0,
+                  language.text("Переключение раскладки", "Switch keyboard layout"), None);
+        let mut selected = shortcuts.iter().position(|&preset| preset == cx.settings.layout_shortcut).unwrap_or(0);
+        let selector = Rect::new(g.x + 14.0, g.y + 56.0, g.w - 28.0, 36.0);
+        if cx.ui.segmented(cx.id("layout-shortcut"), selector,
+            &["Alt+Shift", "Ctrl+Shift+Space", language.text("Выкл.", "Off")], &mut selected)
+        {
+            cx.settings.layout_shortcut = shortcuts[selected];
         }
     }
 

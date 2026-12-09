@@ -25,6 +25,10 @@ void *memset_explicit(void *dst, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 /* Count bytes before the NUL in a readable terminated string. */
 size_t strlen(const char *text);
+/* Count bytes before the first NUL, never reading at or beyond limit.
+ * Return limit if no NUL occurs in that range. Zero limit reads nothing.
+ * Bytes actually examined must be readable; no allocation or errno changes. */
+size_t strnlen(const char *text, size_t limit);
 /* Allocate independent, writable NUL-terminated copies, released by free.
  * strdup reads a readable terminated string; strndup reads no more than
  * limit bytes (stops at NUL earlier). A zero limit reads nothing and
@@ -38,6 +42,13 @@ char *strcpy(char *dst, const char *src);
 /* Write exactly count bytes, padding with NUL if src ends early.
  * If src has no NUL in count bytes, dst is not terminated. */
 char *strncpy(char *dst, const char *src, size_t count);
+/* Copy through the source NUL and return its location in dst. As for
+ * strcpy, ranges do not overlap and dst has strlen(src) + 1 bytes. */
+char *stpcpy(char *dst, const char *src);
+/* Write exactly count bytes like strncpy. Return the first destination
+ * NUL, or dst + count if no NUL was copied. Zero reads and writes nothing
+ * and returns dst. Neither function allocates or changes errno. */
+char *stpncpy(char *dst, const char *src, size_t count);
 /* Append src including its NUL. dst must already be terminated and
  * have room for both strings and the final NUL. */
 char *strcat(char *dst, const char *src);
@@ -68,6 +79,13 @@ size_t strcspn(const char *text, const char *reject);
  * allocation, reentrancy or thread safety. Input and separators must
  * not overlap. This is not Unicode or CSV parsing. */
 char *strtok(char *input, const char *separators);
+/* Reentrant POSIX-style byte tokenizer. Write continuation to *cursor;
+ * supply separate writable cursor and input storage per sequence. Start with
+ * a non-NULL input (the prior cursor value is ignored), then pass NULL with
+ * the same cursor. Separators may vary. Tokens alias the input and must not
+ * outlive it; no empty tokens, allocation or errno changes. Return NULL when
+ * exhausted. Cursor storage, input and separators must be disjoint. */
+char *strtok_r(char *input, const char *separators, char **cursor);
 
 #ifdef __cplusplus
 }

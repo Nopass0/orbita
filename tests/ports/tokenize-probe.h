@@ -21,4 +21,22 @@ static int c_tokenize_probe(void) {
     t = strtok(0, high_delim);
     return t == high + 3 && t[0] == 'y' && t[1] == 0 && strtok(0, high_delim) == 0;
 }
+static int c_reentrant_tokenize_probe(void) {
+    char a[] = "#,one;two,three!#";
+    char b[] = "#/north//south!#";
+    char legacy[] = "old:new";
+    char *a_pos, *b_pos;
+    if (strtok(legacy, ":") != legacy) return 0;
+    if (strtok_r(a + 1, ",;", &a_pos) != a + 2 || strcmp(a + 2, "one") ||
+        strtok_r(b + 1, "/", &b_pos) != b + 2 || strcmp(b + 2, "north") ||
+        strtok_r(0, ",", &a_pos) != a + 6 || strcmp(a + 6, "two") ||
+        strtok(0, ":") != legacy + 4 || strcmp(legacy + 4, "new") ||
+        strtok_r(0, "/!", &b_pos) != b + 9 || strcmp(b + 9, "south") ||
+        strtok_r(0, "!", &a_pos) != a + 10 || strcmp(a + 10, "three")) return 0;
+    /* '#' follows the last separator in each buffer; use it to finish. */
+    return !strtok_r(0, "#", &a_pos) && !strtok_r(0, "#", &b_pos) &&
+           a[0] == '#' && a[16] == '#' && b[0] == '#' && b[15] == '#' &&
+           !strtok(0, ":");
+}
+
 #endif

@@ -212,13 +212,21 @@ jobs:
           check "language catalog SDK: de-DE UTF-8, missing key and malformed input verified"
           check "autorun3 calculator exit=0 ring3"
           check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
+          # Calculator may exit before SysInfo. Gate each marker on its own exit.
           awk '
             /ring3: fault-kill ok=true/ { ring3 = 1 }
-            ring3 && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
-            ring3 && /calculator controls smoke: registered actions and owned copy/ { controls++ }
-            ring3 && /calculator view smoke: reflow, verified hit and exact 0\.3/ { views++ }
-            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1; exit }
-            END { if (!exited || count != 1 || controls != 1 || views != 1) exit 1 }
+            ring3 && !sysinfo && /keyboard layout SDK: two independent maps and reserved key rejection verified/ { layouts++ }
+            ring3 && /autorun3 sysinfo exit=0 ring3/ { sysinfo = 1 }
+            ring3 && !exited && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
+            ring3 && !exited && /calculator controls smoke: registered actions and owned copy/ { controls++ }
+            ring3 && !exited && /calculator view smoke: reflow, verified hit and exact 0\.3/ { views++ }
+            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1 }
+            END {
+              if (!exited || !sysinfo || layouts != 1 || count != 1 || controls != 1 || views != 1) {
+                printf "unexpected ring-3 markers: sysinfo=%d layouts=%d calculator=%d session=%d controls=%d views=%d\n", sysinfo, layouts, exited, count, controls, views
+                exit 1
+              }
+            }
           ' smoke.log
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
