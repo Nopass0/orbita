@@ -25,6 +25,7 @@
 #include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
+#include "../empty-fields-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 
@@ -128,6 +129,9 @@ int orb_app_main(void) {
     static const char reentrant_ok[] = "c-sdk string: independent byte token cursors";
     if (!c_reentrant_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(reentrant_ok, sizeof reentrant_ok - 1) != 0) return 92;
+    static const char fields_ok[] = "c-sdk string: split preserves empty fields";
+    if (!c_empty_fields_probe() || errno != EDOM ||
+        orb_stdout_ascii(fields_ok, sizeof fields_ok - 1) != 0) return 94;
 
     static const char rand_ok[] = "c-sdk stdlib: seeded deterministic rand and default reset";
     errno = EDOM;
