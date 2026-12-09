@@ -1,6 +1,9 @@
 //! Parse data-only Orbita keyboard layout packs. This is an SDK validator,
 //! not a system registry or an input event API.
 
+mod registry;
+pub use registry::{MAX_LAYOUTS, Registry, RegistryError};
+
 /// Maximum bytes, including the headers and all mappings.
 pub const MAX_BYTES: usize = 4096;
 const VERSION: &str = "orbita-keyboard-layout-v1";

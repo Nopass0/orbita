@@ -76,3 +76,41 @@ fn documentation_example() {
     let layout = Layout::parse(b"orbita-keyboard-layout-v1\ndemo\nDemo\n1E\t0031\t0021\n").unwrap();
     assert_eq!(layout.text_for(0x1e, true), Some('!'));
 }
+
+#[test]
+fn registry_preserves_the_selected_layout_after_rejection() {
+    let mut set = Registry::new();
+    assert!(set.active().is_none());
+    assert_eq!(set.register(FR), Ok("fr-demo"));
+    assert_eq!(set.register(ES), Ok("es-demo"));
+    assert!(set.active().is_none());
+    assert_eq!(set.entries().len(), 2);
+    set.select("fr-demo").unwrap();
+    assert_eq!(set.register(FR), Err(RegistryError::Duplicate));
+    assert_eq!(set.select("es"), Err(RegistryError::Unknown));
+    assert_eq!(set.replace("fr-demo", ES), Err(RegistryError::Identity));
+    assert_eq!(set.replace("fr-demo", b""), Err(RegistryError::Invalid(LayoutError::Version)));
+    let active = set.active().unwrap();
+    assert_eq!(active.id(), "fr-demo");
+    assert_eq!(active.text_for(0x1f, false), Some('é'));
+    set.replace("fr-demo", b"orbita-keyboard-layout-v1\nfr-demo\nNew\n1F\t0065\t0045").unwrap();
+    assert_eq!(set.active().unwrap().label(), "New");
+    assert_eq!(set.active().unwrap().text_for(0x1f, false), Some('e'));
+    set.clear_selection();
+    assert!(set.active().is_none());
+}
+
+#[test]
+fn registry_capacity_rejects_new_packs_without_changes() {
+    let packs: std::vec::Vec<_> = (0..=MAX_LAYOUTS)
+        .map(|i| std::format!("orbita-keyboard-layout-v1\ndemo-{i}\nDemo\n04\t0061\t0041"))
+        .collect();
+    let mut set = Registry::new();
+    for pack in packs.iter().take(MAX_LAYOUTS) {
+        set.register(pack.as_bytes()).unwrap();
+    }
+    set.select("demo-0").unwrap();
+    assert_eq!(set.register(packs[MAX_LAYOUTS].as_bytes()), Err(RegistryError::Full));
+    assert_eq!(set.entries().len(), MAX_LAYOUTS);
+    assert_eq!(set.active().unwrap().id(), "demo-0");
+}
