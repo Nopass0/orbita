@@ -255,6 +255,19 @@ char *strtok_r(char *input, const char *separators, char **cursor) {
 }
 
 /* A single continuation is private to this loaded C application. */
+char *strsep(char **cursor, const char *separators) {
+    char *field = *cursor;
+    if (field == NULL) return NULL;
+    char *end = field + strcspn(field, separators);
+    if (*end == '\0') {
+        *cursor = NULL;
+    } else {
+        *end = '\0';
+        *cursor = end + 1;
+    }
+    return field;
+}
+
 char *strtok(char *input, const char *separators) {
     static char *next;
     return strtok_r(input, separators, &next);

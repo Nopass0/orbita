@@ -87,6 +87,13 @@ char *strtok(char *input, const char *separators);
  * exhausted. Cursor storage, input and separators must be disjoint. */
 char *strtok_r(char *input, const char *separators, char **cursor);
 
+/* BSD byte-string extension: split writable *cursor, keeping empty fields.
+ * cursor and separators must be valid; the delimiter string must not overlap
+ * the mutable input. A null *cursor returns NULL without action. The delimiter
+ * is replaced with NUL and *cursor advances, or becomes NULL at the final NUL.
+ * An empty separator string returns the entire remaining string. */
+char *strsep(char **cursor, const char *separators);
+
 #ifdef __cplusplus
 }
 /* The supported freestanding GCC/Clang frontends use the same C ABI
