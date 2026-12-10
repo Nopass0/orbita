@@ -13,10 +13,13 @@ p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
 p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
+p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
+if a.save_verifier and a.assert_live_readonly:
+    p.error("normal save verification and Live read-only verification are separate modes")
 a.out.mkdir(parents=True, exist_ok=True)
 serial = a.out / "serial.log"
 assert not serial.exists(), "fresh serial log required"
@@ -39,9 +42,11 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         q = h["Qmp"](proc.stdout, proc.stdin)
         h["wait_ready"](serial, "software", 90)
         assert "pointer = virtio-tablet" in log()
+        if a.assert_live_readonly:
+            assert "live USB (RAM-only; storage drivers disabled, changes are not saved)" in log()
 
         def step():
-            if a.save_verifier:
+            if a.save_verifier or a.assert_live_readonly:
                 # The positive/negative save and pixel assertions below verify
                 # delivery; do not delay each event by a full stats interval.
                 time.sleep(1.2)
@@ -150,6 +155,23 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             until(lambda: log().count(marker) == 1, "explicit screenshot save")
             h["wait_for_disk_sync"](serial, previous)
             result["explicit_save"] = True
+        if a.assert_live_readonly:
+            click(1888, 21)
+            before = shot("live-history")
+            # The same coordinate activates Save in the ordinary pilot. In
+            # Live USB it is part of the ordinary dismissible notice row.
+            click(1868, 285)
+            after = shot("live-dismissed")
+            # Both screenshot notices have the same first-row text. Check
+            # the second row, which becomes the older welcome notification.
+            assert delta(roi(before, 1594, 344, 171, 42),
+                         roi(after, 1594, 344, 171, 42)) > .08, "live notice stayed in place"
+            assert not any(marker in log() for marker in (
+                "screenshot notice saved", "screenshot notice save rejected",
+                "driver ahci-storage bound", "vfs sync wrote", "orbitafs medium=",
+                "PANIC:", "Exception Type"))
+            result["live_click_dismissed_without_save"] = True
+            print("SCREENSHOT_LIVE_READONLY_QEMU_PASS")
         (a.out/"result.json").write_text(json.dumps(result, indent=2)+"\n")
         print("DND QEMU ROI CHECK PASS")
     finally:
