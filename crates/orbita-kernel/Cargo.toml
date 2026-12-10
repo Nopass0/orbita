@@ -9,6 +9,7 @@ authors.workspace = true
 native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []
+tsc-time-pilot = []
 screenshot-preview = []
 screenshot-file-pilot = ["screenshot-preview"]
 screenshot-clipboard-pilot = ["screenshot-preview"]

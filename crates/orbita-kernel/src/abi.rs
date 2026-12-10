@@ -185,6 +185,10 @@ extern "sysv64" fn abi_mem_free(block: *mut u8, size: usize, align: usize) {
 }
 
 extern "sysv64" fn abi_time_ms() -> u64 {
+    #[cfg(feature = "tsc-time-pilot")]
+    if let Some(ms) = crate::clock::now_ms() {
+        return ms;
+    }
     let ticks = crate::TIMER_IRQ_COUNT.load(Ordering::Relaxed) as u64;
     ticks.saturating_mul(TIME_MS_PER_TICK.load(Ordering::Relaxed))
 }

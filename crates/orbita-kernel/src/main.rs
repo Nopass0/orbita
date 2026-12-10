@@ -41,6 +41,8 @@ use uefi::prelude::*;
 
 mod abi;
 mod appearance;
+#[cfg(feature = "tsc-time-pilot")]
+mod clock;
 mod boot;
 mod console;
 mod config;
@@ -140,6 +142,14 @@ fn main() -> Status {
     drop(gop);
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     let xhci_observation = xhci_firmware::probe_qemu_xhci();
+
+    #[cfg(feature = "tsc-time-pilot")]
+    match clock::initialize() {
+        Some(rate) => platform::log_line_fmt(format_args!(
+            "Orbita OS: TIME_MS pilot firmware-calibrated TSC rate_hz={rate}"
+        )),
+        None => platform::log_line("Orbita OS: TIME_MS pilot TSC calibration rejected"),
+    }
 
     // Boot services become invalid after this point. We convert every firmware
     // structure we still need into Orbita-owned data before continuing.
