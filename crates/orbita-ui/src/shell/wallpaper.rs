@@ -40,11 +40,13 @@ pub enum Wallpaper {
     RiceTerraces,
     /// Пиксельный замок над рекой.
     PixelCastle,
+    /// Рисованный замок над облаками.
+    CloudCastle,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 11] = [
+    pub const ALL: [Wallpaper; 12] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -56,6 +58,7 @@ impl Wallpaper {
         Wallpaper::Rainforest,
         Wallpaper::RiceTerraces,
         Wallpaper::PixelCastle,
+        Wallpaper::CloudCastle,
     ];
 
     /// Название для списка выбора.
@@ -72,6 +75,7 @@ impl Wallpaper {
             Wallpaper::Rainforest => "Туманный лес · PNG",
             Wallpaper::RiceTerraces => "Рисовые террасы · PNG",
             Wallpaper::PixelCastle => "Пиксельный замок · PNG",
+            Wallpaper::CloudCastle => "Замок над облаками · PNG",
         }
     }
 
@@ -91,11 +95,13 @@ impl Wallpaper {
         const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
         const RICE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rice-terraces.png"));
         const CASTLE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/pixel-castle.png"));
+        const CLOUD: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/cloud-castle.png"));
         match self {
             Self::Alpine => Some(ALPINE),
             Self::Rainforest => Some(RAINFOREST),
             Self::RiceTerraces => Some(RICE),
             Self::PixelCastle => Some(CASTLE),
+            Self::CloudCastle => Some(CLOUD),
             _ => None,
         }
     }
@@ -111,6 +117,7 @@ impl Wallpaper {
             Self::Rainforest => include_bytes!("../../../../assets/wallpapers/previews/rainforest.png"),
             Self::RiceTerraces => include_bytes!("../../../../assets/wallpapers/previews/rice-terraces.png"),
             Self::PixelCastle => include_bytes!("../../../../assets/wallpapers/previews/pixel-castle.png"),
+            Self::CloudCastle => include_bytes!("../../../../assets/wallpapers/previews/cloud-castle.png"),
             _ => return None,
         };
         Some(bytes)
@@ -122,7 +129,7 @@ impl Wallpaper {
 /// separate from the selected full-screen bitmap and never reads its bytes.
 #[derive(Default)]
 pub struct PreviewCache {
-    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 4],
+    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 5],
 }
 
 impl PreviewCache {
@@ -142,6 +149,7 @@ impl PreviewCache {
             Wallpaper::Rainforest => 1,
             Wallpaper::RiceTerraces => 2,
             Wallpaper::PixelCastle => 3,
+            Wallpaper::CloudCastle => 4,
             _ => return None,
         };
         self.thumbnails[slot].get_or_insert_with(|| {
@@ -256,7 +264,7 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle => {}
     }
     if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
@@ -357,7 +365,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle => mix_palette(None, &[t.surface_base]),
     }
     k | 1
 }
@@ -433,7 +441,7 @@ mod tests {
                 _ => panic!("bitmap without its own preview"),
             }
         }
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
     }
 
     #[test]
@@ -441,9 +449,9 @@ mod tests {
         let mut previews = PreviewCache::default();
         let mut background = BitmapCache::default();
         let full_before = background.get(Wallpaper::Alpine).unwrap().clone();
-        let four = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces, Wallpaper::PixelCastle];
-        let objects = four.map(|kind| previews.get(kind).unwrap().clone());
-        for (kind, expected) in four.into_iter().zip(objects.iter()) {
+        let bitmap_choices = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces, Wallpaper::PixelCastle, Wallpaper::CloudCastle];
+        let objects = bitmap_choices.map(|kind| previews.get(kind).unwrap().clone());
+        for (kind, expected) in bitmap_choices.into_iter().zip(objects.iter()) {
             assert!(Arc::ptr_eq(previews.get(kind).unwrap(), expected));
             assert_eq!(expected.dimensions(), (96, 60));
             assert!(!Arc::ptr_eq(expected, &full_before));
@@ -464,6 +472,7 @@ mod tests {
             (8, Wallpaper::Rainforest, (1280, 720)),
             (9, Wallpaper::RiceTerraces, (960, 540)),
             (10, Wallpaper::PixelCastle, (960, 540)),
+            (11, Wallpaper::CloudCastle, (1152, 648)),
         ] {
             assert_eq!(Wallpaper::from_index(index), variant);
             assert_eq!(variant.index(), index);

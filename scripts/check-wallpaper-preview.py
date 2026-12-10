@@ -27,11 +27,17 @@ def thumbnail_score(frame, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture_dir", type=Path, help="output of qemu-wallpaper-first-click.py")
+    parser.add_argument("--preset", choices=("alpine", "cloud-castle"), default="alpine")
     args = parser.parse_args()
-    asset = Path(__file__).resolve().parent.parent / "assets/wallpapers/previews/alpine.png"
-    ref = Image.open(asset).convert("RGB").resize((72, 45), Image.Resampling.BILINEAR)
+    asset = Path(__file__).resolve().parent.parent / f"assets/wallpapers/previews/{args.preset}.png"
+    source = Image.open(asset).convert("RGB")
+    assert source.size == (96, 60)
+    # Pillow resize widens its bilinear filter when downsampling. The guest
+    # uses four neighbouring pixels at each destination centre instead.
+    ref = source.transform((72, 45), Image.Transform.AFFINE,
+                           (4 / 3, 0, 0, 0, 4 / 3, 0), Image.Resampling.BILINEAR)
     before = thumbnail_score(Image.open(args.capture_dir / "opened.ppm").convert("RGB"), ref)
-    after = thumbnail_score(Image.open(args.capture_dir / "applied-first-alpine.ppm").convert("RGB"), ref)
+    after = thumbnail_score(Image.open(args.capture_dir / f"applied-first-{args.preset}.ppm").convert("RGB"), ref)
     if before > 0.1 or after < 0.95:
         raise AssertionError(f"expected absent→visible thumbnail, saw {before:.1%}→{after:.1%}")
     print(f"selected wallpaper thumbnail: {before:.1%} before, {after:.1%} after")

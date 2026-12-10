@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Regenerate small opaque preview art from the four built-in PNGs."""
+"""Regenerate small opaque preview art from the built-in PNGs."""
 from argparse import ArgumentParser
 from pathlib import Path
 import io
 from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1] / "assets" / "wallpapers"
-NAMES = ("alpine", "rainforest", "rice-terraces", "pixel-castle")
+NAMES = ("alpine", "rainforest", "rice-terraces", "pixel-castle", "cloud-castle")
 SIZE = (96, 60)
 
 

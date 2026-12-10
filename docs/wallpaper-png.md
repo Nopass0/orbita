@@ -79,16 +79,15 @@ QEMU q35, x86-64 UEFI, программный GOP 1920 × 1080. Все четы�
 
 ### Ресурсы миниатюр
 
-Четыре встроенные PNG имеют независимые непрозрачные миниатюры 96×60
+Пять встроенных PNG имеют независимые непрозрачные миниатюры 96×60
 в `assets/wallpapers/previews/`. Они кадрированы по центру без
 растяжения; для пиксельного замка сохранён резкий край. Команда
 `python3 scripts/make-wallpaper-previews.py --check` проверяет совпадение
 с результатом генератора Pillow без записи. Выбор миниатюры не требует
-декодировать весь фон: ресурс можно получить отдельно. Отрисовка
-этих миниатюр на панели «Оформление» ещё не подключена.
-Внутренний `PreviewCache` декодирует каждую из четырёх картинок не более
+декодировать весь фон: ресурс можно получить отдельно. Пилот отрисовки выбранной миниатюры описан ниже.
+Внутренний `PreviewCache` декодирует каждую из пяти картинок не более
 одного раза; общая память самих декодированных пикселей не превышает
-90 КиБ (четыре поверхности 96×60 BGRA). Повторный запрос возвращает тот
+112,5 КиБ (пять поверхностей 96×60 BGRA). Повторный запрос возвращает тот
 же объект и не меняет полноразмерный фон. Это гарантия проверенного
 кэша, а не замер скорости открытия «Настроек».
 
@@ -115,3 +114,17 @@ thumbnail interior with an independent decoder before and after the
 selection; this is an appearance test, not a benchmark.
 
 ![Selected wallpaper preview in Orbita Settings under QEMU](media/qemu-wallpaper-selected-preview.webp)
+
+The additional drawn `cloud-castle` preset is appended at stable index
+11, keeping the prior indices 0–10 intact. Its embedded 1152×648 RGB
+asset and independently generated 96×60 thumbnail are separate from the
+pixel-art castle. The desktop selection still uses the same full-image
+cache; adding a theme does not predecode its full-size pixels.
+
+В Software/GOP QEMU при 1920×1080 новый пункт выбран мышью из
+«Настройки → Оформление»: контрольная область рабочего стола и
+внутренние пиксели встроенной миниатюры совпали с эталонами.
+Это функциональная проверка, не замер производительности или тест
+сохранения после перезагрузки.
+
+![Замок над облаками выбран в настройках настоящего гостя Orbita](media/qemu-wallpaper-cloud-castle.webp)

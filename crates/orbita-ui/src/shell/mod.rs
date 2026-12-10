@@ -889,6 +889,7 @@ impl Desktop {
                     "rainforest" => Wallpaper::Rainforest,
                     "rice-terraces" => Wallpaper::RiceTerraces,
                     "pixel-castle" => Wallpaper::PixelCastle,
+                    "cloud-castle" => Wallpaper::CloudCastle,
                     _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
                         (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
                 };

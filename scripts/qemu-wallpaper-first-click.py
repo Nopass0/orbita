@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gui-smoke", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preset", choices=("alpine", "cloud-castle"), default="alpine")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -29,7 +30,7 @@ def main():
         try:
             qmp = helper["Qmp"](proc.stdout, proc.stdin)
             helper["wait_ready"](serial, "software", 90)
-            result = trace(out, serial, helper, qmp)
+            result = trace(out, serial, helper, qmp, args.preset)
             (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result), flush=True)
         finally:
@@ -41,7 +42,7 @@ def main():
                 proc.wait()
 
 
-def trace(out, serial, helper, qmp):
+def trace(out, serial, helper, qmp, preset="alpine"):
     shot = out / "sample.ppm"
 
     def snap():
@@ -103,7 +104,7 @@ def trace(out, serial, helper, qmp):
     ref = {}
     offsets = tuple((y * 1920 + x) * 3 for y in range(280, 770, 15)
                     for x in range(1530, 1820, 11))
-    for name in ("alpine",):
+    for name in (preset,):
         asset = Path(os.environ["ORBITA_PHOTO_ROOT"]) / f"{name}.png"
         reference = out / f"ref-{name}.ppm"
         subprocess.run(["convert", str(asset), "-filter", "Triangle", "-resize", "1920x1080^",
@@ -142,7 +143,7 @@ def trace(out, serial, helper, qmp):
     report = {"settings_open_ms": measure(lambda: event(False),
             lambda f: difference(window(f), desktop) >= 0.65, "opened"), "rows": []}
     for case, name, y, expected_before in [
-            ("first-alpine", "alpine", 886, False),
+            (f"first-{preset}", preset, {"alpine": 886, "cloud-castle": 1030}[preset], False),
     ]:
         move_to(1196, 590)
         closed = settle()
