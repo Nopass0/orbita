@@ -52,3 +52,25 @@ pub(crate) fn probe<D: SectorDevice>(fs: &OrbitaDiskFs, disk: &mut D) -> Option<
     }
     None
 }
+
+/// Apply only an explicitly saved stable ID that is still installed.
+#[cfg(feature = "keyboard-installed-persist")]
+pub(crate) fn restore_choice<D: SectorDevice>(
+    fs: &OrbitaDiskFs, disk: &mut D, session: &mut SessionLayouts,
+) {
+    use orbita_abi::keyboard_layout::preference::InstalledPreference;
+    let Ok(bytes) = fs.read_file_checked(disk, InstalledPreference::PATH, InstalledPreference::SIZE) else {
+        return;
+    };
+    let Some(choice) = InstalledPreference::decode(&bytes) else {
+        orbita_platform::log_line("Orbita OS: saved keyboard choice ignored: format");
+        return;
+    };
+    if session.select(choice.custom_id()).is_err() {
+        orbita_platform::log_line("Orbita OS: saved keyboard choice ignored: not installed");
+    } else {
+        orbita_platform::log_line_fmt(format_args!(
+            "Orbita OS: saved keyboard choice restored={}", choice.custom_id().unwrap_or("built-in"),
+        ));
+    }
+}
