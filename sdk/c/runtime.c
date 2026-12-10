@@ -115,11 +115,19 @@ int orb_fd_close(uint64_t token) {
     return status <= 0 && status >= -ORB_FS_DESCRIPTOR_LIMIT ? (int)status : -ORB_FS_IO_ERROR;
 }
 
+#ifdef ORBITA_C_START_ATEXIT
+/* Only C/C++ package entry points drain C handlers on return. */
+extern void orb_c_drain_exit_handlers(void);
+#endif
+
 /* Load entry point named by ORBEXEC. In Ring 3 EXIT does not return.
  * In the trusted legacy fixture it records the code before returning. */
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
     int code = orb_app_main();
+#ifdef ORBITA_C_START_ATEXIT
+    orb_c_drain_exit_handlers();
+#endif
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     return code;
 }
