@@ -4,7 +4,9 @@
 
 pub mod disk;
 
-use std::{error::Error, fmt, path::Path, thread};
+use std::{error::Error, fmt, thread};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 
 /// Minimum guest memory in mebibytes, for the initial x86-64 plan.
 pub const MIN_RAM_MIB: u32 = 256;
@@ -154,29 +156,74 @@ impl HostHints {
     /// assert_eq!(orbita_vm::HostHints::inspect().os, std::env::consts::OS);
     /// ```
     pub fn inspect() -> Self {
-        let linux = cfg!(target_os = "linux");
+        #[cfg(target_os = "linux")]
+        let (kvm, drm, vfio) = linux_device_hints(Path::new("/dev"));
+        #[cfg(not(target_os = "linux"))]
+        let (kvm, drm, vfio) = (false, false, false);
         Self {
             os: std::env::consts::OS,
             architecture: std::env::consts::ARCH,
             logical_threads: thread::available_parallelism().ok().map(usize::from),
-            kvm_node_visible: linux && Path::new("/dev/kvm").exists(),
-            drm_render_node_visible: linux
-                && std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
-                    entries.filter_map(Result::ok).any(|entry| {
-                        entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|s| s.starts_with("renderD"))
-                    })
-                }),
-            vfio_node_visible: linux && Path::new("/dev/vfio/vfio").exists(),
+            kvm_node_visible: kvm,
+            drm_render_node_visible: drm,
+            vfio_node_visible: vfio,
         }
     }
+}
+
+/// Inspects metadata under a Linux device directory without opening a node.
+#[cfg(target_os = "linux")]
+fn linux_device_hints(root: &Path) -> (bool, bool, bool) {
+    use std::os::unix::fs::FileTypeExt;
+
+    let is_char = |path: &Path| {
+        std::fs::metadata(path).is_ok_and(|m| m.file_type().is_char_device())
+    };
+    let drm = std::fs::read_dir(root.join("dri")).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            let name = entry.file_name();
+            let named = name.as_encoded_bytes().strip_prefix(b"renderD")
+                .is_some_and(|suffix| !suffix.is_empty() && suffix.iter().all(u8::is_ascii_digit));
+            named && is_char(&entry.path())
+        })
+    });
+    (is_char(&root.join("kvm")), drm, is_char(&root.join("vfio/vfio")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn device_hints_require_character_nodes_at_the_expected_names() {
+        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("orbita-vm-hints-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup<'a>(&'a Path);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(self.0); }
+        }
+        let _cleanup = Cleanup(&root);
+        assert_eq!(linux_device_hints(&root), (false, false, false));
+        fs::create_dir(root.join("dri")).unwrap();
+        fs::create_dir(root.join("vfio")).unwrap();
+        fs::write(root.join("kvm"), b"not a device").unwrap();
+        fs::write(root.join("dri/renderD128"), b"not a device").unwrap();
+        fs::create_dir(root.join("vfio/vfio")).unwrap();
+        symlink("/dev/null", root.join("dri/renderD-unrelated")).unwrap();
+        assert_eq!(linux_device_hints(&root), (false, false, false));
+
+        // Existing standard device; metadata only, never opened or written.
+        fs::remove_file(root.join("kvm")).unwrap();
+        fs::remove_file(root.join("dri/renderD128")).unwrap();
+        fs::remove_dir(root.join("vfio/vfio")).unwrap();
+        for name in ["kvm", "dri/renderD128", "vfio/vfio"] {
+            symlink("/dev/null", root.join(name)).unwrap();
+        }
+        assert_eq!(linux_device_hints(&root), (true, true, true));
+    }
 
     #[test]
     fn plan_normalizes_guest_resource_units() {
