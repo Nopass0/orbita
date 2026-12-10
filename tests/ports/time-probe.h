@@ -71,4 +71,43 @@ static int calendar_text_probe(void) {
     return gmtime_r(&leap, &value) && asctime(&value) == slot
         && !strcmp(slot, "Tue Feb 29 00:00:00 2000\n") && errno == EDOM;
 }
+static int calendar_format_probe(void) {
+    time_t stamp = INT64_C(951782400);
+    struct tm value;
+    char result[48];
+    memset(result, '@', sizeof result);
+    const char *fmt = "%F %T %a %j %%";
+    const char expected[] = "2000-02-29 00:00:00 Tue 060 %";
+    const size_t capacity = sizeof expected;
+    errno = EDOM;
+    if (!gmtime_r(&stamp, &value) || strftime(result + 1, capacity, fmt, &value) != capacity - 1 ||
+        strcmp(result + 1, expected) || result[0] != '@' || result[capacity + 1] != '@' || errno != EDOM)
+        return 0;
+    if (strftime(result + 1, capacity - 1, fmt, &value) || errno != ERANGE ||
+        strcmp(result + 1, expected) || result[capacity + 1] != '@') return 0;
+    return !strftime(result + 1, 47, "no zone %Z", &value) && errno == EINVAL &&
+           !strcmp(result + 1, expected);
+}
+static int calendar_week_probe(void) {
+    time_t stamp = INT64_C(1609459200);
+    struct tm value;
+    static const char first[] = "2020-W53-5 20 00 00";
+    const char *fmt = "%G-W%V-%u %g %U %W";
+    char out[sizeof first + 2];
+    memset(out, '@', sizeof out);
+    errno = EDOM;
+    if (!gmtime_r(&stamp, &value)
+        || strftime(out + 1, sizeof first, fmt, &value) != sizeof first - 1
+        || strcmp(out + 1, first) || errno != EDOM || out[0] != '@'
+        || out[sizeof first + 1] != '@') return 0;
+    if (strftime(out + 1, sizeof first - 1, fmt, &value) || errno != ERANGE
+        || strcmp(out + 1, first)) return 0;
+    stamp += 3 * 86400;
+    if (!gmtime_r(&stamp, &value)
+        || strftime(out + 1, sizeof first, fmt, &value) != sizeof first - 1
+        || strcmp(out + 1, "2021-W01-1 21 01 01")) return 0;
+    value.tm_wday = -1;
+    return !strftime(out + 1, sizeof first, "prefix %V", &value)
+        && errno == EINVAL && !strcmp(out + 1, "2021-W01-1 21 01 01");
+}
 #endif
