@@ -1,10 +1,14 @@
+#define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "heap-requests-probe.h"
+
 int main(void) {
+    assert(c_heap_requests_probe());
     unsigned char *p = calloc(177, 3);
     assert(p);
     for (size_t i = 0; i < 531; ++i) assert(p[i] == 0);
