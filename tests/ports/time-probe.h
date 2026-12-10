@@ -110,4 +110,24 @@ static int calendar_week_probe(void) {
     return !strftime(out + 1, sizeof first, "prefix %V", &value)
         && errno == EINVAL && !strcmp(out + 1, "2021-W01-1 21 01 01");
 }
+/* Check mixed calendar templates and guard the entire output on failure. */
+static int calendar_c_locale_probe(void) {
+    const time_t stamp = 0;
+    struct tm value;
+    static const char expected[] = "Thu Jan  1 12:00:00 1970 | 01/01/70 | 12:00:00 | 12:00:00 PM";
+    static const char format[] = "%c | %x | %X | %r";
+    char out[sizeof expected + 2];
+    memset(out, '@', sizeof out);
+    if (!gmtime_r(&stamp, &value)) return 0;
+    value.tm_hour = 12;
+    errno = EDOM;
+    if (strftime(out + 1, sizeof expected, format, &value) != sizeof expected - 1
+        || strcmp(out + 1, expected) || errno != EDOM || out[0] != '@'
+        || out[sizeof expected + 1] != '@') return 0;
+    if (strftime(out + 1, sizeof expected - 1, format, &value) || errno != ERANGE
+        || strcmp(out + 1, expected)) return 0;
+    value.tm_min = 60;
+    return !strftime(out + 1, sizeof expected, "literal %x %c", &value)
+        && errno == EINVAL && !strcmp(out + 1, expected);
+}
 #endif
