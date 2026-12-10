@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 struct orb_c_tm {
@@ -12,6 +13,8 @@ struct orb_c_tm *orb_host_gmtime_r(const int64_t *timestamp, struct orb_c_tm *ou
 struct orb_c_tm *orb_host_gmtime(const int64_t *timestamp);
 double orb_host_difftime(int64_t later, int64_t earlier);
 int64_t orb_host_timegm(struct orb_c_tm *stamp);
+char *orb_host_asctime_r(const struct orb_c_tm *stamp, char *out);
+char *orb_host_asctime(const struct orb_c_tm *stamp);
 
 int *orb_errno_location(void) { return &errno; }
 
@@ -61,7 +64,52 @@ static int bounded_random(uint64_t *state, unsigned span) {
     return (int)((*state >> 33) % span) - (int)(span / 2);
 }
 
+static int compare_asctime(void) {
+    int years[] = {1000, 1900, 1970, 2000, 9999};
+    for (unsigned y = 0; y < sizeof years / sizeof *years; ++y) {
+        for (int month = 0; month < 12; ++month) {
+            for (int day = 1; day <= 31; ++day) {
+                const int weekday = (month + day) % 7;
+                struct orb_c_tm v = {.tm_year = years[y] - 1900, .tm_mon = month,
+                    .tm_mday = day, .tm_wday = weekday, .tm_hour = 23, .tm_min = 59, .tm_sec = 60};
+                struct tm host = {.tm_year = v.tm_year, .tm_mon = month,
+                    .tm_mday = day, .tm_wday = weekday, .tm_hour = 23, .tm_min = 59, .tm_sec = 60};
+                char expected[26], guarded[28];
+                memset(guarded, '@', sizeof guarded);
+                if (!asctime_r(&host, expected)) return 0;
+                errno = EDOM;
+                if (orb_host_asctime_r(&v, guarded + 1) != guarded + 1 || errno != EDOM
+                    || memcmp(guarded + 1, expected, sizeof expected)
+                    || guarded[0] != '@' || guarded[27] != '@') return 0;
+            }
+        }
+    }
+    struct orb_c_tm t = {.tm_year = 70, .tm_mon = 0, .tm_mday = 1, .tm_wday = 4};
+    char memory[26];
+    memset(memory, 'q', sizeof memory);
+    char *slot = orb_host_asctime(&t);
+    if (!slot || strcmp(slot, "Thu Jan  1 00:00:00 1970\n")) return 0;
+    t.tm_year = INT_MAX;
+    if (orb_host_asctime(&t) || errno != EOVERFLOW || strcmp(slot, "Thu Jan  1 00:00:00 1970\n")
+        || orb_host_asctime_r(&t, memory) || errno != EOVERFLOW) return 0;
+    t.tm_year = INT_MIN;
+    if (orb_host_asctime_r(&t, memory) || errno != EOVERFLOW) return 0;
+    t.tm_year = 70;
+    t.tm_wday = -1;
+    if (orb_host_asctime_r(&t, memory) || errno != EINVAL
+        || orb_host_asctime_r(NULL, memory) || errno != EINVAL
+        || orb_host_asctime_r(&t, NULL) || errno != EINVAL) return 0;
+    for (unsigned i = 0; i < sizeof memory; ++i) {
+        if (memory[i] != 'q') return 0;
+    }
+    t.tm_wday = 4;
+    t.tm_sec = 1;
+    return orb_host_asctime(&t) == slot && !strcmp(slot, "Thu Jan  1 00:00:01 1970\n");
+}
+
 int main(void) {
+    if (!compare_asctime()) return 10;
+    puts("C asctime: 1860 host comparisons, bounds and unchanged failed result");
     const int64_t edge[] = {
         INT64_MIN, INT64_MIN + 1, -INT64_C(67768040609740801), -INT64_C(67768040609740800),
         -INT64_C(2203891200), -INT64_C(86401), -86400, -86399, -1, 0, 1, 86399, 86400,
