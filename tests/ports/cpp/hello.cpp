@@ -170,6 +170,8 @@ extern "C" int orb_app_main(void) {
 
     static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
+    static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
+    if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
 
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
