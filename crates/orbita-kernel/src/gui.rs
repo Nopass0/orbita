@@ -662,7 +662,7 @@ pub(crate) fn run(
     #[cfg(feature = "screenshot-preview")]
     let mut screenshot = screenshot_preview::GopSelection::default();
     #[cfg(feature = "screenshot-notice-pilot")]
-    let mut screenshot_notice_pending = false;
+    let mut screenshot_notice_pending = None;
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -733,7 +733,7 @@ pub(crate) fn run(
                     Ok(()) => {
                         println!("Orbita OS: screenshot pilot copied PNG to memory");
                         #[cfg(feature = "screenshot-notice-pilot")]
-                        { screenshot_notice_pending = true; }
+                        { screenshot_notice_pending = desktop.ui.clipboard.capture_key(); }
                     }
                     Err(error) => println!("Orbita OS: screenshot pilot could not copy: {error:?}"),
                 }
@@ -756,7 +756,7 @@ pub(crate) fn run(
         let t0 = now();
         desktop.frame(&input);
         #[cfg(feature = "screenshot-notice-pilot")]
-        if core::mem::take(&mut screenshot_notice_pending) {
+        if let Some(key) = screenshot_notice_pending.take() {
             use orbita_ui::shell::{Notice, Status};
             // The modal may have been open arbitrarily long. Stamp this
             // notice only after the regular frame refreshes the UI clock.
@@ -765,7 +765,7 @@ pub(crate) fn run(
                 lang.text("Снимок экрана", "Screenshot"),
                 lang.text("PNG скопирован в буфер обмена", "PNG copied to clipboard"),
                 Status::Success,
-            ));
+            ).with_capture(key));
             println!("Orbita OS: screenshot pilot clipboard notice queued");
         }
         crate::appearance::publish(desktop.settings.appearance());

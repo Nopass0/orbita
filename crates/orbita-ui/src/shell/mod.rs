@@ -143,6 +143,7 @@ pub struct Notice {
     pub time: f64,
     /// Уникальный номер (заполняет оболочка).
     pub id: u64,
+    capture: Option<crate::clipboard::CaptureKey>,
 }
 
 impl Notice {
@@ -160,7 +161,14 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0 }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None }
+    }
+
+    /// Associate this notice with one exact screenshot clipboard entry.
+    /// A notice retains no pixel bytes and grants no app clipboard access.
+    pub fn with_capture(mut self, key: crate::clipboard::CaptureKey) -> Self {
+        self.capture = Some(key);
+        self
     }
 }
 
@@ -414,6 +422,13 @@ impl Desktop {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.maximized = !w.maximized;
         }
+    }
+
+    /// Resolve an extant screenshot notice to its original clipboard PNG.
+    /// Old notifications never resolve to a subsequent clipboard entry.
+    pub fn screenshot_png_for_notice(&self, notice_id: u64) -> Option<&[u8]> {
+        let key = self.notices.iter().find(|notice| notice.id == notice_id)?.capture?;
+        self.ui.clipboard.png_for(key)
     }
 
     /// Добавляет уведомление (и тост, если не «Не беспокоить»).
@@ -992,6 +1007,28 @@ mod focus_tests {
         assert_eq!((clean.width, clean.height, clean.clear), (ordinary.width, ordinary.height, ordinary.clear));
         assert!(ordinary.instances.starts_with(&clean.instances));
         assert!(ordinary.instances.len() > clean.instances.len());
+    }
+
+    #[test]
+    fn screenshot_notice_does_not_resolve_to_another_capture() {
+        use crate::screenshot::SoftwareFrame;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let crop = SoftwareFrame::new(&[0x123456], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        desktop.ui.clipboard.set_capture_png(&crop).unwrap();
+        let first = desktop.ui.clipboard.capture_key().unwrap();
+        desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(first));
+        let notice_id = desktop.notices[0].id;
+        assert_eq!(desktop.screenshot_png_for_notice(notice_id), desktop.ui.clipboard.png());
+        desktop.ui.clipboard.set_capture_png(&crop).unwrap();
+        let second = desktop.ui.clipboard.capture_key().unwrap();
+        assert_eq!(desktop.screenshot_png_for_notice(notice_id), None);
+        desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(second));
+        let latest = desktop.notices[0].id;
+        assert!(desktop.screenshot_png_for_notice(latest).is_some());
+        desktop.notices.remove(0);
+        assert_eq!(desktop.screenshot_png_for_notice(latest), None);
+        assert!(desktop.ui.clipboard.png().is_some());
     }
 
     #[test]

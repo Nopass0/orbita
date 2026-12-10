@@ -23,19 +23,40 @@ pub enum PngClipboardError {
     TooLarge,
     /// The capture could not be encoded.
     Encode(CaptureError),
+    /// No further unique image identifiers can be issued this session.
+    IdentifierExhausted,
 }
+
+/// Identifies one successful capture in its originating desktop session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureKey(u64);
 
 /// In-memory clipboard for the current desktop session.
 #[derive(Default)]
 pub struct Clipboard {
     text: String,
     png: Option<Vec<u8>>,
+    generation: u64,
 }
 
 impl Clipboard {
     /// Borrow the exact opaque RGB8 image/png bytes, if present.
     pub fn png(&self) -> Option<&[u8]> {
         self.png.as_deref()
+    }
+
+    /// Return the identifier for the image that is currently available.
+    pub fn capture_key(&self) -> Option<CaptureKey> {
+        self.png.as_ref().map(|_| CaptureKey(self.generation))
+    }
+
+    /// Borrow PNG bytes only if the intended capture is still in this slot.
+    /// Replacing or clearing the image invalidates older identifiers.
+    pub fn png_for(&self, key: CaptureKey) -> Option<&[u8]> {
+        if self.capture_key() != Some(key) {
+            return None;
+        }
+        self.png()
     }
 
     /// Encode and replace the image slot with a trusted software capture.
@@ -56,7 +77,12 @@ impl Clipboard {
         if image.encoded_png_len() > MAX_PNG_BYTES {
             return Err(PngClipboardError::TooLarge);
         }
+        let next = self
+            .generation
+            .checked_add(1)
+            .ok_or(PngClipboardError::IdentifierExhausted)?;
         let encoded = image.encode_png().map_err(PngClipboardError::Encode)?;
+        self.generation = next;
         self.png = Some(encoded);
         Ok(())
     }
@@ -115,14 +141,48 @@ mod tests {
     }
 
     #[test]
+    fn image_replacement_and_clear_never_retarget_older_keys() {
+        use crate::screenshot::SoftwareFrame;
+        let mut clipboard = Clipboard::default();
+        let crop = SoftwareFrame::new(&[0xabcdef], 1, 1, 1)
+            .unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0)
+            .unwrap();
+        assert_eq!(clipboard.capture_key(), None);
+        clipboard.set_capture_png(&crop).unwrap();
+        let first = clipboard.capture_key().unwrap();
+        assert_eq!(clipboard.png_for(first), clipboard.png());
+        clipboard.set_text("text").unwrap();
+        assert_eq!(clipboard.capture_key(), Some(first));
+        clipboard.set_capture_png(&crop).unwrap();
+        let second = clipboard.capture_key().unwrap();
+        assert_ne!(first, second, "identical pixels are still a new capture");
+        assert_eq!(clipboard.png_for(first), None);
+        clipboard.clear_png();
+        assert_eq!(clipboard.png_for(second), None);
+        clipboard.set_capture_png(&crop).unwrap();
+        assert_ne!(clipboard.capture_key(), Some(second));
+        clipboard.generation = u64::MAX;
+        let current = clipboard.capture_key().unwrap();
+        assert_eq!(
+            clipboard.set_capture_png(&crop),
+            Err(PngClipboardError::IdentifierExhausted)
+        );
+        assert_eq!(clipboard.capture_key(), Some(current));
+        assert_eq!(clipboard.text(), "text");
+    }
+
+    #[test]
     fn typed_image_keeps_text_and_rejected_crop_preserves_both_slots() {
         use crate::screenshot::SoftwareFrame;
         use alloc::vec;
 
         let mut clipboard = Clipboard::default();
         clipboard.set_text("старый текст").unwrap();
-        let tiny = SoftwareFrame::new(&[0x12_3456, 0xa0_b1c2], 2, 1, 2).unwrap()
-            .capture((0.0, 0.0), (2.0, 1.0), 1.0).unwrap();
+        let tiny = SoftwareFrame::new(&[0x12_3456, 0xa0_b1c2], 2, 1, 2)
+            .unwrap()
+            .capture((0.0, 0.0), (2.0, 1.0), 1.0)
+            .unwrap();
         clipboard.set_capture_png(&tiny).unwrap();
         let exact = tiny.encode_png().unwrap();
         assert_eq!(clipboard.png(), Some(exact.as_slice()));
@@ -133,14 +193,18 @@ mod tests {
         assert_eq!(clipboard.text(), "старый текст");
 
         let large = vec![0u32; 600 * 600];
-        let oversize = SoftwareFrame::new(&large, 600, 600, 600).unwrap()
-            .capture((0.0, 0.0), (600.0, 600.0), 1.0).unwrap();
-        assert_eq!(clipboard.set_capture_png(&oversize), Err(PngClipboardError::TooLarge));
+        let oversize = SoftwareFrame::new(&large, 600, 600, 600)
+            .unwrap()
+            .capture((0.0, 0.0), (600.0, 600.0), 1.0)
+            .unwrap();
+        assert_eq!(
+            clipboard.set_capture_png(&oversize),
+            Err(PngClipboardError::TooLarge)
+        );
         clipboard.set_text("new text").unwrap();
         assert_eq!(clipboard.png(), Some(exact.as_slice()));
         clipboard.clear_png();
         assert_eq!(clipboard.png(), None);
         assert_eq!(clipboard.text(), "new text");
     }
-
 }
