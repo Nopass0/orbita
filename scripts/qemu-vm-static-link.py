@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from vm_icmp_evidence import ethernet_packets, fixture_exchange
+from vm_qmp import VmQmp
 
 ROLES = {"server": (1, "52:54:00:77:00:01"), "client": (2, "52:54:00:77:00:02")}
 GUI = "Orbita OS: gui first frame (software)"
@@ -165,7 +166,7 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 guests.append((role, mac, proc, serial, disk, fingerprint, headless))
                 if is_ping_client:
                     helper = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
-                    qmp = helper["Qmp"](proc.stdout, proc.stdin)
+                    qmp = VmQmp(proc.stdout, proc.stdin)
             ready_since = None
             while time.monotonic() < deadline:
                 ready = []
