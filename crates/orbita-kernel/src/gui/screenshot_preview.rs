@@ -16,8 +16,11 @@ pub(super) struct GopSelection {
 }
 
 impl GopSelection {
-    /// Consume the completed crop once. Modal cancellation never queues an export.
-    #[cfg(all(feature = "screenshot-file-pilot", not(feature = "live-usb")))]
+    /// Consume one completed crop for the enabled destinations. Cancel queues none.
+    #[cfg(any(
+        feature = "screenshot-clipboard-pilot",
+        all(feature = "screenshot-file-pilot", not(feature = "live-usb"))
+    ))]
     pub(super) fn take_capture(&mut self) -> Option<RegionImage> {
         self.last_capture.take()
     }

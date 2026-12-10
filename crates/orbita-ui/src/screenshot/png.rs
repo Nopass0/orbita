@@ -10,6 +10,14 @@ const STORED_LIMIT: usize = u16::MAX as usize;
 const ADLER_MODULUS: u32 = 65_521;
 
 impl RegionImage {
+    // Valid RegionImage values already satisfy the capture dimension/byte
+    // limits, so the stored-block layout cannot overflow these calculations.
+    pub(crate) fn encoded_png_len(&self) -> usize {
+        let scanlines = self.rgb.len() + self.height;
+        PNG_SIGNATURE.len() + 13 + 3 * 12
+            + 6 + scanlines + 5 * scanlines.div_ceil(STORED_LIMIT)
+    }
+
     /// Encode the crop as an opaque, non-interlaced RGB8 PNG.
     ///
     /// Uses DEFLATE stored blocks for a predictable single output allocation,
@@ -22,7 +30,7 @@ impl RegionImage {
         // zlib header, one stored header per block, scanlines, Adler-32.
         let zlib_bytes = 2 + blocks * 5 + scanline_bytes + 4;
         // Signature and standard IHDR / IDAT / IEND chunk envelopes.
-        let output_bytes = PNG_SIGNATURE.len() + 13 + 3 * 12 + zlib_bytes;
+        let output_bytes = self.encoded_png_len();
         let mut out = Vec::new();
         out.try_reserve_exact(output_bytes).map_err(|_| CaptureError::Allocation)?;
         out.extend_from_slice(PNG_SIGNATURE);

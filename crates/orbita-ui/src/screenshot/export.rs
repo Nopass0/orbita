@@ -51,10 +51,7 @@ pub fn save_region(
     volume: &mut MemoryVolume,
     image: &RegionImage,
 ) -> Result<&'static str, RegionSaveError> {
-    // Exact length before allocation: PNG signature, chunk envelopes and IHDR;
-    // zlib header/trailer, filter byte per scanline and 5 bytes per block.
-    let scanline_bytes = image.rgb().len() + image.height();
-    let png_bytes = 63 + scanline_bytes + 5 * scanline_bytes.div_ceil(u16::MAX as usize);
+    let png_bytes = image.encoded_png_len();
     if png_bytes > MAX_PNG {
         return Err(RegionSaveError::TooLarge);
     }
