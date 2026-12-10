@@ -39,6 +39,7 @@ fn main() {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
+        Some("pack-all") if args.get(1).map(String::as_str) == Some("--image-info-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::ImageInfo)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
@@ -58,7 +59,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--image-info-smoke|--terminal-smoke|--layout-smoke|--exit-smoke]>");
             std::process::exit(2);
         }
     }
@@ -341,12 +342,12 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
+enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, ImageInfo, Terminal, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
-/// `Terminal` and `Layout` emit only their own fixtures.
+/// `Terminal`, `Layout` and `ImageInfo` emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -372,7 +373,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers)) {
+    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers | Smoke::ImageInfo)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);
             packed += 1;
@@ -385,6 +386,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, Some("orbita-pkg"), &mut packed_files);
             packed += 1;
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::ImageInfo) => {
+            pack_std(&root.join("tests/apps/image-info-probe"), "image-info-probe", true, None, &mut packed_files);
+            packed += 1;
+            "orbita-image-info-smoke-pkg.img"
         }
         Some(Smoke::ExitHandlers) => {
             let dir = root.join("tests/ports/exit-handlers");
@@ -438,7 +444,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::RustStd | Smoke::ImageInfo | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;

@@ -5,6 +5,12 @@ if [[ $# != 5 ]]; then
   echo "Usage: $0 EFI STD_PACKAGE_IMG OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR" >&2
   exit 2
 fi
+# Keep the original verifier as the default; the image fixture is explicit.
+case "${ORBITA_STD_SMOKE_CASE:-std-demo}" in
+  std-demo) checker=check-upstream-std.py ;;
+  image-info) checker=check-image-info-smoke.py ;;
+  *) echo "Unknown ORBITA_STD_SMOKE_CASE" >&2; exit 2 ;;
+esac
 efi=$(realpath "$1"); packages=$(realpath "$2"); code=$(realpath "$3"); vars=$(realpath "$4")
 [[ -f "$efi" && -f "$packages" && -f "$code" && -f "$vars" ]]
 mkdir "$5"; out=$(realpath "$5")
@@ -47,6 +53,6 @@ if [[ "$frame_seen" != 1 ]]; then
 fi
 cleanup
 trap - EXIT
-python3 "$here/check-upstream-std.py" "$out/serial.log"
+python3 "$here/$checker" "$out/serial.log"
 grep -aFq "gui first frame (software)" "$out/serial.log"
 sha256sum -c "$out/input.sha"
