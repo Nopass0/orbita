@@ -352,12 +352,39 @@ fn audit_xhci_pat_entry(selector: u8) {
     // No CPU register or device memory is written.
     let raw = unsafe { orbita_arch_x86_64::msr::read(IA32_PAT) };
     match orbita_mm::paging::pat_entry(raw, selector) {
-        Ok(kind) => orbita_platform::log_line_fmt(format_args!(
-            "xhci PAT entry audit: selector={selector} type={kind:?} (PAT only; MTRR unknown)"
-        )),
+        Ok(kind) => {
+            orbita_platform::log_line_fmt(format_args!(
+                "xhci PAT entry audit: selector={selector} type={kind:?} (PAT only; effective type unknown)"
+            ));
+            #[cfg(feature = "xhci-mtrr-default-audit")]
+            audit_xhci_mtrr_default();
+        }
         Err(error) => orbita_platform::log_line_fmt(format_args!(
             "xhci PAT entry audit: refused {error:?}"
         )),
+    }
+}
+
+#[cfg(all(feature = "xhci-mtrr-default-audit", not(feature = "live-usb")))]
+fn audit_xhci_mtrr_default() {
+    use core::arch::x86_64::__cpuid;
+    const REQUIRED: u32 = (1 << 5) | (1 << 12); // MSR and MTRR
+    if __cpuid(0).eax < 1 || (__cpuid(1).edx & REQUIRED) != REQUIRED {
+        orbita_platform::log_line("xhci MTRR default audit: unsupported CPU (no MTRR MSR read)");
+        return;
+    }
+    // SAFETY: this BSP-only boot diagnostic runs at CPL0 after the PAT
+    // check. The processor advertises RDMSR and both standard MTRR controls.
+    // No settings, per-range registers, device memory or DMA are accessed.
+    let (capability, default) = unsafe {
+        (orbita_arch_x86_64::msr::read(0xfe), orbita_arch_x86_64::msr::read(0x2ff))
+    };
+    match orbita_mm::paging::mtrr_default(capability, default) {
+        Ok(sample) => orbita_platform::log_line_fmt(format_args!(
+            "xhci MTRR default audit: enabled={} fixed_active={} variable_capacity={} fallback={:?} (default only; effective type unknown)",
+            sample.enabled, sample.fixed_active, sample.variable_capacity, sample.enabled_fallback,
+        )),
+        Err(error) => orbita_platform::log_line_fmt(format_args!("xhci MTRR default audit: refused {error:?}")),
     }
 }
 

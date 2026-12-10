@@ -17,12 +17,13 @@ sha256sum "${sources[@]}" >"$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 run() (
-  local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf="" disk=() fw=()
+  local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf="" disk=() fw=() cpu=qemu64
   local d="$out/$mode"
   case "$mode" in
-    present|relocated|default|high-window)
+    present|relocated|default|high-window|no-mtrr)
       local slot=07
       [[ "$mode" == relocated ]] && slot=09
+      [[ "$mode" == no-mtrr ]] && cpu=qemu64,-mtrr
       devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot" -device usb-kbd,bus=probe_xhci.0)
       pci_id="1b36:000d"
       bdf="0000:00:$slot.0"
@@ -42,11 +43,11 @@ run() (
     truncate -s 16M "$d/scratch.img"
     disk=(-drive "file=$d/scratch.img,format=raw,if=none,id=orbitadisk"
           -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0)
-    if [[ "$mode" == present || "$mode" == relocated ]]; then
+    if [[ "$mode" == present || "$mode" == relocated || "$mode" == no-mtrr ]]; then
       fw=(-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0)
     fi
   fi
-  "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 "${devices[@]}" "${disk[@]}" "${fw[@]}" \
+  "${qemu[@]}" -machine q35 -cpu "$cpu" -m 512 -smp 2 "${devices[@]}" "${disk[@]}" "${fw[@]}" \
     -drive "if=pflash,format=raw,readonly=on,file=$code" \
     -drive "if=pflash,format=raw,file=$d/vars.fd" \
     -drive "format=raw,file=fat:rw:$d/esp" -display none -monitor none \
@@ -58,7 +59,7 @@ run() (
     grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
     sleep .25
   done
-  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" "${ORBITA_XHCI_TABLE_AUDIT:-0}" "$mode" "${ORBITA_XHCI_PAT_AUDIT:-0}" <<'PY'
+  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" "${ORBITA_XHCI_TABLE_AUDIT:-0}" "$mode" "${ORBITA_XHCI_PAT_AUDIT:-0}" "${ORBITA_XHCI_MTRR_AUDIT:-0}" <<'PY'
 from pathlib import Path
 import re
 from sys import argv
@@ -95,12 +96,26 @@ if argv[5] == "1" and handoff:
 else:
     assert not audit, audit
 pat_reports = [line for line in log.splitlines() if "xhci PAT entry audit:" in line]
-if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated"):
-    pat = "xhci PAT entry audit: selector=0 type=WriteBack (PAT only; MTRR unknown)"
+if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated", "no-mtrr"):
+    pat = "xhci PAT entry audit: selector=0 type=WriteBack (PAT only; effective type unknown)"
     assert pat_reports == [pat], pat_reports
     markers.append(pat)
 else:
     assert not pat_reports, pat_reports
+mtrr = [line for line in log.splitlines() if "xhci MTRR default audit:" in line]
+if argv[8] == "1" and pat_reports:
+    assert len(mtrr) == 1, mtrr
+    if argv[6] == "no-mtrr":
+        assert mtrr[0] == "xhci MTRR default audit: unsupported CPU (no MTRR MSR read)", mtrr
+    else:
+        assert re.fullmatch(
+            r"xhci MTRR default audit: enabled=(true|false) fixed_active=(true|false) "
+            r"variable_capacity=\d+ fallback=(None|Some\((Uncacheable|WriteCombining|WriteThrough|WriteProtected|WriteBack)\)) "
+            r"\(default only; effective type unknown\)", mtrr[0]
+        ), mtrr
+    markers.extend(mtrr)
+else:
+    assert not mtrr, mtrr
 markers.append("gui first frame (software)")
 assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
 assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
@@ -112,6 +127,9 @@ run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 int
 run relocated 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 ]]; then
   run high-window 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+fi
+if [[ "${ORBITA_XHCI_MTRR_AUDIT:-0}" == 1 ]]; then
+  run no-mtrr 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 fi
 run absent 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 run foreign 'xhci firmware probe: no QEMU xHCI controller' "$efi"

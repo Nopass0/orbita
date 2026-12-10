@@ -12,7 +12,9 @@ extern crate alloc;
 
 mod active_root;
 mod alias;
+mod mtrr;
 mod pat;
+pub use mtrr::{mtrr_default, MtrrDecodeError, MtrrDefault, MtrrType};
 pub use pat::{pat_entry, PatDecodeError, PatMemoryType};
 pub use active_root::ActiveRootError;
 
