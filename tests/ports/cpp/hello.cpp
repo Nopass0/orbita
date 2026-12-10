@@ -174,6 +174,8 @@ extern "C" int orb_app_main(void) {
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
     if (!calendar_format_probe() || orb_stdout_ascii(calendar_format_ok, sizeof calendar_format_ok - 1) != 0) return 94;
+    static const char calendar_week_ok[] = "cpp-sdk time: calendar week boundaries";
+    if (!calendar_week_probe() || orb_stdout_ascii(calendar_week_ok, sizeof calendar_week_ok - 1) != 0) return 111;
 
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
