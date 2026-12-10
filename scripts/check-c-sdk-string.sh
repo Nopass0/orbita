@@ -12,17 +12,23 @@ fi
 "$cc" "${string_flags[@]}" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
   -Dmemcpy=orb_test_memcpy -Dmemccpy=orb_test_memccpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
   -Dmemset_explicit=orb_test_memset_explicit -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen -Dstrnlen=orb_test_strnlen \
-  -Dmemchr=orb_test_memchr -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
+  -Dmemchr=orb_test_memchr -Dmemrchr=orb_test_memrchr -Dstrchrnul=orb_test_strchrnul -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
   -Dstrcasecmp=orb_test_strcasecmp -Dstrncasecmp=orb_test_strncasecmp \
   -Dstpcpy=orb_test_stpcpy -Dstpncpy=orb_test_stpncpy \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
+  -Dmemmem=orb_test_memmem -Dstrcasestr=orb_test_strcasestr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
   -Dstrlcpy=orb_test_strlcpy -Dstrlcat=orb_test_strlcat \
   -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r -Dstrsep=orb_test_strsep \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/byte-search-host.c" "$out/string.o" -o "$out/check-byte-search"
+"$out/check-byte-search"
+
 
 
 "$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
