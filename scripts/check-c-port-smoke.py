@@ -96,7 +96,7 @@ def check_package(package, name=b"c-hello"):
     elf_offset = PACKAGE.size + manifest_len
     require(elf_offset + elf_len == len(package), "incorrect ORBEXEC length")
     manifest = package[PACKAGE.size:elf_offset].splitlines()
-    for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0"):
+    for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0", b"requires=ring3"):
         require(manifest.count(line) == 1, f"incorrect manifest field: {line!r}")
     elf = package[elf_offset:]
     ident, kind, machine, _, entry, phoff, _, _, _, entsize, count, *_ = EXEC_HEADER.unpack_from(elf)

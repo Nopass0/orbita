@@ -56,7 +56,7 @@ fn main() {
             assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x02RU\x00"));
             image.0.sync_all().unwrap();
         }
-        "verify-installed-layouts" => {
+        "verify-installed-layouts" | "verify-installed-layouts-menu" | "verify-installed-preference-es" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (path, bytes) in [
@@ -68,6 +68,19 @@ fn main() {
                 ("/etc/orbita-keyboard-layout.dat", &b"OKL\x02RU\x00"[..]),
             ] {
                 assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(bytes));
+            }
+            if action == "verify-installed-preference-es" {
+                // Verify independently of the production encoder and parser.
+                let mut expected = [0u8; 37];
+                expected[..12].copy_from_slice(b"OKS\x01\x07es-demo");
+                let saved = fs.read_file(&mut image, "/etc/orbita-keyboard-choice.oks").unwrap();
+                assert_eq!(saved, expected);
+                println!("Verified exact Spanish preference; packages, index and built-in RU unchanged");
+            }
+            if action == "verify-installed-layouts-menu" {
+                let text = fs.read_file(&mut image, "/home/user/installed-menu.txt").unwrap();
+                assert_eq!(text, "фqaф".as_bytes());
+                println!("Verified exact UTF-8 through RU, French, Spanish and RU again");
             }
         }
         "seed-layout-read"
