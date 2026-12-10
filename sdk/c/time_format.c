@@ -1,0 +1,124 @@
+/* Bounded C-locale calendar formatting. No clock, locale, or heap calls. */
+#include <errno.h>
+#include <time.h>
+
+struct writer {
+    char *out;
+    size_t len;
+    size_t limit;
+};
+
+static int append(struct writer *w, const char *bytes, size_t count) {
+    if (count > w->limit - w->len) return ERANGE;
+    if (w->out) {
+        for (size_t i = 0; i < count; ++i) w->out[w->len + i] = bytes[i];
+    }
+    w->len += count;
+    return 0;
+}
+
+static int word(struct writer *w, const char *s, int short_name) {
+    size_t n = 0;
+    while (s[n] && (!short_name || n < 3)) ++n;
+    return append(w, s, n);
+}
+
+static int number(struct writer *w, unsigned value, unsigned digits, char pad) {
+    char buf[4];
+    for (unsigned i = digits; i > 0; --i) {
+        buf[i - 1] = (char)('0' + value % 10);
+        value /= 10;
+    }
+    if (pad == ' ' && buf[0] == '0') buf[0] = ' ';
+    return append(w, buf, digits);
+}
+
+static int field(struct writer *w, int value, int lo, int hi, unsigned digits, char pad) {
+    return value < lo || value > hi ? EINVAL : number(w, (unsigned)value, digits, pad);
+}
+
+static int format_date(struct writer *w, const char *format, const struct tm *date);
+
+static int directive(struct writer *w, char ch, const struct tm *d) {
+    static const char *const weekdays[] = {"Sunday", "Monday", "Tuesday",
+        "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char *const months[] = {"January", "February", "March",
+        "April", "May", "June", "July", "August", "September", "October",
+        "November", "December"};
+
+    switch (ch) {
+    case '%': return append(w, "%", 1);
+    case 'n': return append(w, "\n", 1);
+    case 't': return append(w, "\t", 1);
+    case 'F': return format_date(w, "%Y-%m-%d", d);
+    case 'D': return format_date(w, "%m/%d/%y", d);
+    case 'R': return format_date(w, "%H:%M", d);
+    case 'T': return format_date(w, "%H:%M:%S", d);
+    case 'a': case 'A':
+        return (unsigned)d->tm_wday > 6 ? EINVAL : word(w, weekdays[d->tm_wday], ch == 'a');
+    case 'b': case 'h': case 'B':
+        return (unsigned)d->tm_mon > 11 ? EINVAL : word(w, months[d->tm_mon], ch != 'B');
+    case 'p':
+        return (unsigned)d->tm_hour > 23 ? EINVAL : append(w, d->tm_hour < 12 ? "AM" : "PM", 2);
+    case 'I':
+        return (unsigned)d->tm_hour > 23 ? EINVAL :
+            number(w, (unsigned)((d->tm_hour + 11) % 12 + 1), 2, '0');
+    case 'd': case 'e': return field(w, d->tm_mday, 1, 31, 2, ch == 'e' ? ' ' : '0');
+    case 'm':
+        return (unsigned)d->tm_mon > 11 ? EINVAL : number(w, (unsigned)d->tm_mon + 1, 2, '0');
+    case 'j':
+        return (unsigned)d->tm_yday > 365 ? EINVAL : number(w, (unsigned)d->tm_yday + 1, 3, '0');
+    case 'u':
+        return (unsigned)d->tm_wday > 6 ? EINVAL :
+            number(w, d->tm_wday == 0 ? 7u : (unsigned)d->tm_wday, 1, '0');
+    case 'w': return field(w, d->tm_wday, 0, 6, 1, '0');
+    case 'H': return field(w, d->tm_hour, 0, 23, 2, '0');
+    case 'M': return field(w, d->tm_min, 0, 59, 2, '0');
+    case 'S': return field(w, d->tm_sec, 0, 60, 2, '0');
+    case 'Y': case 'y': case 'C': {
+        if (d->tm_year < -900 || d->tm_year > 8099) return EOVERFLOW;
+        unsigned year = (unsigned)(d->tm_year + 1900);
+        if (ch == 'y') year %= 100;
+        if (ch == 'C') year /= 100;
+        return number(w, year, ch == 'Y' ? 4 : 2, '0');
+    }
+    default: return EINVAL;
+    }
+}
+
+static int format_date(struct writer *w, const char *format, const struct tm *date) {
+    while (*format) {
+        int status;
+        if (*format == '%') {
+            ++format;
+            if (!*format) return EINVAL;
+            status = directive(w, *format, date);
+        } else {
+            status = append(w, format, 1);
+        }
+        if (status) return status;
+        ++format;
+    }
+    return 0;
+}
+
+size_t strftime(char *out, size_t size, const char *format, const struct tm *date) {
+    if (!size) return 0;
+    if (!out || !format || !date) {
+        errno = EINVAL;
+        return 0;
+    }
+    /* Count/validate first, so a later failed directive cannot leave a partial
+       output. The caller provides nonoverlapping inputs and destination. */
+    struct writer w = {0, 0, size - 1};
+    const int status = format_date(&w, format, date);
+    if (status) {
+        errno = status;
+        return 0;
+    }
+    w.out = out;
+    w.len = 0;
+    (void)format_date(&w, format, date);
+    out[w.len] = '\0';
+    return w.len;
+}
