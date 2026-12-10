@@ -2,7 +2,7 @@
 
 use orbita_std::println;
 use orbita_ui::input::FrameInput;
-use orbita_ui::screenshot::{CaptureInteraction, RegionImage, SelectionEvent, SoftwareFrame};
+use orbita_ui::screenshot::{CaptureBounds, CaptureInteraction, RegionImage, SelectionEvent, SoftwareFrame};
 use orbita_ui::{Rect, Vec2};
 use orbita_video::{Color, Framebuffer};
 
@@ -75,8 +75,11 @@ impl GopSelection {
 // Use the same floor/ceil edges as the crop. Damage strips never cover the
 // interior; both old and new outlines are safe for any supported GOP mode.
 fn outline(a: Vec2, b: Vec2, input: &FrameInput) -> Option<[Rect; 4]> {
-    let (x0, x1) = edges(a.x, b.x, input.scale, input.width)?;
-    let (y0, y1) = edges(a.y, b.y, input.scale, input.height)?;
+    let bounds = CaptureBounds::between(
+        (a.x, a.y), (b.x, b.y), input.scale, (input.width as usize, input.height as usize),
+    ).ok()?;
+    let (x0, x1) = (bounds.left as f32, bounds.right as f32);
+    let (y0, y1) = (bounds.top as f32, bounds.bottom as f32);
     let w = x1 - x0;
     let h = y1 - y0;
     let thickness = 2.0f32;
@@ -88,15 +91,4 @@ fn outline(a: Vec2, b: Vec2, input: &FrameInput) -> Option<[Rect; 4]> {
         Rect::new(x0, y0, xth, h),
         Rect::new(x1 - xth, y0, xth, h),
     ])
-}
-
-fn edges(a: f32, b: f32, scale: f32, limit: u32) -> Option<(f32, f32)> {
-    let a = a * scale;
-    let b = b * scale;
-    if !a.is_finite() || !b.is_finite() {
-        return None;
-    }
-    let low = a.min(b).max(0.0);
-    let high = a.max(b).min(limit as f32);
-    (high > low).then_some((orbita_ui::math::floor(low), orbita_ui::math::ceil(high)))
 }
