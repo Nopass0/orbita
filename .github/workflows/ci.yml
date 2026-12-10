@@ -60,6 +60,8 @@ jobs:
         run: bash scripts/check-c-sdk-string.sh
       - name: Test C SDK streams and bounded formatting
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
+      - name: Verify C exit-handler invariants on the host
+        run: bash scripts/check-c-exit-handlers.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
@@ -78,6 +80,12 @@ jobs:
         with:
           name: orbita-mixed-smoke-image
           path: target/orbita-mixed-smoke-pkg.img
+      - name: Package the ring-3 C and C++ termination fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --exit-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-c-exit-image
+          path: target/orbita-exit-smoke-pkg.img
       - name: Package the upstream Rust std guest fixture
         run: cargo run --release --locked -p orbita-build -- pack-all --std-smoke
       - uses: actions/upload-artifact@v4
@@ -160,6 +168,17 @@ jobs:
           ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
             mixed-input/orbita-mixed-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
             target/qemu-firmware/gui-vars.fd target/mixed-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-c-exit-image
+          path: exit-input
+      - name: Verify C and C++ normal exit and fast exit in two fresh guests
+        run: |
+          for attempt in first second; do
+            bash scripts/qemu-c-exit-smoke.sh kernel/orbita-kernel.efi \
+              exit-input/orbita-exit-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+              target/qemu-firmware/gui-vars.fd "target/c-exit-proof-$attempt"
+          done
       - name: Boot and capture serial
         run: |
           timeout 90 qemu-system-x86_64 -machine q35 -m 512M -smp 4 \

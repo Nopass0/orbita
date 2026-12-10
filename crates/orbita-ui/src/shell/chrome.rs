@@ -674,15 +674,32 @@ pub fn control_center(d: &mut Desktop) {
     for (i, n) in d.notices.iter().take(4).enumerate() {
         let nr = Rect::new(inner.x, y, inner.w, 64.0);
         let key = id2(id("notif"), n.id);
-        let resp = d.ui.interact(key, nr);
+        let save = (d.center_open && d.screenshot_notice_save && d.screenshot_png_for_notice(n.id).is_some())
+            .then(|| {
+                let size = crate::ui::ButtonSize::Sm;
+                let label = d.settings.language.text("Сохранить", "Save");
+                let width = d.ui.button_width(label, size, false);
+                (label, size, Rect::new(nr.right() - width - 8.0, nr.y + 5.0, width, 28.0))
+            });
+        let dismiss_width = save.map_or(nr.w, |(_, _, save)| save.x - nr.x);
+        let resp = d.ui.interact(key, Rect::new(nr.x, nr.y, dismiss_width, nr.h));
         let h = d.ui.hover_t(key, resp.hovered);
         d.ui.p.rect(nr, radius::LG, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, h)));
         status_badge(&mut d.ui, Rect::new(nr.x + 12.0, nr.y + 16.0, 32.0, 32.0), n.status, n.icon);
         let tx = nr.x + 56.0;
         let ago = ago_text(now - n.time);
         let aw = d.ui.p.measure(&text::LABEL_SM, &ago);
-        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, nr.right() - tx - aw - 18.0, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
-        d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        let title_right = save.map_or(nr.right() - aw - 18.0, |(_, _, r)| r.x - 4.0);
+        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
+        if let Some((label, size, rect)) = save {
+            if d.ui.button(id2(id("screenshot-notice-save"), n.id), rect, label,
+                crate::ui::ButtonKind::Ghost, size, None).clicked
+            {
+                d.pending_screenshot_save = Some(n.id);
+            }
+        } else {
+            d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        }
         d.ui.p.text_in(Rect::new(tx, nr.y + 32.0, nr.right() - tx - 12.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
         if resp.clicked {
             dismiss = Some(i);

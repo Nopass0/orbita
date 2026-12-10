@@ -5,12 +5,18 @@ import pathlib
 import runpy
 import subprocess
 import time
+import struct
+import zlib
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
+p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
+p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
+if bool(a.save_verifier) != bool(a.save_disk):
+    p.error("--save-verifier and --save-disk must be given together")
 a.out.mkdir(parents=True, exist_ok=True)
 serial = a.out / "serial.log"
 assert not serial.exists(), "fresh serial log required"
@@ -35,7 +41,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         assert "pointer = virtio-tablet" in log()
 
         def step():
-            h["wait_for_gui_cycles"](serial, count=1, timeout=30)
+            if a.save_verifier:
+                # The positive/negative save and pixel assertions below verify
+                # delivery; do not delay each event by a full stats interval.
+                time.sleep(1.2)
+            else:
+                h["wait_for_gui_cycles"](serial, count=1, timeout=30)
 
         def move(x, y):
             q.call("input-send-event", events=[
@@ -80,6 +91,8 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
                    **{"hold-time":140})
             until(lambda: log().count("screenshot preview armed")==number, "selection armed")
+            if a.save_verifier and number == 2:
+                shot("frozen-second")
             mouse(True)
             time.sleep(.55)
             move(762, 575)
@@ -118,12 +131,26 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         assert ordinary_delta > .07, ordinary_delta
         assert log().count("screenshot pilot copied PNG to memory") == 2
         assert "screenshot pilot saved" not in log()
-        (a.out/"result.json").write_text(json.dumps({
+        result = {
             "quiet_toast_region_change":quiet_delta,
             "regular_toast_region_change":ordinary_delta,
             "copied":2,
             "require_manual_history_check":True,
-        }, indent=2)+"\n")
+        }
+        if a.save_verifier:
+            marker = "screenshot notice saved to RAM:"
+            assert marker not in log(), "a crop must not save automatically"
+            click(1888, 21)
+            shot("save-action")
+            # The second row refers to the replaced clipboard entry.
+            click(1868, 357)
+            assert marker not in log(), "old notice saved another capture"
+            previous = h["disk_sync_count"](serial)
+            click(1868, 285)
+            until(lambda: log().count(marker) == 1, "explicit screenshot save")
+            h["wait_for_disk_sync"](serial, previous)
+            result["explicit_save"] = True
+        (a.out/"result.json").write_text(json.dumps(result, indent=2)+"\n")
         print("DND QEMU ROI CHECK PASS")
     finally:
         proc.terminate()
@@ -133,3 +160,36 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             proc.kill()
             proc.wait()
         stderr.close()
+
+if a.save_verifier:
+    png = subprocess.check_output([str(a.save_verifier), "read-screenshot-notice-proof", str(a.save_disk)])
+    width, height = struct.unpack_from(">II", png, 16)
+    assert png[24:29] == bytes([8, 2, 0, 0, 0]), "expected RGB8, filter method 0"
+    at, blocks = 8, []
+    while at < len(png):
+        size, kind = struct.unpack_from(">I4s", png, at)
+        data = png[at + 8:at + 8 + size]
+        assert zlib.crc32(kind + data) == struct.unpack_from(">I", png, at + 8 + size)[0]
+        if kind == b"IDAT":
+            blocks.append(data)
+        at += size + 12
+    assert at == len(png)
+    payload = zlib.decompress(b"".join(blocks))
+    stride = 3 * width + 1
+    assert len(payload) == height * stride and all(payload[i] == 0 for i in range(0, len(payload), stride))
+    assert 300 <= width <= 315 and 200 <= height <= 215, (width, height)
+    frame_w, frame_h, frozen = h["read_ppm"](a.out / "frozen-second.ppm")
+    assert (frame_w, frame_h) == (1920, 1080)
+    # QMP absolute pointer positions are rounded. Crosshair overlay touches
+    # only the top-left edge of the frame; compare every interior RGB byte.
+    def matches(left, top):
+        for y in range(12, height - 12):
+            start = y * stride + 1 + 12 * 3
+            other = ((y + top) * frame_w + left + 12) * 3
+            length = (width - 24) * 3
+            if payload[start:start + length] != frozen[other:other + length]:
+                return False
+        return True
+    assert any(matches(x, y) for x in range(452, 458) for y in range(365, 371)), "saved crop differs"
+    (a.out / "notice-saved.png").write_bytes(png)
+    print("SCREENSHOT_NOTICE_SAVE_QEMU_PASS")

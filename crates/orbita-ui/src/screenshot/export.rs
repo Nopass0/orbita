@@ -3,6 +3,7 @@
 use orbita_fs::{FsError, MemoryVolume};
 
 use super::{CaptureError, RegionImage};
+use crate::shell::Desktop;
 
 const DIR: &str = "/home/user/Screenshots";
 const MAX_PNG: usize = 1024 * 1024;
@@ -28,6 +29,17 @@ pub enum RegionSaveError {
     Encode(CaptureError),
     /// The RAM volume refused the directory or file operation.
     Volume(FsError),
+}
+
+/// Why an explicitly selected screenshot notice could not be exported.
+#[derive(Debug, Eq, PartialEq)]
+pub enum NoticeSaveError {
+    /// The supervising desktop did not provide a save-capable volume.
+    SaveDisabled,
+    /// The notification or its exact clipboard capture no longer exists.
+    MissingCapture,
+    /// The trusted image could not be published.
+    Save(RegionSaveError),
 }
 
 /// Save `image` as RGB8 PNG at the first free fixed name, returning that path.
@@ -58,8 +70,39 @@ pub fn save_region(
     let path = next_slot(volume)?;
     let png = image.encode_png().map_err(RegionSaveError::Encode)?;
     debug_assert_eq!(png.len(), png_bytes);
+    write_png(volume, path, &png)
+}
+
+/// Save the screenshot belonging to `notice_id` after an explicit desktop action.
+///
+/// The supervising shell supplies the live volume only when saving is allowed.
+/// With `None` (including read-only Live sessions), a missing notice, an expired
+/// capture, or a disabled action, no file or folder is created. A valid action
+/// writes the existing bounded clipboard PNG byte-for-byte; no decoding, second
+/// encoding, clipboard mutation or notification is performed. It does not
+/// guarantee a durable disk sync and is not an app-facing file or clipboard ABI.
+pub fn save_notice(
+    desktop: &Desktop,
+    notice_id: u64,
+    volume: Option<&mut MemoryVolume>,
+) -> Result<&'static str, NoticeSaveError> {
+    let volume = volume.ok_or(NoticeSaveError::SaveDisabled)?;
+    let png = desktop.screenshot_png_for_notice(notice_id)
+        .ok_or(NoticeSaveError::MissingCapture)?;
+    if png.len() > MAX_PNG {
+        return Err(NoticeSaveError::Save(RegionSaveError::TooLarge));
+    }
+    let path = next_slot(volume).map_err(NoticeSaveError::Save)?;
+    write_png(volume, path, png).map_err(NoticeSaveError::Save)
+}
+
+fn write_png(
+    volume: &mut MemoryVolume,
+    path: &'static str,
+    png: &[u8],
+) -> Result<&'static str, RegionSaveError> {
     volume.create_dir_all(DIR).map_err(RegionSaveError::Volume)?;
-    volume.replace_file_path(path, &png).map_err(RegionSaveError::Volume)?;
+    volume.replace_file_path(path, png).map_err(RegionSaveError::Volume)?;
     Ok(path)
 }
 
@@ -118,4 +161,43 @@ mod tests {
         assert_eq!(save_region(&mut v, &smaller), Err(RegionSaveError::Volume(FsError::NoSpace)));
         for path in SLOTS { assert!(!v.try_exists(path).unwrap()); }
     }
+
+    #[test]
+    fn notice_save_requires_authority_and_the_exact_current_capture() {
+        use crate::shell::{Notice, Status};
+
+        let mut v = volume(128);
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.dnd = true;
+        desktop.ui.clipboard.set_text("unchanged").unwrap();
+        let image = SoftwareFrame::new(&[0x010203], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        let notice = |desktop: &mut Desktop| {
+            desktop.ui.clipboard.set_capture_png(&image).unwrap();
+            let key = desktop.ui.clipboard.capture_key().unwrap();
+            desktop.notify(Notice::new("Capture", "PNG", Status::Success).with_capture(key));
+            desktop.notices[0].id
+        };
+
+        let old = notice(&mut desktop);
+        let current = notice(&mut desktop);
+        assert!(desktop.toasts.is_empty());
+        assert!(!v.try_exists(DIR).unwrap());
+        assert_eq!(save_notice(&desktop, current, None), Err(NoticeSaveError::SaveDisabled));
+        assert_eq!(save_notice(&desktop, old, Some(&mut v)), Err(NoticeSaveError::MissingCapture));
+        assert!(!v.try_exists(DIR).unwrap());
+
+        v.create_dir_all(DIR).unwrap();
+        v.replace_file_path(SLOTS[0], b"keep").unwrap();
+        let exact = desktop.ui.clipboard.png().unwrap();
+        assert_eq!(save_notice(&desktop, current, Some(&mut v)), Ok(SLOTS[1]));
+        assert_eq!(v.read_file_path(SLOTS[1]).unwrap(), exact);
+        assert_eq!(v.read_file_path(SLOTS[0]).unwrap(), b"keep");
+        assert_eq!(desktop.ui.clipboard.text(), "unchanged");
+        assert_eq!(desktop.notices.len(), 2);
+        desktop.ui.clipboard.clear_png();
+        assert_eq!(save_notice(&desktop, current, Some(&mut v)), Err(NoticeSaveError::MissingCapture));
+        assert!(!v.try_exists(SLOTS[2]).unwrap());
+    }
+
 }

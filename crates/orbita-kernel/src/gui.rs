@@ -640,6 +640,8 @@ pub(crate) fn run(
         },
         None => None,
     };
+    #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+    desktop.enable_screenshot_notice_save(gpu.is_none());
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
@@ -767,6 +769,16 @@ pub(crate) fn run(
                 Status::Success,
             ).with_capture(key));
             println!("Orbita OS: screenshot pilot clipboard notice queued");
+        }
+        #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+        if let Some(id) = desktop.take_screenshot_notice_save() {
+            // SAFETY: this single-threaded desktop frame does not otherwise
+            // hold a volume borrow. The bound capture is rechecked by ID.
+            let volume = if gpu.is_none() { Some(unsafe { &mut *k.fs }) } else { None };
+            match orbita_ui::screenshot::export::save_notice(&desktop, id, volume) {
+                Ok(path) => println!("Orbita OS: screenshot notice saved to RAM: {path}"),
+                Err(error) => println!("Orbita OS: screenshot notice save rejected: {error:?}"),
+            }
         }
         crate::appearance::publish(desktop.settings.appearance());
         let layout = desktop.settings.keyboard_layout;

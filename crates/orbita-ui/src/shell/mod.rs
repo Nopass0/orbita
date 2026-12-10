@@ -269,6 +269,8 @@ pub struct Desktop {
     /// Активные тосты (номера уведомлений).
     pub toasts: Vec<u64>,
     next_notice: u64,
+    screenshot_notice_save: bool,
+    pending_screenshot_save: Option<u64>,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
     marquee: Option<Vec2>,
@@ -319,6 +321,8 @@ impl Desktop {
             notices: Vec::new(),
             toasts: Vec::new(),
             next_notice: 1,
+            screenshot_notice_save: false,
+            pending_screenshot_save: None,
             icons,
             marquee: None,
             stats: Stats::default(),
@@ -429,6 +433,23 @@ impl Desktop {
     pub fn screenshot_png_for_notice(&self, notice_id: u64) -> Option<&[u8]> {
         let key = self.notices.iter().find(|notice| notice.id == notice_id)?.capture?;
         self.ui.clipboard.png_for(key)
+    }
+
+    /// Set the trusted host policy for saving from screenshot notifications.
+    ///
+    /// Disabled by default. Disabling also discards any unhandled click.
+    /// This does not grant access to any file or clipboard API to apps.
+    pub fn enable_screenshot_notice_save(&mut self, enabled: bool) {
+        self.screenshot_notice_save = enabled;
+        if !enabled {
+            self.pending_screenshot_save = None;
+        }
+    }
+
+    /// Consume the ID from one explicit notification save click, if any.
+    /// The host must still resolve the ID against the current capture before saving.
+    pub fn take_screenshot_notice_save(&mut self) -> Option<u64> {
+        self.pending_screenshot_save.take()
     }
 
     /// Добавляет уведомление (и тост, если не «Не беспокоить»).
