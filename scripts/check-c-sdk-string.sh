@@ -168,6 +168,12 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
   "$root/tests/ports/rand-host.c" "$out/random.o" -o "$out/check-rand"
 "$out/check-rand"
 
+# Keep the supported public directives list in the SDK header in sync.
+LC_ALL=C sed -n '/Supported: /,/Bytes exclude NUL/p' "$root/sdk/c/include/time.h" \
+  | LC_ALL=C grep -o '%[A-Za-z%]' | cut -c2 | LC_ALL=C sort > "$out/date-header-directives"
+LC_ALL=C grep -o "case '[A-Za-z%]':" "$root/sdk/c/time_format.c" \
+  | cut -c7 | LC_ALL=C sort > "$out/date-source-directives"
+diff -u "$out/date-header-directives" "$out/date-source-directives"
 # The public UTC ABI is independent of the host's extended struct tm.
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
