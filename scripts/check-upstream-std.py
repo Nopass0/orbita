@@ -9,6 +9,7 @@ def verify(log):
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
+        "upstream std: SmallVec Write, heap spill and capacity rejection passed",
         "upstream std: whole-file replace, empty write and path errors passed",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: writable File, access checks and descriptor limit passed",
