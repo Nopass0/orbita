@@ -1595,26 +1595,53 @@ fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usi
     let sigma = math::max(inst.params[3], 0.5);
     let color = Px::premul(inst.color0);
     let el = inst.grad0;
+    // The box is inside the source exclusion mask, not the shadow clip.
+    // The existing conservative SDF margin proves every skipped sample had
+    // mask=0 in the scalar path. Leave corner/edge/invalid inputs unmodified.
+    let hole = shadow_exclusion_core(inst, area);
     for y in y0..y1 {
         let py = y as f32 + 0.5;
         let row = ShadowRow::new(py, inst.uv, corner, sigma);
-        for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
-            let px = x as f32 + 0.5;
-            let clip = clip_coverage(inst, px, py);
-            if clip <= 0.0 {
-                continue;
+        let spans = match hole {
+            Some(core) if y >= core.y as usize && y < core.bottom() as usize =>
+                [(x0, core.x as usize), (core.right() as usize, x1)],
+            _ => [(x0, x1), (x1, x1)],
+        };
+        for (start, end) in spans {
+            for (x, dst) in (start..end).zip(&mut target[y * stride + start..y * stride + end]) {
+                let px = x as f32 + 0.5;
+                let clip = clip_coverage(inst, px, py);
+                if clip <= 0.0 {
+                    continue;
+                }
+                let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+                if mask == 0.0 {
+                    continue;
+                }
+                let src = color.scale(row.sample(px) * mask).scale(clip);
+                if src.a <= 0.0005 {
+                    continue;
+                }
+                *dst = pack(src.over(unpack(*dst)));
             }
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
-            if mask == 0.0 {
-                continue;
-            }
-            let src = color.scale(row.sample(px) * mask).scale(clip);
-            if src.a <= 0.0005 {
-                continue;
-            }
-            *dst = pack(src.over(unpack(*dst)));
         }
     }
+}
+
+/// Return only an interior that the rounded exclusion mask covers fully.
+/// Fractional edges, invalid radii and narrow masks use the original loop.
+fn shadow_exclusion_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    if inst.grad0[2] <= 0.0 || inst.grad0[3] <= 0.0 {
+        return None;
+    }
+    let mask = Instance {
+        rect: inst.grad0,
+        radii: inst.grad1,
+        clip: inst.clip,
+        extra: inst.extra,
+        ..Instance::default()
+    };
+    rounded_coverage_core(&mask, area, 0.0)
 }
 
 /// Returns whether every pixel center in integer-edged `area` lies
@@ -2098,6 +2125,33 @@ mod tests {
     }
 
     #[test]
+    fn shadow_exclusion_core_only_skips_zero_mask_pixels() {
+        let screen = Rect::new(0.0, 0.0, 192.0, 128.0);
+        let mut inst = Instance {
+            grad0: [5.25, 4.75, 135.5, 90.25],
+            grad1: [0.0, 10.5, 7.0, 16.75],
+            clip: [16.5, 3.25, 189.0, 117.75],
+            extra: [8.5, 0.0, 0.0, 0.0],
+            ..Instance::default()
+        };
+        let area = shadow_exclusion_core(&inst, screen).expect("nonempty rounded interior");
+        assert!(area.w * area.h >= 4096.0);
+        for y in area.y as usize..area.bottom() as usize {
+            for x in area.x as usize..area.right() as usize {
+                let cov = coverage(sd_round_rect(x as f32 + 0.5, y as f32 + 0.5,
+                    inst.grad0, inst.grad1));
+                assert_eq!(cov.to_bits(), 1.0f32.to_bits());
+            }
+        }
+        inst.grad1[3] = f32::NAN;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
+        inst.grad1[3] = -1.0;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
+        inst.grad0[2] = 0.0;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
+    }
+
+    #[test]
     fn shadow_rows_match_generic_clipped_blending_and_density_bits() {
         for shape in [
             [2.75, 1.5, 13.0, 11.0],
@@ -2352,6 +2406,38 @@ mod tests {
             assert_eq!(visible, reference);
         }
         assert!(incremental.render(painter.frame(), &painter.fonts.atlas, &mut visible, 64).is_empty());
+    }
+
+    #[test]
+    fn insert_remove_and_reorder_stays_equal_to_oracle_across_frames() {
+        let scene = [
+            (Rect::new(2.0, 3.0, 14.0, 12.0), Color::rgba(0.1, 0.5, 0.8, 0.4)),
+            (Rect::new(9.0, 5.0, 15.0, 13.0), Color::rgba(0.9, 0.1, 0.3, 0.6)),
+            (Rect::new(7.0, 1.0, 12.0, 23.0), Color::rgba(0.2, 0.6, 0.7, 0.9)),
+            (Rect::new(28.0, 29.0, 3.0, 2.0), Color::WHITE),
+        ];
+        let mut painter = Painter::new();
+        let mut retained = SoftRenderer::new(32, 32);
+        let mut front = [0; 32 * 32];
+        let mut plan = [0, 1, 1, 2, 3];
+        let mut step = 0x320u32;
+        for following in 0..128 {
+            step = step.wrapping_mul(1664525).wrapping_add(1013904223);
+            let (i, j) = ((step as usize >> 12) % plan.len(), (step as usize >> 19) % plan.len());
+            plan.swap(i, j);
+            let count = (step as usize >> 6) % (plan.len() + 1);
+            painter.begin_frame(32, 32, 1.0, Color::BLACK);
+            for &shape in &plan[..count] {
+                let (rect, color) = scene[shape];
+                painter.rect(rect, 2.0, Paint::Solid(color));
+            }
+            painter.end_frame();
+            retained.render(painter.frame(), &painter.fonts.atlas, &mut front, 32);
+            let mut fresh = [0; 32 * 32];
+            SoftRenderer::new(32, 32).render(painter.frame(), &painter.fonts.atlas, &mut fresh, 32);
+            assert_eq!(front, fresh, "frame {following}: {:?}", &plan[..count]);
+            assert!(retained.render(painter.frame(), &painter.fonts.atlas, &mut front, 32).is_empty());
+        }
     }
 
     #[test]
