@@ -21,14 +21,14 @@ def checksum(data, at):
     assert wire_checksum_valid(bytes(data))
 
 
-def frame(reply=False, data=DATA, wrong_ip=False, sequence=1):
+def frame(reply=False, data=DATA, wrong_ip=False, sequence=1, ipv4_flags=0):
     source, target = (SERVER, CLIENT) if reply else (CLIENT, SERVER)
     sip, dip = (SERVER_IP, CLIENT_IP) if reply else (CLIENT_IP, SERVER_IP)
     if wrong_ip:
         dip = bytes((10, 77, 0, 3))
     icmp = bytearray(bytes((0 if reply else 8, 0, 0, 0, 0x0b, 0x17, 0, sequence)) + data)
     checksum(icmp, 2)
-    header = bytearray(struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp), 0, 0, 64, 1, 0, sip, dip))
+    header = bytearray(struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp), 0, ipv4_flags, 64, 1, 0, sip, dip))
     checksum(header, 10)
     return target + source + b"\x08\x00" + header + icmp
 
@@ -65,6 +65,18 @@ class Evidence(unittest.TestCase):
             for endian in ("<", ">"):
                 path.write_bytes(pcap(frame(), frame(reply=True), endian=endian))
                 self.assertTrue(fixture_exchange(path))
+
+    def test_only_unfragmented_ipv4_with_no_reserved_flag_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trace"
+            req = frame(ipv4_flags=0x4000)  # valid Don't Fragment bit alone
+            path.write_bytes(pcap(req, frame(reply=True)))
+            self.assertTrue(fixture_exchange(path))
+            for flags in (0x8000, 0xc000, 0x2000, 0x2001, 0x0001):
+                with self.subTest(flags=hex(flags)):
+                    # Recompute IPv4 checksum so only flags decide validity.
+                    path.write_bytes(pcap(req, frame(reply=True, ipv4_flags=flags)))
+                    self.assertFalse(fixture_exchange(path))
 
     def test_damaged_capture_metadata_invalidates_wire_evidence(self):
         req, resp = frame(), frame(reply=True)

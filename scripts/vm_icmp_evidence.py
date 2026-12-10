@@ -56,7 +56,9 @@ def fixture_exchange(trace):
         end = 14 + int.from_bytes(p[16:18], "big")
         if header_len < 20 or end < 14 + header_len + 8 or end > len(p):
             continue
-        if int.from_bytes(p[20:22], "big") & 0x3fff:
+        # Reject the reserved flag, More Fragments and a nonzero offset.
+        # Don't Fragment alone is valid on this fixed unfragmented fixture.
+        if int.from_bytes(p[20:22], "big") & 0xbfff:
             continue
         icmp = p[14 + header_len:end]
         if icmp[1] != 0 or icmp[4:8] != b"\x0b\x17\x00\x01":
