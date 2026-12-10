@@ -142,6 +142,10 @@ int orb_app_main(void) {
     if (!c_byte_search_probe() || errno != EDOM ||
         orb_stdout_ascii(byte_search_ok, sizeof byte_search_ok - 1) != 0) return 96;
 
+    static const char sequence_ok[] = "c-sdk string: bounded binary and ASCII subsequences";
+    if (!c_sequence_search_probe() || errno != EDOM ||
+        orb_stdout_ascii(sequence_ok, sizeof sequence_ok - 1) != 0) return 97;
+
     static const char rand_ok[] = "c-sdk stdlib: seeded deterministic rand and default reset";
     errno = EDOM;
     if (!rand_probe() || errno != EDOM ||

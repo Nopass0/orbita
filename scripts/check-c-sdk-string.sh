@@ -17,6 +17,7 @@ fi
   -Dstpcpy=orb_test_stpcpy -Dstpncpy=orb_test_stpncpy \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
+  -Dmemmem=orb_test_memmem -Dstrcasestr=orb_test_strcasestr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
   -Dstrlcpy=orb_test_strlcpy -Dstrlcat=orb_test_strlcat \
   -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r -Dstrsep=orb_test_strsep \
