@@ -1,9 +1,13 @@
 """Tests for the screenshot verifier's reference data and diagnostic path."""
+import hashlib
 import importlib.util
 import struct
+import subprocess
+import sys
 import unittest
 import zlib
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 spec = importlib.util.spec_from_file_location("verify_screenshot_crop",
     Path(__file__).with_name("verify-screenshot-crop.py"))
@@ -31,6 +35,26 @@ class ComparisonTest(unittest.TestCase):
             verify.compare(frame, capture, 0, 1)
         with self.assertRaisesRegex(ValueError, "outside"):
             verify.compare(frame, capture, 3, 1)
+
+    def test_cli_reports_exact_digest_and_first_shifted_pixel(self):
+        pixels = bytes(range(36))
+        rgb = pixels[15:21] + pixels[27:33]
+        with TemporaryDirectory(prefix="orbita crop ") as tmp:
+            frame = Path(tmp, "source frame.ppm")
+            frame.write_bytes(b"P6\n4 3\n255\n" + pixels)
+            capture = Path(tmp, "guest crop.png")
+            capture.write_bytes(fixture(b"\0" + rgb[:6] + b"\0" + rgb[6:]))
+            command = [sys.executable, "-X", "utf8", str(Path(verify.__file__).resolve()), str(frame), str(capture)]
+            accepted = subprocess.run([*command, "--x", "1", "--y", "1"],
+                                      capture_output=True, text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(accepted.stderr, "")
+            self.assertIn(hashlib.sha256(rgb).hexdigest(), accepted.stdout)
+            rejected = subprocess.run([*command, "--x", "0", "--y", "1"],
+                                      capture_output=True, text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertEqual(rejected.stdout, "")
+            self.assertIn("first mismatch at (0,1): PNG #0f1011, frame #0c0d0e", rejected.stderr)
 
     def test_ppm_preserves_whitespace_as_first_pixel(self):
         self.assertEqual(bytes(verify.ppm(b"P6\n1 1\n255\n\n\r ")[2]), b"\n\r ")

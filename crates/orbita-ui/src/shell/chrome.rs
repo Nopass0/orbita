@@ -312,7 +312,9 @@ pub fn topbar(d: &mut Desktop) {
     let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
     let layout_id = id("tb-input-layout");
     let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
-    let external_selected = d.session_keyboard_layout.as_ref().is_some_and(|layout| layout.selected());
+    let external_selected = d.session_keyboard_layout.active().is_some();
+    let can_save_layout = d.installed_layout_persistence && !d.session_keyboard_layout.entries().is_empty();
+    let save_layout_row = 4 + d.session_keyboard_layout.entries().len();
     if layout.clicked {
         let mut entries = alloc::vec![
             MenuItem::new("English (US)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::English),
@@ -320,30 +322,35 @@ pub fn topbar(d: &mut Desktop) {
             MenuItem::sep(),
             MenuItem::new(language.text("Настройки языка", "Language settings"), Some(Icon::ITune)),
         ];
-        if let Some(external) = &d.session_keyboard_layout {
-            entries.push(MenuItem::new(external.label(), None).checked(external_selected));
+        for external in d.session_keyboard_layout.entries() {
+            entries.push(MenuItem::new(external.label(), None).checked(external.selected()));
+        }
+        if can_save_layout {
+            entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
         }
         d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
         Some(index @ (0 | 1)) => {
-            if let Some(external) = &mut d.session_keyboard_layout {
-                external.set_selected(false);
-            }
+            d.session_keyboard_layout.use_builtin();
             d.settings.keyboard_layout = if index == 0 { KeyboardLayout::English } else { KeyboardLayout::Russian };
         }
         Some(3) => { d.open(AppKind::Settings, Some("language")); }
-        Some(4) => {
-            if let Some(external) = &mut d.session_keyboard_layout {
-                external.set_selected(true);
-            }
+        Some(index) if can_save_layout && index == save_layout_row => {
+            d.wanted_installed_preference =
+                orbita_abi::keyboard_layout::preference::InstalledPreference::new(
+                    d.session_keyboard_layout.active().map(|layout| layout.id()),
+                );
+        }
+        Some(index) if index >= 4 => {
+            let _ = d.session_keyboard_layout.select_position(index - 4);
         }
         _ => {}
     }
     if layout.hovered {
         d.ui.cursor = CursorKind::Hand;
     }
-    let label = if d.session_keyboard_layout.as_ref().is_some_and(|layout| layout.selected()) {
+    let label = if d.session_keyboard_layout.active().is_some() {
         "EXT"
     } else {
         d.settings.keyboard_layout.label()
@@ -587,6 +594,15 @@ pub fn launcher(d: &mut Desktop) {
 
 // ------------------------------------------------------------------ центр управления
 
+/// Actions belong to this notice only and are inactive while the center fades away.
+fn screenshot_notice_actions(d: &Desktop, notice_id: u64) -> (bool, bool) {
+    (d.center_open && d.screenshot_notice_open && d.screenshot_preview_for_notice(notice_id).is_some(),
+     d.center_open && d.screenshot_notice_save && d.screenshot_png_for_notice(notice_id).is_some())
+}
+
+/// A notice with both actions keeps a separate lane so neither labels nor text are shortened.
+const PAIRED_NOTICE_EXTRA: f32 = 32.0;
+
 /// Центр управления `ob-center`: быстрые настройки, громкость, уведомления.
 pub fn control_center(d: &mut Desktop) {
     let k = d.ui.anim(id("center"), if d.center_open { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
@@ -597,7 +613,9 @@ pub fn control_center(d: &mut Desktop) {
     let t = d.ui.theme;
     let w = 340.0;
     let list_n = d.notices.len().min(4);
-    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
+    let paired = d.notices.iter().take(list_n)
+        .filter(|n| screenshot_notice_actions(d, n.id) == (true, true)).count();
+    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + paired as f32 * PAIRED_NOTICE_EXTRA + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
     let r = Rect::new(screen.w - w - 12.0, TOPBAR_H + 10.0, w, h);
     d.ui.layer(60_000, r);
     d.ui.p.push_opacity(k);
@@ -665,22 +683,58 @@ pub fn control_center(d: &mut Desktop) {
     let now = d.ui.now;
     let mut dismiss = None;
     for (i, n) in d.notices.iter().take(4).enumerate() {
-        let nr = Rect::new(inner.x, y, inner.w, 64.0);
+        let (can_open, can_save) = screenshot_notice_actions(d, n.id);
+        let paired = can_open && can_save;
+        let extra = if paired { PAIRED_NOTICE_EXTRA } else { 0.0 };
+        let geometry = NoticeRow::new(Rect::new(inner.x, y, inner.w, 64.0 + extra), paired);
+        let nr = geometry.bounds;
         let key = id2(id("notif"), n.id);
-        let resp = d.ui.interact(key, nr);
+        let save = can_save
+            .then(|| {
+                let size = crate::ui::ButtonSize::Sm;
+                let label = d.settings.language.text("Сохранить", "Save");
+                let width = d.ui.button_width(label, size, false);
+                (label, size, geometry.action(nr.right() - 8.0, width))
+            });
+        let action_right = save.map_or(nr.right() - 8.0, |(_, _, rect)| rect.x - 4.0);
+        let open = can_open
+            .then(|| {
+                let size = crate::ui::ButtonSize::Sm;
+                let label = d.settings.language.text("Открыть", "Open");
+                let width = d.ui.button_width(label, size, false);
+                (label, size, geometry.action(action_right, width))
+            });
+        let action_left = open.or(save).map(|(_, _, rect)| rect.x);
+        let resp = d.ui.interact(key, geometry.dismiss(action_left));
         let h = d.ui.hover_t(key, resp.hovered);
         d.ui.p.rect(nr, radius::LG, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, h)));
         status_badge(&mut d.ui, Rect::new(nr.x + 12.0, nr.y + 16.0, 32.0, 32.0), n.status, n.icon);
         let tx = nr.x + 56.0;
         let ago = ago_text(now - n.time);
         let aw = d.ui.p.measure(&text::LABEL_SM, &ago);
-        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, nr.right() - tx - aw - 18.0, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
-        d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        let title_right = geometry.title_right(action_left, aw);
+        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
+        if let Some((label, size, rect)) = open {
+            if d.ui.button(id2(id("screenshot-notice-open"), n.id), rect, label,
+                crate::ui::ButtonKind::Ghost, size, None).clicked
+            {
+                d.pending_screenshot_open = Some(n.id);
+            }
+        }
+        if let Some((label, size, rect)) = save {
+            if d.ui.button(id2(id("screenshot-notice-save"), n.id), rect, label,
+                crate::ui::ButtonKind::Ghost, size, None).clicked
+            {
+                d.pending_screenshot_save = Some(n.id);
+            }
+        } else if open.is_none() {
+            d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        }
         d.ui.p.text_in(Rect::new(tx, nr.y + 32.0, nr.right() - tx - 12.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
         if resp.clicked {
             dismiss = Some(i);
         }
-        y += 72.0;
+        y += 72.0 + extra;
     }
     if let Some(i) = dismiss {
         d.notices.remove(i);
@@ -689,6 +743,65 @@ pub fn control_center(d: &mut Desktop) {
     d.ui.p.pop_opacity();
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) && d.ui.hover_layer() < 10_000 {
         d.center_open = false;
+    }
+}
+
+/// Notification geometry shared by painting and pointer targets.
+struct NoticeRow {
+    bounds: Rect,
+    paired: bool,
+}
+
+impl NoticeRow {
+    fn new(bounds: Rect, paired: bool) -> Self { Self { bounds, paired } }
+
+    /// Right-aligned action position; paired actions take a separate bottom lane.
+    fn action(&self, right: f32, width: f32) -> Rect {
+        Rect::new(right - width, self.bounds.y + if self.paired { 58.0 } else { 5.0 }, width, 28.0)
+    }
+
+    /// The dismissal target never occupies either action button's lane.
+    fn dismiss(&self, action_left: Option<f32>) -> Rect {
+        let r = self.bounds;
+        if self.paired {
+            Rect::new(r.x, r.y, r.w, 56.0)
+        } else {
+            Rect::new(r.x, r.y, action_left.map_or(r.w, |left| left - r.x), r.h)
+        }
+    }
+
+    /// Reserve room for the timestamp or single inline action where it is actually drawn.
+    fn title_right(&self, action_left: Option<f32>, age_width: f32) -> f32 {
+        if self.paired { self.bounds.right() - 12.0 }
+        else { action_left.map_or(self.bounds.right() - age_width - 18.0, |left| left - 4.0) }
+    }
+}
+
+#[cfg(test)]
+mod notice_row_tests {
+    use super::*;
+
+    #[test]
+    fn paired_actions_leave_full_title_and_distinct_click_targets() {
+        let row = NoticeRow::new(Rect::new(20.0, 100.0, 308.0, 96.0), true);
+        let save = row.action(320.0, 82.0);
+        let open = row.action(save.x - 4.0, 72.0);
+        let dismiss = row.dismiss(Some(open.x));
+        assert_eq!(row.title_right(Some(open.x), 42.0), 316.0);
+        assert!(open.right() < save.x && save.bottom() < row.bounds.bottom());
+        assert!(dismiss.intersect(&save).is_empty());
+        assert!(dismiss.intersect(&open).is_empty());
+        assert!(dismiss.contains(Vec2::new(row.bounds.right() - 16.0, row.bounds.y + 16.0)));
+    }
+
+    #[test]
+    fn single_action_keeps_compact_row_and_title_stops_before_button() {
+        let row = NoticeRow::new(Rect::new(20.0, 100.0, 308.0, 64.0), false);
+        let save = row.action(320.0, 82.0);
+        assert_eq!(save.y, 105.0);
+        assert_eq!(row.title_right(Some(save.x), 42.0), save.x - 4.0);
+        assert_eq!(row.title_right(None, 42.0), 268.0);
+        assert!(row.dismiss(Some(save.x)).intersect(&save).is_empty());
     }
 }
 

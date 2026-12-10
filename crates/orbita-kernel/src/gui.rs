@@ -20,6 +20,11 @@
 
 extern crate alloc;
 
+#[cfg(feature = "screenshot-preview")]
+mod screenshot_preview;
+#[cfg(feature = "screenshot-notice-open-pilot")]
+mod screenshot_viewer;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -41,7 +46,7 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
-use orbita_ui::input::session_layout::SessionLayout;
+use orbita_ui::input::session_layouts::SessionLayouts;
 use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, LayoutPreference, LayoutShortcut, ModifierEvent};
 use orbita_ui::input::{FrameInput, Key, KeyEvent, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
@@ -449,7 +454,7 @@ impl KeyDecoder {
     }
 
     /// Обрабатывает байт: добавляет события и набранный текст.
-    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, external: &mut Option<SessionLayout>, shortcut: LayoutShortcut) {
+    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, external: &mut SessionLayouts, shortcut: LayoutShortcut) {
         if sc == 0xE0 {
             self.ext = true;
             return;
@@ -459,8 +464,8 @@ impl KeyDecoder {
         let ext = core::mem::replace(&mut self.ext, false);
         match self.mods.feed_with_shortcut(ext, code, down, shortcut) {
             ModifierEvent::SwitchLayout => {
-                if let Some(candidate) = external.as_mut().filter(|candidate| candidate.selected()) {
-                    candidate.set_selected(false);
+                if external.active().is_some() {
+                    external.use_builtin();
                 } else {
                     *layout = layout.next();
                 }
@@ -504,7 +509,7 @@ impl KeyDecoder {
         if !down || mods.ctrl || mods.alt || ext {
             return;
         }
-        if let Some(ch) = external.as_ref().and_then(|candidate| candidate.text_for_set1(code, mods.shift)) {
+        if let Some(ch) = external.active().and_then(|candidate| candidate.text_for_set1(code, mods.shift)) {
             text.push(ch);
             return;
         }
@@ -558,7 +563,7 @@ pub(crate) fn run(
     framebuffer: &mut Framebuffer,
     quantum_hz: u64,
     cpus: u32,
-    session_layout: Option<SessionLayout>,
+    session_layout: SessionLayouts,
     memory: String,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
@@ -590,6 +595,10 @@ pub(crate) fn run(
     }
     let mut desktop = Desktop::new(Box::new(port));
     desktop.session_keyboard_layout = session_layout;
+    #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
+    {
+        desktop.installed_layout_persistence = true;
+    }
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
 
@@ -605,7 +614,7 @@ pub(crate) fn run(
     };
     let mut persisted_layout = restored_layout.unwrap_or_default();
     let mut reported_layout = persisted_layout.layout;
-    let mut reported_session = false;
+    let mut reported_session = None;
     desktop.settings.keyboard_layout = persisted_layout.layout;
     desktop.settings.layout_shortcut = persisted_layout.shortcut;
     println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.layout.label(),
@@ -633,6 +642,10 @@ pub(crate) fn run(
         },
         None => None,
     };
+    #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+    desktop.enable_screenshot_notice_save(gpu.is_none());
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    desktop.enable_screenshot_notice_open(gpu.is_none());
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
@@ -652,6 +665,12 @@ pub(crate) fn run(
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    let mut viewer = screenshot_viewer::GopViewer::default();
+    #[cfg(feature = "screenshot-preview")]
+    let mut screenshot = screenshot_preview::GopSelection::default();
+    #[cfg(feature = "screenshot-notice-pilot")]
+    let mut screenshot_notice_pending = None;
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -686,11 +705,14 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
+        let layout_shortcut = desktop.settings.layout_shortcut;
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
         let mut budget = 64;
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, desktop.settings.layout_shortcut);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
@@ -702,18 +724,86 @@ pub(crate) fn run(
         } else {
             keyboard_pointer.apply(&mut input);
         }
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        if viewer.route(&input, framebuffer, &mut back) { continue; }
+        #[cfg(feature = "screenshot-preview")]
+        if gpu.is_none() && logged_first && screenshot.route(
+            &mut input, framebuffer, &mut back,
+            |clean_input, fb, scene| {
+                desktop.frame_without_cursor(clean_input);
+                let frame = desktop.ui.p.frame();
+                let damage = soft.render(frame, &desktop.ui.p.fonts.atlas, scene, clean_input.width as usize);
+                present_gop(fb, scene, clean_input.width, &damage);
+            },
+        ) {
+            #[cfg(any(
+                feature = "screenshot-clipboard-pilot",
+                all(feature = "screenshot-file-pilot", not(feature = "live-usb"))
+            ))]
+            if let Some(crop) = screenshot.take_capture() {
+                #[cfg(feature = "screenshot-clipboard-pilot")]
+                let copied = {
+                    #[cfg(feature = "screenshot-notice-open-pilot")]
+                    { desktop.ui.clipboard.set_capture_png_with_preview(&crop, (width as usize, height as usize)) }
+                    #[cfg(not(feature = "screenshot-notice-open-pilot"))]
+                    { desktop.ui.clipboard.set_capture_png(&crop) }
+                };
+                #[cfg(feature = "screenshot-clipboard-pilot")]
+                match copied {
+                    Ok(()) => {
+                        println!("Orbita OS: screenshot pilot copied PNG to memory");
+                        #[cfg(feature = "screenshot-notice-pilot")]
+                        { screenshot_notice_pending = desktop.ui.clipboard.capture_key(); }
+                    }
+                    Err(error) => println!("Orbita OS: screenshot pilot could not copy: {error:?}"),
+                }
+                #[cfg(all(feature = "screenshot-file-pilot", not(feature = "live-usb")))]
+                {
+                    // SAFETY: KernelRefs designates the single-threaded desktop's
+                    // live RAM volume. No callback borrows that volume here.
+                    match orbita_ui::screenshot::export::save_region(unsafe { &mut *k.fs }, &crop) {
+                        Ok(path) => println!("Orbita OS: screenshot pilot saved to RAM: {path}"),
+                        Err(error) => println!("Orbita OS: screenshot pilot could not save: {error:?}"),
+                    }
+                }
+            }
+            continue;
+        }
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
         desktop.frame(&input);
+        #[cfg(feature = "screenshot-notice-pilot")]
+        if let Some(key) = screenshot_notice_pending.take() {
+            use orbita_ui::shell::{Notice, Status};
+            // The modal may have been open arbitrarily long. Stamp this
+            // notice only after the regular frame refreshes the UI clock.
+            let lang = desktop.settings.language;
+            desktop.notify(Notice::new(
+                lang.text("Снимок экрана", "Screenshot"),
+                lang.text("PNG скопирован в буфер обмена", "PNG copied to clipboard"),
+                Status::Success,
+            ).with_capture(key));
+            println!("Orbita OS: screenshot pilot clipboard notice queued");
+        }
+        #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+        if let Some(id) = desktop.take_screenshot_notice_save() {
+            // SAFETY: this single-threaded desktop frame does not otherwise
+            // hold a volume borrow. The bound capture is rechecked by ID.
+            let volume = if gpu.is_none() { Some(unsafe { &mut *k.fs }) } else { None };
+            match orbita_ui::screenshot::export::save_notice(&desktop, id, volume) {
+                Ok(path) => println!("Orbita OS: screenshot notice saved to RAM: {path}"),
+                Err(error) => println!("Orbita OS: screenshot notice save rejected: {error:?}"),
+            }
+        }
         crate::appearance::publish(desktop.settings.appearance());
         let layout = desktop.settings.keyboard_layout;
-        let session_active = desktop.session_keyboard_layout.as_ref().is_some_and(|candidate| candidate.selected());
+        let session_active = desktop.session_keyboard_layout.active_position();
         if session_active != reported_session {
             reported_session = session_active;
-            let id = desktop.session_keyboard_layout.as_ref().filter(|candidate| candidate.selected())
+            let id = desktop.session_keyboard_layout.active()
                 .map_or("built-in", |candidate| candidate.id());
             println!("Orbita OS: keyboard session layout={id}");
         }
@@ -754,6 +844,12 @@ pub(crate) fn run(
                     (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
                 };
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "screenshot-notice-open-pilot")]
+                if let Some(id) = desktop.take_screenshot_notice_open() {
+                    if let Some(preview) = desktop.screenshot_preview_for_notice(id) {
+                        viewer.show(preview, framebuffer, &mut back, width, height);
+                    }
+                }
                 #[cfg(feature = "wallpaper-timing")]
                 if let Some((key, end_cache, end_composite)) = rebuilt {
                     let end_present = now();
@@ -813,6 +909,18 @@ pub(crate) fn run(
                     {
                         persisted_layout = preference;
                         println!("Orbita OS: keyboard layout saved={}", layout.label());
+                    }
+                    #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
+                    if let Some(saved) = desktop.take_installed_preference() {
+                        use orbita_abi::keyboard_layout::preference::InstalledPreference;
+                        let bytes = saved.encode();
+                        let same = diskfs.read_file_checked(disk, InstalledPreference::PATH, InstalledPreference::SIZE)
+                            .is_ok_and(|previous| previous.as_slice() == bytes);
+                        if same || diskfs.write_file(disk, InstalledPreference::PATH, &bytes) {
+                            println!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in"));
+                        } else {
+                            println!("Orbita OS: keyboard choice save failed");
+                        }
                     }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {
