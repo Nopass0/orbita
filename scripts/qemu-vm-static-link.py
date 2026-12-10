@@ -38,7 +38,7 @@ def serial_snapshot(serial):
     return raw
 
 
-def boot_role_ready(raw, role, mac, isolated, headless, require_package=False):
+def boot_role_ready(raw, role, mac, isolated, headless, require_package=False, forbid_fixture=False):
     """Validate fresh serial readiness without treating boot as packet exchange."""
     text = raw.decode("utf-8", errors="replace")
     lines = [line.strip() for line in text.split("\n")[:-1]]
@@ -73,6 +73,8 @@ def boot_role_ready(raw, role, mac, isolated, headless, require_package=False):
     if not (text.index(ENTRY) < text.index(nic[0]) < text.index(stage)
             and text.index(ENTRY) < text.index(marker) < text.index(stage)):
         raise ValueError(f"{role}: boot milestones out of order")
+    if forbid_fixture and any(mark in lines for mark in (HELLO, HELLO_EXIT, "Orbita OS: autorun candidate /pkg/hello.orbpkg")):
+        raise ValueError(f"{role}: server-only package appeared in the desktop guest")
     if require_package:
         if role != "server" or not headless or not isolated:
             raise ValueError("package proof is only available for the isolated headless server")
@@ -173,7 +175,11 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 for role, mac, proc, serial, _, _, headless in guests:
                     if proc.poll() is not None:
                         raise RuntimeError(f"{role}: guest exited early")
-                    ready.append(boot_role_ready(serial_snapshot(serial), role, mac, isolated, headless, bool(headless and package_img)))
+                    ready.append(boot_role_ready(
+                        serial_snapshot(serial), role, mac, isolated, headless,
+                        require_package=bool(headless and package_img),
+                        forbid_fixture=bool(role == "client" and package_img),
+                    ))
                 if all(ready):
                     ready_since = ready_since or time.monotonic()
                     if time.monotonic() - ready_since >= 3:
@@ -221,7 +227,9 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
         evidence = {}
         for role, mac, _, serial, disk, expected, headless in guests:
             raw = serial_snapshot(serial)
-            if not boot_role_ready(raw, role, mac, isolated, headless, bool(headless and package_img)):
+            if not boot_role_ready(raw, role, mac, isolated, headless,
+                                   require_package=bool(headless and package_img),
+                                   forbid_fixture=bool(role == "client" and package_img)):
                 raise RuntimeError(f"{role}: final log is incomplete")
             if sha(disk) != expected:
                 raise RuntimeError(f"{role}: protected input disk changed")
@@ -233,6 +241,7 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 "mac": mac,
                 "ip": f"10.77.0.{ROLES[role][0]}/24" if isolated else "10.0.2.15/24",
                 "native_hello_verified": bool(headless and package_img),
+                "server_fixture_absence_verified": bool(role == "client" and package_img),
                 "serial_bytes": len(raw),
                 "serial_sha256": hashlib.sha256(raw).hexdigest(),
                 "pcap_sha256": sha(results / role / "link.pcap"),

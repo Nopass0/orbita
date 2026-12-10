@@ -90,6 +90,14 @@ class BootEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     h["boot_role_ready"](raw, "server", SERVER_MAC, True, True, True)
 
+    def test_desktop_never_loads_the_server_fixture_when_explicitly_isolated(self):
+        base = transcript("client")
+        check = h["boot_role_ready"]
+        self.assertTrue(check(base, "client", CLIENT_MAC, True, False, forbid_fixture=True))
+        for line in (h["HELLO"], h["HELLO_EXIT"], "Orbita OS: autorun candidate /pkg/hello.orbpkg"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "server-only package"):
+                check(base + (line + "\r\n").encode(), "client", CLIENT_MAC, True, False, forbid_fixture=True)
+
     def test_limited_exact_serial_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "serial"

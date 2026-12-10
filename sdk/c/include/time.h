@@ -42,6 +42,15 @@ struct tm *gmtime(const time_t *timestamp);
  * distinguish it from failure. Success does not change errno. */
 time_t timegm(struct tm *value);
 
+/* Format value as a 25-character C-locale calendar record (including newline)
+ * plus NUL. out must provide at least 26 writable bytes. On invalid fields
+ * or a null pointer return null and set EINVAL; years outside 1000..9999
+ * return null with EOVERFLOW. Failure leaves out unchanged. */
+char *asctime_r(const struct tm *value, char *out);
+/* Same format with one application-local buffer, replaced only on success.
+ * Prefer asctime_r when retaining more than one result. */
+char *asctime(const struct tm *value);
+
 #ifdef __cplusplus
 }
 #endif
