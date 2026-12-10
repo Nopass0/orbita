@@ -20,9 +20,10 @@ run() (
   local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf="" disk=() fw=() cpu=qemu64
   local d="$out/$mode"
   case "$mode" in
-    present|relocated|default|high-window|no-mtrr)
+    present|relocated|default|high-window|no-pat|no-mtrr)
       local slot=07
       [[ "$mode" == relocated ]] && slot=09
+      [[ "$mode" == no-pat ]] && cpu=qemu64,-pat
       [[ "$mode" == no-mtrr ]] && cpu=qemu64,-mtrr
       devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot" -device usb-kbd,bus=probe_xhci.0)
       pci_id="1b36:000d"
@@ -43,7 +44,7 @@ run() (
     truncate -s 16M "$d/scratch.img"
     disk=(-drive "file=$d/scratch.img,format=raw,if=none,id=orbitadisk"
           -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0)
-    if [[ "$mode" == present || "$mode" == relocated || "$mode" == no-mtrr ]]; then
+    if [[ "$mode" == present || "$mode" == relocated || "$mode" == no-pat || "$mode" == no-mtrr ]]; then
       fw=(-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0)
     fi
   fi
@@ -96,14 +97,18 @@ if argv[5] == "1" and handoff:
 else:
     assert not audit, audit
 pat_reports = [line for line in log.splitlines() if "xhci PAT entry audit:" in line]
-if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated", "no-mtrr"):
-    pat = "xhci PAT entry audit: selector=0 type=WriteBack (PAT only; effective type unknown)"
+if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated", "no-pat", "no-mtrr"):
+    if argv[6] == "no-pat":
+        pat = "xhci PAT entry audit: unsupported CPU (no MSR read)"
+    else:
+        pat = "xhci PAT entry audit: selector=0 type=WriteBack (PAT only; effective type unknown)"
     assert pat_reports == [pat], pat_reports
     markers.append(pat)
 else:
     assert not pat_reports, pat_reports
 mtrr = [line for line in log.splitlines() if "xhci MTRR default audit:" in line]
-if argv[8] == "1" and pat_reports:
+# Missing PAT must short-circuit even when the MTRR feature is compiled in.
+if argv[8] == "1" and pat_reports and argv[6] != "no-pat":
     assert len(mtrr) == 1, mtrr
     if argv[6] == "no-mtrr":
         assert mtrr[0] == "xhci MTRR default audit: unsupported CPU (no MTRR MSR read)", mtrr
@@ -119,7 +124,7 @@ else:
 markers.append("gui first frame (software)")
 assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
 assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
-assert "PANIC:" not in log
+assert not any(marker in log for marker in ("PANIC:", "Exception Type"))
 print(probe or "default EFI: no firmware probe", "→ software desktop")
 PY
 )
@@ -127,6 +132,9 @@ run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 int
 run relocated 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 ]]; then
   run high-window 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+fi
+if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 && "${ORBITA_XHCI_PAT_AUDIT:-0}" == 1 ]]; then
+  run no-pat 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 fi
 if [[ "${ORBITA_XHCI_MTRR_AUDIT:-0}" == 1 ]]; then
   run no-mtrr 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
