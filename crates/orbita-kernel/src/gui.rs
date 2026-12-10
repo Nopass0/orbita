@@ -22,6 +22,8 @@ extern crate alloc;
 
 #[cfg(feature = "screenshot-preview")]
 mod screenshot_preview;
+#[cfg(feature = "screenshot-notice-open-pilot")]
+mod screenshot_viewer;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -642,6 +644,8 @@ pub(crate) fn run(
     };
     #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
     desktop.enable_screenshot_notice_save(gpu.is_none());
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    desktop.enable_screenshot_notice_open(gpu.is_none());
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
@@ -661,6 +665,8 @@ pub(crate) fn run(
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    let mut viewer = screenshot_viewer::GopViewer::default();
     #[cfg(feature = "screenshot-preview")]
     let mut screenshot = screenshot_preview::GopSelection::default();
     #[cfg(feature = "screenshot-notice-pilot")]
@@ -699,11 +705,14 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
+        let layout_shortcut = desktop.settings.layout_shortcut;
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
         let mut budget = 64;
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, desktop.settings.layout_shortcut);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
@@ -715,6 +724,8 @@ pub(crate) fn run(
         } else {
             keyboard_pointer.apply(&mut input);
         }
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        if viewer.route(&input, framebuffer, &mut back) { continue; }
         #[cfg(feature = "screenshot-preview")]
         if gpu.is_none() && logged_first && screenshot.route(
             &mut input, framebuffer, &mut back,
@@ -731,7 +742,14 @@ pub(crate) fn run(
             ))]
             if let Some(crop) = screenshot.take_capture() {
                 #[cfg(feature = "screenshot-clipboard-pilot")]
-                match desktop.ui.clipboard.set_capture_png(&crop) {
+                let copied = {
+                    #[cfg(feature = "screenshot-notice-open-pilot")]
+                    { desktop.ui.clipboard.set_capture_png_with_preview(&crop, (width as usize, height as usize)) }
+                    #[cfg(not(feature = "screenshot-notice-open-pilot"))]
+                    { desktop.ui.clipboard.set_capture_png(&crop) }
+                };
+                #[cfg(feature = "screenshot-clipboard-pilot")]
+                match copied {
                     Ok(()) => {
                         println!("Orbita OS: screenshot pilot copied PNG to memory");
                         #[cfg(feature = "screenshot-notice-pilot")]
@@ -826,6 +844,12 @@ pub(crate) fn run(
                     (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
                 };
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "screenshot-notice-open-pilot")]
+                if let Some(id) = desktop.take_screenshot_notice_open() {
+                    if let Some(preview) = desktop.screenshot_preview_for_notice(id) {
+                        viewer.show(preview, framebuffer, &mut back, width, height);
+                    }
+                }
                 #[cfg(feature = "wallpaper-timing")]
                 if let Some((key, end_cache, end_composite)) = rebuilt {
                     let end_present = now();

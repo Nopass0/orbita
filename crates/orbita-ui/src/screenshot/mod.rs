@@ -11,7 +11,11 @@ mod interaction;
 mod overlay;
 pub use overlay::crosshair_bounds;
 mod png;
+mod preview;
+pub use preview::CapturePreview;
 mod selection;
+mod viewer;
+pub use viewer::PreviewPanel;
 
 pub use interaction::CaptureInteraction;
 pub use selection::{Selection, SelectionEvent};

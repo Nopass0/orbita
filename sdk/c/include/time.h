@@ -53,8 +53,8 @@ char *asctime_r(const struct tm *value, char *out);
 char *asctime(const struct tm *value);
 
 /* Format the Orbita C-locale subset into out (nonoverlapping inputs).
- * Supported: %% %a %A %b %B %C %d %D %e %F %h %H %I %j %m %M %n
- * %p %R %S %t %T %u %w %y %Y. Returns bytes excluding NUL.
+ * Supported: %% %a %A %b %B %c %C %d %D %e %F %g %G %h %H %I %j %m %M %n
+ * %p %r %R %S %t %T %u %U %V %w %W %x %X %y %Y. Bytes exclude NUL.
  * Failure leaves out unchanged (ERANGE, EINVAL or EOVERFLOW); size=0
  * returns 0 without accessing out or changing errno. No time zones. */
 size_t strftime(char *out, size_t size, const char *format, const struct tm *value);

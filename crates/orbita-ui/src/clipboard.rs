@@ -4,7 +4,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::screenshot::{CaptureError, RegionImage};
+use crate::screenshot::{CaptureError, CapturePreview, RegionImage};
 
 /// Maximum accepted text size, measured in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -23,6 +23,8 @@ pub enum PngClipboardError {
     TooLarge,
     /// The capture could not be encoded.
     Encode(CaptureError),
+    /// A requested bounded preview could not be prepared.
+    Preview(CaptureError),
     /// No further unique image identifiers can be issued this session.
     IdentifierExhausted,
 }
@@ -36,6 +38,7 @@ pub struct CaptureKey(u64);
 pub struct Clipboard {
     text: String,
     png: Option<Vec<u8>>,
+    preview: Option<CapturePreview>,
     generation: u64,
 }
 
@@ -59,6 +62,15 @@ impl Clipboard {
         self.png()
     }
 
+    /// Borrow this exact capture's bounded thumbnail without decoding a PNG.
+    ///
+    /// Replacing or clearing the image invalidates the old key. Ordinary PNG
+    /// writes intentionally have no thumbnail. Text edits do not change either.
+    pub fn preview_for(&self, key: CaptureKey) -> Option<&CapturePreview> {
+        (self.capture_key() == Some(key)).then_some(())?;
+        self.preview.as_ref()
+    }
+
     /// Encode and replace the image slot with a trusted software capture.
     ///
     /// Rejects oversize data before allocation. Failure preserves both
@@ -74,6 +86,29 @@ impl Clipboard {
     /// assert!(clipboard.png().unwrap().starts_with(b"\x89PNG"));
     /// ```
     pub fn set_capture_png(&mut self, image: &RegionImage) -> Result<(), PngClipboardError> {
+        self.replace_capture(image, None)
+    }
+
+    /// Atomically replace PNG and thumbnail with data from the same trusted crop.
+    ///
+    /// The optional UI path supplies a physical-pixel viewport. Even a large
+    /// viewport is capped at 512×288 by [CapturePreview]. If either encoding or
+    /// thumbnail preparation fails, both prior image values and the key survive;
+    /// no text, file, notification or process clipboard permission is affected.
+    pub fn set_capture_png_with_preview(
+        &mut self,
+        image: &RegionImage,
+        viewport: (usize, usize),
+    ) -> Result<(), PngClipboardError> {
+        self.replace_capture(image, Some(viewport))
+    }
+
+    /// Check the cap and prepare all outputs before assigning a new key.
+    fn replace_capture(
+        &mut self,
+        image: &RegionImage,
+        viewport: Option<(usize, usize)>,
+    ) -> Result<(), PngClipboardError> {
         if image.encoded_png_len() > MAX_PNG_BYTES {
             return Err(PngClipboardError::TooLarge);
         }
@@ -81,15 +116,19 @@ impl Clipboard {
             .generation
             .checked_add(1)
             .ok_or(PngClipboardError::IdentifierExhausted)?;
+        let preview = viewport.map(|bounds| CapturePreview::from_region(image, bounds))
+            .transpose().map_err(PngClipboardError::Preview)?;
         let encoded = image.encode_png().map_err(PngClipboardError::Encode)?;
         self.generation = next;
         self.png = Some(encoded);
+        self.preview = preview;
         Ok(())
     }
 
     /// Remove the current image without touching text.
     pub fn clear_png(&mut self) {
         self.png = None;
+        self.preview = None;
     }
 
     /// Returns the latest text as a borrowed slice. Empty means no text.

@@ -2,6 +2,7 @@
 import argparse
 import json
 import pathlib
+import re
 import runpy
 import subprocess
 import time
@@ -13,6 +14,7 @@ p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
 p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
+p.add_argument("--assert-preview", action="store_true", help="verify read-only Open and both close methods")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
@@ -46,7 +48,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert "live USB (RAM-only; storage drivers disabled, changes are not saved)" in log()
 
         def step():
-            if a.save_verifier or a.assert_live_readonly:
+            if a.save_verifier or a.assert_live_readonly or a.assert_preview:
                 # The positive/negative save and pixel assertions below verify
                 # delivery; do not delay each event by a full stats interval.
                 time.sleep(1.2)
@@ -96,7 +98,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
                    **{"hold-time":140})
             until(lambda: log().count("screenshot preview armed")==number, "selection armed")
-            if a.save_verifier and number == 2:
+            if (a.save_verifier or a.assert_preview) and number == 2:
                 shot("frozen-second")
             mouse(True)
             time.sleep(.55)
@@ -155,6 +157,41 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             until(lambda: log().count(marker) == 1, "explicit screenshot save")
             h["wait_for_disk_sync"](serial, previous)
             result["explicit_save"] = True
+        if a.assert_preview:
+            click(1888, 21)
+            before_open = shot("before-open")
+            click(1868, 285)
+            until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
+            viewed = shot("viewer-open")
+            size = re.findall(r"screenshot viewer opened (\d+)x(\d+)", log())[-1]
+            w, height = map(int, size)
+            assert 290 <= w <= 325 and 190 <= height <= 225, size
+            left, top = (1920 - w)//2, (1080 - (height + 44))//2 + 36
+            frozen_w, frozen_h, frozen = h["read_ppm"](a.out / "frozen-second.ppm")
+            assert (frozen_w, frozen_h) == (1920, 1080)
+            photo = roi(viewed, left + 12, top + 12, w - 24, height - 24, step=6)
+            best = max(sum(x == y for x,y in zip(photo, roi(frozen, x0 + 12, y0 + 12, w - 24, height - 24, step=6))) / len(photo)
+                       for x0 in range(451, 461) for y0 in range(364, 374))
+            assert best >= .97, best
+            assert delta(roi(before_open, left, top, w, height), roi(viewed, left, top, w, height)) > .1
+            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("alt","shift")], **{"hold-time":140})
+            step()
+            assert "keyboard layout active=" not in log()
+            q.call("send-key", keys=[{"type":"qcode","data":"esc"}], **{"hold-time":160})
+            until(lambda: log().count("screenshot viewer closed")==1, "Escape closes viewer")
+            assert roi(shot("viewer-escape"), left, top, w, height) == roi(before_open, left, top, w, height)
+            # The same open action still works: Escape did not close the
+            # underlying notification center and the capture was not consumed.
+            click(1868, 285)
+            until(lambda: log().count("screenshot viewer opened")==2, "reopen after Escape")
+            click((1920 - max(w, 16) - 16)//2 + max(w, 16), (1080 - (height + 44))//2 + 16)
+            until(lambda: log().count("screenshot viewer closed")==2, "button closes viewer")
+            assert roi(shot("viewer-button"), left, top, w, height) == roi(before_open, left, top, w, height)
+            assert log().count("screenshot pilot copied PNG to memory") == 2
+            assert "screenshot notice saved" not in log(), "opening must not save"
+            result["viewer_source_byte_match"] = best
+            result["viewer_closes_without_losing_backing_pixels"] = True
+            print("SCREENSHOT_VIEWER_QEMU_PASS")
         if a.assert_live_readonly:
             click(1888, 21)
             before = shot("live-history")

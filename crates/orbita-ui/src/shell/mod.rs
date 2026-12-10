@@ -271,6 +271,8 @@ pub struct Desktop {
     next_notice: u64,
     screenshot_notice_save: bool,
     pending_screenshot_save: Option<u64>,
+    screenshot_notice_open: bool,
+    pending_screenshot_open: Option<u64>,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
     marquee: Option<Vec2>,
@@ -323,6 +325,8 @@ impl Desktop {
             next_notice: 1,
             screenshot_notice_save: false,
             pending_screenshot_save: None,
+            screenshot_notice_open: false,
+            pending_screenshot_open: None,
             icons,
             marquee: None,
             stats: Stats::default(),
@@ -431,8 +435,21 @@ impl Desktop {
     /// Resolve an extant screenshot notice to its original clipboard PNG.
     /// Old notifications never resolve to a subsequent clipboard entry.
     pub fn screenshot_png_for_notice(&self, notice_id: u64) -> Option<&[u8]> {
-        let key = self.notices.iter().find(|notice| notice.id == notice_id)?.capture?;
-        self.ui.clipboard.png_for(key)
+        self.ui.clipboard.png_for(self.capture_key_for_notice(notice_id)?)
+    }
+
+    /// Resolve the bounded thumbnail associated with this exact live notice.
+    ///
+    /// A missing notice, another capture, or capture without a thumbnail
+    /// returns `None`. The caller may display it without retaining or decoding
+    /// clipboard PNG bytes. No file, clipboard update, or UI event is triggered.
+    pub fn screenshot_preview_for_notice(&self, notice_id: u64) -> Option<&crate::screenshot::CapturePreview> {
+        self.ui.clipboard.preview_for(self.capture_key_for_notice(notice_id)?)
+    }
+
+    /// Only a retained notification may resolve an image key.
+    fn capture_key_for_notice(&self, notice_id: u64) -> Option<crate::clipboard::CaptureKey> {
+        self.notices.iter().find(|notice| notice.id == notice_id)?.capture
     }
 
     /// Set the trusted host policy for saving from screenshot notifications.
@@ -450,6 +467,30 @@ impl Desktop {
     /// The host must still resolve the ID against the current capture before saving.
     pub fn take_screenshot_notice_save(&mut self) -> Option<u64> {
         self.pending_screenshot_save.take()
+    }
+
+    /// Enable the Open button only when a trusted host provides a viewer.
+    ///
+    /// Disabling it cancels an outstanding action without deleting the capture.
+    /// The default is disabled, so hosts without a viewer do not offer a button.
+    pub fn enable_screenshot_notice_open(&mut self, enabled: bool) {
+        self.screenshot_notice_open = enabled;
+        if !enabled {
+            self.pending_screenshot_open = None;
+        }
+    }
+
+    /// Take one explicit Open request if its original preview still exists.
+    ///
+    /// A cleared history, replaced clipboard image or disabled viewer discards
+    /// the request. No file is created and the clipboard is not modified.
+    pub fn take_screenshot_notice_open(&mut self) -> Option<u64> {
+        let id = self.pending_screenshot_open.take()?;
+        if self.screenshot_notice_open && self.screenshot_preview_for_notice(id).is_some() {
+            Some(id)
+        } else {
+            None
+        }
     }
 
     /// Добавляет уведомление (и тост, если не «Не беспокоить»).
@@ -1028,6 +1069,72 @@ mod focus_tests {
         assert_eq!((clean.width, clean.height, clean.clear), (ordinary.width, ordinary.height, ordinary.clear));
         assert!(ordinary.instances.starts_with(&clean.instances));
         assert!(ordinary.instances.len() > clean.instances.len());
+    }
+
+    #[test]
+    fn screenshot_preview_is_bound_to_the_original_notice_and_commits_atomically() {
+        use crate::clipboard::PngClipboardError;
+        use crate::screenshot::{CaptureError, SoftwareFrame};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let capture = |rgb| SoftwareFrame::new(&[rgb], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        let notify = |desktop: &mut Desktop| {
+            let key = desktop.ui.clipboard.capture_key().unwrap();
+            desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(key));
+            desktop.notices[0].id
+        };
+        desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00aabbcc), (1, 1)).unwrap();
+        let first = notify(&mut desktop);
+        let png = desktop.screenshot_png_for_notice(first).unwrap().to_vec();
+        assert_eq!(desktop.screenshot_preview_for_notice(first).unwrap().pixels(), &[0x00aabbcc]);
+
+        desktop.ui.clipboard.set_text("keep").unwrap();
+        assert_eq!(desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00123456), (0, 1)),
+            Err(PngClipboardError::Preview(CaptureError::Empty)));
+        assert_eq!(desktop.screenshot_png_for_notice(first), Some(png.as_slice()));
+        assert_eq!(desktop.screenshot_preview_for_notice(first).unwrap().pixels(), &[0x00aabbcc]);
+
+        desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00123456), (2, 2)).unwrap();
+        let second = notify(&mut desktop);
+        assert!(desktop.screenshot_preview_for_notice(first).is_none());
+        assert_eq!(desktop.screenshot_preview_for_notice(second).unwrap().pixels(), &[0x00123456]);
+        desktop.notices.retain(|notice| notice.id != second);
+        assert!(desktop.screenshot_preview_for_notice(second).is_none());
+
+        desktop.ui.clipboard.set_capture_png(&capture(0x00010203)).unwrap();
+        let ordinary = notify(&mut desktop);
+        assert!(desktop.screenshot_preview_for_notice(ordinary).is_none());
+        assert!(desktop.screenshot_png_for_notice(ordinary).is_some());
+        desktop.ui.clipboard.clear_png();
+        assert!(desktop.screenshot_png_for_notice(ordinary).is_none());
+        assert!(desktop.screenshot_preview_for_notice(ordinary).is_none());
+        assert_eq!(desktop.ui.clipboard.text(), "keep");
+    }
+
+    #[test]
+    fn screenshot_open_is_private_opt_in_one_shot_and_rechecked() {
+        use crate::screenshot::SoftwareFrame;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let crop = SoftwareFrame::new(&[0xff352914], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        desktop.ui.clipboard.set_capture_png_with_preview(&crop, (1, 1)).unwrap();
+        let key = desktop.ui.clipboard.capture_key().unwrap();
+        desktop.notify(Notice::new("Capture", "PNG", Status::Success).with_capture(key));
+        let id = desktop.notices[0].id;
+        desktop.pending_screenshot_open = Some(id);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        desktop.enable_screenshot_notice_open(true);
+        desktop.pending_screenshot_open = Some(id);
+        assert_eq!(desktop.take_screenshot_notice_open(), Some(id));
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        assert!(desktop.take_screenshot_notice_save().is_none());
+        desktop.pending_screenshot_open = Some(id);
+        desktop.enable_screenshot_notice_open(false);
+        desktop.enable_screenshot_notice_open(true);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        desktop.pending_screenshot_open = Some(id);
+        desktop.ui.clipboard.clear_png();
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
     }
 
     #[test]

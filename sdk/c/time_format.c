@@ -37,6 +37,36 @@ static int field(struct writer *w, int value, int lo, int hi, unsigned digits, c
     return value < lo || value > hi ? EINVAL : number(w, (unsigned)value, digits, pad);
 }
 
+/* tm_wday uses Sunday=0, tm_yday January 1=0. */
+static int locale_week(struct writer *w, const struct tm *d, int monday_first) {
+    if ((unsigned)d->tm_wday > 6 || (unsigned)d->tm_yday > 365) return EINVAL;
+    const int day = monday_first ? (d->tm_wday + 6) % 7 : d->tm_wday;
+    return number(w, (unsigned)((d->tm_yday + 7 - day) / 7), 2, '0');
+}
+
+static int days_in_year(int year) {
+    return 365 + (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+}
+
+static int iso_week(struct writer *w, const struct tm *d, char directive) {
+    if (d->tm_year < -900 || d->tm_year > 8099) return EOVERFLOW;
+    int year = d->tm_year + 1900;
+    const int days = days_in_year(year);
+    if ((unsigned)d->tm_wday > 6 || d->tm_yday < 0 || d->tm_yday >= days) return EINVAL;
+    /* The Thursday of the same Monday-based week determines its ISO year. */
+    int thursday = d->tm_yday + 3 - (d->tm_wday + 6) % 7;
+    if (thursday < 0) {
+        thursday += days_in_year(--year);
+    } else if (thursday >= days) {
+        thursday -= days;
+        ++year;
+    }
+    if (year < 1000 || year > 9999) return EOVERFLOW;
+    if (directive == 'V') return number(w, (unsigned)(thursday / 7 + 1), 2, '0');
+    return number(w, (unsigned)(directive == 'g' ? year % 100 : year),
+        directive == 'g' ? 2 : 4, '0');
+}
+
 static int format_date(struct writer *w, const char *format, const struct tm *date);
 
 static int directive(struct writer *w, char ch, const struct tm *d) {
@@ -51,9 +81,12 @@ static int directive(struct writer *w, char ch, const struct tm *d) {
     case 'n': return append(w, "\n", 1);
     case 't': return append(w, "\t", 1);
     case 'F': return format_date(w, "%Y-%m-%d", d);
-    case 'D': return format_date(w, "%m/%d/%y", d);
+    /* Fixed C locale; this SDK has no configurable LC_TIME or TZ. */
+    case 'c': return format_date(w, "%a %b %e %T %Y", d);
+    case 'D': case 'x': return format_date(w, "%m/%d/%y", d);
+    case 'r': return format_date(w, "%I:%M:%S %p", d);
     case 'R': return format_date(w, "%H:%M", d);
-    case 'T': return format_date(w, "%H:%M:%S", d);
+    case 'T': case 'X': return format_date(w, "%H:%M:%S", d);
     case 'a': case 'A':
         return (unsigned)d->tm_wday > 6 ? EINVAL : word(w, weekdays[d->tm_wday], ch == 'a');
     case 'b': case 'h': case 'B':
@@ -71,6 +104,8 @@ static int directive(struct writer *w, char ch, const struct tm *d) {
     case 'u':
         return (unsigned)d->tm_wday > 6 ? EINVAL :
             number(w, d->tm_wday == 0 ? 7u : (unsigned)d->tm_wday, 1, '0');
+    case 'U': case 'W': return locale_week(w, d, ch == 'W');
+    case 'V': case 'G': case 'g': return iso_week(w, d, ch);
     case 'w': return field(w, d->tm_wday, 0, 6, 1, '0');
     case 'H': return field(w, d->tm_hour, 0, 23, 2, '0');
     case 'M': return field(w, d->tm_min, 0, 59, 2, '0');

@@ -386,3 +386,28 @@ PNG в память; 861×660 отклонено по пределу, треть
 `--save-verifier` и `--save-disk`.
 
 ![Кнопка «Сохранить» только у текущего снимка, фрагмент кадра QEMU](media/qemu-screenshot-notice-save.webp)
+
+Для будущего «Открыть» предусмотрен отдельный преобразователь
+`CapturePreview`: он готовит небольшой XRGB-кадр из исходного захвата
+самого сервиса. Лимит 512×288, исходные данные и буфер обмена не меняются.
+Кнопка пока не выводится, подключение просмотра и выбор его состояния
+остаются отдельным шагом.
+
+The screenshot preview reader also has a standalone software panel
+renderer. It can stage a centered, bounded thumbnail with a fixed
+header/close region in a caller-owned pixel buffer without touching
+storage or clipboard contents. The renderer alone does not add a live
+viewer or accept input; the host must still resolve the exact notice,
+present its overlay, and own input suppression and restoration.
+
+В сборке с `screenshot-notice-open-pilot` кнопка «Открыть» доступна
+в Software/GOP только для уведомления с актуальным снимком. Она открывает
+ограниченный предпросмотр, не сохраняя файл и не меняя буфер. Escape или
+кнопка закрытия возвращают ранее видимую область. Ввод в скрытые за панелью
+приложения при открытом предпросмотре не передаётся.
+
+![Предпросмотр снимка, открытый из уведомления в QEMU Software/GOP](media/qemu-screenshot-notice-viewer.webp)
+
+Сценарий `scripts/qemu-screenshot-dnd.py --assert-preview` проверяет
+исходные пиксели снимка, закрытие клавишей и кнопкой, а также возврат
+исходных пикселей заднего буфера без повторного копирования.
