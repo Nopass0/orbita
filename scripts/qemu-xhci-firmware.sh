@@ -17,10 +17,10 @@ sha256sum "${sources[@]}" >"$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 run() (
-  local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf=""
+  local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf="" disk=() fw=()
   local d="$out/$mode"
   case "$mode" in
-    present|relocated|default)
+    present|relocated|default|high-window)
       local slot=07
       [[ "$mode" == relocated ]] && slot=09
       devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot" -device usb-kbd,bus=probe_xhci.0)
@@ -37,7 +37,16 @@ run() (
   mkdir -p "$d/esp/EFI/BOOT"
   cp "$image" "$d/esp/EFI/BOOT/BOOTX64.EFI"
   cp "$vars" "$d/vars.fd"
-  "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 "${devices[@]}" \
+  if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 ]]; then
+    # The normal kernel installs its own CR3 when the disposable volume starts.
+    truncate -s 16M "$d/scratch.img"
+    disk=(-drive "file=$d/scratch.img,format=raw,if=none,id=orbitadisk"
+          -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0)
+    if [[ "$mode" == present || "$mode" == relocated ]]; then
+      fw=(-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0)
+    fi
+  fi
+  "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 "${devices[@]}" "${disk[@]}" "${fw[@]}" \
     -drive "if=pflash,format=raw,readonly=on,file=$code" \
     -drive "if=pflash,format=raw,file=$d/vars.fd" \
     -drive "format=raw,file=fat:rw:$d/esp" -display none -monitor none \
@@ -49,7 +58,7 @@ run() (
     grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
     sleep .25
   done
-  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" <<'PY'
+  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" "${ORBITA_XHCI_TABLE_AUDIT:-0}" "$mode" <<'PY'
 from pathlib import Path
 import re
 from sys import argv
@@ -71,6 +80,20 @@ assert [line for line in log.splitlines() if "xhci post-firmware:" in line] == (
 markers = ([probe] if probe else []) + ["Orbita OS: boot services exited"]
 if handoff:
     markers.append(handoff)
+audit = [line for line in log.splitlines() if "xhci page-root audit:" in line]
+if argv[5] == "1" and handoff:
+    if argv[6] == "high-window":
+        expected_audit = "xhci page-root audit: refused window shape"
+    else:
+        expected_audit = (
+            f"xhci page-root audit: bdf={argv[4]} bytes=16384 selector=0 "
+            "writable=[true, true] xd=[false, false] (table-only)"
+        )
+    assert audit == [expected_audit], audit
+    assert log.index("paging: cr3 switched") < log.index(expected_audit), log[-4000:]
+    markers.append(expected_audit)
+else:
+    assert not audit, audit
 markers.append("gui first frame (software)")
 assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
 assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
@@ -80,6 +103,9 @@ PY
 )
 run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 run relocated 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 ]]; then
+  run high-window 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+fi
 run absent 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 run foreign 'xhci firmware probe: no QEMU xHCI controller' "$efi"
 if [[ -n "$default_efi" ]]; then
