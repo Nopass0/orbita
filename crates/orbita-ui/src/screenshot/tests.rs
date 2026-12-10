@@ -60,3 +60,25 @@ fn png_roundtrip_keeps_colors_across_deflate_blocks() {
     assert_eq!(info.color_type, ::png::ColorType::Rgb);
     assert_eq!(&buf[..info.buffer_size()], crop.rgb());
 }
+
+#[test]
+fn capture_bounds_match_the_crop_for_reverse_drag_and_clipping() {
+    use super::CaptureBounds;
+
+    let pixels = [0x00123456; 24];
+    let frame = SoftwareFrame::new(&pixels, 6, 4, 6).unwrap();
+    let corners = ((4.6, 2.1), (-2.0, 0.2));
+    let bounds = CaptureBounds::between(corners.0, corners.1, 1.5, (6, 4)).unwrap();
+    assert_eq!(bounds, CaptureBounds { left: 0, top: 0, right: 6, bottom: 4 });
+    let image = frame.capture(corners.0, corners.1, 1.5).unwrap();
+    assert_eq!(image.rgb().len(), 72);
+    assert_eq!((image.width(), image.height()), (bounds.right - bounds.left, bounds.bottom - bounds.top));
+}
+
+#[test]
+fn capture_bounds_reject_areas_that_cannot_fit_in_the_crop_budget() {
+    use super::CaptureBounds;
+
+    assert_eq!(CaptureBounds::between((0.0, 0.0), (3000.0, 3000.0), 1.0, (3000, 3000)), Err(CaptureError::TooLarge));
+    assert_eq!(CaptureBounds::between((0.0, 0.0), (1.0, 1.0), -1.0, (2, 2)), Err(CaptureError::Coordinates));
+}
