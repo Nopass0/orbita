@@ -71,4 +71,21 @@ static int calendar_text_probe(void) {
     return gmtime_r(&leap, &value) && asctime(&value) == slot
         && !strcmp(slot, "Tue Feb 29 00:00:00 2000\n") && errno == EDOM;
 }
+static int calendar_format_probe(void) {
+    time_t stamp = INT64_C(951782400);
+    struct tm value;
+    char result[48];
+    memset(result, '@', sizeof result);
+    const char *fmt = "%F %T %a %j %%";
+    const char expected[] = "2000-02-29 00:00:00 Tue 060 %";
+    const size_t capacity = sizeof expected;
+    errno = EDOM;
+    if (!gmtime_r(&stamp, &value) || strftime(result + 1, capacity, fmt, &value) != capacity - 1 ||
+        strcmp(result + 1, expected) || result[0] != '@' || result[capacity + 1] != '@' || errno != EDOM)
+        return 0;
+    if (strftime(result + 1, capacity - 1, fmt, &value) || errno != ERANGE ||
+        strcmp(result + 1, expected) || result[capacity + 1] != '@') return 0;
+    return !strftime(result + 1, 47, "no zone %Z", &value) && errno == EINVAL &&
+           !strcmp(result + 1, expected);
+}
 #endif
