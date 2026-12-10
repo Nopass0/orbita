@@ -1,4 +1,4 @@
-//! Opt-in Software/GOP selection preview. No output goes to files or clipboard.
+//! Opt-in Software/GOP selection preview with a separate file pilot.
 
 use orbita_std::println;
 use orbita_ui::input::FrameInput;
@@ -16,6 +16,12 @@ pub(super) struct GopSelection {
 }
 
 impl GopSelection {
+    /// Consume the completed crop once. Modal cancellation never queues an export.
+    #[cfg(all(feature = "screenshot-file-pilot", not(feature = "live-usb")))]
+    pub(super) fn take_capture(&mut self) -> Option<RegionImage> {
+        self.last_capture.take()
+    }
+
     // Returns true when the modal path owns this frame. At activation the
     // callback builds one clean scene without the desktop cursor. Later
     // updates restore both old overlays before drawing either new overlay.

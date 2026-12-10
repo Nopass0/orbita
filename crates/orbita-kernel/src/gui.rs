@@ -717,6 +717,15 @@ pub(crate) fn run(
                 present_gop(fb, scene, clean_input.width, &damage);
             },
         ) {
+            #[cfg(all(feature = "screenshot-file-pilot", not(feature = "live-usb")))]
+            if let Some(crop) = screenshot.take_capture() {
+                // SAFETY: KernelRefs designates the single-threaded desktop's
+                // live RAM volume. No callback borrows that volume here.
+                match orbita_ui::screenshot::export::save_region(unsafe { &mut *k.fs }, &crop) {
+                    Ok(path) => println!("Orbita OS: screenshot pilot saved to RAM: {path}"),
+                    Err(error) => println!("Orbita OS: screenshot pilot could not save: {error:?}"),
+                }
+            }
             continue;
         }
         input.fps = fps;
