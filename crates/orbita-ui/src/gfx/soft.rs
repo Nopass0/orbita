@@ -780,13 +780,19 @@ impl SoftRenderer {
         let mut cur = core::mem::take(&mut self.scratch);
         cur.clear();
         cur.reserve(frame.instances.len());
+        let mut previews = frame.previews.iter().peekable();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
                 if i >= s && i < e {
                     continue;
                 }
             }
-            let h = inst_hash(inst, &frame.segments);
+            let mut h = inst_hash(inst, &frame.segments);
+            if previews.peek().is_some_and(|photo| photo.position == i) {
+                let photo = previews.next().unwrap();
+                h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64)
+                    .wrapping_mul(0x0100_0000_01b3);
+            }
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
             e.0 += 1;
         }
@@ -837,11 +843,18 @@ impl SoftRenderer {
                     target[row + x0 as usize..row + x1 as usize].fill(clear);
                 }
             }
+            let mut previews = frame.previews.iter().peekable();
             for (i, inst) in frame.instances.iter().enumerate() {
                 if let Some((s, e)) = cached_batch {
                     if i >= s && i < e {
                         continue;
                     }
+                }
+                if previews.peek().is_some_and(|photo| photo.position == i) {
+                    let photo = previews.next().unwrap();
+                    photo.image.blit_rounded_preview(target, (self.width as usize, self.height as usize, stride),
+                        photo.card, [x0 as i32, y0 as i32, x1 as i32, y1 as i32], photo.radius);
+                    continue;
                 }
                 let b = inst_bounds(inst).intersect(d);
                 if b.is_empty() {
@@ -1623,8 +1636,11 @@ fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
 fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize, scratch: &mut Vec<f32>) {
     let x0 = area.x as i32;
     let y0 = area.y as i32;
-    let w = area.w as i32;
-    let h = area.h as i32;
+    // Quantize the two endpoints as draw_sampled does. Truncating the
+    // extent independently can drop a last row or column on a full
+    // draw that reappears when a dirty rectangle moves the origin.
+    let w = area.right() as i32 - x0;
+    let h = area.bottom() as i32 - y0;
     if w <= 0 || h <= 0 {
         return;
     }
@@ -1696,6 +1712,60 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn same_settings_primitives_cover_partial_regions_like_full_draw() {
+        use crate::input::FrameInput;
+        use crate::{apps::AppKind, shell::Desktop};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        desktop.open(AppKind::Settings, Some("appearance"));
+        desktop.frame(&FrameInput {
+            time: 1.5, width: 1920, height: 1080, scale: 1.0, ..Default::default()
+        });
+        let w = 1920usize;
+        let h = 1080usize;
+        let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let frame = desktop.ui.p.frame();
+        let atlas = &desktop.ui.p.fonts.atlas;
+        let backdrop = |x: f32, y: f32| {
+            Px::premul([(x % 13.0) / 13.0, (y % 19.0) / 19.0, 0.5, 1.0])
+        };
+        let seed = vec![0xff34_5678; w * h];
+        let mut full = seed.clone();
+        let mut cropped = seed;
+        let mut stroke = Vec::new();
+        let mut samples = 0usize;
+        for (index, inst) in frame.instances.iter().enumerate() {
+            let bounds = inst_bounds(inst).intersect(&whole);
+            if bounds.is_empty() {
+                continue;
+            }
+            // Integer edges like the renderer's damage output; these slices
+            // cross dock and panel edges without changing the primitive.
+            for damage in [
+                Rect::new(1026.0, 1016.0, 78.0, 28.0),
+                Rect::new(882.0, 980.0, 360.0, 58.0),
+                Rect::new(580.0, 245.0, 308.0, 175.0),
+            ] {
+                let cut = bounds.intersect(&damage);
+                if cut.is_empty() { continue; }
+                full.fill(0xff34_5678);
+                cropped.fill(0xff34_5678);
+                draw_instance(inst, &frame.segments, atlas, bounds, &mut full, w, &backdrop, &mut stroke);
+                draw_instance(inst, &frame.segments, atlas, cut, &mut cropped, w, &backdrop, &mut stroke);
+                let x = damage.x as usize..damage.right() as usize;
+                for y in damage.y as usize..damage.bottom() as usize {
+                    let strip = y * w + x.start..y * w + x.end;
+                    if let Some(at) = full[strip.clone()].iter().zip(&cropped[strip]).position(|(a, b)| a != b) {
+                        panic!("instance {index} kind={} differs at ({}, {y}); bounds={bounds:?}, damage={damage:?}, cut={cut:?}", inst.params[0], x.start + at);
+                    }
+                }
+                samples += 1;
+            }
+        }
+        assert!(samples >= 20, "Settings fixture must exercise several real primitives");
+    }
 
     #[test]
     fn static_cache_observer_reports_only_rebuilds_without_changing_pixels() {
@@ -1789,6 +1859,39 @@ mod tests {
             renderer.render(painter.frame(), &painter.fonts.atlas, &mut output, 16);
             assert!(output.iter().chain(&renderer.blur).all(|pixel| *pixel == expected));
         }
+    }
+
+    #[test]
+    fn wallpaper_preview_follows_draw_order_and_updates_identical_bounds() {
+        use crate::{Color, gfx::{Painter, Paint}, shell::{Wallpaper, wallpaper::PreviewCache}};
+        let mut p = Painter::new();
+        let mut cache = PreviewCache::default();
+        let mut soft = SoftRenderer::new(80, 64);
+        let mut pixels = alloc::vec![0; 80 * 64];
+        let mut original = 0;
+        for (round, wallpaper) in [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::Rainforest].into_iter().enumerate() {
+            p.begin_frame(80, 64, 1.0, Color::BLACK);
+            p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 10.0, Color::BLACK, wallpaper, &mut cache);
+            p.rect(Rect::new(34.0, 8.0, 12.0, 12.0), 0.0, Paint::Solid(Color::WHITE));
+            p.end_frame();
+            assert_eq!(p.frame().previews.len(), 1);
+            let damage = soft.render(p.frame(), &p.fonts.atlas, &mut pixels, 80);
+            assert_eq!(pixels[6 * 80 + 6], 0xff00_0000, "rounded corner is clear");
+            assert_eq!(pixels[12 * 80 + 40], 0xffff_ffff, "later rectangle stays above photo");
+            if round == 0 { original = pixels[31 * 80 + 38]; }
+            if round > 0 { assert_ne!(pixels[31 * 80 + 38], original); }
+            assert_eq!(damage.is_empty(), round == 2);
+        }
+
+        p.begin_frame(80, 64, 1.0, Color::BLACK);
+        p.push_opacity(0.5);
+        p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 10.0, Color::WHITE, Wallpaper::Alpine, &mut cache);
+        p.pop_opacity();
+        p.end_frame();
+        assert!(p.frame().previews.is_empty());
+        assert_eq!(p.frame().instances.len(), 1, "other backends and fading use the fallback");
+        assert!(!soft.render(p.frame(), &p.fonts.atlas, &mut pixels, 80).is_empty());
+        assert_eq!(pixels[31 * 80 + 38], 0xff80_8080);
     }
 
     #[test]

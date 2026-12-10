@@ -117,3 +117,20 @@ fn first_save_chooses_an_unused_unnamed_path() {
     assert_eq!(sys.read_file(&path1).unwrap(), b"one");
     assert_eq!(sys.read_file(&path2).unwrap(), b"two");
 }
+
+#[test]
+fn window_switch_chords_do_not_edit_the_document() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut editor = EditorApp::new(None, &mut sys);
+    editor.insert("text");
+    for mods in [
+        Modifiers { alt: true, ..Default::default() },
+        Modifiers { ctrl: true, ..Default::default() },
+    ] {
+        frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, mods)], "");
+        assert_eq!(editor.lines.join("\n"), "text");
+    }
+    frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, Modifiers::default())], "");
+    assert_eq!(editor.lines.join("\n"), "text    ");
+}

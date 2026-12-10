@@ -76,3 +76,42 @@ QEMU q35, x86-64 UEFI, программный GOP 1920 × 1080. Все четы�
 функциональный прогон, не сравнение производительности с прошлой версией.
 
 ![Пиксельный замок после выбора мышью в Настройках](media/qemu-wallpaper-catalog-settings.webp)
+
+### Ресурсы миниатюр
+
+Четыре встроенные PNG имеют независимые непрозрачные миниатюры 96×60
+в `assets/wallpapers/previews/`. Они кадрированы по центру без
+растяжения; для пиксельного замка сохранён резкий край. Команда
+`python3 scripts/make-wallpaper-previews.py --check` проверяет совпадение
+с результатом генератора Pillow без записи. Выбор миниатюры не требует
+декодировать весь фон: ресурс можно получить отдельно. Отрисовка
+этих миниатюр на панели «Оформление» ещё не подключена.
+Внутренний `PreviewCache` декодирует каждую из четырёх картинок не более
+одного раза; общая память самих декодированных пикселей не превышает
+90 КиБ (четыре поверхности 96×60 BGRA). Повторный запрос возвращает тот
+же объект и не меняет полноразмерный фон. Это гарантия проверенного
+кэша, а не замер скорости открытия «Настроек».
+
+Пробная операция BGRA рисует только видимую часть миниатюры в области
+перерисовки. Две непересекающиеся области дают те же пиксели, что и
+полное масштабирование; соседние пиксели и дополнение строки не
+трогаются. Временная поверхность не выделяется. Операция пока не
+включена в UI: порядок слоёв и скруглённое отсечение проверяются позже
+отдельно от формирования кэша.
+
+### Selected picture preview
+
+On the software renderer, Appearance can show the selected photo beside
+the existing selector when the window has enough space. A fixed, embedded
+96 × 60 thumbnail is decoded on demand and cached per Settings window;
+this does not decode or replace the full wallpaper. The preview draws in
+normal UI order and damage tracking invalidates it when the selected image
+changes. Backends without the preview path, or clipped/fading cards, use
+the existing rounded-rectangle drawing path instead.
+
+The reference QEMU/GOP guest was captured at 1920 × 1080 after selecting
+Alpine with the mouse. `scripts/check-wallpaper-preview.py` compared the
+thumbnail interior with an independent decoder before and after the
+selection; this is an appearance test, not a benchmark.
+
+![Selected wallpaper preview in Orbita Settings under QEMU](media/qemu-wallpaper-selected-preview.webp)

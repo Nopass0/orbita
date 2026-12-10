@@ -12,17 +12,23 @@ fi
 "$cc" "${string_flags[@]}" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
   -Dmemcpy=orb_test_memcpy -Dmemccpy=orb_test_memccpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
   -Dmemset_explicit=orb_test_memset_explicit -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen -Dstrnlen=orb_test_strnlen \
-  -Dmemchr=orb_test_memchr -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
+  -Dmemchr=orb_test_memchr -Dmemrchr=orb_test_memrchr -Dstrchrnul=orb_test_strchrnul -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
   -Dstrcasecmp=orb_test_strcasecmp -Dstrncasecmp=orb_test_strncasecmp \
   -Dstpcpy=orb_test_stpcpy -Dstpncpy=orb_test_stpncpy \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
+  -Dmemmem=orb_test_memmem -Dstrcasestr=orb_test_strcasestr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
   -Dstrlcpy=orb_test_strlcpy -Dstrlcat=orb_test_strlcat \
   -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r -Dstrsep=orb_test_strsep \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/byte-search-host.c" "$out/string.o" -o "$out/check-byte-search"
+"$out/check-byte-search"
+
 
 
 "$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
@@ -85,6 +91,7 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
 "$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
   -DORBITA_HEAP_HOST_TEST -Dmalloc=orb_test_malloc -Dcalloc=orb_test_calloc \
   -Dfree=orb_test_free -Daligned_alloc=orb_test_aligned_alloc -Drealloc=orb_test_realloc \
+  -Dreallocarray=orb_test_reallocarray -Dposix_memalign=orb_test_posix_memalign \
   -Dstrerror=orb_test_strerror "$root/sdk/c/heap.c" "$root/sdk/c/errno.c" \
   "$root/tests/ports/heap-host.c" -o "$out/heap"
 "$out/heap"
@@ -165,9 +172,13 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
   -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime -Dtimegm=orb_host_timegm \
+  -Dasctime=orb_host_asctime -Dasctime_r=orb_host_asctime_r \
   -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dstrftime=orb_host_strftime \
+  -c "$root/sdk/c/time_format.c" -o "$out/time-format.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
-  "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
+  "$root/tests/ports/time-host.c" "$out/time-utc.o" "$out/time-format.o" -o "$out/check-time"
 "$out/check-time"
 
 # Compare owned C strings without interposing on the host allocator.

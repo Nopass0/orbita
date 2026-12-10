@@ -1,5 +1,7 @@
 mod postcard_probe;
 mod replace_probe;
+mod smallvec_probe;
+mod unicode_probe;
 mod write_probe;
 
 use std::collections::HashMap;
@@ -41,6 +43,8 @@ fn main() -> io::Result<()> {
     for _ in 0..300 { assert_eq!(vec![37; 4096][4095], 37); }
     println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
     postcard_probe::verify();
+    unicode_probe::verify();
+    smallvec_probe::verify()?;
     replace_probe::verify()?;
     write_probe::verify()?;
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());

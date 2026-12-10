@@ -100,6 +100,16 @@ pub struct Batch {
     pub cache_key: u32,
 }
 
+/// Ordered dynamic preview and its WebGPU-compatible fallback instance.
+#[derive(Clone, Debug)]
+pub(crate) struct PreviewDraw {
+    pub(crate) position: usize,
+    pub(crate) image: alloc::sync::Arc<bitmap::BitmapWallpaper>,
+    pub(crate) identity: usize,
+    pub(crate) card: [i32; 4],
+    pub(crate) radius: u16,
+}
+
 /// Готовый кадр.
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
@@ -111,6 +121,7 @@ pub struct Frame {
     pub clear: [f32; 4],
     /// Bitmap for the first static wallpaper batch; shared without pixel copies.
     pub bitmap_background: Option<alloc::sync::Arc<bitmap::BitmapWallpaper>>,
+    pub(crate) previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
     pub instances: alloc::vec::Vec<Instance>,
     /// Разбиение инстансов на пакеты.
@@ -132,6 +143,7 @@ impl Frame {
         self.clear = clear;
         self.bitmap_background = None;
         self.instances.clear();
+        self.previews.clear();
         self.batches.clear();
         self.segments.clear();
     }

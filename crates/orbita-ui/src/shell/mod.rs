@@ -241,8 +241,11 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
-    /// An optional trusted boot candidate, never part of persisted settings.
-    pub session_keyboard_layout: Option<crate::input::session_layout::SessionLayout>,
+    /// Verified custom choices for this boot only; separate from saved settings.
+    pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
+    /// Whether the trusted host supplies explicit selection persistence.
+    pub installed_layout_persistence: bool,
+    wanted_installed_preference: Option<orbita_abi::keyboard_layout::preference::InstalledPreference>,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -274,6 +277,14 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Consume the exact selection captured by an explicit Save menu action.
+    /// Ordinary selection changes and the keyboard shortcut do not queue it.
+    pub fn take_installed_preference(&mut self)
+        -> Option<orbita_abi::keyboard_layout::preference::InstalledPreference>
+    {
+        self.wanted_installed_preference.take()
+    }
+
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
         let icons = alloc::vec![
@@ -288,7 +299,9 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
-            session_keyboard_layout: None,
+            session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
+            installed_layout_persistence: false,
+            wanted_installed_preference: None,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),

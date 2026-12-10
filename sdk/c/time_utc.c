@@ -112,3 +112,48 @@ time_t timegm(struct tm *value) {
        and leaves all input fields alone if the result is out of range. */
     return gmtime_r(&stamp, value) ? stamp : (time_t)-1;
 }
+
+
+/* Legacy calendar formatting is independent of clock, locale and allocation. */
+static void decimal_pair(char *out, int value) {
+    out[0] = (char)('0' + value / 10);
+    out[1] = (char)('0' + value % 10);
+}
+
+char *asctime_r(const struct tm *value, char *out) {
+    static const char weekdays[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char months[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+    if (!value || !out || (unsigned)value->tm_wday > 6 || (unsigned)value->tm_mon > 11
+        || value->tm_mday < 1 || value->tm_mday > 31 || (unsigned)value->tm_hour > 23
+        || (unsigned)value->tm_min > 59 || (unsigned)value->tm_sec > 60) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (value->tm_year < 1000 - 1900 || value->tm_year > 9999 - 1900) {
+        errno = EOVERFLOW;
+        return NULL;
+    }
+
+    int year = value->tm_year + 1900;
+    char record[] = "Sun Jan  1 00:00:00 1970\n";
+    for (size_t i = 0; i < 3; ++i) {
+        record[i] = weekdays[value->tm_wday][i];
+        record[4 + i] = months[value->tm_mon][i];
+    }
+    decimal_pair(record + 8, value->tm_mday);
+    if (value->tm_mday < 10) record[8] = ' ';
+    decimal_pair(record + 11, value->tm_hour);
+    decimal_pair(record + 14, value->tm_min);
+    decimal_pair(record + 17, value->tm_sec);
+    decimal_pair(record + 20, year / 100);
+    decimal_pair(record + 22, year % 100);
+    for (size_t i = 0; i < sizeof record; ++i) out[i] = record[i];
+    return out;
+}
+
+char *asctime(const struct tm *value) {
+    static char out[26];
+    return asctime_r(value, out);
+}
