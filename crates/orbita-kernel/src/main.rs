@@ -44,7 +44,7 @@ mod appearance;
 mod boot;
 mod console;
 mod config;
-#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
 mod keyboard_candidate;
 #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
 mod keyboard_installed;
@@ -683,17 +683,33 @@ fn kernel_main(
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
     }
-    #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
-    let mut session_layout = None;
-    #[cfg(not(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"))))]
-    let session_layout = None;
+    use orbita_ui::input::session_layouts::SessionLayouts;
+    #[cfg(all(any(feature = "keyboard-candidate-probe", feature = "keyboard-installed-menu"), not(feature = "live-usb")))]
+    let mut session_layout = SessionLayouts::default();
+    #[cfg(not(all(any(feature = "keyboard-candidate-probe", feature = "keyboard-installed-menu"), not(feature = "live-usb"))))]
+    let session_layout = SessionLayouts::default();
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
-            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
-            { session_layout = keyboard_candidate::probe(&diskfs, &mut disk); }
+            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
+            if let Some(candidate) = keyboard_candidate::probe(&diskfs, &mut disk) {
+                session_layout = SessionLayouts::from_candidate(candidate);
+            }
             #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
-            keyboard_installed::probe(&diskfs, &mut disk);
+            {
+                let verified = keyboard_installed::probe(&diskfs, &mut disk);
+                #[cfg(feature = "keyboard-installed-menu")]
+                if let Some(mut verified) = verified.filter(|set| !set.entries().is_empty()) {
+                    // Discard the on-disk requested selection: this pilot
+                    // exposes choices, never silently changes boot input.
+                    verified.use_builtin();
+                    #[cfg(feature = "keyboard-installed-persist")]
+                    keyboard_installed::restore_choice(&diskfs, &mut disk, &mut verified);
+                    session_layout = verified;
+                }
+                #[cfg(not(feature = "keyboard-installed-menu"))]
+                let _ = verified;
+            }
 
             // Load the REAL configuration from disk and apply it live.
             let conf_text = String::from_utf8(

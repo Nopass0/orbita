@@ -38,6 +38,10 @@ GUEST_MARKERS = (
     "c-sdk string: reverse bytes and terminator fallback",
     "c-sdk string: bounded binary and ASCII subsequences",
     "c-sdk heap: checked arrays and aligned output",
+    "c-sdk time: bounded calendar text",
+    "c-sdk time: bounded strftime subset",
+    "c-sdk time: calendar week boundaries",
+    "c-sdk time: fixed C locale formats",
     "c-sdk inttypes: greatest-width conversion and arithmetic",
     "c-sdk ctype: C locale bytes and case",
     "c-sdk file errno: missing, short buffer and exact bytes",
@@ -73,6 +77,10 @@ CPP_MARKERS = (
     "cpp-sdk string: reverse bytes and terminator fallback",
     "cpp-sdk string: bounded binary and ASCII subsequences",
     "cpp-sdk heap: checked arrays and aligned output",
+    "cpp-sdk time: bounded calendar text",
+    "cpp-sdk time: bounded strftime subset",
+    "cpp-sdk time: calendar week boundaries",
+    "cpp-sdk time: fixed C locale formats",
     "cpp-sdk inttypes: greatest-width conversion and arithmetic",
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
@@ -94,7 +102,7 @@ def check_package(package, name=b"c-hello"):
     elf_offset = PACKAGE.size + manifest_len
     require(elf_offset + elf_len == len(package), "incorrect ORBEXEC length")
     manifest = package[PACKAGE.size:elf_offset].splitlines()
-    for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0"):
+    for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0", b"requires=ring3"):
         require(manifest.count(line) == 1, f"incorrect manifest field: {line!r}")
     elf = package[elf_offset:]
     ident, kind, machine, _, entry, phoff, _, _, _, entsize, count, *_ = EXEC_HEADER.unpack_from(elf)

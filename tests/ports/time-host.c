@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 struct orb_c_tm {
@@ -12,6 +13,9 @@ struct orb_c_tm *orb_host_gmtime_r(const int64_t *timestamp, struct orb_c_tm *ou
 struct orb_c_tm *orb_host_gmtime(const int64_t *timestamp);
 double orb_host_difftime(int64_t later, int64_t earlier);
 int64_t orb_host_timegm(struct orb_c_tm *stamp);
+char *orb_host_asctime_r(const struct orb_c_tm *stamp, char *out);
+char *orb_host_asctime(const struct orb_c_tm *stamp);
+size_t orb_host_strftime(char *out, size_t cap, const char *fmt, const struct orb_c_tm *stamp);
 
 int *orb_errno_location(void) { return &errno; }
 
@@ -61,7 +65,138 @@ static int bounded_random(uint64_t *state, unsigned span) {
     return (int)((*state >> 33) % span) - (int)(span / 2);
 }
 
+static int compare_asctime(void) {
+    int years[] = {1000, 1900, 1970, 2000, 9999};
+    for (unsigned y = 0; y < sizeof years / sizeof *years; ++y) {
+        for (int month = 0; month < 12; ++month) {
+            for (int day = 1; day <= 31; ++day) {
+                const int weekday = (month + day) % 7;
+                struct orb_c_tm v = {.tm_year = years[y] - 1900, .tm_mon = month,
+                    .tm_mday = day, .tm_wday = weekday, .tm_hour = 23, .tm_min = 59, .tm_sec = 60};
+                struct tm host = {.tm_year = v.tm_year, .tm_mon = month,
+                    .tm_mday = day, .tm_wday = weekday, .tm_hour = 23, .tm_min = 59, .tm_sec = 60};
+                char expected[26], guarded[28];
+                memset(guarded, '@', sizeof guarded);
+                if (!asctime_r(&host, expected)) return 0;
+                errno = EDOM;
+                if (orb_host_asctime_r(&v, guarded + 1) != guarded + 1 || errno != EDOM
+                    || memcmp(guarded + 1, expected, sizeof expected)
+                    || guarded[0] != '@' || guarded[27] != '@') return 0;
+            }
+        }
+    }
+    struct orb_c_tm t = {.tm_year = 70, .tm_mon = 0, .tm_mday = 1, .tm_wday = 4};
+    char memory[26];
+    memset(memory, 'q', sizeof memory);
+    char *slot = orb_host_asctime(&t);
+    if (!slot || strcmp(slot, "Thu Jan  1 00:00:00 1970\n")) return 0;
+    t.tm_year = INT_MAX;
+    if (orb_host_asctime(&t) || errno != EOVERFLOW || strcmp(slot, "Thu Jan  1 00:00:00 1970\n")
+        || orb_host_asctime_r(&t, memory) || errno != EOVERFLOW) return 0;
+    t.tm_year = INT_MIN;
+    if (orb_host_asctime_r(&t, memory) || errno != EOVERFLOW) return 0;
+    t.tm_year = 70;
+    t.tm_wday = -1;
+    if (orb_host_asctime_r(&t, memory) || errno != EINVAL
+        || orb_host_asctime_r(NULL, memory) || errno != EINVAL
+        || orb_host_asctime_r(&t, NULL) || errno != EINVAL) return 0;
+    for (unsigned i = 0; i < sizeof memory; ++i) {
+        if (memory[i] != 'q') return 0;
+    }
+    t.tm_wday = 4;
+    t.tm_sec = 1;
+    return orb_host_asctime(&t) == slot && !strcmp(slot, "Thu Jan  1 00:00:01 1970\n");
+}
+
+static int compare_strftime(void) {
+    static const char *const formats[] = {
+        "%F %T", "%D %R %I %p", "%a %A %b %h %B", "%C/%y/%Y [%j,%u,%w]",
+        "%e %d %m %% %n%t", "%H:%M:%S", "plain text", "%c | %x | %X | %r"
+    };
+    int count = 0;
+    for (int64_t time = -INT64_C(2208988800); time <= INT64_C(4102444800); time += INT64_C(1234567)) {
+        const time_t ts = (time_t)time;
+        struct tm host;
+        struct orb_c_tm candidate;
+        if (!gmtime_r(&ts, &host) || !orb_host_gmtime_r(&time, &candidate)) return 0;
+        for (size_t i = 0; i < sizeof formats / sizeof *formats; ++i) {
+            char expected[96], guarded[98];
+            size_t n = strftime(expected, sizeof expected, formats[i], &host);
+            if (!n) return 0;
+            memset(guarded, '@', sizeof guarded);
+            errno = EDOM;
+            if (orb_host_strftime(guarded + 1, n + 1, formats[i], &candidate) != n
+                || errno != EDOM || memcmp(guarded + 1, expected, n + 1)
+                || guarded[0] != '@' || guarded[n + 2] != '@') return 0;
+            memset(guarded, '@', sizeof guarded);
+            if (orb_host_strftime(guarded + 1, n, formats[i], &candidate) != 0 || errno != ERANGE) return 0;
+            for (size_t j = 0; j < sizeof guarded; ++j) if (guarded[j] != '@') return 0;
+            ++count;
+        }
+    }
+    struct orb_c_tm invalid = {.tm_year = INT_MAX, .tm_wday = -1};
+    char out[24];
+    memset(out, '@', sizeof out);
+    for (size_t i = 0; i < 6; ++i) {
+        static const char *const bad[] = {"literal %Z", "literal %E", "literal %", "%a", "%Y", "%F"};
+        errno = EDOM;
+        if (orb_host_strftime(out, sizeof out, bad[i], &invalid) != 0 ||
+            errno != (i >= 4 ? EOVERFLOW : EINVAL)) return 0;
+        for (size_t j = 0; j < sizeof out; ++j) if (out[j] != '@') return 0;
+    }
+    errno = EDOM;
+    if (orb_host_strftime(out, 0, "%Y", &invalid) || errno != EDOM || out[0] != '@') return 0;
+    if (orb_host_strftime(out, sizeof out, "", &invalid) || errno != EDOM ||
+        out[0] != '\0' || out[1] != '@') return 0;
+    printf("C strftime subset: %d exact host comparisons with buffer guards\n", count);
+    return count > 30000;
+}
+
+static int compare_week_dates(void) {
+    const char *fmt = "%G-W%V-%u %g %U %W";
+    unsigned count = 0;
+    /* Every day of one complete Gregorian cycle, including year boundaries. */
+    for (int64_t t = INT64_C(946684800); t < INT64_C(13569465600); t += 86400) {
+        time_t instant = (time_t)t;
+        struct tm host;
+        struct orb_c_tm orb;
+        char expected[40], guarded[42];
+        if (!gmtime_r(&instant, &host) || !orb_host_gmtime_r(&t, &orb)) return 0;
+        size_t n = strftime(expected, sizeof expected, fmt, &host);
+        if (!n) return 0;
+        memset(guarded, '@', sizeof guarded);
+        errno = EDOM;
+        if (orb_host_strftime(guarded + 1, n + 1, fmt, &orb) != n
+            || errno != EDOM || memcmp(expected, guarded + 1, n + 1)
+            || guarded[0] != '@' || guarded[n + 2] != '@') return 0;
+        memset(guarded, '@', sizeof guarded);
+        if (orb_host_strftime(guarded + 1, n, fmt, &orb) || errno != ERANGE) return 0;
+        for (size_t i = 0; i < sizeof guarded; ++i) if (guarded[i] != '@') return 0;
+        ++count;
+    }
+    for (size_t i = 0; i < 5; ++i) {
+        static const struct orb_c_tm invalid[] = {
+            {.tm_year = 121, .tm_yday = 365, .tm_wday = 3},
+            {.tm_year = 121, .tm_yday = 1, .tm_wday = -1},
+            {.tm_year = 121, .tm_yday = -1, .tm_wday = 1},
+            {.tm_year = -900, .tm_yday = 0, .tm_wday = 5},
+            {.tm_year = 8099, .tm_yday = 364, .tm_wday = 1},
+        };
+        char out[28];
+        memset(out, '@', sizeof out);
+        if (orb_host_strftime(out, sizeof out, "prefix %G %V", &invalid[i])
+            || errno != (i < 3 ? EINVAL : EOVERFLOW)) return 0;
+        for (size_t j = 0; j < sizeof out; ++j) if (out[j] != '@') return 0;
+    }
+    printf("C strftime weeks: %u exact day comparisons with buffer guards\n", count);
+    return count == 146097;
+}
+
 int main(void) {
+    if (!compare_asctime()) return 10;
+    if (!compare_strftime()) return 11;
+    if (!compare_week_dates()) return 12;
+    puts("C asctime: 1860 host comparisons, bounds and unchanged failed result");
     const int64_t edge[] = {
         INT64_MIN, INT64_MIN + 1, -INT64_C(67768040609740801), -INT64_C(67768040609740800),
         -INT64_C(2203891200), -INT64_C(86401), -86400, -86399, -1, 0, 1, 86399, 86400,

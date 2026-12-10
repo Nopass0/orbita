@@ -6,9 +6,11 @@ edition = "2024"
 [workspace]
 
 [dependencies]
+bytes = "=1.11.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc"] }
 serde_json = "=1.0.157"
+smallvec = { version = "=1.16.0", default-features = false, features = ["write"] }
 unicode-segmentation = "=1.13.3"
 unicode-width = { version = "=0.2.2", default-features = false }
 

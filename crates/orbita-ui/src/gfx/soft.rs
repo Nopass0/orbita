@@ -1566,26 +1566,53 @@ fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usi
     let sigma = math::max(inst.params[3], 0.5);
     let color = Px::premul(inst.color0);
     let el = inst.grad0;
+    // The box is inside the source exclusion mask, not the shadow clip.
+    // The existing conservative SDF margin proves every skipped sample had
+    // mask=0 in the scalar path. Leave corner/edge/invalid inputs unmodified.
+    let hole = shadow_exclusion_core(inst, area);
     for y in y0..y1 {
         let py = y as f32 + 0.5;
         let row = ShadowRow::new(py, inst.uv, corner, sigma);
-        for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
-            let px = x as f32 + 0.5;
-            let clip = clip_coverage(inst, px, py);
-            if clip <= 0.0 {
-                continue;
+        let spans = match hole {
+            Some(core) if y >= core.y as usize && y < core.bottom() as usize =>
+                [(x0, core.x as usize), (core.right() as usize, x1)],
+            _ => [(x0, x1), (x1, x1)],
+        };
+        for (start, end) in spans {
+            for (x, dst) in (start..end).zip(&mut target[y * stride + start..y * stride + end]) {
+                let px = x as f32 + 0.5;
+                let clip = clip_coverage(inst, px, py);
+                if clip <= 0.0 {
+                    continue;
+                }
+                let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+                if mask == 0.0 {
+                    continue;
+                }
+                let src = color.scale(row.sample(px) * mask).scale(clip);
+                if src.a <= 0.0005 {
+                    continue;
+                }
+                *dst = pack(src.over(unpack(*dst)));
             }
-            let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
-            if mask == 0.0 {
-                continue;
-            }
-            let src = color.scale(row.sample(px) * mask).scale(clip);
-            if src.a <= 0.0005 {
-                continue;
-            }
-            *dst = pack(src.over(unpack(*dst)));
         }
     }
+}
+
+/// Return only an interior that the rounded exclusion mask covers fully.
+/// Fractional edges, invalid radii and narrow masks use the original loop.
+fn shadow_exclusion_core(inst: &Instance, area: Rect) -> Option<Rect> {
+    if inst.grad0[2] <= 0.0 || inst.grad0[3] <= 0.0 {
+        return None;
+    }
+    let mask = Instance {
+        rect: inst.grad0,
+        radii: inst.grad1,
+        clip: inst.clip,
+        extra: inst.extra,
+        ..Instance::default()
+    };
+    rounded_coverage_core(&mask, area, 0.0)
 }
 
 /// Returns whether every pixel center in integer-edged `area` lies
@@ -1623,8 +1650,11 @@ fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
 fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize, scratch: &mut Vec<f32>) {
     let x0 = area.x as i32;
     let y0 = area.y as i32;
-    let w = area.w as i32;
-    let h = area.h as i32;
+    // Quantize the two endpoints as draw_sampled does. Truncating the
+    // extent independently can drop a last row or column on a full
+    // draw that reappears when a dirty rectangle moves the origin.
+    let w = area.right() as i32 - x0;
+    let h = area.bottom() as i32 - y0;
     if w <= 0 || h <= 0 {
         return;
     }
@@ -1696,6 +1726,60 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn same_settings_primitives_cover_partial_regions_like_full_draw() {
+        use crate::input::FrameInput;
+        use crate::{apps::AppKind, shell::Desktop};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        desktop.open(AppKind::Settings, Some("appearance"));
+        desktop.frame(&FrameInput {
+            time: 1.5, width: 1920, height: 1080, scale: 1.0, ..Default::default()
+        });
+        let w = 1920usize;
+        let h = 1080usize;
+        let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let frame = desktop.ui.p.frame();
+        let atlas = &desktop.ui.p.fonts.atlas;
+        let backdrop = |x: f32, y: f32| {
+            Px::premul([(x % 13.0) / 13.0, (y % 19.0) / 19.0, 0.5, 1.0])
+        };
+        let seed = vec![0xff34_5678; w * h];
+        let mut full = seed.clone();
+        let mut cropped = seed;
+        let mut stroke = Vec::new();
+        let mut samples = 0usize;
+        for (index, inst) in frame.instances.iter().enumerate() {
+            let bounds = inst_bounds(inst).intersect(&whole);
+            if bounds.is_empty() {
+                continue;
+            }
+            // Integer edges like the renderer's damage output; these slices
+            // cross dock and panel edges without changing the primitive.
+            for damage in [
+                Rect::new(1026.0, 1016.0, 78.0, 28.0),
+                Rect::new(882.0, 980.0, 360.0, 58.0),
+                Rect::new(580.0, 245.0, 308.0, 175.0),
+            ] {
+                let cut = bounds.intersect(&damage);
+                if cut.is_empty() { continue; }
+                full.fill(0xff34_5678);
+                cropped.fill(0xff34_5678);
+                draw_instance(inst, &frame.segments, atlas, bounds, &mut full, w, &backdrop, &mut stroke);
+                draw_instance(inst, &frame.segments, atlas, cut, &mut cropped, w, &backdrop, &mut stroke);
+                let x = damage.x as usize..damage.right() as usize;
+                for y in damage.y as usize..damage.bottom() as usize {
+                    let strip = y * w + x.start..y * w + x.end;
+                    if let Some(at) = full[strip.clone()].iter().zip(&cropped[strip]).position(|(a, b)| a != b) {
+                        panic!("instance {index} kind={} differs at ({}, {y}); bounds={bounds:?}, damage={damage:?}, cut={cut:?}", inst.params[0], x.start + at);
+                    }
+                }
+                samples += 1;
+            }
+        }
+        assert!(samples >= 20, "Settings fixture must exercise several real primitives");
+    }
 
     #[test]
     fn static_cache_observer_reports_only_rebuilds_without_changing_pixels() {
@@ -2009,6 +2093,33 @@ mod tests {
             }
         }
         assert!(paths[0] > 0 && paths[1] > 0, "{paths:?}");
+    }
+
+    #[test]
+    fn shadow_exclusion_core_only_skips_zero_mask_pixels() {
+        let screen = Rect::new(0.0, 0.0, 192.0, 128.0);
+        let mut inst = Instance {
+            grad0: [5.25, 4.75, 135.5, 90.25],
+            grad1: [0.0, 10.5, 7.0, 16.75],
+            clip: [16.5, 3.25, 189.0, 117.75],
+            extra: [8.5, 0.0, 0.0, 0.0],
+            ..Instance::default()
+        };
+        let area = shadow_exclusion_core(&inst, screen).expect("nonempty rounded interior");
+        assert!(area.w * area.h >= 4096.0);
+        for y in area.y as usize..area.bottom() as usize {
+            for x in area.x as usize..area.right() as usize {
+                let cov = coverage(sd_round_rect(x as f32 + 0.5, y as f32 + 0.5,
+                    inst.grad0, inst.grad1));
+                assert_eq!(cov.to_bits(), 1.0f32.to_bits());
+            }
+        }
+        inst.grad1[3] = f32::NAN;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
+        inst.grad1[3] = -1.0;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
+        inst.grad0[2] = 0.0;
+        assert!(shadow_exclusion_core(&inst, screen).is_none());
     }
 
     #[test]

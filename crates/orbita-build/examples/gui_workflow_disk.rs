@@ -56,7 +56,7 @@ fn main() {
             assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x02RU\x00"));
             image.0.sync_all().unwrap();
         }
-        "verify-installed-layouts" => {
+        "verify-installed-layouts" | "verify-installed-layouts-menu" | "verify-installed-preference-es" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (path, bytes) in [
@@ -68,6 +68,19 @@ fn main() {
                 ("/etc/orbita-keyboard-layout.dat", &b"OKL\x02RU\x00"[..]),
             ] {
                 assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(bytes));
+            }
+            if action == "verify-installed-preference-es" {
+                // Verify independently of the production encoder and parser.
+                let mut expected = [0u8; 37];
+                expected[..12].copy_from_slice(b"OKS\x01\x07es-demo");
+                let saved = fs.read_file(&mut image, "/etc/orbita-keyboard-choice.oks").unwrap();
+                assert_eq!(saved, expected);
+                println!("Verified exact Spanish preference; packages, index and built-in RU unchanged");
+            }
+            if action == "verify-installed-layouts-menu" {
+                let text = fs.read_file(&mut image, "/home/user/installed-menu.txt").unwrap();
+                assert_eq!(text, "фqaф".as_bytes());
+                println!("Verified exact UTF-8 through RU, French, Spanish and RU again");
             }
         }
         "seed-layout-read"
@@ -263,6 +276,26 @@ fn main() {
                 "the Work tag was not persisted for the selected script",
             );
             println!("Verified Explorer's persisted Work tag for {DIR}/run.sh");
+        }
+        // Test-only fixed-path readback, using a read-only handle. No arbitrary
+        // image paths from the guest are interpreted as host filenames.
+        "verify-screenshot-viewer-did-not-save" => {
+            use orbita_fs::diskfs::ReadFileError::NotFound;
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.list_dir("/home/user/Screenshots").is_none_or(|names| names.is_empty()));
+            assert_eq!(fs.read_file_checked(&mut image, "/home/user/Screenshots/screenshot-01.png", 1),
+                Err(NotFound));
+        }
+        "read-screenshot-notice-proof" => {
+            const FIRST: &str = "/home/user/Screenshots/screenshot-01.png";
+            const SECOND: &str = "/home/user/Screenshots/screenshot-02.png";
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let png = fs.read_file_checked(&mut image, FIRST, 1024 * 1024).unwrap();
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
+            std::io::stdout().lock().write_all(&png).unwrap();
         }
         "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());

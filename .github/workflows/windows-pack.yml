@@ -10,6 +10,8 @@ on:
       - 'crates/orbita-abi/**'
       - 'crates/orbita-sdk/**'
       - 'scripts/build-std-app.py'
+      - 'tests/ports/rust-std/**'
+      - 'scripts/check-upstream-std.py'
       - 'scripts/test_build_std_app.py'
       - 'sdk/**'
       - 'targets/**'
@@ -23,6 +25,8 @@ on:
       - 'crates/orbita-abi/**'
       - 'crates/orbita-sdk/**'
       - 'scripts/build-std-app.py'
+      - 'tests/ports/rust-std/**'
+      - 'scripts/check-upstream-std.py'
       - 'scripts/test_build_std_app.py'
       - 'sdk/**'
       - 'targets/**'
@@ -70,3 +74,11 @@ jobs:
           $env:ORBITA_CC = (Get-Command clang.exe -CommandType Application -ErrorAction Stop).Source
           cargo run --release --locked -p orbita-build -- pack-std apps/calculator calculator
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package the upstream Rust std guest fixture on Windows
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo run --release --locked -p orbita-build -- pack-all --std-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $image = Get-Item -LiteralPath 'target/orbita-std-smoke-pkg.img' -ErrorAction Stop
+          if ($image.Length -le 0) { throw 'Empty upstream Rust std smoke image' }
