@@ -81,9 +81,12 @@ static int directive(struct writer *w, char ch, const struct tm *d) {
     case 'n': return append(w, "\n", 1);
     case 't': return append(w, "\t", 1);
     case 'F': return format_date(w, "%Y-%m-%d", d);
-    case 'D': return format_date(w, "%m/%d/%y", d);
+    /* Fixed C locale; this SDK has no configurable LC_TIME or TZ. */
+    case 'c': return format_date(w, "%a %b %e %T %Y", d);
+    case 'D': case 'x': return format_date(w, "%m/%d/%y", d);
+    case 'r': return format_date(w, "%I:%M:%S %p", d);
     case 'R': return format_date(w, "%H:%M", d);
-    case 'T': return format_date(w, "%H:%M:%S", d);
+    case 'T': case 'X': return format_date(w, "%H:%M:%S", d);
     case 'a': case 'A':
         return (unsigned)d->tm_wday > 6 ? EINVAL : word(w, weekdays[d->tm_wday], ch == 'a');
     case 'b': case 'h': case 'B':
