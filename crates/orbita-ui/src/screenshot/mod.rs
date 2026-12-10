@@ -15,7 +15,7 @@ mod preview;
 pub use preview::CapturePreview;
 mod selection;
 mod viewer;
-pub use viewer::PreviewPanel;
+pub use viewer::{CloseGesture, PreviewPanel};
 
 pub use interaction::CaptureInteraction;
 pub use selection::{Selection, SelectionEvent};

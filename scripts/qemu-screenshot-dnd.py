@@ -184,11 +184,24 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             # underlying notification center and the capture was not consumed.
             click(1868, 285)
             until(lambda: log().count("screenshot viewer opened")==2, "reopen after Escape")
-            click((1920 - max(w, 16) - 16)//2 + max(w, 16), (1080 - (height + 44))//2 + 16)
+            close_x = (1920 - max(w, 16) - 16)//2 + max(w, 16)
+            close_y = (1080 - (height + 44))//2 + 16
+            move(close_x, close_y)
+            step()
+            mouse(True)
+            step()
+            move(close_x + 45, close_y + 5)
+            step()
+            mouse(False)
+            step()
+            assert log().count("screenshot viewer closed") == 1, "drag-off closed the viewer"
+            assert roi(shot("viewer-cancel-close"), left, top, w, height) == roi(viewed, left, top, w, height)
+            click(close_x, close_y)
             until(lambda: log().count("screenshot viewer closed")==2, "button closes viewer")
             assert roi(shot("viewer-button"), left, top, w, height) == roi(before_open, left, top, w, height)
             assert log().count("screenshot pilot copied PNG to memory") == 2
             assert "screenshot notice saved" not in log(), "opening must not save"
+            result["viewer_drag_off_cancels_close"] = True
             result["viewer_source_byte_match"] = best
             result["viewer_closes_without_losing_backing_pixels"] = True
             print("SCREENSHOT_VIEWER_QEMU_PASS")

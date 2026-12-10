@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use orbita_std::println;
 use orbita_ui::input::{FrameInput, Key, MouseButtons};
-use orbita_ui::screenshot::{CaptureBounds, CapturePreview, PreviewPanel, crosshair_bounds};
+use orbita_ui::screenshot::{CaptureBounds, CapturePreview, CloseGesture, PreviewPanel, crosshair_bounds};
 use orbita_ui::Rect;
 use orbita_video::{Color, Framebuffer};
 
@@ -12,7 +12,7 @@ pub(super) struct GopViewer {
     panel: Option<PreviewPanel>,
     original: Vec<u32>,
     cursor: Option<[Rect; 2]>,
-    left_down: bool,
+    close_gesture: CloseGesture,
     escape_down: bool,
     closing: bool,
 }
@@ -40,6 +40,7 @@ impl GopViewer {
             self.original.clear();
             return false;
         }
+        self.close_gesture = CloseGesture::default();
         self.panel = Some(panel);
         super::present_gop(fb, back, w, &[rect(b)]);
         println!("Orbita OS: screenshot viewer opened {}x{}", panel.image().right - panel.image().left,
@@ -58,14 +59,13 @@ impl GopViewer {
             }
         }
         let left = input.buttons.has(MouseButtons::LEFT);
-        if left && !self.left_down {
-            let b = panel.close();
-            self.closing |= input.mouse.is_some_and(|p| {
-                let (x, y) = (p.x * input.scale, p.y * input.scale);
-                x >= b.left as f32 && x < b.right as f32 && y >= b.top as f32 && y < b.bottom as f32
-            });
-        }
-        self.left_down = left;
+        let bounds = panel.close();
+        let inside = input.mouse.is_some_and(|p| {
+            let (x, y) = (p.x * input.scale, p.y * input.scale);
+            x >= bounds.left as f32 && x < bounds.right as f32
+                && y >= bounds.top as f32 && y < bounds.bottom as f32
+        });
+        self.closing |= self.close_gesture.update(left, inside);
         if self.closing && input.buttons.0 == 0 && !self.escape_down {
             if let Some(old) = self.cursor.take() { super::present_gop(fb, back, input.width, &old); }
             let b = panel.bounds();

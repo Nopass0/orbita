@@ -2,6 +2,27 @@
 
 use super::{CaptureBounds, CaptureError, CapturePreview};
 
+/// Pointer sequence for a modal close button; input is relative to the button's hit box.
+#[derive(Default)]
+pub struct CloseGesture {
+    down: bool,
+    armed: bool,
+}
+
+impl CloseGesture {
+    /// Consume the left-button state and return true only after an inside press
+    /// followed by an inside release. A press starting outside, a drag release
+    /// outside and duplicate events cannot close the viewer.
+    pub fn update(&mut self, left_down: bool, inside: bool) -> bool {
+        let released = self.down && !left_down && self.armed && inside;
+        if self.down != left_down {
+            self.armed = left_down && inside;
+        }
+        self.down = left_down;
+        released
+    }
+}
+
 const GUTTER: usize = 12;
 const HEADER: usize = 28;
 const EDGE: usize = 8;
@@ -112,6 +133,19 @@ fn at(left: usize, top: usize, w: usize, h: usize) -> CaptureBounds {
 mod tests {
     use super::*;
     use crate::screenshot::RegionImage;
+
+    #[test]
+    fn close_requires_a_complete_inside_click_and_does_not_repeat() {
+        let mut close = CloseGesture::default();
+        assert!(!close.update(true, false));
+        assert!(!close.update(false, true));
+        assert!(!close.update(true, true));
+        assert!(!close.update(true, false));
+        assert!(!close.update(false, false));
+        assert!(!close.update(true, true));
+        assert!(close.update(false, true));
+        assert!(!close.update(false, true));
+    }
 
     #[test]
     fn only_panel_pixels_are_overwritten_and_exact_photo_is_opaque() {
