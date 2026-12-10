@@ -22,7 +22,7 @@ class VmQmp:
         os.set_blocking(self.reader, False)
         os.set_blocking(self.writer, False)
         greeting = self._read(time.monotonic() + self.timeout)
-        if "QMP" not in greeting:
+        if not isinstance(greeting.get("QMP"), dict):
             raise RuntimeError("VM did not send a QMP greeting")
         self.call("qmp_capabilities")
 
@@ -74,6 +74,13 @@ class VmQmp:
         while True:
             reply = self._read(deadline)
             if type(reply.get("id")) is int and reply["id"] == self.sequence:
+                if "event" in reply or ("error" in reply) == ("return" in reply):
+                    raise ValueError("invalid matching VM QMP reply envelope")
                 if "error" in reply:
-                    raise RuntimeError(f"{name}: {reply['error']}")
+                    error = reply["error"]
+                    if not isinstance(error, dict) or not all(
+                        isinstance(error.get(key), str) for key in ("class", "desc")
+                    ):
+                        raise ValueError("invalid VM QMP error envelope")
+                    raise RuntimeError(f"{name}: {error['class']}: {error['desc']}")
                 return reply["return"]

@@ -4,6 +4,7 @@
 //! the meaning of key events. No filesystem, allocation or device access.
 
 pub mod installed;
+pub mod preference;
 
 /// Maximum bytes, including the headers and all mappings.
 pub const MAX_BYTES: usize = 4096;

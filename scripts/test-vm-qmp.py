@@ -77,6 +77,38 @@ class MonitorTransport(unittest.TestCase):
                 with self.assertRaises(error):
                     VmQmp(child.stdout, child.stdin, timeout=1)
 
+    def test_greeting_requires_an_object(self):
+        child = self.start("print('{\"QMP\":null}', flush=True)")
+        with self.assertRaisesRegex(RuntimeError, "QMP greeting"):
+            VmQmp(child.stdout, child.stdin, timeout=1)
+
+    def test_invalid_correlated_envelopes_are_rejected(self):
+        for fields in ({}, {"return": None, "error": {}},
+                       {"event": "TICK", "return": {}}, {"error": []},
+                       {"error": {"class": "GenericError"}}):
+            with self.subTest(fields=fields):
+                child = self.start(GOOD + f"""
+    print(json.dumps(dict(id=seq, **{fields!r})), flush=True)
+""")
+                monitor = VmQmp(child.stdout, child.stdin, timeout=1)
+                with self.assertRaisesRegex(ValueError, "envelope"):
+                    monitor.call("query-status")
+
+    def test_structured_error(self):
+        child = self.start(GOOD + """
+    print(json.dumps({"id": seq, "error": {"class": "CommandNotFound", "desc": "unknown"}}), flush=True)
+""")
+        monitor = VmQmp(child.stdout, child.stdin, timeout=1)
+        with self.assertRaisesRegex(RuntimeError, "^missing: CommandNotFound: unknown$"):
+            monitor.call("missing")
+
+    def test_null_success_is_not_an_absent_result(self):
+        child = self.start(GOOD + """
+    print(json.dumps({"id": seq, "return": None}), flush=True)
+""")
+        monitor = VmQmp(child.stdout, child.stdin, timeout=1)
+        self.assertIsNone(monitor.call("query-status"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,7 @@ mod appearance;
 mod boot;
 mod console;
 mod config;
-#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
 mod keyboard_candidate;
 #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
 mod keyboard_installed;
@@ -700,7 +700,7 @@ fn kernel_main(
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
-            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
             if let Some(candidate) = keyboard_candidate::probe(&diskfs, &mut disk) {
                 session_layout = SessionLayouts::from_candidate(candidate);
             }
@@ -712,6 +712,8 @@ fn kernel_main(
                     // Discard the on-disk requested selection: this pilot
                     // exposes choices, never silently changes boot input.
                     verified.use_builtin();
+                    #[cfg(feature = "keyboard-installed-persist")]
+                    keyboard_installed::restore_choice(&diskfs, &mut disk, &mut verified);
                     session_layout = verified;
                 }
                 #[cfg(not(feature = "keyboard-installed-menu"))]
