@@ -442,6 +442,20 @@ impl Desktop {
     ///
     /// Принимает: ввод за кадр. Возвращает: готовый [`Frame`] для рендерера.
     pub fn frame(&mut self, input: &FrameInput) -> &Frame {
+        self.build_frame(input, true)
+    }
+
+    /// Build one desktop frame without the final cursor drawing pass.
+    ///
+    /// `input` keeps its pointer coordinates and normal routing semantics.
+    /// The result borrows this desktop like [Self::frame]. Capture callers
+    /// must consume any modal click and key events before supplying input.
+    /// The next call to [Self::frame] draws the cursor normally.
+    pub fn frame_without_cursor(&mut self, input: &FrameInput) -> &Frame {
+        self.build_frame(input, false)
+    }
+
+    fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
         self.apply_settings();
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
@@ -545,7 +559,9 @@ impl Desktop {
         }
 
         // 8. Курсор — последним, поверх всего.
-        chrome::cursor(self);
+        if draw_cursor {
+            chrome::cursor(self);
+        }
         self.ui.end();
         let f = self.ui.p.end_frame();
         self.stats.instances = f.instances.len();
@@ -938,6 +954,32 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
     use super::*;
+
+    #[test]
+    fn capture_frame_omits_only_the_final_cursor_and_does_not_latch() {
+        fn render_capture(capture: bool) -> Frame {
+            let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+            let input = FrameInput {
+                width: 1280, height: 800, scale: 1.0, time: 1.0,
+                mouse: Some(Vec2::new(760.0, 450.0)), ..Default::default()
+            };
+            if !capture {
+                return desktop.frame(&input).clone();
+            }
+            let clean = desktop.frame_without_cursor(&input).clone();
+            assert_eq!(desktop.ui.input.mouse, input.mouse);
+            let ordinary = desktop.frame(&input).clone();
+            assert!(ordinary.instances.len() > clean.instances.len());
+            clean
+        }
+
+        let ordinary = render_capture(false);
+        let clean = render_capture(true);
+        assert!(!clean.instances.is_empty());
+        assert_eq!((clean.width, clean.height, clean.clear), (ordinary.width, ordinary.height, ordinary.clear));
+        assert!(ordinary.instances.starts_with(&clean.instances));
+        assert!(ordinary.instances.len() > clean.instances.len());
+    }
 
     #[test]
     fn explicit_open_supersedes_the_callers_pending_raise() {

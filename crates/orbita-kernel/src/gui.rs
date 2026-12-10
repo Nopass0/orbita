@@ -708,7 +708,15 @@ pub(crate) fn run(
             keyboard_pointer.apply(&mut input);
         }
         #[cfg(feature = "screenshot-preview")]
-        if gpu.is_none() && logged_first && screenshot.route(&mut input, framebuffer, &back) {
+        if gpu.is_none() && logged_first && screenshot.route(
+            &mut input, framebuffer, &mut back,
+            |clean_input, fb, scene| {
+                desktop.frame_without_cursor(clean_input);
+                let frame = desktop.ui.p.frame();
+                let damage = soft.render(frame, &desktop.ui.p.fonts.atlas, scene, clean_input.width as usize);
+                present_gop(fb, scene, clean_input.width, &damage);
+            },
+        ) {
             continue;
         }
         input.fps = fps;

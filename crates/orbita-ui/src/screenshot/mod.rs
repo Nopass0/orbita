@@ -6,6 +6,8 @@
 use alloc::vec::Vec;
 use crate::math::{ceil, floor};
 mod interaction;
+mod overlay;
+pub use overlay::crosshair_bounds;
 mod png;
 mod selection;
 

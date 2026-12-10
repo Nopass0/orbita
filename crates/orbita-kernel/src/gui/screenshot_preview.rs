@@ -2,7 +2,7 @@
 
 use orbita_std::println;
 use orbita_ui::input::FrameInput;
-use orbita_ui::screenshot::{CaptureBounds, CaptureInteraction, RegionImage, SelectionEvent, SoftwareFrame};
+use orbita_ui::screenshot::{crosshair_bounds, CaptureBounds, CaptureInteraction, RegionImage, SelectionEvent, SoftwareFrame};
 use orbita_ui::{Rect, Vec2};
 use orbita_video::{Color, Framebuffer};
 
@@ -10,34 +10,55 @@ use orbita_video::{Color, Framebuffer};
 pub(super) struct GopSelection {
     interaction: CaptureInteraction,
     outline: Option<[Rect; 4]>,
+    cursor: Option<[Rect; 2]>,
     last_capture: Option<RegionImage>,
     active: bool,
 }
 
 impl GopSelection {
-    // Returns true for a modal frame whose scene must remain frozen. Only
-    // the (previous/new) outline writes to GOP; the source back stays clean.
-    pub(super) fn route(&mut self, input: &mut FrameInput, fb: &mut Framebuffer, back: &[u32]) -> bool {
+    // Returns true when the modal path owns this frame. At activation the
+    // callback builds one clean scene without the desktop cursor. Later
+    // updates restore both old overlays before drawing either new overlay.
+    pub(super) fn route(
+        &mut self, input: &mut FrameInput, fb: &mut Framebuffer, back: &mut [u32],
+        clean_scene: impl FnOnce(&FrameInput, &mut Framebuffer, &mut [u32]),
+    ) -> bool {
+        let pointer = input.mouse;
         let event = self.interaction.route(input);
         if event == SelectionEvent::PassThrough {
             return false;
         }
+        let selecting = self.interaction.is_active();
+        if selecting && !self.active {
+            // Coordinate is used for hover only; modal buttons, keys and
+            // wheel have already been consumed by CaptureInteraction.
+            input.mouse = pointer;
+            clean_scene(input, fb, back);
+            input.mouse = None;
+        }
         let next = self.interaction.preview().and_then(|(a, b)| outline(a, b, input));
-        if next != self.outline {
+        let cursor = if selecting {
+            pointer.and_then(|p| crosshair_bounds(
+                (p.x, p.y), input.scale, (input.width as usize, input.height as usize),
+            )).map(|strips| strips.map(physical_rect))
+        } else {
+            None
+        };
+        if next != self.outline || cursor != self.cursor {
             if let Some(old) = self.outline.take() {
                 super::present_gop(fb, back, input.width, &old);
             }
+            if let Some(old) = self.cursor.take() {
+                super::present_gop(fb, back, input.width, &old);
+            }
             if let Some(edges) = next {
-                for edge in edges {
-                    fb.fill_rect(
-                        orbita_video::Rect::new(
-                            edge.x as usize, edge.y as usize, edge.w as usize, edge.h as usize,
-                        ),
-                        Color::rgb(34, 211, 238),
-                    );
-                }
+                paint(fb, &edges, Color::rgb(34, 211, 238));
+            }
+            if let Some(strips) = cursor {
+                paint(fb, &strips, Color::rgb(255, 255, 255));
             }
             self.outline = next;
+            self.cursor = cursor;
         }
 
         match event {
@@ -91,4 +112,18 @@ fn outline(a: Vec2, b: Vec2, input: &FrameInput) -> Option<[Rect; 4]> {
         Rect::new(x0, y0, xth, h),
         Rect::new(x1 - xth, y0, xth, h),
     ])
+}
+
+fn physical_rect(bounds: CaptureBounds) -> Rect {
+    Rect::new(bounds.left as f32, bounds.top as f32,
+        (bounds.right - bounds.left) as f32, (bounds.bottom - bounds.top) as f32)
+}
+
+fn paint(fb: &mut Framebuffer, strips: &[Rect], color: Color) {
+    for edge in strips {
+        fb.fill_rect(
+            orbita_video::Rect::new(edge.x as usize, edge.y as usize, edge.w as usize, edge.h as usize),
+            color,
+        );
+    }
 }
