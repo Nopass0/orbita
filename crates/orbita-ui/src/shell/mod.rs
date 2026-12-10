@@ -579,9 +579,10 @@ impl Desktop {
 
         // 1. Обои — статичный кэшируемый пакет.
         let theme = self.ui.theme;
+        let bitmap = self.bitmap_wallpaper.select(&mut self.settings.wallpaper);
         let key = wallpaper::cache_key(&theme, self.settings.wallpaper, input.width, input.height, self.settings.look.noise);
         self.ui.p.begin_cached(key);
-        if let Some(image) = self.bitmap_wallpaper.get(self.settings.wallpaper) {
+        if let Some(image) = bitmap {
             self.ui.p.bitmap_background(image);
         } else {
             wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
