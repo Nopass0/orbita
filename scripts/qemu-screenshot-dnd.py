@@ -150,23 +150,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "copied":2,
             "require_manual_history_check":True,
         }
-        if a.save_verifier:
-            marker = "screenshot notice saved to RAM:"
-            assert marker not in log(), "a crop must not save automatically"
-            click(1888, 21)
-            shot("save-action")
-            # The second row refers to the replaced clipboard entry.
-            click(1868, 357)
-            assert marker not in log(), "old notice saved another capture"
-            previous = h["disk_sync_count"](serial)
-            click(1868, 285)
-            until(lambda: log().count(marker) == 1, "explicit screenshot save")
-            h["wait_for_disk_sync"](serial, previous)
-            result["explicit_save"] = True
         if a.assert_preview:
             click(1888, 21)
+            # With both pilots, Open is the left action and Save the right.
+            open_x = 1760 if a.save_verifier else 1868
             before_open = shot("before-open")
-            click(1868, 285)
+            click(open_x, 285)
             until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
             viewed = shot("viewer-open")
             size = re.findall(r"screenshot viewer opened (\d+)x(\d+)", log())[-1]
@@ -188,7 +177,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert roi(shot("viewer-escape"), left, top, w, height) == roi(before_open, left, top, w, height)
             # The same open action still works: Escape did not close the
             # underlying notification center and the capture was not consumed.
-            click(1868, 285)
+            click(open_x, 285)
             until(lambda: log().count("screenshot viewer opened")==2, "reopen after Escape")
             close_x = (1920 - max(w, 16) - 16)//2 + max(w, 16)
             close_y = (1080 - (height + 44))//2 + 16
@@ -207,7 +196,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert roi(shot("viewer-button"), left, top, w, height) == roi(before_open, left, top, w, height)
             assert log().count("screenshot pilot copied PNG to memory") == 2
             assert "screenshot notice saved" not in log(), "opening must not save"
-            click(1868, 285)
+            click(open_x, 285)
             until(lambda: log().count("screenshot viewer opened")==3, "reopen for keyboard")
             q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","ret")], **{"hold-time":160})
             step()
@@ -236,6 +225,23 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             result["viewer_source_byte_match"] = best
             result["viewer_closes_without_losing_backing_pixels"] = True
             print("SCREENSHOT_VIEWER_QEMU_PASS")
+        if a.save_verifier:
+            marker = "screenshot notice saved to RAM:"
+            assert marker not in log(), "a crop must not save automatically"
+            if not a.assert_preview:
+                click(1888, 21)
+            shot("save-action")
+            # The second row refers to the replaced clipboard entry.
+            click(1868, 357)
+            assert marker not in log(), "old notice saved another capture"
+            previous = h["disk_sync_count"](serial)
+            click(1868, 285)
+            until(lambda: log().count(marker) == 1, "explicit screenshot save")
+            h["wait_for_disk_sync"](serial, previous)
+            result["explicit_save"] = True
+            if a.assert_preview:
+                assert log().count("screenshot viewer opened") == 3, "Save reopened the viewer"
+                result["open_then_save_separate_actions"] = True
         if a.assert_live_readonly:
             click(1888, 21)
             before = shot("live-history")
