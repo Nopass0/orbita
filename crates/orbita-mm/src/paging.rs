@@ -14,7 +14,7 @@ mod active_root;
 mod alias;
 mod mtrr;
 mod pat;
-pub use mtrr::{mtrr_default, MtrrDecodeError, MtrrDefault, MtrrType};
+pub use mtrr::{mtrr_coverage, mtrr_default, MtrrCoverage, MtrrCoverageError, mtrr_variable, MtrrDecodeError, MtrrDefault, MtrrType, MtrrVariable, MtrrVariableError};
 pub use pat::{pat_entry, PatDecodeError, PatMemoryType};
 pub use active_root::ActiveRootError;
 
