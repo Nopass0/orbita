@@ -36,11 +36,17 @@ pub enum Wallpaper {
     Alpine,
     /// PNG «Туманный лес».
     Rainforest,
+    /// Рисованные террасы в сумерках.
+    RiceTerraces,
+    /// Пиксельный замок над рекой.
+    PixelCastle,
+    /// Рисованный замок над облаками.
+    CloudCastle,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 9] = [
+    pub const ALL: [Wallpaper; 12] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -50,6 +56,9 @@ impl Wallpaper {
         Wallpaper::Flat,
         Wallpaper::Alpine,
         Wallpaper::Rainforest,
+        Wallpaper::RiceTerraces,
+        Wallpaper::PixelCastle,
+        Wallpaper::CloudCastle,
     ];
 
     /// Название для списка выбора.
@@ -64,6 +73,9 @@ impl Wallpaper {
             Wallpaper::Flat => "Без градиента",
             Wallpaper::Alpine => "Альпийское озеро · PNG",
             Wallpaper::Rainforest => "Туманный лес · PNG",
+            Wallpaper::RiceTerraces => "Рисовые террасы · PNG",
+            Wallpaper::PixelCastle => "Пиксельный замок · PNG",
+            Wallpaper::CloudCastle => "Замок над облаками · PNG",
         }
     }
 
@@ -81,13 +93,74 @@ impl Wallpaper {
     pub(crate) fn png(self) -> Option<&'static [u8]> {
         const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
         const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
+        const RICE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rice-terraces.png"));
+        const CASTLE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/pixel-castle.png"));
+        const CLOUD: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/cloud-castle.png"));
         match self {
             Self::Alpine => Some(ALPINE),
             Self::Rainforest => Some(RAINFOREST),
+            Self::RiceTerraces => Some(RICE),
+            Self::PixelCastle => Some(CASTLE),
+            Self::CloudCastle => Some(CLOUD),
             _ => None,
         }
     }
 
+    /// A small independent opaque RGB asset for a Settings preview.
+    ///
+    /// Returns exactly the authored 96×60 PNG for built-in bitmap
+    /// wallpapers, or `None` for procedural presets. It does not decode
+    /// or populate the full-size wallpaper cache.
+    pub fn preview_png(self) -> Option<&'static [u8]> {
+        let bytes: &[u8] = match self {
+            Self::Alpine => include_bytes!("../../../../assets/wallpapers/previews/alpine.png"),
+            Self::Rainforest => include_bytes!("../../../../assets/wallpapers/previews/rainforest.png"),
+            Self::RiceTerraces => include_bytes!("../../../../assets/wallpapers/previews/rice-terraces.png"),
+            Self::PixelCastle => include_bytes!("../../../../assets/wallpapers/previews/pixel-castle.png"),
+            Self::CloudCastle => include_bytes!("../../../../assets/wallpapers/previews/cloud-castle.png"),
+            _ => return None,
+        };
+        Some(bytes)
+    }
+
+}
+
+/// Lazily decodes one 96×60 thumbnail per built-in bitmap. This cache is
+/// separate from the selected full-screen bitmap and never reads its bytes.
+#[derive(Default)]
+pub struct PreviewCache {
+    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 5],
+}
+
+impl PreviewCache {
+    /// Return a shared cached thumbnail for `wallpaper`, or `None` for a
+    /// procedural style or invalid preview. Failures are remembered for this
+    /// cache lifetime; no image is retried on a subsequent frame.
+    ///
+    /// ```
+    /// use orbita_ui::shell::wallpaper::{PreviewCache, Wallpaper};
+    /// let mut cache = PreviewCache::default();
+    /// assert_eq!(cache.get(Wallpaper::Alpine).unwrap().dimensions(), (96, 60));
+    /// assert!(cache.get(Wallpaper::WallA).is_none());
+    /// ```
+    pub fn get(&mut self, wallpaper: Wallpaper) -> Option<&Arc<BitmapWallpaper>> {
+        let slot = match wallpaper {
+            Wallpaper::Alpine => 0,
+            Wallpaper::Rainforest => 1,
+            Wallpaper::RiceTerraces => 2,
+            Wallpaper::PixelCastle => 3,
+            Wallpaper::CloudCastle => 4,
+            _ => return None,
+        };
+        self.thumbnails[slot].get_or_insert_with(|| {
+            let png = wallpaper.preview_png()?;
+            if png.len() > 20 * 1024 {
+                return None;
+            }
+            let decoded = BitmapWallpaper::decode_png(png).ok()?;
+            (decoded.dimensions() == (96, 60)).then(|| Arc::new(decoded))
+        }).as_ref()
+    }
 }
 
 /// Keeps at most one full decoded image; a repeated choice does not decode.
@@ -191,7 +264,7 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle => {}
     }
     if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
@@ -292,7 +365,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle => mix_palette(None, &[t.surface_base]),
     }
     k | 1
 }
@@ -353,29 +426,69 @@ mod tests {
     use crate::{FrameInput, gfx::soft::{SoftRenderer, rasterize_range}, shell::Desktop, system::DemoSystem};
 
     #[test]
+    fn builtin_bitmap_previews_are_independent_and_bounded() {
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for wallpaper in Wallpaper::ALL {
+            match (wallpaper.preview_png(), wallpaper.png()) {
+                (None, None) => {}
+                (Some(preview), Some(original)) => {
+                    assert!(preview.len() < 20 * 1024 && preview.len() < original.len());
+                    assert_eq!(crate::gfx::bitmap::BitmapWallpaper::decode_png(preview)
+                        .unwrap().dimensions(), (96, 60));
+                    assert!(!seen.contains(&preview));
+                    seen.push(preview);
+                }
+                _ => panic!("bitmap without its own preview"),
+            }
+        }
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn preview_cache_reuses_fixed_surfaces_without_replacing_the_full_image() {
+        let mut previews = PreviewCache::default();
+        let mut background = BitmapCache::default();
+        let full_before = background.get(Wallpaper::Alpine).unwrap().clone();
+        let bitmap_choices = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces, Wallpaper::PixelCastle, Wallpaper::CloudCastle];
+        let objects = bitmap_choices.map(|kind| previews.get(kind).unwrap().clone());
+        for (kind, expected) in bitmap_choices.into_iter().zip(objects.iter()) {
+            assert!(Arc::ptr_eq(previews.get(kind).unwrap(), expected));
+            assert_eq!(expected.dimensions(), (96, 60));
+            assert!(!Arc::ptr_eq(expected, &full_before));
+        }
+        assert!(previews.get(Wallpaper::WallA).is_none());
+        assert!(Arc::ptr_eq(&background.get(Wallpaper::Alpine).unwrap(), &full_before));
+    }
+
+    #[test]
     fn builtin_pngs_fill_the_cached_background_for_both_renderer_paths() {
         let mut d = Desktop::new(DemoSystem::boxed());
         let input = FrameInput { width: 320, height: 180, scale: 1.0, time: 3.0, ..Default::default() };
-        let mut bg_bgra = [
-            alloc::vec![0; 320 * 180],
-            alloc::vec![0; 320 * 180],
-        ];
+        let mut rendered = Vec::new();
         let mut on_screen = alloc::vec![0; 320 * 180];
         let mut software = SoftRenderer::new(320, 180);
-        for (i, variant) in [Wallpaper::Alpine, Wallpaper::Rainforest].into_iter().enumerate() {
-            assert_eq!(Wallpaper::from_index(7 + i), variant);
+        for (index, variant, dimensions) in [
+            (7, Wallpaper::Alpine, (1280, 720)),
+            (8, Wallpaper::Rainforest, (1280, 720)),
+            (9, Wallpaper::RiceTerraces, (960, 540)),
+            (10, Wallpaper::PixelCastle, (960, 540)),
+            (11, Wallpaper::CloudCastle, (1152, 648)),
+        ] {
+            assert_eq!(Wallpaper::from_index(index), variant);
+            assert_eq!(variant.index(), index);
             d.settings.wallpaper = variant;
             {
                 let frame = d.frame(&input);
                 let photo = frame.bitmap_background.as_ref().unwrap();
-                assert_eq!(photo.dimensions(), (1280, 720));
+                assert_eq!(photo.dimensions(), dimensions);
                 assert_eq!(frame.batches[0].start, 0);
                 assert_eq!(frame.batches[0].end, 0);
             }
             let frame = d.ui.p.frame();
             let atlas = &d.ui.p.fonts.atlas;
-            rasterize_range(frame, atlas, 0, 0, &mut bg_bgra[i], 320, 180);
-            assert!(bg_bgra[i].windows(2).filter(|p| p[0] != p[1]).count() > 1000);
+            let mut bg_bgra = alloc::vec![0; 320 * 180];
+            rasterize_range(frame, atlas, 0, 0, &mut bg_bgra, 320, 180);
+            assert!(bg_bgra.windows(2).filter(|p| p[0] != p[1]).count() > 1000);
             let static_only = crate::gfx::Frame {
                 width: frame.width,
                 height: frame.height,
@@ -385,11 +498,12 @@ mod tests {
                 ..Default::default()
             };
             software.render(&static_only, atlas, &mut on_screen, 320);
-            assert_eq!(bg_bgra[i], on_screen, "both renderers receive the same static image");
+            assert_eq!(bg_bgra, on_screen, "both renderers receive the same static image");
+            assert!(rendered.iter().all(|previous| previous != &bg_bgra));
+            rendered.push(bg_bgra);
             let photo = frame.bitmap_background.as_ref().unwrap().clone();
             assert!(Arc::ptr_eq(&photo, d.frame(&input).bitmap_background.as_ref().unwrap()));
         }
-        assert_ne!(bg_bgra[0], bg_bgra[1]);
         d.settings.wallpaper = Wallpaper::WallA;
         assert!(d.frame(&input).bitmap_background.is_none());
     }

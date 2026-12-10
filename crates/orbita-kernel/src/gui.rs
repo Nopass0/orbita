@@ -20,6 +20,11 @@
 
 extern crate alloc;
 
+#[cfg(feature = "screenshot-preview")]
+mod screenshot_preview;
+#[cfg(feature = "screenshot-notice-open-pilot")]
+mod screenshot_viewer;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -637,6 +642,10 @@ pub(crate) fn run(
         },
         None => None,
     };
+    #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+    desktop.enable_screenshot_notice_save(gpu.is_none());
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    desktop.enable_screenshot_notice_open(gpu.is_none());
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
@@ -656,6 +665,12 @@ pub(crate) fn run(
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
+    #[cfg(feature = "screenshot-notice-open-pilot")]
+    let mut viewer = screenshot_viewer::GopViewer::default();
+    #[cfg(feature = "screenshot-preview")]
+    let mut screenshot = screenshot_preview::GopSelection::default();
+    #[cfg(feature = "screenshot-notice-pilot")]
+    let mut screenshot_notice_pending = None;
     let mut fps = 0.0f32;
     let mut frames_in_window = 0u32;
     let mut window_start = now();
@@ -690,11 +705,14 @@ pub(crate) fn run(
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
+        let layout_shortcut = desktop.settings.layout_shortcut;
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
         let mut budget = 64;
         while budget > 0 {
             let Some(sc) = poll_ps2_data() else { break };
             budget -= 1;
-            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, desktop.settings.layout_shortcut);
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
@@ -706,12 +724,80 @@ pub(crate) fn run(
         } else {
             keyboard_pointer.apply(&mut input);
         }
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        if viewer.route(&input, framebuffer, &mut back) { continue; }
+        #[cfg(feature = "screenshot-preview")]
+        if gpu.is_none() && logged_first && screenshot.route(
+            &mut input, framebuffer, &mut back,
+            |clean_input, fb, scene| {
+                desktop.frame_without_cursor(clean_input);
+                let frame = desktop.ui.p.frame();
+                let damage = soft.render(frame, &desktop.ui.p.fonts.atlas, scene, clean_input.width as usize);
+                present_gop(fb, scene, clean_input.width, &damage);
+            },
+        ) {
+            #[cfg(any(
+                feature = "screenshot-clipboard-pilot",
+                all(feature = "screenshot-file-pilot", not(feature = "live-usb"))
+            ))]
+            if let Some(crop) = screenshot.take_capture() {
+                #[cfg(feature = "screenshot-clipboard-pilot")]
+                let copied = {
+                    #[cfg(feature = "screenshot-notice-open-pilot")]
+                    { desktop.ui.clipboard.set_capture_png_with_preview(&crop, (width as usize, height as usize)) }
+                    #[cfg(not(feature = "screenshot-notice-open-pilot"))]
+                    { desktop.ui.clipboard.set_capture_png(&crop) }
+                };
+                #[cfg(feature = "screenshot-clipboard-pilot")]
+                match copied {
+                    Ok(()) => {
+                        println!("Orbita OS: screenshot pilot copied PNG to memory");
+                        #[cfg(feature = "screenshot-notice-pilot")]
+                        { screenshot_notice_pending = desktop.ui.clipboard.capture_key(); }
+                    }
+                    Err(error) => println!("Orbita OS: screenshot pilot could not copy: {error:?}"),
+                }
+                #[cfg(all(feature = "screenshot-file-pilot", not(feature = "live-usb")))]
+                {
+                    // SAFETY: KernelRefs designates the single-threaded desktop's
+                    // live RAM volume. No callback borrows that volume here.
+                    match orbita_ui::screenshot::export::save_region(unsafe { &mut *k.fs }, &crop) {
+                        Ok(path) => println!("Orbita OS: screenshot pilot saved to RAM: {path}"),
+                        Err(error) => println!("Orbita OS: screenshot pilot could not save: {error:?}"),
+                    }
+                }
+            }
+            continue;
+        }
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
         desktop.frame(&input);
+        #[cfg(feature = "screenshot-notice-pilot")]
+        if let Some(key) = screenshot_notice_pending.take() {
+            use orbita_ui::shell::{Notice, Status};
+            // The modal may have been open arbitrarily long. Stamp this
+            // notice only after the regular frame refreshes the UI clock.
+            let lang = desktop.settings.language;
+            desktop.notify(Notice::new(
+                lang.text("Снимок экрана", "Screenshot"),
+                lang.text("PNG скопирован в буфер обмена", "PNG copied to clipboard"),
+                Status::Success,
+            ).with_capture(key));
+            println!("Orbita OS: screenshot pilot clipboard notice queued");
+        }
+        #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+        if let Some(id) = desktop.take_screenshot_notice_save() {
+            // SAFETY: this single-threaded desktop frame does not otherwise
+            // hold a volume borrow. The bound capture is rechecked by ID.
+            let volume = if gpu.is_none() { Some(unsafe { &mut *k.fs }) } else { None };
+            match orbita_ui::screenshot::export::save_notice(&desktop, id, volume) {
+                Ok(path) => println!("Orbita OS: screenshot notice saved to RAM: {path}"),
+                Err(error) => println!("Orbita OS: screenshot notice save rejected: {error:?}"),
+            }
+        }
         crate::appearance::publish(desktop.settings.appearance());
         let layout = desktop.settings.keyboard_layout;
         let session_active = desktop.session_keyboard_layout.active_position();
@@ -758,6 +844,12 @@ pub(crate) fn run(
                     (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
                 };
                 present_gop(framebuffer, &back, width, &dmg);
+                #[cfg(feature = "screenshot-notice-open-pilot")]
+                if let Some(id) = desktop.take_screenshot_notice_open() {
+                    if let Some(preview) = desktop.screenshot_preview_for_notice(id) {
+                        viewer.show(preview, framebuffer, &mut back, width, height);
+                    }
+                }
                 #[cfg(feature = "wallpaper-timing")]
                 if let Some((key, end_cache, end_composite)) = rebuilt {
                     let end_present = now();
