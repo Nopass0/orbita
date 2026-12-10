@@ -266,6 +266,49 @@ mod tests {
     }
 
     #[test]
+    fn all_255_slots_and_boundary_bytes_match_bounded_reference() {
+        const N: usize = u8::MAX as usize;
+        let policy = mtrr_default(u64::from(u8::MAX), 0x806).unwrap();
+        // Three disjoint groups of repeated 4 KiB windows, each with its own
+        // type. The ranges cross neither address width nor decode boundaries.
+        let descriptors = [(0u64, 0u8), (0x1000, 4), (0x2000, 6)];
+        let mut pairs = [(0, 0); N];
+        for (slot, pair) in pairs.iter_mut().enumerate() {
+            let (base, kind) = descriptors[slot % descriptors.len()];
+            *pair = (base | u64::from(kind), 0xffff_f800);
+        }
+        let points = [0, 1, 0x0fff, 0x1000, 0x1fff, 0x2000, 0x2fff, 0x3000, 0x3001];
+        for (from, &start) in points.iter().enumerate() {
+            for &end in &points[from + 1..] {
+                let mut intersections = 0u8;
+                let mut full = 0u8;
+                let mut kinds = 0u8;
+                for (index, &(base, _)) in descriptors.iter().enumerate() {
+                    let mut hits = (start..end).map(|address| address / 4096 == base / 4096);
+                    let first = hits.next().unwrap();
+                    let (mut any, mut all) = (first, first);
+                    for hit in hits {
+                        any |= hit;
+                        all &= hit;
+                    }
+                    if any {
+                        intersections += 85;
+                        kinds |= 1 << index;
+                    }
+                    if all { full += 85; }
+                }
+                assert_eq!(mtrr_coverage(policy, &pairs, 32, false, start, end),
+                    Ok(MtrrCoverage::Active { intersecting: intersections, containing: full,
+                        multiple_configured_types: kinds.count_ones() > 1, fixed_region: false }),
+                    "interval {start:#x}..{end:#x}");
+            }
+        }
+        pairs[N - 1].0 |= 1 << 63;
+        assert_eq!(mtrr_coverage(policy, &pairs, 32, false, 0, 1),
+            Err(MtrrCoverageError::Pair(254, MtrrVariableError::ReservedBits)));
+    }
+
+    #[test]
     fn variable_ranges_preserve_high_address_bounds_and_detect_unaligned_bases() {
         for bits in [32, 36, 52] {
             let limit = 1u64 << bits;
