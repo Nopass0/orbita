@@ -313,6 +313,8 @@ pub fn topbar(d: &mut Desktop) {
     let layout_id = id("tb-input-layout");
     let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
     let external_selected = d.session_keyboard_layout.active().is_some();
+    let can_save_layout = d.installed_layout_persistence && !d.session_keyboard_layout.entries().is_empty();
+    let save_layout_row = 4 + d.session_keyboard_layout.entries().len();
     if layout.clicked {
         let mut entries = alloc::vec![
             MenuItem::new("English (US)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::English),
@@ -323,6 +325,9 @@ pub fn topbar(d: &mut Desktop) {
         for external in d.session_keyboard_layout.entries() {
             entries.push(MenuItem::new(external.label(), None).checked(external.selected()));
         }
+        if can_save_layout {
+            entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
+        }
         d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
@@ -331,6 +336,12 @@ pub fn topbar(d: &mut Desktop) {
             d.settings.keyboard_layout = if index == 0 { KeyboardLayout::English } else { KeyboardLayout::Russian };
         }
         Some(3) => { d.open(AppKind::Settings, Some("language")); }
+        Some(index) if can_save_layout && index == save_layout_row => {
+            d.wanted_installed_preference =
+                orbita_abi::keyboard_layout::preference::InstalledPreference::new(
+                    d.session_keyboard_layout.active().map(|layout| layout.id()),
+                );
+        }
         Some(index) if index >= 4 => {
             let _ = d.session_keyboard_layout.select_position(index - 4);
         }
