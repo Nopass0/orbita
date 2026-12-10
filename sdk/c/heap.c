@@ -102,3 +102,21 @@ void *realloc(void *ptr, size_t size) {
     if (p) { memcpy(p, ptr, available); free(ptr); }
     return p;
 }
+
+void *reallocarray(void *ptr, size_t count, size_t size) {
+    if (size != 0 && count > SIZE_MAX / size) return out_of_memory();
+    return realloc(ptr, count * size);
+}
+
+int posix_memalign(void **out, size_t alignment, size_t size) {
+    if (!out || !alignment || alignment % sizeof(void *) != 0
+        || (alignment & (alignment - 1)) != 0) {
+        return EINVAL;
+    }
+    const int saved = errno;
+    void *allocated = orb_heap_alloc(size, alignment);
+    const int result = allocated ? 0 : ENOMEM;
+    errno = saved;
+    if (allocated) *out = allocated;
+    return result;
+}
