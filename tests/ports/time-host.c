@@ -111,7 +111,7 @@ static int compare_asctime(void) {
 static int compare_strftime(void) {
     static const char *const formats[] = {
         "%F %T", "%D %R %I %p", "%a %A %b %h %B", "%C/%y/%Y [%j,%u,%w]",
-        "%e %d %m %% %n%t", "%H:%M:%S", "plain text"
+        "%e %d %m %% %n%t", "%H:%M:%S", "plain text", "%c | %x | %X | %r"
     };
     int count = 0;
     for (int64_t time = -INT64_C(2208988800); time <= INT64_C(4102444800); time += INT64_C(1234567)) {
