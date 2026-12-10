@@ -201,6 +201,16 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert roi(shot("viewer-button"), left, top, w, height) == roi(before_open, left, top, w, height)
             assert log().count("screenshot pilot copied PNG to memory") == 2
             assert "screenshot notice saved" not in log(), "opening must not save"
+            click(1868, 285)
+            until(lambda: log().count("screenshot viewer opened")==3, "reopen for keyboard")
+            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","ret")], **{"hold-time":160})
+            step()
+            assert log().count("screenshot viewer closed") == 2, "modified Enter closed the viewer"
+            q.call("send-key", keys=[{"type":"qcode","data":"ret"}], **{"hold-time":160})
+            until(lambda: log().count("screenshot viewer closed")==3, "plain Enter closes viewer")
+            assert roi(shot("viewer-enter"), left, top, w, height) == roi(before_open, left, top, w, height)
+            assert "screenshot notice saved" not in log()
+            result["viewer_enter_closes_and_modified_enter_is_ignored"] = True
             result["viewer_drag_off_cancels_close"] = True
             result["viewer_source_byte_match"] = best
             result["viewer_closes_without_losing_backing_pixels"] = True

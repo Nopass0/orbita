@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 use orbita_std::println;
-use orbita_ui::input::{FrameInput, Key, MouseButtons};
+use orbita_ui::input::{FrameInput, Key, Modifiers, MouseButtons};
 use orbita_ui::screenshot::{CaptureBounds, CapturePreview, CloseGesture, PreviewPanel, crosshair_bounds};
 use orbita_ui::Rect;
 use orbita_video::{Color, Framebuffer};
@@ -14,6 +14,7 @@ pub(super) struct GopViewer {
     cursor: Option<[Rect; 2]>,
     close_gesture: CloseGesture,
     escape_down: bool,
+    enter_down: bool,
     closing: bool,
 }
 
@@ -49,13 +50,23 @@ impl GopViewer {
     }
 
     /// Consume the entire frame while visible, including a close button's
-    /// release or Escape key-up, so the underlying desktop sees neither edge.
+    /// release and both edges of Escape or Enter, so the desktop sees neither.
     pub(super) fn route(&mut self, input: &FrameInput, fb: &mut Framebuffer, back: &mut [u32]) -> bool {
         let Some(panel) = self.panel else { return false };
         for event in &input.keys {
-            if event.key == Key::Escape {
-                self.escape_down = event.down;
-                self.closing |= event.down;
+            match event.key {
+                Key::Escape => {
+                    self.escape_down = event.down;
+                    self.closing |= event.down;
+                }
+                Key::Enter => {
+                    // Close is the sole modal action. Modified Enter belongs to
+                    // neither the viewer nor any window beneath the overlay.
+                    self.closing |= event.down && !self.enter_down
+                        && event.mods == Modifiers::default();
+                    self.enter_down = event.down;
+                }
+                _ => {}
             }
         }
         let left = input.buttons.has(MouseButtons::LEFT);
@@ -66,7 +77,7 @@ impl GopViewer {
                 && y >= bounds.top as f32 && y < bounds.bottom as f32
         });
         self.closing |= self.close_gesture.update(left, inside);
-        if self.closing && input.buttons.0 == 0 && !self.escape_down {
+        if self.closing && input.buttons.0 == 0 && !self.escape_down && !self.enter_down {
             if let Some(old) = self.cursor.take() { super::present_gop(fb, back, input.width, &old); }
             let b = panel.bounds();
             let pw = b.right - b.left;
