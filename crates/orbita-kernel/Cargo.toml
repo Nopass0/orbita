@@ -10,8 +10,10 @@ native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []
 keyboard-candidate-probe = []
+keyboard-installed-probe = []
 xhci-firmware-probe = ["dep:r-efi"]
 xhci-page-root-audit = ["xhci-firmware-probe"]
+xhci-pat-entry-audit = ["xhci-page-root-audit"]
 
 [dependencies]
 spin.workspace = true

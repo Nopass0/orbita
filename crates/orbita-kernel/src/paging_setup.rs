@@ -322,12 +322,42 @@ fn audit_xhci_tables(
     };
     let address = observation.address();
     match mapper.observe_supervisor_aliases(memory, aliases, physical, length as u64) {
-        Ok(report) => orbita_platform::log_line_fmt(format_args!(
-            "xhci page-root audit: bdf={:04x}:{:02x}:{:02x}.{} bytes={} selector={} writable={:?} xd={:?} (table-only)",
-            address.segment, address.bus, address.device, address.function, length,
-            report.pat_index, report.any_writable, report.all_execute_disabled,
-        )),
+        Ok(report) => {
+            orbita_platform::log_line_fmt(format_args!(
+                "xhci page-root audit: bdf={:04x}:{:02x}:{:02x}.{} bytes={} selector={} writable={:?} xd={:?} (table-only)",
+                address.segment, address.bus, address.device, address.function, length,
+                report.pat_index, report.any_writable, report.all_execute_disabled,
+            ));
+            #[cfg(feature = "xhci-pat-entry-audit")]
+            audit_xhci_pat_entry(report.pat_index);
+        }
         Err(error) => orbita_platform::log_line_fmt(format_args!("xhci page-root audit: refused mapping {error:?}")),
+    }
+}
+
+#[cfg(all(feature = "xhci-pat-entry-audit", not(feature = "live-usb")))]
+fn audit_xhci_pat_entry(selector: u8) {
+    use core::arch::x86_64::__cpuid;
+    const MSR_SUPPORTED: u32 = 1 << 5;
+    const PAT_SUPPORTED: u32 = 1 << 16;
+    const IA32_PAT: u32 = 0x277;
+    if __cpuid(0).eax < 1
+        || (__cpuid(1).edx & (MSR_SUPPORTED | PAT_SUPPORTED)) != (MSR_SUPPORTED | PAT_SUPPORTED)
+    {
+        orbita_platform::log_line("xhci PAT entry audit: unsupported CPU (no MSR read)");
+        return;
+    }
+    // SAFETY: running in CPL0, on the BSP in the existing table audit.
+    // CPUID declared both the instruction and the IA32_PAT facility.
+    // No CPU register or device memory is written.
+    let raw = unsafe { orbita_arch_x86_64::msr::read(IA32_PAT) };
+    match orbita_mm::paging::pat_entry(raw, selector) {
+        Ok(kind) => orbita_platform::log_line_fmt(format_args!(
+            "xhci PAT entry audit: selector={selector} type={kind:?} (PAT only; MTRR unknown)"
+        )),
+        Err(error) => orbita_platform::log_line_fmt(format_args!(
+            "xhci PAT entry audit: refused {error:?}"
+        )),
     }
 }
 

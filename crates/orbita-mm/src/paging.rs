@@ -12,6 +12,8 @@ extern crate alloc;
 
 mod active_root;
 mod alias;
+mod pat;
+pub use pat::{pat_entry, PatDecodeError, PatMemoryType};
 pub use active_root::ActiveRootError;
 
 pub use alias::{

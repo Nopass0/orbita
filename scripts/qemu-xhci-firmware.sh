@@ -58,7 +58,7 @@ run() (
     grep -Fq 'gui first frame (software)' "$d/serial.log" 2>/dev/null && break
     sleep .25
   done
-  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" "${ORBITA_XHCI_TABLE_AUDIT:-0}" "$mode" <<'PY'
+  python3 - "$d/serial.log" "$expected" "$pci_id" "$bdf" "${ORBITA_XHCI_TABLE_AUDIT:-0}" "$mode" "${ORBITA_XHCI_PAT_AUDIT:-0}" <<'PY'
 from pathlib import Path
 import re
 from sys import argv
@@ -94,6 +94,13 @@ if argv[5] == "1" and handoff:
     markers.append(expected_audit)
 else:
     assert not audit, audit
+pat_reports = [line for line in log.splitlines() if "xhci PAT entry audit:" in line]
+if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated"):
+    pat = "xhci PAT entry audit: selector=0 type=WriteBack (PAT only; MTRR unknown)"
+    assert pat_reports == [pat], pat_reports
+    markers.append(pat)
+else:
+    assert not pat_reports, pat_reports
 markers.append("gui first frame (software)")
 assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
 assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
