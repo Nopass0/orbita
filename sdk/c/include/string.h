@@ -122,6 +122,12 @@ char *strpbrk(char *text, const char *accept) __asm__("strpbrk");
 const char *strpbrk(const char *text, const char *accept) __asm__("strpbrk");
 char *strstr(char *text, const char *needle) __asm__("strstr");
 const char *strstr(const char *text, const char *needle) __asm__("strstr");
+/* GNU extensions: first binary/case-insensitive match or NULL; an empty
+ * needle matches the starting address. Only ASCII A–Z are folded. */
+void *memmem(void *haystack, size_t haystack_size, const void *needle, size_t needle_size) __asm__("memmem");
+const void *memmem(const void *haystack, size_t haystack_size, const void *needle, size_t needle_size) __asm__("memmem");
+char *strcasestr(char *text, const char *needle) __asm__("strcasestr");
+const char *strcasestr(const char *text, const char *needle) __asm__("strcasestr");
 }
 #else
 /* Searches return the matching address, or NULL. memchr reads at most count.
@@ -135,6 +141,11 @@ char *strchr(const char *text, int value);
 char *strrchr(const char *text, int value);
 char *strpbrk(const char *text, const char *accept);
 char *strstr(const char *text, const char *needle);
+/* GNU extensions: first binary/case-insensitive match or NULL; an empty
+ * needle matches the starting address. memmem counts bytes including NUL;
+ * strcasestr uses the fixed ASCII C locale and stops at string NUL. */
+void *memmem(const void *haystack, size_t haystack_size, const void *needle, size_t needle_size);
+char *strcasestr(const char *text, const char *needle);
 #endif
 
 #endif

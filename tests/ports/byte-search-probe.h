@@ -20,4 +20,28 @@ static int c_byte_search_probe(void) {
         strchrnul(word, 0) == word + 4 &&
         strchrnul(mutable_word, 't') == mutable_word + 2;
 }
+static int c_sequence_search_probe(void) {
+    const unsigned char hay[] = {3, 0, 2, 0, 2, 0};
+    unsigned char writable[] = {1, 0, 2};
+    const unsigned char pattern[] = {0, 2, 0};
+    const char text[] = "aaaaAbAaB";
+    const char accented[] = {(char)0xc0, 'A', 0};
+    const char other[] = {(char)0xe0, 'a', 0};
+    char label[] = "FooBAR";
+#ifdef __cplusplus
+    static_assert(__is_same(decltype(memmem(hay, sizeof hay, pattern, sizeof pattern)), const void *));
+    static_assert(__is_same(decltype(memmem(writable, sizeof writable, pattern, sizeof pattern)), void *));
+    static_assert(__is_same(decltype(strcasestr(text, "aaab")), const char *));
+    static_assert(__is_same(decltype(strcasestr(label, "bar")), char *));
+#endif
+    return memmem(hay, sizeof hay, pattern, sizeof pattern) == hay + 1 &&
+        memmem(writable, sizeof writable, pattern, 2) == writable + 1 &&
+        memmem(hay + 1, 2, pattern, sizeof pattern) == NULL &&
+        memmem(hay + sizeof hay, 0, pattern, 0) == hay + sizeof hay &&
+        strcasestr(text, "aAaB") == text + 2 &&
+        strcasestr(text, "") == text &&
+        strcasestr(label, "bar") == label + 3 &&
+        strcasestr(accented, other) == NULL &&
+        strcasestr(label, "bar!") == NULL;
+}
 #endif
