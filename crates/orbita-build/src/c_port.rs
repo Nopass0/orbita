@@ -16,6 +16,11 @@ const X86_64_BASELINE: [&str; 5] = ["-m64", "-march=x86-64", "-mtune=generic", "
 /// Shared sources linked by both freestanding frontends.
 const SDK_UNITS: &str = include_str!("../../../sdk/c/sources.txt");
 
+/// Add C-family process termination without changing the Rust std CRT inputs.
+fn c_units() -> impl Iterator<Item = &'static str> {
+    SDK_UNITS.lines().chain(["exit_handlers.c"])
+}
+
 /// Produces separate page-aligned RX and RW load segments for C/C++.
 /// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
 /// this describes ELF permissions only, not kernel mapping enforcement.
@@ -76,6 +81,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .args(X86_64_BASELINE)
         .args([
             "-std=c11",
+            "-DORBITA_C_START_ATEXIT",
             "-O2",
             "-ffreestanding",
             "-fno-stack-protector",
@@ -96,7 +102,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-T")
         .arg("-Xlinker")
         .arg(&link)
-        .args(SDK_UNITS.lines().map(|unit| sdk.join(unit)))
+        .args(c_units().map(|unit| sdk.join(unit)))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -133,10 +139,10 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
     let mut objects = Vec::new();
-    for unit in SDK_UNITS.lines() {
+    for unit in c_units() {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(X86_64_BASELINE).args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
+            .args(X86_64_BASELINE).args(common).args(["-std=c11", "-DORBITA_C_START_ATEXIT", "-c", "-I"]).arg(sdk.join("include"))
             .arg(sdk.join(unit)).arg("-o").arg(&object).status()?;
         if !status.success() {
             return Err(io::Error::other(format!("C SDK {unit} compilation failed: {status}")));
