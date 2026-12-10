@@ -33,9 +33,11 @@ def frame(reply=False, data=DATA, wrong_ip=False, sequence=1):
     return target + source + b"\x08\x00" + header + icmp
 
 
-def pcap(*frames):
-    header = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 2048, 1)
-    return header + b"".join(struct.pack("<IIII", 0, 0, len(packet), len(packet)) + packet for packet in frames)
+def pcap(*frames, endian="<"):
+    header = struct.pack(endian + "IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 2048, 1)
+    return header + b"".join(
+        struct.pack(endian + "IIII", 0, 0, len(packet), len(packet)) + packet for packet in frames
+    )
 
 
 class Evidence(unittest.TestCase):
@@ -54,6 +56,36 @@ class Evidence(unittest.TestCase):
             self.assertFalse(fixture_exchange(path))
             path.write_bytes(pcap(req, resp)[:-1])
             with self.assertRaises(ValueError):
+                fixture_exchange(path)
+
+
+    def test_valid_capture_header_in_either_byte_order(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trace"
+            for endian in ("<", ">"):
+                path.write_bytes(pcap(frame(), frame(reply=True), endian=endian))
+                self.assertTrue(fixture_exchange(path))
+
+    def test_damaged_capture_metadata_invalidates_wire_evidence(self):
+        req, resp = frame(), frame(reply=True)
+        good = pcap(req, resp)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trace"
+            for index, kind, value, reason in (
+                (6, "H", 3, "version"),
+                (16, "I", len(req) - 1, "packet length"),
+                (28, "I", 1_000_000, "timestamp"),
+                (36, "I", len(req) + 1, "incomplete"),
+                (36, "I", len(req) - 1, "incomplete"),
+            ):
+                with self.subTest(reason=reason, value=value):
+                    modified = bytearray(good)
+                    struct.pack_into("<" + kind, modified, index, value)
+                    path.write_bytes(modified)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        fixture_exchange(path)
+            path.write_bytes(pcap(req, resp, b"short"))
+            with self.assertRaisesRegex(ValueError, "packet length"):
                 fixture_exchange(path)
 
 

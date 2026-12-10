@@ -212,6 +212,11 @@ def run(args, results, roles, isolated, headless_efi=None, package_img=None):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+                finally:
+                    # QMP stdio belongs to this harness, not to the guest object.
+                    for stream in (proc.stdin, proc.stdout):
+                        if stream is not None:
+                            stream.close()
         evidence = {}
         for role, mac, _, serial, disk, expected, headless in guests:
             raw = serial_snapshot(serial)

@@ -16,7 +16,16 @@ extern "C" {
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *ptr, size_t size);
+/* Resize count * size bytes with an overflow check. On overflow or
+ * exhaustion return NULL, set ENOMEM and leave ptr's allocation intact.
+ * A zero product follows this SDK's realloc(ptr, 0) policy. */
+void *reallocarray(void *ptr, size_t count, size_t size);
 void *aligned_alloc(size_t alignment, size_t size);
+/* Return 0 and store a free-compatible pointer for power-of-two
+ * alignment divisible by sizeof(void *). Size need not be a multiple.
+ * On failure return EINVAL or ENOMEM and leave *out unchanged.
+ * This function never changes errno. */
+int posix_memalign(void **out, size_t alignment, size_t size);
 void free(void *ptr);
 
 /* C-locale integer conversions for base 0 or 2..36. Overflow consumes the

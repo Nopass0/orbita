@@ -13,15 +13,22 @@ def ethernet_packets(trace):
     if magic not in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4"):
         raise ValueError("unsupported Ethernet capture format")
     endian = "<" if magic[0] == 212 else ">"
-    if struct.unpack_from(endian + "I", data, 20)[0] != 1:
-        raise ValueError("capture does not contain Ethernet")
+    major, minor, _zone, _accuracy, snapshot, link = struct.unpack_from(endian + "HHIIII", data, 4)
+    if (major, minor) != (2, 4):
+        raise ValueError("unsupported PCAP version")
+    if snapshot < 14 or link != 1:
+        raise ValueError("capture does not describe bounded Ethernet records")
     pos = 24
     while pos < len(data):
         if pos + 16 > len(data):
             raise ValueError("truncated Ethernet capture record")
-        length = struct.unpack_from(endian + "I", data, pos + 8)[0]
+        _, fraction, length, original = struct.unpack_from(endian + "IIII", data, pos)
         pos += 16
-        if length > 2048 or pos + length > len(data):
+        if fraction >= 1_000_000:
+            raise ValueError("invalid PCAP microsecond timestamp")
+        if length != original:
+            raise ValueError("capture contains an incomplete Ethernet frame")
+        if not 14 <= length <= min(snapshot, 2048) or pos + length > len(data):
             raise ValueError("invalid Ethernet capture packet length")
         yield data[pos:pos+length]
         pos += length

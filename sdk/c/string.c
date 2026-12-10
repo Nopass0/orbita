@@ -100,6 +100,34 @@ void *memchr(const void *buf, int value, size_t count) {
     return NULL;
 }
 
+void *memrchr(const void *buf, int value, size_t count) {
+    const unsigned char *bytes = buf;
+    const unsigned char target = (unsigned char)value;
+    while (count != 0) {
+        --count;
+        if (bytes[count] == target) return (void *)(bytes + count);
+    }
+    return NULL;
+}
+
+void *memmem(const void *haystack, size_t haystack_size, const void *needle, size_t needle_size) {
+    if (needle_size == 0) return (void *)haystack;
+    if (needle_size > haystack_size) return NULL;
+    const unsigned char *bytes = haystack;
+    const unsigned char *pattern = needle;
+    const size_t last_start = haystack_size - needle_size;
+    const size_t last_byte = needle_size - 1;
+    const unsigned char first = pattern[0];
+    const unsigned char last = pattern[last_byte];
+    for (size_t at = 0; at <= last_start; ++at) {
+        if (bytes[at] == first && bytes[at + last_byte] == last &&
+            (needle_size <= 2 || memcmp(bytes + at + 1, pattern + 1, needle_size - 2) == 0)) {
+            return (void *)(bytes + at);
+        }
+    }
+    return NULL;
+}
+
 int strcmp(const char *left, const char *right) {
     const unsigned char *a = (const unsigned char *)left;
     const unsigned char *b = (const unsigned char *)right;
@@ -145,6 +173,13 @@ char *strchr(const char *text, int value) {
     }
 }
 
+char *strchrnul(const char *text, int value) {
+    const unsigned char target = (unsigned char)value;
+    const unsigned char *bytes = (const unsigned char *)text;
+    while (*bytes != 0 && *bytes != target) ++bytes;
+    return (char *)bytes;
+}
+
 char *strrchr(const char *text, int value) {
     const char target = (char)value;
     const char *last = NULL;
@@ -176,6 +211,17 @@ char *strstr(const char *text, const char *needle) {
     if (count == 0) return (char *)text;
     for (; *text != '\0'; ++text) {
         if (*text == *needle && strncmp(text, needle, count) == 0) return (char *)text;
+    }
+    return NULL;
+}
+
+char *strcasestr(const char *text, const char *needle) {
+    const size_t count = strlen(needle);
+    if (count == 0) return (char *)text;
+    const unsigned char first = ascii_lower((unsigned char)*needle);
+    for (; *text != '\0'; ++text) {
+        if (ascii_lower((unsigned char)*text) == first &&
+            strncasecmp(text, needle, count) == 0) return (char *)text;
     }
     return NULL;
 }

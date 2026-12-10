@@ -27,6 +27,8 @@
 #include "../tokenize-probe.h"
 #include "../empty-fields-probe.h"
 #include "../bounded-copy-probe.h"
+#include "../byte-search-probe.h"
+#include "../heap-requests-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 
@@ -137,6 +139,17 @@ int orb_app_main(void) {
     static const char bounded_copy_ok[] = "c-sdk string: size-bounded copy and append";
     if (!c_bounded_copy_probe() || errno != EDOM ||
         orb_stdout_ascii(bounded_copy_ok, sizeof bounded_copy_ok - 1) != 0) return 95;
+    static const char byte_search_ok[] = "c-sdk string: reverse bytes and terminator fallback";
+    if (!c_byte_search_probe() || errno != EDOM ||
+        orb_stdout_ascii(byte_search_ok, sizeof byte_search_ok - 1) != 0) return 96;
+
+    static const char sequence_ok[] = "c-sdk string: bounded binary and ASCII subsequences";
+    if (!c_sequence_search_probe() || errno != EDOM ||
+        orb_stdout_ascii(sequence_ok, sizeof sequence_ok - 1) != 0) return 97;
+
+    static const char heap_requests_ok[] = "c-sdk heap: checked arrays and aligned output";
+    if (!c_heap_requests_probe() ||
+        orb_stdout_ascii(heap_requests_ok, sizeof heap_requests_ok - 1) != 0) return 112;
 
     static const char rand_ok[] = "c-sdk stdlib: seeded deterministic rand and default reset";
     errno = EDOM;
