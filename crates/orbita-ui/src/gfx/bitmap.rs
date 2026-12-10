@@ -152,6 +152,95 @@ impl BitmapWallpaper {
         (self.width, self.height)
     }
 
+    /// Paint one opaque 96×60 preview into the damaged portion of a BGRA target.
+    ///
+    /// `target` has `height` rows of `stride` pixels; `width` is the visible
+    /// width, excluding stride padding. `card` is [left, top, width, height]
+    /// in physical pixels (positive extents up to 384×240). `clip` is the
+    /// half-open physical damage rectangle [left, top, right, bottom].
+    /// Returns true only when at least one visible pixel is written. Invalid
+    /// inputs are unchanged. Sampling uses the full card geometry even when
+    /// clipped, matching the wallpaper's bilinear center-cover mapping.
+    /// No pixel or scratch allocations; alpha and rounded clipping are the
+    /// responsibility of the caller.
+    ///
+    /// ```
+    /// use orbita_ui::shell::wallpaper::{PreviewCache, Wallpaper};
+    /// let mut cache = PreviewCache::default();
+    /// let photo = cache.get(Wallpaper::Alpine).unwrap();
+    /// let mut screen = [0; 16];
+    /// assert!(photo.blit_preview(&mut screen, (4, 4, 4), [0, 0, 4, 4], [0, 0, 2, 4]));
+    /// assert_eq!(screen[2], 0); // outside this damage region
+    /// ```
+    pub fn blit_preview(
+        &self,
+        target: &mut [u32],
+        viewport: (usize, usize, usize),
+        card: [i32; 4],
+        clip: [i32; 4],
+    ) -> bool {
+        self.blit_rounded_preview(target, viewport, card, clip, 0)
+    }
+
+    /// Draw a bounded wallpaper preview over an opaque BGRA target with rounded corners.
+    ///
+    /// `viewport`, `card` and `clip` use the same physical coordinates as
+    /// [Self::blit_preview]. `radius` is in pixels and capped to half the
+    /// shortest edge. Coverage is sampled in a fixed 4×4 grid only in the
+    /// corner boxes, without a scratch buffer. Zero coverage leaves the
+    /// target untouched; partial coverage blends over the existing pixel.
+    /// Returns false if inputs are invalid or no visible pixel is written.
+    pub fn blit_rounded_preview(
+        &self,
+        target: &mut [u32],
+        viewport: (usize, usize, usize),
+        card: [i32; 4],
+        clip: [i32; 4],
+        radius: u16,
+    ) -> bool {
+        let (width, height, stride) = viewport;
+        let [x, y, w, h] = card;
+        if self.dimensions() != (96, 60) || !(1..=384).contains(&w)
+            || !(1..=240).contains(&h) || width > stride
+            || stride.checked_mul(height).is_none_or(|n| n > target.len())
+        {
+            return false;
+        }
+        let Ok(width) = i32::try_from(width) else { return false };
+        let Ok(height) = i32::try_from(height) else { return false };
+        let Some(right) = x.checked_add(w) else { return false };
+        let Some(bottom) = y.checked_add(h) else { return false };
+        let x0 = x.max(clip[0]).max(0);
+        let y0 = y.max(clip[1]).max(0);
+        let x1 = right.min(clip[2]).min(width);
+        let y1 = bottom.min(clip[3]).min(height);
+        if x0 >= x1 || y0 >= y1 {
+            return false;
+        }
+        let (w, h) = (w as usize, h as usize);
+        let radius = usize::from(radius).min(w / 2).min(h / 2);
+        let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
+        let mut written = false;
+        for py in y0..y1 {
+            let local_y = (py - y) as usize;
+            let (top, bottom, wy) = sample_axis(local_y, h, self.height, scale);
+            let a = &self.pixels[top * self.width..][..self.width];
+            let b = &self.pixels[bottom * self.width..][..self.width];
+            let row = py as usize * stride;
+            for px in x0..x1 {
+                let local_x = (px - x) as usize;
+                let weight = corner_weight(local_x, local_y, w, h, radius);
+                if weight == 0 { continue; }
+                let (left, right, wx) = sample_axis(local_x, w, self.width, scale);
+                let photo = interpolate(interpolate(a[left], a[right], wx), interpolate(b[left], b[right], wx), wy);
+                let destination = &mut target[row + px as usize];
+                *destination = if weight == 256 { photo } else { interpolate(*destination, photo, weight) };
+                written = true;
+            }
+        }
+        written
+    }
+
     /// Fills `target` (a packed BGRA buffer) by center-cropping the image
     /// to cover `width × height`. Uses bilinear sampling; does not allocate
     /// a second full-size scaled surface. Empty targets are left unchanged.
@@ -186,6 +275,29 @@ impl BitmapWallpaper {
             }
         }
     }
+}
+
+/// Sample an axis-aligned rounded shape with a fixed unbiased subpixel grid.
+fn corner_weight(x: usize, y: usize, width: usize, height: usize, radius: usize) -> u32 {
+    // Mirror into the top-left quadrant. Every point outside the corner box
+    // is fully covered, including all pixels for a zero-radius card.
+    let x = x.min(width - 1 - x);
+    let y = y.min(height - 1 - y);
+    if x >= radius || y >= radius {
+        return 256;
+    }
+    let radius = (radius * 8) as i32;
+    let x = radius - (x * 8) as i32;
+    let y = radius - (y * 8) as i32;
+    let mut covered = 0;
+    for oy in [1, 3, 5, 7] {
+        for ox in [1, 3, 5, 7] {
+            let xx = x - ox;
+            let yy = y - oy;
+            covered += u32::from(xx * xx + yy * yy <= radius * radius);
+        }
+    }
+    covered * 16
 }
 
 /// Converts a target pixel center to a clamped source pair plus fixed-point weight.
@@ -239,6 +351,60 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_partial_blit_matches_full_scaling_and_preserves_stride() {
+        let image = super::BitmapWallpaper { width: 96, height: 60,
+            pixels: (0..96*60).map(|i| 0xff000000 | ((i as u32 * 173239) & 0xffffff)).collect() };
+        let mut expected = vec![0; 11*7];
+        image.fill_cover(&mut expected, 11, 7);
+        let mut target = [0x12; 10*12];
+        for clip in [[0, 0, 3, 10], [3, 0, 12, 10]] {
+            assert!(image.blit_preview(&mut target, (10, 10, 12), [-3, 2, 11, 7], clip));
+        }
+        for row in 0..10 {
+            for col in 0..12 {
+                let value = if (2..9).contains(&row) && col < 8 {
+                    expected[(row - 2)*11 + col + 3]
+                } else {
+                    0x12
+                };
+                assert_eq!(target[row*12 + col], value, "({col}, {row})");
+            }
+        }
+        let original = target;
+        for (dst, card, clip) in [
+            ((13, 10, 12), [0, 0, 11, 7], [0, 0, 10, 10]),
+            ((10, 11, 12), [0, 0, 11, 7], [0, 0, 10, 10]),
+            ((10, 10, 12), [i32::MAX, 0, 11, 7], [0, 0, 10, 10]),
+            ((10, 10, 12), [0, 0, 385, 7], [0, 0, 10, 10]),
+            ((10, 10, 12), [0, 0, 11, 7], [10, 0, 11, 10]),
+        ] {
+            assert!(!image.blit_preview(&mut target, dst, card, clip));
+            assert_eq!(target, original);
+        }
+    }
+
+    #[test]
+    fn rounded_preview_leaves_corners_and_padding_and_matches_split_damage() {
+        let fill = 0xffe8e8e8;
+        let bg = 0xff101010;
+        let image = BitmapWallpaper { width: 96, height: 60, pixels: vec![fill; 96*60] };
+        let mut all = [bg; 10 * 12];
+        let mut split = all;
+        let card = [1, 1, 8, 8];
+        assert!(image.blit_rounded_preview(&mut all, (10, 10, 12), card, [0, 0, 10, 10], 4));
+        assert!(image.blit_rounded_preview(&mut split, (10, 10, 12), card, [0, 0, 3, 10], 400));
+        assert!(image.blit_rounded_preview(&mut split, (10, 10, 12), card, [3, 0, 10, 10], 400));
+        assert_eq!(split, all);
+        assert_eq!(all[12 + 1], bg, "rounded corner must not overwrite");
+        assert_eq!(all[5*12 + 5], fill);
+        assert!(all.iter().any(|sample| *sample > bg && *sample < fill));
+        assert!((0..10).all(|row| all[row * 12 + 10..row * 12 + 12] == [bg; 2]));
+        let before = all;
+        assert!(!image.blit_rounded_preview(&mut all, (10, 10, 12), card, [1, 1, 2, 2], 4));
+        assert_eq!(all, before);
+    }
+
     #[test]
     fn cover_matches_bilinear_reference_for_crop_and_scale() {
         let image = BitmapWallpaper { width: 8, height: 6,

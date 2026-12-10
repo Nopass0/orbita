@@ -789,13 +789,19 @@ impl SoftRenderer {
         let mut order = core::mem::take(&mut self.scratch_order);
         order.clear();
         order.reserve(frame.instances.len());
+        let mut previews = frame.previews.iter().peekable();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
                 if i >= s && i < e {
                     continue;
                 }
             }
-            let h = inst_hash(inst, &frame.segments);
+            let mut h = inst_hash(inst, &frame.segments);
+            if previews.peek().is_some_and(|photo| photo.position == i) {
+                let photo = previews.next().unwrap();
+                h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64)
+                    .wrapping_mul(0x0100_0000_01b3);
+            }
             order.push(h);
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
             e.0 += 1;
@@ -866,11 +872,18 @@ impl SoftRenderer {
                     target[row + x0 as usize..row + x1 as usize].fill(clear);
                 }
             }
+            let mut previews = frame.previews.iter().peekable();
             for (i, inst) in frame.instances.iter().enumerate() {
                 if let Some((s, e)) = cached_batch {
                     if i >= s && i < e {
                         continue;
                     }
+                }
+                if previews.peek().is_some_and(|photo| photo.position == i) {
+                    let photo = previews.next().unwrap();
+                    photo.image.blit_rounded_preview(target, (self.width as usize, self.height as usize, stride),
+                        photo.card, [x0 as i32, y0 as i32, x1 as i32, y1 as i32], photo.radius);
+                    continue;
                 }
                 let b = inst_bounds(inst).intersect(d);
                 if b.is_empty() {
@@ -1902,6 +1915,39 @@ mod tests {
             renderer.render(painter.frame(), &painter.fonts.atlas, &mut output, 16);
             assert!(output.iter().chain(&renderer.blur).all(|pixel| *pixel == expected));
         }
+    }
+
+    #[test]
+    fn wallpaper_preview_follows_draw_order_and_updates_identical_bounds() {
+        use crate::{Color, gfx::{Painter, Paint}, shell::{Wallpaper, wallpaper::PreviewCache}};
+        let mut p = Painter::new();
+        let mut cache = PreviewCache::default();
+        let mut soft = SoftRenderer::new(80, 64);
+        let mut pixels = alloc::vec![0; 80 * 64];
+        let mut original = 0;
+        for (round, wallpaper) in [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::Rainforest].into_iter().enumerate() {
+            p.begin_frame(80, 64, 1.0, Color::BLACK);
+            p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 10.0, Color::BLACK, wallpaper, &mut cache);
+            p.rect(Rect::new(34.0, 8.0, 12.0, 12.0), 0.0, Paint::Solid(Color::WHITE));
+            p.end_frame();
+            assert_eq!(p.frame().previews.len(), 1);
+            let damage = soft.render(p.frame(), &p.fonts.atlas, &mut pixels, 80);
+            assert_eq!(pixels[6 * 80 + 6], 0xff00_0000, "rounded corner is clear");
+            assert_eq!(pixels[12 * 80 + 40], 0xffff_ffff, "later rectangle stays above photo");
+            if round == 0 { original = pixels[31 * 80 + 38]; }
+            if round > 0 { assert_ne!(pixels[31 * 80 + 38], original); }
+            assert_eq!(damage.is_empty(), round == 2);
+        }
+
+        p.begin_frame(80, 64, 1.0, Color::BLACK);
+        p.push_opacity(0.5);
+        p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 10.0, Color::WHITE, Wallpaper::Alpine, &mut cache);
+        p.pop_opacity();
+        p.end_frame();
+        assert!(p.frame().previews.is_empty());
+        assert_eq!(p.frame().instances.len(), 1, "other backends and fading use the fallback");
+        assert!(!soft.render(p.frame(), &p.fonts.atlas, &mut pixels, 80).is_empty());
+        assert_eq!(pixels[31 * 80 + 38], 0xff80_8080);
     }
 
     #[test]

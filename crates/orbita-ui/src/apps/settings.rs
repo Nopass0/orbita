@@ -95,6 +95,7 @@ pub struct SettingsApp {
     section: Section,
     search: TextEdit,
     scroll: f32,
+    wallpaper_previews: wallpaper::PreviewCache,
 }
 
 impl SettingsApp {
@@ -103,7 +104,7 @@ impl SettingsApp {
         let section = arg
             .and_then(|a| Section::ALL.iter().copied().find(|s| s.key() == a))
             .unwrap_or(Section::Appearance);
-        SettingsApp { section, search: TextEdit::default(), scroll: 0.0 }
+        SettingsApp { section, search: TextEdit::default(), scroll: 0.0, wallpaper_previews: wallpaper::PreviewCache::default() }
     }
 
     /// Ключ текущего раздела (для сессии).
@@ -260,6 +261,12 @@ impl SettingsApp {
         row_label(&mut cx.ui, g1, ry, "Фон рабочего стола", None);
         let names = Wallpaper::ALL.map(Wallpaper::title);
         let sr = Rect::new(g1.right() - 16.0 - 200.0, ry + 14.0, 200.0, 36.0);
+        let selected = cx.settings.wallpaper;
+        if g1.w >= 470.0 && selected.preview_png().is_some() {
+            let thumbnail = Rect::new(sr.x - 84.0, ry + 10.0, 72.0, 45.0);
+            cx.ui.p.wallpaper_preview(thumbnail, 6.0, t.accent.with_alpha(0.25),
+                selected, &mut self.wallpaper_previews);
+        }
         if let Some(i) = cx.ui.select(cx.id("wp-select"), sr, &names, cx.settings.wallpaper.index()) {
             cx.settings.wallpaper = Wallpaper::from_index(i);
         }
