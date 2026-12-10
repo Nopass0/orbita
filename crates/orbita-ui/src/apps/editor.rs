@@ -129,7 +129,7 @@ impl EditorApp {
                         }
                     }
                     Key::Enter => self.insert("\n"),
-                    Key::Tab => self.insert("    "),
+                    Key::Tab if !k.mods.alt && !k.mods.ctrl => self.insert("    "),
                     Key::Backspace => self.backspace(),
                     Key::Delete => self.delete(),
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
