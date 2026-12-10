@@ -46,6 +46,8 @@ mod console;
 mod config;
 #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
 mod keyboard_candidate;
+#[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
+mod keyboard_installed;
 mod disk;
 mod drivers;
 mod seed;
@@ -690,6 +692,8 @@ fn kernel_main(
             seed_system_layout(&mut diskfs, &mut disk);
             #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
             { session_layout = keyboard_candidate::probe(&diskfs, &mut disk); }
+            #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
+            keyboard_installed::probe(&diskfs, &mut disk);
 
             // Load the REAL configuration from disk and apply it live.
             let conf_text = String::from_utf8(
