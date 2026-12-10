@@ -1,6 +1,7 @@
 #ifndef ORBITA_FREESTANDING_TIME_H
 #define ORBITA_FREESTANDING_TIME_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -50,6 +51,13 @@ char *asctime_r(const struct tm *value, char *out);
 /* Same format with one application-local buffer, replaced only on success.
  * Prefer asctime_r when retaining more than one result. */
 char *asctime(const struct tm *value);
+
+/* Format the Orbita C-locale subset into out (nonoverlapping inputs).
+ * Supported: %% %a %A %b %B %C %d %D %e %F %h %H %I %j %m %M %n
+ * %p %R %S %t %T %u %U %V %w %W %y %Y %g %G. Bytes exclude NUL.
+ * Failure leaves out unchanged (ERANGE, EINVAL or EOVERFLOW); size=0
+ * returns 0 without accessing out or changing errno. No time zones. */
+size_t strftime(char *out, size_t size, const char *format, const struct tm *value);
 
 #ifdef __cplusplus
 }
