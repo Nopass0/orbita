@@ -5,7 +5,20 @@
 
 use alloc::vec::Vec;
 use crate::math::{ceil, floor};
+#[cfg(feature = "system")]
+pub mod export;
+mod interaction;
+mod overlay;
+pub use overlay::crosshair_bounds;
 mod png;
+mod preview;
+pub use preview::CapturePreview;
+mod selection;
+mod viewer;
+pub use viewer::{CloseGesture, PreviewPanel};
+
+pub use interaction::CaptureInteraction;
+pub use selection::{Selection, SelectionEvent};
 
 /// Maximum memory in an individual captured RGB8 image.
 pub const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
@@ -40,6 +53,57 @@ impl RegionImage {
     pub fn height(&self) -> usize { self.height }
     /// Contiguous RGB8 rows, with no alpha byte or row padding.
     pub fn rgb(&self) -> &[u8] { &self.rgb }
+}
+
+/// Half-open physical bounds of a capturable software region.
+///
+/// Use the same bounds for the in-memory crop and for displaying its
+/// border. No frame memory is accessed by calculating bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureBounds {
+    /// Leftmost included pixel.
+    pub left: usize,
+    /// Topmost included row.
+    pub top: usize,
+    /// First column outside the region.
+    pub right: usize,
+    /// First row outside the region.
+    pub bottom: usize,
+}
+
+impl CaptureBounds {
+    /// Convert the logical corners into the pixels covered within the frame.
+    ///
+    /// `frame_size` is physical width and height; `scale` maps logical points
+    /// to pixels. Drag order does not matter. The 8 MiB RGB8 limit is applied
+    /// before allocating, so an outline does not promise an unavailable crop.
+    ///
+    /// # Errors
+    /// Rejects unsupported dimensions, a non-positive/non-finite scale,
+    /// a zero or nonoverlapping area, and regions over the size limit.
+    pub fn between(
+        start: (f32, f32), end: (f32, f32), scale: f32, frame_size: (usize, usize),
+    ) -> Result<Self, CaptureError> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(CaptureError::Coordinates);
+        }
+        let (width, height) = frame_size;
+        if width == 0 || height == 0 || width > u16::MAX as usize || height > u16::MAX as usize {
+            return Err(CaptureError::Frame);
+        }
+        let (left, right) = axis(start.0, end.0, scale, width)?;
+        let (top, bottom) = axis(start.1, end.1, scale, height)?;
+        let bounds = Self { left, top, right, bottom };
+        bounds.byte_len()?;
+        Ok(bounds)
+    }
+
+    fn byte_len(self) -> Result<usize, CaptureError> {
+        (self.right - self.left).checked_mul(self.bottom - self.top)
+            .and_then(|pixels| pixels.checked_mul(3))
+            .filter(|&bytes| bytes <= MAX_CAPTURE_BYTES)
+            .ok_or(CaptureError::TooLarge)
+    }
 }
 
 /// A read-only view of an existing software framebuffer.
@@ -87,18 +151,13 @@ impl<'a> SoftwareFrame<'a> {
     pub fn capture(&self, start: (f32, f32), end: (f32, f32), scale: f32)
         -> Result<RegionImage, CaptureError>
     {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err(CaptureError::Coordinates);
-        }
-        let (x0, x1) = axis(start.0, end.0, scale, self.width)?;
-        let (y0, y1) = axis(start.1, end.1, scale, self.height)?;
-        let (width, height) = (x1 - x0, y1 - y0);
-        let len = width.checked_mul(height).and_then(|v| v.checked_mul(3))
-            .filter(|&v| v <= MAX_CAPTURE_BYTES).ok_or(CaptureError::TooLarge)?;
+        let bounds = CaptureBounds::between(start, end, scale, (self.width, self.height))?;
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let len = bounds.byte_len()?;
         let mut rgb = Vec::new();
         rgb.try_reserve_exact(len).map_err(|_| CaptureError::Allocation)?;
-        for y in y0..y1 {
-            let first = y * self.stride + x0;
+        for y in bounds.top..bounds.bottom {
+            let first = y * self.stride + bounds.left;
             for &pixel in &self.pixels[first..first+width] {
                 rgb.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]);
             }
