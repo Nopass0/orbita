@@ -1652,8 +1652,11 @@ fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
 fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize, scratch: &mut Vec<f32>) {
     let x0 = area.x as i32;
     let y0 = area.y as i32;
-    let w = area.w as i32;
-    let h = area.h as i32;
+    // Quantize the two endpoints as draw_sampled does. Truncating the
+    // extent independently can drop a last row or column on a full
+    // draw that reappears when a dirty rectangle moves the origin.
+    let w = area.right() as i32 - x0;
+    let h = area.bottom() as i32 - y0;
     if w <= 0 || h <= 0 {
         return;
     }
@@ -1725,6 +1728,60 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn same_settings_primitives_cover_partial_regions_like_full_draw() {
+        use crate::input::FrameInput;
+        use crate::{apps::AppKind, shell::Desktop};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        desktop.open(AppKind::Settings, Some("appearance"));
+        desktop.frame(&FrameInput {
+            time: 1.5, width: 1920, height: 1080, scale: 1.0, ..Default::default()
+        });
+        let w = 1920usize;
+        let h = 1080usize;
+        let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let frame = desktop.ui.p.frame();
+        let atlas = &desktop.ui.p.fonts.atlas;
+        let backdrop = |x: f32, y: f32| {
+            Px::premul([(x % 13.0) / 13.0, (y % 19.0) / 19.0, 0.5, 1.0])
+        };
+        let seed = vec![0xff34_5678; w * h];
+        let mut full = seed.clone();
+        let mut cropped = seed;
+        let mut stroke = Vec::new();
+        let mut samples = 0usize;
+        for (index, inst) in frame.instances.iter().enumerate() {
+            let bounds = inst_bounds(inst).intersect(&whole);
+            if bounds.is_empty() {
+                continue;
+            }
+            // Integer edges like the renderer's damage output; these slices
+            // cross dock and panel edges without changing the primitive.
+            for damage in [
+                Rect::new(1026.0, 1016.0, 78.0, 28.0),
+                Rect::new(882.0, 980.0, 360.0, 58.0),
+                Rect::new(580.0, 245.0, 308.0, 175.0),
+            ] {
+                let cut = bounds.intersect(&damage);
+                if cut.is_empty() { continue; }
+                full.fill(0xff34_5678);
+                cropped.fill(0xff34_5678);
+                draw_instance(inst, &frame.segments, atlas, bounds, &mut full, w, &backdrop, &mut stroke);
+                draw_instance(inst, &frame.segments, atlas, cut, &mut cropped, w, &backdrop, &mut stroke);
+                let x = damage.x as usize..damage.right() as usize;
+                for y in damage.y as usize..damage.bottom() as usize {
+                    let strip = y * w + x.start..y * w + x.end;
+                    if let Some(at) = full[strip.clone()].iter().zip(&cropped[strip]).position(|(a, b)| a != b) {
+                        panic!("instance {index} kind={} differs at ({}, {y}); bounds={bounds:?}, damage={damage:?}, cut={cut:?}", inst.params[0], x.start + at);
+                    }
+                }
+                samples += 1;
+            }
+        }
+        assert!(samples >= 20, "Settings fixture must exercise several real primitives");
+    }
 
     #[test]
     fn static_cache_observer_reports_only_rebuilds_without_changing_pixels() {
