@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#include <string.h>
 
 static int utc_probe(void) {
     time_t epoch = 0, before = -1, leap = INT64_C(951782400);
@@ -47,5 +48,27 @@ static int utc_probe(void) {
     if (timegm(0) != -1 || errno != EINVAL) return 0;
     errno = EDOM;
     return 1;
+}
+static int calendar_text_probe(void) {
+    time_t epoch = 0, leap = INT64_C(951782400);
+    struct tm value;
+    char buf[28];
+    memset(buf, '@', sizeof buf);
+    errno = EDOM;
+    if (!gmtime_r(&epoch, &value) || asctime_r(&value, buf + 1) != buf + 1
+        || strcmp(buf + 1, "Thu Jan  1 00:00:00 1970\n") || buf[0] != '@'
+        || buf[27] != '@' || errno != EDOM) return 0;
+    char *slot = asctime(&value);
+    if (!slot || strcmp(slot, buf + 1)) return 0;
+    value.tm_year = INT32_MAX;
+    if (asctime_r(&value, buf + 1) || errno != EOVERFLOW || asctime(&value)
+        || errno != EOVERFLOW || strcmp(slot, buf + 1)) return 0;
+    value.tm_year = 70;
+    value.tm_mon = -1;
+    if (asctime_r(&value, buf + 1) || errno != EINVAL
+        || strcmp(buf + 1, "Thu Jan  1 00:00:00 1970\n")) return 0;
+    errno = EDOM;
+    return gmtime_r(&leap, &value) && asctime(&value) == slot
+        && !strcmp(slot, "Tue Feb 29 00:00:00 2000\n") && errno == EDOM;
 }
 #endif

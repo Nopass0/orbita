@@ -172,6 +172,7 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
   -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime -Dtimegm=orb_host_timegm \
+  -Dasctime=orb_host_asctime -Dasctime_r=orb_host_asctime_r \
   -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
