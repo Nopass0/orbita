@@ -277,6 +277,26 @@ fn main() {
             );
             println!("Verified Explorer's persisted Work tag for {DIR}/run.sh");
         }
+        // Test-only fixed-path readback, using a read-only handle. No arbitrary
+        // image paths from the guest are interpreted as host filenames.
+        "verify-screenshot-viewer-did-not-save" => {
+            use orbita_fs::diskfs::ReadFileError::NotFound;
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.list_dir("/home/user/Screenshots").is_none_or(|names| names.is_empty()));
+            assert_eq!(fs.read_file_checked(&mut image, "/home/user/Screenshots/screenshot-01.png", 1),
+                Err(NotFound));
+        }
+        "read-screenshot-notice-proof" => {
+            const FIRST: &str = "/home/user/Screenshots/screenshot-01.png";
+            const SECOND: &str = "/home/user/Screenshots/screenshot-02.png";
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let png = fs.read_file_checked(&mut image, FIRST, 1024 * 1024).unwrap();
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
+            std::io::stdout().lock().write_all(&png).unwrap();
+        }
         "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
