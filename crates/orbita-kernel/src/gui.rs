@@ -593,6 +593,10 @@ pub(crate) fn run(
     }
     let mut desktop = Desktop::new(Box::new(port));
     desktop.session_keyboard_layout = session_layout;
+    #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
+    {
+        desktop.installed_layout_persistence = true;
+    }
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
 
@@ -869,6 +873,18 @@ pub(crate) fn run(
                     {
                         persisted_layout = preference;
                         println!("Orbita OS: keyboard layout saved={}", layout.label());
+                    }
+                    #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
+                    if let Some(saved) = desktop.take_installed_preference() {
+                        use orbita_abi::keyboard_layout::preference::InstalledPreference;
+                        let bytes = saved.encode();
+                        let same = diskfs.read_file_checked(disk, InstalledPreference::PATH, InstalledPreference::SIZE)
+                            .is_ok_and(|previous| previous.as_slice() == bytes);
+                        if same || diskfs.write_file(disk, InstalledPreference::PATH, &bytes) {
+                            println!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in"));
+                        } else {
+                            println!("Orbita OS: keyboard choice save failed");
+                        }
                     }
                     let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
                     if n > 0 {

@@ -16,6 +16,7 @@ screenshot-notice-pilot = ["screenshot-clipboard-pilot"]
 keyboard-candidate-probe = []
 keyboard-installed-probe = []
 keyboard-installed-menu = ["keyboard-installed-probe"]
+keyboard-installed-persist = ["keyboard-installed-menu"]
 xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]

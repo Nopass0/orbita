@@ -243,6 +243,9 @@ pub struct Desktop {
     bitmap_wallpaper: wallpaper::BitmapCache,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
+    /// Whether the trusted host supplies explicit selection persistence.
+    pub installed_layout_persistence: bool,
+    wanted_installed_preference: Option<orbita_abi::keyboard_layout::preference::InstalledPreference>,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -274,6 +277,14 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Consume the exact selection captured by an explicit Save menu action.
+    /// Ordinary selection changes and the keyboard shortcut do not queue it.
+    pub fn take_installed_preference(&mut self)
+        -> Option<orbita_abi::keyboard_layout::preference::InstalledPreference>
+    {
+        self.wanted_installed_preference.take()
+    }
+
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
         let icons = alloc::vec![
@@ -289,6 +300,8 @@ impl Desktop {
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
+            installed_layout_persistence: false,
+            wanted_installed_preference: None,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -979,6 +992,32 @@ mod focus_tests {
         assert_eq!((clean.width, clean.height, clean.clear), (ordinary.width, ordinary.height, ordinary.clear));
         assert!(ordinary.instances.starts_with(&clean.instances));
         assert!(ordinary.instances.len() > clean.instances.len());
+    }
+
+    #[test]
+    fn screenshot_notice_is_kept_in_history_without_a_toast_during_dnd() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let notice = || Notice::new("Screenshot", "PNG copied to clipboard", Status::Success);
+        let initial_toasts = desktop.toasts.len();
+        desktop.ui.now = 30.0;
+        desktop.settings.dnd = true;
+        desktop.notify(notice());
+
+        let silent = desktop.notices.first().unwrap();
+        let silent_id = silent.id;
+        assert_eq!(silent.time, 30.0);
+        assert_eq!(silent.title, "Screenshot");
+        assert_eq!(desktop.toasts.len(), initial_toasts);
+
+        desktop.ui.now = 31.0;
+        desktop.settings.dnd = false;
+        desktop.notify(notice());
+        let visible = desktop.notices.first().unwrap();
+        assert_ne!(visible.id, silent_id);
+        assert_eq!(visible.time, 31.0);
+        assert_eq!(desktop.toasts.len(), initial_toasts + 1);
+        assert_eq!(desktop.toasts.last(), Some(&visible.id));
+        assert_eq!(desktop.notices.get(1).unwrap().id, silent_id);
     }
 
     #[test]
