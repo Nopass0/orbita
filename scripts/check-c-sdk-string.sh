@@ -172,9 +172,13 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
   -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime -Dtimegm=orb_host_timegm \
+  -Dasctime=orb_host_asctime -Dasctime_r=orb_host_asctime_r \
   -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dstrftime=orb_host_strftime \
+  -c "$root/sdk/c/time_format.c" -o "$out/time-format.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
-  "$root/tests/ports/time-host.c" "$out/time-utc.o" -o "$out/check-time"
+  "$root/tests/ports/time-host.c" "$out/time-utc.o" "$out/time-format.o" -o "$out/check-time"
 "$out/check-time"
 
 # Compare owned C strings without interposing on the host allocator.

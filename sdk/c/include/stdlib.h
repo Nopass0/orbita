@@ -13,6 +13,21 @@
 extern "C" {
 #endif
 
+/* Register a non-NULL callback for normal C/C++ termination. Returns zero
+ * on success, nonzero on rejection without changing the registered list.
+ * At least 32 callbacks fit; the current runtime is single-threaded. */
+int atexit(void (*callback)(void));
+/* exit runs pending callbacks in reverse registration order; _Exit skips
+ * them. Neither returns. A package entry-point return drains callbacks
+ * before reporting its result. Non-C launch paths and kernel faults do not. */
+#ifdef __cplusplus
+[[noreturn]] void exit(int status);
+[[noreturn]] void _Exit(int status);
+#else
+_Noreturn void exit(int status);
+_Noreturn void _Exit(int status);
+#endif
+
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *ptr, size_t size);

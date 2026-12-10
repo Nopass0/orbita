@@ -1,5 +1,6 @@
 mod postcard_probe;
 mod replace_probe;
+mod smallvec_probe;
 mod unicode_probe;
 mod write_probe;
 
@@ -43,6 +44,7 @@ fn main() -> io::Result<()> {
     println!("upstream std: serde_json, HashMap, streaming file and UTF-8 passed");
     postcard_probe::verify();
     unicode_probe::verify();
+    smallvec_probe::verify()?;
     replace_probe::verify()?;
     write_probe::verify()?;
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
