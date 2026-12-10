@@ -56,7 +56,7 @@ fn main() {
             assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x02RU\x00"));
             image.0.sync_all().unwrap();
         }
-        "verify-installed-layouts" => {
+        "verify-installed-layouts" | "verify-installed-layouts-menu" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (path, bytes) in [
@@ -68,6 +68,11 @@ fn main() {
                 ("/etc/orbita-keyboard-layout.dat", &b"OKL\x02RU\x00"[..]),
             ] {
                 assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(bytes));
+            }
+            if action == "verify-installed-layouts-menu" {
+                let text = fs.read_file(&mut image, "/home/user/installed-menu.txt").unwrap();
+                assert_eq!(text, "фqaф".as_bytes());
+                println!("Verified exact UTF-8 through RU, French, Spanish and RU again");
             }
         }
         "seed-layout-read"
