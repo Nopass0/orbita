@@ -163,21 +163,54 @@ impl PreviewCache {
     }
 }
 
-/// Keeps at most one full decoded image; a repeated choice does not decode.
-#[derive(Default)]
+/// One committed background and the set of rejected immutable presets.
 pub(super) struct BitmapCache {
-    attempted: Option<Wallpaper>,
+    active: Wallpaper,
+    rejected: [bool; Wallpaper::ALL.len()],
     bitmap: Option<Arc<BitmapWallpaper>>,
 }
 
-impl BitmapCache {
-    /// Returns the current cached image, including a cached decode failure.
-    pub(super) fn get(&mut self, variant: Wallpaper) -> Option<Arc<BitmapWallpaper>> {
-        if self.attempted != Some(variant) {
-            self.attempted = Some(variant);
-            self.bitmap = None;
-            self.bitmap = variant.png().and_then(|png| BitmapWallpaper::decode_png(png).ok()).map(Arc::new);
+impl Default for BitmapCache {
+    fn default() -> Self {
+        Self {
+            active: Wallpaper::WallA,
+            rejected: [false; Wallpaper::ALL.len()],
+            bitmap: None,
         }
+    }
+}
+
+impl BitmapCache {
+    /// Resolve a requested preset before publishing its cache key. A corrupt
+    /// bundled PNG leaves both the active preset and its pixels untouched.
+    pub(super) fn select(&mut self, requested: &mut Wallpaper) -> Option<Arc<BitmapWallpaper>> {
+        self.select_with(requested, |bytes| BitmapWallpaper::decode_png(bytes).ok())
+    }
+
+    fn select_with(
+        &mut self,
+        requested: &mut Wallpaper,
+        decode: impl FnOnce(&[u8]) -> Option<BitmapWallpaper>,
+    ) -> Option<Arc<BitmapWallpaper>> {
+        if *requested != self.active {
+            let index = requested.index();
+            if !self.rejected[index] {
+                match requested.png() {
+                    None => {
+                        self.bitmap = None;
+                        self.active = *requested;
+                    }
+                    Some(bytes) => match decode(bytes) {
+                        Some(bitmap) => {
+                            self.bitmap = Some(Arc::new(bitmap));
+                            self.active = *requested;
+                        }
+                        None => self.rejected[index] = true,
+                    },
+                }
+            }
+        }
+        *requested = self.active;
         self.bitmap.clone()
     }
 }
@@ -448,7 +481,8 @@ mod tests {
     fn preview_cache_reuses_fixed_surfaces_without_replacing_the_full_image() {
         let mut previews = PreviewCache::default();
         let mut background = BitmapCache::default();
-        let full_before = background.get(Wallpaper::Alpine).unwrap().clone();
+        let mut selected = Wallpaper::Alpine;
+        let full_before = background.select(&mut selected).unwrap();
         let bitmap_choices = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces, Wallpaper::PixelCastle, Wallpaper::CloudCastle];
         let objects = bitmap_choices.map(|kind| previews.get(kind).unwrap().clone());
         for (kind, expected) in bitmap_choices.into_iter().zip(objects.iter()) {
@@ -457,7 +491,35 @@ mod tests {
             assert!(!Arc::ptr_eq(expected, &full_before));
         }
         assert!(previews.get(Wallpaper::WallA).is_none());
-        assert!(Arc::ptr_eq(&background.get(Wallpaper::Alpine).unwrap(), &full_before));
+        assert!(Arc::ptr_eq(&background.select(&mut selected).unwrap(), &full_before));
+    }
+
+    #[test]
+    fn invalid_builtin_png_preserves_pixels_and_selection_without_retry() {
+        let mut cache = BitmapCache::default();
+        let mut selected = Wallpaper::Alpine;
+        let previous = cache.select(&mut selected).unwrap();
+
+        selected = Wallpaper::Rainforest;
+        let retained = cache.select_with(&mut selected, |_| {
+            BitmapWallpaper::decode_png(b"invalid bundled image").ok()
+        });
+        assert_eq!(selected, Wallpaper::Alpine);
+        assert!(Arc::ptr_eq(retained.as_ref().unwrap(), &previous));
+
+        selected = Wallpaper::Rainforest;
+        let retained = cache.select_with(&mut selected, |_| panic!("retries immutable image"));
+        assert_eq!(selected, Wallpaper::Alpine);
+        assert!(Arc::ptr_eq(retained.as_ref().unwrap(), &previous));
+
+        selected = Wallpaper::Spot;
+        assert!(cache.select(&mut selected).is_none());
+        selected = Wallpaper::Rainforest;
+        assert!(cache.select(&mut selected).is_none());
+        assert_eq!(selected, Wallpaper::Spot);
+        selected = Wallpaper::CloudCastle;
+        assert_eq!(cache.select(&mut selected).unwrap().dimensions(), (1152, 648));
+        assert_eq!(selected, Wallpaper::CloudCastle);
     }
 
     #[test]
