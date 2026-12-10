@@ -6,7 +6,11 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+native-lifecycle-trace = []
 live-usb = []
+wallpaper-timing = []
+keyboard-candidate-probe = []
+keyboard-installed-probe = []
 xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]

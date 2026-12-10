@@ -40,9 +40,14 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod appearance;
 mod boot;
 mod console;
 mod config;
+#[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+mod keyboard_candidate;
+#[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
+mod keyboard_installed;
 mod disk;
 mod drivers;
 mod seed;
@@ -134,7 +139,7 @@ fn main() -> Status {
 
     drop(gop);
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
-    xhci_firmware::probe_qemu_xhci();
+    let xhci_observation = xhci_firmware::probe_qemu_xhci();
 
     // Boot services become invalid after this point. We convert every firmware
     // structure we still need into Orbita-owned data before continuing.
@@ -152,10 +157,20 @@ fn main() -> Status {
     // Native applications execute from loader-data pages — drop NX.
     abi::disable_nx();
 
-    kernel_main(boot_info, heap_pages, app_region.is_ok())
+    kernel_main(
+        boot_info, heap_pages, app_region.is_ok(),
+        #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+        xhci_observation,
+    )
 }
 
-fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> ! {
+fn kernel_main(
+    boot_info: BootInfo,
+    heap_pages: usize,
+    _apps_reserved: bool,
+    #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+    xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
+) -> ! {
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -228,6 +243,16 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     );
 
     let pci_inventory = PciInventory::scan();
+    #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+    if let Some(observation) = xhci_observation {
+        let address = observation.address();
+        let matches = pci_inventory.devices().iter().any(|device| observation.matches_inventory(device));
+        platform::log_line_fmt(format_args!(
+            "xhci post-firmware: inventory={} bdf={:04x}:{:02x}:{:02x}.{} (diagnostic only)",
+            if matches { "match" } else { "mismatch" },
+            address.segment, address.bus, address.device, address.function,
+        ));
+    }
     let gpu_identity = detect_primary_gpu(&pci_inventory);
     let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref());
     for line in &pci_inventory_lines {
@@ -658,9 +683,18 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
     }
+    #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+    let mut session_layout = None;
+    #[cfg(not(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"))))]
+    let session_layout = None;
     match orbita_disk.and_then(init_persistent_disk) {
         Some((mut diskfs, mut disk, boots)) => {
             seed_system_layout(&mut diskfs, &mut disk);
+            #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb")))]
+            { session_layout = keyboard_candidate::probe(&diskfs, &mut disk); }
+            #[cfg(all(feature = "keyboard-installed-probe", not(feature = "live-usb")))]
+            keyboard_installed::probe(&diskfs, &mut disk);
+
             // Load the REAL configuration from disk and apply it live.
             let conf_text = String::from_utf8(
                 diskfs.read_file(&mut disk, ORBITA_CONF).unwrap_or_default(),
@@ -672,6 +706,22 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                 conf_text
             };
             apply_orbita_conf(&conf_text, &mut console, &mut shell_fs);
+            // The test profile is boot-only and never stored by Live USB.
+            use orbita_net::isolated_link::VmLinkRole;
+            match VmLinkRole::parse_config(&conf_text) {
+                Ok(Some(role)) if net_stack.configure_vm_link(role) => {
+                    println!("Orbita OS: VM link role={} ip={}/24 gateway=none dhcp=off",
+                        role.key(), role.address().text());
+                }
+                Ok(Some(role)) => println!("Orbita OS: VM link role={} inactive: requires one active NIC before DHCP", role.key()),
+                Ok(None) => {}
+                Err(error) => println!("Orbita OS: VM link ignored: {error:?}"),
+            }
+            if let Some(value) = diskfs.read_file_limited(&mut disk, appearance::PATH, appearance::FILE_SIZE)
+                .and_then(|bytes| appearance::restore(&bytes))
+            {
+                appearance::publish(value);
+            }
             // Stage-A: prove the frame supply + mapper end-to-end (no CR3 switch).
             paging_setup::maybe_run_dry_run(
                 &mut frame_allocator,
@@ -961,6 +1011,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
             &mut framebuffer,
             timer_plan.quantum_hz as u64,
             started_cpus,
+            session_layout,
             format!(
                 "{} из {}",
                 diagnostics::format_bytes(summary.usable_memory_bytes),
@@ -1024,6 +1075,7 @@ fn kernel_main(boot_info: BootInfo, heap_pages: usize, _apps_reserved: bool) -> 
                     &mut process_engine,
                     &mut net_stack,
                     &mut live_nic,
+                    persistent_fs.as_mut().map(|(fs, disk, _)| (fs, disk)),
                     &shell_runtime,
                     &mut shell_env,
                     &mut app_launch,

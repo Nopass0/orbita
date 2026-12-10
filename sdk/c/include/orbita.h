@@ -80,6 +80,16 @@ int64_t orb_fd_create(const char *path, size_t len);
  * does not imply a durable disk flush. */
 int64_t orb_fd_write(uint64_t token, const void *data, size_t len);
 
+/* Separate append-create/position contract, absent on old kernels and Live USB.
+ * Open a regular UTF-8 path, creating it under an existing directory if absent.
+ * Never truncate. Writes use the current EOF each call; close with orb_fd_close. */
+int orb_fd_append_create_available(void);
+int64_t orb_fd_append_create(const char *path, size_t len);
+/* Return the stored absolute cursor of a writable token or a negative status.
+ * Opening an append token starts at EOF; another token cannot move this cursor.
+ * Does not seek or change errno. */
+int64_t orb_fd_write_position(uint64_t token);
+
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);

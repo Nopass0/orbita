@@ -15,6 +15,21 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+// The command list starts on a 1 KiB boundary. The following offsets
+// also align the 256-byte FIS buffer and 128-byte-aligned command table.
+const DMA_ALIGNMENT: usize = 1024;
+const FIS_OFFSET: usize = 1024;
+const TABLE_OFFSET: usize = FIS_OFFSET + 256;
+const TABLE_BYTES: usize = 512;
+const SECTOR_BYTES: usize = 512;
+const MAX_SECTORS: u16 = 8;
+const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
+const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
+
+fn aligned_dma_offset(base: usize) -> usize {
+    base.wrapping_neg() & (DMA_ALIGNMENT - 1)
+}
+
 // --- HBA register offsets (bytes) ---
 const REG_GHC: usize = 0x04;
 const REG_PI: usize = 0x0C;
@@ -173,13 +188,15 @@ impl AhciDisk {
             return Ok(None);
         }
 
-        // Command list (1 KiB, 1 KiB-aligned), FIS receive (256 B,
-        // 256-aligned), command table (128-aligned). One heap block.
-        let mut dma = vec![0u8; 0x1000 + 0x400 + 0x200];
-        let base = dma.as_mut_ptr() as usize;
-        let cmd_list = ((base + 0x3FF) & !0x3FF) as *mut u8;
-        let fis_rx = (((cmd_list as usize + 0x400) + 0xFF) & !0xFF) as *mut u8;
-        let cmd_table = (((fis_rx as usize + 0x100) + 0x7F) & !0x7F) as *mut u8;
+        // Reserve the full transfer buffer plus worst-case alignment padding.
+        let mut dma = vec![0u8; DMA_BYTES];
+        let base = dma.as_mut_ptr();
+        let aligned = aligned_dma_offset(base as usize);
+        // SAFETY: DMA_BYTES includes the worst alignment padding, all
+        // structures and the maximum supported transfer length.
+        let (cmd_list, fis_rx, cmd_table) = unsafe {
+            (base.add(aligned), base.add(aligned + FIS_OFFSET), base.add(aligned + TABLE_OFFSET))
+        };
 
         unsafe {
             // Stop the engine, wait for CR/FR to clear.
@@ -275,7 +292,7 @@ impl AhciDisk {
 
     /// Scratch data buffer inside `dma_memory`, right after the table.
     fn data_buffer(&mut self) -> *mut u8 {
-        unsafe { self.cmd_table.add(0x200) }
+        unsafe { self.cmd_table.add(TABLE_BYTES) }
     }
 
     unsafe fn identify(&mut self) -> Result<(), AhciError> {
@@ -308,24 +325,24 @@ impl AhciDisk {
 
     /// Reads `count` sectors starting at `lba` into `buf` (512*count bytes).
     pub fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> bool {
-        if buf.len() < count as usize * 512 || count == 0 || count > 8 {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
             return false;
         }
         let scratch = self.data_buffer();
         if !unsafe { self.execute(CMD_READ_DMA_EXT, lba, count, scratch) } {
             return false;
         }
-        unsafe { core::ptr::copy_nonoverlapping(scratch as *const u8, buf.as_mut_ptr(), count as usize * 512) };
+        unsafe { core::ptr::copy_nonoverlapping(scratch as *const u8, buf.as_mut_ptr(), count as usize * SECTOR_BYTES) };
         true
     }
 
     /// Writes `count` sectors starting at `lba` from `buf`.
     pub fn write_sectors(&mut self, lba: u64, count: u16, buf: &[u8]) -> bool {
-        if buf.len() < count as usize * 512 || count == 0 || count > 8 {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
             return false;
         }
         let scratch = self.data_buffer();
-        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), scratch, count as usize * 512) };
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), scratch, count as usize * SECTOR_BYTES) };
         unsafe { self.execute(CMD_WRITE_DMA_EXT, lba, count, scratch) }
     }
 
@@ -429,6 +446,23 @@ impl AhciDisk {
                 return false;
             }
             true
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod dma_layout_tests {
+    use super::*;
+
+    #[test]
+    fn maximum_transfer_fits_for_every_base_alignment() {
+        for base in 0..DMA_ALIGNMENT {
+            let start = aligned_dma_offset(base);
+            assert_eq!((base + start) % DMA_ALIGNMENT, 0);
+            assert_eq!((base + start + FIS_OFFSET) % 256, 0);
+            assert_eq!((base + start + TABLE_OFFSET) % 128, 0);
+            assert!(start + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES <= DMA_BYTES);
         }
     }
 }

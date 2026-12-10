@@ -209,13 +209,24 @@ jobs:
           check "dhcp bound ok"
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
+          check "language catalog SDK: de-DE UTF-8, missing key and malformed input verified"
           check "autorun3 calculator exit=0 ring3"
           check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
+          # Calculator may exit before SysInfo. Gate each marker on its own exit.
           awk '
             /ring3: fault-kill ok=true/ { ring3 = 1 }
-            ring3 && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
-            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1; exit }
-            END { if (!exited || count != 1) exit 1 }
+            ring3 && !sysinfo && /keyboard layout SDK: two independent maps and reserved key rejection verified/ { layouts++ }
+            ring3 && /autorun3 sysinfo exit=0 ring3/ { sysinfo = 1 }
+            ring3 && !exited && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
+            ring3 && !exited && /calculator controls smoke: registered actions and owned copy/ { controls++ }
+            ring3 && !exited && /calculator view smoke: reflow, verified hit and exact 0\.3/ { views++ }
+            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1 }
+            END {
+              if (!exited || !sysinfo || layouts != 1 || count != 1 || controls != 1 || views != 1) {
+                printf "unexpected ring-3 markers: sysinfo=%d layouts=%d calculator=%d session=%d controls=%d views=%d\n", sysinfo, layouts, exited, count, controls, views
+                exit 1
+              }
+            }
           ' smoke.log
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
@@ -236,6 +247,20 @@ jobs:
           bash scripts/qemu-workspace.sh target/orbita-esp target/orbita-pkg.img \
             target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
             target/gui-workflow
+      - name: Verify isolated VM addresses and default DHCP behavior
+        run: |
+          cargo build --release --locked -p orbita-build --example vm_link_role_disk
+          python3 scripts/qemu-vm-static-link.py \
+            --qemu "$(command -v qemu-system-x86_64)" \
+            --efi target/orbita-esp/EFI/BOOT/BOOTX64.EFI \
+            --ovmf-code target/qemu-firmware/edk2-x86_64-code.fd \
+            --ovmf-vars target/qemu-firmware/gui-vars.fd \
+            --seed target/release/examples/vm_link_role_disk --out target/vm-static-link
+      - name: Verify desktop appearance in the SDK and after restart
+        run: |
+          bash scripts/qemu-appearance.sh kernel/orbita-kernel.efi target/orbita-pkg.img \
+            target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
+            target/appearance-proof
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -252,6 +277,12 @@ jobs:
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json
+            target/vm-static-link/*/serial.log
+            target/vm-static-link/*/link.pcap
+            target/appearance-proof/first.log
+            target/appearance-proof/second.log
+            target/appearance-proof/first/result.json
+            target/appearance-proof/first/appearance-settings-en.ppm
 
   live-usb:
     name: QEMU live USB (no internal writes)

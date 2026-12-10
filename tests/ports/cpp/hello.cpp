@@ -5,6 +5,8 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "../sort-probe.h"
+#include "../rand-probe.h"
+#include "../time-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
@@ -17,8 +19,17 @@
 #include "../stdio-write-probe.h"
 #include "../stdio-format-probe.h"
 #include "../copy-concat-probe.h"
+#include "../memccpy-probe.h"
+#include "../memset-explicit-probe.h"
+#include "../string-alloc-probe.h"
 #include "../c-locale-probe.h"
 #include "../tokenize-probe.h"
+#include "../empty-fields-probe.h"
+#include "../bounded-copy-probe.h"
+#include "../byte-search-probe.h"
+#include "../heap-requests-probe.h"
+#include "../byte-case-probe.h"
+#include "../byte-copy-end-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -105,6 +116,60 @@ extern "C" int orb_app_main(void) {
     static const char tokenize_ok[] = "cpp-sdk string: in-place tokenization and sequence reset";
     if (!c_tokenize_probe() || errno != EDOM ||
         orb_stdout_ascii(tokenize_ok, sizeof tokenize_ok - 1) != 0) return 24;
+    static const char case_ok[] = "cpp-sdk strings: case comparison in the C locale";
+    if (!c_byte_case_probe() || errno != EDOM ||
+        orb_stdout_ascii(case_ok, sizeof case_ok - 1) != 0) return 94;
+    static const char copy_end_ok[] = "cpp-sdk string: copy returns exact destination end";
+    if (!c_byte_copy_end_probe() || errno != EDOM ||
+        orb_stdout_ascii(copy_end_ok, sizeof copy_end_ok - 1) != 0) return 95;
+    static const char length_ok[] = "cpp-sdk string: bounded byte length";
+    const char bytes[] = {'a', (char)0xe9, 'b'};
+    const char stopped[] = {'a', 0, 'b'};
+    if (strnlen(bytes, 0) != 0 || strnlen(bytes, sizeof bytes) != sizeof bytes ||
+        strnlen(stopped, 1) != 1 || strnlen(stopped, sizeof stopped) != 1 ||
+        errno != EDOM || orb_stdout_ascii(length_ok, sizeof length_ok - 1) != 0) return 93;
+    static const char reentrant_ok[] = "cpp-sdk string: independent byte token cursors";
+    if (!c_reentrant_tokenize_probe() || errno != EDOM ||
+        orb_stdout_ascii(reentrant_ok, sizeof reentrant_ok - 1) != 0) return 92;
+    static const char fields_ok[] = "cpp-sdk string: split preserves empty fields";
+    if (!c_empty_fields_probe() || errno != EDOM ||
+        orb_stdout_ascii(fields_ok, sizeof fields_ok - 1) != 0) return 94;
+
+    static const char bounded_copy_ok[] = "cpp-sdk string: size-bounded copy and append";
+    if (!c_bounded_copy_probe() || errno != EDOM ||
+        orb_stdout_ascii(bounded_copy_ok, sizeof bounded_copy_ok - 1) != 0) return 95;
+    static const char byte_search_ok[] = "cpp-sdk string: reverse bytes and terminator fallback";
+    if (!c_byte_search_probe() || errno != EDOM ||
+        orb_stdout_ascii(byte_search_ok, sizeof byte_search_ok - 1) != 0) return 96;
+
+    static const char sequence_ok[] = "cpp-sdk string: bounded binary and ASCII subsequences";
+    if (!c_sequence_search_probe() || errno != EDOM ||
+        orb_stdout_ascii(sequence_ok, sizeof sequence_ok - 1) != 0) return 97;
+
+    static const char heap_requests_ok[] = "cpp-sdk heap: checked arrays and aligned output";
+    if (!c_heap_requests_probe() ||
+        orb_stdout_ascii(heap_requests_ok, sizeof heap_requests_ok - 1) != 0) return 112;
+
+    static const char rand_ok[] = "cpp-sdk stdlib: seeded deterministic rand and default reset";
+    errno = EDOM;
+    if (!rand_probe() || errno != EDOM ||
+        orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
+    static const char delimiter_ok[] = "cpp-sdk string: bounded delimiter copy and untouched tail";
+    errno = EDOM;
+    if (!orb_memccpy_probe() || errno != EDOM ||
+        orb_stdout_ascii(delimiter_ok, sizeof delimiter_ok - 1) != 0) return 90;
+
+    static const char wipe_ok[] = "cpp-sdk string: explicit fill preserved";
+    errno = EDOM;
+    if (!orb_memset_explicit_probe() || errno != EDOM ||
+        orb_stdout_ascii(wipe_ok, sizeof wipe_ok - 1) != 0) return 91;
+
+    static const char owned_ok[] = "cpp-sdk string: owned duplication, ENOMEM and heap recovery";
+    if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;
+
+    static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
+    if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
 
     static const char arithmetic_ok[] = "cpp-sdk stdlib: signed integer magnitude and quotient/remainder";
     errno = EDOM;
@@ -171,6 +236,9 @@ extern "C" int orb_app_main(void) {
         const int write_check = orb_test_stream_write("/home/cpp-sdk-output.bin",
             "cpp-sdk stdio: sequential binary output and truncation");
         if (write_check != 0) return write_check;
+        const int append_check = orb_test_stream_append("/home/cpp-sdk-append.bin",
+            "cpp-sdk stdio: append creates and preserves exact cursor");
+        if (append_check != 0) return append_check;
     }
     if (orb_fd_available()) {
         static const char stdio_path[] = "/home/cpp-sdk-stream.bin";

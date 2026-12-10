@@ -12,7 +12,8 @@ use orbita_calc::{
 
 use history::History;
 
-const PASTE_LIMIT: usize = EXPRESSION_CAPACITY * 2;
+/// Maximum clipboard payload accepted before expression validation.
+pub(crate) const PASTE_LIMIT: usize = EXPRESSION_CAPACITY * 2;
 
 /// A semantic action translated by a future window's keyboard, markup or clipboard adapter.
 pub enum Action<'a> {

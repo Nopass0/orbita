@@ -9,6 +9,7 @@ struct orb_c_file {
     uint64_t token;
     int64_t write_position;
     unsigned writable;
+    unsigned append;
     unsigned end_of_file;
     unsigned error;
     unsigned has_pushback;
@@ -55,7 +56,7 @@ FILE *fopen(const char *path, const char *mode) {
         errno = EINVAL;
         return NULL;
     }
-    if ((mode[0] != 'r' && mode[0] != 'w') ||
+    if ((mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a') ||
         (mode[1] != '\0' && (mode[1] != 'b' || mode[2] != '\0'))) {
         errno = ENOTSUP;
         return NULL;
@@ -68,13 +69,15 @@ FILE *fopen(const char *path, const char *mode) {
     }
     for (size_t i = 0; i < STREAM_LIMIT; ++i) {
         if (streams[i].token != 0) continue;
-        const unsigned writing = mode[0] == 'w';
-        const int64_t token = writing ? orb_fd_create(path, len) : orb_fd_open_read(path, len);
+        const unsigned append = mode[0] == 'a';
+        const unsigned writing = append || mode[0] == 'w';
+        const int64_t token = append ? orb_fd_append_create(path, len)
+            : writing ? orb_fd_create(path, len) : orb_fd_open_read(path, len);
         if (token <= 0) {
             errno = descriptor_errno(token);
             return NULL;
         }
-        streams[i] = (FILE){.token = (uint64_t)token, .writable = writing};
+        streams[i] = (FILE){.token = (uint64_t)token, .writable = writing, .append = append};
         return &streams[i];
     }
     errno = EMFILE;
@@ -161,7 +164,7 @@ static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
     while (done < total) {
         const size_t left = total - done;
         const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
-        if (f->write_position > INT64_MAX - (int64_t)chunk) {
+        if (!f->append && f->write_position > INT64_MAX - (int64_t)chunk) {
             f->error = 1;
             errno = ERANGE;
             break;
@@ -173,7 +176,7 @@ static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
             break;
         }
         done += (size_t)wrote;
-        f->write_position += wrote;
+        if (!f->append) f->write_position += wrote;
     }
     return done;
 }
@@ -251,6 +254,12 @@ int ungetc(int byte, FILE *stream) {
  * single pushed byte. On binary streams, pushback at byte zero leaves the
  * position unspecified by C; Orbita reports it as an invalid position. */
 static int64_t logical_position(const FILE *f) {
+    if (f->append) {
+        const int64_t cursor = orb_fd_write_position(f->token);
+        if (cursor >= 0) return cursor;
+        errno = descriptor_errno(cursor);
+        return -1;
+    }
     if (f->writable) return f->write_position;
     const int64_t cursor = orb_fd_seek(f->token, 0, SEEK_CUR);
     if (cursor < 0) {

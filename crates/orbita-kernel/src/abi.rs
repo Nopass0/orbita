@@ -23,6 +23,7 @@ use spin::Mutex;
 
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
 use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
+use orbita_process::native_lifetime::ExecutionGate;
 use orbita_std::format;
 
 /// Disable the firmware's NX policy: UEFI maps loader-data pages (where
@@ -332,6 +333,9 @@ pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
     Ok(entry)
 }
 
+/// Protects the single shared load region and ABI state from overlapping runs.
+static NATIVE_EXECUTIONS: ExecutionGate = ExecutionGate::new();
+
 /// Execution result of a native application.
 pub(crate) struct NativeRun {
     pub code: i32,
@@ -344,13 +348,16 @@ pub(crate) struct NativeRun {
 /// entry is reached via `iretq` (CS RPL 3) with a user stack inside the
 /// app region, and the EXIT syscall unwinds back with the exit code.
 /// Requires the app region to be USER-mapped (kernel tables + stage-A
-/// portion 6 remap).
+/// portion 6 remap). A kernel lifetime guard protects the shared load region
+/// from before ELF parsing through normal or fault exit and global cleanup.
 pub(crate) fn exec_native(
     fs: &mut MemoryVolume,
     net_info: String,
     payload: &[u8],
     ring3: bool,
 ) -> Result<NativeRun, String> {
+    let execution = NATIVE_EXECUTIONS.begin()
+        .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
@@ -367,6 +374,9 @@ pub(crate) fn exec_native(
         // the user CR3 — the app sees only its USER region; restore the
         // kernel CR3 on exit/kill.
         READ_DESCRIPTORS.lock().clear();
+        if cfg!(feature = "native-lifecycle-trace") {
+            orbita_std::println!("Orbita OS: native lifetime enter={} ring3", execution.id().get());
+        }
         crate::paging_setup::enter_user_address_space();
         RING3_EXEC.store(true, Ordering::Relaxed);
         // SAFETY: the ELF was loaded into the USER-mapped region; the
@@ -379,6 +389,9 @@ pub(crate) fn exec_native(
         crate::paging_setup::restore_kernel_address_space();
         // The same return path handles explicit exit and a killed guest.
         READ_DESCRIPTORS.lock().clear();
+        if cfg!(feature = "native-lifecycle-trace") {
+            orbita_std::println!("Orbita OS: native lifetime leave={} ring3", execution.id().get());
+        }
         if code == orbita_arch_x86_64::syscall::FAULT_KILL_SENTINEL {
             // User-mode fault killed the process: conventional
             // "killed by signal 11" exit code, the kernel continues.
@@ -594,7 +607,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -613,6 +626,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        op::APPEARANCE_SNAPSHOT => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            crate::appearance::wire()
+        }
         op::STDOUT_WRITE => {
             // SAFETY: the syscall keeps the current app stopped until return.
             let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {
@@ -659,7 +678,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         {
             op::FS_FD_APPEND_V1
         }
-        op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_WRITE => {
+        op::FS_FD_APPEND_CREATE_CAPS if !cfg!(feature = "live-usb")
+            && RING3_EXEC.load(Ordering::Relaxed)
+            && !ABI_FS.load(Ordering::Relaxed).is_null()
+            && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
+        {
+            op::FS_FD_APPEND_CREATE_V1
+        }
+        op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE |
+        op::FS_FD_WRITE | op::FS_FD_WRITE_POSITION => {
             if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
@@ -667,7 +694,14 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
-            if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND) {
+            if nr == op::FS_FD_WRITE_POSITION {
+                if req.a2 != 0 || req.a3 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                return READ_DESCRIPTORS.lock().write_position(req.a1)
+                    .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
+            }
+            if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE) {
                 if req.a3 != 0 || !(1..=4096).contains(&req.a2) {
                     return count_error(AbiStatus::InvalidArgument);
                 }
@@ -676,8 +710,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     return count_error(AbiStatus::InvalidArgument);
                 };
                 let mut table = READ_DESCRIPTORS.lock();
-                let result = if nr == op::FS_FD_CREATE { table.create(volume, path) }
-                    else { table.open_append(volume, path) };
+                let result = match nr {
+                    op::FS_FD_CREATE => table.create(volume, path),
+                    op::FS_FD_APPEND => table.open_append(volume, path),
+                    _ => table.open_append_or_create(volume, path),
+                };
                 return result.unwrap_or_else(|error| count_error(read_descriptor_status(error)));
             }
             if req.a3 > op::FS_FD_WRITE_MAX || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
