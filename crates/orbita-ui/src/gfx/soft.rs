@@ -632,6 +632,10 @@ pub struct SoftRenderer {
     width: u32,
     height: u32,
     prev: HashMap<u64, (u32, Rect)>,
+    // Primitive hashes in painting order, excluding the cached background.
+    // Two retained buffers avoid allocating for steady-size frame lists.
+    prev_order: Vec<u64>,
+    scratch_order: Vec<u64>,
     /// Буфер карты инстансов текущего кадра: переиспользуется между
     /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
     scratch: HashMap<u64, (u32, Rect)>,
@@ -689,6 +693,8 @@ impl SoftRenderer {
             width,
             height,
             prev: HashMap::new(),
+            prev_order: Vec::new(),
+            scratch_order: Vec::new(),
             scratch: HashMap::new(),
             stroke_scratch: Vec::new(),
             backdrop_rows: BackdropRows::default(),
@@ -780,6 +786,9 @@ impl SoftRenderer {
         let mut cur = core::mem::take(&mut self.scratch);
         cur.clear();
         cur.reserve(frame.instances.len());
+        let mut order = core::mem::take(&mut self.scratch_order);
+        order.clear();
+        order.reserve(frame.instances.len());
         let mut previews = frame.previews.iter().peekable();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
@@ -793,6 +802,7 @@ impl SoftRenderer {
                 h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64)
                     .wrapping_mul(0x0100_0000_01b3);
             }
+            order.push(h);
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
             e.0 += 1;
         }
@@ -812,7 +822,26 @@ impl SoftRenderer {
                     _ => add_damage(&mut damage, *r),
                 }
             }
+            if order != self.prev_order {
+                // A primitive with a changed count is already covered by
+                // the loops above. Compare only the relative order of the
+                // remaining occurrences so inserting an unrelated primitive
+                // does not dirty every later primitive in the display list.
+                let retained = |key: &&u64| {
+                    self.prev.get(*key).zip(cur.get(*key))
+                        .is_some_and(|(old, new)| old.0 == new.0)
+                };
+                let prior = self.prev_order.iter().filter(retained);
+                let next = order.iter().filter(retained);
+                for (old, new) in prior.zip(next) {
+                    if old != new {
+                        add_damage(&mut damage, self.prev[old].1);
+                        add_damage(&mut damage, cur[new].1);
+                    }
+                }
+            }
         }
+        self.scratch_order = core::mem::replace(&mut self.prev_order, order);
         self.scratch = core::mem::replace(&mut self.prev, cur);
         self.force_full = false;
         if damage.is_empty() {
@@ -2393,6 +2422,67 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reordering_translucent_duplicates_with_disjoint_insert_requires_overlap_damage() {
+        let mut painter = Painter::new();
+        let mut incremental = SoftRenderer::new(64, 64);
+        let mut visible = [0; 64 * 64];
+        let red = Paint::Solid(Color::rgb_hex(0xef4020));
+        let blue = Paint::Solid(Color::rgba(0.1, 0.4, 0.9, 0.5));
+        let left = Rect::new(8.0, 8.0, 16.0, 16.0);
+        let right = Rect::new(16.0, 12.0, 16.0, 16.0);
+        let sample = 17 * 64 + 19;
+        for reversed in [false, true] {
+            painter.begin_frame(64, 64, 1.0, Color::BLACK);
+            if !reversed { painter.rect(left, 0.0, red); }
+            painter.rect(right, 0.0, blue);
+            painter.rect(right, 0.0, blue);
+            if reversed {
+                painter.rect(left, 0.0, red);
+                painter.rect(Rect::new(47.0, 46.0, 3.0, 3.0), 0.0, Paint::Solid(Color::WHITE));
+            }
+            painter.end_frame();
+            let damage = incremental.render(painter.frame(), &painter.fonts.atlas, &mut visible, 64);
+            let mut reference = [0; 64 * 64];
+            SoftRenderer::new(64, 64).render(painter.frame(), &painter.fonts.atlas, &mut reference, 64);
+            assert_eq!(visible[sample], reference[sample], "overlap, reversed={reversed}, damage={damage:?}");
+            assert_eq!(visible, reference);
+        }
+        assert!(incremental.render(painter.frame(), &painter.fonts.atlas, &mut visible, 64).is_empty());
+    }
+
+    #[test]
+    fn insert_remove_and_reorder_stays_equal_to_oracle_across_frames() {
+        let scene = [
+            (Rect::new(2.0, 3.0, 14.0, 12.0), Color::rgba(0.1, 0.5, 0.8, 0.4)),
+            (Rect::new(9.0, 5.0, 15.0, 13.0), Color::rgba(0.9, 0.1, 0.3, 0.6)),
+            (Rect::new(7.0, 1.0, 12.0, 23.0), Color::rgba(0.2, 0.6, 0.7, 0.9)),
+            (Rect::new(28.0, 29.0, 3.0, 2.0), Color::WHITE),
+        ];
+        let mut painter = Painter::new();
+        let mut retained = SoftRenderer::new(32, 32);
+        let mut front = [0; 32 * 32];
+        let mut plan = [0, 1, 1, 2, 3];
+        let mut step = 0x320u32;
+        for following in 0..128 {
+            step = step.wrapping_mul(1664525).wrapping_add(1013904223);
+            let (i, j) = ((step as usize >> 12) % plan.len(), (step as usize >> 19) % plan.len());
+            plan.swap(i, j);
+            let count = (step as usize >> 6) % (plan.len() + 1);
+            painter.begin_frame(32, 32, 1.0, Color::BLACK);
+            for &shape in &plan[..count] {
+                let (rect, color) = scene[shape];
+                painter.rect(rect, 2.0, Paint::Solid(color));
+            }
+            painter.end_frame();
+            retained.render(painter.frame(), &painter.fonts.atlas, &mut front, 32);
+            let mut fresh = [0; 32 * 32];
+            SoftRenderer::new(32, 32).render(painter.frame(), &painter.fonts.atlas, &mut fresh, 32);
+            assert_eq!(front, fresh, "frame {following}: {:?}", &plan[..count]);
+            assert!(retained.render(painter.frame(), &painter.fonts.atlas, &mut front, 32).is_empty());
         }
     }
 
