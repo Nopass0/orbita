@@ -3,6 +3,8 @@
 //! This is a data format, not a change to the application call table or to
 //! the meaning of key events. No filesystem, allocation or device access.
 
+pub mod installed;
+
 /// Maximum bytes, including the headers and all mappings.
 pub const MAX_BYTES: usize = 4096;
 const VERSION: &str = "orbita-keyboard-layout-v1";
@@ -121,7 +123,10 @@ impl MappingTable {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+/// Validate a stable pack ID: 1–32 lowercase ASCII letters/digits with
+/// single hyphen separators. The first byte must be a letter.
+/// This checks syntax only; system registries may reserve additional IDs.
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32
         && id.as_bytes()[0].is_ascii_lowercase()
         && id.split('-').all(|s| !s.is_empty()

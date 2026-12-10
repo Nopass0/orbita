@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use super::{Layout, LayoutError};
 
 /// Maximum number of custom layouts in one registry.
-pub const MAX_LAYOUTS: usize = 8;
+pub use orbita_abi::keyboard_layout::installed::MAX_LAYOUTS;
 
 /// Why a registry operation did not change the registered or selected layouts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
