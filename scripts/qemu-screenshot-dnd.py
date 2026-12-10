@@ -14,7 +14,7 @@ p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
 p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
-p.add_argument("--assert-preview", action="store_true", help="verify read-only Open and both close methods")
+p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
@@ -64,6 +64,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         def mouse(down):
             q.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": "left", "down": down}}
+            ])
+
+        def key(code, down):
+            q.call("input-send-event", events=[
+                {"type": "key", "data": {"key": {"type": "qcode", "data": code},
+                                         "down": down}}
             ])
 
         def click(x, y):
@@ -206,11 +212,26 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","ret")], **{"hold-time":160})
             step()
             assert log().count("screenshot viewer closed") == 2, "modified Enter closed the viewer"
-            q.call("send-key", keys=[{"type":"qcode","data":"ret"}], **{"hold-time":160})
-            until(lambda: log().count("screenshot viewer closed")==3, "plain Enter closes viewer")
+            # Hold the mouse away from both the panel and the notice Open
+            # action. Releasing either input alone must not dismiss the modal.
+            move(110, 180)
+            step()
+            mouse(True)
+            step()
+            key("ret", True)
+            step()
+            assert log().count("screenshot viewer closed") == 2, "Enter keydown closed the viewer"
+            assert roi(shot("viewer-enter-held"), left, top, w, height) == roi(viewed, left, top, w, height)
+            key("ret", False)
+            step()
+            assert log().count("screenshot viewer closed") == 2, "Enter release ignored held mouse"
+            assert roi(shot("viewer-mouse-held"), left, top, w, height) == roi(viewed, left, top, w, height)
+            mouse(False)
+            until(lambda: log().count("screenshot viewer closed")==3, "plain Enter closes once all input is released")
             assert roi(shot("viewer-enter"), left, top, w, height) == roi(before_open, left, top, w, height)
             assert "screenshot notice saved" not in log()
             result["viewer_enter_closes_and_modified_enter_is_ignored"] = True
+            result["viewer_waits_for_key_and_pointer_release"] = True
             result["viewer_drag_off_cancels_close"] = True
             result["viewer_source_byte_match"] = best
             result["viewer_closes_without_losing_backing_pixels"] = True
