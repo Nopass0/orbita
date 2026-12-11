@@ -61,15 +61,25 @@ static void volatile_locals(void) {
     assert(kept == 3);
 }
 
-static int descend(int depth) {
-    if (depth == 0) orb_test_longjmp(outer_env, 7);
-    return descend(depth - 1) + 1;
+/* Keep two real frames between the setjmp and longjmp without relying on
+ * recursion or a tail call. Each helper also has a normal return path. */
+static __attribute__((noinline)) int inner_frame(int should_jump) {
+    if (should_jump) orb_test_longjmp(outer_env, 7);
+    return 3;
 }
 
-/* The callee-saved registers used by the abandoned frames are restored. */
+static __attribute__((noinline)) int outer_frame(int should_jump) {
+    volatile int adjustment = 2;
+    return inner_frame(should_jump) + adjustment;
+}
+
 static void deep_round_trip(void) {
+    assert(outer_frame(0) == 5);
     jump_result = orb_test_setjmp(outer_env);
-    if (jump_result == 0) descend(8);
+    if (jump_result == 0) {
+        (void)outer_frame(1);
+        assert(!"deep longjmp returned normally");
+    }
 }
 
 static sig_atomic_t handler_calls;

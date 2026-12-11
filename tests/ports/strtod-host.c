@@ -40,6 +40,15 @@ static int comparisons;
     fprintf(stderr, "%s mismatch for \"%s\": host %016llx sdk %016llx\n", kind,      \
             input, (unsigned long long)(host), (unsigned long long)(sdk))
 
+/* Numeric bits and consumed input are compared with the host. The SDK's
+ * documented range status depends on the rounded result; some libcs can
+ * signal underflow even when rounding lands on the smallest normal value. */
+static void check_range(int sdk_error, int host_error, int classification) {
+    const int range = classification == FP_SUBNORMAL
+        || ((classification == FP_ZERO || classification == FP_INFINITE) && host_error == ERANGE);
+    assert(sdk_error == (range ? SDK_ERANGE : 0));
+}
+
 static void compare_double(const char *input) {
     char *host_end = NULL;
     char *sdk_end = NULL;
@@ -58,11 +67,7 @@ static void compare_double(const char *input) {
                 (int)(host_end - input), (int)(sdk_end - input));
         assert(0);
     }
-    if (host_error == ERANGE) {
-        assert(sdk_error == SDK_ERANGE);
-    } else if (host != 0.0 && (host >= DBL_MIN || host <= -DBL_MIN)) {
-        assert(sdk_error == 0);
-    }
+    check_range(sdk_error, host_error, fpclassify(host));
     ++comparisons;
 }
 
@@ -77,11 +82,7 @@ static void compare_float(const char *input) {
     const int sdk_error = sdk_errno;
     assert(float_bits(sdk) == float_bits(host));
     assert(sdk_end - input == host_end - input);
-    if (host_error == ERANGE) {
-        assert(sdk_error == SDK_ERANGE);
-    } else if (host != 0.0f && (host >= FLT_MIN || host <= -FLT_MIN)) {
-        assert(sdk_error == 0);
-    }
+    check_range(sdk_error, host_error, fpclassify(host));
     ++comparisons;
 }
 
@@ -103,11 +104,7 @@ static void compare_long_double(const char *input) {
     if (host == 0.0L)
         assert(signbit(sdk) == signbit(host));
     assert(sdk_end - input == host_end - input);
-    if (host_error == ERANGE) {
-        assert(sdk_error == SDK_ERANGE);
-    } else if (host != 0.0L && (host >= LDBL_MIN || host <= -LDBL_MIN)) {
-        assert(sdk_error == 0);
-    }
+    check_range(sdk_error, host_error, fpclassify(host));
     ++comparisons;
 }
 
@@ -207,6 +204,14 @@ static void check_contract(void) {
     double negative_tiny = orb_test_strtod("-1e-9999", NULL);
     assert(negative_tiny == 0.0 && signbit(negative_tiny));
     assert(sdk_errno == SDK_ERANGE);
+
+    /* Two inputs on either side of the rounded normal boundary. */
+    sdk_errno = 0;
+    assert(double_bits(orb_test_strtod("2.2250738585072011e-308", NULL))
+        == UINT64_C(0x000fffffffffffff) && sdk_errno == SDK_ERANGE);
+    sdk_errno = 0;
+    assert(double_bits(orb_test_strtod("2.2250738585072012e-308", NULL))
+        == UINT64_C(0x0010000000000000) && sdk_errno == 0);
 
     /* Subnormal results report ERANGE, as the host C library does. */
     sdk_errno = 0;
