@@ -62,6 +62,10 @@ pub(crate) const SYNCED_TREES: &[&str] = &["/etc", "/home", "/var", "/root"];
 /// only by the desktop's bounded configuration path.
 pub(crate) const KEYBOARD_LAYOUT_PATH: &str = "/etc/orbita-keyboard-layout.dat";
 
+/// Versioned desktop wallpaper record; never copied through the generic mirror.
+pub(crate) const WALLPAPER_PATH: &str = "/etc/orbita-wallpaper.dat";
+
+
 /// Keep disk-owned package bytes and desktop settings out of RAM mirroring.
 fn generic_sync_path(path: &str) -> bool {
     #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
@@ -74,6 +78,7 @@ fn generic_sync_path(path: &str) -> bool {
         && path != "/apps"
         && path != crate::appearance::PATH
         && path != KEYBOARD_LAYOUT_PATH
+        && path != WALLPAPER_PATH
         && path != orbita_abi::keyboard_layout::preference::InstalledPreference::PATH
 }
 

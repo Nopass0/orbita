@@ -7,6 +7,9 @@
 
 extern crate alloc;
 
+/// Fixed-size serialization for a wallpaper preference.
+pub mod preference;
+
 use alloc::{sync::Arc, vec::Vec};
 
 use crate::color::Color;
@@ -60,6 +63,38 @@ impl Wallpaper {
         Wallpaper::PixelCastle,
         Wallpaper::CloudCastle,
     ];
+
+    /// Stable ASCII preset key, independent of its title and menu position.
+    ///
+    /// Existing keys are reserved for their current presets. For example,
+    /// `Wallpaper::PixelCastle.key()` is always `"pixel-castle"`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::WallA => "wall-a",
+            Self::WallB => "wall-b",
+            Self::Aurora => "aurora",
+            Self::Mesh => "mesh",
+            Self::Spot => "spot",
+            Self::Linear => "linear",
+            Self::Flat => "flat",
+            Self::Alpine => "alpine",
+            Self::Rainforest => "rainforest",
+            Self::RiceTerraces => "rice-terraces",
+            Self::PixelCastle => "pixel-castle",
+            Self::CloudCastle => "cloud-castle",
+        }
+    }
+
+    /// Resolve an exact preset key without guessing or falling back.
+    ///
+    /// ```
+    /// use orbita_ui::shell::Wallpaper;
+    /// assert_eq!(Wallpaper::from_key("alpine"), Some(Wallpaper::Alpine));
+    /// assert_eq!(Wallpaper::from_key("ALPINE"), None);
+    /// ```
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.key() == key)
+    }
 
     /// Название для списка выбора.
     pub fn title(self) -> &'static str {
@@ -181,6 +216,11 @@ impl Default for BitmapCache {
 }
 
 impl BitmapCache {
+    /// Returns the last successfully decoded or procedural preset.
+    pub(super) fn committed(&self) -> Wallpaper {
+        self.active
+    }
+
     /// Resolve a requested preset before publishing its cache key. A corrupt
     /// bundled PNG leaves both the active preset and its pixels untouched.
     pub(super) fn select(&mut self, requested: &mut Wallpaper) -> Option<Arc<BitmapWallpaper>> {
@@ -456,6 +496,44 @@ mod cache_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_unique_round_trip_and_preserve_legacy_indices() {
+        let expected = [
+            "wall-a", "wall-b", "aurora", "mesh", "spot", "linear", "flat", "alpine",
+            "rainforest", "rice-terraces", "pixel-castle", "cloud-castle",
+        ];
+        assert_eq!(Wallpaper::ALL.len(), expected.len());
+        for (index, (preset, key)) in Wallpaper::ALL.into_iter().zip(expected).enumerate() {
+            assert_eq!(preset.key(), key);
+            assert_eq!(Wallpaper::from_key(key), Some(preset));
+            assert_eq!(preset.index(), index);
+            assert_eq!(Wallpaper::from_index(index), preset);
+            assert!(!expected[..index].contains(&key));
+        }
+        for unknown in ["", "7", "Alpine", "alpine ", "alpine\0", "alpine\n", "Орбита"] {
+            assert_eq!(Wallpaper::from_key(unknown), None);
+        }
+    }
+
+    #[test]
+    fn desktop_shell_command_accepts_each_key_and_keeps_numeric_and_cycle_input() {
+        use crate::shell::{Desktop, Settings};
+
+        let mut settings = Settings::default();
+        for (index, wallpaper) in Wallpaper::ALL.into_iter().enumerate() {
+            let line = alloc::format!("wallpaper {}", wallpaper.key());
+            assert!(Desktop::shell_command(&mut settings, &line).is_some());
+            assert_eq!(settings.wallpaper, wallpaper);
+
+            let line = alloc::format!("wallpaper {index}");
+            assert!(Desktop::shell_command(&mut settings, &line).is_some());
+            assert_eq!(settings.wallpaper, wallpaper);
+        }
+        assert!(Desktop::shell_command(&mut settings, "wallpaper").is_some());
+        assert_eq!(settings.wallpaper, Wallpaper::WallA);
+    }
+
     use crate::{FrameInput, gfx::soft::{SoftRenderer, rasterize_range}, shell::Desktop, system::DemoSystem};
 
     #[test]
