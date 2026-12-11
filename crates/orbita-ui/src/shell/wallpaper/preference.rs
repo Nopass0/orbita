@@ -25,9 +25,17 @@ pub fn encode(preset: Wallpaper) -> [u8; RECORD_BYTES] {
     out
 }
 
-/// Parse exactly one complete version-one record. Unknown keys and
-/// versions, invalid lengths, nonzero padding and malformed UTF-8 are errors.
-/// `None` is not a request to select or write a fallback wallpaper.
+/// Decode `record`, a borrowed slice containing exactly one 32-byte version-one record.
+/// Returns `Some(Wallpaper)` for a known preset, or `None` for an unknown key or
+/// version, invalid length, nonzero padding, or malformed UTF-8.
+/// The function never reads or writes the filesystem; `None` does not select a fallback.
+///
+/// ```
+/// use orbita_ui::shell::{Wallpaper, wallpaper::preference};
+/// let stored = preference::encode(Wallpaper::Alpine);
+/// assert_eq!(preference::decode(&stored), Some(Wallpaper::Alpine));
+/// assert_eq!(preference::decode(&stored[..31]), None);
+/// ```
 pub fn decode(record: &[u8]) -> Option<Wallpaper> {
     if record.len() != RECORD_BYTES || !record.starts_with(MAGIC) {
         return None;
