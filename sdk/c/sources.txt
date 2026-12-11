@@ -5,6 +5,7 @@ ctype.c
 errno.c
 file_errno.c
 strtoint.c
+strtod.c
 mbascii.c
 wchar.c
 wchar_io.c

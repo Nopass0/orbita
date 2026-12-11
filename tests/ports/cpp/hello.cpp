@@ -35,6 +35,7 @@
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
 #include "../setjmp-probe.h"
+#include "../strtod-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -200,6 +201,8 @@ extern "C" int orb_app_main(void) {
     if (!wchar_format_probe() || orb_stdout_ascii(wprintf_ok, sizeof wprintf_ok - 1) != 0) return 123;
     static const char setjmp_ok[] = "cpp-sdk setjmp/signal: non-local jumps and synchronous handlers";
     if (!setjmp_probe() || orb_stdout_ascii(setjmp_ok, sizeof setjmp_ok - 1) != 0) return 124;
+    static const char strtod_ok[] = "cpp-sdk strtod: decimal, hex, end pointer and range";
+    if (!strtod_probe() || orb_stdout_ascii(strtod_ok, sizeof strtod_ok - 1) != 0) return 125;
 
     static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;

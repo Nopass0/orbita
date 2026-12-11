@@ -69,6 +69,21 @@ int atoi(const char *input);
 long atol(const char *input);
 long long atoll(const char *input);
 
+/* C-locale floating-point conversions. The longest prefix of the input
+ * matching [space][sign](digits[.digits]|.digits)[e[sign]digits] (or a 0x
+ * hexadecimal form with an optional p exponent) is converted, rounded once
+ * to nearest with ties to even. No "inf"/"nan" spellings, no locale
+ * switching. end receives the first unconsumed byte; with no conversion it
+ * equals input and the result is +0.0. Overflow returns +/-HUGE_VAL and
+ * sets ERANGE; a nonzero value rounding to a subnormal or zero sets ERANGE;
+ * a successful normal conversion leaves errno unchanged. NULL input returns
+ * 0.0, sets EINVAL and stores NULL in *end when end is non-NULL.
+ * atof is strtod(input, NULL). */
+double strtod(const char *input, char **end);
+float strtof(const char *input, char **end);
+long double strtold(const char *input, char **end);
+double atof(const char *input);
+
 /* Stateless ASCII in the fixed C locale. NULL src queries shift-state
  * dependence and returns 0. Otherwise return 0 for NUL, 1 for printable
  * or control ASCII, and -1 if no byte is available or it is invalid.
