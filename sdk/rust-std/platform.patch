@@ -864,10 +864,10 @@ index 777aa04..4b4b545 100644
          use motor as imp;
 diff --git a/std/src/sys/process/orbita.rs b/std/src/sys/process/orbita.rs
 new file mode 100644
-index 0000000..69e5efd
+index 0000000..d3e03fd
 --- /dev/null
 +++ b/std/src/sys/process/orbita.rs
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,353 @@
 +//! Synchronous process spawning over the PROCESS_SPAWN ABI.
 +//!
 +//! The child runs to completion inside `spawn`; `Process::wait` therefore
@@ -1032,8 +1032,32 @@ index 0000000..69e5efd
 +    }
 +}
 +
-+pub fn output(_cmd: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
-+    unsupported()
++pub fn output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
++    // The ABI captures the child's text; requested pipes are not needed.
++    command.stdin = None;
++    command.stdout = None;
++    command.stderr = None;
++    let (mut process, _) = command.spawn(Stdio::Inherit, false)?;
++    let status = process.wait()?;
++    Ok((status, child_output(0)?, child_output(1)?))
++}
++
++unsafe extern "C" {
++    fn orb_process_child_output(section: u64, buffer: *mut u8, capacity: u64) -> u64;
++}
++
++fn child_output(section: u64) -> io::Result<Vec<u8>> {
++    let length = unsafe { orb_process_child_output(section, core::ptr::null_mut(), 0) };
++    if length == u64::MAX || length == 0 {
++        return Ok(Vec::new());
++    }
++    let mut bytes = Vec::new();
++    bytes.resize(length as usize, 0);
++    let copied = unsafe { orb_process_child_output(section, bytes.as_mut_ptr(), length) };
++    if copied != length {
++        bytes.clear();
++    }
++    Ok(bytes)
 +}
 +
 +impl fmt::Debug for Command {

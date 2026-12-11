@@ -32,5 +32,11 @@ pub(crate) fn verify() {
     assert_eq!(status.code(), Some(37));
     assert!(!status.success());
     assert!(Command::new("does-not-exist").status().is_err());
+
+    let captured = Command::new("std-exit").output().unwrap();
+    assert_eq!(captured.status.code(), Some(37));
+    let text = String::from_utf8_lossy(&captured.stdout);
+    assert!(text.contains("allocation, growth, release and exhaustion passed"), "{text}");
+    assert!(captured.stderr.is_empty());
     println!("upstream std: PROCESS_SPAWN child exit code and parent restore passed");
 }

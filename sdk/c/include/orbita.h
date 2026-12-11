@@ -150,6 +150,12 @@ uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
 int64_t orb_process_spawn(const void *path, size_t path_len,
                           const void *arguments, size_t arguments_len);
 
+/* Captured output of the most recent spawned child. section 0 is stdout,
+ * 1 is stderr (empty while both share the same channel). With a null buffer
+ * and zero capacity it returns the byte length; otherwise it copies into
+ * capacity bytes and returns the length, or UINT64_MAX. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

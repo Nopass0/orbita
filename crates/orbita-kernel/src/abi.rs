@@ -59,6 +59,8 @@ static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
 /// True while a synchronously spawned child owns the application image.
 static NESTED_CHILD: AtomicBool = AtomicBool::new(false);
+/// Captured stdout/stderr of the most recent child (stderr shares stdout).
+static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
 struct StartupGuard;
 impl Drop for StartupGuard {
     fn drop(&mut self) { STARTUP.lock().take(); }
@@ -372,6 +374,7 @@ fn run_nested_child(
     let saved_exit = REPORTED_EXIT.load(Ordering::Relaxed);
     let saved_user_rsp = orbita_arch_x86_64::syscall::syscall_user_rsp();
     let saved_descriptors = core::mem::replace(&mut *READ_DESCRIPTORS.lock(), ProcessFiles::new());
+    *CHILD_OUTPUT.lock() = None;
 
     const CHILD_STACK: usize = 64 * 1024;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
@@ -416,6 +419,12 @@ fn run_nested_child(
                 image.len(),
             );
         }
+        // Keep the child's text for the parent before restoring its buffer.
+        let mut captured = Vec::new();
+        for line in STDOUT.lock().iter() {
+            captured.extend_from_slice(line.as_bytes());
+        }
+        *CHILD_OUTPUT.lock() = Some((captured, Vec::new()));
         // SAFETY: paired with the allocation above.
         unsafe { alloc::alloc::dealloc(child_stack, layout) };
         result
@@ -808,6 +817,23 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(code) => code as u64,
                 Err(_) => (-(AbiStatus::IoError as i64)) as u64,
             }
+        }
+        op::PROCESS_CHILD_OUTPUT => {
+            let guard = CHILD_OUTPUT.lock();
+            let Some((stdout, stderr)) = guard.as_ref() else { return u64::MAX };
+            let bytes = match req.a1 {
+                0 => stdout,
+                1 => stderr,
+                _ => return u64::MAX,
+            };
+            if req.a2 == 0 && req.a3 == 0 {
+                return bytes.len() as u64;
+            }
+            if req.a3 < bytes.len() as u64 || !user_range_ok(req.a2, bytes.len() as u64) {
+                return u64::MAX;
+            }
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
+            bytes.len() as u64
         }
         op::APPEARANCE_SNAPSHOT => {
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {

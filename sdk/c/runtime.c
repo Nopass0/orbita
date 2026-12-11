@@ -287,6 +287,12 @@ int64_t orb_process_spawn(const void *path, size_t path_len,
                              (uintptr_t)arguments, arguments_len);
 }
 
+/* Captured output of the most recent child; see PROCESS_CHILD_OUTPUT. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(49, section, (uintptr_t)buffer, capacity, 0);
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;

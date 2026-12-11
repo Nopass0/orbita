@@ -251,6 +251,11 @@ pub mod nr {
     /// zero/zero means no arguments). The parent is suspended and resumed
     /// afterwards. Returns the child exit code, or a negated status.
     pub const PROCESS_SPAWN: u64 = 48;
+    /// Query or copy the most recent child's captured output: `a1` = section
+    /// (0 stdout, 1 stderr), `a2`/`a3` = buffer ptr/cap (zero/zero probes the
+    /// length). Returns the byte length or `u64::MAX`. Orbita routes stderr to
+    /// the same text channel as stdout, so section 1 is currently empty.
+    pub const PROCESS_CHILD_OUTPUT: u64 = 49;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.
