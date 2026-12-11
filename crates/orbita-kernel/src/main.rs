@@ -819,8 +819,8 @@ fn kernel_main(
                 println!("Orbita OS: /boot: {}", boot.join(" "));
             }
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
-            // Keep the experimental AP attempt opt-in. The legacy package
-            // capacity is only a hint, not enumerated or running CPU inventory.
+            // Keep AP bring-up opt-in until the trampoline path is fully
+            // validated; the legacy package capacity is only a hint.
             if persistent_conf_flag("smp") {
                 if let Some(capacity) = package_capacity {
                     let started = orbita_arch_x86_64::smp_ap::bring_up_aps(
@@ -829,6 +829,13 @@ fn kernel_main(
                     println!(
                         "Orbita OS: smp AP bring-up started_cpus={started} package_apic_id_capacity={capacity}"
                     );
+                    if started > 1 {
+                        let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
+                        println!(
+                            "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
+                            report.workers, report.completed, report.foreign_cpus, report.checksum_ok
+                        );
+                    }
                 } else {
                     println!("Orbita OS: smp AP bring-up skipped: unknown legacy package capacity");
                 }
