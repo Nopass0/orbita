@@ -33,6 +33,7 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../math-transcendental-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
@@ -196,6 +197,10 @@ int orb_app_main(void) {
 
     static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
     if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+
+    static const char math_transcendental_ok[] = "c-sdk math transcendental: exp, log, pow and trig";
+    if (!math_transcendental_probe()
+        || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
 
     static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
