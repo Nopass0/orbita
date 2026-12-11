@@ -277,6 +277,16 @@ uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     return orb_call(47, section, (uintptr_t)buffer, capacity, 0);
 }
 
+/* Run a child package synchronously and return its exit code or a negative
+ * status. arguments is packed NUL-terminated argv with argv[0] first. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len) {
+    if (path == NULL || path_len == 0 || path_len > 4096
+        || (arguments == NULL && arguments_len != 0)) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(48, (uintptr_t)path, path_len,
+                             (uintptr_t)arguments, arguments_len);
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;

@@ -246,6 +246,11 @@ pub mod nr {
     pub const THREAD_RESUME_PC: u64 = 46;
     /// Query or copy packed argv (section 0) or environment (section 1).
     pub const PROCESS_START: u64 = 47;
+    /// Run a child package synchronously: `a1`/`a2` = package path in the
+    /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, argv[0] first;
+    /// zero/zero means no arguments). The parent is suspended and resumed
+    /// afterwards. Returns the child exit code, or a negated status.
+    pub const PROCESS_SPAWN: u64 = 48;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.

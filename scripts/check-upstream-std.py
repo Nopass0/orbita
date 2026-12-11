@@ -26,6 +26,7 @@ def verify(log):
         "upstream std: native x87 math bindings and extended functions passed",
         "upstream std: argv and environment from PROCESS_START passed",
         "upstream std: TcpStream connect, write, read and shutdown passed",
+        "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
         "upstream std: SystemTime from RTC and Instant passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",

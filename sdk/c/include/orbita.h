@@ -143,6 +143,13 @@ int64_t orb_socket_state(uint64_t token);
  * kernel has no startup data. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
 
+/* Run a child package synchronously. path/path_len name an entry in the guest
+ * volume; arguments is packed NUL-terminated argv (argv[0] first) or NULL.
+ * Returns the child exit code (>= 0) or a negative orb_fs_status. The parent
+ * keeps its files, heap and arguments across the call. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len);
+
 #ifdef __cplusplus
 }
 #endif

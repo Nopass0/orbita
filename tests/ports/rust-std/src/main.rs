@@ -5,6 +5,7 @@ mod dir_probe;
 mod env_probe;
 mod math_probe;
 mod net_probe;
+mod process_probe;
 mod postcard_probe;
 mod replace_probe;
 mod smallvec_probe;
@@ -66,6 +67,7 @@ fn main() -> io::Result<()> {
     math_probe::verify();
     env_probe::verify();
     net_probe::verify();
+    process_probe::verify();
     time_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
