@@ -112,6 +112,23 @@ float coshf(float value);
 double tanh(double value);
 float tanhf(float value);
 
+/* Inverse hyperbolic functions and the accurate small-argument helpers.
+ * Domains follow ISO C: acosh needs x >= 1, atanh |x| <= 1, log1p x >= -1. */
+double acosh(double value);
+float acoshf(float value);
+double asinh(double value);
+float asinhf(float value);
+double atanh(double value);
+float atanhf(float value);
+double expm1(double value);
+float expm1f(float value);
+double log1p(double value);
+float log1pf(float value);
+double cbrt(double value);
+float cbrtf(float value);
+float acosf(float value);
+float asinf(float value);
+
 /* long double variants. The ELF target uses the x87 80-bit format; the
  * rounding helpers fall back to double precision when the host represents
  * long double as double. Same domains and error reporting as the double

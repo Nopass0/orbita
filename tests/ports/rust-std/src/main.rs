@@ -2,6 +2,7 @@ mod buffered_probe;
 mod bytes_probe;
 mod copy_probe;
 mod dir_probe;
+mod math_probe;
 mod postcard_probe;
 mod replace_probe;
 mod smallvec_probe;
@@ -58,6 +59,7 @@ fn main() -> io::Result<()> {
     copy_probe::verify()?;
     dir_probe::verify()?;
     sync_probe::verify();
+    math_probe::verify();
     time_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
