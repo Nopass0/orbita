@@ -31,6 +31,7 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../fenv-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
 #include "../scanf-probe.h"
@@ -196,7 +197,7 @@ extern "C" int orb_app_main(void) {
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
     static const char math_ok[] = "cpp-sdk math: rounding, remainder, root and classes";
-    if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+    if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
     static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;

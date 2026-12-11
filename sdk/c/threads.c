@@ -25,6 +25,8 @@ enum wait_kind { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDITION, WAIT_JOIN, WAIT_ONCE
 
 typedef struct orb_thread {
     void *saved_rsp;
+    _Alignas(16) unsigned char fp_state[512];
+    int error_slot;
     unsigned char *stack;
     thrd_start_t start;
     void *argument;
@@ -38,7 +40,7 @@ typedef struct orb_thread {
 } orb_thread;
 
 /* Save callee-saved registers, publish the stack pointer, restore another. */
-extern void orb_switch(void **save, void *restore);
+extern void orb_switch(void **save, void *restore, void *save_fp, const void *restore_fp);
 __asm__(
     ".text\n"
     ".globl orb_switch\n"
@@ -49,14 +51,10 @@ __asm__(
     "  pushq %r13\n"
     "  pushq %r14\n"
     "  pushq %r15\n"
-    "  subq $16, %rsp\n"
-    "  stmxcsr (%rsp)\n"
-    "  fnstcw 4(%rsp)\n"
+    "  fxsave64 (%rdx)\n"
+    "  fxrstor64 (%rcx)\n"
     "  movq %rsp, (%rdi)\n"
     "  movq %rsi, %rsp\n"
-    "  ldmxcsr (%rsp)\n"
-    "  fldcw 4(%rsp)\n"
-    "  addq $16, %rsp\n"
     "  popq %r15\n"
     "  popq %r14\n"
     "  popq %r13\n"
@@ -92,6 +90,11 @@ static orb_thread *orb_current_thread(void) {
     return orb_slots[orb_current_slot];
 }
 
+/* Used by errno.c when the thread runtime is linked. */
+int *orb_thread_errno(void) {
+    return &orb_current_thread()->error_slot;
+}
+
 static void orb_reap(void) {
     while (orb_zombies) {
         orb_thread *dead = orb_zombies;
@@ -120,7 +123,7 @@ static void orb_switch_to(int index) {
     orb_thread *next = orb_slots[index];
     orb_current_slot = index;
     next->state = THREAD_RUNNING;
-    orb_switch(&previous->saved_rsp, next->saved_rsp);
+    orb_switch(&previous->saved_rsp, next->saved_rsp, previous->fp_state, next->fp_state);
 }
 
 /* Run other threads until this one is runnable again or nothing can run. */
@@ -160,8 +163,10 @@ static int orb_prepare_stack(orb_thread *thread, size_t size) {
     frame[0] = (uint64_t)(uintptr_t)orb_thread_entry;
     frame -= 6; /* six saved-register slots below the return address */
     for (int i = 0; i < 6; ++i) frame[i] = 0;
-    frame -= 2; /* SysV floating-point control state inherited at creation */
-    __asm__ volatile("stmxcsr (%0); fnstcw 4(%0)" : : "r"(frame) : "memory");
+    __asm__ volatile("fxsave64 %0" : "=m"(thread->fp_state));
+    /* Inherit the creator's environment with an empty x87 register stack. */
+    thread->fp_state[4] = 0;
+    thread->fp_state[3] &= ~0x38u;
     thread->saved_rsp = frame;
     return thrd_success;
 }
@@ -197,7 +202,7 @@ static void orb_thread_finish(int result) {
     orb_current_slot = next;
     target->state = THREAD_RUNNING;
     void *discard = NULL;
-    orb_switch(&discard, target->saved_rsp);
+    orb_switch(&discard, target->saved_rsp, self->fp_state, target->fp_state);
     __builtin_unreachable();
 }
 

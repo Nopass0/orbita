@@ -56,6 +56,11 @@ pub(crate) fn set_os_summary(summary: String) {
 
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
 static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
+static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
+struct StartupGuard;
+impl Drop for StartupGuard {
+    fn drop(&mut self) { STARTUP.lock().take(); }
+}
 static STDOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OS_INFO: Mutex<String> = Mutex::new(String::new());
 static NET_INFO: Mutex<String> = Mutex::new(String::new());
@@ -346,11 +351,14 @@ pub(crate) fn exec_native(
     net_info: String,
     payload: &[u8],
     ring3: bool,
+    startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
+    *STARTUP.lock() = Some(startup);
+    let _startup_guard = StartupGuard;
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
     *NET_INFO.lock() = net_info;
     STDOUT.lock().clear();
@@ -661,6 +669,17 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {
             orbita_arch_x86_64::user_timer::take_resume_pc()
+        }
+        op::PROCESS_START => {
+            let guard = STARTUP.lock();
+            let Some(start) = guard.as_ref() else { return u64::MAX };
+            let bytes = match req.a1 { 0 => &start.arguments, 1 => &start.environment, _ => return u64::MAX };
+            if req.a2 == 0 && req.a3 == 0 { return bytes.len() as u64; }
+            if req.a3 < bytes.len() as u64 || !user_range_ok(req.a2, bytes.len() as u64) {
+                return u64::MAX;
+            }
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
+            bytes.len() as u64
         }
         op::APPEARANCE_SNAPSHOT => {
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {

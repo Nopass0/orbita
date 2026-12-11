@@ -45,6 +45,10 @@ static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
     return result;
 }
 
+uint64_t orb_start_section(unsigned section, char *out, size_t size) {
+    return orb_call(47, section, (uintptr_t)out, size, 0);
+}
+
 int orb_stdout_ascii(const char *bytes, size_t len) {
     if (bytes == NULL || len > ORB_MAX_LINE) {
         return -1;

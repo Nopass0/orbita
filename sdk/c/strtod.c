@@ -1,4 +1,5 @@
 #include "stdlib.h"
+#include "wchar.h"
 #include "errno.h"
 #include "string.h"
 #include <float.h>
@@ -20,8 +21,8 @@
  * (where it rounds away from the midpoint). 1200 digits exceed the worst
  * case needed to decide binary32/binary64 rounding and cover all but
  * adversarial binary80 inputs. The fixed C locale has no grouping, no
- * locale switching and no "inf"/"nan" spellings; those words convert
- * nothing here.
+ * locale switching. INF, INFINITY and NAN are case-insensitive. A valid
+ * NAN payload is consumed and represented by the default quiet NaN.
  *
  * Overflow returns +/-HUGE_VAL and sets ERANGE. A nonzero value that
  * rounds to a subnormal or zero sets ERANGE. A successful normal
@@ -299,7 +300,8 @@ typedef struct {
     int negative;
     int overflow;
     int underflow; /* Nonzero input rounded to a subnormal or zero. */
-    const char *end;
+    size_t end;
+    enum { ORDINARY, INFINITY_LITERAL, NAN_LITERAL } literal;
 } OrbParsedFloat;
 
 /* Round num/den to p significant bits, nearest with ties to even, and
@@ -359,21 +361,62 @@ static void orb_round_ratio(OrbBig *num, OrbBig *den, int sticky,
     *exponent = target - (p - 1);
 }
 
-static OrbParsedFloat orb_parse_float(const char *input, int p, int emin, int emax) {
+typedef struct {
+    const char *bytes;
+    const wchar_t *wide;
+} OrbFloatInput;
+
+static unsigned orb_code(OrbFloatInput input, size_t at) {
+    unsigned c = input.bytes ? (unsigned char)input.bytes[at] : (unsigned)input.wide[at];
+    return c <= 127 ? c : 128;
+}
+
+static int orb_word(OrbFloatInput input, size_t at, const char *word) {
+    for (; *word; ++at, ++word) {
+        unsigned c = orb_code(input, at);
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (unsigned char)*word) return 0;
+    }
+    return 1;
+}
+
+static OrbParsedFloat orb_parse_float(OrbFloatInput input, int p, int emin, int emax) {
     OrbParsedFloat result;
     result.mantissa = 0;
     result.exponent = 0;
     result.negative = 0;
     result.overflow = 0;
     result.underflow = 0;
-    result.end = input;
+    result.end = 0;
 
-    const char *cursor = input;
-    while (orb_is_space((unsigned char)*cursor))
+    size_t cursor = 0;
+    result.literal = ORDINARY;
+    while (orb_is_space(orb_code(input, cursor)))
         ++cursor;
-    if (*cursor == '+' || *cursor == '-') {
-        result.negative = *cursor == '-';
+    if (orb_code(input, cursor) == '+' || orb_code(input, cursor) == '-') {
+        result.negative = orb_code(input, cursor) == '-';
         ++cursor;
+    }
+
+    if (orb_word(input, cursor, "inf")) {
+        cursor += 3;
+        result.end = cursor + (orb_word(input, cursor, "inity") ? 5 : 0);
+        result.literal = INFINITY_LITERAL;
+        return result;
+    }
+    if (orb_word(input, cursor, "nan")) {
+        result.literal = NAN_LITERAL;
+        cursor += 3;
+        result.end = cursor;
+        if (orb_code(input, cursor) == '(') {
+            size_t scan = cursor + 1;
+            unsigned c;
+            while ((c = orb_code(input, scan)) == '_' || (c >= '0' && c <= '9')
+                   || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+                ++scan;
+            if (c == ')') result.end = scan + 1;
+        }
+        return result;
     }
 
     OrbDigits digits;
@@ -382,38 +425,38 @@ static OrbParsedFloat orb_parse_float(const char *input, int p, int emin, int em
     int fraction_digits = 0;
     int exponent = 0;
 
-    if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
-        const char *scan = cursor + 2;
+    if (orb_code(input, cursor) == '0' && (orb_code(input, cursor + 1) == 'x' || orb_code(input, cursor + 1) == 'X')) {
+        size_t scan = cursor + 2;
         OrbDigits hex_digits;
         orb_digits_init(&hex_digits);
         int hex_fraction = 0;
-        while (orb_hex_value((unsigned char)*scan) >= 0) {
-            orb_digits_push(&hex_digits, 16, (uint32_t)orb_hex_value((unsigned char)*scan));
+        while (orb_hex_value(orb_code(input, scan)) >= 0) {
+            orb_digits_push(&hex_digits, 16, (uint32_t)orb_hex_value(orb_code(input, scan)));
             ++scan;
         }
-        if (*scan == '.') {
+        if (orb_code(input, scan) == '.') {
             ++scan;
-            while (orb_hex_value((unsigned char)*scan) >= 0) {
-                orb_digits_push(&hex_digits, 16, (uint32_t)orb_hex_value((unsigned char)*scan));
+            while (orb_hex_value(orb_code(input, scan)) >= 0) {
+                orb_digits_push(&hex_digits, 16, (uint32_t)orb_hex_value(orb_code(input, scan)));
                 ++scan;
                 ++hex_fraction;
             }
         }
         if (hex_digits.seen) {
             int binary_exponent = 0;
-            if (*scan == 'p' || *scan == 'P') {
-                const char *mark = scan;
-                const char *next = scan + 1;
+            if (orb_code(input, scan) == 'p' || orb_code(input, scan) == 'P') {
+                size_t mark = scan;
+                size_t next = scan + 1;
                 int sign = 1;
-                if (*next == '+' || *next == '-') {
-                    if (*next == '-')
+                if (orb_code(input, next) == '+' || orb_code(input, next) == '-') {
+                    if (orb_code(input, next) == '-')
                         sign = -1;
                     ++next;
                 }
-                if (orb_is_digit((unsigned char)*next)) {
+                if (orb_is_digit(orb_code(input, next))) {
                     int magnitude = 0;
-                    while (orb_is_digit((unsigned char)*next)) {
-                        magnitude = orb_exponent_digit(magnitude, *next - '0');
+                    while (orb_is_digit(orb_code(input, next))) {
+                        magnitude = orb_exponent_digit(magnitude, orb_code(input, next) - '0');
                         ++next;
                     }
                     binary_exponent = sign * magnitude;
@@ -430,15 +473,15 @@ static OrbParsedFloat orb_parse_float(const char *input, int p, int emin, int em
         }
     }
     if (!is_hex) {
-        const char *scan = cursor;
-        while (orb_is_digit((unsigned char)*scan)) {
-            orb_digits_push(&digits, 10, (uint32_t)(*scan - '0'));
+        size_t scan = cursor;
+        while (orb_is_digit(orb_code(input, scan))) {
+            orb_digits_push(&digits, 10, (uint32_t)(orb_code(input, scan) - '0'));
             ++scan;
         }
-        if (*scan == '.') {
-            const char *dot = scan++;
-            while (orb_is_digit((unsigned char)*scan)) {
-                orb_digits_push(&digits, 10, (uint32_t)(*scan - '0'));
+        if (orb_code(input, scan) == '.') {
+            size_t dot = scan++;
+            while (orb_is_digit(orb_code(input, scan))) {
+                orb_digits_push(&digits, 10, (uint32_t)(orb_code(input, scan) - '0'));
                 ++scan;
                 ++fraction_digits;
             }
@@ -447,21 +490,21 @@ static OrbParsedFloat orb_parse_float(const char *input, int p, int emin, int em
         }
         if (!digits.seen) {
             result.negative = 0; /* No conversion always yields +0.0. */
-            result.end = input;
+            result.end = 0;
             return result;
         }
-        if (*scan == 'e' || *scan == 'E') {
-            const char *next = scan + 1;
+        if (orb_code(input, scan) == 'e' || orb_code(input, scan) == 'E') {
+            size_t next = scan + 1;
             int sign = 1;
-            if (*next == '+' || *next == '-') {
-                if (*next == '-')
+            if (orb_code(input, next) == '+' || orb_code(input, next) == '-') {
+                if (orb_code(input, next) == '-')
                     sign = -1;
                 ++next;
             }
-            if (orb_is_digit((unsigned char)*next)) {
+            if (orb_is_digit(orb_code(input, next))) {
                 int magnitude = 0;
-                while (orb_is_digit((unsigned char)*next)) {
-                    magnitude = orb_exponent_digit(magnitude, *next - '0');
+                while (orb_is_digit(orb_code(input, next))) {
+                    magnitude = orb_exponent_digit(magnitude, orb_code(input, next) - '0');
                     ++next;
                 }
                 exponent = sign * magnitude;
@@ -611,17 +654,18 @@ static long double orb_scale_long_double(uint64_t mantissa, int exponent) {
 }
 #endif
 
-double strtod(const char *input, char **end) {
-    if (input == NULL) {
-        if (end != NULL)
-            *end = NULL;
+static double orb_strtod(OrbFloatInput source, size_t *consumed) {
+    if (!source.bytes && !source.wide) {
         errno = EINVAL;
-        return 0.0;
+        return 0;
     }
     const OrbParsedFloat parsed =
-        orb_parse_float(input, DBL_MANT_DIG, DBL_MIN_EXP - 1, DBL_MAX_EXP - 1);
-    if (end != NULL)
-        *end = (char *)parsed.end;
+        orb_parse_float(source, DBL_MANT_DIG, DBL_MIN_EXP - 1, DBL_MAX_EXP - 1);
+    *consumed = parsed.end;
+    if (parsed.literal == NAN_LITERAL)
+        return parsed.negative ? -__builtin_nan("") : __builtin_nan("");
+    if (parsed.literal == INFINITY_LITERAL)
+        return parsed.negative ? -__builtin_huge_val() : __builtin_huge_val();
     if (parsed.overflow) {
         errno = ERANGE;
         return parsed.negative ? -__builtin_huge_val() : __builtin_huge_val();
@@ -634,17 +678,32 @@ double strtod(const char *input, char **end) {
     return value;
 }
 
-float strtof(const char *input, char **end) {
-    if (input == NULL) {
-        if (end != NULL)
-            *end = NULL;
+double strtod(const char *input, char **end) {
+    size_t consumed = 0;
+    double value = orb_strtod((OrbFloatInput){.bytes = input}, &consumed);
+    if (end) *end = input ? (char *)input + consumed : NULL;
+    return value;
+}
+
+double wcstod(const wchar_t *input, wchar_t **end) {
+    size_t consumed = 0;
+    double value = orb_strtod((OrbFloatInput){.wide = input}, &consumed);
+    if (end) *end = input ? (wchar_t *)input + consumed : NULL;
+    return value;
+}
+
+static float orb_strtof(OrbFloatInput source, size_t *consumed) {
+    if (!source.bytes && !source.wide) {
         errno = EINVAL;
-        return 0.0f;
+        return 0;
     }
     const OrbParsedFloat parsed =
-        orb_parse_float(input, FLT_MANT_DIG, FLT_MIN_EXP - 1, FLT_MAX_EXP - 1);
-    if (end != NULL)
-        *end = (char *)parsed.end;
+        orb_parse_float(source, FLT_MANT_DIG, FLT_MIN_EXP - 1, FLT_MAX_EXP - 1);
+    *consumed = parsed.end;
+    if (parsed.literal == NAN_LITERAL)
+        return parsed.negative ? -__builtin_nanf("") : __builtin_nanf("");
+    if (parsed.literal == INFINITY_LITERAL)
+        return parsed.negative ? -__builtin_huge_valf() : __builtin_huge_valf();
     if (parsed.overflow) {
         errno = ERANGE;
         return parsed.negative ? -__builtin_huge_valf() : __builtin_huge_valf();
@@ -657,17 +716,32 @@ float strtof(const char *input, char **end) {
     return value;
 }
 
-long double strtold(const char *input, char **end) {
-    if (input == NULL) {
-        if (end != NULL)
-            *end = NULL;
+float strtof(const char *input, char **end) {
+    size_t consumed = 0;
+    float value = orb_strtof((OrbFloatInput){.bytes = input}, &consumed);
+    if (end) *end = input ? (char *)input + consumed : NULL;
+    return value;
+}
+
+float wcstof(const wchar_t *input, wchar_t **end) {
+    size_t consumed = 0;
+    float value = orb_strtof((OrbFloatInput){.wide = input}, &consumed);
+    if (end) *end = input ? (wchar_t *)input + consumed : NULL;
+    return value;
+}
+
+static long double orb_strtold(OrbFloatInput source, size_t *consumed) {
+    if (!source.bytes && !source.wide) {
         errno = EINVAL;
-        return 0.0L;
+        return 0;
     }
     const OrbParsedFloat parsed =
-        orb_parse_float(input, LDBL_MANT_DIG, LDBL_MIN_EXP - 1, LDBL_MAX_EXP - 1);
-    if (end != NULL)
-        *end = (char *)parsed.end;
+        orb_parse_float(source, LDBL_MANT_DIG, LDBL_MIN_EXP - 1, LDBL_MAX_EXP - 1);
+    *consumed = parsed.end;
+    if (parsed.literal == NAN_LITERAL)
+        return parsed.negative ? -__builtin_nanl("") : __builtin_nanl("");
+    if (parsed.literal == INFINITY_LITERAL)
+        return parsed.negative ? -__builtin_huge_vall() : __builtin_huge_vall();
     if (parsed.overflow) {
         errno = ERANGE;
         return parsed.negative ? -__builtin_huge_vall() : __builtin_huge_vall();
@@ -682,6 +756,20 @@ long double strtold(const char *input, char **end) {
 #endif
     if (parsed.underflow)
         errno = ERANGE;
+    return value;
+}
+
+long double strtold(const char *input, char **end) {
+    size_t consumed = 0;
+    long double value = orb_strtold((OrbFloatInput){.bytes = input}, &consumed);
+    if (end) *end = input ? (char *)input + consumed : NULL;
+    return value;
+}
+
+long double wcstold(const wchar_t *input, wchar_t **end) {
+    size_t consumed = 0;
+    long double value = orb_strtold((OrbFloatInput){.wide = input}, &consumed);
+    if (end) *end = input ? (wchar_t *)input + consumed : NULL;
     return value;
 }
 

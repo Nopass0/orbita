@@ -990,3 +990,18 @@ new file mode 100644
 +
 +pub fn futex_wake(_: &Futex) -> bool { false }
 +pub fn futex_wake_all(_: &Futex) {}
+diff --git a/std/src/sys/pal/unsupported/common.rs b/std/src/sys/pal/unsupported/common.rs
+--- a/std/src/sys/pal/unsupported/common.rs
++++ b/std/src/sys/pal/unsupported/common.rs
+@@ -17,5 +17,11 @@
+ }
+ 
+ pub fn abort_internal() -> ! {
++    #[cfg(target_os = "orbita")]
++    {
++        unsafe extern "C" { fn orb_std_exit(code: i32) -> !; }
++        unsafe { orb_std_exit(134) }
++    }
++    #[cfg(not(target_os = "orbita"))]
+     core::intrinsics::abort_immediate();
+ }
