@@ -33,6 +33,8 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../scanf-probe.h"
+#include "../wchar-io-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -191,6 +193,12 @@ int orb_app_main(void) {
 
     static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
     if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+
+    static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
+    if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
+
+    static const char wchar_io_ok[] = "c-sdk wchar io: byte streams, pushback and EOF";
+    if (!wchar_io_probe() || orb_stdout_ascii(wchar_io_ok, sizeof wchar_io_ok - 1) != 0) return 122;
 
     static const char intmax_ok[] = "c-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;

@@ -7,6 +7,7 @@ file_errno.c
 strtoint.c
 mbascii.c
 wchar.c
+wchar_io.c
 wctype.c
 locale.c
 sort_search.c
@@ -19,3 +20,4 @@ heap.c
 stdio_read.c
 stdio_format.c
 stdio_print.c
+scanf.c

@@ -54,6 +54,20 @@ int getchar(void);
 void perror(const char *prefix);
 int fflush(FILE *stream);
 
+/* Input formatting for integers (d/i/u/o/x/X with hh/h/l/ll/j/z/t),
+ * characters, strings and scansets, with width and * suppression.
+ * sscanf reads a terminated string; fscanf reads a stream; scanf reads stdin.
+ * White space in the format consumes any input white space. %n stores the
+ * consumed count without counting as an assignment. Floats, %p and positional
+ * arguments are not supported (ENOTSUP). Returns the assignments, zero on an
+ * early matching failure, or EOF on input failure before any assignment. */
+int scanf(const char *format, ...);
+int vscanf(const char *format, va_list args);
+int fscanf(FILE *stream, const char *format, ...);
+int vfscanf(FILE *stream, const char *format, va_list args);
+int sscanf(const char *input, const char *format, ...);
+int vsscanf(const char *input, const char *format, va_list args);
+
 /* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
  * "w"/"wb" create or truncate a regular file if writable descriptors
  * are available; "a"/"ab" append or create without truncation. Other modes
