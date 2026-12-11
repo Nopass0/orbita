@@ -1,0 +1,76 @@
+#ifndef ORBITA_FREESTANDING_MATH_H
+#define ORBITA_FREESTANDING_MATH_H
+
+/* Core ISO C math subset for x86-64 Orbita: exact rounding, remainder,
+ * hardware square root and the classification macros. No libm is linked. */
+
+#define FP_NAN 0
+#define FP_INFINITE 1
+#define FP_ZERO 2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL 4
+
+#define INFINITY (__builtin_inff())
+#define NAN (__builtin_nanf(""))
+#define HUGE_VAL (__builtin_huge_val())
+#define HUGE_VALF (__builtin_huge_valf())
+
+/* Type-generic compiler operations; they never call a library function. */
+#define fpclassify(value) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (value))
+#define isfinite(value) __builtin_isfinite(value)
+#define isinf(value) __builtin_isinf(value)
+#define isnan(value) __builtin_isnan(value)
+#define isnormal(value) __builtin_isnormal(value)
+#define signbit(value) __builtin_signbit(value)
+#define isgreater(left, right) __builtin_isgreater((left), (right))
+#define isgreaterequal(left, right) __builtin_isgreaterequal((left), (right))
+#define isless(left, right) __builtin_isless((left), (right))
+#define islessequal(left, right) __builtin_islessequal((left), (right))
+#define islessgreater(left, right) __builtin_islessgreater((left), (right))
+#define isunordered(left, right) __builtin_isunordered((left), (right))
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Absolute value and sign transfer preserve the result's sign bit. */
+double fabs(double value);
+float fabsf(float value);
+double copysign(double magnitude, double sign);
+float copysignf(float magnitude, float sign);
+
+/* Round toward -infinity, +infinity, zero, or the nearest integer with
+ * halfway values away from zero. The integer-valued result is exact. */
+double floor(double value);
+float floorf(float value);
+double ceil(double value);
+float ceilf(float value);
+double trunc(double value);
+float truncf(float value);
+double round(double value);
+float roundf(float value);
+
+/* IEEE square root using the x86 sqrtsd/sqrtss instruction. A negative
+ * operand returns NAN and sets EDOM; -0.0 returns -0.0. */
+double sqrt(double value);
+float sqrtf(float value);
+
+/* Exact floating remainder of numerator / denominator. A zero denominator,
+ * infinite numerator or NaN operand returns NAN and sets EDOM. An infinite
+ * denominator returns the numerator unchanged. The result has the
+ * numerator's sign, including signed zero. */
+double fmod(double numerator, double denominator);
+float fmodf(float numerator, float denominator);
+
+/* Smaller/larger operand, ignoring a NaN operand. For equal zeros the
+ * result follows IEEE 754: fmin keeps -0.0 and fmax keeps +0.0. */
+double fmin(double left, double right);
+float fminf(float left, float right);
+double fmax(double left, double right);
+float fmaxf(float left, float right);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

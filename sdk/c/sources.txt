@@ -14,6 +14,7 @@ random.c
 time_utc.c
 time_format.c
 int_arithmetic.c
+math.c
 heap.c
 stdio_read.c
 stdio_format.c
