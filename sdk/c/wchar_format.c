@@ -88,6 +88,21 @@ static int put_wide_field(struct wide_output *out, const wchar_t *text,
     return 1;
 }
 
+/* The SDK C locale has one byte per multibyte character (ASCII). */
+static int put_narrow_field(struct wide_output *out, const char *text,
+                            int precision, int width, int left) {
+    size_t length = 0;
+    while ((precision < 0 || length < (size_t)precision) && text[length]) {
+        if ((unsigned char)text[length] > 0x7f) { errno = EILSEQ; return 0; }
+        ++length;
+    }
+    size_t padding = width > 0 && (size_t)width > length ? (size_t)width - length : 0;
+    if (!left) while (padding--) if (!put(out, L' ')) return 0;
+    if (!put_bytes(out, text, length)) return 0;
+    if (left) while (padding--) if (!put(out, L' ')) return 0;
+    return 1;
+}
+
 /* Format the whole directive sequence. Returns zero on error with errno set. */
 static int format_wide(struct wide_output *out, const wchar_t *format, va_list source_args) {
     if (format == NULL) { errno = EINVAL; return 0; }
@@ -167,17 +182,29 @@ static int format_wide(struct wide_output *out, const wchar_t *format, va_list s
                 break;
             }
             case L'c': {
-                const int value = length == WL_L ? (int)va_arg(args, promoted_wint_t) : va_arg(args, int);
-                const wchar_t text = (wchar_t)value;
+                wchar_t text;
+                if (length == WL_L) {
+                    text = (wchar_t)va_arg(args, promoted_wint_t);
+                } else if (length == WL_DEFAULT) {
+                    const unsigned char byte = (unsigned char)va_arg(args, int);
+                    if (byte > 0x7f) { errno = EILSEQ; goto failed; }
+                    text = (wchar_t)byte;
+                } else { errno = ENOTSUP; goto failed; }
                 if (!put_wide_field(out, &text, 1, width, left)) goto failed;
                 break;
             }
             case L's': {
-                const wchar_t *text = va_arg(args, const wchar_t *);
-                if (text == NULL) { errno = EINVAL; goto failed; }
-                size_t text_length = 0;
-                while (text[text_length] && (precision < 0 || text_length < (size_t)precision)) ++text_length;
-                if (!put_wide_field(out, text, text_length, width, left)) goto failed;
+                if (length == WL_DEFAULT) {
+                    const char *text = va_arg(args, const char *);
+                    if (text == NULL) { errno = EINVAL; goto failed; }
+                    if (!put_narrow_field(out, text, precision, width, left)) goto failed;
+                } else if (length == WL_L) {
+                    const wchar_t *text = va_arg(args, const wchar_t *);
+                    if (text == NULL) { errno = EINVAL; goto failed; }
+                    size_t text_length = 0;
+                    while ((precision < 0 || text_length < (size_t)precision) && text[text_length]) ++text_length;
+                    if (!put_wide_field(out, text, text_length, width, left)) goto failed;
+                } else { errno = ENOTSUP; goto failed; }
                 break;
             }
             case L'n': {

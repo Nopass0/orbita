@@ -182,7 +182,11 @@ int main(void) {
     };
     for (size_t i = 0; i < sizeof interesting / sizeof *interesting; ++i) check(interesting[i]);
 #if LDBL_MAX_EXP > 1024
-    static const long double extended_only[] = {1e4000L, -1e4000L, 1e-4000L, 1e-4930L};
+    static const long double extended_only[] = {
+        1e4000L, -1e4000L, 1e-4000L, 1e-4930L,
+        6047.32582405123685021L, -6047.32582405123685021L,
+        2.33462364181139357503e-302L,
+    };
     for (size_t i = 0; i < sizeof extended_only / sizeof *extended_only; ++i) check(extended_only[i]);
 #endif
     for (unsigned i = 0; i < 5000; ++i) check((long double)next_random());

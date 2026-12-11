@@ -146,20 +146,31 @@ int main(void) {
     check_intmax(L"%jd", INTMAX_MIN);
     check_size(L"%zd", (ptrdiff_t)-3);
     check_size_unsigned(L"%zu", (size_t)3);
-    static const wchar_t *const text_formats[] = {L"%s", L"%ls", L"%5.2s", L"%-5s", L"%.0s", L"%10ls", L"%.3ls"};
+    static const wchar_t *const text_formats[] = {L"%ls", L"%5.2ls", L"%-5ls", L"%.0ls", L"%10ls", L"%.3ls"};
     static const wchar_t *const texts[] = {L"", L"a", L"abcdef", L"wide text"};
     for (size_t f = 0; f < sizeof text_formats / sizeof *text_formats; ++f) {
         for (size_t v = 0; v < sizeof texts / sizeof *texts; ++v) check_text(text_formats[f], texts[v]);
+    }
+    static const wchar_t *const narrow_formats[] = {L"%s", L"%5.2s", L"%-5s", L"%.0s"};
+    static const char *const narrow_texts[] = {"", "a", "abcdef", "text with space"};
+    for (size_t f = 0; f < sizeof narrow_formats / sizeof *narrow_formats; ++f) {
+        for (size_t v = 0; v < sizeof narrow_texts / sizeof *narrow_texts; ++v) {
+            wchar_t host[128], sdk[128];
+            int hr = swprintf(host, 128, narrow_formats[f], narrow_texts[v]);
+            int sr = orb_test_swprintf(sdk, 128, narrow_formats[f], narrow_texts[v]);
+            assert(hr == sr && !wcscmp(host, sdk));
+            ++comparisons;
+        }
     }
     check_char(L"%c", L'Z');
     check_char(L"%5c", L'Z');
     check_char(L"%-3c", L'Z');
     check_char(L"%lc", L'Z');
-    check_mixed(L"%d/%s/%c", -7, L"mix", L'!');
+    check_mixed(L"%d/%ls/%c", -7, L"mix", L'!');
     check_mixed(L"%+d|%10.3ls|%2lc", 9, L"abcdef", L'x');
 
     wchar_t host[128], sdk[128];
-    assert(swprintf(host, 128, L"%d%%%s", 5, L"tail") == orb_test_swprintf(sdk, 128, L"%d%%%s", 5, L"tail"));
+    assert(swprintf(host, 128, L"%d%%%ls", 5, L"tail") == orb_test_swprintf(sdk, 128, L"%d%%%ls", 5, L"tail"));
     assert(!wcscmp(host, sdk));
 
     int sdk_tail = -1;

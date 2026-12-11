@@ -77,7 +77,26 @@ int main(void) {
             compare(n, "%.3f", d);
             compare(n, "%.10e", d);
             compare(n, "%.3g", d);
-            compare(n, "%#g", d);
+            if (d == 999999.9999995) {
+                /* The carry selects the e form and # retains all six
+                 * significant digits (C11 7.21.6.1); some host CRTs
+                 * suppress the zeros when the exponent first rolls over. */
+                const char text[] = "1.00000e+06";
+                char actual[24], expected[24];
+                memset(actual, 0x59, sizeof actual);
+                memset(expected, 0x59, sizeof expected);
+                if (n != 0) {
+                    const size_t copied = n <= sizeof text ? n - 1 : sizeof text - 1;
+                    memcpy(expected, text, copied);
+                    expected[copied] = '\0';
+                }
+                orb_error = EDOM;
+                assert(orb_test_snprintf(n ? actual : NULL, n, "%#g", d) == (int)sizeof text - 1);
+                assert(orb_error == EDOM && !memcmp(expected, actual, sizeof expected));
+                ++count;
+            } else {
+                compare(n, "%#g", d);
+            }
             compare(n, "%+010.2f", d);
             compare(n, "%-12.4e", d);
             compare(n, "%.17g", d);
