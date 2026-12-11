@@ -1,4 +1,5 @@
 mod pixels;
+mod preview;
 mod png;
 
 use std::fs::{self, File};
@@ -56,6 +57,11 @@ fn main() -> io::Result<()> {
     assert_eq!(alpha.samples, RGBA_SAMPLES);
     assert_eq!(fs::read(alpha_path)?, SMALL_RGBA_PNG);
     println!("orbita image probe: straight RGBA bytes matched (16 bytes)");
+    let thumbnail = preview::fit(&alpha, (1, 1), [64, 128, 192])
+        .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
+    assert_eq!((thumbnail.width, thumbnail.height), (1, 1));
+    assert_eq!(thumbnail.rgb, [60, 120, 180]);
+    println!("orbita image probe: fitted preview matched opaque RGB bytes");
     println!("orbita image probe: RGB bytes matched (18 bytes)");
     println!("orbita image probe: 3x2 RGB8, bounded header and unchanged source");
     Ok(())

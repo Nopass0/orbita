@@ -7,7 +7,7 @@ use png::{BitDepth, ColorType, Decoder, Limits};
 use crate::png::read_ihdr;
 
 pub(super) const MAX_INPUT: usize = 1024 * 1024;
-const MAX_PIXELS: u64 = 1024 * 1024;
+pub(super) const MAX_PIXELS: u64 = 1024 * 1024;
 const DECODER_BUDGET: usize = 4 * 1024 * 1024;
 
 /// Layout of the decoded byte buffer. RGBA alpha is straight, not premultiplied.

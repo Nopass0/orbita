@@ -36,3 +36,11 @@ ORBITA_STD_SMOKE_CASE=image-info bash scripts/qemu-upstream-std-smoke.sh \
 буферов декодера. В гостевой проверке разрешено шесть пикселей RGB и четыре RGBA.
 Это не измерение общего расхода памяти процесса. Цветовые профили и
 текстовые поля не применяются. Пилот не рисует изображение на экране.
+
+
+`src/preview.rs` is a separate, window-free presentation model. It fits
+decoded pixels in an explicit box (at most 256×256, no upscaling), samples
+at pixel centers, and blends straight alpha over an opaque background.
+The guest verifies a 1×1 preview with exact RGB bytes. The model is
+nearest-neighbor in encoded byte space, not color-managed rendering.
+This does not draw a window, replace the decoder, or support more formats.

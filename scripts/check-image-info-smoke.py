@@ -6,6 +6,7 @@ from pathlib import Path
 RING3 = "ring3: fault-kill ok=true"
 MARKERS = (
     "[app] orbita image probe: straight RGBA bytes matched (16 bytes)",
+    "[app] orbita image probe: fitted preview matched opaque RGB bytes",
     "[app] orbita image probe: RGB bytes matched (18 bytes)",
     "[app] orbita image probe: 3x2 RGB8, bounded header and unchanged source",
     "autorun3 image-info-probe exit=0 ring3",
