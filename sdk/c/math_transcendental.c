@@ -321,3 +321,73 @@ float acosf(float value) { return (float)acos((double)value); }
 float sinhf(float value) { return (float)sinh((double)value); }
 float coshf(float value) { return (float)cosh((double)value); }
 float tanhf(float value) { return (float)tanh((double)value); }
+
+double acosh(double value) {
+    if (isnan(value)) return value;
+    if (value < 1.0) { errno = EDOM; return NAN; }
+    if (value == 1.0) return 0.0;
+    if (isinf(value)) return value;
+    return log(value + sqrt(value - 1.0) * sqrt(value + 1.0));
+}
+
+double asinh(double value) {
+    if (isnan(value) || isinf(value)) return value;
+    const double magnitude = fabs(value);
+    const double result = log(magnitude + hypot(magnitude, 1.0));
+    return signbit(value) ? -result : result;
+}
+
+double atanh(double value) {
+    if (isnan(value)) return value;
+    if (value < -1.0 || value > 1.0) { errno = EDOM; return NAN; }
+    if (value == 1.0) { errno = ERANGE; return INFINITY; }
+    if (value == -1.0) { errno = ERANGE; return -INFINITY; }
+    return 0.5 * log((1.0 + value) / (1.0 - value));
+}
+
+/* The series keeps the leading term when exp(x) would round to one. */
+double expm1(double value) {
+    if (value == 0.0 || isnan(value)) return value;
+    if (fabs(value) < 0.5) {
+        double term = value;
+        double sum = value;
+        for (int n = 2; n <= 20; ++n) {
+            term *= value / n;
+            sum += term;
+        }
+        return sum;
+    }
+    return exp(value) - 1.0;
+}
+
+double log1p(double value) {
+    if (value == 0.0 || isnan(value)) return value;
+    if (value < -1.0) { errno = EDOM; return NAN; }
+    if (value == -1.0) { errno = ERANGE; return -INFINITY; }
+    if (fabs(value) < 0.5) {
+        double term = value;
+        double sum = 0.0;
+        for (int n = 1; n <= 24; ++n) {
+            sum += (n & 1) ? term / n : -term / n;
+            term *= value;
+        }
+        return sum;
+    }
+    return log(1.0 + value);
+}
+
+double cbrt(double value) {
+    if (value == 0.0 || isnan(value) || isinf(value)) return value;
+    const double magnitude = fabs(value);
+    double root = pow(magnitude, 1.0 / 3.0);
+    /* One Newton step recovers the last bits lost by pow. */
+    root += (magnitude / (root * root) - root) / 3.0;
+    return signbit(value) ? -root : root;
+}
+
+float acoshf(float value) { return (float)acosh((double)value); }
+float asinhf(float value) { return (float)asinh((double)value); }
+float atanhf(float value) { return (float)atanh((double)value); }
+float expm1f(float value) { return (float)expm1((double)value); }
+float log1pf(float value) { return (float)log1p((double)value); }
+float cbrtf(float value) { return (float)cbrt((double)value); }

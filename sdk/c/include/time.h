@@ -12,6 +12,12 @@ extern "C" {
  * a signed range and exactly 86,400 seconds per civil day. */
 typedef int64_t time_t;
 
+/* Calendar breakdown and the C11 threads timeout type. */
+struct timespec {
+    time_t tv_sec;
+    long tv_nsec;
+};
+
 struct tm {
     int tm_sec;   /* 0–59; leap seconds are not represented. */
     int tm_min;   /* 0–59 */
