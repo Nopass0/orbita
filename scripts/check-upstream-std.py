@@ -16,6 +16,7 @@ def verify(log):
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: BufWriter flush and into_inner preserve append bytes",
         "upstream std: writable File, access checks and descriptor limit passed",
+        "upstream std: io::copy preserved ranges and exact binary bytes",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
