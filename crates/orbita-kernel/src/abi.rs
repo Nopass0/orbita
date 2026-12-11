@@ -912,6 +912,17 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
+        op::TIME_UNIX => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            match crate::gui::unix_time() {
+                Some(seconds) => seconds,
+                // An RTC with impossible fields must not masquerade as the
+                // Unix epoch; report an explicit negative status instead.
+                None => (-(AbiStatus::IoError as i64)) as u64,
+            }
+        }
         op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), &req),
         op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {

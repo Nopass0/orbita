@@ -24,6 +24,13 @@ static int scanf_probe(void) {
         wchar_t wide[8] = {0};
         if (sscanf("wide", "%7ls", wide) != 1 || wcscmp(wide, L"wide")) return 6;
     }
+    {
+        float narrow = 0;
+        double number = 0;
+        if (sscanf("1.5 -2.25e3", "%f %lf", &narrow, &number) != 2
+            || narrow != 1.5f || number != -2250.0) return 10;
+        if (sscanf("0x1.8p1", "%lf", &number) != 1 || number != 3.0) return 11;
+    }
     if (!orb_fd_available()) return 0;
     {
         const char path[] = "/home/c-sdk-scanf.txt";

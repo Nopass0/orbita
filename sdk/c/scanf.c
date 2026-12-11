@@ -1,6 +1,7 @@
 /* Minimal ISO C input formatting for the Orbita C SDK's fixed C locale. */
 #include "stdio.h"
 #include "errno.h"
+#include "stdlib.h"
 #include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -174,6 +175,80 @@ static int convert_integer(struct source *source, int width, int base, int is_si
     return 1;
 }
 
+/* Collect the longest syntactically valid floating prefix for strtod. */
+static int float_token(struct source *source, int width,
+                       char *token, size_t capacity, size_t *used) {
+    size_t length = 0;
+    int limit = width > 0 ? width : INT_MAX;
+    int byte = take(source);
+    while (byte != EOF && isspace(byte)) byte = take(source);
+    if (byte == EOF) return 0;
+#define KEEP(value) do { if (length + 1 < capacity) token[length++] = (char)(value); } while (0)
+    if ((byte == '+' || byte == '-') && limit > 0) {
+        KEEP(byte);
+        --limit;
+        byte = take(source);
+    }
+    int hex = 0, digits = 0, point = 0, exponent = 0;
+    if (limit > 0 && byte == '0') {
+        KEEP('0');
+        --limit;
+        byte = take(source);
+        if (limit > 0 && (byte == 'x' || byte == 'X')) {
+            hex = 1;
+            KEEP(byte);
+            --limit;
+            byte = take(source);
+        } else {
+            digits = 1;
+        }
+    }
+    while (limit > 0 && byte != EOF) {
+        int accepted = 0;
+        if (hex) {
+            if (isxdigit(byte)) { accepted = 1; digits = 1; }
+            else if (byte == '.' && !point && !exponent) { accepted = 1; point = 1; }
+            else if ((byte == 'p' || byte == 'P') && !exponent && digits) { accepted = 1; exponent = 1; }
+            else if ((byte == '+' || byte == '-') && exponent
+                     && (token[length - 1] == 'p' || token[length - 1] == 'P')) accepted = 1;
+        } else {
+            if (isdigit(byte)) { accepted = 1; digits = 1; }
+            else if (byte == '.' && !point && !exponent) { accepted = 1; point = 1; }
+            else if ((byte == 'e' || byte == 'E') && !exponent && digits) { accepted = 1; exponent = 1; }
+            else if ((byte == '+' || byte == '-') && exponent
+                     && (token[length - 1] == 'e' || token[length - 1] == 'E')) accepted = 1;
+        }
+        if (!accepted) break;
+        KEEP(byte);
+        --limit;
+        byte = take(source);
+    }
+#undef KEEP
+    put_back(source, byte);
+    token[length] = '\0';
+    *used = length;
+    return 1;
+}
+
+/* %f/%e/%g/%a share strtod's grammar; l selects double, default float. */
+static int convert_float(struct source *source, int width, int suppress,
+                         enum length length, va_list *args) {
+    char token[512];
+    size_t used = 0;
+    if (!float_token(source, width, token, sizeof token, &used)) return -1;
+    char *end = token;
+    errno = 0;
+    const double value = strtod(token, &end);
+    if (end == token) return 0;
+    for (size_t i = used; i > (size_t)(end - token); --i) put_back(source, token[i - 1]);
+    if (!suppress) {
+        if (length == LEN_L) *va_arg(*args, double *) = value;
+        else if (length == LEN_DEFAULT) *va_arg(*args, float *) = (float)value;
+        else return 0;
+    }
+    return 1;
+}
+
 static int convert_text(struct source *source, int width, char kind,
                         int suppress, enum length length, va_list *args) {
     int limit = width > 0 ? width : 1;
@@ -313,6 +388,9 @@ static int scan(struct source *source, const char *format, va_list *args) {
             case 'u': result = convert_integer(source, width, 10, 0, suppress, length, args); break;
             case 'o': result = convert_integer(source, width, 8, 0, suppress, length, args); break;
             case 'x': case 'X': result = convert_integer(source, width, 16, 0, suppress, length, args); break;
+            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
+                result = convert_float(source, width, suppress, length, args);
+                break;
             case 'c': case 's':
                 result = convert_text(source, width, kind, suppress, length, args);
                 break;

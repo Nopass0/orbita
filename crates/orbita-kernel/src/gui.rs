@@ -236,28 +236,89 @@ fn cmos(reg: u8) -> u8 {
     }
 }
 
-/// Читает часы реального времени CMOS (QEMU: `-rtc base=localtime`).
-fn read_rtc() -> WallClock {
-    while cmos(0x0A) & 0x80 != 0 {
+/// Одно снятие часов CMOS в UTC. QEMU по умолчанию использует
+/// `-rtc base=utc`; `scripts/qemu-run.cmd` для рабочего стола включает
+/// `base=localtime`, и тогда это локальное время хоста.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RtcDateTime {
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+}
+
+/// Снимает все поля RTC согласованно: ждёт (ограниченно) флаг
+/// update-in-progress и раскодирует BCD/12-часовой режим.
+fn rtc_snapshot() -> RtcDateTime {
+    // Битый RTC не должен навсегда повесить системный вызов.
+    for _ in 0..1_000_000 {
+        if cmos(0x0A) & 0x80 == 0 {
+            break;
+        }
         core::hint::spin_loop();
     }
-    let bcd = cmos(0x0B) & 0x04 == 0;
+    let register_b = cmos(0x0B);
+    let bcd = register_b & 0x04 == 0;
     let conv = |v: u8| if bcd { (v & 0x0F) + (v >> 4) * 10 } else { v };
+    let second = conv(cmos(0x00));
     let minute = conv(cmos(0x02));
     let hour_raw = cmos(0x04);
-    let pm = hour_raw & 0x80 != 0;
     let mut hour = conv(hour_raw & 0x7F);
-    if cmos(0x0B) & 0x02 == 0 && pm {
-        hour = (hour % 12) + 12;
+    if register_b & 0x02 == 0 {
+        // 12-часовой режим: бит 7 — PM, полночь хранится как 12.
+        let pm = hour_raw & 0x80 != 0;
+        hour = match (hour, pm) {
+            (12, false) => 0,
+            (12, true) => 12,
+            (h, false) => h,
+            (h, true) => h + 12,
+        };
     }
     let day = conv(cmos(0x07));
     let month = conv(cmos(0x08));
+    // Год без регистра века: соглашение прежнего кода — 2000–2099.
     let year = 2000 + conv(cmos(0x09)) as i32;
-    // День недели по алгоритму Сакамото (0 = понедельник).
-    let t = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = if month < 3 { year - 1 } else { year };
-    let dow = (y + y / 4 - y / 100 + y / 400 + t[(month.max(1) - 1) as usize % 12] + day as i32) % 7; // 0 = воскресенье
-    WallClock { hour, minute, weekday: ((dow + 6) % 7) as u8, day, month }
+    RtcDateTime { year, month, day, hour, minute, second }
+}
+
+/// Читает RTC до двух совпавших подряд снимков, чтобы не вернуть
+/// значение, пойманное посреди тика обновления. После ограниченного
+/// числа попыток возвращает последний снимок.
+fn read_rtc_datetime() -> RtcDateTime {
+    let mut previous = rtc_snapshot();
+    for _ in 0..8 {
+        let current = rtc_snapshot();
+        if current == previous {
+            return current;
+        }
+        previous = current;
+    }
+    previous
+}
+
+/// Часы рабочего стола (день недели, день, месяц, часы и минуты).
+fn read_rtc() -> WallClock {
+    let t = read_rtc_datetime();
+    let month = t.month.max(1) as i32;
+    let day = t.day.max(1) as i32;
+    // День недели по алгоритму Сакамото (0 = воскресенье).
+    let t_table = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { t.year - 1 } else { t.year };
+    let dow = (y + y / 4 - y / 100 + y / 400 + t_table[(month - 1) as usize % 12] + day) % 7;
+    WallClock { hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
+}
+
+/// Секунды Unix от часов CMOS или `None`, если поля RTC не образуют
+/// допустимую календарную дату (или она раньше 1970 года).
+///
+/// QEMU по умолчанию считает RTC в UTC (`-rtc base=utc`); в smoke-запуске
+/// `-rtc` не передаётся вовсе. При `-rtc base=localtime` значение следует
+/// локальному времени хоста, как и часы рабочего стола.
+pub(crate) fn unix_time() -> Option<u64> {
+    let t = read_rtc_datetime();
+    orbita_abi::unix_seconds_from_utc(t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 // ------------------------------------------------------------------ время

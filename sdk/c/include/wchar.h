@@ -2,6 +2,7 @@
 #define ORBITA_FREESTANDING_WCHAR_H
 
 #include <stddef.h>
+#include <stdarg.h>
 
 /* Partial ISO C header for the Orbita freestanding toolchain. */
 typedef __WINT_TYPE__ wint_t;
@@ -117,6 +118,20 @@ wint_t putwc(wchar_t value, struct orb_c_file *stream);
 wint_t getwchar(void);
 wint_t putwchar(wchar_t value);
 int fwide(struct orb_c_file *stream, int mode);
+
+/* Wide formatted output over the same bounded subset as snprintf: integer
+ * conversions, wide %c/%s fields, flags, width, precision and %n. swprintf
+ * writes at most capacity wide characters including the final NUL and
+ * returns -1 when the result is truncated. wprintf/fwprintf encode through
+ * the fixed C locale onto the stream. Floats, %p and positional arguments
+ * are not supported (ENOTSUP). */
+int swprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, ...);
+int vswprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, va_list args);
+int wprintf(const wchar_t *format, ...);
+int vwprintf(const wchar_t *format, va_list args);
+int fwprintf(struct orb_c_file *stream, const wchar_t *format, ...);
+int vfwprintf(struct orb_c_file *stream, const wchar_t *format, va_list args);
+
 
 
 #ifdef __cplusplus

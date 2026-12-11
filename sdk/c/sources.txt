@@ -5,9 +5,11 @@ ctype.c
 errno.c
 file_errno.c
 strtoint.c
+strtod.c
 mbascii.c
 wchar.c
 wchar_io.c
+wchar_format.c
 wctype.c
 locale.c
 sort_search.c
@@ -21,3 +23,5 @@ stdio_read.c
 stdio_format.c
 stdio_print.c
 scanf.c
+setjmp.c
+signal.c
