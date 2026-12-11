@@ -8,6 +8,7 @@ MARKERS = (
     "[app] orbita image probe: straight RGBA bytes matched (16 bytes)",
     "[app] orbita image probe: fitted preview matched opaque RGB bytes",
     "[app] orbita image probe: baseline JPEG matched exact RGB bytes (192 bytes)",
+    "[app] orbita image probe: JPEG 4:2:0 colors and progressive rejection passed",
     "[app] orbita image probe: RGB bytes matched (18 bytes)",
     "[app] orbita image probe: 3x2 RGB8, bounded header and unchanged source",
     "autorun3 image-info-probe exit=0 ring3",

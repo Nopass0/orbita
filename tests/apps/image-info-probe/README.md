@@ -54,3 +54,10 @@ cap, 2048-pixel edge cap and 1,048,576-pixel area cap. Only the included
 bytes. The original fixture is programmatically generated and contains
 no image from a user or external source. No EXIF orientation, ICC color
 management, progressive JPEG, WebP, video or window claim.
+
+The color regression uses synthetic 32×32 RGB quadrants encoded twice:
+baseline and progressive, both with 4:2:0 chroma subsampling. Encode with
+Pillow RGB JPEG, quality 95, subsampling 2 and no optimization. The
+baseline must preserve all three channels at four interior samples
+(within 3 of the source); the progressive file must fail at the encoding
+gate. This tests only a codec adapter, not an image viewer window.

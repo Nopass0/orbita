@@ -75,6 +75,9 @@ fn main() -> io::Result<()> {
     assert_eq!(jpeg.samples, [128; 192]);
     assert_eq!(fs::read(jpeg_path)?, NEUTRAL_JPEG);
     println!("orbita image probe: baseline JPEG matched exact RGB bytes (192 bytes)");
+    jpeg::verify_color_fixture()
+        .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
+    println!("orbita image probe: JPEG 4:2:0 colors and progressive rejection passed");
     println!("orbita image probe: RGB bytes matched (18 bytes)");
     println!("orbita image probe: 3x2 RGB8, bounded header and unchanged source");
     Ok(())

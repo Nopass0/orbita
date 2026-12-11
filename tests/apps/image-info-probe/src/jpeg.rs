@@ -53,9 +53,43 @@ pub(super) fn decode(encoded: &[u8], max_pixels: u64) -> Result<ImagePixels, &'s
     Ok(ImagePixels { width, height, layout: PixelLayout::Rgb, samples })
 }
 
+const COLOR_BASELINE: &[u8] = include_bytes!("../fixtures/color-420-baseline.jpg");
+const COLOR_PROGRESSIVE: &[u8] = include_bytes!("../fixtures/color-420-progressive.jpg");
+
+/// Check the four interior colors of a baseline 4:2:0 JPEG, then require
+/// rejection of a progressive encoding of the same synthetic image.
+pub(super) fn verify_color_fixture() -> Result<(), &'static str> {
+    let decoded = decode(COLOR_BASELINE, 32 * 32)?;
+    if (decoded.width, decoded.height, decoded.layout) != (32, 32, PixelLayout::Rgb) {
+        return Err("unexpected color fixture layout");
+    }
+    for (x, y, expected) in [
+        (7, 7, [220, 36, 45]),
+        (24, 7, [27, 200, 65]),
+        (7, 24, [36, 72, 224]),
+        (24, 24, [236, 184, 34]),
+    ] {
+        let offset = (y * 32 + x) * 3;
+        if !decoded.samples[offset..offset + 3].iter().zip(expected)
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 3)
+        {
+            return Err("unexpected interior JPEG color");
+        }
+    }
+    match decode(COLOR_PROGRESSIVE, 32 * 32) {
+        Err("unsupported JPEG encoding") => Ok(()),
+        _ => Err("progressive JPEG was not rejected at the encoding gate"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_subsampling_and_progressive_rejection() {
+        verify_color_fixture().unwrap();
+    }
 
     #[test]
     fn exact_luma_to_rgb_and_limits() {
