@@ -49,7 +49,8 @@
    ограниченного stdio с общим лимитом 16 потоков. Добавлены
    `snprintf`/`vsnprintf` в буфер, `printf`-семейство через
    `stdout`/`stderr`, `puts`, `putchar`, `getchar`, `perror` и `fflush`;
-   `stdin` возвращает EOF, записи с позиционированием нет. Добавлены
+   `stdin` возвращает EOF, записи с позиционированием нет. Дробные
+   `%f/%e/%g` поддержаны в `printf` и `scanf` с точным округлением. Добавлены
    `scanf`/`sscanf`/`fscanf` с целыми, строками, наборами и `%n`, а также
    широкий символьный ввод-вывод `fgetwc`/`fputwc`/`fgetws`/`fputws` и
    форматированный `swprintf`/`wprintf`/`fwprintf`.

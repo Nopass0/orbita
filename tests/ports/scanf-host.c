@@ -143,6 +143,20 @@ int main(void) {
         assert(orb_test_sscanf(input, "%d", &value) == 1 && value == 42);
         assert(orb_test_sscanf(input + 3, "%s", (char[8]){0}) == 1);
     }
+    {
+        float hf = 0, sf = 0;
+        double hd = 0, sd = 0;
+        assert(sscanf("1.5 -2.25e3", "%f %lf", &hf, &hd) == 2);
+        assert(orb_test_sscanf("1.5 -2.25e3", "%f %lf", &sf, &sd) == 2);
+        assert(hf == sf && hd == sd);
+    }
+    {
+        double hd = 0, sd = 0;
+        int ht = -1, st = -1;
+        assert(sscanf(" -1.25e2tail", "%lf%n", &hd, &ht) == 1);
+        assert(orb_test_sscanf(" -1.25e2tail", "%lf%n", &sd, &st) == 1);
+        assert(hd == sd && ht == st);
+    }
     printf("C scanf subset: %u exact host comparisons plus failure returns\n", comparisons);
     return 0;
 }
