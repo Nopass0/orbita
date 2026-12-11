@@ -12,6 +12,10 @@ use alloc::vec::Vec;
 use crate::geom::Vec2;
 
 pub mod keyboard_pointer;
+pub mod layout_shortcut;
+pub mod session_layout;
+/// In-memory choice model for multiple verified layout descriptors.
+pub mod session_layouts;
 
 /// Кнопки мыши (битовая маска).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

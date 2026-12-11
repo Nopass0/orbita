@@ -10,16 +10,46 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   string_flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
 "$cc" "${string_flags[@]}" -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
-  -Dmemcpy=orb_test_memcpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
-  -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen \
-  -Dmemchr=orb_test_memchr -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
+  -Dmemcpy=orb_test_memcpy -Dmemccpy=orb_test_memccpy -Dmemmove=orb_test_memmove -Dmemset=orb_test_memset \
+  -Dmemset_explicit=orb_test_memset_explicit -Dmemcmp=orb_test_memcmp -Dstrlen=orb_test_strlen -Dstrnlen=orb_test_strnlen \
+  -Dmemchr=orb_test_memchr -Dmemrchr=orb_test_memrchr -Dstrchrnul=orb_test_strchrnul -Dstrcmp=orb_test_strcmp -Dstrncmp=orb_test_strncmp \
+  -Dstrcasecmp=orb_test_strcasecmp -Dstrncasecmp=orb_test_strncasecmp \
+  -Dstpcpy=orb_test_stpcpy -Dstpncpy=orb_test_stpncpy \
   -Dstrchr=orb_test_strchr -Dstrrchr=orb_test_strrchr -Dstrspn=orb_test_strspn \
   -Dstrcspn=orb_test_strcspn -Dstrpbrk=orb_test_strpbrk -Dstrstr=orb_test_strstr \
+  -Dmemmem=orb_test_memmem -Dstrcasestr=orb_test_strcasestr \
   -Dstrcpy=orb_test_strcpy -Dstrncpy=orb_test_strncpy -Dstrcat=orb_test_strcat -Dstrncat=orb_test_strncat \
-  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok \
+  -Dstrlcpy=orb_test_strlcpy -Dstrlcat=orb_test_strlcat \
+  -Dstrcoll=orb_test_strcoll -Dstrxfrm=orb_test_strxfrm -Dstrtok=orb_test_strtok -Dstrtok_r=orb_test_strtok_r -Dstrsep=orb_test_strsep \
   -c "$root/sdk/c/string.c" -o "$out/string.o"
 "$cc" "${string_flags[@]}" -O2 -fno-builtin -Wall -Wextra -Werror "$root/tests/ports/string-host.c" "$out/string.o" -o "$out/check"
 "$out/check"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/byte-search-host.c" "$out/string.o" -o "$out/check-byte-search"
+"$out/check-byte-search"
+
+
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/strsep-host.c" "$out/string.o" -o "$out/check-strsep"
+"$out/check-strsep"
+
+strl_host=()
+if [[ "${ORBITA_COMPARE_HOST_STRL:-0}" == 1 ]]; then
+  strl_host=(-DORBITA_COMPARE_HOST_STRL)
+fi
+"$cc" "${string_flags[@]}" "${strl_host[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/bounded-copy-host.c" "$out/string.o" -o "$out/check-bounded-copy"
+"$out/check-bounded-copy"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/memccpy-host.c" "$out/string.o" -o "$out/check-memccpy"
+"$out/check-memccpy"
+
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/memset-explicit-host.c" "$out/string.o" -o "$out/check-memset-explicit"
+"$out/check-memset-explicit"
 
 # Run in the same existing host CI gate; names do not interpose host libc.
 flags=()
@@ -61,6 +91,7 @@ printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and re
 "$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
   -DORBITA_HEAP_HOST_TEST -Dmalloc=orb_test_malloc -Dcalloc=orb_test_calloc \
   -Dfree=orb_test_free -Daligned_alloc=orb_test_aligned_alloc -Drealloc=orb_test_realloc \
+  -Dreallocarray=orb_test_reallocarray -Dposix_memalign=orb_test_posix_memalign \
   -Dstrerror=orb_test_strerror "$root/sdk/c/heap.c" "$root/sdk/c/errno.c" \
   "$root/tests/ports/heap-host.c" -o "$out/heap"
 "$out/heap"
@@ -81,7 +112,7 @@ done
 
 # Compare fixed C-locale wide conversions without interposing host symbols.
 flags=()
-for name in mblen mbtowc wctomb mbstowcs wcstombs; do
+for name in mblen mbtowc wctomb mbstowcs wcstombs mbsinit mbrtowc mbrlen wcrtomb mbsrtowcs wcsrtombs; do
   flags+=("-D${name}=orb_test_${name}")
 done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
@@ -96,7 +127,7 @@ done
 
 # Compare wchar.h operations against the same C locale on the host.
 flags=()
-for name in btowc wctob wcslen wcscmp wcsncmp wcsspn wcscspn wcschr wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy wmemmove wmemset; do
+for name in btowc wctob wcslen wcscmp wcscoll wcsxfrm wcsncmp wcsspn wcscspn wcstok wcschr wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy wmemmove wmemset; do
   flags+=("-D${name}=orb_test_${name}")
 done
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
@@ -128,3 +159,38 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   "$root/tests/ports/locale-host.c" "$out/locale.o" -o "$out/check-locale"
 "$out/check-locale"
+
+# Verify the SDK-specific deterministic sequence, not the host libc's rand.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Drand=orb_rand_host_next -Dsrand=orb_rand_host_seed \
+  -c "$root/sdk/c/random.c" -o "$out/random.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/rand-host.c" "$out/random.o" -o "$out/check-rand"
+"$out/check-rand"
+
+# Keep the supported public directives list in the SDK header in sync.
+LC_ALL=C sed -n '/Supported: /,/Bytes exclude NUL/p' "$root/sdk/c/include/time.h" \
+  | LC_ALL=C grep -o '%[A-Za-z%]' | cut -c2 | LC_ALL=C sort > "$out/date-header-directives"
+LC_ALL=C grep -o "case '[A-Za-z%]':" "$root/sdk/c/time_format.c" \
+  | cut -c7 | LC_ALL=C sort > "$out/date-source-directives"
+diff -u "$out/date-header-directives" "$out/date-source-directives"
+# The public UTC ABI is independent of the host's extended struct tm.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dgmtime=orb_host_gmtime \
+  -Dgmtime_r=orb_host_gmtime_r -Ddifftime=orb_host_difftime -Dtimegm=orb_host_timegm \
+  -Dasctime=orb_host_asctime -Dasctime_r=orb_host_asctime_r \
+  -c "$root/sdk/c/time_utc.c" -o "$out/time-utc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dtm=orb_c_tm -Dstrftime=orb_host_strftime \
+  -c "$root/sdk/c/time_format.c" -o "$out/time-format.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  "$root/tests/ports/time-host.c" "$out/time-utc.o" "$out/time-format.o" -o "$out/check-time"
+"$out/check-time"
+
+# Compare owned C strings without interposing on the host allocator.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dstrdup=orb_host_strdup -Dstrndup=orb_host_strndup \
+  -Dmalloc=orb_host_alloc -c "$root/sdk/c/string_alloc.c" -o "$out/string-alloc.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+  "$root/tests/ports/string-alloc-host.c" "$out/string-alloc.o" -o "$out/check-owned-strings"
+"$out/check-owned-strings"

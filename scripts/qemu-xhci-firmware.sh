@@ -64,7 +64,14 @@ if argv[4]:
         probe += f" bdf={argv[4]}"
 reports = [line.strip() for line in log.splitlines() if "xhci firmware probe:" in line]
 assert reports == ([probe] if probe else []), reports
-markers = ([probe] if probe else []) + ["Orbita OS: boot services exited", "gui first frame (software)"]
+handoff = f"xhci post-firmware: inventory=match bdf={argv[4]} (diagnostic only)" if probe and argv[4] else ""
+assert [line for line in log.splitlines() if "xhci post-firmware:" in line] == (
+    [handoff] if handoff else []
+), log[-4000:]
+markers = ([probe] if probe else []) + ["Orbita OS: boot services exited"]
+if handoff:
+    markers.append(handoff)
+markers.append("gui first frame (software)")
 assert all(log.count(marker) == 1 for marker in markers), log[-4000:]
 assert [log.index(marker) for marker in markers] == sorted(log.index(marker) for marker in markers)
 assert "PANIC:" not in log

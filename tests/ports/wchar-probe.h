@@ -67,4 +67,47 @@ static int wchar_write_probe(void) {
     return wmemmove(moved, moved + 2, 3) == moved && moved[0] == 0x3bb
         && moved[1] == 0 && moved[2] == 0x44f && moved[3] == 0 && moved[4] == 0x44f && moved[5] == 6;
 }
+static int wchar_collation_probe(void) {
+    const wchar_t a[] = {L'A', (wchar_t)0x3bb, 0};
+    const wchar_t b[] = {L'A', (wchar_t)0x44f, 0};
+    wchar_t front[] = {L'#', L'#', L'#', L'#', L'#'};
+    wchar_t back[] = {L'#', L'#', L'#', L'#', L'#'};
+    if (wcscoll(a, b) >= 0 || wcscoll(b, a) <= 0 || wcscoll(a, a) != 0 ||
+        wcscoll(L"", a) >= 0 || wcscoll(L"A", L"a") >= 0 ||
+        wcsxfrm(NULL, a, 0) != 2 || wcsxfrm(NULL, L"", 0) != 0) return 0;
+    if (wcsxfrm(front + 1, a, 2) != 2 ||
+        front[0] != L'#' || front[1] != L'#' || front[2] != L'#' ||
+        front[3] != L'#' || front[4] != L'#') return 0;
+    if (wcsxfrm(front + 1, a, 3) != 2 || wcsxfrm(back + 1, b, 3) != 2 ||
+        wcscmp(front + 1, a) != 0 || wcscmp(back + 1, b) != 0 ||
+        wcscmp(front + 1, back + 1) >= 0 ||
+        front[0] != L'#' || front[4] != L'#' ||
+        back[0] != L'#' || back[4] != L'#') return 0;
+    return wcsxfrm(front + 1, L"", 1) == 0 && front[1] == 0 &&
+           front[2] == (wchar_t)0x3bb;
+}
+
+static int wchar_token_probe(void) {
+    wchar_t left[] = L"#;\u03bb;;;\u044fx,\u4e2d!";
+    wchar_t right[] = L"/one//two";
+    wchar_t *a, *b;
+    if (wcstok(left + 1, L";", &a) != left + 2 || left[3] != 0 ||
+        wcstok(right, L"/", &b) != right + 1 || right[4] != 0 ||
+        wcstok(NULL, L",", &a) != left + 4 || left[4] != L';' ||
+        left[5] != L';' || left[8] != 0 ||
+        wcstok(NULL, L"/", &b) != right + 6 ||
+        wcstok(NULL, L"!", &a) != left + 9 || left[10] != 0 ||
+        wcstok(NULL, L";", &a) != NULL ||
+        wcstok(NULL, L"/", &b) != NULL ||
+        left[0] != L'#' || left[1] != L';' || right[0] != L'/') return 0;
+
+    wchar_t empty[] = L"";
+    wchar_t only[] = L"\u03bb\u03bb";
+    return wcstok(empty, L";", &a) == NULL &&
+           wcstok(only, L"\u03bb", &a) == NULL &&
+           wcstok(only, L"", &a) == only &&
+           wcstok(NULL, L"", &a) == NULL &&
+           only[0] == 0x3bb && only[1] == 0x3bb;
+}
+
 #endif

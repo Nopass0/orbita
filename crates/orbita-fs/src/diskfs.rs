@@ -14,6 +14,8 @@
 //!
 //! The on-disk format is versioned: `ORBFS1`.
 
+pub mod manual_packages;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -159,6 +161,19 @@ pub enum MountError {
     NotFormatted,
     IoFailure,
     GeometryInvalid,
+}
+
+/// Outcome of reading an entire file from a mounted OrbitaFS volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFileError {
+    /// The path is not present in the mounted inode table.
+    NotFound,
+    /// The path exists, but does not identify a file.
+    NotAFile,
+    /// The inode's declared size exceeds the requested limit.
+    TooLarge,
+    /// A sector could not be read or the chain ended before the declared size.
+    Incomplete,
 }
 
 impl OrbitaDiskFs {
@@ -307,9 +322,41 @@ impl OrbitaDiskFs {
         device: &mut D,
         name: &str,
     ) -> Option<Vec<u8>> {
-        let inode = self.find_inode(name)?;
+        self.read_file_limited(device, name, usize::MAX)
+    }
+
+    /// Read a file only if its recorded size is at most `limit` bytes.
+    /// Oversized files and directories return `None` before reading data sectors.
+    /// If the declared bytes cannot be read in full, returns `None`
+    /// rather than treating a shorter prefix as the complete file.
+    pub fn read_file_limited<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        name: &str,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
+        self.read_file_checked(device, name, limit).ok()
+    }
+
+    /// Read exactly the inode's declared bytes, at most `limit` bytes.
+    ///
+    /// `device` must back this mounted volume. Resolving `name` uses the
+    /// mounted inode table. Only a missing path yields [ReadFileError::NotFound];
+    /// a directory, oversize member or incomplete read is different. Missing,
+    /// nonfile and oversize checks do not read file data sectors. No partial
+    /// bytes are returned and the method does not write to the volume.
+    pub fn read_file_checked<D: SectorDevice>(
+        &self,
+        device: &mut D,
+        name: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, ReadFileError> {
+        let inode = self.find_inode(name).ok_or(ReadFileError::NotFound)?;
         if inode.kind != INODE_KIND_FILE {
-            return None; // directories have no byte content
+            return Err(ReadFileError::NotAFile);
+        }
+        if inode.size as usize > limit {
+            return Err(ReadFileError::TooLarge);
         }
         let mut out = Vec::new();
         let mut remaining = inode.size as usize;
@@ -317,15 +364,15 @@ impl OrbitaDiskFs {
         let mut sector = [0u8; SECTOR];
         while block != 0 && remaining > 0 {
             if !device.read_sector(block, &mut sector) {
-                return None;
+                return Err(ReadFileError::Incomplete);
             }
-            let next = u64::from_le_bytes(sector[..8].try_into().ok()?) as u32;
+            let next = u64::from_le_bytes(sector[..8].try_into().map_err(|_| ReadFileError::Incomplete)?) as u32;
             let take = remaining.min(BLOCK_PAYLOAD);
             out.extend_from_slice(&sector[8..8 + take]);
             remaining -= take;
             block = next;
         }
-        Some(out)
+        if remaining == 0 { Ok(out) } else { Err(ReadFileError::Incomplete) }
     }
 
     /// Writes a file (creating or replacing; parent directories are
@@ -789,6 +836,7 @@ mod tests {
         sectors: Vec<[u8; SECTOR]>,
         fails: bool,
         fail_on_write: Option<u32>,
+        read_attempts: usize,
     }
 
     impl RamDisk {
@@ -797,12 +845,14 @@ mod tests {
                 sectors: vec![[0u8; SECTOR]; sectors as usize],
                 fails: false,
                 fail_on_write: None,
+                read_attempts: 0,
             }
         }
     }
 
     impl SectorDevice for RamDisk {
         fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+            self.read_attempts += 1;
             match self.sectors.get(lba as usize) {
                 Some(sector) if !self.fails => {
                     out.copy_from_slice(sector);
@@ -821,6 +871,43 @@ mod tests {
                 _ => false,
             }
         }
+    }
+
+    #[test]
+    fn bounded_reads_accept_exact_size_and_reject_larger_or_nonfiles() {
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/config/prefs", b"12345678"));
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/prefs", 8).as_deref(), Some(&b"12345678"[..]));
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/prefs", 7), None);
+        assert_eq!(fs.read_file_limited(&mut disk, "/config", 8), None);
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/missing", 8), None);
+    }
+
+    #[test]
+    fn checked_read_distinguishes_absence_and_rejects_oversize_before_data_reads() {
+        use ReadFileError::{Incomplete, NotAFile, NotFound, TooLarge};
+        let mut disk = RamDisk::new(1024);
+        OrbitaDiskFs::format(&mut disk, 1024).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        let bytes = [0x4a; BLOCK_PAYLOAD + 20];
+        assert!(fs.write_file(&mut disk, "/config/prefs", &bytes));
+        let before = disk.read_attempts;
+        assert_eq!(fs.read_file_checked(&mut disk, "/config/missing", bytes.len()), Err(NotFound));
+        assert_eq!(fs.read_file_checked(&mut disk, "/config", bytes.len()), Err(NotAFile));
+        assert_eq!(fs.read_file_checked(&mut disk, "/config/prefs", bytes.len() - 1), Err(TooLarge));
+        assert_eq!(disk.read_attempts, before);
+        assert_eq!(fs.read_file_checked(&mut disk, "/config/prefs", bytes.len()).unwrap(), bytes);
+        assert_eq!(disk.read_attempts - before, 2);
+
+        disk.fails = true;
+        assert_eq!(fs.read_file_checked(&mut disk, "/config/prefs", bytes.len()), Err(Incomplete));
+        disk.fails = false;
+        let first = fs.find_inode("/config/prefs").unwrap().first_block as usize;
+        disk.sectors[first][..8].fill(0); // The second sector is no longer linked.
+        assert_eq!(fs.read_file_checked(&mut disk, "/config/prefs", bytes.len()), Err(Incomplete));
+        assert_eq!(fs.read_file_limited(&mut disk, "/config/prefs", bytes.len()), None);
     }
 
     #[test]

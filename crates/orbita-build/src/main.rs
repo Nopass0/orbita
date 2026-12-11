@@ -10,6 +10,9 @@
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
+//! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
+//! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
+//! - `orbita-build pack-all --terminal-smoke` — create a test-only terminal fixture image
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
 //! by the `dm` build; inside the OS `pkg install <name>` copies them to
@@ -33,7 +36,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("pack-std") if args.len() == 3 => {
-            pack_std(Path::new(&args[1]), &args[2], false, &mut Vec::new());
+            pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
@@ -46,13 +49,16 @@ fn main() {
             let mut bundles = Vec::new();
             pack_port_into(Path::new(&args[1]), false, &mut bundles);
         }
+        Some("pack-all") if args.len() == 2 && args[1] == "--layout-smoke" => cmd_pack_all(Some(Smoke::Layout)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--terminal-smoke" => cmd_pack_all(Some(Smoke::Terminal)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--exit-smoke" => cmd_pack_all(Some(Smoke::ExitHandlers)),
         Some("pack-all") if args.len() == 1 => cmd_pack_all(None),
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
         Some("pack-all") if args.len() == 2 && args[1] == "--cpp-smoke" => cmd_pack_all(Some(Smoke::Cpp)),
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke]>");
             std::process::exit(2);
         }
     }
@@ -235,7 +241,7 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
     let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("read app manifest");
     if manifest.lines().any(|line| line.trim() == "rust_std = true") {
-        pack_std(dir, &name, wants_auto_run(dir), collected);
+        pack_std(dir, &name, wants_auto_run(dir), Some("orbita-pkg"), collected);
         return;
     }
     let elf_path = build_app(dir);
@@ -258,7 +264,7 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
                     eprintln!("pack-port (C++): {err}");
                     std::process::exit(1);
                 });
-            pack_elf(&manifest.name, &elf_path, auto, false, (!auto).then_some("orbita-pkg"), collected);
+            pack_elf(&manifest.name, &elf_path, auto, !auto, (!auto).then_some("orbita-pkg"), collected);
         }
     }
 }
@@ -271,7 +277,7 @@ fn pack_c_into(name: &str, source: &Path, auto: bool, collected: &mut Vec<(Strin
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_elf(name, &elf_path, auto, false, output_subdir, collected);
+    pack_elf(name, &elf_path, auto, !auto, output_subdir, collected);
 }
 
 /// Read the linked ELF at `elf_path`, wrap it with package `name` and
@@ -312,7 +318,8 @@ fn cmd_pack(dir: Option<&str>) {
 }
 
 /// Cross-build an ordinary Cargo binary with the pinned upstream sysroot.
-fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
+/// A missing output subdirectory keeps the package in its fixture image only.
+fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, collected: &mut Vec<(String, Vec<u8>)>) {
     if !c_port::valid_name(name) {
         eprintln!("pack-std: invalid package/binary name");
         std::process::exit(2);
@@ -328,17 +335,18 @@ fn pack_std(dir: &Path, name: &str, auto: bool, collected: &mut Vec<(String, Vec
     let status = python.arg(root.join("scripts/build-std-app.py"))
         .arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
     if !status.success() { std::process::exit(1); }
-    pack_elf(name, &elf, auto, true, Some("orbita-pkg"), collected);
+    pack_elf(name, &elf, auto, true, output_subdir, collected);
     fs::remove_file(elf).expect("remove intermediate ELF");
 }
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed, RustStd }
+enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
+/// `Terminal` and `Layout` emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -364,7 +372,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if !matches!(smoke, Some(Smoke::Descriptors)) {
+    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);
             packed += 1;
@@ -374,9 +382,46 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::RustStd) => {
-            pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, &mut packed_files);
+            pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, Some("orbita-pkg"), &mut packed_files);
             packed += 1;
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::ExitHandlers) => {
+            let dir = root.join("tests/ports/exit-handlers");
+            for (name, source, cpp) in [
+                ("exit-c", "normal.c", false),
+                ("exit-cpp", "explicit.cpp", true),
+                ("exit-fast", "fast.c", false),
+            ] {
+                let path = dir.join(source);
+                let elf = if cpp { c_port::build_cpp(&root, name, &path) }
+                    else { c_port::build(&root, name, &path) }
+                    .unwrap_or_else(|err| {
+                        eprintln!("exit fixture {name}: {err}");
+                        std::process::exit(1);
+                    });
+                // The pre-ring-3 legacy fixture path cannot terminate a process.
+                pack_elf(name, &elf, true, true, None, &mut packed_files);
+                packed += 1;
+            }
+            "orbita-exit-smoke-pkg.img"
+        }
+        Some(Smoke::Layout) => {
+            let elf = build_app(&root.join("tests/apps/layout-read-probe"));
+            pack_elf("layout-read-probe", &elf, false, true, None, &mut packed_files);
+            packed += 1;
+            "orbita-layout-smoke-pkg.img"
+        }
+        Some(Smoke::Terminal) => {
+            pack_std(
+                &root.join("tests/apps/terminal-session-probe"),
+                "terminal-session-probe",
+                false,
+                None,
+                &mut packed_files,
+            );
+            packed += 1;
+            "orbita-terminal-smoke-pkg.img"
         }
         Some(kind @ (Smoke::Descriptors | Smoke::Mixed)) => {
             for path in ["tests/ports/c/hello.orbport", "tests/ports/cpp/hello.orbport"] {
@@ -393,7 +438,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors => unreachable!("handled by the combined-image branch"),
+                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;

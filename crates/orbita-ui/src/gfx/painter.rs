@@ -420,6 +420,39 @@ impl Painter {
         self.frame.instances.push(inst);
     }
 
+    /// Queue one fixed built-in preview in drawing order with a vector fallback.
+    ///
+    /// Only the software renderer consumes the optional bitmap. Fractional
+    /// transforms are snapped to pixels; fading, cached backgrounds, and
+    /// corner clips that could cut into the card use the ordinary fallback.
+    /// Identity is the index of the immutable built-in wallpaper.
+    pub(crate) fn wallpaper_preview(
+        &mut self, r: Rect, radius: f32, fallback: Color, wallpaper: crate::shell::Wallpaper,
+        cache: &mut crate::shell::wallpaper::PreviewCache,
+    ) {
+        let position = self.frame.instances.len();
+        self.rect(r, radius, Paint::Solid(fallback));
+        if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
+            return;
+        }
+        let dev = self.map_rect(r);
+        let visible = self.clips.last().unwrap();
+        let inner = visible.rect.inset(visible.radius + 1.0);
+        if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
+            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
+            || dev.x < inner.x || dev.y < inner.y || dev.right() > inner.right() || dev.bottom() > inner.bottom()
+        {
+            return;
+        }
+        let Some(image) = cache.get(wallpaper).cloned() else { return };
+        let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
+            math::round(dev.w) as i32, math::round(dev.h) as i32];
+        self.frame.previews.push(super::PreviewDraw {
+            position, image, card, radius: math::round(radius * self.cur_k()) as u16,
+            identity: wallpaper.index(),
+        });
+    }
+
     /// Только рамка (без заливки).
     pub fn stroke_rect(&mut self, r: Rect, radii: impl Into<Radii>, width: f32, color: Color) {
         self.rect_ex(r, radii.into(), Paint::Solid(Color::TRANSPARENT), width, color);

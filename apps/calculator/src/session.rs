@@ -1,0 +1,205 @@
+//! Calculator-owned state and actions, independent of the desktop and SDK.
+
+mod history;
+
+use alloc::string::String;
+use core::fmt::Write;
+
+use orbita_calc::{
+    CalcError, Decimal,
+    editor::{EXPRESSION_CAPACITY, EditError, Editor},
+};
+
+use history::History;
+
+/// Maximum clipboard payload accepted before expression validation.
+pub(crate) const PASTE_LIMIT: usize = EXPRESSION_CAPACITY * 2;
+
+/// A semantic action translated by a future window's keyboard, markup or clipboard adapter.
+pub enum Action<'a> {
+    /// Append one atomic edit from keyboard text or a registered keypad key.
+    Text(&'a str),
+    /// Append up to 256 raw clipboard bytes; outer ASCII spaces are ignored.
+    Paste(&'a str),
+    /// Delete one byte from the end of the ASCII expression.
+    Backspace,
+    /// Clear the expression without erasing past calculations.
+    Clear,
+    /// Evaluate the expression using the shared exact decimal engine.
+    Submit,
+    /// Recall an older result, saving the unfinished expression on first recall.
+    Older,
+    /// Recall a newer result or restore the original unfinished expression.
+    Newer,
+    /// Request copy text; never accesses the system clipboard directly.
+    Copy,
+}
+
+/// A response for the caller to handle; no desktop service is invoked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome<'a> {
+    /// No external action is needed; the caller can read the updated session.
+    None,
+    /// Send these exact bytes to the clipboard when the caller has permission.
+    Copy(&'a str),
+}
+
+/// Localizable display state; it carries no style, geometry, or translated labels.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Display<'a> {
+    /// No result or error is present.
+    Empty,
+    /// The full decimal result, without display truncation.
+    Value(&'a str),
+    /// The expression was retained, but did not evaluate successfully.
+    CalculationError(CalcError),
+    /// The previous expression and result were retained after a rejected edit.
+    InputError(EditError),
+}
+
+/// One calculator window's state with at most sixteen successful calculations.
+///
+/// This model owns neither a window nor a clipboard. A caller routes focus
+/// and input, handles any copy request, and localizes the typed display errors.
+#[derive(Default)]
+pub struct Session {
+    editor: Editor,
+    history: History,
+    formatted: String,
+    input_error: Option<EditError>,
+    presentation_generation: u64,
+}
+
+impl Session {
+    /// Returns the monotonic model generation, or `None` after exhaustion.
+    ///
+    /// Callers may accept view input only for an available matching generation.
+    /// Exhaustion never re-enables a stale view; other session actions still work.
+    pub(crate) fn presentation_generation(&self) -> Option<u64> {
+        (self.presentation_generation != u64::MAX).then_some(self.presentation_generation)
+    }
+
+    /// Borrows the current expression, which is limited to 128 ASCII bytes.
+    pub fn expression(&self) -> &str {
+        self.editor.expression()
+    }
+
+    /// Returns the result, typed error or empty state without formatting per frame.
+    pub fn display(&self) -> Display<'_> {
+        if let Some(error) = self.input_error {
+            return Display::InputError(error);
+        }
+        match self.editor.decimal_result() {
+            Some(Ok(_)) => Display::Value(&self.formatted),
+            Some(Err(error)) => Display::CalculationError(error),
+            None => Display::Empty,
+        }
+    }
+
+    /// Returns whether the older-history control can advance.
+    pub fn has_older(&self) -> bool {
+        self.history.has_older()
+    }
+
+    /// Returns whether the newer-history control can advance or restore the draft.
+    pub fn has_newer(&self) -> bool {
+        self.history.has_newer()
+    }
+
+    /// Applies one `action` and returns an optional external copy request.
+    ///
+    /// A rejected edit does not advance history or mutate the expression.
+    /// Any non-copy action invalidates an older model presentation, including
+    /// rejected edits that may change the visible error. Copy only borrows
+    /// bytes from this session and does not access a host service.
+    ///
+    /// ```
+    /// use calculator::session::{Action, Outcome, Session};
+    /// let mut calc = Session::default();
+    /// calc.apply(Action::Paste("0,1 + 0.2"));
+    /// calc.apply(Action::Submit);
+    /// assert_eq!(calc.apply(Action::Copy), Outcome::Copy("0.3"));
+    /// ```
+    pub fn apply(&mut self, action: Action<'_>) -> Outcome<'_> {
+        if !matches!(action, Action::Copy) {
+            self.presentation_generation = self.presentation_generation.saturating_add(1);
+        }
+        match action {
+            Action::Text(text) => self.append(text),
+            Action::Paste(text) if text.len() <= PASTE_LIMIT => self.append(text.trim_matches(' ')),
+            Action::Paste(_) => self.input_error = Some(EditError::Full),
+            Action::Backspace => {
+                self.input_error = None;
+                if self.editor.backspace() {
+                    self.history.detach();
+                }
+            }
+            Action::Clear => {
+                self.editor.clear();
+                self.input_error = None;
+                self.history.detach();
+            }
+            Action::Submit => {
+                self.input_error = None;
+                if let Ok(number) = self.editor.submit_decimal() {
+                    self.history.record(&self.editor);
+                    self.format(number);
+                }
+            }
+            Action::Older => {
+                if let Some(editor) = self.history.older(&self.editor) {
+                    self.restore(editor);
+                }
+            }
+            Action::Newer => {
+                if let Some(editor) = self.history.newer() {
+                    self.restore(editor);
+                }
+            }
+            Action::Copy => {
+                let value = if matches!(self.editor.decimal_result(), Some(Ok(_))) {
+                    &self.formatted
+                } else {
+                    self.editor.expression()
+                };
+                return Outcome::Copy(value);
+            }
+        }
+        Outcome::None
+    }
+
+    /// Appends printable `text` atomically. Control bytes never become input.
+    fn append(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.input_error = if text.len() > EXPRESSION_CAPACITY - self.editor.expression().len() {
+            Some(EditError::Full)
+        } else if text.bytes().any(|byte| byte.is_ascii_control()) {
+            Some(EditError::UnsupportedInput)
+        } else {
+            self.editor.append(text).err()
+        };
+        if self.input_error.is_none() {
+            self.history.detach();
+        }
+    }
+
+    /// Restores a saved `editor` and refreshes any cached decimal result.
+    fn restore(&mut self, editor: Editor) {
+        self.editor = editor;
+        self.input_error = None;
+        if let Some(Ok(number)) = self.editor.decimal_result() {
+            self.format(number);
+        }
+    }
+
+    /// Formats `number` once into a buffer reused across recalculations.
+    fn format(&mut self, number: Decimal) {
+        self.formatted.clear();
+        let _ = write!(self.formatted, "{number}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

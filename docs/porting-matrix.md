@@ -7,9 +7,9 @@
 | Путь | Сборка | Упаковка | Запуск в Orbita |
 |---|---|---|---|
 | Rust `no_std` + Orbita SDK, x86-64 | `cargo` (x86_64-unknown-none), существующие примеры | `orbita-build pack-all` → ORBEXEC/.orbpkg + FAT-образ | В QEMU проверены `hello`, `sysinfo` и [Serde + Postcard](rust-crate-ports.md), включая ring 3. |
-| [C под ABI Orbita](ports-c.md), x86-64 | GCC или Clang с целью ELF на хосте, freestanding C11; часть `<string.h>`, `<ctype.h>`, `<stdlib.h>`, `<wchar.h>`, `<wctype.h>`, фиксированный `<locale.h>` и читающий `<stdio.h>` | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, дескрипторы файлов, узкие и широкие строки и разбор целых, именованная ASCII-классификация, возврат байта и позиционирование в читающем stdio, арифметика, errno и exit 23. Не полная libc. |
-| [Rust `std`, x86-64](rust-std.md) | Обычный Cargo-проект с `fn main()`, настоящая `libstd` из закреплённого `rust-src` на хосте | `orbita-build pack-std` → ORBEXEC/.orbpkg; отдельный FAT-образ `pack-all --std-smoke` | [QEMU ring 3 в CI](https://github.com/Nopass0/orbita/actions/runs/47571409737/job/145835283735): UTF-8, коллекции, Postcard, JSON, чтение, `Seek` и запись целого файла; ограниченный файловый и временной API. Потоки, сеть и сборка внутри гостя не подтверждены. |
-| C++17 freestanding, x86-64 | C++17/ELF на хосте и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | QEMU ring 3: шаблоны, файлы, строки, возврат байта и позиционирование в читающем stdio, exit 27. Компилятор внутри Orbita не подтверждён. |
+| [C под ABI Orbita](ports-c.md), x86-64 | GCC или Clang с целью ELF на хосте, freestanding C11; часть `<string.h>`, `<ctype.h>`, `<stdlib.h>`, `<wchar.h>`, `<wctype.h>`, фиксированный `<locale.h>` и читающий/последовательно записывающий `<stdio.h>` | `orbita-build pack-port` (или `pack-c`) → ORBEXEC/.orbpkg | QEMU ring 3: stdout, двоичные файлы, дескрипторы файлов, копирование байтов до разделителя, узкие и широкие строки (включая разбиение на токены) и разбор целых, именованная ASCII-классификация, возврат байта и позиционирование при чтении и создание/запись в stdio, арифметика, errno и exit 23. Не полная libc. |
+| [Rust `std`, x86-64](rust-std.md) | Обычный Cargo-проект с `fn main()`, настоящая `libstd` из закреплённого `rust-src` на хосте | `orbita-build pack-std` → ORBEXEC/.orbpkg; отдельный FAT-образ `pack-all --std-smoke` | [QEMU ring 3 в CI](https://github.com/Nopass0/orbita/actions/runs/47571409737/job/145835283735): UTF-8, коллекции, Postcard, JSON, чтение, `Seek` при чтении и замена целого файла. Отдельно проверены [последовательный Write](https://github.com/Nopass0/orbita/pull/155) и [добавление в существующий файл](https://github.com/Nopass0/orbita/pull/172). Позиционирование при записи, синхронизация с диском, потоки, сеть и сборка внутри гостя не подтверждены. |
+| C++17 freestanding, x86-64 | C++17/ELF на хосте и C SDK; без полной libc, STL и исключений | `pack-port` с `language=c++` → ORBEXEC/.orbpkg | QEMU ring 3: шаблоны, файлы, строки, копирование байтов до разделителя, возврат байта и позиционирование при чтении и последовательная запись в stdio, exit 27. Компилятор внутри Orbita не подтверждён. |
 | Zig | Целевой профиль и линковка под ABI Orbita | Общий упаковщик | Не подтверждено. |
 | Go | Целевой рантайм: системные вызовы, потоки, память, таймеры и сеть | Общий упаковщик для результата | Не подтверждено. |
 | Java/JVM | Отдельно порт JVM и компиляция/запуск Java-приложения | JVM и приложения учитываются раздельно | Не подтверждено. |
@@ -18,6 +18,11 @@
 | Python | Порт интерпретатора и стандартной библиотеки | Pure Python пакеты и расширения C учитываются отдельно | Не подтверждено. |
 | WebAssembly и другие | Согласованный runtime/ABI; добавлять новые backend’ы по проверяемому профилю | Общий манифест версий, ресурсов и зависимостей | Не подтверждено. |
 | Готовые Linux / Windows программы | Не являются входом текущего сборщика | Linux syscall ABI и Windows PE/Win32 — разные проекты | Не поддерживаются текущим путём ORBEXEC. |
+
+Отдельный `pack-all --exit-smoke` проверяет завершение C/C++ в ring 3:
+возврат с зарегистрированными обработчиками, повторный вызов `exit` и
+быстрый `_Exit` без обработчиков. Это не C++ runtime для глобальных
+деструкторов и не поддержка многопоточности.
 
 Подтверждённые пути Rust, C и C++ используют кросс-сборку. Нативную
 сборку внутри Orbita пока не считать готовой ни для одного языка.

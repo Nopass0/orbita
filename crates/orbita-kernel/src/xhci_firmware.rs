@@ -1,6 +1,6 @@
 //! Opt-in, pre-ExitBootServices diagnostic for the QEMU xHCI model only.
 use core::{ffi::c_void, ptr::{self, NonNull}};
-use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, legacy_address, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout, PciAddress};
+use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, legacy_address, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout, xhci_observation::Observation, PciAddress};
 use r_efi::protocols::pci_io as raw;
 use uefi::{Identify, boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType}, proto::unsafe_protocol};
 
@@ -10,10 +10,10 @@ struct PciIo(raw::Protocol);
 
 /// Inspect at most one QEMU xHCI function while firmware still owns the bus.
 /// Any absent or unsupported observation leaves the device untouched.
-pub(crate) fn probe_qemu_xhci() {
+pub(crate) fn probe_qemu_xhci() -> Option<Observation> {
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
         orbita_platform::log_line("xhci firmware probe: PCI I/O unavailable");
-        return;
+        return None;
     };
     for &handle in handles.iter().take(256) {
         let opts = OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
@@ -27,16 +27,16 @@ pub(crate) fn probe_qemu_xhci() {
         }
         if config[1] & 2 == 0 {
             orbita_platform::log_line("xhci firmware probe: memory decoding disabled");
-            return;
+            return None;
         }
         let Some(address) = location(p) else {
             orbita_platform::log_line("xhci firmware probe: PCI location unavailable");
-            return;
+            return None;
         };
-        report(p, address);
-        return;
+        return report(p, address);
     }
     orbita_platform::log_line("xhci firmware probe: no QEMU xHCI controller");
+    None
 }
 
 /// Read identity, command, class and header type from conventional config space.
@@ -87,26 +87,41 @@ fn resource_length(p: &mut raw::Protocol) -> Option<usize> {
 }
 
 /// Use firmware PCI I/O for one fixed read; never set decode bits or BARs.
-fn report(p: &mut raw::Protocol, address: PciAddress) {
-    let Some(length) = resource_length(p).filter(|&len| len >= xhci_layout::XHCI_CAP_PREFIX_LEN) else {
+fn report(p: &mut raw::Protocol, address: PciAddress) -> Option<Observation> {
+    let mut bar = [0u32; 2];
+    let read_config = p.pci.read;
+    if read_config(p, raw::WIDTH_UINT32, 0x10, bar.len(), bar.as_mut_ptr().cast()).is_error() {
+        orbita_platform::log_line("xhci firmware probe: BAR0 config read refused");
+        return None;
+    }
+    if bar[0] & 7 != 4 {
+        orbita_platform::log_line("xhci firmware probe: BAR0 is not 64-bit memory");
+        return None;
+    }
+    let Some(length) = resource_length(p)
+        .filter(|&len| len >= xhci_layout::XHCI_CAP_PREFIX_LEN && len.is_power_of_two())
+    else {
         orbita_platform::log_line("xhci firmware probe: BAR0 resource unavailable");
-        return;
+        return None;
     };
     let mut words = [0u32; xhci_layout::XHCI_CAP_PREFIX_LEN / 4];
     let read = p.mem.read;
     if read(p, raw::WIDTH_UINT32, 0, 0, words.len(), words.as_mut_ptr().cast()).is_error() {
         orbita_platform::log_line("xhci firmware probe: BAR0 read refused");
-        return;
+        return None;
     }
     let mut bytes = [0; xhci_layout::XHCI_CAP_PREFIX_LEN];
     for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
         dst.copy_from_slice(&word.to_le_bytes());
     }
-    match xhci_layout::decode(&bytes, length) {
-        Ok(layout) => orbita_platform::log_line_fmt(format_args!(
-            "xhci firmware probe: 1b36:000d BAR0={} version={:04x} slots={} interrupters={} ports={} bdf={:04x}:{:02x}:{:02x}.{}",
-            length, layout.version, layout.slots, layout.interrupters, layout.ports,
-            address.segment, address.bus, address.device, address.function)),
-        Err(error) => orbita_platform::log_line_fmt(format_args!("xhci firmware probe: layout rejected: {error:?}")),
-    }
+    let Some(observation) = Observation::new(address, bar[0], bar[1], length, &bytes) else {
+        orbita_platform::log_line("xhci firmware probe: BAR0 metadata or layout rejected");
+        return None;
+    };
+    let layout = observation.layout();
+    orbita_platform::log_line_fmt(format_args!(
+        "xhci firmware probe: 1b36:000d BAR0={} version={:04x} slots={} interrupters={} ports={} bdf={:04x}:{:02x}:{:02x}.{}",
+        length, layout.version, layout.slots, layout.interrupters, layout.ports,
+        address.segment, address.bus, address.device, address.function));
+    Some(observation)
 }

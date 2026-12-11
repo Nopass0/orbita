@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select both built-in Orbita photos in a fresh QEMU guest and compare GOP pixels."""
+"""Select all built-in Orbita PNG wallpapers in a fresh QEMU guest and compare GOP pixels."""
 
 import argparse
 import json
@@ -46,6 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--only", choices=("alpine", "rainforest", "rice-terraces", "pixel-castle", "cloud-castle"))
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True,
                         help="QEMU executable and arguments (last option)")
     args = parser.parse_args()
@@ -66,7 +67,10 @@ def main():
             wait_for_gui_cycles(args.serial, count=1)
 
         result = {}
-        for number, name in [(7, "alpine"), (8, "rainforest")]:
+        for number, name in [(7, "alpine"), (8, "rainforest"),
+                             (9, "rice-terraces"), (10, "pixel-castle"), (11, "cloud-castle")]:
+            if args.only and args.only != name:
+                continue
             step("ctrl", "alt", "t")
             type_console_text(f"wallpaper {number}", send)
             wait_for_gui_cycles(args.serial, count=1)

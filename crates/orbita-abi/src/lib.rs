@@ -26,6 +26,9 @@
 /// compiled-in version differs from the kernel's.
 pub const ABI_VERSION: u32 = 1;
 
+pub mod appearance;
+pub mod keyboard_layout;
+
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
 pub struct AbiStr {
@@ -193,6 +196,27 @@ pub mod nr {
     pub const FS_FD_WRITE_V1: u64 = 0x4f52_4246_5700_0001;
     /// Maximum bytes accepted by one V1 descriptor write.
     pub const FS_FD_WRITE_MAX: u64 = 64 * 1024;
+    /// Query the append-existing descriptor contract with no arguments.
+    pub const FS_FD_APPEND_CAPS: u64 = 35;
+    /// Open an existing regular file (UTF-8 path a1/a2, a3/a4 zero).
+    /// Returns a write-only token for FS_FD_WRITE or a negated status.
+    /// Each write uses then-current EOF; does not create or seek.
+    pub const FS_FD_APPEND: u64 = 36;
+    /// Exact append capability response; absent on Live USB.
+    pub const FS_FD_APPEND_V1: u64 = 0x4f52_4246_4100_0001;
+    /// Query append-or-create and writable position, without arguments.
+    pub const FS_FD_APPEND_CREATE_CAPS: u64 = 37;
+    /// Open UTF-8 path a1/a2 for append without truncating, creating if absent.
+    /// Returns a write token or a negated status. Reserved a3/a4 must be zero.
+    pub const FS_FD_APPEND_CREATE: u64 = 38;
+    /// Return the absolute cursor of owned write token a1 or a negated status.
+    /// Reserved a2/a3/a4 must be zero; the operation never seeks.
+    pub const FS_FD_WRITE_POSITION: u64 = 39;
+    /// Read-only appearance snapshot; all four request arguments must be zero.
+    /// Returns an `appearance::Snapshot` encoded as one tagged register.
+    pub const APPEARANCE_SNAPSHOT: u64 = 40;
+    /// Exact capability response; absent on Live USB.
+    pub const FS_FD_APPEND_CREATE_V1: u64 = 0x4f52_4246_4300_0001;
     /// Exact feature response for read-only session-local descriptors.
     pub const FS_FD_V1: u64 = 0x4f52_4246_4400_0001;
     /// Maximum capacity of a single read through a V1 descriptor.

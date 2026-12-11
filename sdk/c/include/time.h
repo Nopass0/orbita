@@ -1,0 +1,66 @@
+#ifndef ORBITA_FREESTANDING_TIME_H
+#define ORBITA_FREESTANDING_TIME_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Orbita x86-64 C SDK: seconds from 1970-01-01 00:00:00 UTC, with
+ * a signed range and exactly 86,400 seconds per civil day. */
+typedef int64_t time_t;
+
+struct tm {
+    int tm_sec;   /* 0–59; leap seconds are not represented. */
+    int tm_min;   /* 0–59 */
+    int tm_hour;  /* 0–23 */
+    int tm_mday;  /* 1–31 */
+    int tm_mon;   /* 0–11, January is zero. */
+    int tm_year;  /* Gregorian year minus 1900. */
+    int tm_wday;  /* 0–6, Sunday is zero. */
+    int tm_yday;  /* 0–365, January 1 is zero. */
+    int tm_isdst; /* Always 0 for UTC. */
+};
+
+/* Return later minus earlier in seconds as a double, rounded to the
+ * precision of double. Subtraction never overflows the signed type. */
+double difftime(time_t later, time_t earlier);
+
+/* Convert *timestamp to UTC into caller-owned *out. Returns out on
+ * success, or null with EINVAL for a null pointer or EOVERFLOW for
+ * a year outside tm_year. Failure leaves *out unchanged. */
+struct tm *gmtime_r(const time_t *timestamp, struct tm *out);
+/* Same UTC conversion using one application-local static buffer.
+ * The next successful gmtime call overwrites the previous result. */
+struct tm *gmtime(const time_t *timestamp);
+
+/* Normalize a broken-down UTC date and return signed Unix seconds.
+ * Ignores input tm_wday, tm_yday and tm_isdst; updates all fields on success.
+ * Returns -1 on error, with EINVAL or EOVERFLOW and no input changes.
+ * -1 is also a valid timestamp: set errno to zero before calling to
+ * distinguish it from failure. Success does not change errno. */
+time_t timegm(struct tm *value);
+
+/* Format value as a 25-character C-locale calendar record (including newline)
+ * plus NUL. out must provide at least 26 writable bytes. On invalid fields
+ * or a null pointer return null and set EINVAL; years outside 1000..9999
+ * return null with EOVERFLOW. Failure leaves out unchanged. */
+char *asctime_r(const struct tm *value, char *out);
+/* Same format with one application-local buffer, replaced only on success.
+ * Prefer asctime_r when retaining more than one result. */
+char *asctime(const struct tm *value);
+
+/* Format the Orbita C-locale subset into out (nonoverlapping inputs).
+ * Supported: %% %a %A %b %B %c %C %d %D %e %F %g %G %h %H %I %j %m %M %n
+ * %p %r %R %S %t %T %u %U %V %w %W %x %X %y %Y. Bytes exclude NUL.
+ * Failure leaves out unchanged (ERANGE, EINVAL or EOVERFLOW); size=0
+ * returns 0 without accessing out or changing errno. No time zones. */
+size_t strftime(char *out, size_t size, const char *format, const struct tm *value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

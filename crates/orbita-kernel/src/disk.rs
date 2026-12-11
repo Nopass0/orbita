@@ -10,7 +10,7 @@ use orbita_fs::{
     BlockAddress, BlockDevice, BlockDeviceError, BlockDeviceGeometry, BlockDeviceInfo,
     BlockDeviceStats, BlockResponse, BlockSize, MemoryVolume,
 };
-use orbita_fs::diskfs::OrbitaDiskFs;
+use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages};
 use orbita_hw::{
     AhciDisk,
 };
@@ -58,6 +58,30 @@ pub(crate) fn seed_system_layout<D: orbita_fs::diskfs::SectorDevice>(
 /// Trees that are user-writable and synced RAM -> disk.
 pub(crate) const SYNCED_TREES: &[&str] = &["/etc", "/home", "/var", "/root"];
 
+/// Private disk record for the built-in keyboard layout. Its bytes are read
+/// only by the desktop's bounded configuration path.
+pub(crate) const KEYBOARD_LAYOUT_PATH: &str = "/etc/orbita-keyboard-layout.dat";
+
+/// Versioned desktop wallpaper record; never copied through the generic mirror.
+pub(crate) const WALLPAPER_PATH: &str = "/etc/orbita-wallpaper.dat";
+
+
+/// Keep disk-owned package bytes and desktop settings out of RAM mirroring.
+fn generic_sync_path(path: &str) -> bool {
+    #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
+    if path == crate::keyboard_candidate::PATH {
+        return false;
+    }
+
+    path != manual_packages::DIRECTORY
+        && path != "/var/lib/orbita/pkg/installed.txt"
+        && path != "/apps"
+        && path != crate::appearance::PATH
+        && path != KEYBOARD_LAYOUT_PATH
+        && path != WALLPAPER_PATH
+        && path != orbita_abi::keyboard_layout::preference::InstalledPreference::PATH
+}
+
 /// Recursively collects files under `path` on the persistent volume.
 pub(crate) fn collect_disk_files(
     fs: &OrbitaDiskFs,
@@ -69,6 +93,7 @@ pub(crate) fn collect_disk_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for name in entries {
         let child = format!("{}/{}", base, name);
+        if !generic_sync_path(&child) { continue; }
         if fs.is_dir(&child) {
             collect_disk_files(fs, disk, &child, out);
         } else if let Some(bytes) = fs.read_file(disk, &child) {
@@ -108,6 +133,7 @@ pub(crate) fn collect_ram_files(
     let base = if path == "/" { String::new() } else { String::from(path) };
     for entry in listing.entries {
         let child = format!("{}/{}", base, entry.name);
+        if !generic_sync_path(&child) { continue; }
         if let Ok(bytes) = ram.read_file_path(child.as_str()) {
             out.push((child.clone(), bytes));
         }

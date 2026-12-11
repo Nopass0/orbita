@@ -23,6 +23,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use orbita_abi::appearance::{Appearance, Language, Theme};
+
 use crate::anim::Ease;
 use crate::apps::{App, AppCx, AppKind, Request};
 use crate::color::Color;
@@ -47,6 +49,11 @@ pub use wallpaper::Wallpaper;
 /// Common network label using the ASCII hyphen present in the UI font.
 pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
 
+/// Maximum history entries; popups have their own smaller active queue.
+const MAX_NOTICE_HISTORY: usize = 30;
+/// Maximum popup cards, matching the desktop's four visible slots.
+const MAX_ACTIVE_TOASTS: usize = 4;
+
 /// Высота верхней панели.
 pub const TOPBAR_H: f32 = 40.0;
 /// Высота строки заголовка окна (v2: 46px).
@@ -57,6 +64,12 @@ pub const WINDOW_BAR_H: f32 = 46.0;
 pub struct Settings {
     /// Тема.
     pub mode: ThemeMode,
+    /// Предпочтительный язык пользовательского интерфейса.
+    pub language: Language,
+    /// Active keyboard layout, independent of interface language.
+    pub keyboard_layout: crate::input::layout_shortcut::KeyboardLayout,
+    /// Physical hotkey preset for switching layouts.
+    pub layout_shortcut: crate::input::layout_shortcut::LayoutShortcut,
     /// Акцентный цвет.
     pub accent: AccentChoice,
     /// Обои.
@@ -79,6 +92,9 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             mode: ThemeMode::Dark,
+            language: Language::Russian,
+            keyboard_layout: crate::input::layout_shortcut::KeyboardLayout::default(),
+            layout_shortcut: crate::input::layout_shortcut::LayoutShortcut::default(),
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),
@@ -88,6 +104,20 @@ impl Default for Settings {
             volume: 0.62,
             wifi: true,
         }
+    }
+}
+
+impl Settings {
+    /// Return a coherent copy of theme and language without other settings.
+    pub fn appearance(&self) -> Appearance {
+        let theme = if self.mode == ThemeMode::Light { Theme::Light } else { Theme::Dark };
+        Appearance { theme, language: self.language }
+    }
+
+    /// Apply only theme and language, keeping wallpaper, focus and other settings.
+    pub fn set_appearance(&mut self, value: Appearance) {
+        self.mode = if value.theme == Theme::Light { ThemeMode::Light } else { ThemeMode::Dark };
+        self.language = value.language;
     }
 }
 
@@ -119,6 +149,7 @@ pub struct Notice {
     pub time: f64,
     /// Уникальный номер (заполняет оболочка).
     pub id: u64,
+    capture: Option<crate::clipboard::CaptureKey>,
 }
 
 impl Notice {
@@ -136,7 +167,14 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0 }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None }
+    }
+
+    /// Associate this notice with one exact screenshot clipboard entry.
+    /// A notice retains no pixel bytes and grants no app clipboard access.
+    pub fn with_capture(mut self, key: crate::clipboard::CaptureKey) -> Self {
+        self.capture = Some(key);
+        self
     }
 }
 
@@ -217,6 +255,11 @@ pub struct Desktop {
     /// Настройки.
     pub settings: Settings,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    /// Verified custom choices for this boot only; separate from saved settings.
+    pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
+    /// Whether the trusted host supplies explicit selection persistence.
+    pub installed_layout_persistence: bool,
+    wanted_installed_preference: Option<orbita_abi::keyboard_layout::preference::InstalledPreference>,
     stock_designs: design_materials::StockDesigns,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
@@ -233,6 +276,10 @@ pub struct Desktop {
     /// Активные тосты (номера уведомлений).
     pub toasts: Vec<u64>,
     next_notice: u64,
+    screenshot_notice_save: bool,
+    pending_screenshot_save: Option<u64>,
+    screenshot_notice_open: bool,
+    pending_screenshot_open: Option<u64>,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
     marquee: Option<Vec2>,
@@ -249,6 +296,19 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Returns the committed background preset, not a pending settings request.
+    pub fn committed_wallpaper(&self) -> Wallpaper {
+        self.bitmap_wallpaper.committed()
+    }
+
+    /// Consume the exact selection captured by an explicit Save menu action.
+    /// Ordinary selection changes and the keyboard shortcut do not queue it.
+    pub fn take_installed_preference(&mut self)
+        -> Option<orbita_abi::keyboard_layout::preference::InstalledPreference>
+    {
+        self.wanted_installed_preference.take()
+    }
+
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
         let stock_designs = design_materials::StockDesigns::load(sys.as_mut());
@@ -264,6 +324,9 @@ impl Desktop {
             sys,
             settings: Settings::default(),
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
+            installed_layout_persistence: false,
+            wanted_installed_preference: None,
             stock_designs,
             windows: Vec::new(),
             next_id: 1,
@@ -274,6 +337,10 @@ impl Desktop {
             notices: Vec::new(),
             toasts: Vec::new(),
             next_notice: 1,
+            screenshot_notice_save: false,
+            pending_screenshot_save: None,
+            screenshot_notice_open: false,
+            pending_screenshot_open: None,
             icons,
             marquee: None,
             stats: Stats::default(),
@@ -379,19 +446,100 @@ impl Desktop {
         }
     }
 
-    /// Добавляет уведомление (и тост, если не «Не беспокоить»).
+    /// Resolve an extant screenshot notice to its original clipboard PNG.
+    /// Old notifications never resolve to a subsequent clipboard entry.
+    pub fn screenshot_png_for_notice(&self, notice_id: u64) -> Option<&[u8]> {
+        self.ui.clipboard.png_for(self.capture_key_for_notice(notice_id)?)
+    }
+
+    /// Resolve the bounded thumbnail associated with this exact live notice.
+    ///
+    /// A missing notice, another capture, or capture without a thumbnail
+    /// returns `None`. The caller may display it without retaining or decoding
+    /// clipboard PNG bytes. No file, clipboard update, or UI event is triggered.
+    pub fn screenshot_preview_for_notice(&self, notice_id: u64) -> Option<&crate::screenshot::CapturePreview> {
+        self.ui.clipboard.preview_for(self.capture_key_for_notice(notice_id)?)
+    }
+
+    /// Only a retained notification may resolve an image key.
+    fn capture_key_for_notice(&self, notice_id: u64) -> Option<crate::clipboard::CaptureKey> {
+        self.notices.iter().find(|notice| notice.id == notice_id)?.capture
+    }
+
+    /// Set the trusted host policy for saving from screenshot notifications.
+    ///
+    /// Disabled by default. Disabling also discards any unhandled click.
+    /// This does not grant access to any file or clipboard API to apps.
+    pub fn enable_screenshot_notice_save(&mut self, enabled: bool) {
+        self.screenshot_notice_save = enabled;
+        if !enabled {
+            self.pending_screenshot_save = None;
+        }
+    }
+
+    /// Consume the ID from one explicit notification save click, if any.
+    /// The host must still resolve the ID against the current capture before saving.
+    pub fn take_screenshot_notice_save(&mut self) -> Option<u64> {
+        self.pending_screenshot_save.take()
+    }
+
+    /// Enable the Open button only when a trusted host provides a viewer.
+    ///
+    /// Disabling it cancels an outstanding action without deleting the capture.
+    /// The default is disabled, so hosts without a viewer do not offer a button.
+    pub fn enable_screenshot_notice_open(&mut self, enabled: bool) {
+        self.screenshot_notice_open = enabled;
+        if !enabled {
+            self.pending_screenshot_open = None;
+        }
+    }
+
+    /// Take one explicit Open request if its original preview still exists.
+    ///
+    /// A cleared history, replaced clipboard image or disabled viewer discards
+    /// the request. No file is created and the clipboard is not modified.
+    pub fn take_screenshot_notice_open(&mut self) -> Option<u64> {
+        let id = self.pending_screenshot_open.take()?;
+        if self.screenshot_notice_open && self.screenshot_preview_for_notice(id).is_some() {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Adds a notice to the bounded history and optionally shows a popup.
+    ///
+    /// `n` is stamped with this frame's time and a local ID. The latest 30
+    /// notices remain in history, including during Do Not Disturb. At most
+    /// four newer popups keep their entrance animations alive; replaced
+    /// popups are not replayed and their history entries are unaffected.
     pub fn notify(&mut self, mut n: Notice) {
         n.time = self.ui.now;
         n.id = self.next_notice;
         self.next_notice += 1;
         if !self.settings.dnd {
+            if self.toasts.len() == MAX_ACTIVE_TOASTS {
+                let replaced = self.toasts.remove(0);
+                self.ui.anims.remove(id2(id("toast"), replaced));
+            }
             self.toasts.push(n.id);
             let now = self.ui.now;
             self.ui.anims.start(id2(id("toast"), n.id), 0.0, 1.0, motion::TOAST, Ease::Out, now);
         }
         self.notices.insert(0, n);
-        if self.notices.len() > 30 {
-            self.notices.truncate(30);
+        self.notices.truncate(MAX_NOTICE_HISTORY);
+    }
+
+    /// Remove a popup and its animation without deleting its history entry.
+    fn dismiss_toast(&mut self, notice_id: u64) {
+        self.toasts.retain(|&current| current != notice_id);
+        self.ui.anims.remove(id2(id("toast"), notice_id));
+    }
+
+    /// Clear active popups and their animations, leaving history unchanged.
+    fn clear_toasts(&mut self) {
+        for notice_id in self.toasts.drain(..) {
+            self.ui.anims.remove(id2(id("toast"), notice_id));
         }
     }
 
@@ -418,6 +566,20 @@ impl Desktop {
     ///
     /// Принимает: ввод за кадр. Возвращает: готовый [`Frame`] для рендерера.
     pub fn frame(&mut self, input: &FrameInput) -> &Frame {
+        self.build_frame(input, true)
+    }
+
+    /// Build one desktop frame without the final cursor drawing pass.
+    ///
+    /// `input` keeps its pointer coordinates and normal routing semantics.
+    /// The result borrows this desktop like [Self::frame]. Capture callers
+    /// must consume any modal click and key events before supplying input.
+    /// The next call to [Self::frame] draws the cursor normally.
+    pub fn frame_without_cursor(&mut self, input: &FrameInput) -> &Frame {
+        self.build_frame(input, false)
+    }
+
+    fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
         self.apply_settings();
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
@@ -434,6 +596,7 @@ impl Desktop {
             self.focus(r);
         }
         self.ui.begin(input);
+        self.ui.route_popup_keyboard();
         let screen = self.ui.screen();
 
         if !self.welcomed {
@@ -450,9 +613,10 @@ impl Desktop {
 
         // 1. Обои — статичный кэшируемый пакет.
         let theme = self.ui.theme;
+        let bitmap = self.bitmap_wallpaper.select(&mut self.settings.wallpaper);
         let key = wallpaper::cache_key(&theme, self.settings.wallpaper, input.width, input.height, self.settings.look.noise);
         self.ui.p.begin_cached(key);
-        if let Some(image) = self.bitmap_wallpaper.get(self.settings.wallpaper) {
+        if let Some(image) = bitmap {
             self.ui.p.bitmap_background(image);
         } else {
             wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
@@ -527,7 +691,9 @@ impl Desktop {
         }
 
         // 8. Курсор — последним, поверх всего.
-        chrome::cursor(self);
+        if draw_cursor {
+            chrome::cursor(self);
+        }
         self.ui.end();
         let f = self.ui.p.end_frame();
         self.stats.instances = f.instances.len();
@@ -543,7 +709,9 @@ impl Desktop {
             }
             match k.key {
                 Key::Super => self.toggle_launcher(),
-                Key::Space if k.mods.ctrl => self.toggle_launcher(),
+                // Ctrl+Shift+Space is a separate chord even when the layout
+                // shortcut is disabled; it must not open the app launcher.
+                Key::Space if k.mods.ctrl && !k.mods.shift => self.toggle_launcher(),
                 Key::Escape => {
                     if self.launcher.open {
                         self.launcher.open = false;
@@ -680,7 +848,8 @@ impl Desktop {
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
-        let title = self.windows[idx].app.title();
+        let title = self.windows[idx].app.title_in(self.settings.language);
+        let kind = self.windows[idx].app.kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
         tx += 26.0;
@@ -857,13 +1026,21 @@ impl Desktop {
                 };
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
             }
+            "lang" => {
+                if !arg.is_empty() {
+                    if let Some(language) = Language::from_key(arg).filter(|_| parts.next().is_none()) {
+                        settings.language = language;
+                    } else {
+                        return Some(alloc::vec![String::from("lang [ru|en]")]);
+                    }
+                }
+                format!("language: {}", settings.language.key())
+            }
             "wallpaper" => {
-                settings.wallpaper = match arg {
-                    "alpine" => Wallpaper::Alpine,
-                    "rainforest" => Wallpaper::Rainforest,
-                    _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
-                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
-                };
+                settings.wallpaper = Wallpaper::from_key(arg).unwrap_or_else(|| {
+                    Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
+                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len()))
+                });
                 format!("обои: {}", settings.wallpaper.title())
             }
             "accent" => {
@@ -925,6 +1102,179 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
     use super::*;
+
+    #[test]
+    fn capture_frame_omits_only_the_final_cursor_and_does_not_latch() {
+        fn render_capture(capture: bool) -> Frame {
+            let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+            let input = FrameInput {
+                width: 1280, height: 800, scale: 1.0, time: 1.0,
+                mouse: Some(Vec2::new(760.0, 450.0)), ..Default::default()
+            };
+            if !capture {
+                return desktop.frame(&input).clone();
+            }
+            let clean = desktop.frame_without_cursor(&input).clone();
+            assert_eq!(desktop.ui.input.mouse, input.mouse);
+            let ordinary = desktop.frame(&input).clone();
+            assert!(ordinary.instances.len() > clean.instances.len());
+            clean
+        }
+
+        let ordinary = render_capture(false);
+        let clean = render_capture(true);
+        assert!(!clean.instances.is_empty());
+        assert_eq!((clean.width, clean.height, clean.clear), (ordinary.width, ordinary.height, ordinary.clear));
+        assert!(ordinary.instances.starts_with(&clean.instances));
+        assert!(ordinary.instances.len() > clean.instances.len());
+    }
+
+    #[test]
+    fn screenshot_preview_is_bound_to_the_original_notice_and_commits_atomically() {
+        use crate::clipboard::PngClipboardError;
+        use crate::screenshot::{CaptureError, SoftwareFrame};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let capture = |rgb| SoftwareFrame::new(&[rgb], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        let notify = |desktop: &mut Desktop| {
+            let key = desktop.ui.clipboard.capture_key().unwrap();
+            desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(key));
+            desktop.notices[0].id
+        };
+        desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00aabbcc), (1, 1)).unwrap();
+        let first = notify(&mut desktop);
+        let png = desktop.screenshot_png_for_notice(first).unwrap().to_vec();
+        assert_eq!(desktop.screenshot_preview_for_notice(first).unwrap().pixels(), &[0x00aabbcc]);
+
+        desktop.ui.clipboard.set_text("keep").unwrap();
+        assert_eq!(desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00123456), (0, 1)),
+            Err(PngClipboardError::Preview(CaptureError::Empty)));
+        assert_eq!(desktop.screenshot_png_for_notice(first), Some(png.as_slice()));
+        assert_eq!(desktop.screenshot_preview_for_notice(first).unwrap().pixels(), &[0x00aabbcc]);
+
+        desktop.ui.clipboard.set_capture_png_with_preview(&capture(0x00123456), (2, 2)).unwrap();
+        let second = notify(&mut desktop);
+        assert!(desktop.screenshot_preview_for_notice(first).is_none());
+        assert_eq!(desktop.screenshot_preview_for_notice(second).unwrap().pixels(), &[0x00123456]);
+        desktop.notices.retain(|notice| notice.id != second);
+        assert!(desktop.screenshot_preview_for_notice(second).is_none());
+
+        desktop.ui.clipboard.set_capture_png(&capture(0x00010203)).unwrap();
+        let ordinary = notify(&mut desktop);
+        assert!(desktop.screenshot_preview_for_notice(ordinary).is_none());
+        assert!(desktop.screenshot_png_for_notice(ordinary).is_some());
+        desktop.ui.clipboard.clear_png();
+        assert!(desktop.screenshot_png_for_notice(ordinary).is_none());
+        assert!(desktop.screenshot_preview_for_notice(ordinary).is_none());
+        assert_eq!(desktop.ui.clipboard.text(), "keep");
+    }
+
+    #[test]
+    fn screenshot_open_is_private_opt_in_one_shot_and_rechecked() {
+        use crate::screenshot::SoftwareFrame;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let crop = SoftwareFrame::new(&[0xff352914], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        desktop.ui.clipboard.set_capture_png_with_preview(&crop, (1, 1)).unwrap();
+        let key = desktop.ui.clipboard.capture_key().unwrap();
+        desktop.notify(Notice::new("Capture", "PNG", Status::Success).with_capture(key));
+        let id = desktop.notices[0].id;
+        desktop.pending_screenshot_open = Some(id);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        desktop.enable_screenshot_notice_open(true);
+        desktop.pending_screenshot_open = Some(id);
+        assert_eq!(desktop.take_screenshot_notice_open(), Some(id));
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        assert!(desktop.take_screenshot_notice_save().is_none());
+        desktop.pending_screenshot_open = Some(id);
+        desktop.enable_screenshot_notice_open(false);
+        desktop.enable_screenshot_notice_open(true);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        desktop.pending_screenshot_open = Some(id);
+        desktop.ui.clipboard.clear_png();
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+    }
+
+    #[test]
+    fn screenshot_notice_does_not_resolve_to_another_capture() {
+        use crate::screenshot::SoftwareFrame;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let crop = SoftwareFrame::new(&[0x123456], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        desktop.ui.clipboard.set_capture_png(&crop).unwrap();
+        let first = desktop.ui.clipboard.capture_key().unwrap();
+        desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(first));
+        let notice_id = desktop.notices[0].id;
+        assert_eq!(desktop.screenshot_png_for_notice(notice_id), desktop.ui.clipboard.png());
+        desktop.ui.clipboard.set_capture_png(&crop).unwrap();
+        let second = desktop.ui.clipboard.capture_key().unwrap();
+        assert_eq!(desktop.screenshot_png_for_notice(notice_id), None);
+        desktop.notify(Notice::new("Screenshot", "PNG", Status::Success).with_capture(second));
+        let latest = desktop.notices[0].id;
+        assert!(desktop.screenshot_png_for_notice(latest).is_some());
+        desktop.notices.remove(0);
+        assert_eq!(desktop.screenshot_png_for_notice(latest), None);
+        assert!(desktop.ui.clipboard.png().is_some());
+    }
+
+    #[test]
+    fn burst_of_notices_keeps_only_four_recent_toasts_and_their_animations() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let mut issued = Vec::new();
+        for n in 0..64 {
+            desktop.notify(Notice::new("Notice", &format!("{n}"), Status::Success));
+            issued.push(desktop.notices[0].id);
+        }
+        assert_eq!(desktop.notices.len(), 30);
+        assert_eq!(desktop.toasts, issued[60..]);
+        assert!(issued[..60].iter().all(|&id_num| {
+            desktop.ui.anims.get(id2(id("toast"), id_num), desktop.ui.now).is_none()
+        }));
+        assert!(desktop.toasts.iter().all(|&id_num| {
+            desktop.ui.anims.get(id2(id("toast"), id_num), desktop.ui.now).is_some()
+        }));
+    }
+
+    #[test]
+    fn turning_on_dnd_stops_existing_toasts_without_clearing_history() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.notify(Notice::new("Ordinary notice", "Keep history", Status::Success));
+        let notice = desktop.notices[0].id;
+        desktop.settings.dnd = true;
+        chrome::toasts(&mut desktop);
+        assert!(desktop.toasts.is_empty());
+        assert_eq!(desktop.notices[0].id, notice);
+        assert!(desktop.ui.anims.get(id2(id("toast"), notice), desktop.ui.now).is_none());
+        desktop.settings.dnd = false;
+        chrome::toasts(&mut desktop);
+        assert!(desktop.toasts.is_empty());
+    }
+
+    #[test]
+    fn screenshot_notice_is_kept_in_history_without_a_toast_during_dnd() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let notice = || Notice::new("Screenshot", "PNG copied to clipboard", Status::Success);
+        let initial_toasts = desktop.toasts.len();
+        desktop.ui.now = 30.0;
+        desktop.settings.dnd = true;
+        desktop.notify(notice());
+
+        let silent = desktop.notices.first().unwrap();
+        let silent_id = silent.id;
+        assert_eq!(silent.time, 30.0);
+        assert_eq!(silent.title, "Screenshot");
+        assert_eq!(desktop.toasts.len(), initial_toasts);
+
+        desktop.ui.now = 31.0;
+        desktop.settings.dnd = false;
+        desktop.notify(notice());
+        let visible = desktop.notices.first().unwrap();
+        assert_ne!(visible.id, silent_id);
+        assert_eq!(visible.time, 31.0);
+        assert_eq!(desktop.toasts.len(), initial_toasts + 1);
+        assert_eq!(desktop.toasts.last(), Some(&visible.id));
+        assert_eq!(desktop.notices.get(1).unwrap().id, silent_id);
+    }
 
     #[test]
     fn explicit_open_supersedes_the_callers_pending_raise() {

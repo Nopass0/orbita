@@ -15,7 +15,7 @@ use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{GlassStyle, Paint, Shadow};
 use crate::icons::Icon;
-use crate::input::MouseButtons;
+use crate::input::{MouseButtons, layout_shortcut::KeyboardLayout};
 use crate::math;
 use crate::system::WallClock;
 use crate::tokens::{ThemeMode, blur, motion, radius, text};
@@ -214,15 +214,17 @@ pub fn topbar(d: &mut Desktop) {
 
     // Имя активного приложения (полужирное) и меню.
     let fi = d.focused_index();
-    let app_name = fi.map(|i| String::from(d.windows[i].app.kind().title())).unwrap_or_else(|| String::from("Рабочий стол"));
+    let language = d.settings.language;
+    let app_name = fi.map(|i| d.windows[i].app.kind().title_in(language))
+        .unwrap_or_else(|| language.text("Рабочий стол", "Desktop"));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
-    let w = d.ui.p.measure(&st_app, &app_name) + 20.0;
+    let w = d.ui.p.measure(&st_app, app_name) + 20.0;
     let r = Rect::new(x, cy, w, 30.0);
     chip(d, id("tb-app"), r, false);
-    d.ui.p.text_in(r, &st_app, &app_name, t.ink, 0.5);
+    d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
     let menus = fi.map(|i| d.windows[i].app.menus());
-    let menu_names = ["Файл", "Правка", "Вид"];
+    let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
     for (mi, name) in menu_names.iter().enumerate() {
         let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
         let r = Rect::new(x, cy, w, 30.0);
@@ -314,6 +316,56 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.icon(icon, r.center_box(18.0, 18.0), c);
         rx = r.x - 2.0;
     }
+    // The language of the shell is not the keyboard layout.
+    let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
+    let layout_id = id("tb-input-layout");
+    let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
+    let external_selected = d.session_keyboard_layout.active().is_some();
+    let can_save_layout = d.installed_layout_persistence && !d.session_keyboard_layout.entries().is_empty();
+    let save_layout_row = 4 + d.session_keyboard_layout.entries().len();
+    if layout.clicked {
+        let mut entries = alloc::vec![
+            MenuItem::new("English (US)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::English),
+            MenuItem::new("Русская (ЙЦУКЕН)", None).checked(!external_selected && d.settings.keyboard_layout == KeyboardLayout::Russian),
+            MenuItem::sep(),
+            MenuItem::new(language.text("Настройки языка", "Language settings"), Some(Icon::ITune)),
+        ];
+        for external in d.session_keyboard_layout.entries() {
+            entries.push(MenuItem::new(external.label(), None).checked(external.selected()));
+        }
+        if can_save_layout {
+            entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
+        }
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, entries);
+    }
+    match d.ui.take_popup_result(layout_id) {
+        Some(index @ (0 | 1)) => {
+            d.session_keyboard_layout.use_builtin();
+            d.settings.keyboard_layout = if index == 0 { KeyboardLayout::English } else { KeyboardLayout::Russian };
+        }
+        Some(3) => { d.open(AppKind::Settings, Some("language")); }
+        Some(index) if can_save_layout && index == save_layout_row => {
+            d.wanted_installed_preference =
+                orbita_abi::keyboard_layout::preference::InstalledPreference::new(
+                    d.session_keyboard_layout.active().map(|layout| layout.id()),
+                );
+        }
+        Some(index) if index >= 4 => {
+            let _ = d.session_keyboard_layout.select_position(index - 4);
+        }
+        _ => {}
+    }
+    if layout.hovered {
+        d.ui.cursor = CursorKind::Hand;
+    }
+    let label = if d.session_keyboard_layout.active().is_some() {
+        "EXT"
+    } else {
+        d.settings.keyboard_layout.label()
+    };
+    d.ui.p.text_in(layout_rect, &text::LABEL_MD, label, t.ink, 0.5);
+    rx = layout_rect.x - 2.0;
+
     // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
     if d.settings.show_fps {
         let s = format!("{:>4.0} обн/с", d.stats.fps);
@@ -392,6 +444,22 @@ struct LaunchEntry {
     style: u8,
 }
 
+impl LaunchEntry {
+    /// Localize a launcher shortcut without changing its stable destination.
+    fn localized(&self, language: orbita_abi::appearance::Language) -> &'static str {
+        let english = match self.arg {
+            Some("/home/user/Изображения") => "Photos",
+            Some("/home/user/Загрузки") => "Archives",
+            Some("network") => "Network",
+            Some("display") => "Display",
+            Some("appearance") => "Appearance",
+            Some("security") => "Security",
+            _ => self.kind.title_in(orbita_abi::appearance::Language::English),
+        };
+        language.text(self.title, english)
+    }
+}
+
 const LAUNCH: [LaunchEntry; 13] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
@@ -454,7 +522,9 @@ pub fn launcher(d: &mut Desktop) {
     d.ui.p.stroke_rect(sr, radius::PILL, 1.0, t.stroke_subtle);
     let mut search = core::mem::take(&mut d.launcher.search);
     d.ui.focus = Some(sid);
-    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search, "Поиск приложений и файлов", Some(Icon::ISearch));
+    let language = d.settings.language;
+    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search,
+                              language.text("Поиск приложений и файлов", "Search apps and files"), Some(Icon::ISearch));
     let q = search.text.to_lowercase();
     d.launcher.search = search;
 
@@ -468,7 +538,9 @@ pub fn launcher(d: &mut Desktop) {
     let mut shown = 0usize;
     let mut first: Option<(AppKind, Option<&'static str>)> = None;
     for (i, e) in LAUNCH.iter().enumerate() {
-        if !q.is_empty() && !e.title.to_lowercase().contains(&q) {
+        let title = e.localized(language);
+        if !q.is_empty() && !title.to_lowercase().contains(&q)
+            && !e.title.to_lowercase().contains(&q) && !e.kind.key().contains(&q) {
             continue;
         }
         if first.is_none() {
@@ -490,7 +562,7 @@ pub fn launcher(d: &mut Desktop) {
         let ir = Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0);
         launch_icon(d, e, ir);
         let lr = Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0);
-        d.ui.p.text_in(lr, &text::LABEL_SM, e.title, t.ink, 0.5);
+        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, 0.5);
         d.ui.p.pop_transform();
         if r.clicked {
             launched = Some((e.kind, e.arg));
@@ -501,7 +573,7 @@ pub fn launcher(d: &mut Desktop) {
     }
     if shown == 0 {
         let r = Rect::new(0.0, gy + 40.0, screen.w, 24.0);
-        d.ui.p.text_in(r, &text::BODY_LG, "Ничего не найдено", t.ink_muted, 0.5);
+        d.ui.p.text_in(r, &text::BODY_LG, language.text("Ничего не найдено", "No results"), t.ink_muted, 0.5);
     }
     if resp.clicked {
         launched = first;
@@ -530,6 +602,15 @@ pub fn launcher(d: &mut Desktop) {
 
 // ------------------------------------------------------------------ центр управления
 
+/// Actions belong to this notice only and are inactive while the center fades away.
+fn screenshot_notice_actions(d: &Desktop, notice_id: u64) -> (bool, bool) {
+    (d.center_open && d.screenshot_notice_open && d.screenshot_preview_for_notice(notice_id).is_some(),
+     d.center_open && d.screenshot_notice_save && d.screenshot_png_for_notice(notice_id).is_some())
+}
+
+/// A notice with both actions keeps a separate lane so neither labels nor text are shortened.
+const PAIRED_NOTICE_EXTRA: f32 = 32.0;
+
 /// Центр управления `ob-center`: быстрые настройки, громкость, уведомления.
 pub fn control_center(d: &mut Desktop) {
     let k = d.ui.anim(id("center"), if d.center_open { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
@@ -540,7 +621,9 @@ pub fn control_center(d: &mut Desktop) {
     let t = d.ui.theme;
     let w = 340.0;
     let list_n = d.notices.len().min(4);
-    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
+    let paired = d.notices.iter().take(list_n)
+        .filter(|n| screenshot_notice_actions(d, n.id) == (true, true)).count();
+    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + paired as f32 * PAIRED_NOTICE_EXTRA + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
     let r = Rect::new(screen.w - w - 12.0, TOPBAR_H + 10.0, w, h);
     d.ui.layer(60_000, r);
     d.ui.p.push_opacity(k);
@@ -557,7 +640,7 @@ pub fn control_center(d: &mut Desktop) {
         .clicked
     {
         d.notices.clear();
-        d.toasts.clear();
+        d.clear_toasts();
     }
     y += 40.0;
     // Плитки 2×2.
@@ -608,22 +691,58 @@ pub fn control_center(d: &mut Desktop) {
     let now = d.ui.now;
     let mut dismiss = None;
     for (i, n) in d.notices.iter().take(4).enumerate() {
-        let nr = Rect::new(inner.x, y, inner.w, 64.0);
+        let (can_open, can_save) = screenshot_notice_actions(d, n.id);
+        let paired = can_open && can_save;
+        let extra = if paired { PAIRED_NOTICE_EXTRA } else { 0.0 };
+        let geometry = NoticeRow::new(Rect::new(inner.x, y, inner.w, 64.0 + extra), paired);
+        let nr = geometry.bounds;
         let key = id2(id("notif"), n.id);
-        let resp = d.ui.interact(key, nr);
+        let save = can_save
+            .then(|| {
+                let size = crate::ui::ButtonSize::Sm;
+                let label = d.settings.language.text("Сохранить", "Save");
+                let width = d.ui.button_width(label, size, false);
+                (label, size, geometry.action(nr.right() - 8.0, width))
+            });
+        let action_right = save.map_or(nr.right() - 8.0, |(_, _, rect)| rect.x - 4.0);
+        let open = can_open
+            .then(|| {
+                let size = crate::ui::ButtonSize::Sm;
+                let label = d.settings.language.text("Открыть", "Open");
+                let width = d.ui.button_width(label, size, false);
+                (label, size, geometry.action(action_right, width))
+            });
+        let action_left = open.or(save).map(|(_, _, rect)| rect.x);
+        let resp = d.ui.interact(key, geometry.dismiss(action_left));
         let h = d.ui.hover_t(key, resp.hovered);
         d.ui.p.rect(nr, radius::LG, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, h)));
         status_badge(&mut d.ui, Rect::new(nr.x + 12.0, nr.y + 16.0, 32.0, 32.0), n.status, n.icon);
         let tx = nr.x + 56.0;
         let ago = ago_text(now - n.time);
         let aw = d.ui.p.measure(&text::LABEL_SM, &ago);
-        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, nr.right() - tx - aw - 18.0, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
-        d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        let title_right = geometry.title_right(action_left, aw);
+        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
+        if let Some((label, size, rect)) = open {
+            if d.ui.button(id2(id("screenshot-notice-open"), n.id), rect, label,
+                crate::ui::ButtonKind::Ghost, size, None).clicked
+            {
+                d.pending_screenshot_open = Some(n.id);
+            }
+        }
+        if let Some((label, size, rect)) = save {
+            if d.ui.button(id2(id("screenshot-notice-save"), n.id), rect, label,
+                crate::ui::ButtonKind::Ghost, size, None).clicked
+            {
+                d.pending_screenshot_save = Some(n.id);
+            }
+        } else if open.is_none() {
+            d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
+        }
         d.ui.p.text_in(Rect::new(tx, nr.y + 32.0, nr.right() - tx - 12.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
         if resp.clicked {
             dismiss = Some(i);
         }
-        y += 72.0;
+        y += 72.0 + extra;
     }
     if let Some(i) = dismiss {
         d.notices.remove(i);
@@ -632,6 +751,65 @@ pub fn control_center(d: &mut Desktop) {
     d.ui.p.pop_opacity();
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) && d.ui.hover_layer() < 10_000 {
         d.center_open = false;
+    }
+}
+
+/// Notification geometry shared by painting and pointer targets.
+struct NoticeRow {
+    bounds: Rect,
+    paired: bool,
+}
+
+impl NoticeRow {
+    fn new(bounds: Rect, paired: bool) -> Self { Self { bounds, paired } }
+
+    /// Right-aligned action position; paired actions take a separate bottom lane.
+    fn action(&self, right: f32, width: f32) -> Rect {
+        Rect::new(right - width, self.bounds.y + if self.paired { 58.0 } else { 5.0 }, width, 28.0)
+    }
+
+    /// The dismissal target never occupies either action button's lane.
+    fn dismiss(&self, action_left: Option<f32>) -> Rect {
+        let r = self.bounds;
+        if self.paired {
+            Rect::new(r.x, r.y, r.w, 56.0)
+        } else {
+            Rect::new(r.x, r.y, action_left.map_or(r.w, |left| left - r.x), r.h)
+        }
+    }
+
+    /// Reserve room for the timestamp or single inline action where it is actually drawn.
+    fn title_right(&self, action_left: Option<f32>, age_width: f32) -> f32 {
+        if self.paired { self.bounds.right() - 12.0 }
+        else { action_left.map_or(self.bounds.right() - age_width - 18.0, |left| left - 4.0) }
+    }
+}
+
+#[cfg(test)]
+mod notice_row_tests {
+    use super::*;
+
+    #[test]
+    fn paired_actions_leave_full_title_and_distinct_click_targets() {
+        let row = NoticeRow::new(Rect::new(20.0, 100.0, 308.0, 96.0), true);
+        let save = row.action(320.0, 82.0);
+        let open = row.action(save.x - 4.0, 72.0);
+        let dismiss = row.dismiss(Some(open.x));
+        assert_eq!(row.title_right(Some(open.x), 42.0), 316.0);
+        assert!(open.right() < save.x && save.bottom() < row.bounds.bottom());
+        assert!(dismiss.intersect(&save).is_empty());
+        assert!(dismiss.intersect(&open).is_empty());
+        assert!(dismiss.contains(Vec2::new(row.bounds.right() - 16.0, row.bounds.y + 16.0)));
+    }
+
+    #[test]
+    fn single_action_keeps_compact_row_and_title_stops_before_button() {
+        let row = NoticeRow::new(Rect::new(20.0, 100.0, 308.0, 64.0), false);
+        let save = row.action(320.0, 82.0);
+        assert_eq!(save.y, 105.0);
+        assert_eq!(row.title_right(Some(save.x), 42.0), save.x - 4.0);
+        assert_eq!(row.title_right(None, 42.0), 268.0);
+        assert!(row.dismiss(Some(save.x)).intersect(&save).is_empty());
     }
 }
 
@@ -653,9 +831,10 @@ const TOAST_LIFE: f64 = 6.0;
 
 /// Тосты `ob-toast`: справа сверху, въезжают справа, гаснут через 6 с.
 pub fn toasts(d: &mut Desktop) {
-    if d.center_open {
-        // Пока открыт центр управления, тосты в нём же — не перекрываем его.
-        d.toasts.clear();
+    if d.center_open || d.settings.dnd {
+        // History remains available; existing popups cannot obscure the center
+        // or reappear after leaving Do Not Disturb.
+        d.clear_toasts();
         return;
     }
     let screen = d.ui.screen();
@@ -664,7 +843,7 @@ pub fn toasts(d: &mut Desktop) {
     let mut y = TOPBAR_H + 12.0;
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
-    for tid in ids.iter().rev().take(4) {
+    for tid in ids.iter().rev() {
         let Some(n) = d.notices.iter().find(|n| n.id == *tid).cloned() else {
             expired.push(*tid);
             continue;
@@ -709,7 +888,9 @@ pub fn toasts(d: &mut Desktop) {
         d.ui.p.pop_opacity();
         y += (h + 10.0) * a;
     }
-    d.toasts.retain(|t| !expired.contains(t));
+    for tid in expired {
+        d.dismiss_toast(tid);
+    }
 }
 
 // ------------------------------------------------------------------ загрузчик
