@@ -451,10 +451,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..91f4703
+index 0000000..709c833
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,204 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -505,9 +505,16 @@ index 0000000..91f4703
 +        let stream = TcpStream { token: token as u64, peer: address, closed: Cell::new(false) };
 +        // The kernel progresses TCP only during syscalls; poll the state.
 +        let start = unsafe { orb_std_millis() };
++        let mut spins = 0u64;
 +        loop {
 +            if unsafe { orb_socket_state(stream.token) } == 1 { return Ok(stream); }
 +            if unsafe { orb_std_millis() }.wrapping_sub(start) > 5000 {
++                return Err(io::ErrorKind::TimedOut.into());
++            }
++            // The guest clock is not guaranteed to tick during a tight syscall
++            // loop, so bound the wait by iterations as well.
++            spins += 1;
++            if spins > 2_000_000 {
 +                return Err(io::ErrorKind::TimedOut.into());
 +            }
 +            core::hint::spin_loop();
