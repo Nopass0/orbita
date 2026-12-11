@@ -271,6 +271,12 @@ int64_t orb_socket_state(uint64_t token) {
     return (int64_t)orb_call(24, token, 0, 0, 0);
 }
 
+/* Packed argv/environment for the current process; see PROCESS_START. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(47, section, (uintptr_t)buffer, capacity, 0);
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;

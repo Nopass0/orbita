@@ -136,6 +136,13 @@ int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
 int64_t orb_socket_close(uint64_t token);
 int64_t orb_socket_state(uint64_t token);
 
+/* Packed process startup data. section 0 is argv, 1 is the environment;
+ * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity
+ * it returns the byte length. Otherwise it copies into capacity bytes and
+ * returns the length, or UINT64_MAX when the buffer is too small or the
+ * kernel has no startup data. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

@@ -24,6 +24,7 @@ def verify(log):
         "upstream std: thread preemption, TLS, condvar and join passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
+        "upstream std: argv and environment from PROCESS_START passed",
         "upstream std: TcpStream connect, write, read and shutdown passed",
         "upstream std: SystemTime from RTC and Instant passed",
         "upstream std: elapsed=",
