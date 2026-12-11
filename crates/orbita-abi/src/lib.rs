@@ -244,6 +244,8 @@ pub mod nr {
     pub const THREAD_QUANTUM: u64 = 45;
     /// Consume the user instruction pointer saved for the current upcall.
     pub const THREAD_RESUME_PC: u64 = 46;
+    /// Query or copy packed argv (section 0) or environment (section 1).
+    pub const PROCESS_START: u64 = 47;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.

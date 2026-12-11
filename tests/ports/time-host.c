@@ -138,7 +138,7 @@ static int compare_strftime(void) {
     char out[24];
     memset(out, '@', sizeof out);
     for (size_t i = 0; i < 6; ++i) {
-        static const char *const bad[] = {"literal %Z", "literal %E", "literal %", "%a", "%Y", "%F"};
+        static const char *const bad[] = {"literal %Q", "literal %E", "literal %", "%a", "%Y", "%F"};
         errno = EDOM;
         if (orb_host_strftime(out, sizeof out, bad[i], &invalid) != 0 ||
             errno != (i >= 4 ? EOVERFLOW : EINVAL)) return 0;

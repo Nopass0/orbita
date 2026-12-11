@@ -37,6 +37,7 @@
 
 extern crate alloc;
 
+pub mod startup;
 pub mod exec;
 pub mod format;
 pub mod native_lifetime;

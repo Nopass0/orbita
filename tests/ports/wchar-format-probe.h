@@ -18,7 +18,11 @@ static int wchar_format_probe(void) {
     if (swprintf(NULL, 0, L"%d", 1) != -1) return 0;
     if (swprintf(text, 64, L"hello%n", &tail) != 5 || tail != 5) return 0;
     errno = 0;
-    if (swprintf(text, 64, L"%f", 1.0) != -1 || errno != ENOTSUP) return 0;
+    if (swprintf(text, 64, L"%.2f|%.1E|%.3g", 2.125, 2.5, -0.125) != 19
+        || wcscmp(text, L"2.12|2.5E+00|-0.125")) return 0;
+    wchar_t padded[96];
+    if (swprintf(padded, 96, L"%090d", 12) != 90 || padded[87] != L'0'
+        || padded[88] != L'1' || padded[89] != L'2') return 0;
     if (!orb_fd_available()) return 1;
     {
         const char path[] = "/home/c-sdk-wprintf.txt";

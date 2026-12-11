@@ -29,10 +29,12 @@ __asm__(
     "  popq %rcx\n  popq %rax\n  popfq\n  ret\n"
 );
 
+extern int orb_process_argv(char ***argv);
 extern int main(int argc, char **argv);
 int orb_app_main(void) {
     orb_std_set_quantum((uintptr_t)__orb_preempt_start, (uintptr_t)__orb_preempt_end,
                         (uintptr_t)orb_thread_quantum);
-    char *argv[] = {0};
-    return main(0, argv);
+    char **argv;
+    int argc = orb_process_argv(&argv);
+    return main(argc, argv);
 }

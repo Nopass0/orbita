@@ -32,6 +32,14 @@ def verify(log):
     for marker in markers:
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
+    for marker in (
+        "upstream std: abort hook reached",
+        "autorun3 std-abort exit=134 ring3",
+        "upstream std: allocation, growth, release and exhaustion passed",
+        "autorun3 std-exit exit=37 ring3",
+    ):
+        if log.count(marker) != 1:
+            raise ValueError(f"expected one occurrence of {marker!r}")
     positions = [log.index(marker) for marker in markers]
     if positions != sorted(positions):
         raise ValueError("unexpected order of guest std markers")

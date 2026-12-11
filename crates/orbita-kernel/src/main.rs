@@ -658,7 +658,8 @@ fn kernel_main(
                                 continue;
                             }
                             let net_info = net_stack.summary();
-                            match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false) {
+                            let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
                                     binary.name(),
@@ -812,7 +813,8 @@ fn kernel_main(
                             continue;
                         };
                         let net_info = net_stack.summary();
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true) {
+                        let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
                                 binary.name(),
