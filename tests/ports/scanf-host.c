@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,54 @@
 
 int orb_test_sscanf(const char *, const char *, ...);
 int orb_test_vsscanf(const char *, const char *, va_list);
+
+/* The SDK only passes its opaque stream pointer to these byte adapters.
+ * Never resolve the fake console pointer through the host CRT. */
+struct orb_c_file {
+    const char *next;
+    int pushed;
+};
+static struct orb_c_file console = {"", EOF};
+struct orb_c_file *orb_scan_stdin = &console;
+
+static int sdk_errno;
+int *orb_errno_location(void) { return &sdk_errno; }
+
+int orb_scan_fgetc(struct orb_c_file *stream) {
+    if (stream->pushed != EOF) {
+        const int result = stream->pushed;
+        stream->pushed = EOF;
+        return result;
+    }
+    if (*stream->next == '\0') return EOF;
+    return (unsigned char)*stream->next++;
+}
+
+int orb_scan_ungetc(int byte, struct orb_c_file *stream) {
+    if (byte == EOF || stream->pushed != EOF) return EOF;
+    stream->pushed = (unsigned char)byte;
+    return stream->pushed;
+}
+
+int orb_test_scanf(const char *, ...);
+int orb_test_fscanf(struct orb_c_file *, const char *, ...);
+
+static void check_stream_boundary(void) {
+    struct orb_c_file input = {" 42 tail", EOF};
+    int number = -1;
+    char word[5] = {0};
+    assert(orb_test_fscanf(&input, "%d %4s", &number, word) == 2);
+    assert(number == 42 && strcmp(word, "tail") == 0);
+    assert(orb_test_fscanf(&input, "%d", &number) == EOF && number == 42);
+
+    console = (struct orb_c_file){"7!", EOF};
+    assert(orb_test_scanf("%d", &number) == 1 && number == 7);
+    assert(orb_scan_fgetc(&console) == '!');
+
+    sdk_errno = 0;
+    assert(orb_test_fscanf(NULL, "%d", &number) == EOF);
+    assert(sdk_errno == EINVAL && number == 7);
+}
 
 static unsigned comparisons;
 
@@ -143,6 +192,7 @@ int main(void) {
         assert(orb_test_sscanf(input, "%d", &value) == 1 && value == 42);
         assert(orb_test_sscanf(input + 3, "%s", (char[8]){0}) == 1);
     }
+    check_stream_boundary();
     printf("C scanf subset: %u exact host comparisons plus failure returns\n", comparisons);
     return 0;
 }
