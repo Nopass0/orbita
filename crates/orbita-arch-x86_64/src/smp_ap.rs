@@ -55,8 +55,12 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
     let lgdt_disp = t.len() + 3; // operand of `0F 01 16 disp16`
     t.extend_from_slice(&[
         0x0F, 0x01, 0x16, 0, 0,                 // lgdt [disp16] (patched)
+    ]);
+    t.extend_from_slice(&[
         0x66, 0xB8, 0x01, 0x00, 0x00, 0x00,     // mov eax, 1
         0x0F, 0x22, 0xC0,                       // mov cr0, eax
+    ]);
+    t.extend_from_slice(&[
         0x66, 0xEA, 0, 0, 0, 0, 0x08, 0x00,     // ljmp 0x08:pm, 32-bit offset (patched)
     ]);
     let ljmp16_target = t.len() - 6;
@@ -77,25 +81,32 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0x0F, 0x20, 0xE0,                       // mov eax, cr4
         0x0D, 0x00, 0x00, 0x00, 0x00,           // or eax, cr4 (patched: PAE + SSE + PGE)
         0x0F, 0x22, 0xE0,                       // mov cr4, eax
+    ]);
+    t.extend_from_slice(&[
         0xB9, 0x80, 0x00, 0x00, 0xC0,           // mov ecx, 0xC0000080
         0x0F, 0x32,                             // rdmsr
         0x0D, 0x00, 0x01, 0x00, 0x00,           // or eax, 0x100 (LME)
         0x0F, 0x30,                             // wrmsr
+    ]);
+    t.extend_from_slice(&[
         0x0F, 0x20, 0xE0,                       // mov eax, cr0
         0x0D, 0x00, 0x00, 0x00, 0x80,           // or eax, 0x80000000 (PG)
         0x0F, 0x22, 0xC0,                       // mov cr0, eax
+    ]);
+    t.extend_from_slice(&[
         0xEA, 0, 0, 0, 0, 0x10, 0x00,           // ljmp 0x10:lm (patched)
     ]);
     let ljmp32_target = t.len() - 6;
     let lm = base + t.len();
 
     // ---- 64-bit long mode ----
-    marker(&mut t, b'4');
     let stack_imm = t.len() + 2; // imm64 after `48 B8`
     t.extend_from_slice(&[
         0x48, 0xB8, 0,0,0,0,0,0,0,0,            // mov rax, imm64 stack (patched)
         0x48, 0x89, 0xC4,                       // mov rsp, rax
         0x48, 0xB8, 0,0,0,0,0,0,0,0,            // mov rax, imm64 entry (patched)
+    ]);
+    t.extend_from_slice(&[
         0xFF, 0xD0,                             // call rax
         0xF4,                                   // hlt
         0xEB, 0xFD,                             // jmp $
