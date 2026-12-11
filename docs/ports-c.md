@@ -1094,8 +1094,11 @@ libc, включая очень большие и субнормальные з�
 Заголовок объявляет `memory_order`, все стандартные `atomic_*`-типы,
 `atomic_flag` с `ATOMIC_FLAG_INIT`, операции
 `load`/`store`/`exchange`/`compare_exchange`/`fetch_*`, fences,
-`atomic_is_lock_free` и макросы `ATOMIC_*_LOCK_FREE`. В clang используются
-встроенные `__c11_atomic_*`, в GCC — `__atomic_*`. На x86-64 целые и
+`atomic_is_lock_free` и макросы `ATOMIC_*_LOCK_FREE`. В Clang C используются
+встроенные `__c11_atomic_*`, в GCC C — `__atomic_*`. Совместимый режим
+SDK для C++17 использует `__atomic_*` в обоих компиляторах. В C++17
+обращайтесь к хранилищу только через операции этого заголовка; это не
+реализация `std::atomic`. На x86-64 целые и
 указательные типы lock-free: компилятор понижает их до обычных загрузок
 или инструкций с префиксом `lock`, `libatomic` не линкуется. Это не
 расширения для произвольных `_Atomic struct`.
