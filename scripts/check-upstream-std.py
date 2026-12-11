@@ -11,6 +11,7 @@ def verify(log):
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
         "upstream std: SmallVec Write, heap spill and capacity rejection passed",
         "upstream std: Bytes mixed-endian framing, shared slice and Read passed",
+        "upstream std: BufReader logical seek, CRLF, split UTF-8 and EOF passed",
         "upstream std: whole-file replace, empty write and path errors passed",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: writable File, access checks and descriptor limit passed",
