@@ -19,6 +19,7 @@
 #include "../stdio-probe.h"
 #include "../stdio-write-probe.h"
 #include "../stdio-format-probe.h"
+#include "../stdio-print-probe.h"
 #include "../copy-concat-probe.h"
 #include "../memccpy-probe.h"
 #include "../memset-explicit-probe.h"
@@ -31,6 +32,16 @@
 #include "../heap-requests-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
+#include "../math-probe.h"
+#include "../math-transcendental-probe.h"
+#include "../math-long-double-probe.h"
+#include "../complex-probe.h"
+#include "../threads-probe.h"
+#include "../scanf-probe.h"
+#include "../wchar-io-probe.h"
+#include "../wchar-format-probe.h"
+#include "../setjmp-probe.h"
+#include "../strtod-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -171,6 +182,8 @@ int orb_app_main(void) {
 
     static const char utc_ok[] = "c-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
+    static const char local_calendar_ok[] = "c-sdk time: local calendar, mktime and ctime";
+    if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
     static const char calendar_text_ok[] = "c-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "c-sdk time: bounded strftime subset";
@@ -184,6 +197,38 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
+    if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+
+    static const char math_transcendental_ok[] = "c-sdk math transcendental: exp, log, pow and trig";
+    if (!math_transcendental_probe()
+        || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
+
+    static const char math_long_double_ok[] = "c-sdk math long double: x87 extended rounding and functions";
+    if (!math_long_double_probe()
+        || orb_stdout_ascii(math_long_double_ok, sizeof math_long_double_ok - 1) != 0) return 127;
+
+    static const char complex_ok[] = "c-sdk complex: arithmetic, magnitude and transcendental core";
+    if (!complex_probe() || orb_stdout_ascii(complex_ok, sizeof complex_ok - 1) != 0) return 128;
+
+    static const char threads_ok[] = "c-sdk threads: cooperative create, join, mutex, condvar and once";
+    if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
+
+    static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
+    if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
+
+    static const char wchar_io_ok[] = "c-sdk wchar io: byte streams, pushback and EOF";
+    if (!wchar_io_probe() || orb_stdout_ascii(wchar_io_ok, sizeof wchar_io_ok - 1) != 0) return 122;
+
+    static const char wprintf_ok[] = "c-sdk wprintf: wide formatting and stream output";
+    if (!wchar_format_probe() || orb_stdout_ascii(wprintf_ok, sizeof wprintf_ok - 1) != 0) return 123;
+
+    static const char setjmp_ok[] = "c-sdk setjmp/signal: non-local jumps and synchronous handlers";
+    if (!setjmp_probe() || orb_stdout_ascii(setjmp_ok, sizeof setjmp_ok - 1) != 0) return 124;
+
+    static const char strtod_ok[] = "c-sdk strtod: decimal, hex, end pointer and range";
+    if (!strtod_probe() || orb_stdout_ascii(strtod_ok, sizeof strtod_ok - 1) != 0) return 125;
 
     static const char intmax_ok[] = "c-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
@@ -213,6 +258,17 @@ int orb_app_main(void) {
             return 3;
         }
     }
+    struct orb_stat info;
+    static const char home[] = "/home";
+    if (orb_std_stat(path, sizeof path - 1, &info) != 0 || info.kind != 0
+        || info.size != sizeof sample || info.reserved != 0) return 117;
+    if (orb_std_stat(home, sizeof home - 1, &info) != 0 || info.kind != 1
+        || info.size != 0) return 118;
+    if (orb_std_stat(path, sizeof path - 1, NULL) != -ORB_FS_INVALID_ARGUMENT
+        || orb_std_stat(missing, sizeof missing - 1, &info) != -ORB_FS_NOT_FOUND) return 119;
+    static const char stat_ok[] = "c-sdk fs stat: exact size, directory kind and errors";
+    if (orb_stdout_ascii(stat_ok, sizeof stat_ok - 1) != 0) return 120;
+
     if (orb_fs_write(path, sizeof path - 1, NULL, 0) != ORB_FS_OK ||
         orb_fs_read_into(path, sizeof path - 1, NULL, 0) != 0 ||
         orb_fs_read_into(missing, sizeof missing - 1, result, sizeof result) != -ORB_FS_NOT_FOUND ||
@@ -277,6 +333,8 @@ int orb_app_main(void) {
         const int format_check = orb_test_format("c-sdk stdio: bounded integer and byte formatting");
         if (format_check) return format_check;
     }
+    static const char print_ok[] = "c-sdk stdio: printf, puts, perror and stream output";
+    if (stdio_print_probe() != 0 || orb_stdout_ascii(print_ok, sizeof print_ok - 1) != 0) return 115;
     if (orb_fd_write_available()) {
         const int write_check = orb_test_stream_write("/home/c-sdk-output.bin",
             "c-sdk stdio: sequential binary output and truncation");

@@ -58,6 +58,26 @@ jobs:
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
+      - name: Compare SDK math core with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math.sh
+      - name: Bound SDK transcendental functions against host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
+      - name: Bound SDK long double math against host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-long-double.sh
+      - name: Bound SDK complex core against independent formulas
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
+      - name: Test C SDK cooperative threads
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Compare SDK scanf subset with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-scanf.sh
+      - name: Compare SDK floating conversions with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-strtod.sh
+      - name: Test C SDK wide character I/O
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-wchar-io.sh
+      - name: Compare SDK wide formatting with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-wchar-format.sh
+      - name: Test C SDK setjmp and signal table
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-setjmp.sh
       - name: Test C SDK streams and bounded formatting
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
       - name: Verify C exit-handler invariants on the host

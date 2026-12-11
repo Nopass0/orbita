@@ -13,6 +13,11 @@ extern "C" {
  * kernel for a null, oversized, or non-ASCII input. */
 int orb_stdout_ascii(const char *bytes, size_t len);
 
+/* Write raw console bytes, splitting long input at UTF-8 sequence boundaries.
+ * Returns the byte count written or -1 if any kernel write fails. The kernel
+ * still validates that the text is UTF-8; this is not a binary channel. */
+int64_t orb_console_write(const void *bytes, size_t len);
+
 /* Basic kernel filesystem status values. The read function negates errors. */
 enum orb_fs_status {
     ORB_FS_OK = 0,
@@ -93,6 +98,34 @@ int64_t orb_fd_write_position(uint64_t token);
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);
+
+/* Internal adapters used by the native Rust standard library platform layer.
+ * They follow the syscall contracts in orbita-abi and are not POSIX. */
+int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity);
+int orb_std_delete(const void *path, size_t len);
+/* Wall-clock seconds since 1970-01-01 UTC from the CMOS RTC (one-second
+ * resolution). Returns 0 when the kernel reports invalid RTC fields or does
+ * not implement the operation, so callers see the Unix epoch, never a
+ * wrapped negative status. */
+uint64_t orb_std_unix_time(void);
+
+/* Path metadata without opening a file. kind is zero for a regular file and
+ * one for a directory; size is the file length in bytes (zero for a
+ * directory). Returns zero, a negative orb_fs_status, or
+ * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+struct orb_stat {
+    uint64_t size;
+    uint32_t kind;
+    uint32_t reserved;
+};
+int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* Create a directory and missing parents. Returns zero or a negative
+ * orb_fs_status (-ORB_FS_UNSUPPORTED on an older kernel). */
+int64_t orb_std_mkdir(const void *path, size_t len);
+/* Rename a path, replacing an existing destination. Both paths are UTF-8
+ * pointer/length pairs; returns zero or a negative orb_fs_status. */
+int64_t orb_std_rename(const void *old_path, size_t old_len,
+                       const void *new_path, size_t new_len);
 
 #ifdef __cplusplus
 }

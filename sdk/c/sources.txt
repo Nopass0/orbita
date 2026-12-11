@@ -5,8 +5,11 @@ ctype.c
 errno.c
 file_errno.c
 strtoint.c
+strtod.c
 mbascii.c
 wchar.c
+wchar_io.c
+wchar_format.c
 wctype.c
 locale.c
 sort_search.c
@@ -14,6 +17,15 @@ random.c
 time_utc.c
 time_format.c
 int_arithmetic.c
+math.c
+math_transcendental.c
+math_long_double.c
+complex.c
+threads.c
 heap.c
 stdio_read.c
 stdio_format.c
+stdio_print.c
+scanf.c
+setjmp.c
+signal.c

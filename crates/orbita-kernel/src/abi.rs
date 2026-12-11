@@ -607,7 +607,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -660,6 +660,57 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 |error| count_error(read_descriptor_status(ReadDescriptorError::Filesystem(error))),
                 u64::from,
             )
+        }
+        op::FS_STAT => {
+            if req.a3 == 0 || req.a4 != orbita_abi::FILE_STAT_SIZE
+                || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.stat_path(path) {
+                Ok(metadata) => {
+                    let directory = metadata.is_directory();
+                    let stat = orbita_abi::FileStat {
+                        size: if directory { 0 } else { metadata.size_bytes },
+                        kind: u32::from(directory),
+                        reserved: 0,
+                    };
+                    // SAFETY: a3/a4 are a checked user range of exactly this type.
+                    unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
+                    0
+                }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_MKDIR => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.create_dir_all(path) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_RENAME => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: both paths are checked while the guest is stopped.
+            let (Some(old), Some(new)) = (unsafe { user_text(req.a1, req.a2) },
+                unsafe { user_text(req.a3, req.a4) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.rename_path(old, new) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
         }
         op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
@@ -861,6 +912,17 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
+        op::TIME_UNIX => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            match crate::gui::unix_time() {
+                Some(seconds) => seconds,
+                // An RTC with impossible fields must not masquerade as the
+                // Unix epoch; report an explicit negative status instead.
+                None => (-(AbiStatus::IoError as i64)) as u64,
+            }
+        }
         op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), &req),
         op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {

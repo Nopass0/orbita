@@ -57,6 +57,24 @@ int orb_stdout_ascii(const char *bytes, size_t len) {
     return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? 0 : -1;
 }
 
+/* Console output shared with C stdio. The kernel accepts UTF-8 text and a
+ * bounded line, so long writes are split without cutting a UTF-8 sequence. */
+int64_t orb_console_write(const void *bytes, size_t len) {
+    const unsigned char *data = bytes;
+    if (data == NULL && len != 0) return -1;
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > ORB_MAX_LINE) {
+            chunk = ORB_MAX_LINE;
+            while (chunk > 1 && (data[done + chunk] & 0xc0) == 0x80) --chunk;
+        }
+        if (orb_call(ORB_STDOUT_WRITE, (uintptr_t)(data + done), chunk, 0, 0) != 0) return -1;
+        done += chunk;
+    }
+    return (int64_t)done;
+}
+
 int64_t orb_fs_read_into(const char *path, size_t path_len, void *out, size_t capacity) {
     unsigned char empty_slot = 0;
     if (path == NULL || path_len == 0 || (out == NULL && capacity != 0)) {
@@ -142,6 +160,13 @@ uint64_t orb_std_millis(void) {
     return orb_call(8, 0, 0, 0, 0);
 }
 
+/* Wall-clock Unix seconds from the kernel RTC. A negative status (invalid RTC
+ * fields or an older kernel) maps to 0 instead of a huge wrapped value. */
+uint64_t orb_std_unix_time(void) {
+    const int64_t seconds = (int64_t)orb_call(44, 0, 0, 0, 0);
+    return seconds > 0 ? (uint64_t)seconds : 0;
+}
+
 _Noreturn void orb_std_exit(int code) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     __builtin_trap();
@@ -161,6 +186,51 @@ int64_t orb_std_exists(const void *path, size_t len) {
     int64_t result = (int64_t)orb_call(31, (uintptr_t)path, len, 0, 0);
     /* Older kernels return a positive Unsupported status for unknown ops. */
     return result <= 1 ? result : -ORB_FS_UNSUPPORTED;
+}
+
+/* Directory listing: newline-separated names, directories end in '/'.
+ * A null buffer with zero capacity asks for the exact byte length. */
+int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity) {
+    if (path == NULL || len == 0 || (out == NULL && capacity != 0)) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(13, (uintptr_t)path, len, (uintptr_t)out, capacity);
+}
+
+/* Remove a file or an empty directory. Returns zero or a positive status. */
+int orb_std_delete(const void *path, size_t len) {
+    if (path == NULL || len == 0) return ORB_FS_INVALID_ARGUMENT;
+    return (int)orb_call(5, (uintptr_t)path, len, 0, 0);
+}
+
+/* Path metadata into a caller-owned block; see the header contract. */
+int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
+    if (path == NULL || len == 0 || out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(41, (uintptr_t)path, len,
+                                             (uintptr_t)out, sizeof *out);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    /* An older kernel reports a positive Unsupported status for nr 41. */
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Create a directory (with parents). Returns zero or a negative status. */
+int64_t orb_std_mkdir(const void *path, size_t len) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(42, (uintptr_t)path, len, 0, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Rename a path, replacing an existing destination. */
+int64_t orb_std_rename(const void *old_path, size_t old_len,
+                       const void *new_path, size_t new_len) {
+    if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(43, (uintptr_t)old_path, old_len,
+                                             (uintptr_t)new_path, new_len);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
 }
 
 
