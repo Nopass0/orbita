@@ -405,3 +405,19 @@ Unicode, выбор локали и остальные функции POSIX не
 - Хостовый дифференциальный тест: худшая ошибка **2 ulp** на 20 027
   входах. Гостевые C/C++ пробы и Rust std сценарий прошли в QEMU ring 3,
   подтвердив доступность x87 приложениям Orbita.
+
+## 2026-12-11 — long double math в C SDK
+
+- Добавлены `fabsl`, `floorl`, `ceill`, `truncl`, `roundl`, `sqrtl`,
+  `fmodl`, `expl`, `exp2l`, `logl`, `log2l`, `log10l`, `powl`, `sinl`,
+  `cosl`, `tanl`, `atanl`, `atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`,
+  `tanhl` на 80-битном x87-стеке (`fsqrt`, `fprem`, `fyl2x`, `f2xm1`,
+  `fscale`, `fsin`/`fcos`/`fptan`/`fpatan`).
+- `floorl`/`truncl`/`ceill`/`roundl` работают с полями 80-битного формата
+  на ELF-цели; на Windows-хосте, где `long double` равен `double`,
+  используется двойной путь.
+- Тесты: новый `scripts/check-c-sdk-math-long-double.sh` сравнил 23
+  функции на 5 025 входах с libc хоста (не более 2 ulp). Гостевая проба
+  подтвердила 80-битную мантиссу (`1.0L/3.0L` отличается от `double`),
+  точные значения и домены; C, C++ и Rust std сценарии в QEMU прошли
+  ring 3.
