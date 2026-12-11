@@ -48,6 +48,11 @@ pub use wallpaper::Wallpaper;
 /// Common network label using the ASCII hyphen present in the UI font.
 pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
 
+/// Maximum history entries; popups have their own smaller active queue.
+const MAX_NOTICE_HISTORY: usize = 30;
+/// Maximum popup cards, matching the desktop's four visible slots.
+const MAX_ACTIVE_TOASTS: usize = 4;
+
 /// Высота верхней панели.
 pub const TOPBAR_H: f32 = 40.0;
 /// Высота строки заголовка окна (v2: 46px).
@@ -289,6 +294,11 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Returns the committed background preset, not a pending settings request.
+    pub fn committed_wallpaper(&self) -> Wallpaper {
+        self.bitmap_wallpaper.committed()
+    }
+
     /// Consume the exact selection captured by an explicit Save menu action.
     /// Ordinary selection changes and the keyboard shortcut do not queue it.
     pub fn take_installed_preference(&mut self)
@@ -493,19 +503,39 @@ impl Desktop {
         }
     }
 
-    /// Добавляет уведомление (и тост, если не «Не беспокоить»).
+    /// Adds a notice to the bounded history and optionally shows a popup.
+    ///
+    /// `n` is stamped with this frame's time and a local ID. The latest 30
+    /// notices remain in history, including during Do Not Disturb. At most
+    /// four newer popups keep their entrance animations alive; replaced
+    /// popups are not replayed and their history entries are unaffected.
     pub fn notify(&mut self, mut n: Notice) {
         n.time = self.ui.now;
         n.id = self.next_notice;
         self.next_notice += 1;
         if !self.settings.dnd {
+            if self.toasts.len() == MAX_ACTIVE_TOASTS {
+                let replaced = self.toasts.remove(0);
+                self.ui.anims.remove(id2(id("toast"), replaced));
+            }
             self.toasts.push(n.id);
             let now = self.ui.now;
             self.ui.anims.start(id2(id("toast"), n.id), 0.0, 1.0, motion::TOAST, Ease::Out, now);
         }
         self.notices.insert(0, n);
-        if self.notices.len() > 30 {
-            self.notices.truncate(30);
+        self.notices.truncate(MAX_NOTICE_HISTORY);
+    }
+
+    /// Remove a popup and its animation without deleting its history entry.
+    fn dismiss_toast(&mut self, notice_id: u64) {
+        self.toasts.retain(|&current| current != notice_id);
+        self.ui.anims.remove(id2(id("toast"), notice_id));
+    }
+
+    /// Clear active popups and their animations, leaving history unchanged.
+    fn clear_toasts(&mut self) {
+        for notice_id in self.toasts.drain(..) {
+            self.ui.anims.remove(id2(id("toast"), notice_id));
         }
     }
 
@@ -978,15 +1008,10 @@ impl Desktop {
                 format!("language: {}", settings.language.key())
             }
             "wallpaper" => {
-                settings.wallpaper = match arg {
-                    "alpine" => Wallpaper::Alpine,
-                    "rainforest" => Wallpaper::Rainforest,
-                    "rice-terraces" => Wallpaper::RiceTerraces,
-                    "pixel-castle" => Wallpaper::PixelCastle,
-                    "cloud-castle" => Wallpaper::CloudCastle,
-                    _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
-                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
-                };
+                settings.wallpaper = Wallpaper::from_key(arg).unwrap_or_else(|| {
+                    Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
+                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len()))
+                });
                 format!("обои: {}", settings.wallpaper.title())
             }
             "accent" => {
@@ -1161,6 +1186,39 @@ mod focus_tests {
         desktop.notices.remove(0);
         assert_eq!(desktop.screenshot_png_for_notice(latest), None);
         assert!(desktop.ui.clipboard.png().is_some());
+    }
+
+    #[test]
+    fn burst_of_notices_keeps_only_four_recent_toasts_and_their_animations() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let mut issued = Vec::new();
+        for n in 0..64 {
+            desktop.notify(Notice::new("Notice", &format!("{n}"), Status::Success));
+            issued.push(desktop.notices[0].id);
+        }
+        assert_eq!(desktop.notices.len(), 30);
+        assert_eq!(desktop.toasts, issued[60..]);
+        assert!(issued[..60].iter().all(|&id_num| {
+            desktop.ui.anims.get(id2(id("toast"), id_num), desktop.ui.now).is_none()
+        }));
+        assert!(desktop.toasts.iter().all(|&id_num| {
+            desktop.ui.anims.get(id2(id("toast"), id_num), desktop.ui.now).is_some()
+        }));
+    }
+
+    #[test]
+    fn turning_on_dnd_stops_existing_toasts_without_clearing_history() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.notify(Notice::new("Ordinary notice", "Keep history", Status::Success));
+        let notice = desktop.notices[0].id;
+        desktop.settings.dnd = true;
+        chrome::toasts(&mut desktop);
+        assert!(desktop.toasts.is_empty());
+        assert_eq!(desktop.notices[0].id, notice);
+        assert!(desktop.ui.anims.get(id2(id("toast"), notice), desktop.ui.now).is_none());
+        desktop.settings.dnd = false;
+        chrome::toasts(&mut desktop);
+        assert!(desktop.toasts.is_empty());
     }
 
     #[test]
