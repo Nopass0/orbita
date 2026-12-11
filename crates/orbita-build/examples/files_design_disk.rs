@@ -79,7 +79,7 @@ fn main() {
     let css = format!("/* before {{ ; }} */\n{}/* between rules }} */\n#content {{ background-color: #214563; }}\n/* after */\n",
         DARK.split_once("#content").expect("stock content rule").0);
     let invalid_css = format!("{}/* unclosed", css.replace("#214563", "#862443"));
-    if mode == "seed" {
+    if matches!(mode.as_str(), "seed" | "seed-restart") {
         let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(disk).unwrap());
         image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
         OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -87,11 +87,28 @@ fn main() {
         for (name, html) in [("z1", hidden.as_str()), ("z2", invalid.as_str()), ("z3", LAYOUT), ("z4", wider.as_str()), ("z5", collapsed.as_str()), ("z6", css.as_str()), ("z7", invalid_css.as_str())] {
             assert!(fs.write_file(&mut image, &format!("/home/user/{name}"), html.as_bytes()));
         }
+        if mode == "seed-restart" {
+            for path in ["/etc", "/etc/orbita", "/etc/orbita/ui", "/system", "/system/ui", "/system/ui/apps", "/system/ui/apps/files"] {
+                let _ = fs.create_dir(&mut image, path);
+            }
+            assert!(fs.write_file(&mut image, SNAPSHOT, &expected_with_dark(LAYOUT, &css)));
+            let stale = css.replace("#214563", "#862443");
+            assert!(fs.write_file(&mut image, "/system/ui/apps/files/dark.css", stale.as_bytes()));
+            assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_with_dark(LAYOUT, &css));
+            assert_eq!(fs.read_file(&mut image, "/system/ui/apps/files/dark.css").unwrap(), stale.as_bytes());
+        }
         image.0.sync_all().unwrap();
         return;
     }
     let mut image = Image(File::open(disk).unwrap());
     let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+    if matches!(mode.as_str(), "restart-one" | "restart-two") {
+        assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_with_dark(LAYOUT, &css));
+        let copied = if mode == "restart-one" { "view1" } else { "view2" };
+        assert_eq!(fs.read_file(&mut image, &format!("/home/user/{copied}")).unwrap(), css.as_bytes());
+        println!("Verified {mode}: last-good ODS1 and exact guest-visible CSS bytes");
+        return;
+    }
     if mode == "css-valid" || mode == "css-invalid" {
         let index = if mode == "css-valid" { 8 } else { 9 };
         assert_eq!(fs.read_file(&mut image, SNAPSHOT).unwrap(), expected_with_dark(LAYOUT, &css));
