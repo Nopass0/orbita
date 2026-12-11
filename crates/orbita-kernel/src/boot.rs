@@ -17,6 +17,31 @@ pub(crate) fn open_graphics_output() -> Result<ScopedProtocol<GraphicsOutput>, S
     boot::open_protocol_exclusive::<GraphicsOutput>(handle).map_err(|err| err.status())
 }
 
+/// Enabled, healthy xAPIC destinations from firmware, excluding the BSP.
+/// Kept inline because the kernel heap is not available during enumeration.
+pub(crate) fn application_processors() -> ([u8; 7], usize) {
+    use uefi::proto::pi::mp::MpServices;
+    let mut ids = [0; 7];
+    let mut used = 0;
+    if let Ok(mp) = boot::get_handle_for_protocol::<MpServices>()
+        .and_then(boot::open_protocol_exclusive::<MpServices>)
+        && let Ok(count) = mp.get_number_of_processors()
+    {
+        for index in 0..count.total {
+            let Ok(cpu) = mp.get_processor_info(index) else { continue };
+            let Ok(id) = u8::try_from(cpu.processor_id) else { continue };
+            if !cpu.is_bsp() && cpu.is_enabled() && cpu.is_healthy()
+                && id != 255 && !ids[..used].contains(&id)
+            {
+                ids[used] = id;
+                used += 1;
+                if used == ids.len() { break; }
+            }
+        }
+    }
+    (ids, used)
+}
+
 pub(crate) fn select_best_mode(gop: &mut GraphicsOutput) {
     log_gop_modes(gop);
 

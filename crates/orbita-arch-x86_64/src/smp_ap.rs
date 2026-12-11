@@ -5,7 +5,7 @@
 //! with the classic INIT-SIPI-SIPI sequence through the Local APIC.
 //! The trampoline switches the AP 16-bit → 32-bit → 64-bit (reusing the
 //! BSP page tables), installs its own stack and calls `ap_entry`,
-//! which parks the core in a halt loop after bumping the online
+//! which starts its kernel worker after bumping the online
 //! counter. All absolute addresses in the trampoline are patched at
 //! copy time — the assembler never emits relocations for it.
 //!
@@ -14,14 +14,14 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use alloc::{boxed::Box, collections::VecDeque};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Cores that reached ap_entry (the BSP counts itself).
 pub static ONLINE_CORES: AtomicU32 = AtomicU32::new(1);
 
 /// Physical address of the trampoline (4 KiB aligned, below 1 MiB).
-const TRAMPOLINE_PHYS: usize = 0x8000;
+pub const TRAMPOLINE_PHYS: usize = 0x8000;
 
 /// The SIPI vector encodes address >> 12 (startup page = vector * 4 KiB).
 const SIPI_VECTOR: u32 = (TRAMPOLINE_PHYS >> 12) as u32;
@@ -33,17 +33,7 @@ const SIPI_VECTOR: u32 = (TRAMPOLINE_PHYS >> 12) as u32;
 fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::vec::Vec<u8> {
     let base = TRAMPOLINE_PHYS;
     let mut t: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-    // marker: writes one char to COM1 so boot logs reveal AP progress.
-    fn marker(t: &mut alloc::vec::Vec<u8>, ch: u8) {
-        // Real-mode-safe: store the stage byte at physical 0x7000+stage
-        // so the BSP can read progress without touching the serial port.
-        // mov ax,0x7000; mov es,ax; mov byte [es:idx],ch
-        let idx = ch - b'0';
-        t.extend_from_slice(&[0xB8, 0x00, 0x70, 0x8E, 0xC0, 0x26, 0xC6, 0x06, idx, 0x00, ch]);
-    }
-
     // ---- 16-bit real mode entry ----
-    marker(&mut t, b'1');
     t.extend_from_slice(&[
         0xFA,                                   // cli
         0x31, 0xC0,                             // xor ax, ax
@@ -51,7 +41,6 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0x8E, 0xC0,                             // mov es, ax
         0x8E, 0xD0,                             // mov ss, ax
     ]);
-    marker(&mut t, b'2');
     let lgdt_disp = t.len() + 3; // operand of `0F 01 16 disp16`
     t.extend_from_slice(&[
         0x0F, 0x01, 0x16, 0, 0,                 // lgdt [disp16] (patched)
@@ -67,7 +56,6 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
     let pm = base + t.len();
 
     // ---- 32-bit protected mode ----
-    marker(&mut t, b'3');
     t.extend_from_slice(&[
         0xB8, 0x18, 0x00, 0x00, 0x00,           // mov eax, 0x18 (data)
         0x8E, 0xD8,                             // mov ds, ax
@@ -89,7 +77,7 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0x0F, 0x30,                             // wrmsr
     ]);
     t.extend_from_slice(&[
-        0x0F, 0x20, 0xE0,                       // mov eax, cr0
+        0x0F, 0x20, 0xC0,                       // mov eax, cr0
         0x0D, 0x00, 0x00, 0x00, 0x80,           // or eax, 0x80000000 (PG)
         0x0F, 0x22, 0xC0,                       // mov cr0, eax
     ]);
@@ -107,6 +95,7 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0x48, 0xB8, 0,0,0,0,0,0,0,0,            // mov rax, imm64 entry (patched)
     ]);
     t.extend_from_slice(&[
+        0x48, 0x83, 0xEC, 0x20,                 // Win64 shadow space
         0xFF, 0xD0,                             // call rax
         0xF4,                                   // hlt
         0xEB, 0xFD,                             // jmp $
@@ -128,12 +117,6 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
     t.extend_from_slice(&((base + gdt_off) as u32).to_le_bytes());
     let cr3_off = t.len();
     t.extend_from_slice(&cr3.to_le_bytes());
-    let stack_off = t.len();
-    t.extend_from_slice(&stack_top.to_le_bytes());
-    let entry_off = t.len();
-    t.extend_from_slice(&entry.to_le_bytes());
-    let _ = (stack_off, entry_off);
-
     // ---- patch absolute references ----
     fn put16(t: &mut alloc::vec::Vec<u8>, at: usize, v: u16) {
         t[at..at + 2].copy_from_slice(&v.to_le_bytes());
@@ -156,20 +139,24 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
 /// `hlt` (there is no AP-local wake IPI yet).
 #[unsafe(no_mangle)]
 extern "C" fn ap_entry() -> ! {
-    let index = apic_id() as usize;
-    if index < AP_STATE.len() {
-        AP_STATE[index].apic_id.store(index as u32, Ordering::SeqCst);
-    }
-    ONLINE_CORES.fetch_add(1, Ordering::SeqCst);
-    AP_WORKERS.fetch_add(1, Ordering::SeqCst);
+    // Startup is serialized and the firmware IDs need not be contiguous.
+    let slot = AP_WORKERS.load(Ordering::Relaxed) as usize;
+    let state = &AP_STATE[slot];
+    state.apic_id.store(apic_id(), Ordering::Release);
+    AP_WORKERS.fetch_add(1, Ordering::Release);
+    ONLINE_CORES.fetch_add(1, Ordering::Release);
     loop {
-        if !run_one_job() {
+        if let Some(job) = state.pop() {
+            job();
+            state.jobs_run.fetch_add(1, Ordering::Relaxed);
+            JOBS_DONE.fetch_add(1, Ordering::Release);
+        } else {
             core::hint::spin_loop();
         }
     }
 }
 
-/// Local APIC id of the executing core (CPUID leaf 1, EBX[31:24]).
+/// Local APIC id of the executing core (CPUID leaf 1, `EBX[31:24]`).
 pub fn apic_id() -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
@@ -190,55 +177,58 @@ pub type ApJob = fn();
 pub struct ApState {
     pub apic_id: AtomicU32,
     pub jobs_run: AtomicU64,
+    queue: spin::Mutex<VecDeque<ApJob>>,
+    pending: AtomicBool,
 }
 
 impl ApState {
     const fn new() -> Self {
-        Self { apic_id: AtomicU32::new(u32::MAX), jobs_run: AtomicU64::new(0) }
+        Self {
+            apic_id: AtomicU32::new(u32::MAX),
+            jobs_run: AtomicU64::new(0),
+            queue: spin::Mutex::new(VecDeque::new()),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    fn push(&self, job: ApJob) -> bool {
+        let mut queue = self.queue.lock();
+        if queue.len() == JOB_SLOTS {
+            return false;
+        }
+        queue.push_back(job);
+        self.pending.store(true, Ordering::Release);
+        true
+    }
+
+    fn pop(&self) -> Option<ApJob> {
+        if !self.pending.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut queue = self.queue.lock();
+        let job = queue.pop_front();
+        self.pending.store(!queue.is_empty(), Ordering::Release);
+        job
     }
 }
 
-/// Per-core bookkeeping, indexed by APIC id (bounded to 8 cores).
+/// Per-core bookkeeping, in startup order (bounded to seven APs).
 pub static AP_STATE: [ApState; 8] = [const { ApState::new() }; 8];
 
-/// Job slots are claimed with a CAS and cleared before the job runs, so a
-/// finished job never leaves garbage behind and the slot is reusable.
 const JOB_SLOTS: usize = 16;
-static JOB_QUEUE: [AtomicUsize; JOB_SLOTS] = [const { AtomicUsize::new(0) }; JOB_SLOTS];
+static NEXT_WORKER: AtomicUsize = AtomicUsize::new(0);
 static JOBS_DONE: AtomicU64 = AtomicU64::new(0);
 static AP_WORKERS: AtomicU32 = AtomicU32::new(0);
 
-/// Queue `job` for any AP. Returns false when all slots are occupied.
+/// Distributes work round-robin over the online APs, skipping full queues.
 pub fn submit_job(job: ApJob) -> bool {
-    for slot in &JOB_QUEUE {
-        if slot
-            .compare_exchange(0, job as usize, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            return true;
-        }
+    let workers = online_workers() as usize;
+    if workers == 0 {
+        return false;
     }
-    false
-}
-
-fn run_one_job() -> bool {
-    let mut ran = false;
-    for slot in &JOB_QUEUE {
-        let raw = slot.swap(0, Ordering::AcqRel);
-        if raw == 0 {
-            continue;
-        }
-        // SAFETY: only `ApJob` function pointers are stored in the slots.
-        let job: ApJob = unsafe { core::mem::transmute(raw) };
-        job();
-        JOBS_DONE.fetch_add(1, Ordering::Release);
-        let index = apic_id() as usize;
-        if index < AP_STATE.len() {
-            AP_STATE[index].jobs_run.fetch_add(1, Ordering::Relaxed);
-        }
-        ran = true;
-    }
-    ran
+    let first = NEXT_WORKER.fetch_add(1, Ordering::Relaxed) % workers;
+    AP_STATE.iter().filter(|cpu| cpu.apic_id.load(Ordering::Acquire) != u32::MAX)
+        .cycle().skip(first).take(workers).any(|cpu| cpu.push(job))
 }
 
 /// Completed jobs since boot (used to join a submitted batch).
@@ -251,39 +241,23 @@ pub fn online_workers() -> u32 {
     AP_WORKERS.load(Ordering::SeqCst)
 }
 
-/// Keeps the AP stacks alive for the lifetime of the system.
-static mut AP_STACKS: [*mut u8; 8] = [core::ptr::null_mut(); 8];
-static AP_STACK_COUNT: AtomicU32 = AtomicU32::new(0);
-
 const STACK_BYTES: usize = 16 * 1024;
 
 /// Sends INIT-SIPI-SIPI to all APs and waits (bounded) for them to come
 /// online. Returns the number of online cores.
-pub fn bring_up_aps(expected: u32, lapic_base: u64) -> u32 {
+///
+/// # Safety
+/// Called once on the BSP with mapped xAPIC MMIO, a reserved trampoline
+/// page and distinct firmware-verified AP IDs excluding the BSP.
+pub unsafe fn bring_up_aps(ids: &[u8], lapic_base: u64) -> u32 {
     unsafe {
-        let expected = expected.clamp(1, 8);
-        let aps = expected - 1;
-        if aps == 0 {
-            return ONLINE_CORES.load(Ordering::SeqCst);
+        if ids.is_empty() {
+            return online_cores();
         }
-
         let cr3: u64;
         let cr4: u64;
         core::arch::asm!("mov {}, cr3", out(reg) cr3);
         core::arch::asm!("mov {}, cr4", out(reg) cr4);
-
-        // One stack per AP; the trampoline stack slot is patched before each
-        // SIPI so cores never share a stack.
-        let mut stack_tops = alloc::vec::Vec::new();
-        for _ in 0..aps {
-            let stack = alloc::vec![0u8; STACK_BYTES].into_boxed_slice();
-            let top = Box::into_raw(stack) as *mut u8 as usize + STACK_BYTES - 256;
-            let index = AP_STACK_COUNT.fetch_add(1, Ordering::SeqCst) as usize;
-            if index < 8 {
-                core::ptr::addr_of_mut!(AP_STACKS[index]).write(top as *mut u8);
-            }
-            stack_tops.push(top as u64);
-        }
 
         // ---- INIT-SIPI-SIPI through the Local APIC ICR, one AP at a time so
         // the shared trampoline always carries the starting core's stack. ----
@@ -297,9 +271,13 @@ pub fn bring_up_aps(expected: u32, lapic_base: u64) -> u32 {
             spurious.write_volatile(0x1FF); // software-enable the APIC
         }
         let sipi = 0x4600 | (SIPI_VECTOR & 0xFF);
-        for (index, stack_top) in stack_tops.iter().enumerate() {
-            let ap = (index + 1) as u32;
-            let image = build_trampoline(cr3, cr4, *stack_top, ap_entry as *const () as usize as u64);
+        if cr3 > u32::MAX as u64 { return online_cores(); }
+        for &id in ids.iter().take(AP_STATE.len()) {
+            let ap = u32::from(id);
+            let stack = alloc::vec![0u8; STACK_BYTES].into_boxed_slice();
+            // A delayed SIPI may still start using the stack after a timeout.
+            let top = (Box::leak(stack).as_mut_ptr() as usize + STACK_BYTES) & !15;
+            let image = build_trampoline(cr3, cr4, top as u64, ap_entry as *const () as usize as u64);
             core::ptr::copy_nonoverlapping(
                 image.as_ptr(),
                 TRAMPOLINE_PHYS as *mut u8,
@@ -323,23 +301,16 @@ pub fn bring_up_aps(expected: u32, lapic_base: u64) -> u32 {
                 }
                 delay_millis(1);
             }
+            // A late AP may still be fetching the shared trampoline.
+            if ONLINE_CORES.load(Ordering::Acquire) == before {
+                break;
+            }
         }
         delay_millis(5);
         let esr_val = esr.read_volatile();
         let svr_val = spurious.read_volatile();
-        let m0 = core::ptr::read_volatile(0x7000 as *const u8);
-        let m1 = core::ptr::read_volatile(0x7001 as *const u8);
-        let m2 = core::ptr::read_volatile(0x7002 as *const u8);
-        let m3 = core::ptr::read_volatile(0x7003 as *const u8);
-        let m4 = core::ptr::read_volatile(0x7004 as *const u8);
         if let Some(hook) = { let h = core::ptr::read_volatile(core::ptr::addr_of!(AP_DEBUG2)); h } {
             hook(svr_val as u64, esr_val as u64);
-        }
-        if let Some(hook) = { let h = core::ptr::read_volatile(core::ptr::addr_of!(AP_DEBUG)); h } {
-            hook(
-                ((m4 as u64) << 32) | ((m3 as u64) << 24) | ((m2 as u64) << 16) | ((m1 as u64) << 8) | m0 as u64,
-                0,
-            );
         }
     }
     ONLINE_CORES.load(Ordering::SeqCst)
@@ -365,9 +336,6 @@ fn delay_millis(ms: usize) {
     }
 }
 
-/// Installed for kernel-side trampoline diagnostics.
-pub static mut AP_DEBUG: Option<fn(u64, u64)> = None;
-
 /// Second diagnostic hook: (spurious, esr) after the SIPI sequence.
 pub static mut AP_DEBUG2: Option<fn(u64, u64)> = None;
 
@@ -379,6 +347,29 @@ pub fn online_cores() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_queues_are_independent_bounded_and_reusable() {
+        let a = ApState::new();
+        let b = ApState::new();
+        for _ in 0..JOB_SLOTS { assert!(a.push(workload_0)); }
+        assert!(!a.push(workload_1));
+        assert!(b.pop().is_none());
+        assert!(b.push(workload_1));
+        for _ in 0..JOB_SLOTS { assert!(a.pop().is_some()); }
+        assert!(a.pop().is_none());
+        assert!(a.push(workload_1));
+        assert!(b.pop().is_some());
+    }
+
+    #[test]
+    fn paging_preserves_cr0_and_long_mode_calls_with_win64_shadow_space() {
+        let image = build_trampoline(0xb000, 0x668, 0x2000, 0x3000);
+        let enable_paging = [0x0f, 0x20, 0xc0, 0x0d, 0, 0, 0, 0x80, 0x0f, 0x22, 0xc0];
+        assert!(image.windows(enable_paging.len()).any(|w| w == enable_paging));
+        let call = [0x48, 0x83, 0xec, 0x20, 0xff, 0xd0];
+        assert!(image.windows(call.len()).any(|w| w == call));
+    }
 
     #[test]
     fn trampoline_patches_far_jump_targets_not_selectors() {
@@ -499,16 +490,12 @@ pub fn parallel_self_test() -> ParallelReport {
         spins += 1;
     }
     let completed = (completed_jobs() - before) as u32;
-    let checksum_ok = completed == submitted
-        && submitted == 2
+    let cpus = PARALLEL_CPUS.each_ref().map(|cpu| cpu.load(Ordering::Acquire));
+    let valid = |id| id != u32::MAX && id != bsp;
+    let foreign_cpus = u32::from(valid(cpus[0])) + u32::from(valid(cpus[1]) && cpus[0] != cpus[1]);
+    let checksum_ok = completed == 2 && submitted == 2 && cpus.into_iter().all(valid)
+        && foreign_cpus == online_workers().min(2)
         && PARALLEL_VALUES[0].load(Ordering::Acquire) == workload_value(1)
         && PARALLEL_VALUES[1].load(Ordering::Acquire) == workload_value(2);
-    let mut foreign_cpus = 0;
-    for cpu in &PARALLEL_CPUS {
-        let id = cpu.load(Ordering::Acquire);
-        if id != u32::MAX && id != bsp {
-            foreign_cpus += 1;
-        }
-    }
     ParallelReport { workers: online_workers(), completed, foreign_cpus, checksum_ok }
 }

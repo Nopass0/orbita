@@ -240,6 +240,10 @@ pub mod nr {
     /// QEMU's default RTC base is UTC; `-rtc base=localtime` (used by the
     /// desktop runner) makes the value follow local time instead.
     pub const TIME_UNIX: u64 = 44;
+    /// Register a user instruction range and a user-mode timer upcall.
+    pub const THREAD_QUANTUM: u64 = 45;
+    /// Consume the user instruction pointer saved for the current upcall.
+    pub const THREAD_RESUME_PC: u64 = 46;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.

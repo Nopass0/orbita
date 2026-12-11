@@ -1,0 +1,101 @@
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+
+thread_local! { static VALUE: Cell<usize> = const { Cell::new(11) }; }
+
+struct OnExit(Arc<AtomicUsize>);
+
+impl Drop for OnExit {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Release);
+    }
+}
+
+thread_local! { static ON_EXIT: RefCell<Option<OnExit>> = const { RefCell::new(None) }; }
+
+pub fn verify() {
+    let turns = Arc::new(AtomicUsize::new(0));
+    let child_turns = Arc::clone(&turns);
+    let child = thread::spawn(move || {
+        for n in 0..16 {
+            while child_turns.load(Ordering::Acquire) != 2 * n {
+                std::hint::spin_loop();
+            }
+            child_turns.store(2 * n + 1, Ordering::Release);
+        }
+    });
+    // Neither participant yields or calls the kernel during the exchange.
+    for n in 0..16 {
+        while turns.load(Ordering::Acquire) != 2 * n + 1 {
+            std::hint::spin_loop();
+        }
+        turns.store(2 * n + 2, Ordering::Release);
+    }
+    child.join().unwrap();
+    VALUE.set(42);
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let child_pair = Arc::clone(&pair);
+    let parent_id = thread::current().id();
+    let child = thread::Builder::new()
+        .name("worker".into())
+        .stack_size(48 * 1024)
+        .spawn(move || {
+            assert_ne!(thread::current().id(), parent_id);
+            assert_eq!(thread::current().name(), Some("worker"));
+            assert_eq!(VALUE.replace(7), 11);
+            let mut ready = child_pair.0.lock().unwrap();
+            *ready = true;
+            child_pair.1.notify_one();
+            drop(ready);
+            thread::yield_now();
+            VALUE.get()
+        })
+        .unwrap();
+    let guard = pair
+        .1
+        .wait_while(pair.0.lock().unwrap(), |ready| !*ready)
+        .unwrap();
+    drop(guard);
+    assert_eq!(child.join().unwrap(), 7);
+    assert_eq!(VALUE.get(), 42);
+    // Exceed the total slot count over time. Detaching must reclaim both
+    // the stack and slot, and the TLS destructor must run on every exit.
+    let exits = Arc::new(AtomicUsize::new(0));
+    for n in 1..=24 {
+        let child_exits = Arc::clone(&exits);
+        drop(thread::spawn(move || {
+            ON_EXIT.with(|slot| *slot.borrow_mut() = Some(OnExit(child_exits)));
+        }));
+        while exits.load(Ordering::Acquire) < n {
+            thread::yield_now();
+        }
+    }
+
+    let mut value = 1;
+    thread::scope(|scope| {
+        scope.spawn(|| value += 2);
+    });
+    assert_eq!(value, 3);
+    let start = std::time::Instant::now();
+    let delay = std::time::Duration::from_millis(5);
+    thread::sleep(delay);
+    assert!(start.elapsed() >= delay);
+    #[cfg(not(test))]
+    assert!(
+        thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| ())
+            .is_err()
+    );
+    println!("upstream std: thread preemption, TLS, condvar and join passed");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thread_contract() {
+        super::verify();
+    }
+}

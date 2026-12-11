@@ -14,7 +14,7 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use core::time::Duration;
 
 use alloc::string::String;
@@ -46,14 +46,6 @@ pub(crate) fn disable_nx() {
 /// Fixed load base for native applications — must match the orbita-build
 /// linker script (`apps` are statically linked here, identity-mapped).
 pub(crate) const APP_LOAD_BASE: u64 = 0x1000_0000;
-
-/// Milliseconds per timer tick; initialized from the boot timer plan.
-static TIME_MS_PER_TICK: AtomicU64 = AtomicU64::new(0);
-
-/// Set the tick→milliseconds scale used by `time_ms` (boot init).
-pub(crate) fn set_time_scale(ms_per_tick: u64) {
-    TIME_MS_PER_TICK.store(ms_per_tick, Ordering::Relaxed);
-}
 
 /// OS summary line reported through `os_info` (boot init).
 pub(crate) fn set_os_summary(summary: String) {
@@ -185,8 +177,7 @@ extern "sysv64" fn abi_mem_free(block: *mut u8, size: usize, align: usize) {
 }
 
 extern "sysv64" fn abi_time_ms() -> u64 {
-    let ticks = crate::TIMER_IRQ_COUNT.load(Ordering::Relaxed) as u64;
-    ticks.saturating_mul(TIME_MS_PER_TICK.load(Ordering::Relaxed))
+    (crate::gui::now_s() * 1000.0) as u64
 }
 
 extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
@@ -385,6 +376,7 @@ pub(crate) fn exec_native(
         let code = unsafe {
             orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
         };
+        orbita_arch_x86_64::user_timer::stop();
         RING3_EXEC.store(false, Ordering::Relaxed);
         crate::paging_setup::restore_kernel_address_space();
         // The same return path handles explicit exit and a killed guest.
@@ -662,6 +654,14 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
+            if orbita_arch_x86_64::user_timer::register(
+                APP_LOAD_BASE..orbita_abi::APP_IMAGE_LIMIT, req.a1, req.a2, req.a3,
+            ) { 0 } else { AbiStatus::InvalidArgument as u64 }
+        }
+        op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {
+            orbita_arch_x86_64::user_timer::take_resume_pc()
+        }
         op::APPEARANCE_SNAPSHOT => {
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
                 return AbiStatus::InvalidArgument as u64;

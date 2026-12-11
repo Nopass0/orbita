@@ -722,28 +722,6 @@ index 0000000..3f144c8
 +}
 +pub fn is_ebadf(_: &io::Error) -> bool { false }
 +pub fn panic_output() -> Option<Stderr> { Some(Stdout) }
-diff --git a/std/src/sys/thread_local/mod.rs b/std/src/sys/thread_local/mod.rs
-index 1c137e5..681283b 100644
---- a/std/src/sys/thread_local/mod.rs
-+++ b/std/src/sys/thread_local/mod.rs
-@@ -36,6 +36,7 @@
- cfg_select! {
-     any(
-         all(target_family = "wasm", not(target_feature = "atomics"), not(target_os = "wasi")),
-+        target_os = "orbita",
-         target_os = "uefi",
-         target_os = "zkvm",
-         target_os = "trusty",
-@@ -115,7 +116,8 @@ pub(crate) mod guard {
-         }
-         any(
-             all(target_family = "wasm", not(target_os = "wasi")),
--            target_os = "uefi",
-+            target_os = "orbita",
-+        target_os = "uefi",
-             target_os = "zkvm",
-             target_os = "trusty",
-             target_os = "vexos",
 diff --git a/std/src/sys/time/mod.rs b/std/src/sys/time/mod.rs
 index 6ac5807..0b685e9 100644
 --- a/std/src/sys/time/mod.rs
@@ -806,3 +784,209 @@ index 0000000..b38e73a
 +        Some(SystemTime(self.0.checked_sub(*other)?))
 +    }
 +}
+diff --git a/std/src/sys/thread/mod.rs b/std/src/sys/thread/mod.rs
+--- a/std/src/sys/thread/mod.rs
++++ b/std/src/sys/thread/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     target_os = "hermit" => {
+         mod hermit;
+         pub use hermit::{DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, sleep, yield_now};
+diff --git a/std/src/sys/thread/orbita.rs b/std/src/sys/thread/orbita.rs
+new file mode 100644
+--- /dev/null
++++ b/std/src/sys/thread/orbita.rs
+@@ -0,0 +1,55 @@
++use crate::ffi::CStr;
++use crate::io;
++use crate::num::NonZeroUsize;
++use crate::thread::ThreadInit;
++use crate::time::{Duration, Instant};
++
++unsafe extern "C" {
++    fn orb_thrd_create_stack(id: *mut usize, start: extern "C" fn(*mut u8) -> i32,
++                             arg: *mut u8, size: usize) -> i32;
++    fn thrd_join(id: usize, result: *mut i32) -> i32;
++    fn thrd_detach(id: usize) -> i32;
++    fn thrd_current() -> usize;
++    fn thrd_yield();
++}
++
++pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
++pub struct Thread(usize);
++
++impl Thread {
++    pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Self> {
++        extern "C" fn start(arg: *mut u8) -> i32 {
++            let init = unsafe { Box::from_raw(arg.cast::<ThreadInit>()) };
++            init.init()();
++            0
++        }
++
++        let arg = Box::into_raw(init);
++        let mut id = 0;
++        if unsafe { orb_thrd_create_stack(&mut id, start, arg.cast(), stack) } != 0 {
++            drop(unsafe { Box::from_raw(arg) });
++            return Err(io::ErrorKind::OutOfMemory.into());
++        }
++        Ok(Self(id))
++    }
++
++    pub fn join(self) {
++        assert_eq!(unsafe { thrd_join(self.0, core::ptr::null_mut()) }, 0);
++        core::mem::forget(self);
++    }
++}
++
++impl Drop for Thread {
++    fn drop(&mut self) {
++        assert_eq!(unsafe { thrd_detach(self.0) }, 0);
++    }
++}
++
++pub fn available_parallelism() -> io::Result<NonZeroUsize> { Ok(NonZeroUsize::MIN) }
++pub fn current_os_id() -> Option<u64> { Some(unsafe { thrd_current() } as u64) }
++pub fn yield_now() { unsafe { thrd_yield() } }
++pub fn set_name(_: &CStr) {}
++pub fn sleep(duration: Duration) {
++    let start = Instant::now();
++    while start.elapsed() < duration { yield_now(); }
++}
+diff --git a/std/src/sys/thread_local/mod.rs b/std/src/sys/thread_local/mod.rs
+--- a/std/src/sys/thread_local/mod.rs
++++ b/std/src/sys/thread_local/mod.rs
+@@ -164,6 +164,13 @@
+ /// with a pointer which we can get and set to store our data.
+ pub(crate) mod key {
+     cfg_select! {
++        target_os = "orbita" => {
++            mod racy;
++            mod orbita;
++            pub(super) use racy::LazyKey;
++            pub(super) use orbita::{Key, get, set};
++            use orbita::{create, destroy};
++        }
+         any(
+             all(not(target_vendor = "apple"), not(target_family = "wasm"), target_family = "unix"),
+             all(not(target_thread_local), target_vendor = "apple"),
+diff --git a/std/src/sys/thread_local/key/orbita.rs b/std/src/sys/thread_local/key/orbita.rs
+new file mode 100644
+--- /dev/null
++++ b/std/src/sys/thread_local/key/orbita.rs
+@@ -0,0 +1,18 @@
++pub type Key = u32;
++unsafe extern "C" {
++    fn tss_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut u8)>) -> i32;
++    fn tss_get(key: Key) -> *mut u8;
++    fn tss_set(key: Key, value: *mut u8) -> i32;
++    fn tss_delete(key: Key);
++}
++
++pub fn create(dtor: Option<unsafe extern "C" fn(*mut u8)>) -> Key {
++    let mut key = 0;
++    if unsafe { tss_create(&mut key, dtor) } != 0 { rtabort!("out of TLS keys"); }
++    key
++}
++pub unsafe fn get(key: Key) -> *mut u8 { unsafe { tss_get(key) } }
++pub unsafe fn set(key: Key, value: *mut u8) {
++    if unsafe { tss_set(key, value) } != 0 { rtabort!("invalid TLS key"); }
++}
++pub unsafe fn destroy(key: Key) { unsafe { tss_delete(key) } }
+diff --git a/std/src/sys/sync/once/mod.rs b/std/src/sys/sync/once/mod.rs
+--- a/std/src/sys/sync/once/mod.rs
++++ b/std/src/sys/sync/once/mod.rs
+@@ -10,6 +10,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/sync/rwlock/mod.rs b/std/src/sys/sync/rwlock/mod.rs
+--- a/std/src/sys/sync/rwlock/mod.rs
++++ b/std/src/sys/sync/rwlock/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/mutex/mod.rs b/std/src/sys/sync/mutex/mod.rs
+--- a/std/src/sys/sync/mutex/mod.rs
++++ b/std/src/sys/sync/mutex/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/condvar/mod.rs b/std/src/sys/sync/condvar/mod.rs
+--- a/std/src/sys/sync/condvar/mod.rs
++++ b/std/src/sys/sync/condvar/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/thread_parking/mod.rs b/std/src/sys/sync/thread_parking/mod.rs
+--- a/std/src/sys/sync/thread_parking/mod.rs
++++ b/std/src/sys/sync/thread_parking/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/sync/futex/mod.rs b/std/src/sys/sync/futex/mod.rs
+--- a/std/src/sys/sync/futex/mod.rs
++++ b/std/src/sys/sync/futex/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     any(
+         target_os = "linux",
+         target_os = "android",
+diff --git a/std/src/sys/sync/futex/orbita.rs b/std/src/sys/sync/futex/orbita.rs
+new file mode 100644
+--- /dev/null
++++ b/std/src/sys/sync/futex/orbita.rs
+@@ -0,0 +1,22 @@
++use crate::sync::atomic::{AtomicU32, Ordering};
++use crate::time::{Duration, Instant};
++
++pub type Futex = AtomicU32;
++pub type Primitive = u32;
++pub type SmallFutex = AtomicU32;
++pub type SmallPrimitive = u32;
++
++// Cooperative waiters remain runnable. Each turn rechecks the predicate.
++pub fn futex_wait(word: &Futex, expected: u32, timeout: Option<Duration>) -> bool {
++    let start = timeout.map(|_| Instant::now());
++    while word.load(Ordering::Relaxed) == expected {
++        if start.zip(timeout).is_some_and(|(start, limit)| start.elapsed() >= limit) {
++            return false;
++        }
++        crate::sys::thread::yield_now();
++    }
++    true
++}
++
++pub fn futex_wake(_: &Futex) -> bool { false }
++pub fn futex_wake_all(_: &Futex) {}
