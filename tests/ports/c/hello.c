@@ -35,6 +35,8 @@
 #include "../math-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
+#include "../wchar-format-probe.h"
+#include "../setjmp-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -199,6 +201,12 @@ int orb_app_main(void) {
 
     static const char wchar_io_ok[] = "c-sdk wchar io: byte streams, pushback and EOF";
     if (!wchar_io_probe() || orb_stdout_ascii(wchar_io_ok, sizeof wchar_io_ok - 1) != 0) return 122;
+
+    static const char wprintf_ok[] = "c-sdk wprintf: wide formatting and stream output";
+    if (!wchar_format_probe() || orb_stdout_ascii(wprintf_ok, sizeof wprintf_ok - 1) != 0) return 123;
+
+    static const char setjmp_ok[] = "c-sdk setjmp/signal: non-local jumps and synchronous handlers";
+    if (!setjmp_probe() || orb_stdout_ascii(setjmp_ok, sizeof setjmp_ok - 1) != 0) return 124;
 
     static const char intmax_ok[] = "c-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;

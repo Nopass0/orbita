@@ -160,6 +160,13 @@ uint64_t orb_std_millis(void) {
     return orb_call(8, 0, 0, 0, 0);
 }
 
+/* Wall-clock Unix seconds from the kernel RTC. A negative status (invalid RTC
+ * fields or an older kernel) maps to 0 instead of a huge wrapped value. */
+uint64_t orb_std_unix_time(void) {
+    const int64_t seconds = (int64_t)orb_call(44, 0, 0, 0, 0);
+    return seconds > 0 ? (uint64_t)seconds : 0;
+}
+
 _Noreturn void orb_std_exit(int code) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     __builtin_trap();

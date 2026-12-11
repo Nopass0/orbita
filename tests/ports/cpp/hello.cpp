@@ -33,6 +33,8 @@
 #include "../math-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
+#include "../wchar-format-probe.h"
+#include "../setjmp-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -194,6 +196,10 @@ extern "C" int orb_app_main(void) {
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
     static const char wchar_io_ok[] = "cpp-sdk wchar io: byte streams, pushback and EOF";
     if (!wchar_io_probe() || orb_stdout_ascii(wchar_io_ok, sizeof wchar_io_ok - 1) != 0) return 122;
+    static const char wprintf_ok[] = "cpp-sdk wprintf: wide formatting and stream output";
+    if (!wchar_format_probe() || orb_stdout_ascii(wprintf_ok, sizeof wprintf_ok - 1) != 0) return 123;
+    static const char setjmp_ok[] = "cpp-sdk setjmp/signal: non-local jumps and synchronous handlers";
+    if (!setjmp_probe() || orb_stdout_ascii(setjmp_ok, sizeof setjmp_ok - 1) != 0) return 124;
 
     static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;

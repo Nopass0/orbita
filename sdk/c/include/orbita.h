@@ -103,6 +103,11 @@ int orb_app_main(void);
  * They follow the syscall contracts in orbita-abi and are not POSIX. */
 int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity);
 int orb_std_delete(const void *path, size_t len);
+/* Wall-clock seconds since 1970-01-01 UTC from the CMOS RTC (one-second
+ * resolution). Returns 0 when the kernel reports invalid RTC fields or does
+ * not implement the operation, so callers see the Unix epoch, never a
+ * wrapped negative status. */
+uint64_t orb_std_unix_time(void);
 
 /* Path metadata without opening a file. kind is zero for a regular file and
  * one for a directory; size is the file length in bytes (zero for a

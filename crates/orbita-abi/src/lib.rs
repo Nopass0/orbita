@@ -232,6 +232,14 @@ pub mod nr {
     pub const FS_FD_READ_MAX: u64 = 64 * 1024;
     /// Monotonic milliseconds since boot. `ret` = value.
     pub const TIME_MS: u64 = 8;
+    /// Wall-clock Unix time: `ret` = whole seconds since
+    /// 1970-01-01T00:00:00 UTC read from the CMOS RTC, or a negated
+    /// [`crate::AbiStatus::IoError`] when the RTC reports impossible
+    /// calendar fields. All four request arguments must be zero.
+    ///
+    /// QEMU's default RTC base is UTC; `-rtc base=localtime` (used by the
+    /// desktop runner) makes the value follow local time instead.
+    pub const TIME_UNIX: u64 = 44;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.
@@ -315,6 +323,58 @@ pub fn buffer_fits(region: core::ops::Range<u64>, start: u64, len: u64) -> bool 
         && start.checked_add(len).is_some_and(|end| end <= region.end)
 }
 
+/// Converts proleptic-Gregorian UTC calendar fields to Unix seconds
+/// (seconds since 1970-01-01T00:00:00Z).
+///
+/// This is the shared encoding contract of [`nr::TIME_UNIX`]: the kernel
+/// validates its CMOS RTC reading with this function before returning it,
+/// and the SDK/Rust adapters decode the same count. Returns `None` for
+/// impossible fields (month, day, hour, minute or second out of range, a day
+/// that does not exist in that month, or a date before 1970).
+///
+/// ```
+/// use orbita_abi::unix_seconds_from_utc;
+/// assert_eq!(unix_seconds_from_utc(1970, 1, 1, 0, 0, 0), Some(0));
+/// assert_eq!(unix_seconds_from_utc(2024, 2, 29, 12, 34, 56), Some(1_709_210_096));
+/// assert_eq!(unix_seconds_from_utc(2023, 2, 29, 0, 0, 0), None);
+/// ```
+pub fn unix_seconds_from_utc(
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+) -> Option<u64> {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if leap => 29,
+        _ => 28,
+    };
+    if day == 0 || day > days_in_month {
+        return None;
+    }
+    // Howard Hinnant's `days_from_civil`: days since 1970-01-01 in the
+    // proleptic Gregorian calendar (era = 400-year cycle, March-based year).
+    let y = year - i32::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (i32::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i32::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = i64::from(era) * 146_097 + i64::from(doe) - 719_468;
+    let seconds = days * 86_400
+        + i64::from(hour) * 3600
+        + i64::from(minute) * 60
+        + i64::from(second);
+    u64::try_from(seconds).ok()
+}
+
 #[cfg(test)]
 mod memory_tests {
     use super::buffer_fits;
@@ -337,5 +397,44 @@ mod memory_tests {
         assert_eq!(FILE_STAT_SIZE, 16);
         assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
         assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, reserved: 0 });
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::unix_seconds_from_utc;
+
+    #[test]
+    fn known_utc_instants_match_unix_seconds() {
+        assert_eq!(unix_seconds_from_utc(1970, 1, 1, 0, 0, 0), Some(0));
+        assert_eq!(unix_seconds_from_utc(1970, 1, 1, 0, 0, 1), Some(1));
+        // Y2K and the first leap day of this century.
+        assert_eq!(unix_seconds_from_utc(2000, 1, 1, 0, 0, 0), Some(946_684_800));
+        assert_eq!(unix_seconds_from_utc(2000, 3, 1, 0, 0, 0), Some(951_868_800));
+        assert_eq!(unix_seconds_from_utc(2024, 2, 29, 12, 34, 56), Some(1_709_210_096));
+        // End of a normal year, one second before the next epoch year.
+        assert_eq!(unix_seconds_from_utc(2023, 12, 31, 23, 59, 59), Some(1_704_067_199));
+    }
+
+    #[test]
+    fn leap_year_rules_follow_the_gregorian_calendar() {
+        assert!(unix_seconds_from_utc(2024, 2, 29, 0, 0, 0).is_some());
+        assert!(unix_seconds_from_utc(2000, 2, 29, 0, 0, 0).is_some());
+        // 1900 is not a leap year; the date is also before the epoch.
+        assert_eq!(unix_seconds_from_utc(1900, 2, 29, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2023, 2, 29, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 2, 30, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn impossible_fields_and_pre_epoch_dates_are_rejected() {
+        assert_eq!(unix_seconds_from_utc(2024, 0, 1, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 13, 1, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 1, 0, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 1, 32, 0, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 1, 1, 24, 0, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 1, 1, 0, 60, 0), None);
+        assert_eq!(unix_seconds_from_utc(2024, 1, 1, 0, 0, 60), None);
+        assert_eq!(unix_seconds_from_utc(1969, 12, 31, 23, 59, 59), None);
     }
 }
