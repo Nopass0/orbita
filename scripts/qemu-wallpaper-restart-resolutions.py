@@ -84,8 +84,9 @@ def boot(args, disk, esp, name, resolution, change):
         # A smaller video aperture makes Full HD unavailable to GOP; changing
         # only its preferred mode would not override Orbita's boot ranking.
         qemu.extend(("-vga", "none", "-device", "VGA,vgamem_mb=2"))
-    with (run / "qemu.log").open("wb") as errors:
-        proc = subprocess.Popen(qemu, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+    with (run / "qemu.log").open("wb") as errors, subprocess.Popen(
+        qemu, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+    ) as proc:
         try:
             qmp = Qmp(proc.stdout, proc.stdin)
             PHOTO["wait_ready"](serial, "software", 80)
