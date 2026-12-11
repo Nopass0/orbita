@@ -289,6 +289,11 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Returns the committed background preset, not a pending settings request.
+    pub fn committed_wallpaper(&self) -> Wallpaper {
+        self.bitmap_wallpaper.committed()
+    }
+
     /// Consume the exact selection captured by an explicit Save menu action.
     /// Ordinary selection changes and the keyboard shortcut do not queue it.
     pub fn take_installed_preference(&mut self)
@@ -978,15 +983,10 @@ impl Desktop {
                 format!("language: {}", settings.language.key())
             }
             "wallpaper" => {
-                settings.wallpaper = match arg {
-                    "alpine" => Wallpaper::Alpine,
-                    "rainforest" => Wallpaper::Rainforest,
-                    "rice-terraces" => Wallpaper::RiceTerraces,
-                    "pixel-castle" => Wallpaper::PixelCastle,
-                    "cloud-castle" => Wallpaper::CloudCastle,
-                    _ => Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
-                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len())),
-                };
+                settings.wallpaper = Wallpaper::from_key(arg).unwrap_or_else(|| {
+                    Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
+                        (settings.wallpaper.index() + 1) % Wallpaper::ALL.len()))
+                });
                 format!("обои: {}", settings.wallpaper.title())
             }
             "accent" => {
