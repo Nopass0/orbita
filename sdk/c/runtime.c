@@ -205,6 +205,27 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Create a directory (with parents). Returns zero or a negative status. */
+int64_t orb_std_mkdir(const void *path, size_t len) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(42, (uintptr_t)path, len, 0, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Rename a path, replacing an existing destination. */
+int64_t orb_std_rename(const void *old_path, size_t old_len,
+                       const void *new_path, size_t new_len) {
+    if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(43, (uintptr_t)old_path, old_len,
+                                             (uintptr_t)new_path, new_len);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;

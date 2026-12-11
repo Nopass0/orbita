@@ -607,7 +607,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -683,6 +683,32 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
                     0
                 }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_MKDIR => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.create_dir_all(path) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_RENAME => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: both paths are checked while the guest is stopped.
+            let (Some(old), Some(new)) = (unsafe { user_text(req.a1, req.a2) },
+                unsafe { user_text(req.a3, req.a4) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.rename_path(old, new) {
+                Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
         }

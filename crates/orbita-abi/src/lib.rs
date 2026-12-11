@@ -218,6 +218,12 @@ pub mod nr {
     /// Path metadata: `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`]
     /// ptr, `a4` = its byte size. Returns zero or a negated status.
     pub const FS_STAT: u64 = 41;
+    /// Create a directory and missing parents: `a1`/`a2` = path ptr/len,
+    /// `a3`/`a4` reserved zero. Returns zero or a negated status.
+    pub const FS_MKDIR: u64 = 42;
+    /// Rename `a1`/`a2` to `a3`/`a4` (both UTF-8 path ptr/len). Returns zero
+    /// or a negated status; an existing destination is replaced.
+    pub const FS_RENAME: u64 = 43;
     /// Exact capability response; absent on Live USB.
     pub const FS_FD_APPEND_CREATE_V1: u64 = 0x4f52_4246_4300_0001;
     /// Exact feature response for read-only session-local descriptors.

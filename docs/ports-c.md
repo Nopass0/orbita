@@ -915,6 +915,11 @@ ISO C. Он возвращает тип и размер без открытия 
 `-ORB_FS_UNSUPPORTED`. Нулевой путь или выходной указатель отклоняется с
 `-ORB_FS_INVALID_ARGUMENT`. Время, права и владение не возвращаются.
 
+`orb_std_mkdir(path, len)` создаёт каталог вместе с отсутствующими
+родителями (ABI `FS_MKDIR`), а `orb_std_rename(old, old_len, new, new_len)`
+переименовывает путь (`FS_RENAME`). Оба возвращают 0 или отрицательный
+`orb_fs_status`; старый выпуск ядра даёт `-ORB_FS_UNSUPPORTED`.
+
 ### Ввод по формату `scanf`
 
 `sscanf`/`vsscanf` разбирают строку, `fscanf`/`vfscanf` читают поток,

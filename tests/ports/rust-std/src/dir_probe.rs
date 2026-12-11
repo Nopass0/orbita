@@ -60,6 +60,21 @@ pub(crate) fn verify() -> io::Result<()> {
     assert_eq!(fs::read_dir("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(fs::read_dir(copied).is_err());
     assert!(Path::new("/missing-std-fixture").canonicalize().is_err());
+
+    let tree = "/home/dir-probe-tree";
+    fs::create_dir(tree)?;
+    assert!(fs::metadata(tree)?.is_dir());
+    assert_eq!(fs::create_dir(tree).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    fs::write("/home/dir-probe-tree/child.txt", b"nested")?;
+    assert_eq!(fs::read_dir(tree)?.count(), 1);
+    fs::rename("/home/dir-probe-tree/child.txt", "/home/dir-probe-renamed.txt")?;
+    assert!(!fs::exists("/home/dir-probe-tree/child.txt")?);
+    assert_eq!(fs::read("/home/dir-probe-renamed.txt")?, b"nested".as_slice());
+    fs::remove_dir(tree)?;
+    assert!(!fs::exists(tree)?);
+    assert!(fs::remove_dir(tree).is_err());
+    fs::remove_file("/home/dir-probe-renamed.txt")?;
+
     fs::remove_file(second)?;
     fs::remove_file(copied)?;
     println!("upstream std: directory listing, metadata, copy and removal passed");
