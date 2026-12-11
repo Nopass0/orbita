@@ -1,4 +1,4 @@
-//! Bounded RGB8 pixel decoding for the SDK image proof, independent of shell.
+//! Bounded RGB8 and RGBA8 decoding for the SDK image proof.
 
 use std::io::Cursor;
 
@@ -10,22 +10,41 @@ pub(super) const MAX_INPUT: usize = 1024 * 1024;
 const MAX_PIXELS: u64 = 1024 * 1024;
 const DECODER_BUDGET: usize = 4 * 1024 * 1024;
 
-/// Decode a static non-interlaced RGB8 PNG into tightly packed RGB triplets.
+/// Layout of the decoded byte buffer. RGBA alpha is straight, not premultiplied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PixelLayout {
+    Rgb,
+    Rgba,
+}
+
+/// Width, height and exact tightly packed samples.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct ImagePixels {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) layout: PixelLayout,
+    pub(super) samples: Vec<u8>,
+}
+
+/// Decode a static non-interlaced RGB8 or RGBA8 PNG into tightly packed samples.
 ///
 /// The accepted input length and the output pixel count are bounded separately.
 /// Embedded text and color profiles are not decoded; no color conversion or
 /// rendering is performed. The decoder's internal budget is best-effort.
-pub(super) fn decode_rgb8(encoded: &[u8], max_pixels: u64) -> Result<Vec<u8>, &'static str> {
+pub(super) fn decode(encoded: &[u8], max_pixels: u64) -> Result<ImagePixels, &'static str> {
     if encoded.len() > MAX_INPUT {
         return Err("PNG input too large");
     }
     let header = read_ihdr(&mut &encoded[..], MAX_PIXELS.min(max_pixels))
         .map_err(|_| "invalid or oversized PNG header")?;
-    if (header.depth, header.color, header.interlaced) != (8, 2, false) {
-        return Err("unsupported PNG encoding");
-    }
+    let (layout, expected_color, channels) = match (header.depth, header.color, header.interlaced) {
+        (8, 2, false) => (PixelLayout::Rgb, ColorType::Rgb, 3),
+        (8, 6, false) => (PixelLayout::Rgba, ColorType::Rgba, 4),
+        _ => return Err("unsupported PNG encoding"),
+    };
 
-    let expected = (u64::from(header.width) * u64::from(header.height) * 3) as usize;
+    // read_ihdr has already limited the area to MAX_PIXELS.
+    let expected = (u64::from(header.width) * u64::from(header.height) * channels) as usize;
     let mut decoder = Decoder::new_with_limits(
         Cursor::new(encoded),
         Limits {
@@ -37,6 +56,9 @@ pub(super) fn decode_rgb8(encoded: &[u8], max_pixels: u64) -> Result<Vec<u8>, &'
     let mut reader = decoder.read_info().map_err(|_| "invalid PNG data")?;
     if reader.info().animation_control.is_some() {
         return Err("animated PNG unsupported");
+    }
+    if reader.info().trns.is_some() {
+        return Err("PNG transparency key unsupported");
     }
     if reader.output_buffer_size() != Some(expected) {
         return Err("unexpected PNG output length");
@@ -59,14 +81,16 @@ pub(super) fn decode_rgb8(encoded: &[u8], max_pixels: u64) -> Result<Vec<u8>, &'
     ) != (
         header.width,
         header.height,
-        ColorType::Rgb,
+        expected_color,
         BitDepth::Eight,
         expected,
     ) {
         return Err("unexpected PNG output layout");
     }
     reader.finish().map_err(|_| "incomplete PNG")?;
-    Ok(pixels)
+    Ok(ImagePixels {
+        width: header.width, height: header.height, layout, samples: pixels,
+    })
 }
 
 #[cfg(test)]
@@ -76,17 +100,20 @@ mod tests {
     #[test]
     fn returns_exact_pixels_at_the_budget() {
         assert_eq!(
-            decode_rgb8(crate::SMALL_PNG, 6),
-            Ok([0x43, 0x80, 0xff].repeat(6))
+            decode(crate::SMALL_PNG, 6),
+            Ok(ImagePixels {
+                width: 3, height: 2, layout: PixelLayout::Rgb,
+                samples: [0x43, 0x80, 0xff].repeat(6),
+            })
         );
-        assert!(decode_rgb8(crate::SMALL_PNG, 5).is_err());
+        assert!(decode(crate::SMALL_PNG, 5).is_err());
     }
 
     #[test]
     fn rejects_a_truncated_file_or_input_above_the_byte_limit() {
-        assert!(decode_rgb8(&crate::SMALL_PNG[..47], 6).is_err());
+        assert!(decode(&crate::SMALL_PNG[..47], 6).is_err());
         assert_eq!(
-            decode_rgb8(&vec![0; MAX_INPUT + 1], 6),
+            decode(&vec![0; MAX_INPUT + 1], 6),
             Err("PNG input too large")
         );
     }
@@ -107,12 +134,21 @@ mod tests {
         };
         let row = [1, 9, 180, 55, 2, 90];
         assert_eq!(
-            decode_rgb8(&make(ColorType::Rgb, &row), 2),
-            Ok(row.to_vec())
+            decode(&make(ColorType::Rgb, &row), 2),
+            Ok(ImagePixels { width: 2, height: 1, layout: PixelLayout::Rgb, samples: row.to_vec() })
         );
         assert_eq!(
-            decode_rgb8(&make(ColorType::Grayscale, &[3, 7]), 2),
+            decode(&make(ColorType::Grayscale, &[3, 7]), 2),
             Err("unsupported PNG encoding")
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preserves_opaque_translucent_and_transparent_straight_alpha() {
+    let out = decode(crate::SMALL_RGBA_PNG, 4).unwrap();
+    assert_eq!((out.width, out.height, out.layout), (2, 2, PixelLayout::Rgba));
+    assert_eq!(out.samples, crate::RGBA_SAMPLES);
+    assert!(decode(crate::SMALL_RGBA_PNG, 3).is_err());
 }

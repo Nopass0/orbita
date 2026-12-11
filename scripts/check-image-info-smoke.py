@@ -5,6 +5,7 @@ from pathlib import Path
 
 RING3 = "ring3: fault-kill ok=true"
 MARKERS = (
+    "[app] orbita image probe: straight RGBA bytes matched (16 bytes)",
     "[app] orbita image probe: RGB bytes matched (18 bytes)",
     "[app] orbita image probe: 3x2 RGB8, bounded header and unchanged source",
     "autorun3 image-info-probe exit=0 ring3",
@@ -36,4 +37,4 @@ if __name__ == "__main__":
         verify(args.serial.read_text(errors="replace"))
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
-    print("Native PNG metadata and exact RGB pixels verified in Orbita ring 3")
+    print("Native PNG metadata and exact RGB/RGBA pixels verified in Orbita ring 3")
