@@ -6,6 +6,7 @@ use crate::{controls::{Effect, Input, InputError, route}, session::Session, view
 #[derive(Clone, Copy)]
 struct Presented {
     revision: u64,
+    generation: u64,
     width: u16,
     height: u16,
 }
@@ -14,8 +15,8 @@ struct Presented {
 ///
 /// The future SDK must verify process, window and focus before handing the
 /// event to this controller. The revision is local to one session and does
-/// not authenticate anything. Invalidate the view after other input, on
-/// focus loss or while resizing.
+/// not authenticate anything. Model edits revoke outstanding frame input
+/// automatically. Invalidate on focus loss or while resizing.
 #[derive(Default)]
 pub struct ClientInput {
     latest: u64,
@@ -41,7 +42,9 @@ impl ClientInput {
             return false;
         }
         self.latest = revision;
-        self.presented = View::new(session, width, height).map(|_| Presented { revision, width, height });
+        self.presented = session.presentation_generation()
+            .and_then(|generation| View::new(session, width, height)
+                .map(|_| Presented { revision, generation, width, height }));
         self.presented.is_some()
     }
 
@@ -51,8 +54,8 @@ impl ClientInput {
     }
 
     /// Resolve a trusted client-space point `(x, y)` in a presented revision.
-    /// A stale revision, disabled control or gap returns `Ok(None)` and
-    /// leaves the session untouched. A hit consumes its revision before
+    /// A stale frame revision, changed model, disabled control or gap returns
+    /// `Ok(None)` and leaves the session untouched. A hit consumes its revision before
     /// dispatch and returns the registered action's effect or error.
     pub fn activate(
         &mut self,
@@ -64,6 +67,10 @@ impl ClientInput {
         let Some(frame) = self.presented.filter(|f| f.revision == revision) else {
             return Ok(None);
         };
+        if session.presentation_generation() != Some(frame.generation) {
+            self.invalidate();
+            return Ok(None);
+        }
         let Some(id) = View::new(session, frame.width, frame.height).and_then(|view| view.hit(x, y)) else {
             return Ok(None);
         };
@@ -111,6 +118,22 @@ mod tests {
         assert!(!input.present(&session, 3, 176, 246));
         assert_eq!(input.activate(&mut session, 3, x, y), Ok(None));
         assert_eq!(session.expression(), "");
+    }
+
+    #[test]
+    fn external_edit_cannot_activate_a_control_from_the_old_view() {
+        let mut session = Session::default();
+        let mut input = ClientInput::default();
+        let (x, y) = point(&session, 176, "calculator.copy");
+        assert!(input.present(&session, 1, 176, 246));
+        assert_eq!(session.apply(crate::session::Action::Text("7")), crate::session::Outcome::None);
+        assert_eq!(input.activate(&mut session, 1, x, y), Ok(None));
+        assert_eq!(session.expression(), "7");
+        assert!(input.present(&session, 2, 176, 246));
+        let Ok(Some(Effect::Copy(bytes))) = input.activate(&mut session, 2, x, y) else {
+            panic!("copy on the updated frame should succeed");
+        };
+        assert_eq!(bytes.as_bytes(), b"7");
     }
 
     #[test]

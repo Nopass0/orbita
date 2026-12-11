@@ -67,9 +67,18 @@ pub struct Session {
     history: History,
     formatted: String,
     input_error: Option<EditError>,
+    presentation_generation: u64,
 }
 
 impl Session {
+    /// Returns the monotonic model generation, or `None` after exhaustion.
+    ///
+    /// Callers may accept view input only for an available matching generation.
+    /// Exhaustion never re-enables a stale view; other session actions still work.
+    pub(crate) fn presentation_generation(&self) -> Option<u64> {
+        (self.presentation_generation != u64::MAX).then_some(self.presentation_generation)
+    }
+
     /// Borrows the current expression, which is limited to 128 ASCII bytes.
     pub fn expression(&self) -> &str {
         self.editor.expression()
@@ -100,7 +109,9 @@ impl Session {
     /// Applies one `action` and returns an optional external copy request.
     ///
     /// A rejected edit does not advance history or mutate the expression.
-    /// The result of copying is borrowed from this session, not a host service.
+    /// Any non-copy action invalidates an older model presentation, including
+    /// rejected edits that may change the visible error. Copy only borrows
+    /// bytes from this session and does not access a host service.
     ///
     /// ```
     /// use calculator::session::{Action, Outcome, Session};
@@ -110,6 +121,9 @@ impl Session {
     /// assert_eq!(calc.apply(Action::Copy), Outcome::Copy("0.3"));
     /// ```
     pub fn apply(&mut self, action: Action<'_>) -> Outcome<'_> {
+        if !matches!(action, Action::Copy) {
+            self.presentation_generation = self.presentation_generation.saturating_add(1);
+        }
         match action {
             Action::Text(text) => self.append(text),
             Action::Paste(text) if text.len() <= PASTE_LIMIT => self.append(text.trim_matches(' ')),
