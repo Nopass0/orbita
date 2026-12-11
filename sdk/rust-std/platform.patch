@@ -99,7 +99,7 @@ new file mode 100644
 index 0000000..185efba
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,127 @@
 +// The shared unsupported operations report Unsupported for features outside the
 +// descriptor ABI (e.g. permissions). File and OpenOptions below own real tokens.
 +pub use super::unsupported::*;
@@ -112,6 +112,7 @@ index 0000000..185efba
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_append(path: *const u8, len: usize) -> i64;
++    fn orb_fd_append_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_write(token: u64, data: *const u8, len: usize) -> i64;
 +    fn orb_fd_write_position(token: u64) -> i64;
 +    fn orb_fd_read(token: u64, buf: *mut u8, len: usize) -> i64;
@@ -168,6 +169,8 @@ index 0000000..185efba
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
++            (false, _, true, true, false, false) =>
++                unsafe { orb_fd_append_create(name.as_ptr(), name.len()) },
 +            (false, false, false, false, false, false) =>
 +                return Err(io::ErrorKind::InvalidInput.into()),
 +            _ => return unsupported(),
