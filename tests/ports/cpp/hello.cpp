@@ -32,6 +32,7 @@
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
 #include "../math-transcendental-probe.h"
+#include "../math-long-double-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
@@ -197,6 +198,9 @@ extern "C" int orb_app_main(void) {
     static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
+    static const char math_long_double_ok[] = "cpp-sdk math long double: x87 extended rounding and functions";
+    if (!math_long_double_probe()
+        || orb_stdout_ascii(math_long_double_ok, sizeof math_long_double_ok - 1) != 0) return 127;
     static const char scanf_ok[] = "cpp-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
     static const char wchar_io_ok[] = "cpp-sdk wchar io: byte streams, pushback and EOF";

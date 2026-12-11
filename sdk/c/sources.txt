@@ -19,6 +19,7 @@ time_format.c
 int_arithmetic.c
 math.c
 math_transcendental.c
+math_long_double.c
 heap.c
 stdio_read.c
 stdio_format.c

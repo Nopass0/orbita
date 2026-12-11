@@ -107,6 +107,34 @@ float coshf(float value);
 double tanh(double value);
 float tanhf(float value);
 
+/* long double variants. The ELF target uses the x87 80-bit format; the
+ * rounding helpers fall back to double precision when the host represents
+ * long double as double. Same domains and error reporting as the double
+ * versions; transcendental results come from the x87 extended instructions. */
+long double fabsl(long double value);
+long double floorl(long double value);
+long double ceill(long double value);
+long double truncl(long double value);
+long double roundl(long double value);
+long double sqrtl(long double value);
+long double fmodl(long double numerator, long double denominator);
+long double expl(long double value);
+long double exp2l(long double value);
+long double logl(long double value);
+long double log2l(long double value);
+long double log10l(long double value);
+long double powl(long double base, long double power);
+long double sinl(long double value);
+long double cosl(long double value);
+long double tanl(long double value);
+long double atanl(long double value);
+long double atan2l(long double y, long double x);
+long double asinl(long double value);
+long double acosl(long double value);
+long double sinhl(long double value);
+long double coshl(long double value);
+long double tanhl(long double value);
+
 #ifdef __cplusplus
 }
 #endif
