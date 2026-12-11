@@ -47,6 +47,10 @@ grep -aFq 'Orbita OS: live USB (RAM-only; storage drivers disabled, changes are 
 [[ $(grep -acF '  pci xhci ' "$out/serial.log" || true) == 1 ]] || result=1
 grep -aEq 'pci xhci [0-9a-f:]+\.[0-7] 1b36:000d mmio64 BAR0=0x[1-9a-f][0-9a-f]* \(inventory only\)' "$out/serial.log" || result=1
 [[ $(grep -acF 'class=usb-controller (0c:03)' "$out/serial.log" || true) == 2 ]] || result=1
+if grep -aEi 'xhci (firmware probe|page-root audit|PAT entry audit|MTRR default audit):' "$out/serial.log"; then
+  echo "Live USB must keep xHCI extended diagnostics disabled" >&2
+  result=1
+fi
 if grep -aEi 'driver ahci-storage bound|orbitafs medium=|vfs sync wrote|Orbita OS panic|PANIC:|Exception Type' "$out/serial.log"; then
   echo "Unexpected physical storage access or crash" >&2
   result=1
