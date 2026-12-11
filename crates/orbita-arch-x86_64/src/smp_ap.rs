@@ -30,7 +30,7 @@ const SIPI_VECTOR: u32 = (TRAMPOLINE_PHYS >> 12) as u32;
 /// `TRAMPOLINE_PHYS` and patched at their recorded positions — no
 /// hand-maintained offsets, so edits to the code cannot desync patches.
 #[rustfmt::skip]
-fn build_trampoline(cr3: u64, stack_top: u64, entry: u64) -> alloc::vec::Vec<u8> {
+fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::vec::Vec<u8> {
     let base = TRAMPOLINE_PHYS;
     let mut t: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
     // marker: writes one char to COM1 so boot logs reveal AP progress.
@@ -75,7 +75,7 @@ fn build_trampoline(cr3: u64, stack_top: u64, entry: u64) -> alloc::vec::Vec<u8>
         0xA1, 0, 0, 0, 0,                       // mov eax, [cr3 slot] (patched)
         0x0F, 0x22, 0xD8,                       // mov cr3, eax
         0x0F, 0x20, 0xE0,                       // mov eax, cr4
-        0x0D, 0x20, 0x00, 0x00, 0x00,           // or eax, 0x20 (PAE)
+        0x0D, 0x00, 0x00, 0x00, 0x00,           // or eax, cr4 (patched: PAE + SSE + PGE)
         0x0F, 0x22, 0xE0,                       // mov cr4, eax
         0xB9, 0x80, 0x00, 0x00, 0xC0,           // mov ecx, 0xC0000080
         0x0F, 0x32,                             // rdmsr
@@ -134,6 +134,7 @@ fn build_trampoline(cr3: u64, stack_top: u64, entry: u64) -> alloc::vec::Vec<u8>
     put32(&mut t, ljmp16_target, pm as u32);
     put32(&mut t, ljmp32_target, lm as u32);
     put32(&mut t, cr3_disp, (base + cr3_off) as u32);
+    put32(&mut t, cr3_disp + 11, cr4 as u32);
     t[stack_imm..stack_imm + 8].copy_from_slice(&stack_top.to_le_bytes());
     t[entry_imm..entry_imm + 8].copy_from_slice(&entry.to_le_bytes());
     t
@@ -256,7 +257,9 @@ pub fn bring_up_aps(expected: u32, lapic_base: u64) -> u32 {
         }
 
         let cr3: u64;
+        let cr4: u64;
         core::arch::asm!("mov {}, cr3", out(reg) cr3);
+        core::arch::asm!("mov {}, cr4", out(reg) cr4);
 
         // One stack per AP; the trampoline stack slot is patched before each
         // SIPI so cores never share a stack.
@@ -285,7 +288,7 @@ pub fn bring_up_aps(expected: u32, lapic_base: u64) -> u32 {
         let sipi = 0x4600 | (SIPI_VECTOR & 0xFF);
         for (index, stack_top) in stack_tops.iter().enumerate() {
             let ap = (index + 1) as u32;
-            let image = build_trampoline(cr3, *stack_top, ap_entry as *const () as usize as u64);
+            let image = build_trampoline(cr3, cr4, *stack_top, ap_entry as *const () as usize as u64);
             core::ptr::copy_nonoverlapping(
                 image.as_ptr(),
                 TRAMPOLINE_PHYS as *mut u8,
@@ -368,7 +371,7 @@ mod tests {
 
     #[test]
     fn trampoline_patches_far_jump_targets_not_selectors() {
-        let image = build_trampoline(0x1000, 0x2000, 0x3000);
+        let image = build_trampoline(0x1000, 0x668, 0x2000, 0x3000);
         let mut found = 0;
         let mut index = 0;
         while index + 7 <= image.len() {
@@ -388,7 +391,7 @@ mod tests {
 
     #[test]
     fn trampoline_gdt_orders_32_bit_then_64_bit_code() {
-        let image = build_trampoline(0x1000, 0x2000, 0x3000);
+        let image = build_trampoline(0x1000, 0x668, 0x2000, 0x3000);
         // The GDT follows the code and starts on a 16-byte boundary with a
         // null descriptor; the next two descriptors are the 32- and 64-bit
         // code segments (L bit is bit 5 of the high flags byte).
@@ -409,9 +412,11 @@ mod tests {
 
     #[test]
     fn trampoline_patches_the_cr3_slot_not_the_data_selector() {
-        let image = build_trampoline(0x1234_5000, 0x2000, 0x3000);
+        let image = build_trampoline(0x1234_5000, 0x668, 0x2000, 0x3000);
         // The data selector immediate must stay 0x18.
         assert!(image.windows(5).any(|window| window == [0xB8, 0x18, 0x00, 0x00, 0x00]));
+        // CR4 carries the BSP's SSE/PGE/PAE bits, not just PAE.
+        assert!(image.windows(5).any(|window| window == [0x0D, 0x68, 0x06, 0x00, 0x00]));
         // The `A1 disp32` operand points at the 8-byte CR3 slot.
         let mut found = false;
         for index in 0..image.len() - 5 {
