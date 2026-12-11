@@ -1,4 +1,4 @@
-//! Guest verification of the single-threaded std synchronization fallbacks.
+//! Guest verification of the standard library synchronization primitives.
 use std::sync::{Arc, Condvar, Mutex, Once, RwLock};
 
 /// Verify Mutex, Once, RwLock and the non-blocking Condvar operations.

@@ -235,6 +235,8 @@ jobs:
           check "calculator editor smoke: append, backspace, submit and clear ok"
           check "paging: cr3 switched"
           check "paging: hi-half alias ok"
+          check "smp AP bring-up started_cpus=4 firmware_aps=3"
+          check "smp parallel self-test workers=3 completed=2 foreign_cpus=2 checksum_ok=true"
           check "gdt installed"
           check "ring3: user address space ready"
           check "ring3: roundtrip ok=true"

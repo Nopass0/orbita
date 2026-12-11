@@ -151,6 +151,16 @@ int orb_main(const void *unused_legacy_table) {
 }
 
 /* Entry points used by the native Rust standard library platform layer. */
+/* Timer upcalls are delivered only when the interrupted user RIP lies in
+ * the range registered by this process. Older kernels leave scheduling cooperative. */
+int orb_std_set_quantum(uintptr_t begin, uintptr_t end, uintptr_t handler) {
+    return (int)orb_call(45, begin, end, handler, 0);
+}
+
+uintptr_t orb_std_interrupted_pc(void) {
+    return orb_call(46, 0, 0, 0, 0);
+}
+
 int64_t orb_std_write(const void *bytes, size_t len) {
     if (len == 0) return 0;
     return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
