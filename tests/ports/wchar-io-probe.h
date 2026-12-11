@@ -29,7 +29,7 @@ static int wchar_io_probe(void) {
     fclose(file);
     file = fopen(path, "w");
     if (!file) return 0;
-    if (fputwc(L'x', file) == WEOF || fputws(L"yz\n", file) == WEOF) {
+    if (fputwc(L'x', file) == WEOF || fputws(L"yz\n", file) < 0) {
         fclose(file);
         return 0;
     }
