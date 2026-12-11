@@ -69,6 +69,44 @@ float fminf(float left, float right);
 double fmax(double left, double right);
 float fmaxf(float left, float right);
 
+/* Transcendental core in double-double arithmetic. Results are within a
+ * few ulp of the correctly rounded value (the host test reports the bound);
+ * domains follow ISO C and set errno (EDOM/ERANGE) where C permits it.
+ * Trigonometric reduction is bounded to |x| <= 2^30; larger finite inputs
+ * return NAN with EDOM. float variants round the double result once. */
+double exp(double value);
+float expf(float value);
+double exp2(double value);
+float exp2f(float value);
+double log(double value);
+float logf(float value);
+double log2(double value);
+float log2f(float value);
+double log10(double value);
+float log10f(float value);
+double pow(double base, double power);
+float powf(float base, float power);
+double sin(double value);
+float sinf(float value);
+double cos(double value);
+float cosf(float value);
+double tan(double value);
+float tanf(float value);
+double atan(double value);
+float atanf(float value);
+double atan2(double y, double x);
+float atan2f(float y, float x);
+double asin(double value);
+float asinf(float value);
+double acos(double value);
+float acosf(float value);
+double sinh(double value);
+float sinhf(float value);
+double cosh(double value);
+float coshf(float value);
+double tanh(double value);
+float tanhf(float value);
+
 #ifdef __cplusplus
 }
 #endif

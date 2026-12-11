@@ -60,6 +60,8 @@ jobs:
         run: bash scripts/check-c-sdk-string.sh
       - name: Compare SDK math core with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math.sh
+      - name: Bound SDK transcendental functions against host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
       - name: Compare SDK scanf subset with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-scanf.sh
       - name: Compare SDK floating conversions with host reference
