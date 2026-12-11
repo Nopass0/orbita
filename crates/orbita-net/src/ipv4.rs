@@ -142,9 +142,12 @@ impl Ipv4Header {
         Some(LEN)
     }
 
-    /// Payload slice following this header inside `data`.
+    /// Payload slice following this header, bounded by the declared total
+    /// length (Ethernet padding is not part of the IPv4 datagram).
     pub fn payload<'a>(&self, data: &'a [u8]) -> &'a [u8] {
-        &data[self.header_len.min(data.len())..]
+        let start = self.header_len.min(data.len());
+        let end = (self.total_length as usize).min(data.len()).max(start);
+        &data[start..end]
     }
 }
 
@@ -208,6 +211,22 @@ mod tests {
         assert_eq!(header.protocol, protocol::UDP);
         assert_eq!(header.total_length, 120);
         assert_eq!(header.ttl, 64);
+        // Ethernet padding past the declared datagram is not payload.
+        let mut short = [0u8; 20];
+        Ipv4Header::build(
+            Ipv4Address::new([10, 0, 2, 2]),
+            Ipv4Address::new([10, 0, 2, 15]),
+            protocol::TCP,
+            4,
+            7,
+            64,
+            &mut short,
+        )
+        .unwrap();
+        let mut padded = [0u8; 26];
+        padded[..20].copy_from_slice(&short);
+        let padded_header = Ipv4Header::parse(&padded[..20]).unwrap();
+        assert_eq!(padded_header.payload(&padded).len(), 4);
     }
 
     #[test]

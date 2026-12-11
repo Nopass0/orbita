@@ -505,6 +505,23 @@ static NET_STACK: core::sync::atomic::AtomicPtr<orbita_net::NetworkStack> =
 pub(crate) static TCP_SERVICE: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(ptr::null_mut());
 
+/// Transmits one Ethernet frame from the syscall context. Registered by
+/// kernel_main with access to the live NIC; empty until then.
+static NET_TRANSMIT: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+pub(crate) fn install_net_transmit(send: fn(&[u8])) {
+    NET_TRANSMIT.store(send as *mut (), Ordering::Relaxed);
+}
+
+/// Polls received frames into the stack from the syscall context.
+static NET_POLL: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+pub(crate) fn install_net_poll(poll: fn(&mut orbita_net::NetworkStack)) {
+    NET_POLL.store(poll as *mut (), Ordering::Relaxed);
+}
+
 /// Installs the network stack for socket syscalls (boot init).
 pub(crate) fn install_net_stack(stack: &mut orbita_net::NetworkStack) {
     NET_STACK.store(stack as *mut _ as *mut _, Ordering::Relaxed);
@@ -523,6 +540,14 @@ fn net_stack() -> Option<&'static mut orbita_net::NetworkStack> {
 /// listener service (accept/echo), so application socket calls observe
 /// forward progress.
 fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
+    // Pull in NIC frames first: ARP replies unblock held TCP segments.
+    let poll = NET_POLL.load(Ordering::Relaxed);
+    if !poll.is_null() {
+        let poll: fn(&mut orbita_net::NetworkStack) =
+            // SAFETY: installed as a fn pointer by kernel_main.
+            unsafe { core::mem::transmute(poll) };
+        poll(stack);
+    }
     stack.tcp_pump();
     let service = TCP_SERVICE.load(Ordering::Relaxed);
     if !service.is_null() {
@@ -530,6 +555,17 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
             // SAFETY: installed as a fn pointer by kernel_main.
             unsafe { core::mem::transmute(service) };
         service(stack);
+    }
+    // The application runs synchronously inside the syscall, so the desktop
+    // loop cannot drain the transmit queue for it.
+    let transmit = NET_TRANSMIT.load(Ordering::Relaxed);
+    if !transmit.is_null() {
+        let transmit: fn(&[u8]) =
+            // SAFETY: installed as a fn pointer by kernel_main.
+            unsafe { core::mem::transmute(transmit) };
+        while let Some(frame) = stack.take_tx_frame() {
+            transmit(&frame);
+        }
     }
 }
 
@@ -927,7 +963,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {
             let Some(stack) = net_stack() else {
-                return AbiStatus::Unsupported as i64 as u64;
+                return (-(AbiStatus::Unsupported as i64)) as u64;
             };
             let ip = orbita_net::Ipv4Address::new([
                 (req.a1 >> 24) as u8,
@@ -949,7 +985,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     }
                     id as u64
                 }
-                None => AbiStatus::IoError as i64 as u64,
+                None => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
         op::SOCKET_SEND => {
@@ -962,9 +998,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-            let ok = stack.tcp_send(req.a1 as usize, data);
+            let sent = stack.tcp_send(req.a1 as usize, data);
             tcp_progress(stack);
-            (ok as u8).max(0) as u64
+            if sent { len as u64 } else { 0 }
         }
         op::SOCKET_RECV => {
             let Some(stack) = net_stack() else {

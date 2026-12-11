@@ -250,6 +250,7 @@ pub mod nr {
     /// `ret` = socket id, or negative status.
     pub const SOCKET_CONNECT: u64 = 20;
     /// Send on a socket: `a1` = id, `a2` = data ptr, `a3` = len (≤512).
+    /// `ret` = accepted byte count, or zero when the stack rejects it.
     pub const SOCKET_SEND: u64 = 21;
     /// Receive from a socket (snapshot): `a1` = id, `a2` = buf, `a3` = cap.
     /// `ret` = length (0 = nothing yet), negative when closed.
