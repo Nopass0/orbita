@@ -32,6 +32,7 @@
 #include "../heap-requests-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
+#include "../math-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -187,6 +188,9 @@ int orb_app_main(void) {
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+
+    static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
+    if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
 
     static const char intmax_ok[] = "c-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
