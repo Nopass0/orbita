@@ -602,6 +602,22 @@ pub(crate) fn run(
     let mut persisted_appearance = crate::appearance::current().appearance;
     desktop.settings.set_appearance(persisted_appearance);
 
+    use orbita_ui::shell::wallpaper::preference as wallpaper_preference;
+    let mut persisted_wallpaper = None;
+    if !cfg!(feature = "live-usb") {
+        // Like keyboard restore below, before any other disk use by the desktop.
+        if let Some((diskfs, disk, _)) = unsafe { (*k.disk).as_mut() } {
+            if let Some(wallpaper) = diskfs
+                .read_file_limited(disk, crate::disk::WALLPAPER_PATH, wallpaper_preference::RECORD_BYTES)
+                .and_then(|bytes| wallpaper_preference::decode(&bytes))
+            {
+                // Keep this a request: the renderer still verifies the bundled image.
+                desktop.settings.wallpaper = wallpaper;
+            }
+        }
+    }
+
+
     // SAFETY: no other user of KernelRefs holds a reference to the disk
     // during desktop setup. Live boots have no persistent storage.
     let restored_layout = if cfg!(feature = "live-usb") {
@@ -869,6 +885,11 @@ pub(crate) fn run(
             }
         };
         let t2 = now();
+        let committed_wallpaper = desktop.committed_wallpaper();
+        // The actual first composed preset is the baseline, not a reason to
+        // rewrite a missing or malformed record on boot.
+        persisted_wallpaper.get_or_insert(committed_wallpaper);
+
         cpu_ms = ((t1 - t0) * 1000.0) as f32;
         gpu_ms = ((t2 - t1) * 1000.0) as f32;
         frames_in_window += u32::from(updated);
@@ -896,6 +917,17 @@ pub(crate) fn run(
             }
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
+                    if !cfg!(feature = "live-usb")
+                        && persisted_wallpaper != Some(committed_wallpaper)
+                        && diskfs.write_file(
+                            disk,
+                            crate::disk::WALLPAPER_PATH,
+                            &wallpaper_preference::encode(committed_wallpaper),
+                        )
+                    {
+                        persisted_wallpaper = Some(committed_wallpaper);
+                        println!("Orbita OS: wallpaper saved={}", committed_wallpaper.key());
+                    }
                     let value = desktop.settings.appearance();
                     if value != persisted_appearance
                         && diskfs.write_file(disk, crate::appearance::PATH, &crate::appearance::persist(value))
