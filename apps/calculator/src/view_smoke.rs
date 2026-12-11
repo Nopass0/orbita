@@ -2,7 +2,7 @@
 
 use calculator::{
     client_input::ClientInput,
-    controls::Effect,
+    controls::{Effect, Input, route},
     session::{Display, Session},
     view::View,
 };
@@ -65,5 +65,21 @@ pub(super) fn check() -> bool {
     let Some(Effect::Copy(payload)) = press(&mut input, &mut state, 21, 176, "calculator.copy") else {
         return false;
     };
-    payload.as_bytes() == b"0.3"
+    if payload.as_bytes() != b"0.3" || !input.present(&state, 22, 336, 246) {
+        return false;
+    }
+    if route(&mut state, Input::Control("calculator.clear")) != Ok(Effect::None)
+        || route(&mut state, Input::Text(b"7")) != Ok(Effect::None)
+        || input.activate(&mut state, 22, copy.x, copy.y) != Ok(None)
+    {
+        return false;
+    }
+    let Some(Effect::Copy(payload)) = press(&mut input, &mut state, 23, 336, "calculator.copy") else {
+        return false;
+    };
+    if payload.as_bytes() != b"7" {
+        return false;
+    }
+    println!("calculator view smoke: stale model frame rejected before copy");
+    true
 }
