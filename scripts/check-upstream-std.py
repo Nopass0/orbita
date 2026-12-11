@@ -24,6 +24,7 @@ def verify(log):
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
         "upstream std: SystemTime from RTC and Instant passed",
+        "upstream std: SHA-256 exact vectors and streaming chunks passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
