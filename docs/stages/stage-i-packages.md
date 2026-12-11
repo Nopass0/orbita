@@ -477,3 +477,18 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo` с QEMU user networking и echo-сервером на хосте:
   `TcpStream connect, write, read and shutdown passed`,
   `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
+
+- `<stdatomic.h>` реализован через встроенные операции компилятора
+  (`__c11_atomic_*` в clang, `__atomic_*` в GCC): все стандартные
+  `atomic_*`-типы, load/store/exchange/CAS/fetch, fences, `atomic_flag`,
+  `atomic_is_lock_free`. На x86-64 это обычные загрузки или инструкции с
+  префиксом `lock`, без `libatomic`.
+- `<uchar.h>` добавляет `mbrtoc16`/`mbrtoc32`/`c16rtomb`/`c32rtomb` в
+  фиксированной ASCII-локали; `char16_t`/`char32_t` определены для C и
+  не переопределяют встроенные типы C++.
+- Тесты: `scripts/check-c-sdk-atomics.sh` проверяет операции, CAS,
+  fetch-операции, флаг и fences; `scripts/check-c-sdk-uchar.sh` проверяет
+  преобразования и ошибки с реальным `mbascii`. Гостевые C11/C++17 пробы
+  прошли в QEMU ring 3, C/C++ пакеты завершились с кодом 23.

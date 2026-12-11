@@ -37,6 +37,8 @@
 #include "../math-long-double-probe.h"
 #include "../complex-probe.h"
 #include "../threads-probe.h"
+#include "../atomic-probe.h"
+#include "../uchar-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
@@ -214,6 +216,12 @@ int orb_app_main(void) {
 
     static const char threads_ok[] = "c-sdk threads: cooperative create, join, mutex, condvar and once";
     if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
+
+    static const char atomics_ok[] = "c-sdk atomics: load, exchange, CAS, fetch and flag";
+    if (!atomic_probe() || orb_stdout_ascii(atomics_ok, sizeof atomics_ok - 1) != 0) return 130;
+
+    static const char uchar_ok[] = "c-sdk uchar: UTF-16 and UTF-32 ASCII conversions";
+    if (!uchar_probe() || orb_stdout_ascii(uchar_ok, sizeof uchar_ok - 1) != 0) return 131;
 
     static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;

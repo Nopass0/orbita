@@ -10,6 +10,7 @@ mbascii.c
 wchar.c
 wchar_io.c
 wchar_format.c
+uchar.c
 wctype.c
 locale.c
 sort_search.c
