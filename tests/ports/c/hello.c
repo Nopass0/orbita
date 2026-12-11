@@ -220,6 +220,17 @@ int orb_app_main(void) {
             return 3;
         }
     }
+    struct orb_stat info;
+    static const char home[] = "/home";
+    if (orb_std_stat(path, sizeof path - 1, &info) != 0 || info.kind != 0
+        || info.size != sizeof sample || info.reserved != 0) return 117;
+    if (orb_std_stat(home, sizeof home - 1, &info) != 0 || info.kind != 1
+        || info.size != 0) return 118;
+    if (orb_std_stat(path, sizeof path - 1, NULL) != -ORB_FS_INVALID_ARGUMENT
+        || orb_std_stat(missing, sizeof missing - 1, &info) != -ORB_FS_NOT_FOUND) return 119;
+    static const char stat_ok[] = "c-sdk fs stat: exact size, directory kind and errors";
+    if (orb_stdout_ascii(stat_ok, sizeof stat_ok - 1) != 0) return 120;
+
     if (orb_fs_write(path, sizeof path - 1, NULL, 0) != ORB_FS_OK ||
         orb_fs_read_into(path, sizeof path - 1, NULL, 0) != 0 ||
         orb_fs_read_into(missing, sizeof missing - 1, result, sizeof result) != -ORB_FS_NOT_FOUND ||

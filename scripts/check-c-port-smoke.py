@@ -51,6 +51,7 @@ GUEST_MARKERS = (
     "c-sdk math: rounding, remainder, root and classes",
     "c-sdk ctype: C locale bytes and case",
     "c-sdk file errno: missing, short buffer and exact bytes",
+    "c-sdk fs stat: exact size, directory kind and errors",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )

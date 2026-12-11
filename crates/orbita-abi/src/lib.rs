@@ -215,6 +215,9 @@ pub mod nr {
     /// Read-only appearance snapshot; all four request arguments must be zero.
     /// Returns an `appearance::Snapshot` encoded as one tagged register.
     pub const APPEARANCE_SNAPSHOT: u64 = 40;
+    /// Path metadata: `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`]
+    /// ptr, `a4` = its byte size. Returns zero or a negated status.
+    pub const FS_STAT: u64 = 41;
     /// Exact capability response; absent on Live USB.
     pub const FS_FD_APPEND_CREATE_V1: u64 = 0x4f52_4246_4300_0001;
     /// Exact feature response for read-only session-local descriptors.
@@ -243,10 +246,24 @@ pub mod nr {
     pub const SOCKET_STATE: u64 = 24;
 }
 
+/// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FileStat {
+    /// Size of a regular file in bytes; zero for a directory.
+    pub size: u64,
+    /// One for a directory, zero for a regular file.
+    pub kind: u32,
+    /// Reserved for a compatible future extension; the kernel writes zero.
+    pub reserved: u32,
+}
+
+/// Byte size expected in `a4` of [`nr::FS_STAT`].
+pub const FILE_STAT_SIZE: u64 = core::mem::size_of::<FileStat>() as u64;
+
 /// Register-level syscall request block (one per call, on the caller stack).
 #[repr(C)]
-pub struct SyscallReq {
-    /// Operation: one of [`nr`].
+pub struct SyscallReq {    /// Operation: one of [`nr`].
     pub nr: u64,
     /// Operation arguments (pointers are user-region addresses).
     pub a1: u64,
@@ -305,5 +322,14 @@ mod memory_tests {
         assert!(!buffer_fits(0..32, 0, 0));
         assert!(!buffer_fits(16..u64::MAX, u64::MAX - 2, 4));
         assert!(!buffer_fits(16..u64::MAX, 16, isize::MAX as u64 + 1));
+    }
+
+    #[test]
+    fn file_stat_layout_is_stable() {
+        use crate::{FileStat, FILE_STAT_SIZE};
+        assert_eq!(core::mem::size_of::<FileStat>(), 16);
+        assert_eq!(FILE_STAT_SIZE, 16);
+        assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
+        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, reserved: 0 });
     }
 }

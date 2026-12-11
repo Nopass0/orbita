@@ -104,6 +104,17 @@ int orb_app_main(void);
 int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity);
 int orb_std_delete(const void *path, size_t len);
 
+/* Path metadata without opening a file. kind is zero for a regular file and
+ * one for a directory; size is the file length in bytes (zero for a
+ * directory). Returns zero, a negative orb_fs_status, or
+ * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+struct orb_stat {
+    uint64_t size;
+    uint32_t kind;
+    uint32_t reserved;
+};
+int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+
 #ifdef __cplusplus
 }
 #endif

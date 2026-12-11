@@ -41,11 +41,17 @@ pub(crate) fn verify() -> io::Result<()> {
     let metadata = entry.metadata()?;
     assert!(metadata.is_file());
     assert!(!metadata.is_dir());
+    assert_eq!(metadata.len(), 5);
     assert!(fs::metadata("/home")?.is_dir());
+    assert_eq!(fs::metadata("/home")?.len(), 0);
+    assert_eq!(fs::metadata("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
+    let open = fs::File::open(second)?;
+    assert_eq!(open.metadata()?.len(), 4);
     assert_eq!(Path::new("/home").canonicalize()?, Path::new("/home"));
 
     assert_eq!(fs::copy(first, copied)?, 5);
     assert_eq!(fs::read(copied)?, b"alpha".as_slice());
+    assert_eq!(fs::metadata(copied)?.len(), 5);
     fs::remove_file(first)?;
     assert!(!fs::exists(first)?);
     assert_eq!(fs::remove_file(first).unwrap_err().kind(), io::ErrorKind::NotFound);

@@ -194,6 +194,17 @@ int orb_std_delete(const void *path, size_t len) {
     return (int)orb_call(5, (uintptr_t)path, len, 0, 0);
 }
 
+/* Path metadata into a caller-owned block; see the header contract. */
+int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
+    if (path == NULL || len == 0 || out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(41, (uintptr_t)path, len,
+                                             (uintptr_t)out, sizeof *out);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    /* An older kernel reports a positive Unsupported status for nr 41. */
+    return -ORB_FS_UNSUPPORTED;
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;
