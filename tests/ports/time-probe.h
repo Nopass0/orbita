@@ -111,8 +111,7 @@ static int calendar_week_probe(void) {
         && errno == EINVAL && !strcmp(out + 1, "2021-W01-1 21 01 01");
 }
 /* Check mixed calendar templates and guard the entire output on failure. */
-static int calendar_c_locale_probe(void) {
-    const time_t stamp = 0;
+static int calendar_c_locale_probe(void) {    const time_t stamp = 0;
     struct tm value;
     static const char expected[] = "Thu Jan  1 12:00:00 1970 | 01/01/70 | 12:00:00 | 12:00:00 PM";
     static const char format[] = "%c | %x | %X | %r";
@@ -129,5 +128,32 @@ static int calendar_c_locale_probe(void) {
     value.tm_min = 60;
     return !strftime(out + 1, sizeof expected, "literal %x %c", &value)
         && errno == EINVAL && !strcmp(out + 1, expected);
+}
+/* Local time is UTC in the fixed C locale: no zone database is installed. */
+static int local_calendar_probe(void) {
+    const time_t epoch = 0;
+    time_t stored = 123;
+    struct tm value;
+    errno = EDOM;
+    if (time(&stored) != (time_t)-1 || stored != (time_t)-1 || errno != ENOSYS) return 0;
+    if (!localtime_r(&epoch, &value) || value.tm_year != 70 || value.tm_mon != 0
+        || value.tm_mday != 1 || value.tm_wday != 4 || value.tm_yday != 0
+        || value.tm_hour || value.tm_min || value.tm_sec || value.tm_isdst) return 0;
+    struct tm *slot = localtime(&epoch);
+    if (!slot || slot->tm_mday != 1 || slot != localtime(&epoch)) return 0;
+    struct tm inverse = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    inverse.tm_year = 70;
+    inverse.tm_mday = 1;
+    errno = 0;
+    if (mktime(&inverse) != 0 || errno != 0 || inverse.tm_wday != 4
+        || inverse.tm_yday != 0) return 0;
+    char text[26];
+    memset(text, '@', sizeof text);
+    if (!ctime_r(&epoch, text) || strcmp(text, "Thu Jan  1 00:00:00 1970\n")) return 0;
+    if (!ctime(&epoch) || strcmp(ctime(&epoch), text)) return 0;
+    const time_t beyond = INT64_MAX;
+    if (ctime_r(&beyond, text) || errno != EOVERFLOW) return 0;
+    errno = EDOM;
+    return 1;
 }
 #endif

@@ -13,6 +13,11 @@ extern "C" {
  * kernel for a null, oversized, or non-ASCII input. */
 int orb_stdout_ascii(const char *bytes, size_t len);
 
+/* Write raw console bytes, splitting long input at UTF-8 sequence boundaries.
+ * Returns the byte count written or -1 if any kernel write fails. The kernel
+ * still validates that the text is UTF-8; this is not a binary channel. */
+int64_t orb_console_write(const void *bytes, size_t len);
+
 /* Basic kernel filesystem status values. The read function negates errors. */
 enum orb_fs_status {
     ORB_FS_OK = 0,
@@ -93,6 +98,11 @@ int64_t orb_fd_write_position(uint64_t token);
 /* Application entry implemented by the caller. The returned code is
  * passed to Orbita's EXIT syscall by the SDK runtime. */
 int orb_app_main(void);
+
+/* Internal adapters used by the native Rust standard library platform layer.
+ * They follow the syscall contracts in orbita-abi and are not POSIX. */
+int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity);
+int orb_std_delete(const void *path, size_t len);
 
 #ifdef __cplusplus
 }

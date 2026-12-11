@@ -17,3 +17,4 @@ int_arithmetic.c
 heap.c
 stdio_read.c
 stdio_format.c
+stdio_print.c

@@ -170,6 +170,8 @@ extern "C" int orb_app_main(void) {
 
     static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
+    static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
+    if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";

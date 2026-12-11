@@ -1,0 +1,61 @@
+//! Guest verification of directory listing, metadata and removal through the
+//! existing filesystem ABI (no new kernel entries).
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// Verify listings, entry types, path metadata, whole-file copy and removal.
+pub(crate) fn verify() -> io::Result<()> {
+    let first = "/home/dir-probe-a.bin";
+    let second = "/home/dir-probe-b.bin";
+    let copied = "/home/dir-probe-copy.bin";
+    fs::write(first, b"alpha")?;
+    fs::write(second, b"beta")?;
+
+    let names: Vec<String> = fs::read_dir("/home")?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()?;
+    assert!(names.iter().any(|name| name == "dir-probe-a.bin"));
+    assert!(names.iter().any(|name| name == "dir-probe-b.bin"));
+    assert!(!names.iter().any(|name| name == "." || name == ".."));
+
+    let root_entries = fs::read_dir("/")?;
+    let mut saw_home = false;
+    for entry in root_entries {
+        let entry = entry?;
+        if entry.file_name() == "home" {
+            saw_home = true;
+            assert!(entry.file_type()?.is_dir());
+            assert!(!entry.file_type()?.is_file());
+        }
+    }
+    assert!(saw_home);
+
+    let entry = fs::read_dir("/home")?
+        .find_map(|entry| {
+            let entry = entry.ok()?;
+            (entry.file_name() == "dir-probe-a.bin").then_some(entry)
+        })
+        .expect("created file is listed");
+    assert!(entry.file_type()?.is_file());
+    let metadata = entry.metadata()?;
+    assert!(metadata.is_file());
+    assert!(!metadata.is_dir());
+    assert!(fs::metadata("/home")?.is_dir());
+    assert_eq!(Path::new("/home").canonicalize()?, Path::new("/home"));
+
+    assert_eq!(fs::copy(first, copied)?, 5);
+    assert_eq!(fs::read(copied)?, b"alpha".as_slice());
+    fs::remove_file(first)?;
+    assert!(!fs::exists(first)?);
+    assert_eq!(fs::remove_file(first).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::remove_file("/home").unwrap_err().kind(), io::ErrorKind::IsADirectory);
+    assert!(fs::remove_dir("/home").is_err());
+    assert_eq!(fs::read_dir("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(fs::read_dir(copied).is_err());
+    assert!(Path::new("/missing-std-fixture").canonicalize().is_err());
+    fs::remove_file(second)?;
+    fs::remove_file(copied)?;
+    println!("upstream std: directory listing, metadata, copy and removal passed");
+    Ok(())
+}

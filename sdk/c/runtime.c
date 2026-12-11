@@ -57,6 +57,24 @@ int orb_stdout_ascii(const char *bytes, size_t len) {
     return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? 0 : -1;
 }
 
+/* Console output shared with C stdio. The kernel accepts UTF-8 text and a
+ * bounded line, so long writes are split without cutting a UTF-8 sequence. */
+int64_t orb_console_write(const void *bytes, size_t len) {
+    const unsigned char *data = bytes;
+    if (data == NULL && len != 0) return -1;
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > ORB_MAX_LINE) {
+            chunk = ORB_MAX_LINE;
+            while (chunk > 1 && (data[done + chunk] & 0xc0) == 0x80) --chunk;
+        }
+        if (orb_call(ORB_STDOUT_WRITE, (uintptr_t)(data + done), chunk, 0, 0) != 0) return -1;
+        done += chunk;
+    }
+    return (int64_t)done;
+}
+
 int64_t orb_fs_read_into(const char *path, size_t path_len, void *out, size_t capacity) {
     unsigned char empty_slot = 0;
     if (path == NULL || path_len == 0 || (out == NULL && capacity != 0)) {
@@ -161,6 +179,19 @@ int64_t orb_std_exists(const void *path, size_t len) {
     int64_t result = (int64_t)orb_call(31, (uintptr_t)path, len, 0, 0);
     /* Older kernels return a positive Unsupported status for unknown ops. */
     return result <= 1 ? result : -ORB_FS_UNSUPPORTED;
+}
+
+/* Directory listing: newline-separated names, directories end in '/'.
+ * A null buffer with zero capacity asks for the exact byte length. */
+int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity) {
+    if (path == NULL || len == 0 || (out == NULL && capacity != 0)) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(13, (uintptr_t)path, len, (uintptr_t)out, capacity);
+}
+
+/* Remove a file or an empty directory. Returns zero or a positive status. */
+int orb_std_delete(const void *path, size_t len) {
+    if (path == NULL || len == 0) return ORB_FS_INVALID_ARGUMENT;
+    return (int)orb_call(5, (uintptr_t)path, len, 0, 0);
 }
 
 

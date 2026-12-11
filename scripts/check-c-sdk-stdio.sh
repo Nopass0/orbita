@@ -6,7 +6,7 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 cc="${CC:-cc}"
 rename=()
-for name in fopen fclose fread fwrite fputc fputs fgetc fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr; do
+for name in fopen fclose fread fwrite fputc fputs fgetc fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr fflush; do
   rename+=("-D$name=orb_test_$name")
 done
 flags=()
@@ -24,3 +24,14 @@ fi
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" \
   "$out/fmt.o" "$root/tests/ports/stdio-format-host.c" -o "$out/fmt"
 "$out/fmt"
+
+# The console adapters use a fake stream and the SDK formatter.
+rename=(-Dprintf=orb_test_printf -Dfprintf=orb_test_fprintf -Dsprintf=orb_test_sprintf
+        -Dvsprintf=orb_test_vsprintf -Dputs=orb_test_puts -Dputchar=orb_test_putchar
+        -Dgetchar=orb_test_getchar -Dperror=orb_test_perror
+        -Dfwrite=orb_test_fwrite -Dfputc=orb_test_fputc -Dfputs=orb_test_fputs
+        -Dfgetc=orb_test_fgetc -Dsnprintf=orb_test_snprintf -Dvsnprintf=orb_test_vsnprintf)
+"$cc" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror "${flags[@]}" "${rename[@]}" \
+  -I "$root/sdk/c/include" "$root/sdk/c/stdio_print.c" "$root/sdk/c/stdio_format.c" \
+  "$root/tests/ports/stdio-print-host.c" -o "$out/print"
+"$out/print"
