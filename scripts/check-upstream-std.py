@@ -18,6 +18,7 @@ def verify(log):
         "upstream std: writable File, access checks and descriptor limit passed",
         "upstream std: io::copy preserved ranges and exact binary bytes",
         "upstream std: chained I/O preserved a partial write, read errors and vector bounds",
+        "upstream std: write_vectored preserved order, exact bytes and cursor",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
