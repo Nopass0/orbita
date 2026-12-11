@@ -25,8 +25,7 @@ pub fn verify() -> io::Result<()> {
     assert_eq!(fs::read(PATH)?, OLD);
     verify_append()?;
     verify_buffered_append()?;
-    assert_eq!(OpenOptions::new().append(true).create(true).open(PATH).unwrap_err().kind(),
-        io::ErrorKind::Unsupported);
+    verify_append_or_create()?;
     let mut writer = File::create(PATH)?;
     assert_eq!(reader.read(&mut [0])?, 0);
     writer.write_all(b"short")?;
@@ -50,6 +49,11 @@ pub fn verify() -> io::Result<()> {
     assert_eq!(File::create(PATH).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
     assert_eq!(OpenOptions::new().append(true).open(PATH).unwrap_err().kind(),
         io::ErrorKind::ResourceBusy);
+    const NO_SLOT: &str = "/home/upstream-std-new-file-without-slot.bin";
+    assert!(!fs::exists(NO_SLOT)?);
+    assert_eq!(OpenOptions::new().append(true).create(true).open(NO_SLOT).unwrap_err().kind(),
+        io::ErrorKind::ResourceBusy);
+    assert!(!fs::exists(NO_SLOT)?);
     let mut intact = [0; 5];
     slots.last_mut().unwrap().read_exact(&mut intact)?;
     assert_eq!(&intact, b"short");
@@ -80,7 +84,7 @@ fn verify_append() -> io::Result<()> {
     assert!(a.sync_all().is_err());
     assert!(OpenOptions::new().append(true).open("/home").is_err());
     for options in [
-        OpenOptions::new().append(true).create(true).clone(),
+        OpenOptions::new().append(true).create(true).read(true).clone(),
         OpenOptions::new().append(true).read(true).clone(),
         OpenOptions::new().append(true).truncate(true).clone(),
         OpenOptions::new().append(true).create_new(true).clone(),
@@ -89,6 +93,36 @@ fn verify_append() -> io::Result<()> {
     }
     assert_eq!(fs::read(PATH)?, b"headA\0\xffBC");
     println!("upstream std: existing-file append follows EOF across handles");
+    Ok(())
+}
+
+/// Exercise the existing append-create ABI through ordinary Rust std.
+fn verify_append_or_create() -> io::Result<()> {
+    const PATH: &str = "/home/upstream-std-append-or-create.bin";
+    let options = OpenOptions::new().append(true).create(true).clone();
+    assert!(!fs::exists(PATH)?);
+    let mut a = options.open(PATH)?;
+    assert_eq!(a.stream_position()?, 0);
+    assert!(fs::exists(PATH)?);
+    a.write_all(b"a\0")?;
+    assert_eq!(a.stream_position()?, 2);
+
+    let mut b = options.clone().write(true).open(PATH)?;
+    assert_eq!(b.stream_position()?, 2);
+    b.write_all(&[255, b'b'])?;
+    assert_eq!(b.stream_position()?, 4);
+    assert_eq!(a.stream_position()?, 2);
+    a.write_all(b"c")?;
+    assert_eq!(a.stream_position()?, 5);
+    assert_eq!(fs::read(PATH)?, b"a\0\xffbc");
+
+    assert_eq!(options.open("/missing-std-fixture/child").unwrap_err().kind(),
+        io::ErrorKind::NotFound);
+    assert_eq!(options.open("/home/bad\0name").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput);
+    assert!(options.open("/home").is_err());
+    assert_eq!(fs::read(PATH)?, b"a\0\xffbc");
+    println!("upstream std: append-or-create preserves bytes and per-handle cursor");
     Ok(())
 }
 

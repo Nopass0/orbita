@@ -110,10 +110,10 @@ index 4f8dcce..b5573e7 100644
          use motor as imp;
 diff --git a/std/src/sys/fs/orbita.rs b/std/src/sys/fs/orbita.rs
 new file mode 100644
-index 0000000..d078bea
+index 0000000..af8b0f8
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,275 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{DirBuilder, ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -131,6 +131,7 @@ index 0000000..d078bea
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_append(path: *const u8, len: usize) -> i64;
++    fn orb_fd_append_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_write(token: u64, data: *const u8, len: usize) -> i64;
 +    fn orb_fd_write_position(token: u64) -> i64;
 +    fn orb_fd_read(token: u64, buf: *mut u8, len: usize) -> i64;
@@ -195,6 +196,8 @@ index 0000000..d078bea
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
++            (false, _, true, true, false, false) =>
++                unsafe { orb_fd_append_create(name.as_ptr(), name.len()) },
 +            (false, false, false, false, false, false) =>
 +                return Err(io::ErrorKind::InvalidInput.into()),
 +            _ => return unsupported(),
