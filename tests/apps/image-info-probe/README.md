@@ -61,3 +61,10 @@ Pillow RGB JPEG, quality 95, subsampling 2 and no optimization. The
 baseline must preserve all three channels at four interior samples
 (within 3 of the source); the progressive file must fail at the encoding
 gate. This tests only a codec adapter, not an image viewer window.
+
+A shared dispatcher checks the PNG/JPEG signature in already bounded
+bytes. It does not use file extensions. The guest's neutral JPEG is
+saved as a temporary `.bin` fixture and decoded through the same entry
+point as PNG. Unsupported signatures and recognized incomplete input
+fail without trying another decoder. This is not a window or file
+association.

@@ -1,3 +1,4 @@
+mod image;
 mod jpeg;
 mod pixels;
 mod preview;
@@ -46,7 +47,7 @@ fn main() -> io::Result<()> {
     File::open(path)?
         .take((pixels::MAX_INPUT + 1) as u64)
         .read_to_end(&mut encoded)?;
-    let rgb = pixels::decode(&encoded, 6)
+    let rgb = image::decode(&encoded, 6)
         .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
     assert_eq!((rgb.width, rgb.height, rgb.layout), (3, 2, pixels::PixelLayout::Rgb));
     assert_eq!(rgb.samples, [0x43, 0x80, 0xff].repeat(6));
@@ -54,7 +55,7 @@ fn main() -> io::Result<()> {
     fs::write(alpha_path, SMALL_RGBA_PNG)?;
     encoded.clear();
     File::open(alpha_path)?.take((pixels::MAX_INPUT + 1) as u64).read_to_end(&mut encoded)?;
-    let alpha = pixels::decode(&encoded, 4)
+    let alpha = image::decode(&encoded, 4)
         .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
     assert_eq!((alpha.width, alpha.height, alpha.layout), (2, 2, pixels::PixelLayout::Rgba));
     assert_eq!(alpha.samples, RGBA_SAMPLES);
@@ -65,16 +66,20 @@ fn main() -> io::Result<()> {
     assert_eq!((thumbnail.width, thumbnail.height), (1, 1));
     assert_eq!(thumbnail.rgb, [60, 120, 180]);
     println!("orbita image probe: fitted preview matched opaque RGB bytes");
-    let jpeg_path = "/home/orbita-media-neutral-fixture.jpg";
+    let jpeg_path = "/home/orbita-media-neutral-fixture.bin";
     fs::write(jpeg_path, NEUTRAL_JPEG)?;
     encoded.clear();
     File::open(jpeg_path)?.take((pixels::MAX_INPUT + 1) as u64).read_to_end(&mut encoded)?;
-    let jpeg = jpeg::decode(&encoded, 64)
+    let jpeg = image::decode(&encoded, 64)
         .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
     assert_eq!((jpeg.width, jpeg.height, jpeg.layout), (8, 8, pixels::PixelLayout::Rgb));
     assert_eq!(jpeg.samples, [128; 192]);
     assert_eq!(fs::read(jpeg_path)?, NEUTRAL_JPEG);
     println!("orbita image probe: baseline JPEG matched exact RGB bytes (192 bytes)");
+    assert_eq!(image::decode(b"unsupported", 64), Err("unsupported image signature"));
+    assert_eq!(image::decode(b"\xff\xd8", 64), Err("incomplete JPEG"));
+    println!("orbita image probe: format selected from bytes without a suffix");
+
     jpeg::verify_color_fixture()
         .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
     println!("orbita image probe: JPEG 4:2:0 colors and progressive rejection passed");
