@@ -69,6 +69,11 @@ float fminf(float left, float right);
 double fmax(double left, double right);
 float fmaxf(float left, float right);
 
+/* Scaled sqrt(x^2 + y^2) without intermediate overflow. An infinite
+ * operand wins over a NaN one, as required by ISO C. */
+double hypot(double x, double y);
+float hypotf(float x, float y);
+
 /* Transcendental core in double-double arithmetic. Results are within a
  * few ulp of the correctly rounded value (the host test reports the bound);
  * domains follow ISO C and set errno (EDOM/ERANGE) where C permits it.

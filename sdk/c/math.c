@@ -158,3 +158,51 @@ double fmax(double left, double right) {
 
 float fminf(float left, float right) { return (float)fmin((double)left, (double)right); }
 float fmaxf(float left, float right) { return (float)fmax((double)left, (double)right); }
+
+double hypot(double x, double y) {
+    x = fabs(x);
+    y = fabs(y);
+    if (isinf(x) || isinf(y)) return INFINITY;
+    if (isnan(x) || isnan(y)) return NAN;
+    if (x < y) {
+        const double swap = x;
+        x = y;
+        y = swap;
+    }
+    if (x == 0.0) return 0.0;
+#if defined(__x86_64__) && defined(__ELF__)
+    /* The x87 64-bit mantissa holds x^2 + y^2 without overflow for every
+     * finite double, so only the final two roundings remain. */
+    const long double extended = (long double)x * x + (long double)y * y;
+    long double extended_root;
+    __asm__("fsqrt" : "=t"(extended_root) : "0"(extended));
+    return (double)extended_root;
+#else
+    /* x * sqrt(1 + (y/x)^2), with the square root refined in double-double
+     * so the single final rounding is almost always the correct one. */
+    const double ratio = y / x;
+    const double split = 134217729.0 * ratio;
+    const double high = split - (split - ratio);
+    const double low = ratio - high;
+    const double square = ratio * ratio;
+    const double square_error = ((high * high - square) + 2.0 * high * low) + low * low;
+    double sum = 1.0 + square;
+    double sum_error;
+    {
+        const double virtual_square = sum - 1.0;
+        sum_error = ((1.0 - (sum - virtual_square)) + (square - virtual_square)) + square_error;
+    }
+    double root = sqrt(sum);
+    const double root_split = 134217729.0 * root;
+    const double root_high = root_split - (root_split - root);
+    const double root_low = root - root_high;
+    const double root_square = root * root;
+    const double root_error = ((root_high * root_high - root_square)
+                               + 2.0 * root_high * root_low) + root_low * root_low;
+    const double residual = (sum - root_square) + (sum_error - root_error);
+    root += residual / (2.0 * root);
+    return x * root;
+#endif
+}
+
+float hypotf(float x, float y) { return (float)hypot((double)x, (double)y); }

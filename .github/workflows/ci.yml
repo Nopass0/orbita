@@ -64,6 +64,8 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
       - name: Bound SDK long double math against host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-long-double.sh
+      - name: Bound SDK complex core against independent formulas
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
       - name: Compare SDK scanf subset with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-scanf.sh
       - name: Compare SDK floating conversions with host reference
