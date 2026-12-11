@@ -43,4 +43,14 @@ decoded pixels in an explicit box (at most 256×256, no upscaling), samples
 at pixel centers, and blends straight alpha over an opaque background.
 The guest verifies a 1×1 preview with exact RGB bytes. The model is
 nearest-neighbor in encoded byte space, not color-managed rendering.
-This does not draw a window, replace the decoder, or support more formats.
+This does not draw a window or replace the decoder.
+
+
+`src/jpeg.rs` adapts the pinned [zune-jpeg 0.5.15](https://docs.rs/zune-jpeg/0.5.15/zune_jpeg/)
+decoder (MIT / Apache-2.0 / Zlib) with architecture acceleration disabled.
+The adapter accepts baseline grayscale, RGB and YCbCr within a 1 MiB input
+cap, 2048-pixel edge cap and 1,048,576-pixel area cap. Only the included
+8×8 neutral grayscale-to-RGB fixture is verified here, against 192 exact
+bytes. The original fixture is programmatically generated and contains
+no image from a user or external source. No EXIF orientation, ICC color
+management, progressive JPEG, WebP, video or window claim.

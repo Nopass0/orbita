@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 png = { version = "=0.18.1", default-features = false }
+zune-jpeg = { version = "=0.5.15", default-features = false }
 
 [workspace]
 

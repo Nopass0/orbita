@@ -1,9 +1,12 @@
+mod jpeg;
 mod pixels;
 mod preview;
 mod png;
 
 use std::fs::{self, File};
 use std::io::{self, Read};
+
+pub(crate) const NEUTRAL_JPEG: &[u8] = include_bytes!("../fixtures/neutral-8x8.jpg");
 
 pub(crate) const SMALL_PNG: &[u8; 73] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -62,6 +65,16 @@ fn main() -> io::Result<()> {
     assert_eq!((thumbnail.width, thumbnail.height), (1, 1));
     assert_eq!(thumbnail.rgb, [60, 120, 180]);
     println!("orbita image probe: fitted preview matched opaque RGB bytes");
+    let jpeg_path = "/home/orbita-media-neutral-fixture.jpg";
+    fs::write(jpeg_path, NEUTRAL_JPEG)?;
+    encoded.clear();
+    File::open(jpeg_path)?.take((pixels::MAX_INPUT + 1) as u64).read_to_end(&mut encoded)?;
+    let jpeg = jpeg::decode(&encoded, 64)
+        .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
+    assert_eq!((jpeg.width, jpeg.height, jpeg.layout), (8, 8, pixels::PixelLayout::Rgb));
+    assert_eq!(jpeg.samples, [128; 192]);
+    assert_eq!(fs::read(jpeg_path)?, NEUTRAL_JPEG);
+    println!("orbita image probe: baseline JPEG matched exact RGB bytes (192 bytes)");
     println!("orbita image probe: RGB bytes matched (18 bytes)");
     println!("orbita image probe: 3x2 RGB8, bounded header and unchanged source");
     Ok(())
