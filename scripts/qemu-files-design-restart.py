@@ -12,6 +12,7 @@ from time import monotonic, sleep
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ("efi", "packages", "ovmf_code", "ovmf_vars", "verifier", "output"):
     parser.add_argument(name, type=Path)
+parser.add_argument("--invalid-snapshot", action="store_true", help="check valid raw CSS when the persisted snapshot cannot compile")
 args = parser.parse_args()
 base = args.output.resolve()
 sources = [p.resolve(strict=True) for p in (args.efi, args.packages, args.ovmf_code, args.ovmf_vars)]
@@ -27,7 +28,7 @@ def checksum(path):
 
 before = [checksum(p) for p in sources]
 disk = base / "restart.img"
-subprocess.run([str(verifier), "seed-restart", str(disk)], check=True)
+subprocess.run([str(verifier), "seed-invalid-restart" if args.invalid_snapshot else "seed-restart", str(disk)], check=True)
 qemu = [os.environ.get("QEMU_BIN", "qemu-system-x86_64")]
 if data := os.environ.get("QEMU_DATA"):
     qemu.extend(("-L", data))
@@ -83,7 +84,10 @@ for n in [1,2]:
             sync=g['disk_sync_count'](serial)
             send('ret')
             g['wait_for_disk_sync'](serial,sync,timeout=60)
-            subprocess.run([str(verifier),'restart-one' if n==1 else 'restart-two',str(disk)],check=True)
+            mode = 'restart-one' if n == 1 else 'restart-two'
+            if args.invalid_snapshot:
+                mode = f'invalid-{mode}'
+            subprocess.run([str(verifier), mode, str(disk)], check=True)
             assert not any(t in serial.read_text(errors='replace') for t in ('PANIC:', 'Exception Type','Orbita OS panic'))
             ctl.call('quit')
             assert proc.wait(timeout=8)==0

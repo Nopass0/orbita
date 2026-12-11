@@ -99,7 +99,7 @@ new file mode 100644
 index 0000000..185efba
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,127 @@
 +// The shared unsupported operations report Unsupported for features outside the
 +// descriptor ABI (e.g. permissions). File and OpenOptions below own real tokens.
 +pub use super::unsupported::*;
@@ -112,7 +112,9 @@ index 0000000..185efba
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_append(path: *const u8, len: usize) -> i64;
++    fn orb_fd_append_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_write(token: u64, data: *const u8, len: usize) -> i64;
++    fn orb_fd_write_position(token: u64) -> i64;
 +    fn orb_fd_read(token: u64, buf: *mut u8, len: usize) -> i64;
 +    fn orb_std_exists(path: *const u8, len: usize) -> i64;
 +    fn orb_std_seek(token:u64, offset:i64, origin:u32) -> i64;
@@ -152,7 +154,7 @@ index 0000000..185efba
 +    pub fn nofollow(&mut self,v:bool) { self.nofollow=v; }
 +}
 +#[derive(Debug)]
-+pub struct File(u64);
++pub struct File(u64, bool);
 +impl Drop for File { fn drop(&mut self) { unsafe { orb_fd_close(self.0); } } }
 +impl File {
 +    pub fn open(path:&Path, opts:&OpenOptions) -> io::Result<Self> {
@@ -167,11 +169,13 @@ index 0000000..185efba
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
++            (false, _, true, true, false, false) =>
++                unsafe { orb_fd_append_create(name.as_ptr(), name.len()) },
 +            (false, false, false, false, false, false) =>
 +                return Err(io::ErrorKind::InvalidInput.into()),
 +            _ => return unsupported(),
 +        };
-+        if token <= 0 { Err(status(-token)) } else { Ok(Self(token as u64)) }
++        if token <= 0 { Err(status(-token)) } else { Ok(Self(token as u64, opts.write || opts.append)) }
 +    }
 +    pub fn read(&self, buf:&mut [u8]) -> io::Result<usize> {
 +        let n = unsafe { orb_fd_read(self.0, buf.as_mut_ptr(), buf.len().min(65536)) };
@@ -212,7 +216,13 @@ index 0000000..185efba
 +        let result = unsafe { orb_std_seek(self.0, offset, origin) };
 +        if result < 0 { Err(status(-result)) } else { Ok(result as u64) }
 +    }
-+    pub fn tell(&self) -> io::Result<u64> { self.seek(SeekFrom::Current(0)) }
++    pub fn tell(&self) -> io::Result<u64> {
++        if !self.1 {
++            return self.seek(SeekFrom::Current(0));
++        }
++        let result = unsafe { orb_fd_write_position(self.0) };
++        if result < 0 { Err(status(-result)) } else { Ok(result as u64) }
++    }
 +    pub fn duplicate(&self) -> io::Result<File> { unsupported() }
 +    pub fn set_permissions(&self, _perm: FilePermissions) -> io::Result<()> { unsupported() }
 +    pub fn set_times(&self, _times: FileTimes) -> io::Result<()> { unsupported() }

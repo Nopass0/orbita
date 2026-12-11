@@ -716,6 +716,34 @@ mod tests {
     }
 
     #[test]
+    fn startup_ignores_semantically_invalid_files_snapshot_without_overwriting_sources() {
+        let prefix = FILES.dark_css.split_once("#content").unwrap().0;
+        let valid = alloc::format!("{prefix} #content {{ background-color: #214563; }}");
+        let invalid = alloc::format!("{valid} /* unfinished");
+        let valid_sources = Sources { dark_css: &valid, ..FILES };
+        let invalid_sources = Sources { dark_css: &invalid, ..FILES };
+        assert!(FILES_SPEC.compile(valid_sources).is_ok());
+        assert!(FILES_SPEC.compile(invalid_sources).is_err());
+        let backup = Snapshot::from_sources(invalid_sources).encode();
+        assert!(Snapshot::decode(&backup).is_some());
+
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/files").unwrap();
+        sys.mkdir("/etc/orbita/ui").unwrap();
+        sys.write_file(FILES_PATHS[1], valid.as_bytes()).unwrap();
+        sys.write_file(FILES_SPEC.backup, &backup).unwrap();
+        for _ in 0..2 {
+            let mut desktop = Desktop::new(sys);
+            let style = desktop.stock_designs.style(AppKind::Files, ThemeMode::Dark).unwrap();
+            assert_eq!(style.content, Material::Solid(0x214563));
+            assert_eq!(style.sidebar, Some(Material::Glass));
+            assert_eq!(desktop.sys.read_file(FILES_PATHS[1]).unwrap(), valid.as_bytes());
+            assert_eq!(desktop.sys.read_file(FILES_SPEC.backup).unwrap(), backup);
+            sys = desktop.sys;
+        }
+    }
+
+    #[test]
     fn another_apps_snapshot_cannot_replace_the_calculator_sources_at_startup() {
         let raw = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
         let mut sys = DemoSystem::boxed();
