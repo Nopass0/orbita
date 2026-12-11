@@ -28,6 +28,10 @@ struct tm {
  * precision of double. Subtraction never overflows the signed type. */
 double difftime(time_t later, time_t earlier);
 
+/* No wall clock is exposed by the application ABI yet. Return (time_t)-1,
+ * set ENOSYS and store (time_t)-1 in *out when out is non-NULL. */
+time_t time(time_t *out);
+
 /* Convert *timestamp to UTC into caller-owned *out. Returns out on
  * success, or null with EINVAL for a null pointer or EOVERFLOW for
  * a year outside tm_year. Failure leaves *out unchanged. */
@@ -35,6 +39,9 @@ struct tm *gmtime_r(const time_t *timestamp, struct tm *out);
 /* Same UTC conversion using one application-local static buffer.
  * The next successful gmtime call overwrites the previous result. */
 struct tm *gmtime(const time_t *timestamp);
+/* Orbita has no time zone database: local time is UTC in the fixed C locale. */
+struct tm *localtime_r(const time_t *timestamp, struct tm *out);
+struct tm *localtime(const time_t *timestamp);
 
 /* Normalize a broken-down UTC date and return signed Unix seconds.
  * Ignores input tm_wday, tm_yday and tm_isdst; updates all fields on success.
@@ -42,6 +49,8 @@ struct tm *gmtime(const time_t *timestamp);
  * -1 is also a valid timestamp: set errno to zero before calling to
  * distinguish it from failure. Success does not change errno. */
 time_t timegm(struct tm *value);
+/* Same normalization for local time; the fixed C locale has no time zone. */
+time_t mktime(struct tm *value);
 
 /* Format value as a 25-character C-locale calendar record (including newline)
  * plus NUL. out must provide at least 26 writable bytes. On invalid fields
@@ -51,6 +60,11 @@ char *asctime_r(const struct tm *value, char *out);
 /* Same format with one application-local buffer, replaced only on success.
  * Prefer asctime_r when retaining more than one result. */
 char *asctime(const struct tm *value);
+
+/* Convert a timestamp to the C-locale calendar record from asctime_r.
+ * ctime uses one application-local static buffer. Failure returns null. */
+char *ctime_r(const time_t *timestamp, char *out);
+char *ctime(const time_t *timestamp);
 
 /* Format the Orbita C-locale subset into out (nonoverlapping inputs).
  * Supported: %% %a %A %b %B %c %C %d %D %e %F %g %G %h %H %I %j %m %M %n

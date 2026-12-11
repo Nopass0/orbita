@@ -17,8 +17,11 @@ char *strerror(int error) {
         case EMFILE: return "Too many open files";
         case ENOENT: return "File not found";
         case EINVAL: return "Invalid argument";
+        case ESPIPE: return "Illegal seek";
         case EDOM: return "Domain error";
         case ERANGE: return "Out of range";
+        case ENOSYS: return "Function not implemented";
+        case EOVERFLOW: return "Value too large";
         case EILSEQ: return "Illegal byte sequence";
         case ENOTSUP: return "Operation not supported";
         default: return "Unknown error";

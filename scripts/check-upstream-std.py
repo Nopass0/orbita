@@ -15,8 +15,13 @@ def verify(log):
         "upstream std: whole-file replace, empty write and path errors passed",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: BufWriter flush and into_inner preserve append bytes",
+        "upstream std: append-or-create preserves bytes and per-handle cursor",
         "upstream std: writable File, access checks and descriptor limit passed",
         "upstream std: io::copy preserved ranges and exact binary bytes",
+        "upstream std: chained I/O preserved a partial write, read errors and vector bounds",
+        "upstream std: write_vectored preserved order, exact bytes and cursor",
+        "upstream std: directory listing, metadata, copy and removal passed",
+        "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )

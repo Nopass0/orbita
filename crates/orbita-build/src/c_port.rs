@@ -43,6 +43,16 @@ SECTIONS {{
 ")
 }
 
+/// Remove Windows' verbatim prefix so C/C++ drivers and their `#include`
+/// resolution see ordinary absolute paths.
+fn plain_absolute(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
 /// Returns whether `name` is a bounded ASCII package identifier. The
 /// first character must be lowercase; later characters may also be digits,
 /// underscores, or hyphens. For example, `demo-c` is valid.
@@ -69,7 +79,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
             "expected a regular .c source file",
         ));
     }
-    let source = source.canonicalize()?;
+    let source = plain_absolute(source.canonicalize()?);
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/c");
     fs::create_dir_all(&out_dir)?;
@@ -127,7 +137,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     if !valid_name(name) || !matches!(ext, Some("cc" | "cpp" | "cxx")) || !source.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid C++ package name or source"));
     }
-    let source = source.canonicalize()?;
+    let source = plain_absolute(source.canonicalize()?);
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
@@ -184,5 +194,15 @@ mod tests {
             assert!(!valid_name(name), "{name:?}");
         }
         assert!(!valid_name(&"x".repeat(33)));
+    }
+
+    #[test]
+    fn verbatim_windows_prefix_is_removed_for_c_drivers() {
+        assert_eq!(
+            plain_absolute(PathBuf::from(r"\\?\C:\work\hello.c")),
+            PathBuf::from(r"C:\work\hello.c")
+        );
+        assert_eq!(plain_absolute(PathBuf::from(r"C:\work\hello.c")), PathBuf::from(r"C:\work\hello.c"));
+        assert_eq!(plain_absolute(PathBuf::from("/work/hello.c")), PathBuf::from("/work/hello.c"));
     }
 }

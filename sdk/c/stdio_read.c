@@ -4,6 +4,8 @@
 #include <limits.h>
 
 enum { STREAM_LIMIT = 16, CHUNK_LIMIT = 65536, PATH_LIMIT = 4096, LINE_READ_AHEAD = 512 };
+/* Console streams have no descriptor token; the kernel console is their sink. */
+#define CONSOLE_TOKEN UINT64_MAX
 
 struct orb_c_file {
     uint64_t token;
@@ -20,8 +22,23 @@ struct orb_c_file {
 
 /* Private per loaded application. Tokens, not these pointers, cross the ABI. */
 static FILE streams[STREAM_LIMIT];
+static FILE console_input = {.token = CONSOLE_TOKEN};
+static FILE console_output = {.token = CONSOLE_TOKEN, .writable = 1};
+static FILE console_error = {.token = CONSOLE_TOKEN, .writable = 1};
+FILE *stdin = &console_input;
+FILE *stdout = &console_output;
+FILE *stderr = &console_error;
+
+static int is_console(const FILE *stream) {
+    return stream == &console_input || stream == &console_output || stream == &console_error;
+}
 
 static FILE *active_stream(FILE *stream) {
+    if (is_console(stream)) {
+        if (stream->token != 0) return stream;
+        errno = EBADF;
+        return NULL;
+    }
     for (size_t i = 0; i < STREAM_LIMIT; ++i) {
         if (stream == &streams[i] && streams[i].token != 0) return &streams[i];
     }
@@ -89,15 +106,28 @@ int fclose(FILE *stream) {
     if (f == NULL) return EOF;
     const uint64_t token = f->token;
     *f = (FILE){0};
+    if (token == CONSOLE_TOKEN) return 0;
     const int status = orb_fd_close(token);
     if (status == 0) return 0;
     errno = descriptor_errno(status);
     return EOF;
 }
 
+/* Streams are unbuffered; flushing only validates the stream. */
+int fflush(FILE *stream) {
+    if (stream == NULL) return 0;
+    FILE *f = active_stream(stream);
+    if (f == NULL) return EOF;
+    return 0;
+}
+
 /* Read one nonempty descriptor chunk into writable memory. Zero result
  * means EOF or a new error; failed distinguishes the latter. */
 static size_t read_chunk(FILE *f, unsigned char *bytes, size_t chunk, int *failed) {
+    if (f->token == CONSOLE_TOKEN) {
+        f->end_of_file = 1;
+        return 0;
+    }
     const int64_t got = orb_fd_read(f->token, bytes, chunk);
     if (got < 0 || (uint64_t)got > chunk) {
         f->error = 1;
@@ -164,6 +194,16 @@ static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
     while (done < total) {
         const size_t left = total - done;
         const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
+        if (f->token == CONSOLE_TOKEN) {
+            const int64_t wrote = orb_console_write(bytes + done, chunk);
+            if (wrote <= 0 || (uint64_t)wrote > chunk) {
+                f->error = 1;
+                errno = EIO;
+                break;
+            }
+            done += (size_t)wrote;
+            continue;
+        }
         if (!f->append && f->write_position > INT64_MAX - (int64_t)chunk) {
             f->error = 1;
             errno = ERANGE;
@@ -254,6 +294,10 @@ int ungetc(int byte, FILE *stream) {
  * single pushed byte. On binary streams, pushback at byte zero leaves the
  * position unspecified by C; Orbita reports it as an invalid position. */
 static int64_t logical_position(const FILE *f) {
+    if (f->token == CONSOLE_TOKEN) {
+        errno = ESPIPE;
+        return -1;
+    }
     if (f->append) {
         const int64_t cursor = orb_fd_write_position(f->token);
         if (cursor >= 0) return cursor;
@@ -288,8 +332,8 @@ long ftell(FILE *stream) {
 
 /* Apply an already validated seek and reset cached input only on success. */
 static int reposition(FILE *f, int64_t delta, unsigned origin) {
-    if (f->writable) {
-        errno = ENOTSUP;
+    if (f->writable || f->token == CONSOLE_TOKEN) {
+        errno = f->token == CONSOLE_TOKEN ? ESPIPE : ENOTSUP;
         return -1;
     }
     const int64_t result = orb_fd_seek(f->token, delta, origin);

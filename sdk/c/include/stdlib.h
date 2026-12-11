@@ -23,10 +23,19 @@ int atexit(void (*callback)(void));
 #ifdef __cplusplus
 [[noreturn]] void exit(int status);
 [[noreturn]] void _Exit(int status);
+[[noreturn]] void quick_exit(int status);
+[[noreturn]] void abort(void);
 #else
 _Noreturn void exit(int status);
 _Noreturn void _Exit(int status);
+_Noreturn void quick_exit(int status);
+_Noreturn void abort(void);
 #endif
+
+/* Register callbacks for quick_exit. Returns zero on success, nonzero when
+ * the callback is NULL or the bounded table is full. quick_exit runs them in
+ * reverse order and does not run atexit callbacks. abort runs neither. */
+int at_quick_exit(void (*callback)(void));
 
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);

@@ -30,6 +30,7 @@
 #include "../heap-requests-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
+#include "../math-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -170,6 +171,8 @@ extern "C" int orb_app_main(void) {
 
     static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
+    static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
+    if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
@@ -183,6 +186,8 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+    static const char math_ok[] = "cpp-sdk math: rounding, remainder, root and classes";
+    if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
 
     static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;
