@@ -11,9 +11,12 @@ def verify(log):
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
         "upstream std: SmallVec Write, heap spill and capacity rejection passed",
         "upstream std: Bytes mixed-endian framing, shared slice and Read passed",
+        "upstream std: BufReader logical seek, CRLF, split UTF-8 and EOF passed",
         "upstream std: whole-file replace, empty write and path errors passed",
         "upstream std: existing-file append follows EOF across handles",
+        "upstream std: BufWriter flush and into_inner preserve append bytes",
         "upstream std: writable File, access checks and descriptor limit passed",
+        "upstream std: io::copy preserved ranges and exact binary bytes",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
