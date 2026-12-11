@@ -51,6 +51,7 @@ GUEST_MARKERS = (
     "c-sdk math: rounding, remainder, root and classes",
     "c-sdk math transcendental: exp, log, pow and trig",
     "c-sdk math long double: x87 extended rounding and functions",
+    "c-sdk complex: arithmetic, magnitude and transcendental core",
     "c-sdk scanf: integers, scansets, %n and file stream",
     "c-sdk wchar io: byte streams, pushback and EOF",
     "c-sdk wprintf: wide formatting and stream output",

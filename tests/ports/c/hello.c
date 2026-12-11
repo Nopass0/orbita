@@ -35,6 +35,7 @@
 #include "../math-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
+#include "../complex-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
@@ -206,6 +207,9 @@ int orb_app_main(void) {
     static const char math_long_double_ok[] = "c-sdk math long double: x87 extended rounding and functions";
     if (!math_long_double_probe()
         || orb_stdout_ascii(math_long_double_ok, sizeof math_long_double_ok - 1) != 0) return 127;
+
+    static const char complex_ok[] = "c-sdk complex: arithmetic, magnitude and transcendental core";
+    if (!complex_probe() || orb_stdout_ascii(complex_ok, sizeof complex_ok - 1) != 0) return 128;
 
     static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
