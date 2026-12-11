@@ -632,7 +632,7 @@ pub fn control_center(d: &mut Desktop) {
         .clicked
     {
         d.notices.clear();
-        d.toasts.clear();
+        d.clear_toasts();
     }
     y += 40.0;
     // Плитки 2×2.
@@ -823,9 +823,10 @@ const TOAST_LIFE: f64 = 6.0;
 
 /// Тосты `ob-toast`: справа сверху, въезжают справа, гаснут через 6 с.
 pub fn toasts(d: &mut Desktop) {
-    if d.center_open {
-        // Пока открыт центр управления, тосты в нём же — не перекрываем его.
-        d.toasts.clear();
+    if d.center_open || d.settings.dnd {
+        // History remains available; existing popups cannot obscure the center
+        // or reappear after leaving Do Not Disturb.
+        d.clear_toasts();
         return;
     }
     let screen = d.ui.screen();
@@ -834,7 +835,7 @@ pub fn toasts(d: &mut Desktop) {
     let mut y = TOPBAR_H + 12.0;
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
-    for tid in ids.iter().rev().take(4) {
+    for tid in ids.iter().rev() {
         let Some(n) = d.notices.iter().find(|n| n.id == *tid).cloned() else {
             expired.push(*tid);
             continue;
@@ -879,7 +880,9 @@ pub fn toasts(d: &mut Desktop) {
         d.ui.p.pop_opacity();
         y += (h + 10.0) * a;
     }
-    d.toasts.retain(|t| !expired.contains(t));
+    for tid in expired {
+        d.dismiss_toast(tid);
+    }
 }
 
 // ------------------------------------------------------------------ загрузчик
