@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, IoSlice, Read, Seek, SeekFrom, Write};
 
 /// Checks the ordinary std interface against the live ring-3 filesystem.
 pub fn verify() -> io::Result<()> {
@@ -24,6 +24,7 @@ pub fn verify() -> io::Result<()> {
     assert_eq!(reader.stream_position()?, 0);
     assert_eq!(fs::read(PATH)?, OLD);
     verify_append()?;
+    verify_buffered_append()?;
     assert_eq!(OpenOptions::new().append(true).create(true).open(PATH).unwrap_err().kind(),
         io::ErrorKind::Unsupported);
     let mut writer = File::create(PATH)?;
@@ -88,5 +89,31 @@ fn verify_append() -> io::Result<()> {
     }
     assert_eq!(fs::read(PATH)?, b"headA\0\xffBC");
     println!("upstream std: existing-file append follows EOF across handles");
+    Ok(())
+}
+
+/// A user-space flush makes buffered bytes visible through another handle.
+/// It does not turn unsupported device sync operations into durability.
+fn verify_buffered_append() -> io::Result<()> {
+    const PATH: &str = "/home/upstream-std-buffered-append.bin";
+    assert!(!fs::exists(PATH)?);
+    fs::write(PATH, b"head")?;
+
+    let mut buffered = BufWriter::with_capacity(8, OpenOptions::new().append(true).open(PATH)?);
+    let mut other = OpenOptions::new().append(true).open(PATH)?;
+    buffered.write_all(b"A\0")?;
+    assert_eq!(buffered.buffer(), b"A\0");
+    assert_eq!(fs::read(PATH)?, b"head");
+    other.write_all(b"B")?;
+    buffered.flush()?;
+    assert!(buffered.buffer().is_empty());
+    assert_eq!(fs::read(PATH)?, b"headBA\0");
+
+    buffered.write_all(&[0xff, b'C'])?;
+    // into_inner must report a flush error, unlike relying on Drop alone.
+    let file = buffered.into_inner().map_err(|error| error.into_error())?;
+    assert_eq!(fs::read(PATH)?, b"headBA\0\xffC");
+    assert!(file.sync_all().is_err());
+    println!("upstream std: BufWriter flush and into_inner preserve append bytes");
     Ok(())
 }
