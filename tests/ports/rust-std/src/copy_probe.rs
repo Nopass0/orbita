@@ -1,7 +1,7 @@
 //! Exercise the existing File PAL through the ordinary std I/O copy loop.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, IoSliceMut, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const TOTAL: usize = 12_311;
@@ -55,13 +55,64 @@ fn verify_copy(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Verify a ranged copy followed by ordinary copy, exact bytes and EOF.
+/// Verify that a real read error after a short first stream is not EOF and
+/// does not undo the binary prefix already copied to the output.
+fn verify_chain_failure(input: &Path, restricted: &Path, output: &Path) -> io::Result<()> {
+    let marker = b"first\0\xff";
+    fs::write(input, marker)?;
+    let mut denied = File::create(restricted)?;
+    denied.write_all(b"restricted")?;
+    let expected = denied.read(&mut [0]).unwrap_err().kind();
+    let mut chained = File::open(input)?.chain(denied);
+    let mut output_file = File::create(output)?;
+    output_file.write_all(b"pre:")?;
+    assert_eq!(io::copy(&mut chained, &mut output_file).unwrap_err().kind(), expected);
+    drop(output_file);
+    assert_eq!(fs::read(output)?, b"pre:first\0\xff");
+    Ok(())
+}
+
+/// Verify short vectored reads preserve buffer order, unread sentinels and EOF.
+fn verify_read_vectors(input: &Path) -> io::Result<()> {
+    let mut file = File::open(input)?;
+    let mut first = [0xaa; 4];
+    let mut second = [0xbb; 8];
+    let mut empty = [];
+    let count = file.read_vectored(&mut [
+        IoSliceMut::new(&mut empty), IoSliceMut::new(&mut first), IoSliceMut::new(&mut second),
+    ])?;
+    assert!((4..=7).contains(&count));
+    assert_eq!(&first, b"firs");
+    assert_eq!(&second[..count - 4], &b"t\0\xff"[..count - 4]);
+    assert!(second[count - 4..].iter().all(|&n| n == 0xbb));
+    assert_eq!(file.stream_position()?, count as u64);
+
+    file.seek(SeekFrom::End(-1))?;
+    second.fill(0xbb);
+    assert_eq!(file.read_vectored(&mut [IoSliceMut::new(&mut second)])?, 1);
+    assert_eq!(second, [0xff, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb]);
+    assert_eq!(file.read_vectored(&mut [IoSliceMut::new(&mut second)])?, 0);
+    assert_eq!(second[0], 0xff);
+    assert_eq!(file.stream_position()?, 7);
+    Ok(())
+}
+
+/// Verify ranged and ordinary copy, propagation of a guest access error,
+/// partial output, and byte-accurate vectored read fallback.
 pub fn verify() -> io::Result<()> {
     verify_copy(
         Path::new("/home/upstream-std-copy-in.bin"),
         Path::new("/home/upstream-std-copy-out.bin"),
     )?;
     println!("upstream std: io::copy preserved ranges and exact binary bytes");
+    const FIRST: &str = "/home/upstream-std-chain-first.bin";
+    verify_chain_failure(
+        Path::new(FIRST),
+        Path::new("/home/upstream-std-chain-restricted.bin"),
+        Path::new("/home/upstream-std-chain-output.bin"),
+    )?;
+    verify_read_vectors(Path::new(FIRST))?;
+    println!("upstream std: chained I/O preserved a partial write, read errors and vector bounds");
     Ok(())
 }
 
@@ -73,7 +124,11 @@ mod tests {
     fn verifies_with_disposable_host_paths() -> io::Result<()> {
         let path = std::env::temp_dir().join(format!("orbita-std-copy-{}", std::process::id()));
         fs::create_dir(&path)?;
-        let result = verify_copy(&path.join("in.bin"), &path.join("out.bin"));
+        let result = (|| {
+            verify_copy(&path.join("in.bin"), &path.join("out.bin"))?;
+            verify_chain_failure(&path.join("first.bin"), &path.join("denied.bin"), &path.join("partial.bin"))?;
+            verify_read_vectors(&path.join("first.bin"))
+        })();
         fs::remove_dir_all(path)?;
         result
     }

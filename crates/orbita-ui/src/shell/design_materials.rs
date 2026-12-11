@@ -55,6 +55,19 @@ pub(crate) fn read_design_file(sys: &mut dyn SystemPort, path: &str) -> Result<O
     Ok(bytes)
 }
 
+/// Restore one validated source only when a bounded read shows a difference.
+/// A failed probe must not be mistaken for absence or permission to replace.
+fn restore_source(sys: &mut dyn SystemPort, path: &str, expected: &str) -> Result<bool, String> {
+    if sys.read_file_prefix(path, expected.len() + 1)?.as_deref() == Some(expected.as_bytes()) {
+        return Ok(false);
+    }
+    let (parent, _) = path.rsplit_once('/')
+        .ok_or_else(|| String::from("Нет каталога файла оформления"))?;
+    sys.mkdir(parent)?;
+    sys.write_file(path, expected.as_bytes())?;
+    Ok(true)
+}
+
 fn source<'a>(data: &'a Option<Vec<u8>>, fallback: &'a str) -> Result<&'a str, String> {
     match data {
         None => Ok(fallback),
@@ -159,11 +172,7 @@ impl DesignSlot {
                     // Raw /system files are not synced with it; an older,
                     // syntactically valid disk copy must not override it.
                     for (path, source) in spec.paths.into_iter().zip(snapshot.parts()) {
-                        if let Some((parent, _)) = path.rsplit_once('/') {
-                            if sys.mkdir(parent).is_ok() {
-                                let _ = sys.write_file(path, source.as_bytes());
-                            }
-                        }
+                        let _ = restore_source(sys, path, source);
                     }
                     return Self { current: Some(design), last_good: Some(snapshot) };
                 }
@@ -663,6 +672,25 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_restoration_skips_exact_sources_but_keeps_recovery_for_missing_or_different_files() {
+        let mut sys = DemoSystem::boxed();
+        let path = CALC_PATHS[1];
+
+        assert!(restore_source(sys.as_mut(), path, CALC.dark_css).unwrap());
+        assert!(!restore_source(sys.as_mut(), path, CALC.dark_css).unwrap());
+        let mut with_extra_byte = CALC.dark_css.as_bytes().to_vec();
+        with_extra_byte.push(b' ');
+        sys.write_file(path, &with_extra_byte).unwrap();
+        assert!(restore_source(sys.as_mut(), path, CALC.dark_css).unwrap());
+        assert_eq!(sys.read_file(path).unwrap(), CALC.dark_css.as_bytes());
+
+        sys.remove(path).unwrap();
+        sys.mkdir(path).unwrap();
+        assert!(restore_source(sys.as_mut(), path, CALC.dark_css).is_err());
+        assert!(sys.list_dir(path).unwrap().is_empty());
+    }
+
+    #[test]
     fn reboot_prefers_the_last_saved_snapshot_to_an_old_valid_raw_design() {
         let saved = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
         let mut sys = DemoSystem::boxed();
@@ -685,6 +713,50 @@ mod tests {
         let restarted = Desktop::new(desktop.sys);
         let style = restarted.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
         assert_eq!(style.content, Material::Solid(0x1f1f1f));
+    }
+
+    #[test]
+    fn another_apps_snapshot_cannot_replace_the_calculator_sources_at_startup() {
+        let raw = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        sys.mkdir("/etc/orbita/ui").unwrap();
+        sys.write_file(CALC_PATHS[1], raw.as_bytes()).unwrap();
+        let foreign = Snapshot::from_sources(FILES).encode();
+        sys.write_file(CALC_SPEC.backup, &foreign).unwrap();
+
+        let mut desktop = Desktop::new(sys);
+        let calc = desktop.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        let files = desktop.stock_designs.style(AppKind::Files, ThemeMode::Dark).unwrap();
+        assert_eq!(calc.content, Material::Solid(0x102030));
+        assert_eq!(calc.sidebar, None);
+        assert_eq!(files.sidebar, Some(Material::Glass));
+        assert_eq!(desktop.sys.read_file(CALC_PATHS[0]).unwrap(), CALC.html.as_bytes());
+        assert_eq!(desktop.sys.read_file(CALC_PATHS[1]).unwrap(), raw.as_bytes());
+        assert_eq!(desktop.sys.read_file(CALC_SPEC.backup).unwrap(), foreign);
+    }
+
+    #[test]
+    fn failed_snapshot_write_keeps_the_open_calculator_on_its_last_good_design() {
+        let previous = "#titlebar { background-color: #102030; } #content { background-color: #102030; }";
+        let candidate = "#titlebar { background-color: #392a10; } #content { background-color: #392a10; }";
+        let mut sys = DemoSystem::boxed();
+        sys.mkdir("/system/ui/apps/calculator").unwrap();
+        sys.mkdir(CALC_SPEC.backup).unwrap();
+        sys.write_file(CALC_PATHS[1], previous.as_bytes()).unwrap();
+
+        let mut desktop = Desktop::new(sys);
+        let id = desktop.open(AppKind::Calculator, None);
+        let old = desktop.stock_designs.style(AppKind::Calculator, ThemeMode::Dark).unwrap();
+        assert_eq!(old.content, Material::Solid(0x102030));
+        assert_eq!(desktop.focused, Some(id));
+        desktop.sys.write_file(CALC_PATHS[1], candidate.as_bytes()).unwrap();
+        assert!(desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).is_err());
+        assert_eq!(desktop.stock_designs.style(AppKind::Calculator, ThemeMode::Dark), Some(old));
+        assert_eq!(desktop.focused, Some(id));
+        assert!(desktop.windows.iter().any(|w| w.id == id));
+        assert_eq!(desktop.sys.read_file(CALC_PATHS[1]).unwrap(), candidate.as_bytes());
+        assert!(desktop.sys.list_dir(CALC_SPEC.backup).unwrap().is_empty());
     }
 
     #[test]
