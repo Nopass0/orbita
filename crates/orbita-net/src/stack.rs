@@ -94,6 +94,14 @@ pub enum StackEvent {
     FrameDropped { reason: &'static str },
 }
 
+/// An IPv4 packet waiting for the next hop's MAC address.
+#[derive(Debug)]
+struct PendingArp {
+    next_hop: Ipv4Address,
+    source_mac: MacAddress,
+    packet: Vec<u8>,
+}
+
 /// The kernel network stack.
 #[derive(Debug)]
 pub struct NetworkStack {
@@ -102,6 +110,8 @@ pub struct NetworkStack {
     /// Echo replies awaiting transmission (destination MAC is resolved via
     /// the ARP cache by the driver).
     pub pending_tx: Vec<Vec<u8>>,
+    /// IPv4 packets held until their next hop answers ARP.
+    pending_arp: Vec<PendingArp>,
     /// TCP endpoints (connections + listeners), stage D.2.
     pub tcp: Vec<TcpEndpoint>,
     /// DHCP client (stage D.1): Some once `dhcp_start` ran.
@@ -126,6 +136,7 @@ impl NetworkStack {
             interfaces: Vec::new(),
             arp: ArpCache::new(),
             pending_tx: Vec::new(),
+            pending_arp: Vec::new(),
             tcp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
@@ -225,6 +236,7 @@ impl NetworkStack {
             ip: Ipv4Address::new(packet.sender_ip),
             mac: packet.sender_mac,
         });
+        self.flush_pending_arp(packet.sender_ip);
 
         let target = Ipv4Address::new(packet.target_ip);
         let for_us = self.interfaces.iter().any(|i| i.address == target);
@@ -377,6 +389,30 @@ impl NetworkStack {
             source: request_header.destination,
             sequence: seq,
         })
+    }
+
+    /// Requeue held IPv4 packets once `resolved` has a MAC address.
+    fn flush_pending_arp(&mut self, resolved: [u8; 4]) {
+        let Some(mac) = self.arp.lookup(resolved) else { return };
+        let mut index = 0;
+        while index < self.pending_arp.len() {
+            if self.pending_arp[index].next_hop.0 != resolved {
+                index += 1;
+                continue;
+            }
+            let pending = self.pending_arp.remove(index);
+            let mut frame_buf = Vec::new();
+            frame_buf.resize(14 + pending.packet.len(), 0);
+            if let Some(total) = EthernetFrame::build(
+                mac,
+                pending.source_mac,
+                EtherType::Ipv4,
+                &pending.packet,
+                &mut frame_buf,
+            ) {
+                self.pending_tx.push(frame_buf[..total].to_vec());
+            }
+        }
     }
 
     /// Queue an ARP request for `target` on the interface routing to it.
@@ -594,8 +630,20 @@ impl NetworkStack {
                 .interface_for(src_ip)
                 .map(|i| i.mac)
                 .unwrap_or(MacAddress::ZERO);
-            let dst = self.arp.lookup(dst_ip.0).unwrap_or(MacAddress::BROADCAST);
-            (dst, src)
+            let next_hop = self.route(dst_ip).map(|(_, hop)| hop).unwrap_or(dst_ip);
+            match self.arp.lookup(next_hop.0) {
+                Some(mac) => (mac, src),
+                None => {
+                    // Hold the packet until ARP answers instead of sending it
+                    // to the broadcast MAC (which a router discards).
+                    let end = 14 + ip_len + tcp_len;
+                    let packet = frame_buf[14..end].to_vec();
+                    if self.pending_arp.len() >= 8 { self.pending_arp.remove(0); }
+                    self.pending_arp.push(PendingArp { next_hop, source_mac: src, packet });
+                    self.send_arp_request(next_hop);
+                    return true;
+                }
+            }
         };
         let end = 14 + ip_len + tcp_len;
         let packet = frame_buf[14..end].to_vec();
@@ -969,6 +1017,25 @@ mod tests {
         assert_eq!(reply.operation, ArpOperation::Reply);
         assert_eq!(reply.target_ip, [10, 0, 2, 2]);
         assert_eq!(reply.sender_mac.0, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn tcp_syn_waits_for_arp_then_transmits() {
+        let mut stack = stack_with_nic();
+        let id = stack.tcp_connect(Ipv4Address::new([10, 0, 2, 2]), 80).unwrap();
+        assert_eq!(stack.tcp_state(id), crate::tcp_state::TcpState::SynSent);
+        // The SYN is held and an ARP request for the gateway is queued.
+        assert_eq!(stack.pending_tx.len(), 1);
+        let request = EthernetFrame::parse(&stack.pending_tx[0]).unwrap();
+        assert_eq!(request.ether_type, EtherType::Arp);
+        let gateway_mac = MacAddress::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+        stack.arp.insert([10, 0, 2, 2], gateway_mac);
+        assert!(stack.take_tx_frame().is_some());
+        stack.flush_pending_arp([10, 0, 2, 2]);
+        assert_eq!(stack.pending_tx.len(), 1);
+        let syn = EthernetFrame::parse(&stack.pending_tx[0]).unwrap();
+        assert_eq!(syn.ether_type, EtherType::Ipv4);
+        assert_eq!(syn.destination, gateway_mac);
     }
 
     #[test]

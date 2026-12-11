@@ -458,3 +458,22 @@ Unicode, выбор локали и остальные функции POSIX не
 - В C SDK добавлены недостающие символы `cmath`: `acosh`, `asinh`,
   `atanh`, `expm1`, `log1p`, `cbrt` и float-варианты, чтобы Rust-методы
   не упирались в неопределённые символы.
+
+## 2026-12-12 — TCP-клиент Rust std в QEMU
+
+- Rust std PAL получил `TcpStream` поверх ABI сокетов: connect по
+  числовому IPv4, read/write, `shutdown(Shutdown::Both)` и `peer_addr`;
+  `TcpListener`, `UdpSocket`, DNS и таймауты остаются неподдержанными.
+  `lookup_host` разбирает только числовые адреса.
+- Найдены и исправлены три ошибки сетевого стека: контрольная сумма TCP
+  складывала октеты адресов не как 16-битные слова (на loopback ошибка
+  сокращалась); `Ipv4Header::payload` включал Ethernet-паддинг в TCP-длину;
+  `SOCKET_SEND`/`SOCKET_CONNECT` возвращали статус в неправильном знаке.
+  Добавлено ожидание ARP с очередью пакетов, а также передача и приём
+  кадров NIC во время syscall (раньше очередь TX не выгружалась, пока
+  приложение не завершится).
+- Тесты: `cargo test -p orbita-net` (64 теста, включая захваченный
+  SYN+ACK и проверку псевдо-заголовка контрольной суммы). Гостевой
+  `std-demo` с QEMU user networking и echo-сервером на хосте:
+  `TcpStream connect, write, read and shutdown passed`,
+  `autorun3 std-demo exit=0 ring3`.

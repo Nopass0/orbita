@@ -23,6 +23,7 @@ def verify(log):
         "upstream std: directory listing, metadata, copy and removal passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
+        "upstream std: TcpStream connect, write, read and shutdown passed",
         "upstream std: SystemTime from RTC and Instant passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",

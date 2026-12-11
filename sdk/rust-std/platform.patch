@@ -433,6 +433,225 @@ index a56030f..84f74fe 100644
          mod generic;
          pub use generic::*;
      }
+diff --git a/std/src/sys/net/connection/mod.rs b/std/src/sys/net/connection/mod.rs
+index 49a0f47..fccb79d 100644
+--- a/std/src/sys/net/connection/mod.rs
++++ b/std/src/sys/net/connection/mod.rs
+@@ -29,6 +29,11 @@ cfg_select! {
+         mod uefi;
+         pub use uefi::*;
+     }
++    target_os = "orbita" => {
++        #[allow(dead_code)] mod unsupported;
++        mod orbita;
++        pub use orbita::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
+new file mode 100644
+index 0000000..91f4703
+--- /dev/null
++++ b/std/src/sys/net/connection/orbita.rs
+@@ -0,0 +1,197 @@
++// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
++// receive, state and close, so listener and UDP operations stay unsupported.
++use crate::cell::Cell;
++use crate::fmt;
++use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
++use crate::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, ToSocketAddrs};
++use crate::sys::unsupported;
++use crate::time::Duration;
++use crate::vec::Vec;
++
++pub use super::unsupported::UdpSocket;
++
++unsafe extern "C" {
++    fn orb_socket_connect(address: u32, port: u16) -> i64;
++    fn orb_socket_send(token: u64, data: *const u8, length: usize) -> i64;
++    fn orb_socket_recv(token: u64, data: *mut u8, length: usize) -> i64;
++    fn orb_socket_close(token: u64) -> i64;
++    fn orb_socket_state(token: u64) -> i64;
++    fn orb_std_millis() -> u64;
++}
++
++fn status(code: i64) -> io::Error {
++    use io::ErrorKind::*;
++    match -code {
++        2 => NotFound,
++        4 => Unsupported,
++        5 | 6 => InvalidInput,
++        _ => Other,
++    }
++    .into()
++}
++
++pub struct TcpStream {
++    token: u64,
++    peer: SocketAddr,
++    closed: Cell<bool>,
++}
++
++impl TcpStream {
++    pub fn connect<A: ToSocketAddrs>(addresses: A) -> io::Result<TcpStream> {
++        crate::sys::net::connection::each_addr(addresses, |address| Self::connect_addr(*address))
++    }
++
++    fn connect_addr(address: SocketAddr) -> io::Result<TcpStream> {
++        let SocketAddr::V4(peer) = address else { return unsupported() };
++        let token = unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) };
++        if token <= 0 { return Err(status(token)); }
++        let stream = TcpStream { token: token as u64, peer: address, closed: Cell::new(false) };
++        // The kernel progresses TCP only during syscalls; poll the state.
++        let start = unsafe { orb_std_millis() };
++        loop {
++            if unsafe { orb_socket_state(stream.token) } == 1 { return Ok(stream); }
++            if unsafe { orb_std_millis() }.wrapping_sub(start) > 5000 {
++                return Err(io::ErrorKind::TimedOut.into());
++            }
++            core::hint::spin_loop();
++        }
++    }
++
++    pub fn connect_timeout(address: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
++        Self::connect_addr(*address)
++    }
++
++    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> { unsupported() }
++
++    pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        if buffer.is_empty() { return Ok(0); }
++        loop {
++            let count = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
++            if count > 0 { return Ok(count as usize); }
++            if count < 0 { return Ok(0); }
++            if unsafe { orb_socket_state(self.token) } == 0 {
++                // Established connections that report no state are closed.
++                let again = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
++                return Ok(if again > 0 { again as usize } else { 0 });
++            }
++            core::hint::spin_loop();
++        }
++    }
++
++    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
++        io::default_read_buf(|buf| self.read(buf), cursor)
++    }
++
++    pub fn read_vectored(&self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
++        match buffers.iter_mut().find(|buffer| !buffer.is_empty()) {
++            Some(buffer) => self.read(buffer),
++            None => Ok(0),
++        }
++    }
++
++    pub fn is_read_vectored(&self) -> bool { false }
++
++    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
++        if buffer.is_empty() { return Ok(0); }
++        let length = buffer.len().min(512);
++        let sent = unsafe { orb_socket_send(self.token, buffer.as_ptr(), length) };
++        if sent < 0 { Err(status(sent)) } else { Ok(sent as usize) }
++    }
++
++    pub fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
++        match buffers.iter().find(|buffer| !buffer.is_empty()) {
++            Some(buffer) => self.write(buffer),
++            None => Ok(0),
++        }
++    }
++
++    pub fn is_write_vectored(&self) -> bool { false }
++
++    pub fn peer_addr(&self) -> io::Result<SocketAddr> { Ok(self.peer) }
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> { unsupported() }
++
++    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
++        match how {
++            Shutdown::Both => {
++                unsafe { orb_socket_close(self.token) };
++                self.closed.set(true);
++                Ok(())
++            }
++            _ => unsupported(),
++        }
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpStream> { unsupported() }
++    pub fn set_linger(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn linger(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn set_keepalive(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn keepalive(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_nodelay(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn nodelay(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++}
++
++impl Drop for TcpStream {
++    fn drop(&mut self) {
++        if !self.closed.get() {
++            unsafe { orb_socket_close(self.token) };
++        }
++    }
++}
++
++impl fmt::Debug for TcpStream {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("TcpStream").field("peer", &self.peer).finish()
++    }
++}
++
++/* The ABI has no bind/listen/accept, so the listener surface stays inert. */
++pub struct TcpListener(!);
++
++impl TcpListener {
++    pub fn bind<A: ToSocketAddrs>(_: A) -> io::Result<TcpListener> { unsupported() }
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> { self.0 }
++    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { self.0 }
++    pub fn duplicate(&self) -> io::Result<TcpListener> { self.0 }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { self.0 }
++    pub fn ttl(&self) -> io::Result<u32> { self.0 }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { self.0 }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { self.0 }
++    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { self.0 }
++    pub fn only_v6(&self) -> io::Result<bool> { self.0 }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { self.0 }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { self.0 }
++}
++
++impl fmt::Debug for TcpListener {
++    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { self.0 }
++}
++
++pub struct LookupHost {
++    entries: crate::vec::IntoIter<SocketAddr>,
++}impl Iterator for LookupHost {
++    type Item = SocketAddr;
++    fn next(&mut self) -> Option<SocketAddr> { self.entries.next() }
++}
++
++/* Numeric literals only: there is no resolver or DNS service in the ABI. */
++pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
++    let mut entries: Vec<SocketAddr> = Vec::new();
++    if let Ok(address) = host.parse::<Ipv4Addr>() {
++        entries.push(SocketAddr::from((address, port)));
++    } else if let Ok(address) = host.parse::<Ipv6Addr>() {
++        entries.push(SocketAddr::from((address, port)));
++    } else {
++        return Err(io::ErrorKind::Unsupported.into());
++    }
++    Ok(LookupHost { entries: entries.into_iter() })
++}
 diff --git a/std/src/sys/random/mod.rs b/std/src/sys/random/mod.rs
 index 23f6ce8..f58d4d0 100644
 --- a/std/src/sys/random/mod.rs

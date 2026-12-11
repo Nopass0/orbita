@@ -1008,6 +1008,13 @@ ISO C. Он возвращает тип и размер без открытия 
 переименовывает путь (`FS_RENAME`). Оба возвращают 0 или отрицательный
 `orb_fs_status`; старый выпуск ядра даёт `-ORB_FS_UNSUPPORTED`.
 
+`orb_socket_connect`, `orb_socket_send`, `orb_socket_recv`,
+`orb_socket_close` и `orb_socket_state` — тонкие адаптеры к ABI сокетов для
+сетевого слоя Rust std: IPv4-адрес передаётся как `u32` в порядке октетов,
+порт и токен сессии. Возвращается токен, число принятых/переданных байт или
+отрицательный статус. Это не POSIX socket API: нет `bind`/`listen`/`accept`,
+UDP, опций и DNS.
+
 ### Ввод по формату `scanf`
 
 `sscanf`/`vsscanf` разбирают строку, `fscanf`/`vfscanf` читают поток,

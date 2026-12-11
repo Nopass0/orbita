@@ -127,6 +127,15 @@ int64_t orb_std_mkdir(const void *path, size_t len);
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len);
 
+/* TCP client transport for the Rust std net PAL: IPv4 address as a host-order
+ * u32, port, and a session-local socket token. Returns a token or a negative
+ * status; send/recv return a byte count or a negative status. */
+int64_t orb_socket_connect(uint32_t address, uint16_t port);
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length);
+int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
+int64_t orb_socket_close(uint64_t token);
+int64_t orb_socket_state(uint64_t token);
+
 #ifdef __cplusplus
 }
 #endif
