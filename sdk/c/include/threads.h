@@ -45,6 +45,9 @@ thrd_t thrd_current(void);
 #else
 _Noreturn void thrd_exit(int result);
 #endif
+/* Zero after a completed wait (or zero duration). -2 on invalid duration,
+ * overflow, or an unavailable/regressing millisecond clock; on failure
+ * remaining is unchanged. Signal interruption is not supported. */
 int thrd_sleep(const struct timespec *duration, struct timespec *remaining);
 void thrd_yield(void);
 

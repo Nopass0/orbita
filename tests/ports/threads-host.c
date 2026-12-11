@@ -39,8 +39,43 @@ void *orb_test_tss_get(tss_t);
 int orb_test_tss_set(tss_t, void *);
 void orb_test_tss_delete(tss_t);
 
+enum clock_mode { NORMAL_CLOCK, STOPPED_CLOCK, STEPPED_CLOCK, REVERSED_CLOCK };
+static enum clock_mode sleep_clock;
+static unsigned clock_reads;
+
 uint64_t orb_std_millis(void) {
+    if (sleep_clock == STOPPED_CLOCK) return 7;
+    if (sleep_clock == STEPPED_CLOCK) return 7 + clock_reads++;
+    if (sleep_clock == REVERSED_CLOCK) return clock_reads++ == 0 ? 7 : 6;
     return (uint64_t)clock() * 1000 / CLOCKS_PER_SEC;
+}
+
+static void check_sleep_clock(void) {
+    const struct timespec delay = {0, 1000000};
+    const struct timespec sub_ms = {0, 999999};
+    const struct timespec zero = {0, 0};
+    const struct timespec too_long = {INT64_MAX, 0};
+    struct timespec remaining = {38, 742};
+
+    sleep_clock = STOPPED_CLOCK;
+    assert(orb_test_thrd_sleep(&delay, &remaining) < 0);
+    assert(remaining.tv_sec == 38 && remaining.tv_nsec == 742);
+    assert(orb_test_thrd_sleep(&zero, &remaining) == 0);
+    assert(remaining.tv_sec == 0 && remaining.tv_nsec == 0);
+
+    sleep_clock = STEPPED_CLOCK;
+    clock_reads = 0;
+    assert(orb_test_thrd_sleep(&sub_ms, NULL) == 0);
+    assert(clock_reads >= 3);
+    clock_reads = 0;
+    assert(orb_test_thrd_sleep(&too_long, NULL) < 0);
+    assert(clock_reads == 0);
+
+    sleep_clock = REVERSED_CLOCK;
+    clock_reads = 0;
+    assert(orb_test_thrd_sleep(&delay, NULL) < 0);
+    assert(clock_reads == 2);
+    sleep_clock = NORMAL_CLOCK;
 }
 
 static int body(void *argument) {
@@ -116,6 +151,7 @@ int main(void) {
 
     const struct timespec delay = {0, 1000000};
     assert(orb_test_thrd_sleep(&delay, 0) == 0);
+    check_sleep_clock();
     printf("C threads: create/join, mutex, condvar, once, tss and sleep checked\n");
     return 0;
 }

@@ -270,21 +270,28 @@ void thrd_exit(int result) {
 
 int thrd_sleep(const struct timespec *duration, struct timespec *remaining) {
     if (duration == NULL || duration->tv_sec < 0 || duration->tv_nsec < 0
-        || duration->tv_nsec >= 1000000000L) return -1;
-    const uint64_t delay = (uint64_t)duration->tv_sec * 1000
-        + (uint64_t)duration->tv_nsec / 1000000;
-    const uint64_t start = orb_std_millis();
-    const uint64_t end = start + delay;
-    uint64_t last = start;
-    unsigned stalled = 0;
-    while ((int64_t)(end - last) > 0) {
-        thrd_yield();
-        const uint64_t now = orb_std_millis();
-        if (now != last) {
-            last = now;
-            stalled = 0;
-        } else if (++stalled > 100000) {
-            break; /* no advancing clock in this execution context */
+        || duration->tv_nsec >= 1000000000L) return -2;
+    const uint64_t seconds = (uint64_t)duration->tv_sec;
+    const uint64_t nanos = (uint64_t)duration->tv_nsec;
+    if (seconds != 0 || nanos != 0) {
+        /* TIME_MS reports completed milliseconds. A new tick can arrive
+         * immediately after the first sample, so allow an extra tick. */
+        const uint64_t rounded = (nanos + 999999) / 1000000 + 1;
+        if (seconds > (UINT64_MAX - rounded) / 1000) return -2;
+        const uint64_t delay = seconds * 1000 + rounded;
+        const uint64_t start = orb_std_millis();
+        uint64_t last = start;
+        unsigned stalled = 0;
+        while (last - start < delay) {
+            thrd_yield();
+            const uint64_t now = orb_std_millis();
+            if (now < last) return -2;
+            if (now > last) {
+                last = now;
+                stalled = 0;
+            } else if (++stalled > 100000) {
+                return -2; /* the requested delay was not observed */
+            }
         }
     }
     if (remaining != NULL) { remaining->tv_sec = 0; remaining->tv_nsec = 0; }

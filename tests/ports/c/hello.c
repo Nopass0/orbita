@@ -214,6 +214,13 @@ int orb_app_main(void) {
 
     static const char threads_ok[] = "c-sdk threads: cooperative create, join, mutex, condvar and once";
     if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
+    static const char sleep_ok[] = "c-sdk threads: sleep observed elapsed ticks";
+    static const char sleep_unavailable[] = "c-sdk threads: sleep reported unavailable clock";
+    if (thread_sleep_result == 0) {
+        if (orb_stdout_ascii(sleep_ok, sizeof sleep_ok - 1) != 0) return 129;
+    } else if (orb_stdout_ascii(sleep_unavailable, sizeof sleep_unavailable - 1) != 0) {
+        return 129;
+    }
 
     static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
