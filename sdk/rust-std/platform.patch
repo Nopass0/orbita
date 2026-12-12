@@ -715,10 +715,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..161e9ee
+index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,549 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -837,18 +837,47 @@ index 0000000..161e9ee
 +    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.write_timeout.get()) }
 +    pub fn set_broadcast(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn broadcast(&self) -> io::Result<bool> { unsupported() }
-+    pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> { unsupported() }
-+    pub fn multicast_loop_v4(&self) -> io::Result<bool> { unsupported() }
-+    pub fn set_multicast_ttl_v4(&self, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn multicast_ttl_v4(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_multicast_loop_v4(&self, enabled: bool) -> io::Result<()> {
++        let code = unsafe { orb_socket_set_multicast_loop(self.token, enabled as u32) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++    pub fn multicast_loop_v4(&self) -> io::Result<bool> {
++        let value = unsafe { orb_socket_get_multicast_loop(self.token) };
++        if value < 0 { Err(status(value)) } else { Ok(value == 1) }
++    }
++    /// The stack has one TTL per socket; multicast shares it.
++    pub fn set_multicast_ttl_v4(&self, ttl: u32) -> io::Result<()> {
++        let code = unsafe { orb_socket_udp_set_ttl(self.token, ttl) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++    pub fn multicast_ttl_v4(&self) -> io::Result<u32> {
++        let value = unsafe { orb_socket_udp_get_ttl(self.token) };
++        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
++    }
 +    pub fn set_multicast_loop_v6(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn multicast_loop_v6(&self) -> io::Result<bool> { unsupported() }
-+    pub fn join_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn join_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
++        let code = unsafe {
++            orb_socket_join_multicast(self.token, u32::from(*group), u32::from(*interface))
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn leave_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
++        let code = unsafe {
++            orb_socket_leave_multicast(self.token, u32::from(*group), u32::from(*interface))
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
++        let code = unsafe { orb_socket_udp_set_ttl(self.token, ttl) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++    pub fn ttl(&self) -> io::Result<u32> {
++        let value = unsafe { orb_socket_udp_get_ttl(self.token) };
++        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
++    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
@@ -909,6 +938,14 @@ index 0000000..161e9ee
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
 +    fn orb_socket_peek(token: u64, data: *mut u8, length: usize) -> i64;
++    fn orb_socket_set_ttl(token: u64, ttl: u32) -> i64;
++    fn orb_socket_get_ttl(token: u64) -> i64;
++    fn orb_socket_udp_set_ttl(token: u64, ttl: u32) -> i64;
++    fn orb_socket_udp_get_ttl(token: u64) -> i64;
++    fn orb_socket_join_multicast(token: u64, group: u32, interface_address: u32) -> i64;
++    fn orb_socket_leave_multicast(token: u64, group: u32, interface_address: u32) -> i64;
++    fn orb_socket_set_multicast_loop(token: u64, enabled: u32) -> i64;
++    fn orb_socket_get_multicast_loop(token: u64) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +
@@ -1100,8 +1137,14 @@ index 0000000..161e9ee
 +    pub fn keepalive(&self) -> io::Result<bool> { unsupported() }
 +    pub fn set_nodelay(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn nodelay(&self) -> io::Result<bool> { unsupported() }
-+    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
++        let code = unsafe { orb_socket_set_ttl(self.token, ttl) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++    pub fn ttl(&self) -> io::Result<u32> {
++        let value = unsafe { orb_socket_get_ttl(self.token) };
++        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
++    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
@@ -1171,8 +1214,14 @@ index 0000000..161e9ee
 +    }
 +
 +    pub fn duplicate(&self) -> io::Result<TcpListener> { unsupported() }
-+    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
-+    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
++        let code = unsafe { orb_socket_set_ttl(self.token, ttl) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++    pub fn ttl(&self) -> io::Result<u32> {
++        let value = unsafe { orb_socket_get_ttl(self.token) };
++        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
++    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { unsupported() }

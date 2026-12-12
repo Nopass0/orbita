@@ -1425,6 +1425,81 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (-(AbiStatus::InvalidArgument as i64)) as u64
             }
         }
+        op::SOCKET_SET_TTL | op::SOCKET_UDP_SET_TTL => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a2 == 0 || req.a2 > 255 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let ttl = req.a2 as u8;
+            let stored = if nr == op::SOCKET_SET_TTL {
+                stack.set_tcp_ttl(req.a1 as usize, ttl)
+            } else {
+                stack.set_udp_ttl(req.a1 as usize, ttl)
+            };
+            if stored { 0 } else { (-(AbiStatus::InvalidArgument as i64)) as u64 }
+        }
+        op::SOCKET_GET_TTL => {
+            let Some(stack) = net_stack() else { return 0 };
+            stack.tcp_ttl(req.a1 as usize).map_or(0, u64::from)
+        }
+        op::SOCKET_UDP_GET_TTL => {
+            let Some(stack) = net_stack() else { return 0 };
+            stack.udp_ttl(req.a1 as usize).map_or(0, u64::from)
+        }
+        op::SOCKET_JOIN_MULTICAST | op::SOCKET_LEAVE_MULTICAST => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            if req.a3 != 0 {
+                let address = orbita_net::Ipv4Address::new([
+                    (req.a3 >> 24) as u8,
+                    (req.a3 >> 16) as u8,
+                    (req.a3 >> 8) as u8,
+                    req.a3 as u8,
+                ]);
+                if !stack.interfaces.iter().any(|interface| interface.address == address) {
+                    return (-(AbiStatus::InvalidArgument as i64)) as u64;
+                }
+            }
+            let group = orbita_net::Ipv4Address::new([
+                (req.a2 >> 24) as u8,
+                (req.a2 >> 16) as u8,
+                (req.a2 >> 8) as u8,
+                req.a2 as u8,
+            ]);
+            let changed = if nr == op::SOCKET_JOIN_MULTICAST {
+                stack.join_multicast(req.a1 as usize, group)
+            } else {
+                stack.leave_multicast(req.a1 as usize, group)
+            };
+            if changed {
+                0
+            } else {
+                (-(AbiStatus::InvalidArgument as i64)) as u64
+            }
+        }
+        op::SOCKET_SET_MULTICAST_LOOP => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a2 > 1 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            if stack.set_multicast_loop(req.a1 as usize, req.a2 == 1) {
+                0
+            } else {
+                (-(AbiStatus::InvalidArgument as i64)) as u64
+            }
+        }
+        op::SOCKET_GET_MULTICAST_LOOP => {
+            let Some(stack) = net_stack() else { return 0 };
+            stack.multicast_loop(req.a1 as usize).map_or(0, u64::from)
+        }
         op::SOCKET_RESOLVE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return (-(AbiStatus::Unsupported as i64)) as u64;

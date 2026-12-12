@@ -70,6 +70,28 @@ pub(crate) fn verify() {
     peer.set_nonblocking(true).unwrap();
     assert_eq!(peer.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     println!("upstream std: socket timeouts, nonblocking and peek passed");
+    peer.set_ttl(42).unwrap();
+    assert_eq!(peer.ttl().unwrap(), 42);
+    let udp_ttl = UdpSocket::bind("127.0.0.1:47406").unwrap();
+    udp_ttl.set_ttl(43).unwrap();
+    assert_eq!(udp_ttl.ttl().unwrap(), 43);
+    println!("upstream std: socket TTL options passed");
+    let group: Ipv4Addr = "224.0.0.251".parse().unwrap();
+    let receiver = UdpSocket::bind("0.0.0.0:47410").unwrap();
+    receiver.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED).unwrap();
+    let sender = UdpSocket::bind("0.0.0.0:47411").unwrap();
+    sender.send_to(b"multicast", (group, 47410)).unwrap();
+    let mut packet = [0u8; 16];
+    let (count, source) = receiver.recv_from(&mut packet).unwrap();
+    assert_eq!(&packet[..count], b"multicast");
+    assert_eq!(source.port(), 47411);
+    assert!(receiver.multicast_loop_v4().unwrap());
+    receiver.set_multicast_loop_v4(false).unwrap();
+    assert!(!receiver.multicast_loop_v4().unwrap());
+    receiver.set_multicast_ttl_v4(5).unwrap();
+    assert_eq!(receiver.multicast_ttl_v4().unwrap(), 5);
+    receiver.leave_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED).unwrap();
+    println!("upstream std: UdpSocket multicast join, send and receive passed");
 
     use std::net::ToSocketAddrs;
     let numeric = ("127.0.0.1", 47400).to_socket_addrs().unwrap().next().unwrap();

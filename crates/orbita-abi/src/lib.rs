@@ -314,6 +314,25 @@ pub mod nr {
     /// (0 unlock, 1 exclusive try-lock, 2 shared try-lock), `a4` zero.
     /// Returns zero or a negated status (ResourceBusy when held).
     pub const FS_LOCK: u64 = 60;
+    /// Set a TCP socket's IPv4 TTL: `a1` = id, `a2` = 1..255. Zero or a
+    /// negated status.
+    pub const SOCKET_SET_TTL: u64 = 61;
+    /// Get a TCP socket's IPv4 TTL: `a1` = id. Returns the TTL or zero.
+    pub const SOCKET_GET_TTL: u64 = 62;
+    /// Set a UDP endpoint's IPv4 TTL (same arguments as `SOCKET_SET_TTL`).
+    pub const SOCKET_UDP_SET_TTL: u64 = 63;
+    /// Get a UDP endpoint's IPv4 TTL. Returns the TTL or zero.
+    pub const SOCKET_UDP_GET_TTL: u64 = 64;
+    /// Join a multicast group: `a1` = UDP id, `a2` = group IPv4
+    /// (big-endian u32), `a3` = optional interface IPv4 (zero = any),
+    /// `a4` zero. Returns zero or a negated status.
+    pub const SOCKET_JOIN_MULTICAST: u64 = 65;
+    /// Leave a multicast group (same arguments as join).
+    pub const SOCKET_LEAVE_MULTICAST: u64 = 66;
+    /// Set local multicast delivery: `a1` = UDP id, `a2` = 0/1.
+    pub const SOCKET_SET_MULTICAST_LOOP: u64 = 67;
+    /// Get local multicast delivery: `a1` = UDP id. Returns 0/1.
+    pub const SOCKET_GET_MULTICAST_LOOP: u64 = 68;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
