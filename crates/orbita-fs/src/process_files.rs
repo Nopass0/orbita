@@ -200,6 +200,31 @@ impl ProcessFiles {
         Ok(next)
     }
 
+    /// Resize the regular file behind a writable descriptor.
+    ///
+    /// Read-only tokens are rejected. The descriptor cursor is not clamped:
+    /// a later write beyond EOF grows the file again, matching POSIX.
+    pub fn truncate(
+        &mut self, volume: &mut MemoryVolume, token: u64, size: u64,
+    ) -> Result<(), ReadDescriptorError> {
+        let inode = self.entries.iter().flatten()
+            .find(|entry| entry.token == token && entry.access != Access::Read)
+            .map(|entry| entry.inode)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.truncate_inode(inode, size).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Flush the regular file behind any live descriptor.
+    pub fn flush(
+        &mut self, volume: &mut MemoryVolume, token: u64,
+    ) -> Result<(), ReadDescriptorError> {
+        let inode = self.entries.iter().flatten()
+            .find(|entry| entry.token == token)
+            .map(|entry| entry.inode)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.flush_inode(inode).map_err(ReadDescriptorError::Filesystem)
+    }
+
     /// Close an open token and release its slot; repeated close is an error.
     pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
         let entry = self.entries.iter_mut().find(|slot| slot.is_some_and(|entry| entry.token == token))
@@ -252,6 +277,23 @@ mod tests {
     fn volume() -> MemoryVolume {
         MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
             FsCapabilities { block_size: BlockSize(512), features: &[] })
+    }
+
+    #[test]
+    fn truncate_and_flush_follow_descriptor_access() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        volume.replace_file_path("/source", b"abcdef").unwrap();
+        let reader = files.open(&volume, "/source").unwrap();
+        let writer = files.open_append(&volume, "/source").unwrap();
+        assert_eq!(files.truncate(&mut volume, reader, 2),
+                   Err(ReadDescriptorError::BadDescriptor));
+        files.truncate(&mut volume, writer, 3).unwrap();
+        assert_eq!(volume.read_file_path("/source").unwrap(), b"abc");
+        files.flush(&mut volume, reader).unwrap();
+        files.flush(&mut volume, writer).unwrap();
+        files.close(reader).unwrap();
+        assert_eq!(files.flush(&mut volume, reader), Err(ReadDescriptorError::BadDescriptor));
     }
 
     #[test]

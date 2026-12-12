@@ -46,6 +46,13 @@ int chdir(const char *path);
 /* Remove a regular file or an empty directory. */
 int unlink(const char *path);
 int rmdir(const char *path);
+/* Symbolic links, file resizing and flushing. */
+int symlink(const char *target, const char *link_path);
+ssize_t readlink(const char *path, char *buffer, size_t size);
+int truncate(const char *path, off_t size);
+int ftruncate(int descriptor, off_t size);
+int fsync(int descriptor);
+int fdatasync(int descriptor);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
 /* No terminal device exists in the ABI; always reports false. */

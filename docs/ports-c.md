@@ -1200,11 +1200,21 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 буфер даёт `ERANGE`, `chdir` проверяет, что цель — каталог. `mkdir`
 возвращает `EEXIST` для существующего пути и, как и ABI, создаёт
 отсутствующих родителей; `unlink` отказывает для каталога (`EISDIR`), а
-`rmdir` — для файла (`ENOTDIR`). Это по-прежнему не Linux-таблица
-дескрипторов и не полный POSIX: символьных ссылок, прав доступа при
-открытии и `*at`-вариантов нет. Host-тест `scripts/check-c-sdk-cwd.sh`
-проверяет нормализацию, смену каталога, `getcwd` и типы целей на
-in-memory дереве.
+`rmdir` — для файла (`ENOTDIR`). `unlink`/`rmdir` сначала проверяют саму
+ссылку, поэтому висячая символьная ссылка удаляется, а не даёт `ENOENT`.
+
+Добавлены `symlink`/`readlink` (цель хранится в спец-inode, переход по
+ссылке выполняется при разрешении пути), `truncate`/`ftruncate`
+(`FS_TRUNCATE`/`FS_FD_TRUNCATE`), `fsync`/`fdatasync`
+(`FS_FSYNC`/`FS_FD_FSYNC`). `readlink` обрезает результат до размера
+буфера по POSIX. `<fcntl.h>` предоставляет `mkdirat`, `unlinkat`,
+`renameat`, `fstatat`, `faccessat`, `symlinkat`, `readlinkat` с
+`AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` —
+`ENOTSUP`. Это не Linux-таблица дескрипторов и не полный POSIX: `openat`,
+`fchmodat`, `fchownat`, `linkat` и `link` не входят. Host-тест
+`scripts/check-c-sdk-cwd.sh` проверяет нормализацию, смену каталога,
+`getcwd`, типы целей, symlink/truncate/fsync и `*at` на in-memory дереве;
+гостевой `posix_fs_probe` проверяет те же вызовы в ring 3.
 
 ### Окружение, метаданные и каталоги
 

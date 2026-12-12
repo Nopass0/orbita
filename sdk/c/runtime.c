@@ -269,6 +269,50 @@ int64_t orb_std_rename(const void *old_path, size_t old_len,
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Symbolic links and file-size/flush adapters used by the C POSIX layer and
+ * the Rust std PAL. All paths are absolute and bounded by the caller. */
+int64_t orb_std_symlink(const void *target, size_t target_len,
+                        const void *link, size_t link_len) {
+    if (target == NULL || target_len == 0 || link == NULL || link_len == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(78, (uintptr_t)link, link_len,
+                             (uintptr_t)target, target_len);
+}
+
+int64_t orb_std_readlink(const void *path, size_t len, void *out, size_t capacity) {
+    if (path == NULL || len == 0 || (out == NULL && capacity != 0))
+        return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(79, (uintptr_t)path, len,
+                                             (uintptr_t)out, capacity);
+    if (result >= 0) return result;
+    if (result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_std_truncate(const void *path, size_t len, uint64_t size) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(80, (uintptr_t)path, len, size, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_std_fsync(const void *path, size_t len) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(81, (uintptr_t)path, len, 0, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
+    return (int64_t)orb_call(82, token, size, 0, 0);
+}
+
+int64_t orb_fd_fsync(uint64_t token) {
+    return (int64_t)orb_call(83, token, 0, 0, 0);
+}
+
 /* TCP client adapters used by the Rust std net PAL. The kernel owns the
  * socket table; these are thin transports, not a POSIX socket API. */
 int64_t orb_socket_connect(uint32_t address, uint16_t port) {

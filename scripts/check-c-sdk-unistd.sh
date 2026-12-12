@@ -10,7 +10,8 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
 rename=()
-for name in read write close lseek access getpid isatty _exit sleep; do
+for name in read write close lseek access getpid isatty _exit sleep \
+  ftruncate fsync fdatasync; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \

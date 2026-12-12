@@ -49,6 +49,20 @@ int64_t orb_std_rename(const void *p, size_t n, const void *q, size_t m) {
     assert(p && n == 1 && q && m == 2);
     return -ORB_FS_BUSY;
 }
+int64_t orb_std_symlink(const void *target, size_t target_len,
+                        const void *link, size_t link_len) {
+    assert(target && target_len == 1 && link && link_len == 2);
+    return 0;
+}
+int64_t orb_std_readlink(const void *p, size_t n, void *out, size_t cap) {
+    assert(p && n == 1 && out == NULL && cap == 0);
+    return -ORB_FS_INVALID_ARGUMENT;
+}
+int64_t orb_std_truncate(const void *p, size_t n, uint64_t size) {
+    assert(p && n == 1);
+    (void)size;
+    return 0;
+}
 
 int main(void) {
     assert(!strcmp(getenv("KEY"), "initial"));

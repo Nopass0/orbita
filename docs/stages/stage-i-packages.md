@@ -760,3 +760,33 @@ Unicode, выбор локали и остальные функции POSIX не
   перезагрузки повторить с `-accel whpx`.
 - 🔄 Шкала STL остаётся 0/8: нет выбранной libstdc++/libc++, `iostream`,
   `tuple`, `function` и полного набора алгоритмов.
+
+## 2026-12-12 — POSIX symlink/truncate/fsync/*at и Rust std fs 🔄
+
+- `orbita-fs::MemoryVolume`: спец-inode символической ссылки, разрешение
+  относительных и абсолютных целей с ограничением 40 переходов,
+  `create_symlink_path`/`read_link_path`, `truncate_path`/`flush_path`.
+  `ProcessFiles` получил `truncate`/`flush`; `FS_SYMLINK` (78),
+  `FS_READLINK` (79), `FS_TRUNCATE` (80), `FS_FSYNC` (81),
+  `FS_FD_TRUNCATE` (82), `FS_FD_FSYNC` (83).
+- Найден и исправлен старый конфликт пространств имён: `list_path`
+  передавал inode id в `inode_for_handle`, где он мог совпасть с handle id;
+  добавлен `list_inode` и регрессионный host-тест.
+- C SDK: `symlink`/`readlink`, `truncate`/`ftruncate`, `fsync`/`fdatasync`,
+  `<fcntl.h>` с `mkdirat`/`unlinkat`/`renameat`/`fstatat`/`faccessat`/
+  `symlinkat`/`readlinkat` (`AT_FDCWD`; иные dirfd → `EBADF`);
+  `unlink`/`rmdir` корректно работают с висячими ссылками.
+- Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
+  → `FS_FD_FSYNC`, `fs::read_link` и переход по ссылке при open/write,
+  `File::open(...).write(true)` использует write-токен. Обновлён
+  `fs_ext_probe` (`set_len`, sync, symlink read/follow).
+- ✅ Host: `cargo test -p orbita-fs` — 40 + 2 теста; `cargo test
+  --workspace --exclude orbita-kernel` — 0 failed; `scripts/check-c-sdk-cwd.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `[app] c-sdk posix: symlink, readlink, truncate,
+  fsync and at paths`, `autorun3 c-hello exit=23 ring3`,
+  `cpp-hello exit=27 ring3`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG с echo/DNS стендом: `upstream std: set_len,
+  sync_all and symlink read/follow passed`, `dir_probe ...`, `DNS name
+  resolution passed`, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: `openat`/`linkat`/`fchmodat`, `fcntl`/`poll`, физическая
+  синхронизация диска, `std::os::unix::fs::symlink` и полный POSIX.

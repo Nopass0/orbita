@@ -859,7 +859,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
     let signed_result = signed_fs_count
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
-        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
+            | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1042,6 +1043,91 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
                 Err(error) => count_error(filesystem_status(error)),
             }
+        }
+        op::FS_SYMLINK => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: both paths are checked while the guest is stopped.
+            let (Some(path), Some(target)) = (unsafe { user_text(req.a1, req.a2) },
+                unsafe { user_text(req.a3, req.a4) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.create_symlink_path(path, target) {
+                Ok(()) => 0,
+                Err(error) => {
+                    orbita_platform::log_line_fmt(format_args!(
+                        "Orbita OS: symlink error {error:?} path={path} target={target}"
+                    ));
+                    count_error(filesystem_status(error))
+                }
+            }
+        }
+        op::FS_READLINK => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let target = match fs.read_link_path(path) {
+                Ok(target) => target,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            if req.a3 == 0 {
+                if req.a4 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                return target.len() as u64;
+            }
+            if target.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::BufferTooSmall);
+            }
+            // SAFETY: a validated user-range buffer of a4 bytes.
+            unsafe {
+                ptr::copy_nonoverlapping(target.as_ptr(), req.a3 as *mut u8, target.len())
+            };
+            target.len() as u64
+        }
+        op::FS_TRUNCATE => {
+            if req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.truncate_path(path, req.a3) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_FSYNC => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.flush_path(path) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_FD_TRUNCATE | op::FS_FD_FSYNC => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let result = if nr == op::FS_FD_TRUNCATE {
+                READ_DESCRIPTORS.lock().truncate(fs, req.a1, req.a2)
+            } else {
+                READ_DESCRIPTORS.lock().flush(fs, req.a1)
+            };
+            result.map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |()| 0,
+            )
         }
         op::FS_CHMOD => {
             if req.a4 != 0 || req.a3 > 0o7777 {

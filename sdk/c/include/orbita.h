@@ -135,6 +135,17 @@ int64_t orb_std_mkdir(const void *path, size_t len);
  * pointer/length pairs; returns zero or a negative orb_fs_status. */
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len);
+/* Symbolic links. The target need not exist. readlink writes at most
+ * capacity bytes and returns the stored target length; a null buffer with
+ * zero capacity only probes it. */
+int64_t orb_std_symlink(const void *target, size_t target_len,
+                        const void *link, size_t link_len);
+int64_t orb_std_readlink(const void *path, size_t len, void *out, size_t capacity);
+/* Resize or flush a regular file. Returns zero or a negative status. */
+int64_t orb_std_truncate(const void *path, size_t len, uint64_t size);
+int64_t orb_std_fsync(const void *path, size_t len);
+int64_t orb_fd_truncate(uint64_t token, uint64_t size);
+int64_t orb_fd_fsync(uint64_t token);
 
 /* TCP client transport for the Rust std net PAL: IPv4 address as a host-order
  * u32, port, and a session-local socket token. Returns a token or a negative

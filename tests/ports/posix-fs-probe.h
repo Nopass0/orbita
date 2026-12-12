@@ -1,0 +1,67 @@
+#ifndef ORBITA_POSIX_FS_PROBE_H
+#define ORBITA_POSIX_FS_PROBE_H
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Verify symbolic links, file resizing/flushing and *at adapters in the
+ * guest. Returns zero or a group number. */
+static int posix_fs_probe(void) {
+    static const char target[] = "/home/posix-target.bin";
+    static const char link[] = "/home/posix-link";
+    static const char payload[] = "abcdef";
+    if (orb_fs_write(target, sizeof target - 1, payload, sizeof payload - 1) != ORB_FS_OK)
+        return 1;
+    unlink(link);
+    if (symlink("posix-target.bin", link) != 0) return 2;
+    char readback[64];
+    ssize_t length = readlink(link, readback, sizeof readback);
+    if (length != 16 || memcmp(readback, "posix-target.bin", 16) != 0) return 3;
+    if (readlink(target, readback, sizeof readback) != -1 || errno != EINVAL) return 4;
+
+    if (truncate(link, 3) != 0) return 5;
+    FILE *file = fopen(target, "rb");
+    if (!file) return 6;
+    char bytes[8] = {0};
+    size_t got = fread(bytes, 1, sizeof bytes, file);
+    fclose(file);
+    if (got != 3 || memcmp(bytes, "abc", 3) != 0) return 7;
+    if (truncate(link, 5) != 0) return 8;
+    file = fopen(link, "rb");
+    if (!file) return 9;
+    memset(bytes, 0xff, sizeof bytes);
+    got = fread(bytes, 1, sizeof bytes, file);
+    fclose(file);
+    if (got != 5 || memcmp(bytes, "abc\0\0", 5) != 0) return 10;
+
+    const int64_t write_token = orb_fd_create(target, sizeof target - 1);
+    if (write_token <= 0) return 11;
+    if (ftruncate((int)write_token, 2) != 0) return 12;
+    if (fsync((int)write_token) != 0 || fdatasync((int)write_token) != 0) return 13;
+    if (close((int)write_token) != 0) return 14;
+    const int64_t read_token = orb_fd_open_read(target, sizeof target - 1);
+    if (read_token <= 0) return 15;
+    if (ftruncate((int)read_token, 1) != -1 || errno != EBADF) return 16;
+    close((int)read_token);
+
+    struct stat info;
+    if (fstatat(AT_FDCWD, target, &info, 0) != 0 || !S_ISREG(info.st_mode)) return 17;
+    errno = 0;
+    if (fstatat(4, target, &info, 0) != -1 || errno != EBADF) return 18;
+    errno = 0;
+    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOTSUP) return 19;
+    if (faccessat(AT_FDCWD, target, F_OK, 0) != 0) return 20;
+    if (mkdirat(AT_FDCWD, "/home/posix-at-dir", 0700) != 0) return 21;
+    if (unlinkat(AT_FDCWD, "/home/posix-at-dir", AT_REMOVEDIR) != 0) return 22;
+    if (renameat(AT_FDCWD, target, AT_FDCWD, "/home/posix-renamed.bin") != 0) return 23;
+    unlink(link);
+    if (symlinkat("posix-renamed.bin", AT_FDCWD, link) != 0) return 24;
+    if (readlinkat(AT_FDCWD, link, readback, sizeof readback) != 17) return 25;
+    if (unlink(link) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+    return 0;
+}
+#endif

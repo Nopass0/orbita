@@ -11,7 +11,8 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
 fi
 rename=()
 for name in getcwd chdir mkdir unlink rmdir stat chmod remove rename access \
-  _exit sleep getpid isatty; do
+  symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat renameat \
+  fstatat faccessat symlinkat readlinkat _exit sleep getpid isatty; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
@@ -20,8 +21,10 @@ done
   -I "$root/sdk/c/include" "${rename[@]}" -c "$root/sdk/c/paths.c" -o "$out/paths.o"
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" "${rename[@]}" -c "$root/sdk/c/unistd.c" -o "$out/unistd.o"
+"$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" "${rename[@]}" -c "$root/sdk/c/at_paths.c" -o "$out/at_paths.o"
 "$cc" "${flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -I "$root/sdk/c" "${rename[@]}" \
   "$root/tests/ports/cwd-host.c" "$out/cwd.o" "$out/paths.o" "$out/unistd.o" \
-  -o "$out/check"
+  "$out/at_paths.o" -o "$out/check"
 "$out/check"

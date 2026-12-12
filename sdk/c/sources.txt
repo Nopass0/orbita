@@ -37,4 +37,5 @@ signal.c
 unistd.c
 paths.c
 cwd.c
+at_paths.c
 dirent.c

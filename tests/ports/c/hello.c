@@ -35,6 +35,7 @@
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
 #include "../math-extra-probe.h"
+#include "../posix-fs-probe.h"
 #include "../fenv-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
@@ -215,6 +216,10 @@ int orb_app_main(void) {
     static const char math_extra_ok[] = "c-sdk math: decomposition, gamma, error function and fused operations";
     if (math_extra_probe() != 0
         || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char posix_fs_ok[] = "c-sdk posix: symlink, readlink, truncate, fsync and at paths";
+    const int posix_fs_status = posix_fs_probe();
+    if (posix_fs_status != 0) return 160 + posix_fs_status;
+    if (orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
     static const char math_transcendental_ok[] = "c-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;

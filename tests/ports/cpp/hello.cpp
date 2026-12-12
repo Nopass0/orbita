@@ -33,6 +33,7 @@
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
 #include "../math-extra-probe.h"
+#include "../posix-fs-probe.h"
 #include "../fenv-probe.h"
 #include "../cxx-stl-probe.h"
 #include "../math-transcendental-probe.h"
@@ -207,6 +208,10 @@ extern "C" int orb_app_main(void) {
     static const char math_extra_ok[] = "cpp-sdk math: decomposition, gamma, error function and fused operations";
     if (math_extra_probe() != 0
         || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char posix_fs_ok[] = "cpp-sdk posix: symlink, readlink, truncate, fsync and at paths";
+    const int posix_fs_status = posix_fs_probe();
+    if (posix_fs_status != 0) return 160 + posix_fs_status;
+    if (orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
     static const char cxx_stl_ok[] = "cpp-sdk stl: vector, string, array, algorithms, memory and traits";
     if (cxx_stl_probe() != 0
         || orb_stdout_ascii(cxx_stl_ok, sizeof cxx_stl_ok - 1) != 0) return 154;

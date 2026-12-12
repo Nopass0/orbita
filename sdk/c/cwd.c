@@ -197,15 +197,19 @@ int unlink(const char *path)
 {
     char absolute[ORB_PATH_MAX];
     if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
-    struct orb_stat info;
-    const int64_t existing = orb_std_stat(absolute, strlen(absolute), &info);
-    if (existing != 0) {
-        errno = orb_path_errno(existing);
-        return -1;
-    }
-    if (info.kind == 1) {
-        errno = EISDIR;
-        return -1;
+    /* A symbolic link must be removable even when its target is absent, so
+     * probe the link itself before following it with stat. */
+    if (orb_std_readlink(absolute, strlen(absolute), NULL, 0) < 0) {
+        struct orb_stat info;
+        const int64_t existing = orb_std_stat(absolute, strlen(absolute), &info);
+        if (existing != 0) {
+            errno = orb_path_errno(existing);
+            return -1;
+        }
+        if (info.kind == 1) {
+            errno = EISDIR;
+            return -1;
+        }
     }
     const int64_t removed = orb_std_delete(absolute, strlen(absolute));
     if (removed != 0) {
@@ -219,6 +223,10 @@ int rmdir(const char *path)
 {
     char absolute[ORB_PATH_MAX];
     if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    if (orb_std_readlink(absolute, strlen(absolute), NULL, 0) >= 0) {
+        errno = ENOTDIR;
+        return -1;
+    }
     struct orb_stat info;
     const int64_t existing = orb_std_stat(absolute, strlen(absolute), &info);
     if (existing != 0) {

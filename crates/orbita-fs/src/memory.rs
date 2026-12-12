@@ -17,6 +17,7 @@ use crate::{
 enum MemoryNodeData {
     File(Vec<u8>),
     Directory(BTreeMap<String, InodeId>),
+    Symlink(String),
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,24 @@ impl MemoryNode {
             },
             parent: Some(parent),
             data: MemoryNodeData::File(Vec::new()),
+        }
+    }
+
+    fn symlink(inode: InodeId, parent: InodeId, target: String) -> Self {
+        let length = target.len() as u64;
+        Self {
+            metadata: InodeMetadata {
+                inode,
+                kind: InodeKind::Special,
+                file_type: FileType::Symlink,
+                permissions: InodePermissions(0o777),
+                mode: FileMode(0o120777),
+                size_bytes: length,
+                blocks: 0,
+                generation: 0,
+            },
+            parent: Some(parent),
+            data: MemoryNodeData::Symlink(target),
         }
     }
 
@@ -211,7 +230,7 @@ impl MemoryVolume {
         &mut self, path: &str, contents: &[u8],
     ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
-        let existing = self.lookup_child(parent, name)?;
+        let existing = self.lookup_child_following(parent, name, 0)?;
         let old_blocks = if let Some(inode) = existing {
             let node = self.node(inode)?;
             if !node.metadata.is_file() {
@@ -387,13 +406,49 @@ impl MemoryVolume {
         Ok(data)
     }
 
+    /// List a directory by inode. Path-based callers must not pass the inode
+    /// number through `inode_for_handle`: handle ids and inode ids are distinct
+    /// namespaces and may coincide numerically.
+    fn list_inode(
+        &self,
+        inode: InodeId,
+        cursor: DirectoryCursor,
+        limit: usize,
+    ) -> Result<DirectoryListing, FsError> {
+        let node = self.node(inode)?;
+        let MemoryNodeData::Directory(children) = &node.data else {
+            return Err(FsError::NotDirectory);
+        };
+
+        let mut listing = DirectoryListing::empty();
+        let start = cursor.0 as usize;
+        for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
+            let child = self.node(*child_inode)?;
+            listing.push(DirectoryListingEntry::new(
+                name.clone(),
+                *child_inode,
+                DirectoryRecord::new(
+                    file_type_tag(child.metadata.file_type),
+                    name.len() as u16,
+                    checksum_name(name),
+                ),
+                child.metadata,
+            ));
+            listing.total_entries = Some(children.len() as u64);
+            if index + 1 < children.len() {
+                listing.next_cursor = Some(DirectoryCursor((index + 1) as u64));
+            }
+        }
+        Ok(listing)
+    }
+
     pub fn list_path(&self, path: &str) -> Result<DirectoryListing, FsError> {
         let inode = self.resolve_path(path)?;
         let node = self.node(inode)?;
         if !node.metadata.is_directory() {
             return Err(FsError::NotDirectory);
         }
-        self.list_directory(DirectoryHandle(FsObjectHandle(inode.0)), DirectoryCursor(0), usize::MAX)
+        self.list_inode(inode, DirectoryCursor(0), usize::MAX)
     }
 
     pub fn remove_path(&mut self, path: &str) -> Result<(), FsError> {
@@ -413,6 +468,64 @@ impl MemoryVolume {
             new_parent_handle,
             new_name,
         )
+    }
+
+    /// Create a symbolic link at `path` whose stored target is `target`.
+    /// The link itself occupies one special inode and does not require the
+    /// target to exist yet.
+    pub fn create_symlink_path(&mut self, path: &str, target: &str) -> Result<(), FsError> {
+        if target.is_empty() || target.len() > 4096 {
+            return Err(FsError::InvalidPath);
+        }
+        let (parent, name) = self.resolve_parent_path(path)?;
+        if self.lookup_child(parent, name)?.is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        let inode = self.allocate_inode();
+        let link = MemoryNode::symlink(inode, parent, target.to_string());
+        self.nodes.insert(inode, link);
+        let parent_node = self.node_mut(parent)?;
+        match &mut parent_node.data {
+            MemoryNodeData::Directory(children) => {
+                children.insert(name.to_string(), inode);
+            }
+            _ => return Err(FsError::NotDirectory),
+        }
+        Ok(())
+    }
+
+    /// Read a symbolic link without following its final component.
+    pub fn read_link_path(&self, path: &str) -> Result<String, FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let inode = self.lookup_child(parent, name)?.ok_or(FsError::NotFound)?;
+        match &self.node(inode)?.data {
+            MemoryNodeData::Symlink(target) => Ok(target.clone()),
+            _ => Err(FsError::InvalidPath),
+        }
+    }
+
+    /// Resize a regular file selected by path, following symlinks.
+    pub fn truncate_path(&mut self, path: &str, size: u64) -> Result<(), FsError> {
+        let inode = self.resolve_regular_file(path)?;
+        self.truncate_inode(inode, size)
+    }
+
+    /// Flush a regular file selected by path, following symlinks.
+    pub fn flush_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_regular_file(path)?;
+        self.flush_inode(inode)
+    }
+
+    /// Resize a regular file selected by inode.
+    pub fn truncate_inode(&mut self, inode: InodeId, size: u64) -> Result<(), FsError> {
+        let handle = FileHandle(self.handle_for_inode(inode));
+        self.truncate_file(handle, size)
+    }
+
+    /// Flush a regular file selected by inode.
+    pub fn flush_inode(&mut self, inode: InodeId) -> Result<(), FsError> {
+        let handle = FileHandle(self.handle_for_inode(inode));
+        self.flush_file(handle)
     }
 
     /// Metadata for a path without opening a descriptor or reading file data.
@@ -444,13 +557,51 @@ impl MemoryVolume {
     }
 
     fn resolve_path(&self, path: &str) -> Result<InodeId, FsError> {
+        self.resolve_path_depth(path, 0)
+    }
+
+    fn resolve_path_depth(&self, path: &str, depth: u32) -> Result<InodeId, FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
+        }
         if path == "/" || path.is_empty() {
             return Ok(InodeId(self.superblock.root_inode));
         }
 
+        let components = normalize_components(path)?;
         let mut current = InodeId(self.superblock.root_inode);
-        for component in normalize_components(path)? {
-            current = self.lookup_child(current, component)?.ok_or(FsError::NotFound)?;
+        for (index, component) in components.iter().enumerate() {
+            let child = self.lookup_child(current, component)?.ok_or(FsError::NotFound)?;
+            let target = match &self.node(child)?.data {
+                MemoryNodeData::Symlink(target) => Some(target.clone()),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let mut combined = String::new();
+                if target.starts_with('/') {
+                    combined.push_str(&target);
+                } else {
+                    combined.push('/');
+                    for (position, parent) in components[..index].iter().enumerate() {
+                        if position > 0 {
+                            combined.push('/');
+                        }
+                        combined.push_str(parent);
+                    }
+                    if !combined.ends_with('/') {
+                        combined.push('/');
+                    }
+                    combined.push_str(&target);
+                }
+                for rest in &components[index + 1..] {
+                    if !combined.ends_with('/') {
+                        combined.push('/');
+                    }
+                    combined.push_str(rest);
+                }
+                return self.resolve_path_depth(&combined, depth + 1);
+            }
+            current = child;
         }
         Ok(current)
     }
@@ -478,8 +629,63 @@ impl MemoryVolume {
         let node = self.node(parent)?;
         match &node.data {
             MemoryNodeData::Directory(children) => Ok(children.get(name).copied()),
-            MemoryNodeData::File(_) => Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => Err(FsError::NotDirectory),
         }
+    }
+
+    /// Look up one child and follow it when it is a symbolic link.
+    fn lookup_child_following(
+        &self, parent: InodeId, name: &str, depth: u32,
+    ) -> Result<Option<InodeId>, FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
+        }
+        let Some(child) = self.lookup_child(parent, name)? else {
+            return Ok(None);
+        };
+        let target = match &self.node(child)?.data {
+            MemoryNodeData::Symlink(target) => Some(target.clone()),
+            _ => None,
+        };
+        let Some(target) = target else {
+            return Ok(Some(child));
+        };
+        let parent_path = self.path_for_inode(parent)?;
+        let combined = if target.starts_with('/') {
+            target
+        } else if parent_path == "/" {
+            alloc::format!("/{target}")
+        } else {
+            alloc::format!("{parent_path}/{target}")
+        };
+        self.resolve_path_depth(&combined, depth + 1).map(Some)
+    }
+
+    fn path_for_inode(&self, inode: InodeId) -> Result<String, FsError> {
+        if inode.0 == self.superblock.root_inode {
+            return Ok(String::from("/"));
+        }
+        let mut names = Vec::new();
+        let mut current = inode;
+        while current.0 != self.superblock.root_inode {
+            let node = self.node(current)?;
+            let parent = node.parent.ok_or(FsError::InvalidPath)?;
+            let parent_node = self.node(parent)?;
+            let MemoryNodeData::Directory(children) = &parent_node.data else {
+                return Err(FsError::NotDirectory);
+            };
+            let name = children.iter().find(|(_, child)| **child == current)
+                .map(|(name, _)| name.clone())
+                .ok_or(FsError::NotFound)?;
+            names.push(name);
+            current = parent;
+        }
+        let mut path = String::new();
+        for name in names.iter().rev() {
+            path.push('/');
+            path.push_str(name);
+        }
+        Ok(path)
     }
 
     fn node(&self, inode: InodeId) -> Result<&MemoryNode, FsError> {
@@ -655,7 +861,9 @@ impl FilesystemVolume for MemoryVolume {
             MemoryNodeData::Directory(children) => {
                 children.insert(name.to_string(), inode);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
 
         let handle = FileHandle(self.handle_for_inode(inode));
@@ -692,7 +900,9 @@ impl FilesystemVolume for MemoryVolume {
             MemoryNodeData::Directory(children) => {
                 children.insert(name.to_string(), inode);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
 
         let handle = DirectoryHandle(self.handle_for_inode(inode));
@@ -717,7 +927,7 @@ impl FilesystemVolume for MemoryVolume {
         options: FileOpenOptions,
     ) -> Result<OpenFileHandle, FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
-        let inode = match self.lookup_child(parent_inode, name)? {
+        let inode = match self.lookup_child_following(parent_inode, name, 0)? {
             Some(inode) => inode,
             None if options.create => {
                 return self.create_file(
@@ -760,7 +970,7 @@ impl FilesystemVolume for MemoryVolume {
         options: DirectoryOpenOptions,
     ) -> Result<OpenDirectoryHandle, FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
-        let inode = match self.lookup_child(parent_inode, name)? {
+        let inode = match self.lookup_child_following(parent_inode, name, 0)? {
             Some(inode) => inode,
             None if options.create => {
                 return self.create_directory(
@@ -793,31 +1003,7 @@ impl FilesystemVolume for MemoryVolume {
         limit: usize,
     ) -> Result<DirectoryListing, FsError> {
         let inode = self.inode_for_handle(directory.0)?;
-        let node = self.node(inode)?;
-        let MemoryNodeData::Directory(children) = &node.data else {
-            return Err(FsError::NotDirectory);
-        };
-
-        let mut listing = DirectoryListing::empty();
-        let start = cursor.0 as usize;
-        for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
-            let child = self.node(*child_inode)?;
-            listing.push(DirectoryListingEntry::new(
-                name.clone(),
-                *child_inode,
-                DirectoryRecord::new(
-                    file_type_tag(child.metadata.file_type),
-                    name.len() as u16,
-                    checksum_name(name),
-                ),
-                child.metadata,
-            ));
-            listing.total_entries = Some(children.len() as u64);
-            if index + 1 < children.len() {
-                listing.next_cursor = Some(DirectoryCursor((index + 1) as u64));
-            }
-        }
-        Ok(listing)
+        self.list_inode(inode, cursor, limit)
     }
 
     fn read_file(
@@ -904,7 +1090,9 @@ impl FilesystemVolume for MemoryVolume {
             MemoryNodeData::Directory(children) => {
                 children.remove(name);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
         self.nodes.remove(&child_inode);
         Ok(())
@@ -1008,6 +1196,84 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn list_path_uses_inode_namespace_not_handle_namespace() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/tree").unwrap();
+        let tree_inode = fs.stat_path("/tree").unwrap().inode;
+        fs.replace_file_path("/file", b"x").unwrap();
+        // Allocate enough handles that one numeric id equals the directory
+        // inode id. list_path must not resolve the inode through that table.
+        let mut handles = crate::process_files::ProcessFiles::new();
+        for _ in 0..tree_inode.0 {
+            handles.open(&fs, "/file").unwrap();
+        }
+        assert_eq!(fs.list_path("/tree").unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn nested_directory_stays_listable_after_child_write() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/tree").unwrap();
+        assert!(fs.stat_path("/home/tree").unwrap().is_directory());
+        fs.replace_file_path("/home/tree/child.txt", b"nested").unwrap();
+        assert!(fs.stat_path("/home/tree").unwrap().is_directory());
+        let listing = fs.list_path("/home/tree").unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].name, "child.txt");
+    }
+
+    #[test]
+    fn symbolic_links_resolve_relative_and_absolute_targets() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 200,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/dir").unwrap();
+        fs.replace_file_path("/home/target", b"payload").unwrap();
+        fs.create_symlink_path("/home/link", "target").unwrap();
+        assert_eq!(fs.read_link_path("/home/link").unwrap(), "target");
+        assert_eq!(fs.resolve_regular_file("/home/link").unwrap(),
+                   fs.resolve_regular_file("/home/target").unwrap());
+        assert_eq!(fs.stat_path("/home/link").unwrap().size_bytes, 7);
+        fs.create_symlink_path("/absolute", "/home/target").unwrap();
+        assert_eq!(fs.read_link_path("/absolute").unwrap(), "/home/target");
+        assert_eq!(fs.resolve_regular_file("/absolute").unwrap(),
+                   fs.resolve_regular_file("/home/target").unwrap());
+        fs.create_symlink_path("/home/dirlink", "dir").unwrap();
+        fs.replace_file_path("/home/dir/nested", b"nested").unwrap();
+        assert_eq!(fs.read_file_path("/home/dirlink/nested").unwrap(), b"nested");
+
+        fs.create_symlink_path("/dangling", "/home/missing").unwrap();
+        assert_eq!(fs.read_link_path("/dangling").unwrap(), "/home/missing");
+        assert_eq!(fs.stat_path("/dangling"), Err(FsError::NotFound));
+        assert_eq!(fs.read_link_path("/home/target"), Err(FsError::InvalidPath));
+        assert_eq!(fs.create_symlink_path("/home/link", "again"), Err(FsError::AlreadyExists));
+        fs.create_symlink_path("/cycle-a", "/cycle-b").unwrap();
+        fs.create_symlink_path("/cycle-b", "/cycle-a").unwrap();
+        assert_eq!(fs.stat_path("/cycle-a"), Err(FsError::Unsupported));
+
+        fs.create_symlink_path("/removable", "/home/target").unwrap();
+        fs.remove_path("/removable").unwrap();
+        assert!(fs.stat_path("/removable").is_err());
+        assert!(fs.stat_path("/home/target").is_ok());
+    }
+
+    #[test]
+    fn truncate_and_flush_use_the_resolved_regular_file() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/file", b"abcdef").unwrap();
+        fs.create_symlink_path("/work/link", "file").unwrap();
+        fs.truncate_path("/work/link", 3).unwrap();
+        assert_eq!(fs.read_file_path("/work/file").unwrap(), b"abc");
+        fs.truncate_path("/work/link", 5).unwrap();
+        assert_eq!(fs.read_file_path("/work/file").unwrap(), b"abc\0\0");
+        fs.flush_path("/work/link").unwrap();
+        assert_eq!(fs.truncate_path("/work", 0), Err(FsError::IsDirectory));
+    }
 
     #[test]
     fn file_ranges_are_bounded_and_follow_the_inode_not_the_path() {

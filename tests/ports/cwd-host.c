@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fcntl.h"
 #include "orbita.h"
 #include "path_internal.h"
 #include "stdio.h"
@@ -57,6 +58,46 @@ static int path_kind(const char *path, size_t length) {
     return -1;
 }
 
+static void remember(const char *path, size_t length, int kind);
+
+static char link_target[128];
+static char last_link[128];
+int64_t orb_std_symlink(const void *target, size_t target_len,
+                        const void *link, size_t link_len) {
+    assert(target_len < sizeof link_target && link_len < sizeof last_link);
+    memcpy(link_target, target, target_len);
+    link_target[target_len] = '\0';
+    memcpy(last_link, link, link_len);
+    last_link[link_len] = '\0';
+    return 0;
+}
+int64_t orb_std_readlink(const void *path, size_t length, void *out, size_t capacity) {
+    if (strcmp(path, "/home/user/link") != 0 || link_target[0] == '\0')
+        return -ORB_FS_INVALID_ARGUMENT;
+    const size_t needed = strlen(link_target);
+    if (out == NULL) return capacity == 0 ? (int64_t)needed : -ORB_FS_INVALID_ARGUMENT;
+    if (capacity < needed) return -ORB_FS_BUFFER_TOO_SMALL;
+    memcpy(out, link_target, needed);
+    (void)length;
+    return (int64_t)needed;
+}
+int64_t orb_std_truncate(const void *path, size_t length, uint64_t size) {
+    remember(path, length, 5);
+    assert(size == 3 || size == 1);
+    return 0;
+}
+int64_t orb_std_fsync(const void *path, size_t length) {
+    remember(path, length, 6);
+    return 0;
+}
+static uint64_t last_fd_truncate;
+int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
+    last_fd_truncate = token;
+    assert(size == 2);
+    return 0;
+}
+int64_t orb_fd_fsync(uint64_t token) { return token == last_fd_truncate ? 0 : -ORB_FS_BAD_DESCRIPTOR; }
+
 int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     const int kind = path_kind(path, length);
     if (kind < 0) return -ORB_FS_NOT_FOUND;
@@ -87,6 +128,8 @@ int64_t orb_std_chmod(const void *path, size_t length, uint32_t mode) {
 
 int orb_std_delete(const void *path, size_t length) {
     remember(path, length, 3);
+    if (length == strlen("/home/user/link") && !memcmp(path, "/home/user/link", length))
+        link_target[0] = '\0';
     return 0;
 }
 
@@ -167,5 +210,33 @@ int main(void) {
     assert(orb_path_absolute(long_path, out, sizeof out) == -1
            && error_slot == ENAMETOOLONG);
 
+    char target[64];
+    assert(symlink("/home/user/file.txt", "link") == 0);
+    assert(!strcmp(last_link, "/home/user/link"));
+    assert(!strcmp(link_target, "/home/user/file.txt"));
+    assert(readlink("link", target, sizeof target) == 19);
+    assert(!memcmp(target, "/home/user/file.txt", 19));
+    assert(truncate("file.txt", 3) == 0 && last_kind == 5
+           && !strcmp(last_path, "/home/user/file.txt"));
+    assert(ftruncate(9, 2) == 0 && last_fd_truncate == 9);
+    assert(fsync(9) == 0 && fdatasync(9) == 0);
+
+    struct stat at_info;
+    assert(fstatat(AT_FDCWD, "file.txt", &at_info, 0) == 0 && S_ISREG(at_info.st_mode));
+    error_slot = 0;
+    assert(fstatat(4, "file.txt", &at_info, 0) == -1 && error_slot == EBADF);
+    error_slot = 0;
+    assert(fstatat(AT_FDCWD, "file.txt", &at_info, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == ENOTSUP);
+    assert(mkdirat(AT_FDCWD, "newdir", 0700) == 0);
+    assert(unlinkat(AT_FDCWD, "file.txt", 0) == 0);
+    assert(unlinkat(AT_FDCWD, "dir", AT_REMOVEDIR) == 0);
+    error_slot = 0;
+    assert(unlinkat(AT_FDCWD, "file.txt", 0x4000) == -1 && error_slot == EINVAL);
+    assert(renameat(AT_FDCWD, "file.txt", AT_FDCWD, "other.txt") == 0);
+    assert(faccessat(AT_FDCWD, "file.txt", F_OK, 0) == 0);
+    assert(unlink("link") == 0 && link_target[0] == '\0');
+    assert(symlinkat("/home/user/file.txt", AT_FDCWD, "link") == 0);
+    assert(readlinkat(AT_FDCWD, "link", target, sizeof target) == 19);
     return 0;
 }

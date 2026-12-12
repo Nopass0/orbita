@@ -1,19 +1,25 @@
 #include <sys/stat.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <orbita.h>
 #include "path_internal.h"
 
-static int checked(int64_t result) {
+static int status_errno(int64_t result) {
     switch (result) {
-        case 0: return 0;
-        case -ORB_FS_NOT_FOUND: errno = ENOENT; break;
-        case -ORB_FS_INVALID_ARGUMENT: errno = EINVAL; break;
-        case -ORB_FS_UNSUPPORTED: errno = ENOTSUP; break;
-        case -ORB_FS_BUSY: errno = EBUSY; break;
-        default: errno = EIO; break;
+        case -ORB_FS_NOT_FOUND: return ENOENT;
+        case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case -ORB_FS_UNSUPPORTED: return ENOTSUP;
+        case -ORB_FS_BUSY: return EBUSY;
+        case -ORB_FS_BUFFER_TOO_SMALL: return ERANGE;
+        default: return EIO;
     }
+}
+
+static int checked(int64_t result) {
+    if (result == 0) return 0;
+    errno = status_errno(result);
     return -1;
 }
 
@@ -52,4 +58,71 @@ int rename(const char *from, const char *to) {
         || orb_path_absolute(to, absolute_to, sizeof absolute_to) != 0) return -1;
     return checked(orb_std_rename(absolute_from, strlen(absolute_from),
                                   absolute_to, strlen(absolute_to)));
+}
+
+int symlink(const char *target, const char *link_path) {
+    if (!target || !*target || !link_path || !*link_path) {
+        errno = EINVAL;
+        return -1;
+    }
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(link_path, absolute, sizeof absolute) != 0) return -1;
+    struct orb_stat info;
+    if (orb_std_stat(absolute, strlen(absolute), &info) == 0
+        || orb_std_readlink(absolute, strlen(absolute), NULL, 0) >= 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return checked(orb_std_symlink(target, strlen(target), absolute, strlen(absolute)));
+}
+
+ssize_t readlink(const char *path, char *buffer, size_t size) {
+    if (!path || !buffer || size == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    const int64_t needed = orb_std_readlink(absolute, strlen(absolute), NULL, 0);
+    if (needed < 0) {
+        errno = status_errno(needed);
+        return -1;
+    }
+    char *target = malloc((size_t)needed + 1);
+    if (!target) {
+        errno = ENOMEM;
+        return -1;
+    }
+    const int64_t copied_size = orb_std_readlink(absolute, strlen(absolute),
+                                                 target, (size_t)needed);
+    if (copied_size < 0) {
+        const int saved = status_errno(copied_size);
+        free(target);
+        errno = saved;
+        return -1;
+    }
+    size_t copied = (size_t)copied_size < size ? (size_t)copied_size : size;
+    memcpy(buffer, target, copied);
+    free(target);
+    return (ssize_t)copied;
+}
+
+int truncate(const char *path, off_t size) {
+    if (!path || size < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    struct orb_stat info;
+    const int64_t existing = orb_std_stat(absolute, strlen(absolute), &info);
+    if (existing != 0) {
+        errno = status_errno(existing);
+        return -1;
+    }
+    if (info.kind != 0) {
+        errno = EISDIR;
+        return -1;
+    }
+    return checked(orb_std_truncate(absolute, strlen(absolute), (uint64_t)size));
 }

@@ -72,6 +72,14 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
 
 uint32_t orb_process_id(void) { return 173; }
 uint64_t orb_std_millis(void) { return 0; }
+int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
+    if (token != 25) return -ORB_FS_BAD_DESCRIPTOR;
+    assert(size == 4);
+    return 0;
+}
+int64_t orb_fd_fsync(uint64_t token) {
+    return token == 25 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int main(void) {
     unsigned char buffer[8];
@@ -121,6 +129,16 @@ int main(void) {
     assert(orb_test_access("/home/missing", R_OK) == -1 && error_slot == ENOENT);
     assert(orb_test_access(NULL, F_OK) == -1 && error_slot == EINVAL);
     assert(orb_test_access("/home", 64) == -1 && error_slot == EINVAL);
+
+    assert(orb_test_ftruncate(25, 4) == 0);
+    assert(orb_test_fsync(25) == 0);
+    assert(orb_test_fdatasync(25) == 0);
+    error_slot = 0;
+    assert(orb_test_ftruncate(26, 4) == -1 && error_slot == EBADF);
+    error_slot = 0;
+    assert(orb_test_fsync(26) == -1 && error_slot == EBADF);
+    error_slot = 0;
+    assert(orb_test_ftruncate(25, -1) == -1 && error_slot == EINVAL);
 
     assert(orb_test_getpid() == 173);
     assert(orb_test_isatty(0) == 0);

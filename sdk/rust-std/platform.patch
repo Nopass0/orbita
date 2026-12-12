@@ -292,7 +292,7 @@ new file mode 100644
 index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,400 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -325,6 +325,13 @@ index 0000000..8a985fb
 +    fn orb_std_rename(old: *const u8, old_len: usize, new: *const u8, new_len: usize) -> i64;
 +    fn orb_std_chmod(path: *const u8, len: usize, mode: u32) -> i64;
 +    fn orb_std_lock(path: *const u8, len: usize, operation: u32) -> i64;
++    fn orb_std_symlink(target: *const u8, target_len: usize,
++                       link: *const u8, link_len: usize) -> i64;
++    fn orb_std_readlink(path: *const u8, len: usize, out: *mut u8, cap: usize) -> i64;
++    fn orb_std_truncate(path: *const u8, len: usize, size: u64) -> i64;
++    fn orb_std_fsync(path: *const u8, len: usize) -> i64;
++    fn orb_fd_truncate(token: u64, size: u64) -> i64;
++    fn orb_fd_fsync(token: u64) -> i64;
 +}
 +#[repr(C)]
 +#[derive(Clone, Copy, Default)]
@@ -416,6 +423,8 @@ index 0000000..8a985fb
 +                unsafe { orb_fd_open_read(name.as_ptr(), name.len()) },
 +            (false, true, false, true, false, true) =>
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
++            (false, true, false, false, false, false) =>
++                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
 +            (false, _, true, true, false, false) =>
@@ -439,7 +448,11 @@ index 0000000..8a985fb
 +    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
 +        io::default_read_buf(|buf| self.read(buf), cursor)
 +    }
-+    pub fn truncate(&self, _size: u64) -> io::Result<()> { unsupported() }
++    pub fn truncate(&self, size: u64) -> io::Result<()> {
++        if !self.writable { return Err(io::ErrorKind::PermissionDenied.into()); }
++        let code = unsafe { orb_fd_truncate(self.token.0, size) };
++        if code == 0 { Ok(()) } else { Err(status(-code)) }
++    }
 +    pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
 +        let n = unsafe { orb_std_fd_write(self.token.0, buf.as_ptr(), buf.len().min(65536)) };
 +        if n < 0 { Err(status(-n)) } else { Ok(n as usize) }
@@ -453,8 +466,11 @@ index 0000000..8a985fb
 +        lock_path(&self.path, 2).map_err(TryLockError::Error)
 +    }
 +    pub fn file_attr(&self) -> io::Result<FileAttr> { stat(&self.path) }
-+    pub fn fsync(&self) -> io::Result<()> { unsupported() }
-+    pub fn datasync(&self) -> io::Result<()> { unsupported() }
++    pub fn fsync(&self) -> io::Result<()> {
++        let code = unsafe { orb_fd_fsync(self.token.0) };
++        if code == 0 { Ok(()) } else { Err(status(-code)) }
++    }
++    pub fn datasync(&self) -> io::Result<()> { self.fsync() }
 +    /// Blocking advisory locks yield to other threads while held.
 +    pub fn lock(&self) -> io::Result<()> {
 +        blocking_lock(&self.path, 1)
@@ -636,8 +652,30 @@ index 0000000..8a985fb
 +}
 +pub fn set_times(_p: &Path, _times: FileTimes) -> io::Result<()> { unsupported() }
 +pub fn set_times_nofollow(_p: &Path, _times: FileTimes) -> io::Result<()> { unsupported() }
-+pub fn readlink(_p: &Path) -> io::Result<PathBuf> { unsupported() }
-+pub fn symlink(_original: &Path, _link: &Path) -> io::Result<()> { unsupported() }
++pub fn readlink(path: &Path) -> io::Result<PathBuf> {
++    let name = encoded(path)?;
++    let needed = unsafe {
++        orb_std_readlink(name.as_ptr(), name.len(), core::ptr::null_mut(), 0)
++    };
++    if needed < 0 { return Err(status(-needed)); }
++    let mut buffer = crate::vec::Vec::new();
++    buffer.resize(needed as usize, 0u8);
++    let copied = unsafe {
++        orb_std_readlink(name.as_ptr(), name.len(), buffer.as_mut_ptr(), buffer.len())
++    };
++    if copied < 0 { return Err(status(-copied)); }
++    buffer.truncate(copied as usize);
++    Ok(PathBuf::from(OsString::from(String::from_utf8_lossy(&buffer).into_owned())))
++}
++pub fn symlink(original: &Path, link: &Path) -> io::Result<()> {
++    let target = encoded(original)?;
++    let name = encoded(link)?;
++    if exists(link)? { return Err(io::ErrorKind::AlreadyExists.into()); }
++    let code = unsafe {
++        orb_std_symlink(target.as_ptr(), target.len(), name.as_ptr(), name.len())
++    };
++    if code == 0 { Ok(()) } else { Err(status(-code)) }
++}
 +pub fn link(_src: &Path, _dst: &Path) -> io::Result<()> { unsupported() }
 +
 +#[derive(Debug)]

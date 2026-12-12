@@ -4,6 +4,7 @@ mod conformance_probe;
 mod copy_probe;
 mod dir_probe;
 mod env_probe;
+mod fs_ext_probe;
 mod input_probe;
 mod math_probe;
 mod net_probe;
@@ -66,6 +67,7 @@ fn main() -> io::Result<()> {
     buffered_probe::verify()?;
     replace_probe::verify()?;
     write_probe::verify()?;
+    fs_ext_probe::verify()?;
     copy_probe::verify()?;
     dir_probe::verify()?;
     child_contract::verify(std::path::Path::new("std-exit"), std::path::Path::new("/home"));

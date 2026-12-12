@@ -355,6 +355,23 @@ pub mod nr {
     pub const SOCKET_LOCAL: u64 = 76;
     /// UDP receive filter. a1 = endpoint, a2 = packed IPv4, a3 = peer port.
     pub const SOCKET_UDP_CONNECT: u64 = 77;
+    /// Create a symbolic link: `a1`/`a2` = link path, `a3`/`a4` = target
+    /// UTF-8 bytes. The target need not exist. Returns zero or a negated status.
+    pub const FS_SYMLINK: u64 = 78;
+    /// Read a symbolic link without following it: `a1`/`a2` = path,
+    /// `a3` = buffer, `a4` = capacity. A null buffer with zero capacity
+    /// probes the target length. Returns the byte count or a negated status.
+    pub const FS_READLINK: u64 = 79;
+    /// Resize a regular file: `a1`/`a2` = path, `a3` = new size, `a4` zero.
+    /// Returns zero or a negated status.
+    pub const FS_TRUNCATE: u64 = 80;
+    /// Flush one regular file: `a1`/`a2` = path, `a3`/`a4` zero.
+    pub const FS_FSYNC: u64 = 81;
+    /// Resize a descriptor's regular file: `a1` = write token, `a2` = size,
+    /// `a3`/`a4` zero. Returns zero or a negated status.
+    pub const FS_FD_TRUNCATE: u64 = 82;
+    /// Flush a descriptor's regular file: `a1` = token, `a2`/`a3`/`a4` zero.
+    pub const FS_FD_FSYNC: u64 = 83;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

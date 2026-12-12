@@ -52,6 +52,35 @@ int close(int descriptor)
     return -1;
 }
 
+int ftruncate(int descriptor, off_t size)
+{
+    if (descriptor <= 0 || size < 0) {
+        errno = descriptor <= 0 ? EBADF : EINVAL;
+        return -1;
+    }
+    const int64_t result = orb_fd_truncate((uint64_t)descriptor, (uint64_t)size);
+    if (result == 0) return 0;
+    errno = descriptor_errno(result);
+    return -1;
+}
+
+int fsync(int descriptor)
+{
+    if (descriptor <= 0) {
+        errno = EBADF;
+        return -1;
+    }
+    const int64_t result = orb_fd_fsync((uint64_t)descriptor);
+    if (result == 0) return 0;
+    errno = descriptor_errno(result);
+    return -1;
+}
+
+int fdatasync(int descriptor)
+{
+    return fsync(descriptor);
+}
+
 off_t lseek(int descriptor, off_t offset, int whence)
 {
     if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
