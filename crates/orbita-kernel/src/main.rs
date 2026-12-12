@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::format;
 use core::alloc::Layout;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use orbita_desktop::{DesktopRenderer, RedrawScope};
 use orbita_core::{
     AppLaunchState, BootSummary, DesktopChromeState, DesktopPointerState, DesktopWorkspaceState, RuntimeEventBuffer,
@@ -128,6 +128,13 @@ fn main() -> Status {
         ));
     }
 
+    let (ap_ids, ap_count) = boot::application_processors();
+    let trampoline_reserved = uefi_boot::allocate_pages(
+        AllocateType::Address(orbita_arch_x86_64::smp_ap::TRAMPOLINE_PHYS as u64),
+        MemoryType::LOADER_DATA,
+        1,
+    ).is_ok();
+
     let (heap_ptr, heap_pages) = try_boot_heap(|pages| {
         uefi_boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()
     })
@@ -158,7 +165,7 @@ fn main() -> Status {
     abi::disable_nx();
 
     kernel_main(
-        boot_info, heap_pages, app_region.is_ok(),
+        boot_info, heap_pages, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count],
         #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
         xhci_observation,
     )
@@ -168,6 +175,8 @@ fn kernel_main(
     boot_info: BootInfo,
     heap_pages: usize,
     _apps_reserved: bool,
+    _trampoline_reserved: bool,
+    _ap_ids: &[u8],
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
 ) -> ! {
@@ -314,7 +323,10 @@ fn kernel_main(
         .by_name_any("e1000")
         .and_then(|any| any.downcast_mut::<drivers::E1000NetDriver>())
         .and_then(|driver| driver.take_nic());
-    if let Some(nic) = live_nic.as_ref() {
+    if let Some(nic) = live_nic.as_mut() {
+        LIVE_NIC.store(nic as *mut orbita_hw::E1000, Ordering::Relaxed);
+        abi::install_net_transmit(transmit_live_frame);
+        abi::install_net_poll(poll_live_network);
         net_stack.add_interface(NetworkInterface::from_nic(
             &orbita_net::NicInfo {
                 pci_address: String::from("e1000"),
@@ -445,16 +457,10 @@ fn kernel_main(
         orbita_arch_x86_64::smp_ap::AP_DEBUG2 = Some(|svr, esr| {
             println!("Orbita OS: lapic svr=0x{:x} esr=0x{:x}", svr as u32, esr as u32);
         });
-        orbita_arch_x86_64::smp_ap::AP_DEBUG = Some(|first8, _gdt8| {
-            println!(
-                "Orbita OS: ap progress bytes = 0x{:08x} (stages 1-4)",
-                first8 as u32
-            );
-        });
     }
 
     let timer_plan = bootstrap_plan();
-    abi::set_time_scale(1000 / timer_plan.quantum_hz.max(1) as u64);
+    gui::init_clock();
     let update_os_summary = |cpus: u32| {
         abi::set_os_summary(format!(
             "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
@@ -463,6 +469,10 @@ fn kernel_main(
     };
     update_os_summary(started_cpus_at_entry);
     let lapic_timer = prepare_lapic_timer(&local_apic, TIMER_VECTOR);
+    if lapic_timer.configured {
+        // SAFETY: the xAPIC MMIO page is identity-mapped by the kernel and user CR3.
+        unsafe { orbita_arch_x86_64::user_timer::configure(local_apic.physical_base, TIMER_VECTOR) };
+    }
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
         "Orbita OS: timer source={} quantum_hz={} preemptive_ready={}",
@@ -654,7 +664,8 @@ fn kernel_main(
                                 continue;
                             }
                             let net_info = net_stack.summary();
-                            match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false) {
+                            let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
                                     binary.name(),
@@ -775,6 +786,24 @@ fn kernel_main(
                 &conf_text,
                 xhci_for_tables,
             );
+            if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
+                // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
+                let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
+                    _ap_ids, local_apic.physical_base,
+                ) };
+                println!(
+                    "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
+                );
+                update_os_summary(started);
+                if started > 1 {
+                    let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
+                    println!(
+                        "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
+                        report.workers, report.completed, report.foreign_cpus, report.checksum_ok
+                    );
+                }
+            }
+
             // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
             paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
             // Stage-A portion 7: re-run every installed app as a ring-3
@@ -791,7 +820,8 @@ fn kernel_main(
                             continue;
                         };
                         let net_info = net_stack.summary();
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true) {
+                        let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
                                 binary.name(),
@@ -823,30 +853,12 @@ fn kernel_main(
                 println!("Orbita OS: /boot: {}", boot.join(" "));
             }
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
-            // Keep the experimental AP attempt opt-in. The legacy package
-            // capacity is only a hint, not enumerated or running CPU inventory.
-            if persistent_conf_flag("smp") {
-                if let Some(capacity) = package_capacity {
-                    let started = orbita_arch_x86_64::smp_ap::bring_up_aps(
-                        u32::from(capacity), local_apic.physical_base,
-                    );
-                    println!(
-                        "Orbita OS: smp AP bring-up started_cpus={started} package_apic_id_capacity={capacity}"
-                    );
-                } else {
-                    println!("Orbita OS: smp AP bring-up skipped: unknown legacy package capacity");
-                }
-            }
-
             persistent_fs = Some((diskfs, disk, conf_text));
         }
         None => println!("Orbita OS: persistent disk unavailable"),
     }
 
     let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
-    if started_cpus != started_cpus_at_entry {
-        update_os_summary(started_cpus);
-    }
 
     #[cfg(feature = "live-usb")]
     if _apps_reserved {
@@ -1339,6 +1351,35 @@ static ECHO_LISTENER: core::sync::atomic::AtomicUsize =
 /// Active echo connection, `usize::MAX` = idle.
 static ECHO_CONN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(usize::MAX);
+/// The bound boot NIC, reachable from socket syscalls.
+static LIVE_NIC: AtomicPtr<orbita_hw::E1000> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Transmits one frame during a syscall. The desktop loop owns the NIC at all
+/// other times; this runs only while that loop is blocked in ring-3 execution.
+fn transmit_live_frame(frame: &[u8]) {
+    let nic = LIVE_NIC.load(Ordering::Relaxed);
+    if nic.is_null() {
+        return;
+    }
+    // SAFETY: single-threaded boot; the NIC lives for the whole run and is
+    // not accessed by the desktop loop while the application is running.
+    unsafe { (*nic).send(frame); }
+}
+
+/// Drains received NIC frames during a syscall so ARP replies and TCP
+/// acknowledgements reach the stack while the desktop loop is blocked.
+fn poll_live_network(stack: &mut orbita_net::NetworkStack) {
+    let nic = LIVE_NIC.load(Ordering::Relaxed);
+    if nic.is_null() {
+        return;
+    }
+    // SAFETY: same single-threaded reentrancy argument as transmit_live_frame.
+    unsafe {
+        (*nic).drain_rx_with(|frame| {
+            for _event in stack.receive(frame) {}
+        });
+    }
+}
 
 /// Socket-syscall service round: pump the stack, accept on 9090, echo
 /// whatever the peer sent. Runs inside socket syscalls (apps make

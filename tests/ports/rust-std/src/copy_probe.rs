@@ -1,7 +1,7 @@
 //! Exercise the existing File PAL through the ordinary std I/O copy loop.
 
 use std::fs::{self, File};
-use std::io::{self, IoSliceMut, Read, Seek, SeekFrom, Write};
+use std::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const TOTAL: usize = 12_311;
@@ -97,6 +97,37 @@ fn verify_read_vectors(input: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Write the whole vector even on a PAL that accepts only one slice per call.
+fn verify_write_vectors(path: &Path) -> io::Result<()> {
+    const PREFIX: &[u8] = b"prefix:";
+    const SUFFIX: &[u8] = b":suffix";
+    let mut file = File::create(path)?;
+    file.write_all(PREFIX)?;
+    let mut buffers = [
+        IoSlice::new(b""),
+        IoSlice::new(b"one\0"),
+        IoSlice::new(b""),
+        IoSlice::new(b"two\xff"),
+        IoSlice::new(b"last"),
+    ];
+    let mut remaining = buffers.as_mut_slice();
+    let mut total = 0;
+    while !remaining.is_empty() {
+        let count = file.write_vectored(remaining)?;
+        assert!((1..=12 - total).contains(&count));
+        total += count;
+        IoSlice::advance_slices(&mut remaining, count);
+        assert_eq!(file.stream_position()?, (PREFIX.len() + total) as u64);
+    }
+    assert_eq!(total, 12);
+    assert_eq!(file.write_vectored(&[IoSlice::new(b""), IoSlice::new(b"")])?, 0);
+    assert_eq!(file.stream_position()?, (PREFIX.len() + total) as u64);
+    file.write_all(SUFFIX)?;
+    drop(file);
+    assert_eq!(fs::read(path)?, b"prefix:one\0two\xfflast:suffix");
+    Ok(())
+}
+
 /// Verify ranged and ordinary copy, propagation of a guest access error,
 /// partial output, and byte-accurate vectored read fallback.
 pub fn verify() -> io::Result<()> {
@@ -113,6 +144,8 @@ pub fn verify() -> io::Result<()> {
     )?;
     verify_read_vectors(Path::new(FIRST))?;
     println!("upstream std: chained I/O preserved a partial write, read errors and vector bounds");
+    verify_write_vectors(Path::new("/home/upstream-std-write-vectors.bin"))?;
+    println!("upstream std: write_vectored preserved order, exact bytes and cursor");
     Ok(())
 }
 
@@ -127,7 +160,8 @@ mod tests {
         let result = (|| {
             verify_copy(&path.join("in.bin"), &path.join("out.bin"))?;
             verify_chain_failure(&path.join("first.bin"), &path.join("denied.bin"), &path.join("partial.bin"))?;
-            verify_read_vectors(&path.join("first.bin"))
+            verify_read_vectors(&path.join("first.bin"))?;
+            verify_write_vectors(&path.join("write-vectors.bin"))
         })();
         fs::remove_dir_all(path)?;
         result

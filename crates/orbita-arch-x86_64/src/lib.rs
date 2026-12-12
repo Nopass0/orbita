@@ -3,6 +3,7 @@
 pub mod smp_ap;
 pub mod gdt;
 pub mod syscall;
+pub mod user_timer;
 
 pub mod cpu {
     use core::arch::{asm, global_asm};
@@ -29,6 +30,25 @@ pub mod cpu {
         iretq
 
     orbita_x86_64_timer_irq_stub:
+        push rax
+        mov rax, [rip + {lapic}]
+        test rax, rax
+        jz 3f
+        mov dword ptr [rax + 0xb0], 0
+        cmp word ptr [rsp + 16], 0x2b
+        jne 3f
+        mov rax, [rsp + 8]
+        cmp rax, [rip + {begin}]
+        jb 3f
+        cmp rax, [rip + {end}]
+        jae 3f
+        cmp qword ptr [rip + {resume}], 0
+        jne 3f
+        mov [rip + {resume}], rax
+        mov rax, [rip + {handler}]
+        mov [rsp + 8], rax
+    3:
+        pop rax
         iretq
 
     orbita_x86_64_spurious_irq_stub:
@@ -62,7 +82,12 @@ pub mod cpu {
         call orbita_x86_64_on_cpu_fault
         add rsp, 32
         iretq
-    "#
+    "#,
+        lapic = sym crate::user_timer::LAPIC,
+        begin = sym crate::user_timer::BEGIN,
+        end = sym crate::user_timer::END,
+        resume = sym crate::user_timer::RESUME,
+        handler = sym crate::user_timer::HANDLER,
     );
 
     unsafe extern "C" {

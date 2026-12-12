@@ -30,6 +30,17 @@
 #include "../heap-requests-probe.h"
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
+#include "../math-probe.h"
+#include "../fenv-probe.h"
+#include "../math-transcendental-probe.h"
+#include "../math-long-double-probe.h"
+#include "../scanf-probe.h"
+#include "../wchar-io-probe.h"
+#include "../wchar-format-probe.h"
+#include "../setjmp-probe.h"
+#include "../strtod-probe.h"
+#include "../atomic-probe.h"
+#include "../uchar-probe.h"
 
 /* A freestanding template and constructor; no hosted headers or runtime. */
 template <typename T> class Counter {
@@ -170,6 +181,8 @@ extern "C" int orb_app_main(void) {
 
     static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
+    static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
+    if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
@@ -183,6 +196,28 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!int_arithmetic_probe() || errno != EDOM ||
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
+    static const char math_ok[] = "cpp-sdk math: rounding, remainder, root and classes";
+    if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+    static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
+    if (!math_transcendental_probe()
+        || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
+    static const char math_long_double_ok[] = "cpp-sdk math long double: x87 extended rounding and functions";
+    if (!math_long_double_probe()
+        || orb_stdout_ascii(math_long_double_ok, sizeof math_long_double_ok - 1) != 0) return 127;
+    static const char scanf_ok[] = "cpp-sdk scanf: integers, scansets, %n and file stream";
+    if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
+    static const char wchar_io_ok[] = "cpp-sdk wchar io: byte streams, pushback and EOF";
+    if (!wchar_io_probe() || orb_stdout_ascii(wchar_io_ok, sizeof wchar_io_ok - 1) != 0) return 122;
+    static const char wprintf_ok[] = "cpp-sdk wprintf: wide formatting and stream output";
+    if (!wchar_format_probe() || orb_stdout_ascii(wprintf_ok, sizeof wprintf_ok - 1) != 0) return 123;
+    static const char setjmp_ok[] = "cpp-sdk setjmp/signal: non-local jumps and synchronous handlers";
+    if (!setjmp_probe() || orb_stdout_ascii(setjmp_ok, sizeof setjmp_ok - 1) != 0) return 124;
+    static const char strtod_ok[] = "cpp-sdk strtod: decimal, hex, end pointer and range";
+    if (!strtod_probe() || orb_stdout_ascii(strtod_ok, sizeof strtod_ok - 1) != 0) return 125;
+    static const char atomics_ok[] = "cpp-sdk atomics: load, exchange, CAS, fetch and flag";
+    if (!atomic_probe() || orb_stdout_ascii(atomics_ok, sizeof atomics_ok - 1) != 0) return 130;
+    static const char uchar_ok[] = "cpp-sdk uchar: UTF-16 and UTF-32 ASCII conversions";
+    if (!uchar_probe() || orb_stdout_ascii(uchar_ok, sizeof uchar_ok - 1) != 0) return 131;
 
     static const char intmax_ok[] = "cpp-sdk inttypes: greatest-width conversion and arithmetic";
     if (!intmax_probe() || orb_stdout_ascii(intmax_ok, sizeof intmax_ok - 1) != 0) return 22;

@@ -5,6 +5,21 @@ if [[ $# != 4 && $# != 5 ]]; then
   echo "Usage: $0 PROBE_EFI OVMF_CODE OVMF_VARS NEW_OUTPUT [DEFAULT_EFI]" >&2
   exit 2
 fi
+# Invalid combinations would silently omit the requested observations.
+for opt in ORBITA_XHCI_TABLE_AUDIT ORBITA_XHCI_PAT_AUDIT ORBITA_XHCI_MTRR_AUDIT; do
+  case "${!opt:-0}" in
+    0|1) ;;
+    *) printf '%s must be 0 or 1\n' "$opt" >&2; exit 2 ;;
+  esac
+done
+if [[ "${ORBITA_XHCI_PAT_AUDIT:-0}" == 1 && "${ORBITA_XHCI_TABLE_AUDIT:-0}" != 1 ]]; then
+  echo "PAT audit requires the table audit" >&2
+  exit 2
+fi
+if [[ "${ORBITA_XHCI_MTRR_AUDIT:-0}" == 1 && "${ORBITA_XHCI_PAT_AUDIT:-0}" != 1 ]]; then
+  echo "MTRR audit requires the PAT audit" >&2
+  exit 2
+fi
 efi="$(realpath "$1")"; code="$(realpath "$2")"; vars="$(realpath "$3")"
 sources=("$efi" "$code" "$vars")
 default_efi=""

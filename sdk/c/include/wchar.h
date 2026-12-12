@@ -2,6 +2,7 @@
 #define ORBITA_FREESTANDING_WCHAR_H
 
 #include <stddef.h>
+#include <stdarg.h>
 
 /* Partial ISO C header for the Orbita freestanding toolchain. */
 typedef __WINT_TYPE__ wint_t;
@@ -53,6 +54,15 @@ unsigned long wcstoul(const wchar_t *input, wchar_t **end, int base);
 long long wcstoll(const wchar_t *input, wchar_t **end, int base);
 unsigned long long wcstoull(const wchar_t *input, wchar_t **end, int base);
 
+struct tm;
+/* C-locale calendar formatting, measured in wide characters including space for NUL. */
+size_t wcsftime(wchar_t *out, size_t size, const wchar_t *format, const struct tm *date);
+
+/* Floating conversions in the C locale, including hexadecimal, infinity and NaN. */
+float wcstof(const wchar_t *input, wchar_t **end);
+double wcstod(const wchar_t *input, wchar_t **end);
+long double wcstold(const wchar_t *input, wchar_t **end);
+
 /* Wide string operations use wchar_t values, not encoded bytes or locale
  * collation. Readable input must reach its terminating zero unless the
  * supplied count ends comparison earlier. */
@@ -81,7 +91,6 @@ wchar_t *wcstok(wchar_t *s, const wchar_t *separators, wchar_t **cursor);
 /* Compare up to count elements, including zeros. Return ordering by
  * wchar_t value, not byte order; each input must hold count elements. */
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t count);
-
 /* Copy a terminated string including zero, or exactly count elements
  * with zero padding and no promised terminator when truncated. The
  * destination must be large enough and must not overlap the source. */
@@ -99,6 +108,41 @@ wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t count);
 wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t count);
 wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t count);
 wchar_t *wmemset(wchar_t *dst, wchar_t value, size_t count);
+
+/* Wide character I/O on the byte streams declared by <stdio.h>. The struct
+ * is named directly so this header does not have to define FILE. In the
+ * fixed ASCII locale one wide character is one byte. WEOF reports EOF,
+ * an encoding error or a stream error. fgetws stops after a newline or
+ * capacity - 1 characters and always terminates on success. fputws writes
+ * no terminator. fwide reports the existing byte orientation and ignores
+ * a requested change. */
+struct orb_c_file;
+wint_t fgetwc(struct orb_c_file *stream);
+wint_t fputwc(wchar_t value, struct orb_c_file *stream);
+wint_t ungetwc(wint_t value, struct orb_c_file *stream);
+wchar_t *fgetws(wchar_t *out, int capacity, struct orb_c_file *stream);
+int fputws(const wchar_t *text, struct orb_c_file *stream);
+wint_t getwc(struct orb_c_file *stream);
+wint_t putwc(wchar_t value, struct orb_c_file *stream);
+wint_t getwchar(void);
+wint_t putwchar(wchar_t value);
+int fwide(struct orb_c_file *stream, int mode);
+
+/* Wide formatted output over the same bounded subset as snprintf: integer
+ * conversions, wide %c/%s fields, flags, width, precision and %n. swprintf
+ * writes at most capacity wide characters including the final NUL and
+ * returns -1 when the result is truncated. wprintf/fwprintf encode through
+ * the fixed C locale onto the stream. Binary64 %f/%e/%g and their uppercase variants are supported.
+ * Hexadecimal floating fields, long double, %p and positional arguments
+ * are not supported (ENOTSUP). */
+int swprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, ...);
+int vswprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, va_list args);
+int wprintf(const wchar_t *format, ...);
+int vwprintf(const wchar_t *format, va_list args);
+int fwprintf(struct orb_c_file *stream, const wchar_t *format, ...);
+int vfwprintf(struct orb_c_file *stream, const wchar_t *format, va_list args);
+
+
 
 #ifdef __cplusplus
 }
