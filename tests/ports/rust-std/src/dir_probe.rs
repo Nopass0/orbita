@@ -77,6 +77,19 @@ pub(crate) fn verify() -> io::Result<()> {
 
     fs::remove_file(second)?;
     fs::remove_file(copied)?;
+
+    let permission_path = "/home/dir-probe-perm.txt";
+    fs::write(permission_path, b"x")?;
+    let permissions = fs::metadata(permission_path)?.permissions();
+    assert!(!permissions.readonly());
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(permission_path, readonly)?;
+    assert!(fs::metadata(permission_path)?.permissions().readonly());
+    let handle = fs::File::open(permission_path)?;
+    handle.set_permissions(permissions)?;
+    assert!(!fs::metadata(permission_path)?.permissions().readonly());
+    fs::remove_file(permission_path)?;
     println!("upstream std: directory listing, metadata, copy and removal passed");
     Ok(())
 }

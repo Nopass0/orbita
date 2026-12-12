@@ -226,6 +226,12 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Replaces the permission bits of a path. */
+int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
+    if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(59, (uintptr_t)path, len, mode, 0);
+}
+
 /* Create a directory (with parents). Returns zero or a negative status. */
 int64_t orb_std_mkdir(const void *path, size_t len) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
@@ -303,6 +309,25 @@ int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *sou
 
 int64_t orb_socket_udp_close(uint64_t token) {
     return (int64_t)orb_call(56, token, 0, 0, 0);
+}
+
+/* Resolve an IPv4 name; returns the address or a negative status. */
+int64_t orb_socket_resolve(const char *name, size_t length) {
+    return orb_socket_resolve_at(name, length, 0, 0);
+}
+
+/* Same with an explicit DNS server (zero address/port keeps the gateway:53
+ * default). address is IPv4 in host order. */
+int64_t orb_socket_resolve_at(const char *name, size_t length,
+                              uint32_t address, uint16_t port) {
+    if (name == NULL || length == 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(57, (uintptr_t)name, length, address, port);
+}
+
+/* Copies queued socket bytes without consuming them. */
+int64_t orb_socket_peek(uint64_t token, void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(58, token, (uintptr_t)data, length, 0);
 }
 
 /* Packed argv/environment for the current process; see PROCESS_START. */

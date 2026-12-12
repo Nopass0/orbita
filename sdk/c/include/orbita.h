@@ -111,14 +111,17 @@ uint64_t orb_std_unix_time(void);
 
 /* Path metadata without opening a file. kind is zero for a regular file and
  * one for a directory; size is the file length in bytes (zero for a
- * directory). Returns zero, a negative orb_fs_status, or
- * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+ * directory); mode holds the permission bits. Returns zero, a negative
+ * orb_fs_status, or -ORB_FS_UNSUPPORTED on a kernel without the operation. */
 struct orb_stat {
     uint64_t size;
     uint32_t kind;
-    uint32_t reserved;
+    uint32_t mode;
 };
 int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* Change permission bits (masked to 0o7777). Returns zero or a negative
+ * orb_fs_status. */
+int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode);
 /* Create a directory and missing parents. Returns zero or a negative
  * orb_fs_status (-ORB_FS_UNSUPPORTED on an older kernel). */
 int64_t orb_std_mkdir(const void *path, size_t len);
@@ -150,6 +153,15 @@ int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination);
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
 int64_t orb_socket_udp_close(uint64_t token);
+/* Resolve an IPv4 name (numeric or DNS through the gateway). Returns the
+ * address as a host-order 32-bit value or a negative status. */
+int64_t orb_socket_resolve(const char *name, size_t length);
+/* Same with an explicit DNS server address (host order IPv4) and port;
+ * zero keeps the gateway and port 53. */
+int64_t orb_socket_resolve_at(const char *name, size_t length,
+                              uint32_t address, uint16_t port);
+/* Copies up to length queued bytes without consuming them; returns the count. */
+int64_t orb_socket_peek(uint64_t token, void *data, size_t length);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

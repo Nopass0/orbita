@@ -528,6 +528,22 @@ Unicode, выбор локали и остальные функции POSIX не
   passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
   (67 тестов) и полный workspace-набор зелёные.
 
+## 2026-12-12 — DNS-клиент
+
+- Новый `orbita-net::dns`: сборка A-запроса и разбор ответа (сжатые имена,
+  проверка id/QR/rcode, первый A/IN-ответ), с host-тестами на кодирование,
+  сжатие и усечённые/ошибочные ответы.
+- `NetworkStack::dns_send`/`dns_take` поверх UDP-эндпоинтов; host-тест
+  прогоняет полный запрос-ответ через loopback.
+- ABI `SOCKET_RESOLVE` (57): числовое имя возвращается сразу, иначе запрос
+  идёт на шлюз:53; `a3`/`a4` позволяют явно задать DNS-сервер и порт.
+  std PAL `lookup_host` использует это для нечисловых имён.
+- Гостевой `std-demo` с ответчиком на хосте: `DNS name resolution passed`;
+  путь `lookup_host` через шлюз:53 помечается `skipped`, если slirp
+  перехватывает порт 53. `cargo test -p orbita-net` (72 теста) и workspace
+  зелёные.
+
+
 
 
 ## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
@@ -544,3 +560,40 @@ Unicode, выбор локали и остальные функции POSIX не
   fetch-операции, флаг и fences; `scripts/check-c-sdk-uchar.sh` проверяет
   преобразования и ошибки с реальным `mbascii`. Гостевые C11/C++17 пробы
   прошли в QEMU ring 3, C/C++ пакеты завершились с кодом 23.
+## 2026-12-12 - env overrides и cwd процесса в Rust std
+
+- `sys::env::orbita` хранит процесс-локальную таблицу переопределений поверх
+  неизменяемого стартового окружения: `set_var`/`remove_var` теперь
+  работают (включая tombstone для удалённого имени), `vars`/`var` видят
+  изменения. Дочерние процессы наследуют стартовое окружение ядра, не эту
+  таблицу.
+- `sys::paths::orbita` реализует `current_dir`/`set_current_dir` с
+  проверкой каталога, `current_exe`, `temp_dir`, `home_dir` и
+  разбор/сборку path-list через `:`. Файловый PAL разрешает относительные
+  пути от процессного cwd (пустой путь остаётся пустым по контракту).
+- Гостевая проба проверяет set/remove/read, удаление унаследованного `PWD` и
+  восстановление, смену cwd с записью/чтением относительного файла и отказ для
+  отсутствующего каталога. `Upstream std passed in Orbita ring 3`.
+## 2026-12-12 - socket options: nonblocking, timeouts и peek
+
+- ABI `SOCKET_PEEK` (58) копирует данные из rx-очереди без потребления;
+  `orbita-net::tcp_peek` покрыт host-тестом в сценарии listener.
+- std PAL `TcpStream`/`UdpSocket`: `set_nonblocking`, таймауты
+  чтения/записи (опрос с миллисекундным дедлайном и ограничением итераций,
+  потому что часы гостя могут стоять), `peek`; `TcpListener` получил
+  nonblocking `accept`. Multicast и опции, которых нет в стеке
+  (Nagle/keepalive/linger), остаются неподдержанными честно.
+- Гостевая проба проверяет `WouldBlock` для accept/read, peek без
+  потребления и сохранение таймаутов; `Upstream std passed in Orbita ring
+  3` и workspace-тесты зелёные.
+## 2026-12-12 - права файлов: FS_STAT mode и FS_CHMOD
+
+- ABI `FileStat.reserved` заменён на `mode` (биты прав); `FS_CHMOD`
+  (59) меняет права пути. `MemoryVolume::set_permissions_path` обновляет
+  метаданные в текущей сессии ( persistence не заявлена).
+- std PAL: `FilePermissions` хранит mode, `readonly`/`set_readonly`
+  работают, `metadata().permissions()`, `fs::set_permissions` и
+  `File::set_permissions` идут через ABI.
+- Тесты: `orbita-fs` host-тест stat/chmod; C-фикстура проверяет mode 0644
+  и chmod 0400/0644; гостевая std-проба проверяет readonly до и после смены,
+  в том числе через `File`. C и Rust std QEMU-смоуки и workspace зелёные.

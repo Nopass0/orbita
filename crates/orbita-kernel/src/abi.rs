@@ -14,7 +14,7 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU16, Ordering};
 use core::time::Duration;
 
 use alloc::string::String;
@@ -734,7 +734,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -889,12 +889,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     let stat = orbita_abi::FileStat {
                         size: if directory { 0 } else { metadata.size_bytes },
                         kind: u32::from(directory),
-                        reserved: 0,
+                        mode: metadata.permissions.0 as u32,
                     };
                     // SAFETY: a3/a4 are a checked user range of exactly this type.
                     unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
                     0
                 }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_CHMOD => {
+            if req.a4 != 0 || req.a3 > 0o7777 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
+                Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
@@ -1365,6 +1379,85 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             } else {
                 (-(AbiStatus::InvalidArgument as i64)) as u64
             }
+        }
+        op::SOCKET_RESOLVE => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            }
+            let Some(name) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            if let Ok(address) = name.parse::<core::net::Ipv4Addr>() {
+                return address.to_bits() as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some(interface) = stack
+                .interfaces
+                .iter()
+                .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)
+            else {
+                return (-(AbiStatus::NotFound as i64)) as u64;
+            };
+            // a3/a4 optionally override the gateway resolver for tests.
+            let server = if req.a3 != 0 {
+                orbita_net::Ipv4Address::new([
+                    (req.a3 >> 24) as u8,
+                    (req.a3 >> 16) as u8,
+                    (req.a3 >> 8) as u8,
+                    req.a3 as u8,
+                ])
+            } else {
+                let Some(gateway) = interface.gateway else {
+                    return (-(AbiStatus::NotFound as i64)) as u64;
+                };
+                gateway
+            };
+            let server_port = if req.a4 != 0 { req.a4 as u16 } else { 53 };
+            let local = interface.address;
+            let mut endpoint = None;
+            for port in 53000..53100u16 {
+                if let Some(id) = stack.udp_bind(local, port) {
+                    endpoint = Some(id);
+                    break;
+                }
+            }
+            let Some(endpoint) = endpoint else {
+                return (-(AbiStatus::IoError as i64)) as u64;
+            };
+            static DNS_ID: AtomicU16 = AtomicU16::new(0x4200);
+            let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
+            if !stack.dns_send(endpoint, server, server_port, id, name) {
+                stack.udp_close(endpoint);
+                return (-(AbiStatus::IoError as i64)) as u64;
+            }
+            // The guest clock may be frozen, so bound the wait by polls.
+            for _ in 0..500_000 {
+                tcp_progress(stack);
+                if let Some(address) = stack.dns_take(endpoint, id) {
+                    stack.udp_close(endpoint);
+                    return u32::from_be_bytes(address.0) as u64;
+                }
+            }
+            stack.udp_close(endpoint);
+            (-(AbiStatus::NotFound as i64)) as u64
+        }
+        op::SOCKET_PEEK => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a3 != 0 && !user_range_ok(req.a2, req.a3) {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            tcp_progress(stack);
+            // SAFETY: a nonempty destination was range checked above.
+            let buffer = if req.a3 == 0 {
+                &mut [][..]
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
+            };
+            stack.tcp_peek(req.a1 as usize, buffer) as u64
         }
         op::EXIT => {
             let code = req.a1 as u32 as i32;

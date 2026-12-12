@@ -27,5 +27,27 @@ pub(crate) fn verify() {
     let needed = unsafe { orb_process_start(1, core::ptr::null_mut(), 0) };
     assert!(needed > 0 && needed != u64::MAX);
     assert!(unsafe { orb_process_start(1, buffer.as_mut_ptr(), 1) } == u64::MAX);
+
+    // Process-local overrides on top of the immutable startup environment.
+    unsafe { std::env::set_var("ORBITA_TEST_OVERRIDE", "value") };
+    assert_eq!(std::env::var("ORBITA_TEST_OVERRIDE").as_deref(), Ok("value"));
+    unsafe { std::env::remove_var("ORBITA_TEST_OVERRIDE") };
+    assert!(std::env::var("ORBITA_TEST_OVERRIDE").is_err());
+    unsafe { std::env::remove_var("PWD") };
+    assert!(std::env::var("PWD").is_err());
+    unsafe { std::env::set_var("PWD", "/") };
+
+    // The process cwd prefixes relative filesystem paths.
+    let original = std::env::current_dir().unwrap();
+    std::env::set_current_dir("/home").unwrap();
+    assert_eq!(std::env::current_dir().unwrap(), std::path::Path::new("/home"));
+    std::fs::write("cwd-probe.txt", b"relative").unwrap();
+    assert!(std::fs::exists("/home/cwd-probe.txt").unwrap());
+    assert_eq!(std::fs::read("cwd-probe.txt").unwrap(), b"relative");
+    std::fs::remove_file("cwd-probe.txt").unwrap();
+    std::env::set_current_dir(&original).unwrap();
+    assert_eq!(std::env::current_dir().unwrap(), original);
+    assert!(std::env::set_current_dir("/missing-cwd-fixture").is_err());
+    println!("upstream std: env overrides and process cwd passed");
     println!("upstream std: argv and environment from PROCESS_START passed");
 }

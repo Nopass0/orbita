@@ -1028,6 +1028,14 @@ impl NetworkStack {
         n
     }
 
+    /// Copies at most `buf.len()` queued bytes without consuming them.
+    pub fn tcp_peek(&self, id: usize, buf: &mut [u8]) -> usize {
+        let Some(endpoint) = self.tcp.get(id) else { return 0 };
+        let count = endpoint.rx.len().min(buf.len());
+        buf[..count].copy_from_slice(&endpoint.rx[..count]);
+        count
+    }
+
     /// Takes one accepted connection from a listener.
     pub fn tcp_accept(&mut self, listener: usize) -> Option<usize> {
         let position = self.tcp_accepted.iter().position(|(l, _)| *l == listener)?;
@@ -1124,6 +1132,34 @@ impl NetworkStack {
         let count = packet.payload.len().min(buffer.len());
         buffer[..count].copy_from_slice(&packet.payload[..count]);
         Some((count, packet.source_ip, packet.source_port))
+    }
+
+    /// Sends one DNS A query from a bound UDP endpoint.
+    pub fn dns_send(
+        &mut self,
+        endpoint: usize,
+        server: Ipv4Address,
+        server_port: u16,
+        id: u16,
+        host: &str,
+    ) -> bool {
+        let mut packet = [0u8; 512];
+        let Some(length) = crate::dns::build_query(id, host, &mut packet) else {
+            return false;
+        };
+        self.udp_send_to(endpoint, server, server_port, &packet[..length])
+    }
+
+    /// Takes a matching DNS response from the endpoint; unrelated datagrams
+    /// are discarded.
+    pub fn dns_take(&mut self, endpoint: usize, id: u16) -> Option<Ipv4Address> {
+        loop {
+            let mut packet = [0u8; 512];
+            let (length, _, _) = self.udp_recv(endpoint, &mut packet)?;
+            if let Some(address) = crate::dns::parse_response(id, &packet[..length]) {
+                return Some(address);
+            }
+        }
     }
 
     /// Boot summary for the kernel log.
@@ -1261,6 +1297,8 @@ mod tests {
         assert!(stack.tcp_send(client, b"ping"));
         stack.tcp_pump();
         let mut buffer = [0u8; 8];
+        assert_eq!(stack.tcp_peek(server, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"ping");
         assert_eq!(stack.tcp_read(server, &mut buffer), 4);
         assert_eq!(&buffer[..4], b"ping");
         assert!(stack.tcp_send(server, b"pong"));
@@ -1294,6 +1332,36 @@ mod tests {
         assert!(stack.udp_recv(server, &mut buffer).is_none());
         assert!(stack.udp_close(server));
         assert!(!stack.udp_send_to(server, Ipv4Address::LOCALHOST, 47501, b"gone"));
+    }
+
+    #[test]
+    fn dns_query_roundtrips_through_loopback() {
+        let mut stack = NetworkStack::new();
+        let client = stack.udp_bind(Ipv4Address::LOCALHOST, 47600).unwrap();
+        let server = stack.udp_bind(Ipv4Address::LOCALHOST, 47601).unwrap();
+        assert!(stack.dns_send(client, Ipv4Address::LOCALHOST, 47601, 0x4242, "orbita.test"));
+        stack.tcp_pump();
+        let mut query = [0u8; 512];
+        let (length, source, port) = stack.udp_recv(server, &mut query).unwrap();
+        assert_eq!(port, 47600);
+        assert_eq!(u16::from_be_bytes([query[0], query[1]]), 0x4242);
+
+        let mut response = [0u8; 512];
+        response[..length].copy_from_slice(&query[..length]);
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response[6] = 0;
+        response[7] = 1; // one answer
+        let tail = length;
+        response[tail..tail + 2].copy_from_slice(&[0xC0, 0x0C]);
+        response[tail + 2..tail + 4].copy_from_slice(&1u16.to_be_bytes());
+        response[tail + 4..tail + 6].copy_from_slice(&1u16.to_be_bytes());
+        response[tail + 6..tail + 10].copy_from_slice(&60u32.to_be_bytes());
+        response[tail + 10..tail + 12].copy_from_slice(&4u16.to_be_bytes());
+        response[tail + 12..tail + 16].copy_from_slice(&[192, 0, 2, 9]);
+        assert!(stack.udp_send_to(server, source, port, &response[..tail + 16]));
+        stack.tcp_pump();
+        assert_eq!(stack.dns_take(client, 0x4242), Some(Ipv4Address::new([192, 0, 2, 9])));
     }
 
     #[test]
