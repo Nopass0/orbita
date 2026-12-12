@@ -193,7 +193,9 @@ diff -u "$out/date-header-directives" "$out/date-source-directives"
   -c "$root/sdk/c/time_monotonic.c" -o "$out/time-monotonic.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime -Dtimespec_get=orb_test_timespec_get \
-  "$root/tests/ports/time-monotonic-host.c" "$out/time-monotonic.o" -o "$out/check-time-monotonic"
+  -Dtime=orb_test_time -Dclock_getres=orb_test_clock_getres \
+  "$root/tests/ports/time-monotonic-host.c" "$out/time-monotonic.o" \
+  "$root/sdk/c/time_realtime.c" -o "$out/check-time-monotonic"
 "$out/check-time-monotonic"
 
 # Compare owned C strings without interposing on the host allocator.

@@ -772,15 +772,30 @@ long double nextafterl(long double from, long double to) {
     if (isnan(from) || isnan(to)) return from + to;
     if (from == to) return to;
 #if LDBL_MANT_DIG == 64
-    if (from == 0.0L) return copysign(0x1p-16445L, to);
-    int exponent = 0;
-    (void)frexpl(from, &exponent);
-    const int unit_exponent = exponent - 64;
-    const long double unit = unit_exponent < -16445
-        ? 0x1p-16445L
-        : ldexpl(1.0L, unit_exponent);
-    const int direction = to > from ? 1 : -1;
-    return from + direction * unit;
+    const uint64_t integer_bit = UINT64_C(1) << 63;
+    if (from == 0.0L) return copysignl(0x1p-16445L, to);
+    union orb_extra_long_double_bits bits = {.value = from};
+    const uint16_t sign = bits.parts.sign_exponent & 0x8000u;
+    uint16_t exponent = bits.parts.sign_exponent & 0x7fffu;
+    uint64_t mantissa = bits.parts.mantissa;
+    /* x87 has an explicit integer bit. Carry/borrow across that bit
+     * without producing an unsupported encoding, including at LDBL_MIN. */
+    if ((to > from) == (sign == 0)) {
+        if (mantissa == UINT64_MAX) {
+            ++exponent;
+            mantissa = integer_bit;
+        } else if (++mantissa == integer_bit && exponent == 0) {
+            exponent = 1;
+        }
+    } else if (exponent != 0 && mantissa == integer_bit) {
+        --exponent;
+        mantissa = exponent == 0 ? integer_bit - 1 : UINT64_MAX;
+    } else {
+        --mantissa;
+    }
+    bits.parts.mantissa = mantissa;
+    bits.parts.sign_exponent = sign | exponent;
+    return bits.value;
 #else
     return (long double)nextafter((double)from, (double)to);
 #endif
