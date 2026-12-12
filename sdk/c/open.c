@@ -20,6 +20,20 @@ struct open_entry {
 
 static struct open_entry entries[16];
 
+/* Shared mapping of the additive signed descriptor status space onto errno. */
+static int descriptor_errno(int64_t status)
+{
+    switch (status) {
+        case -ORB_FS_NOT_FOUND: return ENOENT;
+        case -ORB_FS_UNSUPPORTED: return ENOTSUP;
+        case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
+        case -ORB_FS_BUSY: return EBUSY;
+        default: return EIO;
+    }
+}
+
 static struct open_entry *find_entry(uint64_t token)
 {
     for (size_t i = 0; i < sizeof entries / sizeof *entries; ++i)
@@ -154,9 +168,32 @@ int fcntl(int descriptor, int command, ...)
     }
     switch (command) {
         case F_DUPFD:
-        case F_DUPFD_CLOEXEC:
-            errno = ENOSYS;
-            return -1;
+        case F_DUPFD_CLOEXEC: {
+            if (argument < 0) {
+                errno = EINVAL;
+                return -1;
+            }
+            const int original_flags = slot == NULL ? O_RDONLY : slot->flags;
+            const int64_t duplicated = orb_fd_dup((uint64_t)descriptor,
+                                                  (uint64_t)argument);
+            if (duplicated <= 0) {
+                errno = descriptor_errno(duplicated == 0 ? -ORB_FS_IO_ERROR
+                                                         : duplicated);
+                return -1;
+            }
+            if (duplicated > INT_MAX) {
+                (void)orb_fd_close((uint64_t)duplicated);
+                errno = EMFILE;
+                return -1;
+            }
+            const int duplicate_flags = command == F_DUPFD_CLOEXEC ? FD_CLOEXEC : 0;
+            if (remember((uint64_t)duplicated, original_flags, duplicate_flags) != 0) {
+                (void)orb_fd_close((uint64_t)duplicated);
+                errno = EMFILE;
+                return -1;
+            }
+            return (int)duplicated;
+        }
         case F_GETFD:
             return slot == NULL ? 0 : slot->fd_flags;
         case F_SETFD:

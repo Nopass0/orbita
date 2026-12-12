@@ -776,7 +776,9 @@ Unicode, выбор локали и остальные функции POSIX не
   добавлен `list_inode` и регрессионный host-тест.
 - C SDK: `symlink`/`readlink`, `truncate`/`ftruncate`, `fsync`/`fdatasync`,
   `fstat`/`fchmod`, `<fcntl.h>` с `open`/`openat` (включая `O_RDWR`),
-  `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), `mkdirat`/
+  `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
+  `F_DUPFD_CLOEXEC` через `FS_FD_DUP` с общим открытым описанием файла),
+  `mkdirat`/
   `unlinkat`/`renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat`/
   `linkat`/`fchmodat`/`fchownat` (`AT_FDCWD`; иные dirfd → `EBADF`;
   `fchownat` → `ENOTSUP`, владения нет), `link`/`unlink`, `<poll.h>`
@@ -799,3 +801,26 @@ Unicode, выбор локали и остальные функции POSIX не
   resolution passed`, `autorun3 std-demo exit=0 ring3`.
 - 🔄 Остаётся: `openat`/`linkat`/`fchmodat`, `fcntl`/`poll`, физическая
   синхронизация диска, `std::os::unix::fs::symlink` и полный POSIX.
+
+## 2026-12-12 — POSIX F_DUPFD и общее открытое описание файла
+
+- `orbita-fs::ProcessFiles` разделён на таблицу токенов (`Entry`) и
+  таблицу открытых описаний (`Description`: inode, общий курсор, режим,
+  счётчик ссылок). `dup(token, minimum)` добавляет токен к тому же
+  описанию; `close` освобождает описание только после последнего
+  токена. Обычные `open` по-прежнему создают независимые описания.
+- ABI: `FS_FD_DUP` (90), `a1` = token, `a2` = нижняя граница нового
+  токена; C-адаптер `orb_fd_dup`.
+- C SDK: `fcntl(F_DUPFD)` и `F_DUPFD_CLOEXEC` возвращают дубликат с
+  общим курсором; `arg` — нижняя граница, а не плотный номер fd.
+  `F_DUPFD_CLOEXEC` помечает новый дескриптор `FD_CLOEXEC`.
+- Host-тесты: два unit-теста `orbita-fs` (общий курсор, счётчик ссылок,
+  лимит слотов); `tests/ports/open-host.c` проверяет `F_DUPFD`/CLOEXEC;
+  `scripts/check-c-sdk-open.sh` — 0, `cargo test --workspace --exclude
+  orbita-kernel` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `posix_fs_probe` дублирует O_RDWR-токен,
+  читает `C`, затем `D` через второй токен (общий курсор), проверяет
+  `F_DUPFD_CLOEXEC`; `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `boots=1`.
+- 🔄 Остаётся: `poll` для сокетов требует общей таблицы fd для
+  файлов и сокетов; `fchownat` — модель uid/gid.

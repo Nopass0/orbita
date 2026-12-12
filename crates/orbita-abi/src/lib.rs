@@ -388,6 +388,12 @@ pub mod nr {
     /// Open an existing regular file for reading and writing at offset zero:
     /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
     pub const FS_FD_OPEN_RDWR: u64 = 89;
+    /// Duplicate a live token without reopening the inode: `a1` = token,
+    /// `a2` = minimum new token (at least this value, like F_DUPFD),
+    /// `a3`/`a4` zero. The duplicate shares the open file description, so
+    /// both tokens use one cursor and access mode. Returns a positive token
+    /// or a negated status.
+    pub const FS_FD_DUP: u64 = 90;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

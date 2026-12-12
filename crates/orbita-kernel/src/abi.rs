@@ -866,7 +866,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
-            | op::FS_LINK | op::FS_FD_OPEN_RDWR);
+            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1339,6 +1339,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             };
             READ_DESCRIPTORS.lock().open_readwrite(fs, path).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |token| token,
+            )
+        }
+        op::FS_FD_DUP => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            READ_DESCRIPTORS.lock().dup(req.a1, req.a2).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |token| token,
             )

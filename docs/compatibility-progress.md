@@ -85,12 +85,13 @@
 `getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
 `truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
 `open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
-`fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`) и `poll` для
+`fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
+`F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
 файлов/stdin, `link`/`linkat`, `fchmodat`, а также `*at` с `AT_FDCWD`.
 Символические ссылки хранятся как спец-inode и разрешаются при пути;
 `unlink`/`rmdir` не следуют за висячей ссылкой. Это не Linux-таблица
-дескрипторов и не полный POSIX: `F_DUPFD`, `poll` для сокетов и
-`fchownat` (нет модели владения) отсутствуют.
+дескрипторов и не полный POSIX: `poll` для сокетов и `fchownat`
+(нет модели владения) отсутствуют.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил

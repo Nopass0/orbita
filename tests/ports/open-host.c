@@ -61,6 +61,14 @@ int64_t orb_fd_open_write(const char *path, size_t length) {
 int64_t orb_fd_open_rw(const char *path, size_t length) {
     (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
 }
+int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
+    if (token < 21 || token > 27 || token == last_closed)
+        return -ORB_FS_BAD_DESCRIPTOR;
+    uint64_t duplicated = next_token;
+    if (duplicated < minimum) duplicated = minimum;
+    next_token = duplicated + 1;
+    return (int64_t)duplicated;
+}
 int orb_fd_close(uint64_t token) { last_closed = token; return 0; }
 void orb_posix_forget(uint64_t token);
 int close(int descriptor) {
@@ -88,8 +96,6 @@ int main(void) {
     assert(fcntl(read_fd, F_SETFL, O_NONBLOCK) == 0);
     assert(fcntl(read_fd, F_GETFL) == O_NONBLOCK);
     error_slot = 0;
-    assert(fcntl(read_fd, F_DUPFD, 3) == -1 && error_slot == ENOSYS);
-    error_slot = 0;
     assert(fcntl(read_fd, 99) == -1 && error_slot == EINVAL);
     assert(close(read_fd) == 0 && last_closed == 21);
     error_slot = 0;
@@ -103,6 +109,17 @@ int main(void) {
     const int rw_fd = open("/read", O_RDWR);
     assert(rw_fd == 26 && (fcntl(rw_fd, F_GETFL) & O_ACCMODE) == O_RDWR);
     assert(close(rw_fd) == 0);
+
+    const int dup_fd = fcntl(write_fd, F_DUPFD, 3);
+    assert(dup_fd >= 3 && dup_fd != write_fd);
+    assert(fcntl(dup_fd, F_GETFL) == fcntl(write_fd, F_GETFL));
+    assert(fcntl(dup_fd, F_GETFD) == 0);
+    const int low_dup = fcntl(write_fd, F_DUPFD, 30);
+    assert(low_dup >= 30);
+    const int cloexec_dup = fcntl(write_fd, F_DUPFD_CLOEXEC, 0);
+    assert(cloexec_dup > 0 && fcntl(cloexec_dup, F_GETFD) == FD_CLOEXEC);
+    assert(close(dup_fd) == 0 && close(low_dup) == 0 && close(cloexec_dup) == 0);
+
     error_slot = 0;
     assert(openat(4, "/read", O_RDONLY) == -1 && error_slot == EBADF);
     error_slot = 0;
@@ -116,7 +133,7 @@ int main(void) {
 
     struct pollfd fds[3] = {
         {.fd = write_fd, .events = POLLIN | POLLOUT},
-        {.fd = 26, .events = POLLIN},
+        {.fd = 99, .events = POLLIN},
         {.fd = -1, .events = POLLIN},
     };
     assert(poll(fds, 3, 0) == 2);

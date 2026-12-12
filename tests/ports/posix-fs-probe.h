@@ -96,6 +96,21 @@ static int posix_fs_probe(void) {
     if (read(descriptor, both, 2) != 2 || memcmp(both, "CD", 2) != 0) return 31;
     if (close(descriptor) != 0) return 31;
 
+    descriptor = open(opened_path, O_RDWR);
+    if (descriptor <= 0) return 42;
+    const int duplicate = fcntl(descriptor, F_DUPFD, 0);
+    if (duplicate <= 0 || duplicate == descriptor || fcntl(duplicate, F_GETFD) != 0)
+        return 42;
+    if (lseek(descriptor, 0, SEEK_SET) != 0) return 42;
+    char shared = 0;
+    if (read(duplicate, &shared, 1) != 1 || shared != 'C') return 42;
+    if (read(descriptor, &shared, 1) != 1 || shared != 'D') return 42;
+    const int cloexec = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+    if (cloexec <= 0 || fcntl(cloexec, F_GETFD) != FD_CLOEXEC) return 42;
+    if (close(duplicate) != 0 || close(cloexec) != 0 || close(descriptor) != 0)
+        return 42;
+    if (unlink(opened_path) != 0) return 42;
+
     static const char hard_source[] = "/home/posix-hard-src";
     static const char hard_target[] = "/home/posix-hard-dst";
     descriptor = open(hard_source, O_WRONLY | O_CREAT | O_TRUNC, 0644);

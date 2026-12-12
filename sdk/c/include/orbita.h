@@ -64,6 +64,11 @@ int64_t orb_fd_open_read(const char *path, size_t path_len);
 int64_t orb_fd_open_write(const char *path, size_t path_len);
 /* Open an existing regular file for reading and writing at offset zero. */
 int64_t orb_fd_open_rw(const char *path, size_t path_len);
+/* Duplicate a live read/write token. The duplicate shares the open file
+ * description (cursor and access mode) with the original. `minimum` is a
+ * lower bound on the returned token, matching F_DUPFD. Returns a positive
+ * token or a negative orb_fs_status. */
+int64_t orb_fd_dup(uint64_t token, uint64_t minimum);
 
 /* Read up to capacity (at most 64 KiB) into a writable output buffer.
  * Returns a byte count, zero at EOF, or a negative orb_fs_status.

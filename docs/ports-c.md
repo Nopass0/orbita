@@ -1216,7 +1216,11 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 даёт `ENOTSUP`, неизвестные биты — `EINVAL`. `O_RDWR` использует
 read/write-токен с общим курсором. Дескриптор — это токен ABI; `fcntl`
 хранит `FD_CLOEXEC` и флаги `O_APPEND`/`O_NONBLOCK`
-(`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), а `F_DUPFD`/`F_SETLK` дают
+(`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`). `F_DUPFD` и
+`F_DUPFD_CLOEXEC` используют `FS_FD_DUP`: дубликат разделяет открытое
+описание файла (курсор и режим доступа) с оригиналом и освобождается
+только при закрытии последнего токена; `arg` работает как нижняя
+граница нового токена, а не как плотный номер fd. `F_SETLK` даёт
 `ENOSYS`. `poll` сообщает готовность обычных файлов и stdin через
 `STDIN_PENDING`; токены сокетов не являются POSIX-fd и дают `POLLNVAL`.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
