@@ -183,9 +183,13 @@ uint64_t orb_std_unix_time(void) {
 
 /* Keep the legacy Rust adapter above unchanged; C needs a distinct error
  * result and must not read a positive unknown-call status as epoch seconds. */
-int64_t orb_c_unix_seconds(void) {
+int orb_c_realtime_available(void) {
     const uint64_t version = UINT64_C(0x4f52425455000001);
-    if (orb_call(44, version, 0, 0, 0) != version) return -ORB_FS_UNSUPPORTED;
+    return orb_call(44, version, 0, 0, 0) == version;
+}
+
+int64_t orb_c_unix_seconds(void) {
+    if (!orb_c_realtime_available()) return -ORB_FS_UNSUPPORTED;
     return (int64_t)orb_call(44, 0, 0, 0, 0);
 }
 

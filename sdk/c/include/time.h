@@ -28,6 +28,11 @@ typedef int clockid_t;
 #define CLOCK_MONOTONIC 1
 int clock_gettime(clockid_t clock, struct timespec *out);
 
+/* Source granularity, not a health/accuracy check: 1 ms for monotonic, 1 s
+ * for realtime. Null out is allowed. Failure returns -1 with EINVAL for
+ * an unknown clock or ENOSYS for an unavailable RTC ABI, leaving out alone. */
+int clock_getres(clockid_t clock, struct timespec *out);
+
 struct tm {
     int tm_sec;   /* 0–59; leap seconds are not represented. */
     int tm_min;   /* 0–59 */

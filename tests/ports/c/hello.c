@@ -197,6 +197,9 @@ int orb_app_main(void) {
     if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
     static const char realtime_ok[] = "c-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME";
     if (!realtime_probe() || orb_stdout_ascii(realtime_ok, sizeof realtime_ok - 1) != 0) return 146;
+    static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
+    if (!clock_resolution_probe() ||
+        orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
     static const char calendar_text_ok[] = "c-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "c-sdk time: bounded strftime subset";
