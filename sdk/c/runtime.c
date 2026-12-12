@@ -45,6 +45,10 @@ static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
     return result;
 }
 
+uint64_t orb_start_section(unsigned section, char *out, size_t size) {
+    return orb_call(47, section, (uintptr_t)out, size, 0);
+}
+
 int orb_stdout_ascii(const char *bytes, size_t len) {
     if (bytes == NULL || len > ORB_MAX_LINE) {
         return -1;
@@ -151,6 +155,16 @@ int orb_main(const void *unused_legacy_table) {
 }
 
 /* Entry points used by the native Rust standard library platform layer. */
+/* Timer upcalls are delivered only when the interrupted user RIP lies in
+ * the range registered by this process. Older kernels leave scheduling cooperative. */
+int orb_std_set_quantum(uintptr_t begin, uintptr_t end, uintptr_t handler) {
+    return (int)orb_call(45, begin, end, handler, 0);
+}
+
+uintptr_t orb_std_interrupted_pc(void) {
+    return orb_call(46, 0, 0, 0, 0);
+}
+
 int64_t orb_std_write(const void *bytes, size_t len) {
     if (len == 0) return 0;
     return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
@@ -158,6 +172,13 @@ int64_t orb_std_write(const void *bytes, size_t len) {
 
 uint64_t orb_std_millis(void) {
     return orb_call(8, 0, 0, 0, 0);
+}
+
+/* Wall-clock Unix seconds from the kernel RTC. A negative status (invalid RTC
+ * fields or an older kernel) maps to 0 instead of a huge wrapped value. */
+uint64_t orb_std_unix_time(void) {
+    const int64_t seconds = (int64_t)orb_call(44, 0, 0, 0, 0);
+    return seconds > 0 ? (uint64_t)seconds : 0;
 }
 
 _Noreturn void orb_std_exit(int code) {
@@ -203,6 +224,170 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
     /* An older kernel reports a positive Unsupported status for nr 41. */
     return -ORB_FS_UNSUPPORTED;
+}
+
+/* Replaces the permission bits of a path. */
+int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
+    if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(59, (uintptr_t)path, len, mode, 0);
+}
+
+/* Advisory path lock: 0 unlock, 1 exclusive try, 2 shared try. */
+int64_t orb_std_lock(const void *path, size_t len, uint32_t operation) {
+    if (path == NULL || len == 0 || operation > 2) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(60, (uintptr_t)path, len, operation, 0);
+}
+
+/* Create a directory (with parents). Returns zero or a negative status. */
+int64_t orb_std_mkdir(const void *path, size_t len) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(42, (uintptr_t)path, len, 0, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Rename a path, replacing an existing destination. */
+int64_t orb_std_rename(const void *old_path, size_t old_len,
+                       const void *new_path, size_t new_len) {
+    if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(43, (uintptr_t)old_path, old_len,
+                                             (uintptr_t)new_path, new_len);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* TCP client adapters used by the Rust std net PAL. The kernel owns the
+ * socket table; these are thin transports, not a POSIX socket API. */
+int64_t orb_socket_connect(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(20, address, port, 0, 0);
+}
+
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(21, token, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_socket_recv(uint64_t token, void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(22, token, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_socket_close(uint64_t token) {
+    return (int64_t)orb_call(23, token, 0, 0, 0);
+}
+
+int64_t orb_socket_state(uint64_t token) {
+    return (int64_t)orb_call(24, token, 0, 0, 0);
+}
+
+int64_t orb_socket_listen(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(50, address, port, 0, 0);
+}
+
+int64_t orb_socket_accept(uint64_t listener) {
+    return (int64_t)orb_call(51, listener, 0, 0, 0);
+}
+
+/* Writes six bytes: IPv4 address then big-endian port. */
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
+    if (address == NULL || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(52, token, (uintptr_t)address, capacity, 0);
+}
+
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(53, address, port, 0, 0);
+}
+
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    if ((data == NULL && length != 0) || destination == NULL || length > 1472)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(54, token, (uintptr_t)data, length, (uintptr_t)destination);
+}
+
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(55, token, (uintptr_t)data, length, (uintptr_t)source);
+}
+
+int64_t orb_socket_udp_close(uint64_t token) {
+    return (int64_t)orb_call(56, token, 0, 0, 0);
+}
+
+/* Resolve an IPv4 name; returns the address or a negative status. */
+int64_t orb_socket_resolve(const char *name, size_t length) {
+    return orb_socket_resolve_at(name, length, 0, 0);
+}
+
+/* Same with an explicit DNS server (zero address/port keeps the gateway:53
+ * default). address is IPv4 in host order. */
+int64_t orb_socket_resolve_at(const char *name, size_t length,
+                              uint32_t address, uint16_t port) {
+    if (name == NULL || length == 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(57, (uintptr_t)name, length, address, port);
+}
+
+/* Copies queued socket bytes without consuming them. */
+int64_t orb_socket_peek(uint64_t token, void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(58, token, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl) {
+    return (int64_t)orb_call(61, token, ttl, 0, 0);
+}
+
+int64_t orb_socket_get_ttl(uint64_t token) {
+    return (int64_t)orb_call(62, token, 0, 0, 0);
+}
+
+int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl) {
+    return (int64_t)orb_call(63, token, ttl, 0, 0);
+}
+
+int64_t orb_socket_udp_get_ttl(uint64_t token) {
+    return (int64_t)orb_call(64, token, 0, 0, 0);
+}
+
+int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
+    return (int64_t)orb_call(65, token, group, interface_address, 0);
+}
+
+int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
+    return (int64_t)orb_call(66, token, group, interface_address, 0);
+}
+
+int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled) {
+    return (int64_t)orb_call(67, token, enabled, 0, 0);
+}
+
+int64_t orb_socket_get_multicast_loop(uint64_t token) {
+    return (int64_t)orb_call(68, token, 0, 0, 0);
+}
+
+/* Packed argv/environment for the current process; see PROCESS_START. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(47, section, (uintptr_t)buffer, capacity, 0);
+}
+
+/* Run a child package synchronously and return its exit code or a negative
+ * status. arguments is packed NUL-terminated argv with argv[0] first. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len) {
+    if (path == NULL || path_len == 0 || path_len > 4096
+        || (arguments == NULL && arguments_len != 0)) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(48, (uintptr_t)path, path_len,
+                             (uintptr_t)arguments, arguments_len);
+}
+
+/* Captured output of the most recent child; see PROCESS_CHILD_OUTPUT. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(49, section, (uintptr_t)buffer, capacity, 0);
 }
 
 

@@ -27,7 +27,8 @@ enum orb_fs_status {
     ORB_FS_UNSUPPORTED = 4,
     ORB_FS_INVALID_ARGUMENT = 5,
     ORB_FS_BAD_DESCRIPTOR = 6,
-    ORB_FS_DESCRIPTOR_LIMIT = 7
+    ORB_FS_DESCRIPTOR_LIMIT = 7,
+    ORB_FS_BUSY = 8
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -103,17 +104,101 @@ int orb_app_main(void);
  * They follow the syscall contracts in orbita-abi and are not POSIX. */
 int64_t orb_std_list(const void *path, size_t len, void *out, size_t capacity);
 int orb_std_delete(const void *path, size_t len);
+/* Wall-clock seconds since 1970-01-01 UTC from the CMOS RTC (one-second
+ * resolution). Returns 0 when the kernel reports invalid RTC fields or does
+ * not implement the operation, so callers see the Unix epoch, never a
+ * wrapped negative status. */
+uint64_t orb_std_unix_time(void);
 
 /* Path metadata without opening a file. kind is zero for a regular file and
  * one for a directory; size is the file length in bytes (zero for a
- * directory). Returns zero, a negative orb_fs_status, or
- * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+ * directory); mode holds the permission bits. Returns zero, a negative
+ * orb_fs_status, or -ORB_FS_UNSUPPORTED on a kernel without the operation. */
 struct orb_stat {
     uint64_t size;
     uint32_t kind;
-    uint32_t reserved;
+    uint32_t mode;
 };
 int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* Change permission bits (masked to 0o7777). Returns zero or a negative
+ * orb_fs_status. */
+int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode);
+/* Advisory path lock: 0 unlock, 1 exclusive try, 2 shared try. Returns zero
+ * or a negative orb_fs_status (-ORB_FS_BUSY when held). */
+int64_t orb_std_lock(const void *path, size_t len, uint32_t operation);
+/* Create a directory and missing parents. Returns zero or a negative
+ * orb_fs_status (-ORB_FS_UNSUPPORTED on an older kernel). */
+int64_t orb_std_mkdir(const void *path, size_t len);
+/* Rename a path, replacing an existing destination. Both paths are UTF-8
+ * pointer/length pairs; returns zero or a negative orb_fs_status. */
+int64_t orb_std_rename(const void *old_path, size_t old_len,
+                       const void *new_path, size_t new_len);
+
+/* TCP client transport for the Rust std net PAL: IPv4 address as a host-order
+ * u32, port, and a session-local socket token. Returns a token or a negative
+ * status; send/recv return a byte count or a negative status. */
+int64_t orb_socket_connect(uint32_t address, uint16_t port);
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length);
+int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
+int64_t orb_socket_close(uint64_t token);
+int64_t orb_socket_state(uint64_t token);
+/* Listener/client helpers: address is IPv4 in host order, zero means the
+ * first Ethernet address. listen returns an id or a negative status; accept
+ * returns a socket id, zero when none is pending, or a negative status.
+ * peer writes 6 bytes (IPv4 then big-endian port) and returns 6. */
+int64_t orb_socket_listen(uint32_t address, uint16_t port);
+int64_t orb_socket_accept(uint64_t listener);
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity);
+/* UDP: bind returns an id or negative status; send takes a 6-byte destination
+ * and returns the sent length; recv returns the length, UINT64_MAX when
+ * nothing is queued, and optionally writes the 6-byte source; close frees it. */
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination);
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
+int64_t orb_socket_udp_close(uint64_t token);
+/* Resolve an IPv4 name (numeric or DNS through the gateway). Returns the
+ * address as a host-order 32-bit value or a negative status. */
+int64_t orb_socket_resolve(const char *name, size_t length);
+/* Same with an explicit DNS server address (host order IPv4) and port;
+ * zero keeps the gateway and port 53. */
+int64_t orb_socket_resolve_at(const char *name, size_t length,
+                              uint32_t address, uint16_t port);
+/* Copies up to length queued bytes without consuming them; returns the count. */
+int64_t orb_socket_peek(uint64_t token, void *data, size_t length);
+/* IPv4 TTL get/set for TCP sockets and UDP endpoints. Set returns zero or a
+ * negative status; get returns the TTL (0 when the id is unknown). */
+int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl);
+int64_t orb_socket_get_ttl(uint64_t token);
+int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl);
+int64_t orb_socket_udp_get_ttl(uint64_t token);
+/* Multicast group membership and local delivery for UDP endpoints. The
+ * interface address may be zero for any. Returns zero or a negative status;
+ * get returns 0/1. */
+int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
+int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
+int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled);
+int64_t orb_socket_get_multicast_loop(uint64_t token);
+
+/* Packed process startup data. section 0 is argv, 1 is the environment;
+ * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity
+ * it returns the byte length. Otherwise it copies into capacity bytes and
+ * returns the length, or UINT64_MAX when the buffer is too small or the
+ * kernel has no startup data. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
+
+/* Run a child package synchronously. path/path_len name an entry in the guest
+ * volume; arguments is packed NUL-terminated argv (argv[0] first) or NULL.
+ * Returns the child exit code (>= 0) or a negative orb_fs_status. The parent
+ * keeps its files, heap and arguments across the call. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len);
+
+/* Captured output of the most recent spawned child. section 0 is stdout,
+ * 1 is stderr (empty while both share the same channel). With a null buffer
+ * and zero capacity it returns the byte length; otherwise it copies into
+ * capacity bytes and returns the length, or UINT64_MAX. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity);
 
 #ifdef __cplusplus
 }

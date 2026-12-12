@@ -27,6 +27,7 @@ double orb_test_fmin(double, double);
 float orb_test_fminf(float, float);
 double orb_test_fmax(double, double);
 float orb_test_fmaxf(float, float);
+double orb_test_hypot(double, double);
 
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
@@ -49,12 +50,29 @@ static unsigned comparisons;
 
 static void same(double got, double want, const char *what, double input) {
     if (isnan(want)) {
-        assert(isnan(got));
-    } else {
-        assert(bits(got) == bits(want));
+        if (!isnan(got)) {
+            fprintf(stderr, "%s(%.17g): got %.17g but expected NaN\n", what, input, got);
+            assert(0);
+        }
+    } else if (bits(got) != bits(want)) {
+        fprintf(stderr, "%s(%.17g): got %a but expected %a\n", what, input, got, want);
+        assert(0);
     }
-    (void)what;
-    (void)input;
+    ++comparisons;
+}
+
+static void one_ulp(double got, double want, const char *what, double input) {
+    if (isnan(want)) {
+        assert(isnan(got));
+    } else if (isinf(want)) {
+        assert(isinf(got) && signbit(got) == signbit(want));
+    } else {
+        const double unit = nextafter(fabs(want), INFINITY) - fabs(want);
+        if (!(fabs(got - want) <= unit)) {
+            fprintf(stderr, "%s(%.17g): got %a want %a\n", what, input, got, want);
+            assert(0);
+        }
+    }
     ++comparisons;
 }
 
@@ -73,6 +91,7 @@ static void compare_unary(double input) {
         same((double)orb_test_sqrtf((float)input), (double)sqrtf((float)input), "sqrtf", input);
     }
     same(orb_test_copysign(input, -1.0), copysign(input, -1.0), "copysign", input);
+    one_ulp(orb_test_hypot(input, 3.0), hypot(input, 3.0), "hypot", input);
 }
 
 static void compare_binary(double left, double right) {

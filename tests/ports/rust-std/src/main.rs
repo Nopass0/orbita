@@ -2,10 +2,16 @@ mod buffered_probe;
 mod bytes_probe;
 mod copy_probe;
 mod dir_probe;
+mod env_probe;
+mod math_probe;
+mod net_probe;
+mod process_probe;
 mod postcard_probe;
 mod replace_probe;
 mod smallvec_probe;
 mod sync_probe;
+mod thread_probe;
+mod time_probe;
 mod unicode_probe;
 mod write_probe;
 
@@ -56,7 +62,13 @@ fn main() -> io::Result<()> {
     write_probe::verify()?;
     copy_probe::verify()?;
     dir_probe::verify()?;
+    thread_probe::verify();
     sync_probe::verify();
+    math_probe::verify();
+    env_probe::verify();
+    net_probe::verify();
+    process_probe::verify();
+    time_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
 }

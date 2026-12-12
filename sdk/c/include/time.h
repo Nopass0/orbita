@@ -12,6 +12,12 @@ extern "C" {
  * a signed range and exactly 86,400 seconds per civil day. */
 typedef int64_t time_t;
 
+/* Calendar breakdown and the C11 threads timeout type. */
+struct timespec {
+    time_t tv_sec;
+    long tv_nsec;
+};
+
 struct tm {
     int tm_sec;   /* 0–59; leap seconds are not represented. */
     int tm_min;   /* 0–59 */
@@ -68,9 +74,10 @@ char *ctime(const time_t *timestamp);
 
 /* Format the Orbita C-locale subset into out (nonoverlapping inputs).
  * Supported: %% %a %A %b %B %c %C %d %D %e %F %g %G %h %H %I %j %m %M %n
- * %p %r %R %S %t %T %u %U %V %w %W %x %X %y %Y. Bytes exclude NUL.
+ * %p %r %R %S %t %T %u %U %V %w %W %x %X %y %Y %z %Z. Bytes exclude NUL.
  * Failure leaves out unchanged (ERANGE, EINVAL or EOVERFLOW); size=0
- * returns 0 without accessing out or changing errno. No time zones. */
+ * returns 0 without accessing out or changing errno. The zone fields use
+ * fixed UTC (+0000/UTC), or empty output if tm_isdst is negative. */
 size_t strftime(char *out, size_t size, const char *format, const struct tm *value);
 
 #ifdef __cplusplus

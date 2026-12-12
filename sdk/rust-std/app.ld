@@ -5,7 +5,14 @@ PHDRS {
 }
 SECTIONS {
     . = 0x10000000;
-    .text : { *(.text .text.*) } :code
+    .text : {
+        /* C runtime operations, including the scheduler itself, complete atomically
+           with respect to user thread preemption on the application CPU. */
+        *.orbita-sdk.o(.text .text.*)
+        __orb_preempt_start = .;
+        *(.text .text.*)
+        __orb_preempt_end = .;
+    } :code
     .rodata : { *(.rodata .rodata.*) *(.gcc_except_table*) } :code
     . = ALIGN(0x1000);
     .data : { *(.data .data.*) *(.got .got.*) } :data

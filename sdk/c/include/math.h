@@ -69,6 +69,94 @@ float fminf(float left, float right);
 double fmax(double left, double right);
 float fmaxf(float left, float right);
 
+/* Scaled sqrt(x^2 + y^2) without intermediate overflow. An infinite
+ * operand wins over a NaN one, as required by ISO C. */
+double hypot(double x, double y);
+float hypotf(float x, float y);
+
+/* Transcendental core in double-double arithmetic. Results are within a
+ * few ulp of the correctly rounded value (the host test reports the bound);
+ * domains follow ISO C and set errno (EDOM/ERANGE) where C permits it.
+ * Trigonometric reduction is bounded to |x| <= 2^30; larger finite inputs
+ * return NAN with EDOM. float variants round the double result once. */
+double exp(double value);
+float expf(float value);
+double exp2(double value);
+float exp2f(float value);
+double log(double value);
+float logf(float value);
+double log2(double value);
+float log2f(float value);
+double log10(double value);
+float log10f(float value);
+double pow(double base, double power);
+float powf(float base, float power);
+double sin(double value);
+float sinf(float value);
+double cos(double value);
+float cosf(float value);
+double tan(double value);
+float tanf(float value);
+double atan(double value);
+float atanf(float value);
+double atan2(double y, double x);
+float atan2f(float y, float x);
+double asin(double value);
+float asinf(float value);
+double acos(double value);
+float acosf(float value);
+double sinh(double value);
+float sinhf(float value);
+double cosh(double value);
+float coshf(float value);
+double tanh(double value);
+float tanhf(float value);
+
+/* Inverse hyperbolic functions and the accurate small-argument helpers.
+ * Domains follow ISO C: acosh needs x >= 1, atanh |x| <= 1, log1p x >= -1. */
+double acosh(double value);
+float acoshf(float value);
+double asinh(double value);
+float asinhf(float value);
+double atanh(double value);
+float atanhf(float value);
+double expm1(double value);
+float expm1f(float value);
+double log1p(double value);
+float log1pf(float value);
+double cbrt(double value);
+float cbrtf(float value);
+float acosf(float value);
+float asinf(float value);
+
+/* long double variants. The ELF target uses the x87 80-bit format; the
+ * rounding helpers fall back to double precision when the host represents
+ * long double as double. Same domains and error reporting as the double
+ * versions; transcendental results come from the x87 extended instructions. */
+long double fabsl(long double value);
+long double floorl(long double value);
+long double ceill(long double value);
+long double truncl(long double value);
+long double roundl(long double value);
+long double sqrtl(long double value);
+long double fmodl(long double numerator, long double denominator);
+long double expl(long double value);
+long double exp2l(long double value);
+long double logl(long double value);
+long double log2l(long double value);
+long double log10l(long double value);
+long double powl(long double base, long double power);
+long double sinl(long double value);
+long double cosl(long double value);
+long double tanl(long double value);
+long double atanl(long double value);
+long double atan2l(long double y, long double x);
+long double asinl(long double value);
+long double acosl(long double value);
+long double sinhl(long double value);
+long double coshl(long double value);
+long double tanhl(long double value);
+
 #ifdef __cplusplus
 }
 #endif

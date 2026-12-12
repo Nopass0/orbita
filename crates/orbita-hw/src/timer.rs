@@ -44,7 +44,9 @@ pub fn bootstrap_plan() -> TimerPlan {
 
 pub fn prepare_lapic_timer(apic: &LocalApicInfo, vector: u8) -> LapicTimerState {
     let state = LapicTimerState {
-        configured: apic.present && apic.enabled && apic.physical_base != 0,
+        configured: apic.present && apic.enabled && apic.physical_base != 0
+            // x2APIC *capability* is independent of the active MSR mode.
+            && unsafe { orbita_arch_x86_64::msr::read(0x1b) } & (1 << 10) == 0,
         vector,
         initial_count: 100_000,
         divide: 0b1011,
@@ -53,6 +55,8 @@ pub fn prepare_lapic_timer(apic: &LocalApicInfo, vector: u8) -> LapicTimerState 
 
     if state.configured {
         unsafe {
+            let svr = (apic.physical_base + 0xf0) as *const u32;
+            write_local_apic(apic.physical_base, 0xf0, (svr.read_volatile() & !0xff) | 0x1ff);
             write_local_apic(apic.physical_base, 0x3E0, state.divide);
             write_local_apic(apic.physical_base, 0x320, (1 << 16) | vector as u32);
             write_local_apic(apic.physical_base, 0x380, state.initial_count);
