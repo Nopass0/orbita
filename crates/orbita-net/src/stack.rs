@@ -806,6 +806,32 @@ impl NetworkStack {
         self.tcp.len() - 1
     }
 
+    /// Opens a listening slot bound to one of our addresses (or the first
+    /// Ethernet address for the unspecified address). Returns its id.
+    pub fn tcp_listen_at(&mut self, address: Ipv4Address, port: u16) -> Option<usize> {
+        if port == 0 {
+            return None;
+        }
+        let local = if address == Ipv4Address::ZERO {
+            self.interfaces
+                .iter()
+                .find(|i| i.kind == InterfaceKind::Ethernet)
+                .or_else(|| self.interfaces.first())?
+                .address
+        } else if self.interfaces.iter().any(|i| i.address == address) {
+            address
+        } else {
+            return None;
+        };
+        self.tcp.push(TcpEndpoint::listener(local, port));
+        Some(self.tcp.len() - 1)
+    }
+
+    /// Peer address of an established connection.
+    pub fn tcp_peer(&self, id: usize) -> Option<(Ipv4Address, u16)> {
+        self.tcp.get(id).map(|endpoint| (endpoint.remote_ip, endpoint.remote_port))
+    }
+
     /// Active open to `(remote, remote_port)` from the interface routing
     /// there; returns the endpoint id after queueing the SYN.
     pub fn tcp_connect(&mut self, remote: Ipv4Address, remote_port: u16) -> Option<usize> {
@@ -1017,6 +1043,43 @@ mod tests {
         assert_eq!(reply.operation, ArpOperation::Reply);
         assert_eq!(reply.target_ip, [10, 0, 2, 2]);
         assert_eq!(reply.sender_mac.0, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn listener_accepts_a_loopback_client_and_reports_the_peer() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen_at(Ipv4Address::LOCALHOST, 47400).unwrap();
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47400).unwrap();
+        let mut server = None;
+        for _ in 0..16 {
+            stack.tcp_pump();
+            if server.is_none() {
+                server = stack.tcp_accept(listener);
+            }
+        }
+        let server = server.expect("accepted connection");
+        assert_eq!(stack.tcp_state(client), crate::tcp_state::TcpState::Established);
+        assert_eq!(stack.tcp_state(server), crate::tcp_state::TcpState::Established);
+        let (peer_ip, _peer_port) = stack.tcp_peer(server).unwrap();
+        assert_eq!(peer_ip, Ipv4Address::LOCALHOST);
+
+        assert!(stack.tcp_send(client, b"ping"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        assert_eq!(stack.tcp_read(server, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"ping");
+        assert!(stack.tcp_send(server, b"pong"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_read(client, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"pong");
+    }
+
+    #[test]
+    fn listener_rejects_foreign_addresses_and_zero_ports() {
+        let mut stack = NetworkStack::new();
+        assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());
+        assert!(stack.tcp_listen_at(Ipv4Address::LOCALHOST, 0).is_none());
+        assert!(stack.tcp_listen_at(Ipv4Address::ZERO, 80).is_some());
     }
 
     #[test]

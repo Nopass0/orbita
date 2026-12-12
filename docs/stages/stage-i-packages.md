@@ -497,6 +497,24 @@ Unicode, выбор локали и остальные функции POSIX не
   `TcpStream connect, write, read and shutdown passed`,
   `autorun3 std-demo exit=0 ring3`.
 
+## 2026-12-12 — TcpListener и захват вывода ребёнка
+
+- ABI: `SOCKET_LISTEN` (50), `SOCKET_ACCEPT` (51) и `SOCKET_PEER` (52)
+  поверх существующих listener/accept-очередей стека;
+  `PROCESS_CHILD_OUTPUT` (49) отдаёт захваченный текст последнего
+  дочернего процесса.
+- `orbita-net`: `tcp_listen_at` проверяет адрес интерфейса (нулевой адрес
+  выбирает Ethernet), `tcp_peer` возвращает адрес и порт. Два новых
+  host-теста: loopback handshake/обмен и отказ для чужого адреса.
+- Rust std PAL: реальный `TcpListener` (bind/accept/socket_addr, peer
+  через ABI) и `Command::output()` с захватом stdout; stderr пока
+  сливается с stdout.
+- Гостевой `std-demo` в QEMU: `TcpListener bind, accept and loopback
+  exchange passed`, `TcpStream connect, write, read and shutdown passed`,
+  `PROCESS_SPAWN child exit code and parent restore passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+
 ## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
 
 - `<stdatomic.h>` реализован через встроенные операции компилятора

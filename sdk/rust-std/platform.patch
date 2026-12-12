@@ -622,10 +622,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..709c833
+index 0000000..8205917
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,254 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -644,6 +644,9 @@ index 0000000..709c833
 +    fn orb_socket_recv(token: u64, data: *mut u8, length: usize) -> i64;
 +    fn orb_socket_close(token: u64) -> i64;
 +    fn orb_socket_state(token: u64) -> i64;
++    fn orb_socket_listen(address: u32, port: u16) -> i64;
++    fn orb_socket_accept(listener: u64) -> i64;
++    fn orb_socket_peer(token: u64, address: *mut u8, capacity: usize) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +
@@ -694,6 +697,11 @@ index 0000000..709c833
 +
 +    pub fn connect_timeout(address: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
 +        Self::connect_addr(*address)
++    }
++
++    /// Wraps a socket id accepted by a listener.
++    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
++        TcpStream { token, peer, closed: Cell::new(false) }
 +    }
 +
 +    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
@@ -789,26 +797,68 @@ index 0000000..709c833
 +    }
 +}
 +
-+/* The ABI has no bind/listen/accept, so the listener surface stays inert. */
-+pub struct TcpListener(!);
++/* Bind/listen/accept exist in the ABI; options and duplication do not. */
++pub struct TcpListener {
++    token: u64,
++    address: SocketAddr,
++}
 +
 +impl TcpListener {
-+    pub fn bind<A: ToSocketAddrs>(_: A) -> io::Result<TcpListener> { unsupported() }
-+    pub fn socket_addr(&self) -> io::Result<SocketAddr> { self.0 }
-+    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { self.0 }
-+    pub fn duplicate(&self) -> io::Result<TcpListener> { self.0 }
-+    pub fn set_ttl(&self, _: u32) -> io::Result<()> { self.0 }
-+    pub fn ttl(&self) -> io::Result<u32> { self.0 }
-+    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { self.0 }
-+    pub fn hop_limit_v6(&self) -> io::Result<u8> { self.0 }
-+    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { self.0 }
-+    pub fn only_v6(&self) -> io::Result<bool> { self.0 }
-+    pub fn take_error(&self) -> io::Result<Option<io::Error>> { self.0 }
-+    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { self.0 }
++    pub fn bind<A: ToSocketAddrs>(addresses: A) -> io::Result<TcpListener> {
++        crate::sys::net::connection::each_addr(addresses, |address| Self::bind_addr(*address))
++    }
++
++    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
++        let SocketAddr::V4(peer) = address else { return unsupported() };
++        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
++        if token <= 0 { return Err(status(token)); }
++        Ok(TcpListener { token: token as u64, address })
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
++
++    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
++        loop {
++            let child = unsafe { orb_socket_accept(self.token) };
++            if child > 0 {
++                let token = child as u64;
++                let mut raw = [0u8; 6];
++                let peer = if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
++                    SocketAddr::from((
++                        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++                        u16::from_be_bytes([raw[4], raw[5]]),
++                    ))
++                } else {
++                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                };
++                return Ok((TcpStream::from_parts(token, peer), peer));
++            }
++            if child < 0 { return Err(status(child)); }
++            core::hint::spin_loop();
++        }
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpListener> { unsupported() }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn only_v6(&self) -> io::Result<bool> { unsupported() }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++}
++
++impl Drop for TcpListener {
++    fn drop(&mut self) {
++        unsafe { orb_socket_close(self.token) };
++    }
 +}
 +
 +impl fmt::Debug for TcpListener {
-+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { self.0 }
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("TcpListener").field("address", &self.address).finish()
++    }
 +}
 +
 +pub struct LookupHost {

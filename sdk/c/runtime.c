@@ -271,6 +271,20 @@ int64_t orb_socket_state(uint64_t token) {
     return (int64_t)orb_call(24, token, 0, 0, 0);
 }
 
+int64_t orb_socket_listen(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(50, address, port, 0, 0);
+}
+
+int64_t orb_socket_accept(uint64_t listener) {
+    return (int64_t)orb_call(51, listener, 0, 0, 0);
+}
+
+/* Writes six bytes: IPv4 address then big-endian port. */
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
+    if (address == NULL || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(52, token, (uintptr_t)address, capacity, 0);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;

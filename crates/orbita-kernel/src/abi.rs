@@ -1228,6 +1228,56 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     | orbita_net::tcp_state::TcpState::CloseWait
             ) as u64
         }
+        op::SOCKET_LISTEN => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let address = orbita_net::Ipv4Address::new([
+                (req.a1 >> 24) as u8,
+                (req.a1 >> 16) as u8,
+                (req.a1 >> 8) as u8,
+                req.a1 as u8,
+            ]);
+            match stack.tcp_listen_at(address, req.a2 as u16) {
+                Some(id) => id as u64,
+                None => (-(AbiStatus::InvalidArgument as i64)) as u64,
+            }
+        }
+        op::SOCKET_ACCEPT => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            tcp_progress(stack);
+            stack.tcp_accept(req.a1 as usize).map_or(0, |id| id as u64)
+        }
+        op::SOCKET_PEER => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a4 != 0 || req.a3 < 6 || !user_range_ok(req.a2, 6) {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some((address, port)) = stack.tcp_peer(req.a1 as usize) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            let bytes = [
+                address.0[0],
+                address.0[1],
+                address.0[2],
+                address.0[3],
+                (port >> 8) as u8,
+                port as u8,
+            ];
+            // SAFETY: a2 is a checked user range of at least six bytes.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, 6) };
+            6
+        }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
             REPORTED_EXIT.store(code, Ordering::Relaxed);

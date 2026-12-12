@@ -275,6 +275,15 @@ pub mod nr {
     pub const SOCKET_CLOSE: u64 = 23;
     /// Socket state: `a1` = id. `ret` = 1 when ESTABLISHED/CLOSE-WAIT.
     pub const SOCKET_STATE: u64 = 24;
+    /// TCP listen: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = listener id or negative.
+    pub const SOCKET_LISTEN: u64 = 50;
+    /// Accept on listener `a1` (`a2`/`a3`/`a4` zero). `ret` = socket id, zero
+    /// when nothing is pending yet, or a negative status.
+    pub const SOCKET_ACCEPT: u64 = 51;
+    /// Peer of socket `a1` into `a2` (6 bytes: IPv4 then big-endian port),
+    /// `a3` >= 6, `a4` zero. `ret` = 6 or a negative status.
+    pub const SOCKET_PEER: u64 = 52;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -135,6 +135,13 @@ int64_t orb_socket_send(uint64_t token, const void *data, size_t length);
 int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
 int64_t orb_socket_close(uint64_t token);
 int64_t orb_socket_state(uint64_t token);
+/* Listener/client helpers: address is IPv4 in host order, zero means the
+ * first Ethernet address. listen returns an id or a negative status; accept
+ * returns a socket id, zero when none is pending, or a negative status.
+ * peer writes 6 bytes (IPv4 then big-endian port) and returns 6. */
+int64_t orb_socket_listen(uint32_t address, uint16_t port);
+int64_t orb_socket_accept(uint64_t listener);
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity
