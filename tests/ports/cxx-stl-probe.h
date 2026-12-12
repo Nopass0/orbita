@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <math.h>
+#include <string.h>
 #include <complex>
 #include <fstream>
 #include <functional>
@@ -454,6 +456,81 @@ static int cxx_stl_probe(bool file_streams = true) {
                   "long double promotes to long double");
     if (mixed_long != std::complex<long double>(1.5L, 2.25L)) return 44;
     std::cout << "cpp-sdk complex mixed: promoted arithmetic and assignment\n";
+
+    const std::locale english_locale("en_US.UTF-8");
+    const std::locale german_locale("de_DE.UTF-8");
+    if (!std::has_facet<std::moneypunct<char>>(english_locale)
+        || !std::has_facet<std::money_get<char>>(german_locale)
+        || !std::has_facet<std::time_get<char>>(english_locale)
+        || !std::has_facet<std::messages<char>>(german_locale)) return 45;
+    const std::moneypunct<char> &english_money =
+        std::use_facet<std::moneypunct<char>>(english_locale);
+    if (english_money.curr_symbol() != std::string("$")
+        || english_money.decimal_point() != '.' || english_money.frac_digits() != 2)
+        return 45;
+    const std::moneypunct<char> &german_money =
+        std::use_facet<std::moneypunct<char>>(german_locale);
+    if (german_money.curr_symbol() != std::string("EUR")
+        || german_money.decimal_point() != ',' || german_money.thousands_sep() != '.')
+        return 45;
+    const std::money_put<char> &money_putter =
+        std::use_facet<std::money_put<char>>(english_locale);
+    if (money_putter.put(false, english_locale, 1234.5L) != std::string("$1,234.50"))
+        return 45;
+    if (money_putter.put(false, english_locale, -5.0L) != std::string("-$5.00"))
+        return 45;
+    if (money_putter.put(false, german_locale, 1234.5L) != std::string("1.234,50 EUR"))
+        return 45;
+    const std::money_get<char> &money_getter =
+        std::use_facet<std::money_get<char>>(english_locale);
+    bool money_ok = false;
+    const long double amount = money_getter.get(std::string("$1,234.50"),
+                                                english_locale, false, &money_ok);
+    if (!money_ok || fabs((double)(amount - 1234.5L)) > 1e-9) return 45;
+    const long double german_amount = money_getter.get(std::string("1.234,50 EUR"),
+                                                       german_locale, false);
+    if (fabs((double)(german_amount - 1234.5L)) > 1e-9) return 45;
+    char money_buffer[64];
+    char *money_end = money_putter.put(money_buffer, false, english_locale, ' ', 7.25L);
+    *money_end = '\0';
+    if (std::string(money_buffer) != std::string("$7.25")) return 45;
+
+    struct tm parsed_time;
+    memset(&parsed_time, 0, sizeof parsed_time);
+    const std::time_get<char> &time_reader =
+        std::use_facet<std::time_get<char>>(english_locale);
+    if (!time_reader.get_time(std::string("12:34:56"), english_locale, &parsed_time)
+        || parsed_time.tm_hour != 12 || parsed_time.tm_min != 34
+        || parsed_time.tm_sec != 56) return 46;
+    if (!time_reader.get_date(std::string("12/31/2026"), english_locale, &parsed_time)
+        || parsed_time.tm_year != 126 || parsed_time.tm_mon != 11
+        || parsed_time.tm_mday != 31) return 46;
+    if (!time_reader.get_date(std::string("31.12.2026"), german_locale, &parsed_time)
+        || parsed_time.tm_mon != 11 || parsed_time.tm_mday != 31) return 46;
+    if (!time_reader.get_weekday(std::string("Friday"), english_locale, &parsed_time)
+        || parsed_time.tm_wday != 5) return 46;
+    if (!time_reader.get_monthname(std::string("December"), english_locale, &parsed_time)
+        || parsed_time.tm_mon != 11) return 46;
+    const std::time_put<char> &time_writer =
+        std::use_facet<std::time_put<char>>(english_locale);
+    if (time_writer.put(parsed_time, english_locale, "%Y-%m-%d %H:%M:%S")
+        != std::string("2026-12-31 12:34:56")) return 46;
+
+    const std::messages<char> &catalog_facet =
+        std::use_facet<std::messages<char>>(english_locale);
+    const std::messages<char>::catalog catalog =
+        catalog_facet.open(std::string("messages.mo"), english_locale);
+    if (catalog < 0
+        || catalog_facet.get(catalog, 1, std::string("fallback"))
+           != std::string("file not found")) return 47;
+    const std::messages<char> &german_catalog =
+        std::use_facet<std::messages<char>>(german_locale);
+    if (german_catalog.get(german_catalog.open(std::string("messages.mo"),
+                                               german_locale),
+                           1, std::string("fallback"))
+        != std::string("Datei nicht gefunden")) return 47;
+    catalog_facet.close(catalog);
+    std::cout << "cpp-sdk locale facets: money, time and messages\n";
     return 0;
 }
 

@@ -32,7 +32,7 @@
 | `<sstream>` | `ostringstream`, `istringstream`, `stringstream` с `str()` |
 | `<fstream>` | `ifstream`, `ofstream`, `fstream`, `open`/`close`/`is_open`, `seekg`/`seekp`, `tellg`/`tellp`, режимы `in/out/app/trunc/binary` |
 | `<iomanip>` | `setw`, `setfill`, `setprecision` |
-| `<locale>` | `locale`, `numpunct<char>`, `use_facet`, `has_facet`, `imbue`/`getloc`; встроенные `C`, `en_US.UTF-8`, `de_DE.UTF-8` |
+| `<locale>` | `locale`, `numpunct<char>`, `moneypunct<char>`, `money_get`/`money_put`, `time_get`/`time_put`, `messages`, `use_facet`, `has_facet`, `imbue`/`getloc`; встроенные `C`, `en_US.UTF-8`, `de_DE.UTF-8` |
 | `<algorithm>` | `min`/`max`/`clamp`, `find`/`find_if`/`find_if_not`, `all_of`/`any_of`/`none_of`, `count`/`count_if`, `copy`/`copy_n`/`copy_if`/`copy_backward`, `move`/`move_backward`, `fill`/`fill_n`, `equal`/`mismatch`, `for_each`/`for_each_n`, `transform`, `replace`/`replace_if`/`replace_copy*`, `remove`/`remove_if`/`remove_copy*`, `unique`/`unique_copy`, `reverse`/`reverse_copy`, `rotate`, `swap_ranges`, `generate`/`generate_n`, `sort`, `is_sorted*`, `min_element`/`max_element`, `lower_bound`/`upper_bound`/`binary_search` |
 | `<complex>` | `std::complex<T>` для `float`/`double`/`long double`: `real`/`imag`/`norm`/`abs`/`arg`/`conj`, арифметика и составные присваивания, смешанные `complex<T>`/`complex<U>` и скалярные операции с повышением типа, `polar`, `exp`/`log`/`sqrt`/`pow`, тригонометрические и гиперболические функции с обратными, `proj`, `operator<<`/`operator>>` (формат `(real,imag)`) |
 | `<cstddef>`, `<cstdint>` | стандартные целочисленные типы и `std::size_t` |
@@ -52,12 +52,15 @@ flowchart LR
   `unordered_map::at` и выход за границы вызывают `abort()`, а не
   `std::out_of_range`; переполнение `new` завершает процесс через
   `abort()`, если не запрошена `nothrow`-форма.
-- Локали ограничены встроенными `C`, `en_US.UTF-8` и `de_DE.UTF-8`
-  (группировка тысяч и десятичный разделитель для чисел в потоках).
-  Нет `money`/`time`/`messages` facets, `std::locale("")` не читает
-  системную базу и неизвестное имя откатывается к `C`. Нет
-  `shared_mutex` и полного набора алгоритмов. Строки работают с `char`,
-  не с `std::wstring`. `function` требует копируемый callable.
+- Локали ограничены встроенными `C`, `en_US.UTF-8` и `de_DE.UTF-8`.
+  `numpunct` задаёт группировку и десятичный разделитель; `moneypunct`,
+  `money_get`/`money_put`, `time_get`/`time_put` и `messages`
+  реализованы для `char` с базовыми форматами и встроенным каталогом.
+  `std::locale("")` не читает системную базу, неизвестное имя
+  откатывается к `C`, `money_get` не разбирает все pattern-перестановки,
+  а `messages` не загружает `.mo`-файлы. Нет `shared_mutex` и полного
+  набора алгоритмов. Строки работают с `char`, не с `std::wstring`.
+  `function` требует копируемый callable.
   `iostream` поддерживает базовые целые, строки, `double` и
   манипуляторы; ширины полей для чтения нет.
 - `<complex>` предоставляет `operator<<`/`operator>>` в формате

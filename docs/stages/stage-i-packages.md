@@ -1029,6 +1029,26 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: `%L` вне безопасного диапазона печатает через
   double-путь; полного набора locale facets и алгоритмов по-прежнему нет.
+
+## 2026-12-13 — C++ locale facets money/time/messages
+
+- `<locale>`: добавлены `moneypunct<char>` с pattern и специализациями
+  C/en/de, `money_get`/`money_put`, `time_get`/`time_put` и
+  `messages`; `use_facet`/`has_facet` знают новые фасеты.
+- `money_put` применяет `pos_format`/`neg_format`, группировку и
+  `frac_digits`; `money_get` разбирает знак, символ, группировку и
+  десятичный разделитель. `time_get` понимает ISO и локальные даты
+  (`m/d/Y`, `d.m.Y`), `time_put` использует `strftime`; `messages`
+  даёт встроенный каталог EN/DE.
+- ✅ Host: `check-cxx-stl.sh` — 0 (money put/get, time parse/format,
+  messages); `check-c-sdk-stdio.sh`/`check-c-sdk-wchar-format.sh` — 0;
+  `check-c-sdk-complex.sh` — 208 608; `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 55 ok.
+- ✅ Гость C++ QEMU TCG:
+  `cpp-sdk locale facets: money, time and messages`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `messages` не читает `.mo`, `money_get` не поддерживает
+  все pattern-перестановки, `std::locale("")` без системной базы.
 - ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
   write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.
