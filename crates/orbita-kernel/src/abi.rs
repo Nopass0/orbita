@@ -1425,6 +1425,29 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (-(AbiStatus::InvalidArgument as i64)) as u64
             }
         }
+        op::SOCKET_SET_TTL | op::SOCKET_UDP_SET_TTL => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a2 == 0 || req.a2 > 255 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let ttl = req.a2 as u8;
+            let stored = if nr == op::SOCKET_SET_TTL {
+                stack.set_tcp_ttl(req.a1 as usize, ttl)
+            } else {
+                stack.set_udp_ttl(req.a1 as usize, ttl)
+            };
+            if stored { 0 } else { (-(AbiStatus::InvalidArgument as i64)) as u64 }
+        }
+        op::SOCKET_GET_TTL => {
+            let Some(stack) = net_stack() else { return 0 };
+            stack.tcp_ttl(req.a1 as usize).map_or(0, u64::from)
+        }
+        op::SOCKET_UDP_GET_TTL => {
+            let Some(stack) = net_stack() else { return 0 };
+            stack.udp_ttl(req.a1 as usize).map_or(0, u64::from)
+        }
         op::SOCKET_RESOLVE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return (-(AbiStatus::Unsupported as i64)) as u64;

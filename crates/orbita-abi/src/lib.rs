@@ -314,6 +314,15 @@ pub mod nr {
     /// (0 unlock, 1 exclusive try-lock, 2 shared try-lock), `a4` zero.
     /// Returns zero or a negated status (ResourceBusy when held).
     pub const FS_LOCK: u64 = 60;
+    /// Set a TCP socket's IPv4 TTL: `a1` = id, `a2` = 1..255. Zero or a
+    /// negated status.
+    pub const SOCKET_SET_TTL: u64 = 61;
+    /// Get a TCP socket's IPv4 TTL: `a1` = id. Returns the TTL or zero.
+    pub const SOCKET_GET_TTL: u64 = 62;
+    /// Set a UDP endpoint's IPv4 TTL (same arguments as `SOCKET_SET_TTL`).
+    pub const SOCKET_UDP_SET_TTL: u64 = 63;
+    /// Get a UDP endpoint's IPv4 TTL. Returns the TTL or zero.
+    pub const SOCKET_UDP_GET_TTL: u64 = 64;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

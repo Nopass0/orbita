@@ -166,6 +166,12 @@ int64_t orb_socket_resolve_at(const char *name, size_t length,
                               uint32_t address, uint16_t port);
 /* Copies up to length queued bytes without consuming them; returns the count. */
 int64_t orb_socket_peek(uint64_t token, void *data, size_t length);
+/* IPv4 TTL get/set for TCP sockets and UDP endpoints. Set returns zero or a
+ * negative status; get returns the TTL (0 when the id is unknown). */
+int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl);
+int64_t orb_socket_get_ttl(uint64_t token);
+int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl);
+int64_t orb_socket_udp_get_ttl(uint64_t token);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

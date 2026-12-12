@@ -336,6 +336,22 @@ int64_t orb_socket_peek(uint64_t token, void *data, size_t length) {
     return (int64_t)orb_call(58, token, (uintptr_t)data, length, 0);
 }
 
+int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl) {
+    return (int64_t)orb_call(61, token, ttl, 0, 0);
+}
+
+int64_t orb_socket_get_ttl(uint64_t token) {
+    return (int64_t)orb_call(62, token, 0, 0, 0);
+}
+
+int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl) {
+    return (int64_t)orb_call(63, token, ttl, 0, 0);
+}
+
+int64_t orb_socket_udp_get_ttl(uint64_t token) {
+    return (int64_t)orb_call(64, token, 0, 0, 0);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;

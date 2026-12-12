@@ -109,6 +109,7 @@ pub struct UdpEndpoint {
     pub local_port: u16,
     pub rx: Vec<UdpReceived>,
     pub open: bool,
+    pub ttl: u8,
 }
 
 /// An IPv4 packet waiting for the next hop's MAC address.
@@ -570,6 +571,7 @@ impl NetworkStack {
                 cb: crate::tcp_state::TcpControlBlock::listen(),
                 rx: Vec::new(),
                 parent: Some(index),
+                ttl: 64,
             };
             child.cb.snd_isn = isn;
             index = self.tcp.len();
@@ -597,10 +599,11 @@ impl NetworkStack {
         let local_port = endpoint.local_port;
         let remote_ip = endpoint.remote_ip;
         let remote_port = endpoint.remote_port;
+        let ttl = endpoint.ttl;
 
         match action {
             TcpAction::Send(plan) => {
-                self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[]);
+                self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[], ttl);
             }
             TcpAction::Opened => {
                 if let Some(parent) = self.tcp[index].parent {
@@ -622,6 +625,7 @@ impl NetworkStack {
         dst_port: u16,
         plan: SendPlan,
         payload: &[u8],
+        ttl: u8,
     ) -> bool {
         const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + 512;
         let mut frame_buf = [0u8; MTU];
@@ -646,7 +650,7 @@ impl NetworkStack {
             protocol::TCP,
             crate::tcp::HEADER_LEN + payload.len(),
             self.next_ip_id,
-            64,
+            ttl,
             &mut frame_buf[14..],
         ) {
             Some(len) => len,
@@ -825,6 +829,7 @@ impl NetworkStack {
         destination_ip: Ipv4Address,
         destination_port: u16,
         payload: &[u8],
+        ttl: u8,
     ) -> bool {
         const FRAME_MAX: usize = 14 + 20 + 8 + 1472;
         if payload.len() > 1472 {
@@ -847,7 +852,7 @@ impl NetworkStack {
             protocol::UDP,
             udp_len,
             self.next_ip_id,
-            64,
+            ttl,
             &mut frame_buf[14..],
         ) else {
             return false;
@@ -949,6 +954,44 @@ impl NetworkStack {
         self.tcp.get(id).map(|endpoint| (endpoint.remote_ip, endpoint.remote_port))
     }
 
+    /// IPv4 TTL of a TCP endpoint.
+    pub fn tcp_ttl(&self, id: usize) -> Option<u8> {
+        self.tcp.get(id).map(|endpoint| endpoint.ttl)
+    }
+
+    /// Sets a TCP endpoint's TTL; zero and unknown ids are rejected.
+    pub fn set_tcp_ttl(&mut self, id: usize, ttl: u8) -> bool {
+        if ttl == 0 {
+            return false;
+        }
+        match self.tcp.get_mut(id) {
+            Some(endpoint) => {
+                endpoint.ttl = ttl;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// IPv4 TTL of a bound UDP endpoint.
+    pub fn udp_ttl(&self, id: usize) -> Option<u8> {
+        self.udp.get(id).filter(|endpoint| endpoint.open).map(|endpoint| endpoint.ttl)
+    }
+
+    /// Sets a UDP endpoint's TTL; zero and unknown ids are rejected.
+    pub fn set_udp_ttl(&mut self, id: usize, ttl: u8) -> bool {
+        if ttl == 0 {
+            return false;
+        }
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                endpoint.ttl = ttl;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Active open to `(remote, remote_port)` from the interface routing
     /// there; returns the endpoint id after queueing the SYN.
     pub fn tcp_connect(&mut self, remote: Ipv4Address, remote_port: u16) -> Option<usize> {
@@ -967,10 +1010,11 @@ impl NetworkStack {
             cb,
             rx: Vec::new(),
             parent: None,
+            ttl: 64,
         });
         let id = self.tcp.len() - 1;
         if let TcpAction::Send(plan) = action {
-            self.tcp_emit(local_ip, local_port, remote, remote_port, plan, &[]);
+            self.tcp_emit(local_ip, local_port, remote, remote_port, plan, &[], 64);
         }
         Some(id)
     }
@@ -989,13 +1033,14 @@ impl NetworkStack {
         }
         let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
         let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
+        let ttl = endpoint.ttl;
         let (sequence, acknowledgment) = endpoint.cb.send_header();
         let plan = SendPlan {
             flags: TcpFlags::default().set(TcpFlags::ACK).set(TcpFlags::PSH),
             sequence,
             acknowledgment,
         };
-        let ok = self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, data);
+        let ok = self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, data, ttl);
         if ok {
             if let Some(endpoint) = self.tcp.get_mut(id) {
                 endpoint.cb.data_sent(data.len());
@@ -1049,8 +1094,9 @@ impl NetworkStack {
         let action = endpoint.cb.close();
         let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
         let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
+        let ttl = endpoint.ttl;
         if let TcpAction::Send(plan) = action {
-            self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[])
+            self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[], ttl)
         } else {
             false
         }
@@ -1085,6 +1131,7 @@ impl NetworkStack {
             local_port: port,
             rx: Vec::new(),
             open: true,
+            ttl: 64,
         });
         Some(self.udp.len() - 1)
     }
@@ -1114,7 +1161,7 @@ impl NetworkStack {
             return false;
         }
         let (source_ip, source_port) = (endpoint.local_ip, endpoint.local_port);
-        self.udp_emit(source_ip, source_port, destination, port, payload)
+        self.udp_emit(source_ip, source_port, destination, port, payload, endpoint.ttl)
     }
 
     /// Takes the oldest datagram: (copied length, source address, source
@@ -1362,6 +1409,26 @@ mod tests {
         assert!(stack.udp_send_to(server, source, port, &response[..tail + 16]));
         stack.tcp_pump();
         assert_eq!(stack.dns_take(client, 0x4242), Some(Ipv4Address::new([192, 0, 2, 9])));
+    }
+
+    #[test]
+    fn ttl_is_stored_and_written_to_the_ip_header() {
+        let mut stack = stack_with_nic();
+        let udp = stack.udp_bind(Ipv4Address::new([10, 0, 2, 15]), 47700).unwrap();
+        stack.arp.insert([10, 0, 2, 2], MacAddress::new([0x52, 0x55, 0x0a, 0x00, 0x02, 0x02]));
+        assert_eq!(stack.udp_ttl(udp), Some(64));
+        assert!(stack.set_udp_ttl(udp, 7));
+        assert!(!stack.set_udp_ttl(udp, 0));
+        assert!(stack.udp_send_to(udp, Ipv4Address::new([10, 0, 2, 2]), 53, b"ttl"));
+        let frame = stack.take_tx_frame().unwrap();
+        let parsed = EthernetFrame::parse(&frame).unwrap();
+        assert_eq!(parsed.payload[8], 7, "IPv4 TTL byte");
+
+        let tcp = stack.tcp_connect(Ipv4Address::LOCALHOST, 80).unwrap();
+        assert_eq!(stack.tcp_ttl(tcp), Some(64));
+        assert!(stack.set_tcp_ttl(tcp, 9));
+        assert_eq!(stack.tcp_ttl(tcp), Some(9));
+        assert!(!stack.set_tcp_ttl(usize::MAX, 9));
     }
 
     #[test]

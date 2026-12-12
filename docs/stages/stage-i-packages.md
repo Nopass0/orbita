@@ -602,3 +602,8 @@ Unicode, выбор локали и остальные функции POSIX не
 - ABI `FS_LOCK` (60): исключительная/общая пробная блокировка и разблокировка по пути; таблица блокировок очищается при старте и завершении приложения, поэтому она не переживает процесс.
 - std PAL `File::lock`/`lock_shared`/`try_lock`/`try_lock_shared`/`unlock` работают через ABI; блокирующие варианты уступают другим потокам, пока замок занят.
 - Гостевая проба открывает два дескриптора одного файла: эксклюзивный замок, отказ второму, разблокировка, общий замок обоими и отказ эксклюзивному. `Upstream std passed in Orbita ring 3`; workspace-тесты зелёные.
+## 2026-12-12 - IPv4 TTL для сокетов
+
+- `orbita-net`: у TCP-эндпоинтов и UDP-эндпоинтов появилось поле TTL (по умолчанию 64), которое `tcp_emit`/`udp_emit` пишут в IPv4-заголовок; API `tcp_ttl`/`set_tcp_ttl`/`udp_ttl`/`set_udp_ttl`. Host-тест проверяет, что установленный TTL реально попадает в байт заголовка.
+- ABI: `SOCKET_SET_TTL` (61), `SOCKET_GET_TTL` (62), `SOCKET_UDP_SET_TTL` (63), `SOCKET_UDP_GET_TTL` (64); C SDK-адаптеры.
+- std PAL: `set_ttl`/`ttl` для `TcpStream`, `TcpListener` и `UdpSocket`. Гостевая проба ставит и читает TTL 42/43. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (73 теста) и workspace зелёные.

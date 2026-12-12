@@ -70,6 +70,12 @@ pub(crate) fn verify() {
     peer.set_nonblocking(true).unwrap();
     assert_eq!(peer.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     println!("upstream std: socket timeouts, nonblocking and peek passed");
+    peer.set_ttl(42).unwrap();
+    assert_eq!(peer.ttl().unwrap(), 42);
+    let udp_ttl = UdpSocket::bind("127.0.0.1:47406").unwrap();
+    udp_ttl.set_ttl(43).unwrap();
+    assert_eq!(udp_ttl.ttl().unwrap(), 43);
+    println!("upstream std: socket TTL options passed");
 
     use std::net::ToSocketAddrs;
     let numeric = ("127.0.0.1", 47400).to_socket_addrs().unwrap().next().unwrap();
