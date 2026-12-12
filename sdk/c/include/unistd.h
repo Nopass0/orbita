@@ -51,8 +51,10 @@ int isatty(int descriptor);
 #else
 _Noreturn void _exit(int status);
 #endif
-/* Busy-wait for at least the requested whole seconds, bounded even when the
- * guest clock does not advance. Returns zero (no unslept time). */
+/* Wait using the guest millisecond counter (no POSIX signal interruption).
+ * Zero means the interval elapsed. If ticks stop, return the unslept whole
+ * seconds rounded up; if ticks go backwards, return the original request.
+ * A zero request returns immediately. Does not set errno. */
 unsigned sleep(unsigned seconds);
 
 #ifdef __cplusplus

@@ -200,6 +200,15 @@ int orb_app_main(void) {
     static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
     if (!clock_resolution_probe() ||
         orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char unistd_sleep_ok[] = "c-sdk unistd: sleep confirmed by monotonic ticks";
+    struct timespec sleep_before, sleep_after;
+    errno = EDOM;
+    if (clock_gettime(CLOCK_MONOTONIC, &sleep_before) != 0 ||
+        sleep(0) != 0 || sleep(1) != 0 || errno != EDOM ||
+        clock_gettime(CLOCK_MONOTONIC, &sleep_after) != 0 ||
+        sleep_after.tv_sec - sleep_before.tv_sec <
+            (sleep_after.tv_nsec < sleep_before.tv_nsec ? 2 : 1) ||
+        orb_stdout_ascii(unistd_sleep_ok, sizeof unistd_sleep_ok - 1) != 0) return 152;
     static const char calendar_text_ok[] = "c-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "c-sdk time: bounded strftime subset";
