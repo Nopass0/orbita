@@ -40,4 +40,5 @@ cwd.c
 at_paths.c
 open.c
 poll.c
+select.c
 dirent.c

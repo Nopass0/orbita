@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -163,6 +164,22 @@ static int posix_fs_probe(void) {
     if (poll(&socket_ready, 1, 0) != 1 || (socket_ready.revents & POLLOUT) == 0)
         return 43;
     if (write((int)udp, "P", 1) != 1) return 43;
+    struct timeval zero_timeout = {0, 0};
+    if (select(0, NULL, NULL, NULL, &zero_timeout) != 0) return 58;
+    fd_set udp_write;
+    FD_ZERO(&udp_write);
+    FD_SET((int)udp, &udp_write);
+    if (select((int)udp + 1, NULL, &udp_write, NULL, &zero_timeout) != 1
+        || !FD_ISSET((int)udp, &udp_write)) return 58;
+    int selectable = 0;
+    for (int attempt = 0; attempt < 64 && !selectable; ++attempt) {
+        fd_set udp_read;
+        FD_ZERO(&udp_read);
+        FD_SET((int)udp, &udp_read);
+        if (select((int)udp + 1, &udp_read, NULL, NULL, &zero_timeout) == 1
+            && FD_ISSET((int)udp, &udp_read)) selectable = 1;
+    }
+    if (!selectable) return 58;
     int readable = 0;
     for (int attempt = 0; attempt < 64 && !readable; ++attempt) {
         socket_ready.events = POLLIN;
@@ -193,12 +210,19 @@ static int posix_fs_probe(void) {
             child = orb_socket_accept(listener);
     }
     if (child <= 0) return 51;
+    fd_set client_write;
+    FD_ZERO(&client_write);
+    FD_SET((int)client, &client_write);
+    if (select((int)client + 1, NULL, &client_write, NULL, &zero_timeout) != 1
+        || !FD_ISSET((int)client, &client_write)) return 58;
     if (write((int)client, "T", 1) != 1) return 52;
     int tcp_readable = 0;
     for (int attempt = 0; attempt < 64 && !tcp_readable; ++attempt) {
-        struct pollfd child_ready = {.fd = (int)child, .events = POLLIN, .revents = 0};
-        if (poll(&child_ready, 1, 0) == 1 && (child_ready.revents & POLLIN) != 0)
-            tcp_readable = 1;
+        fd_set child_read;
+        FD_ZERO(&child_read);
+        FD_SET((int)child, &child_read);
+        if (select((int)child + 1, &child_read, NULL, NULL, &zero_timeout) == 1
+            && FD_ISSET((int)child, &child_read)) tcp_readable = 1;
     }
     if (!tcp_readable) return 53;
     char tcp_byte = 0;

@@ -917,5 +917,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
   маркеры, `autorun3 std-demo exit=0 ring3`.
-- 🔄 Остаётся: блокирующий режим (сейчас `EAGAIN`), `select`,
-  `accept(2)`, `sockaddr`-обёртки.
+- 🔄 Остаётся: блокирующий режим (сейчас `EAGAIN`), `accept(2)`,
+  `sockaddr`-обёртки.
+
+## 2026-12-12 — POSIX select(2)
+
+- Новые `<sys/select.h>` и `<sys/time.h>`: `fd_set` — компактный список
+  (`FD_SETSIZE` = 64), потому что сокетные fd лежат в высоком диапазоне;
+  `FD_ZERO`/`FD_SET`/`FD_CLR`/`FD_ISSET`, `struct timeval`.
+- `select.c` использует ту же проверку готовности, что `poll`: обычные
+  файлы всегда готовы, stdin — по `STDIN_PENDING`, сокеты — по
+  `orb_socket_poll`. Невалидный fd → `EBADF`; готовые наборы
+  переписываются; `nfds` валидируется, но не ограничивает список.
+- Таймаут миллисекундный: `NULL` — бесконечно, `{0,0}` — один опрос,
+  иначе цикл с `pause` до готовности/истечения.
+- ✅ Host: `check-c-sdk-open.sh` компилирует `select.c` и проверяет
+  файлы, stdin, сокетные наборы, `FD_CLR`, таймаут и `EBADF`;
+  `cargo test --workspace` — 0 failed; остальные C-скрипты и
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
+  write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `accept(2)`/`sockaddr`, блокирующий режим, `select` с
+  большим `FD_SETSIZE` и битовой картой.

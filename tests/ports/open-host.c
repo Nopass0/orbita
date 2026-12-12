@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -171,5 +172,61 @@ int main(void) {
     assert(poll(&input, 1, 0) == 0 && input.revents == 0);
     stdin_pending = 1;
     assert(poll(&input, 1, 0) == 1 && input.revents == POLLIN);
+
+    struct timeval zero = {0, 0};
+    fd_set read_set;
+    fd_set write_set;
+    FD_ZERO(&read_set);
+    FD_ZERO(&write_set);
+    FD_SET(write_fd, &read_set);
+    FD_SET(write_fd, &write_set);
+    assert(select(write_fd + 1, &read_set, &write_set, NULL, &zero) == 2);
+    assert(FD_ISSET(write_fd, &read_set) && FD_ISSET(write_fd, &write_set));
+
+    fd_set clear_set;
+    FD_ZERO(&clear_set);
+    FD_SET(write_fd, &clear_set);
+    FD_SET(26, &clear_set);
+    FD_CLR(write_fd, &clear_set);
+    assert(clear_set.count == 1 && !FD_ISSET(write_fd, &clear_set)
+           && FD_ISSET(26, &clear_set));
+
+    stdin_pending = 0;
+    FD_ZERO(&read_set);
+    FD_SET(0, &read_set);
+    assert(select(1, &read_set, NULL, NULL, &zero) == 0 && read_set.count == 0);
+    stdin_pending = 1;
+    FD_ZERO(&read_set);
+    FD_SET(0, &read_set);
+    assert(select(1, &read_set, NULL, NULL, &zero) == 1 && FD_ISSET(0, &read_set));
+
+    socket_is_fd = 1;
+    socket_readiness = 3;
+    FD_ZERO(&read_set);
+    FD_SET((int)0x40000005u, &read_set);
+    assert(select(0, &read_set, NULL, NULL, &zero) == 1
+           && FD_ISSET((int)0x40000005u, &read_set));
+    FD_ZERO(&read_set);
+    FD_ZERO(&write_set);
+    FD_SET((int)0x40000005u, &read_set);
+    FD_SET((int)0x40000005u, &write_set);
+    assert(select(0, &read_set, &write_set, NULL, &zero) == 2);
+    socket_readiness = 2;
+    FD_ZERO(&read_set);
+    FD_ZERO(&write_set);
+    FD_SET((int)0x40000005u, &read_set);
+    FD_SET((int)0x40000005u, &write_set);
+    assert(select(0, &read_set, &write_set, NULL, &zero) == 1
+           && read_set.count == 0 && FD_ISSET((int)0x40000005u, &write_set));
+    socket_readiness = -ORB_FS_BAD_DESCRIPTOR;
+    FD_ZERO(&read_set);
+    FD_SET((int)0x40000005u, &read_set);
+    error_slot = 0;
+    assert(select(0, &read_set, NULL, NULL, &zero) == -1 && error_slot == EBADF);
+    socket_is_fd = 0;
+
+    assert(select(0, NULL, NULL, NULL, &zero) == 0);
+    error_slot = 0;
+    assert(select(-1, NULL, NULL, NULL, &zero) == -1 && error_slot == EINVAL);
     return 0;
 }
