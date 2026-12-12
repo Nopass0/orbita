@@ -76,6 +76,12 @@ public:
     template <class Other>
     complex(const complex<Other> &other)
         : real_((Type)other.real()), imag_((Type)other.imag()) {}
+    template <class Other>
+    complex &operator=(const complex<Other> &other) noexcept {
+        real_ = (Type)other.real();
+        imag_ = (Type)other.imag();
+        return *this;
+    }
 
     Type real() const noexcept { return real_; }
     Type imag() const noexcept { return imag_; }
@@ -139,76 +145,126 @@ inline complex<Type> operator-(const complex<Type> &value) {
     return complex<Type>(-value.real(), -value.imag());
 }
 
-template <class Type>
-inline complex<Type> operator+(const complex<Type> &left,
-                               const complex<Type> &right) {
-    return complex<Type>(left.real() + right.real(),
-                         left.imag() + right.imag());
+namespace __orbita_complex_detail {
+
+template <class Left, class Right>
+using promoted = decltype(static_cast<Left>(0) + static_cast<Right>(0));
+
+} // namespace __orbita_complex_detail
+
+template <class Type, class Other>
+inline complex<typename __orbita_complex_detail::promoted<Type, Other>>
+operator+(const complex<Type> &left, const complex<Other> &right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() + (Result)right.real(),
+                           (Result)left.imag() + (Result)right.imag());
 }
 
-template <class Type>
-inline complex<Type> operator-(const complex<Type> &left,
-                               const complex<Type> &right) {
-    return complex<Type>(left.real() - right.real(),
-                         left.imag() - right.imag());
+template <class Type, class Other>
+inline complex<typename __orbita_complex_detail::promoted<Type, Other>>
+operator-(const complex<Type> &left, const complex<Other> &right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() - (Result)right.real(),
+                           (Result)left.imag() - (Result)right.imag());
 }
 
-template <class Type>
-inline complex<Type> operator*(const complex<Type> &left,
-                               const complex<Type> &right) {
-    return complex<Type>(left.real() * right.real()
-                             - left.imag() * right.imag(),
-                         left.real() * right.imag()
-                             + left.imag() * right.real());
+template <class Type, class Other>
+inline complex<typename __orbita_complex_detail::promoted<Type, Other>>
+operator*(const complex<Type> &left, const complex<Other> &right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    const Result ar = (Result)left.real(), ai = (Result)left.imag();
+    const Result br = (Result)right.real(), bi = (Result)right.imag();
+    return complex<Result>(ar * br - ai * bi, ar * bi + ai * br);
 }
 
-template <class Type>
-inline complex<Type> operator/(const complex<Type> &left,
-                               const complex<Type> &right) {
-    complex<Type> result(left);
-    result /= right;
-    return result;
+template <class Type, class Other>
+inline complex<typename __orbita_complex_detail::promoted<Type, Other>>
+operator/(const complex<Type> &left, const complex<Other> &right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    const Result ar = (Result)left.real(), ai = (Result)left.imag();
+    const Result br = (Result)right.real(), bi = (Result)right.imag();
+    if (__orbita_complex_detail::c_abs(br)
+        >= __orbita_complex_detail::c_abs(bi)) {
+        if (br == Result()) return complex<Result>();
+        const Result ratio = bi / br;
+        const Result denominator = br + bi * ratio;
+        return complex<Result>((ar + ai * ratio) / denominator,
+                               (ai - ar * ratio) / denominator);
+    }
+    const Result ratio = br / bi;
+    const Result denominator = bi + br * ratio;
+    return complex<Result>((ar * ratio + ai) / denominator,
+                           (ai * ratio - ar) / denominator);
 }
 
-template <class Type>
+template <class Type, class Other>
 inline bool operator==(const complex<Type> &left,
-                       const complex<Type> &right) {
-    return left.real() == right.real() && left.imag() == right.imag();
+                       const complex<Other> &right) {
+    return left.real() == (Type)right.real()
+        && left.imag() == (Type)right.imag();
 }
 
-template <class Type>
+template <class Type, class Other>
 inline bool operator!=(const complex<Type> &left,
-                       const complex<Type> &right) {
+                       const complex<Other> &right) {
     return !(left == right);
 }
 
-template <class Type>
-inline complex<Type> operator+(const complex<Type> &left, Type right) {
-    return complex<Type>(left.real() + right, left.imag());
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Type, Other>>>::type
+operator+(const complex<Type> &left, Other right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() + (Result)right,
+                           (Result)left.imag());
 }
-template <class Type>
-inline complex<Type> operator+(Type left, const complex<Type> &right) {
-    return complex<Type>(left + right.real(), right.imag());
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Other, Type>>>::type
+operator+(Other left, const complex<Type> &right) {
+    typedef typename __orbita_complex_detail::promoted<Other, Type> Result;
+    return complex<Result>((Result)left + (Result)right.real(),
+                           (Result)right.imag());
 }
-template <class Type>
-inline complex<Type> operator-(const complex<Type> &left, Type right) {
-    return complex<Type>(left.real() - right, left.imag());
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Type, Other>>>::type
+operator-(const complex<Type> &left, Other right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() - (Result)right,
+                           (Result)left.imag());
 }
-template <class Type>
-inline complex<Type> operator-(Type left, const complex<Type> &right) {
-    return complex<Type>(left - right.real(), -right.imag());
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Other, Type>>>::type
+operator-(Other left, const complex<Type> &right) {
+    typedef typename __orbita_complex_detail::promoted<Other, Type> Result;
+    return complex<Result>((Result)left - (Result)right.real(),
+                           -(Result)right.imag());
 }
-template <class Type>
-inline complex<Type> operator*(const complex<Type> &left, Type right) {
-    return complex<Type>(left.real() * right, left.imag() * right);
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Type, Other>>>::type
+operator*(const complex<Type> &left, Other right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() * (Result)right,
+                           (Result)left.imag() * (Result)right);
 }
-template <class Type>
-inline complex<Type> operator*(Type left, const complex<Type> &right) {
-    return complex<Type>(left * right.real(), left * right.imag());
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Other, Type>>>::type
+operator*(Other left, const complex<Type> &right) {
+    typedef typename __orbita_complex_detail::promoted<Other, Type> Result;
+    return complex<Result>((Result)left * (Result)right.real(),
+                           (Result)left * (Result)right.imag());
 }
-template <class Type>
-inline complex<Type> operator/(const complex<Type> &left, Type right) {
-    return complex<Type>(left.real() / right, left.imag() / right);
+template <class Type, class Other>
+inline typename enable_if<is_arithmetic<Other>::value,
+    complex<typename __orbita_complex_detail::promoted<Type, Other>>>::type
+operator/(const complex<Type> &left, Other right) {
+    typedef typename __orbita_complex_detail::promoted<Type, Other> Result;
+    return complex<Result>((Result)left.real() / (Result)right,
+                           (Result)left.imag() / (Result)right);
 }
 
 template <class Type>

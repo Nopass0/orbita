@@ -424,6 +424,36 @@ static int cxx_stl_probe(bool file_streams = true) {
     long_in >> parsed_long;
     if (parsed_long != std::complex<long double>(1.5L, -2.5L)) return 43;
     std::cout << "cpp-sdk complex stream: output and input round-trip\n";
+
+    const std::complex<double> mixed_wide(1.5, 2.5);
+    const std::complex<float> mixed_narrow(0.5f, -1.0f);
+    const auto mixed_sum = mixed_wide + mixed_narrow;
+    static_assert(std::is_same<decltype(mixed_sum),
+                               const std::complex<double>>::value,
+                  "mixed sum promotes to double");
+    if (mixed_sum != std::complex<double>(2.0, 1.5)) return 44;
+    const auto mixed_product = mixed_narrow * mixed_wide;
+    if (mixed_product != std::complex<double>(3.25, -0.25)) return 44;
+    const auto mixed_quotient_value = mixed_wide / mixed_narrow;
+    if (std::abs(mixed_quotient_value
+                 - std::complex<double>(-1.4, 2.2)) > 1e-15) return 44;
+    if (!(mixed_narrow == std::complex<double>(0.5, -1.0))) return 44;
+    std::complex<float> mixed_assigned;
+    mixed_assigned = mixed_wide;
+    if (mixed_assigned != std::complex<float>(1.5f, 2.5f)) return 44;
+    const auto mixed_scalar_left = 2 * mixed_narrow;
+    static_assert(std::is_same<decltype(mixed_scalar_left),
+                               const std::complex<float>>::value,
+                  "int scalar promotes to float complex");
+    const auto mixed_scalar_right = 2.5f + mixed_wide;
+    if (mixed_scalar_right != std::complex<double>(4.0, 2.5)) return 44;
+    const auto mixed_long = std::complex<long double>(1.0L, 2.0L)
+        + std::complex<double>(0.5, 0.25);
+    static_assert(std::is_same<decltype(mixed_long),
+                               const std::complex<long double>>::value,
+                  "long double promotes to long double");
+    if (mixed_long != std::complex<long double>(1.5L, 2.25L)) return 44;
+    std::cout << "cpp-sdk complex mixed: promoted arithmetic and assignment\n";
     return 0;
 }
 

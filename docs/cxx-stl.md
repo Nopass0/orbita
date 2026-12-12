@@ -34,7 +34,7 @@
 | `<iomanip>` | `setw`, `setfill`, `setprecision` |
 | `<locale>` | `locale`, `numpunct<char>`, `use_facet`, `has_facet`, `imbue`/`getloc`; встроенные `C`, `en_US.UTF-8`, `de_DE.UTF-8` |
 | `<algorithm>` | `min`/`max`/`clamp`, `find`/`find_if`/`find_if_not`, `all_of`/`any_of`/`none_of`, `count`/`count_if`, `copy`/`copy_n`/`copy_if`/`copy_backward`, `move`/`move_backward`, `fill`/`fill_n`, `equal`/`mismatch`, `for_each`/`for_each_n`, `transform`, `replace`/`replace_if`/`replace_copy*`, `remove`/`remove_if`/`remove_copy*`, `unique`/`unique_copy`, `reverse`/`reverse_copy`, `rotate`, `swap_ranges`, `generate`/`generate_n`, `sort`, `is_sorted*`, `min_element`/`max_element`, `lower_bound`/`upper_bound`/`binary_search` |
-| `<complex>` | `std::complex<T>` для `float`/`double`/`long double`: `real`/`imag`/`norm`/`abs`/`arg`/`conj`, арифметика и составные присваивания, `polar`, `exp`/`log`/`sqrt`/`pow`, тригонометрические и гиперболические функции с обратными, `proj`, `operator<<`/`operator>>` (формат `(real,imag)`) |
+| `<complex>` | `std::complex<T>` для `float`/`double`/`long double`: `real`/`imag`/`norm`/`abs`/`arg`/`conj`, арифметика и составные присваивания, смешанные `complex<T>`/`complex<U>` и скалярные операции с повышением типа, `polar`, `exp`/`log`/`sqrt`/`pow`, тригонометрические и гиперболические функции с обратными, `proj`, `operator<<`/`operator>>` (формат `(real,imag)`) |
 | `<cstddef>`, `<cstdint>` | стандартные целочисленные типы и `std::size_t` |
 
 ```mermaid
@@ -61,8 +61,9 @@ flowchart LR
   `iostream` поддерживает базовые целые, строки, `double` и
   манипуляторы; ширины полей для чтения нет.
 - `<complex>` предоставляет `operator<<`/`operator>>` в формате
-  `(real,imag)` для всех трёх типов; смешанные `complex<T>`/`complex<U>`
-  операции пока отсутствуют.
+  `(real,imag)` для всех трёх типов. Смешанные `complex<T>`/`complex<U>`
+  операции повышают тип через `decltype(T + U)`, включая скалярные
+  `complex<T> op U` и `U op complex<T>`.
 - `fstream` использует C `FILE *`: гостевой SDK открывает `rb`, `wb` и
   `ab`. Комбинированный режим `in | out` требует `r+b` и в гостевом SDK
   не поддерживается; `out` без `app` усекает файл. Буферизация — общая с

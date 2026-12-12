@@ -1010,6 +1010,25 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: смешанные `complex<T>`/`complex<U>` операции; `%L`
   вне безопасного диапазона печатает через double-путь.
+
+## 2026-12-13 — смешанные `std::complex` операции
+
+- `<complex>`: добавлен шаблонный `operator=` из `complex<Other>`, а
+  `+`/`-`/`*`/`/` и `==`/`!=` принимают разные типы. Результат
+  повышается через `decltype(T() + U())` (`float`+`double` → `double`,
+  `double`+`long double` → `long double`).
+- Скалярные операции также шаблонные и учитывают тип скаляра
+  (`2 * complex<float>` → `complex<float>`, `2.5f + complex<double>` →
+  `complex<double>`); для неарифметических типов включён `enable_if`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (promotion, mixed assignment,
+  mixed division и скалярные случаи); `check-c-sdk-complex.sh` —
+  208 608 сравнений; `check-c-sdk-stdio.sh`/`check-c-sdk-wchar-format.sh`
+  — 0; `check-c-adapters.py` — 0; `cargo test --workspace` — 55 ok.
+- ✅ Гость C++ QEMU TCG:
+  `cpp-sdk complex mixed: promoted arithmetic and assignment`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `%L` вне безопасного диапазона печатает через
+  double-путь; полного набора locale facets и алгоритмов по-прежнему нет.
 - ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
   write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.
