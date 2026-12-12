@@ -1,6 +1,7 @@
 #ifndef ORBITA_CXX_STRING
 #define ORBITA_CXX_STRING
 
+#include <functional>
 #include <initializer_list>
 #include <new>
 #include <stdlib.h>
@@ -197,6 +198,18 @@ inline bool operator>(const string &left, const string &right) { return left.com
 inline bool operator>=(const string &left, const string &right) { return left.compare(right) >= 0; }
 inline bool operator==(const string &left, const char *right) { return left.compare(string(right)) == 0; }
 inline bool operator!=(const string &left, const char *right) { return !(left == right); }
+
+template <>
+struct hash<string> {
+    size_t operator()(const string &value) const noexcept {
+        size_t result = 1469598103934665603ULL;
+        for (size_t i = 0; i < value.size(); ++i) {
+            result ^= static_cast<unsigned char>(value[i]);
+            result *= 1099511628211ULL;
+        }
+        return result;
+    }
+};
 
 } // namespace std
 

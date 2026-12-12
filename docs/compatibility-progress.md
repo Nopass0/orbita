@@ -164,12 +164,13 @@ Freestanding C++17, шаблоны и вызовы C SDK не засчитыва
 
 Появился первый срез собственного freestanding STL в `sdk/cxx/include`
 (`<new>`, `<type_traits>`, `<utility>`, `<initializer_list>`, `<vector>`,
-`<string>`, `<array>`, `<memory>`, `<algorithm>`), но это не выбранная
-реализация libstdc++/libc++, нет исключений, RTTI, потоков, локалей,
-`iostream`, `map` и `shared_ptr`. Хостовый probe и компиляция гостевой
-фикстуры пройдены; живой QEMU-прогон C++-STL ещё не подтверждён, поэтому
-шкала остаётся **0/8**. Подробности и ограничения:
-[C++17 STL-подмножество](cxx-stl.md).
+`<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
+`<unordered_map>`, `<functional>`, `<algorithm>`). Хостовый probe и живой
+QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
+ring3`, маркер `cpp-sdk stl`. Это всё ещё не выбранная libstdc++/libc++;
+нет исключений, RTTI, потоков, локалей, `iostream`, `tuple`, `function`
+и полного набора алгоритмов, поэтому шкала остаётся **0/8**.
+Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы
 

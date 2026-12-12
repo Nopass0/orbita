@@ -18,7 +18,12 @@
 | `<vector>` | `push_back`, `emplace_back`, `pop_back`, `resize`, `reserve`, `shrink_to_fit`, `assign`, `clear`, итераторы, `operator[]`, `at`, `front`/`back`, копирование/перемещение, `==`/`!=` |
 | `<string>` | строки из `char`: конструкторы, `append`, `operator+=`, `push_back`, `find`, `substr`, `compare`, `c_str`, `data`, `operator+`, сравнения |
 | `<array>` | `std::array<T, N>`, `fill`, итераторы, `at`, сравнение |
-| `<memory>` | `unique_ptr`, `default_delete`, `make_unique`, `addressof`, `swap` |
+| `<memory>` | `unique_ptr`, `default_delete`, `make_unique`, `shared_ptr`, `weak_ptr`, `make_shared`, `addressof`, `swap` |
+| `<optional>` | `optional`, `nullopt`, `value`, `value_or`, `emplace`, `reset`, `make_optional` |
+| `<variant>` | `variant`, `monostate`, `get<I>`, `get<T>`, `get_if`, `holds_alternative`, `visit`, `variant_size`, `variant_alternative` |
+| `<map>` | упорядоченный `map` на сортированном векторе: `insert`, `emplace`, `operator[]`, `at`, `find`, `count`, `contains`, `erase`, `lower_bound`, `upper_bound` |
+| `<unordered_map>` | `unordered_map` на цепочках: `insert`, `emplace`, `operator[]`, `at`, `find`, `count`, `contains`, `erase`, `reserve`, `rehash`, `bucket_count` |
+| `<functional>` | `less`, `greater`, `equal_to`, `not_equal_to`, `hash` для целых, указателей и `std::string` |
 | `<algorithm>` | `min`/`max`, `find`, `find_if`, `count`, `count_if`, `copy`, `copy_n`, `fill`, `equal`, `for_each`, `reverse`, `sort`, `min_element`, `max_element`, `lower_bound`, `binary_search` |
 | `<cstddef>`, `<cstdint>` | стандартные целочисленные типы и `std::size_t` |
 
@@ -33,17 +38,28 @@ flowchart LR
 
 ## Ограничения
 
-- Исключения и RTTI выключены сборкой. `vector::at` и выход за границы
-  вызывают `abort()`, а не `std::out_of_range`; переполнение `new`
-  завершает процесс через `abort()`, если не запрошена `nothrow`-форма.
-- Нет потоков, локалей, `iostream`/`fstream`, `chrono`, `map`,
-  `unordered_map`, `shared_ptr`, `variant`, `optional` и полного набора
-  алгоритмов. Строки работают с `char`, не с `std::wstring`.
+- Исключения и RTTI выключены сборкой. `vector::at`, `map::at`,
+  `unordered_map::at` и выход за границы вызывают `abort()`, а не
+  `std::out_of_range`; переполнение `new` завершает процесс через
+  `abort()`, если не запрошена `nothrow`-форма.
+- Нет потоков, локалей, `iostream`/`fstream`, `chrono`, `tuple`,
+  `function`, `unordered_set`, `shared_mutex` и полного набора алгоритмов.
+  Строки работают с `char`, не с `std::wstring`.
+- `map` хранит элементы в сортированном векторе: итераторы и ссылки
+  инвалидируются вставкой; это не node-based `std::map`. `unordered_map`
+  использует цепочки, не копируется (copy constructor удалён), не
+  thread-safe и не поддерживает `std::pmr`.
 - `sort` — вставками: предсказуемо, без аллокаций и достаточно для
   небольших массивов конфигурации/запуска; это не замена интросортировке
   для больших наборов.
 - `unique_ptr` не поддерживает массивы и пользовательские deleter-объекты
-  с состоянием (только `default_delete`).
+  с состоянием (только `default_delete`). `shared_ptr`/`weak_ptr` не
+  атомарны и не поддерживают `make_shared`-совмещение объекта и control
+  block в одной аллокации.
+- `optional<T>` не поддерживает ссылочные типы, а `variant` требует
+  default-constructible первую альтернативу и не предоставляет
+  `variant_monostate`-специфичных гарантий; `visit` рассчитан на один
+  `variant` и общий тип результата.
 - Заголовки используют C-имена (`malloc`, `free`, `memcpy`, `abort`) из
   `sdk/c/include`; это осознанная граница с [C SDK](ports-c.md).
 
@@ -51,11 +67,25 @@ flowchart LR
 
 `tests/ports/cxx-stl-probe.h` входит в гостевую C++-фикстуру и проверяет
 вектор (рост, перемещение, копирование, сортировку), строку, `array`,
-`unique_ptr`, `pair` и type traits. `tests/ports/cxx-stl-host.cc` запускает
-тот же probe на хосте с `scripts/check-cxx-stl.sh`. Гостевой пакет
-собирается и линкуется полным набором `sdk/c/sources.txt` и
-`sdk/cxx/src/new.cc`; это подтверждает компоновку, но не заменяет живой
-QEMU-прогон.
+`unique_ptr`, `shared_ptr`/`weak_ptr`, `optional`, `variant`, `map`,
+`unordered_map`, `pair` и type traits. `tests/ports/cxx-stl-host.cc`
+запускает тот же probe на хосте с `scripts/check-cxx-stl.sh`.
+
+Гостевой пакет `cpp-hello` собран `pack-all --cpp-smoke` и запущен в QEMU
+(TCG, q35, 512 MiB, 2 vCPU). В serial найдены:
+
+```text
+pkg delivery staged 5 bundle(s) from esp
+[app] cpp-sdk stl: vector, string, array, algorithms, memory and traits
+autorun cpp-hello exit=27
+autorun3 cpp-hello exit=27 ring3
+boots=1
+```
+
+Это подтверждает работу контейнеров, `optional`/`variant`, `map`,
+`unordered_map` и `shared_ptr` в ring 3. WHPX-компонент включён, но
+Windows сообщил `RestartNeeded: True`, поэтому прогон выполнен на TCG;
+после перезагрузки тот же сценарий можно повторить с `-accel whpx`.
 
 ## Дальше
 

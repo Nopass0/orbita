@@ -735,17 +735,28 @@ Unicode, выбор локали и остальные функции POSIX не
 ## 2026-12-12 — первый срез C++17 STL 🔄
 
 - `sdk/cxx/include`: `<new>`, `<type_traits>`, `<utility>`,
-  `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>`,
-  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/
-  `delete` вынесены в `sdk/cxx/src/new.cc`. `orbita-build` добавляет
-  `sdk/cxx/include` и объект `new.cc` в C++-пакет.
+  `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
+  том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
+  `<unordered_map>`, `<functional>`, `<algorithm>`, `<cstddef>`,
+  `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
+  `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
+  объект `new.cc` в C++-пакет.
 - Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
-  `iostream`, `map`, `unordered_map`, `shared_ptr`, `optional`/`variant`;
-  `sort` — вставками, `at` вызывает `abort`.
+  `iostream`, `tuple`, `function`, `unordered_set`; `map` — сортированный
+  вектор (итераторы инвалидируются вставкой), `unordered_map` не
+  копируется, `sort` — вставками, `at` вызывает `abort`.
 - ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,
   `unique_ptr`, `pair`, type traits и алгоритмов — 0 при возврате.
 - ✅ Гостевая C++-фикстура (`hello.cpp` + `cxx-stl-probe.h`) компилируется
   и линкуется с полным `sources.txt`, `new.cc` и линкер-скриптом
-  (ELF 222 112 байт). C-фикстура — 222 120 байт.
-- 🔄 QEMU-прогон маркера `cpp-sdk stl` не выполнен (WHPX). Шкала STL
-  остаётся 0/8: нет выбранной libstdc++/libc++ и гостевого подтверждения.
+  (ELF 236 320 байт). C-фикстура — 222 120 байт.
+- ✅ QEMU TCG (q35, 512 MiB, 2 vCPU): `pkg delivery staged 5`,
+  `[app] cpp-sdk stl: vector, string, array, algorithms, memory and traits`,
+  `autorun cpp-hello exit=27`, `autorun3 cpp-hello exit=27 ring3`,
+  `boots=1`. Это подтверждает `vector`/`string`/`array`, `map`/
+  `unordered_map`, `optional`/`variant`, `shared_ptr`/`weak_ptr` в ring 3.
+- 🔄 WHPX-компонент включён (`HypervisorPlatform: Enabled`), но Windows
+  сообщает `RestartNeeded: True`; прогон выполнен на TCG. После
+  перезагрузки повторить с `-accel whpx`.
+- 🔄 Шкала STL остаётся 0/8: нет выбранной libstdc++/libc++, `iostream`,
+  `tuple`, `function` и полного набора алгоритмов.

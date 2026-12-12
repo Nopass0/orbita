@@ -4,10 +4,14 @@
 #include <algorithm>
 #include <array>
 #include <initializer_list>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 static_assert(std::is_integral<int>::value, "type_traits integral");
@@ -69,6 +73,78 @@ static int cxx_stl_probe(void) {
     std::array<int, 3> sorted{{10, 20, 30}};
     if (!std::binary_search(sorted.begin(), sorted.end(), 20)
         || std::binary_search(sorted.begin(), sorted.end(), 25)) return 22;
+
+    std::optional<int> number;
+    if (number || number.has_value() || number.value_or(9) != 9) return 23;
+    number = 5;
+    if (!number || *number != 5 || number.value_or(9) != 5) return 23;
+    number.reset();
+    if (number.has_value()) return 23;
+    std::optional<std::string> optional_text(std::string("optional"));
+    if (!optional_text || *optional_text != "optional" || optional_text->size() != 8) return 24;
+    std::optional<std::string> optional_copy(optional_text);
+    if (optional_copy != optional_text) return 24;
+
+    std::variant<int, std::string> choice;
+    if (choice.index() != 0 || std::get<int>(choice) != 0) return 25;
+    choice = std::string("variant");
+    if (choice.index() != 1 || !std::holds_alternative<std::string>(choice)
+        || std::get<std::string>(choice) != "variant") return 26;
+    if (std::get_if<int>(&choice) != nullptr || std::get_if<std::string>(&choice) == nullptr)
+        return 26;
+    int visited = 0;
+    std::visit([&visited](const auto &value) {
+        using value_type = typename std::remove_cv<typename std::remove_reference<decltype(value)>::type>::type;
+        if constexpr (std::is_same<value_type, std::string>::value) {
+            if (value == "variant") visited = 2;
+        } else {
+            if (value == 0) visited = 1;
+        }
+    }, choice);
+    if (visited != 2) return 27;
+
+    std::map<std::string, int> counts;
+    counts["b"] = 2;
+    counts["a"] = 1;
+    counts["c"] = 3;
+    if (counts.size() != 3 || counts.at("b") != 2 || !counts.contains("a")
+        || counts.contains("missing")) return 28;
+    if (counts.find("a") == counts.end() || counts.find("a")->second != 1) return 28;
+    int ordered_total = 0;
+    std::string ordered_keys;
+    for (const auto &item : counts) {
+        ordered_total += item.second;
+        ordered_keys += item.first;
+    }
+    if (ordered_total != 6 || ordered_keys != "abc") return 29;
+    if (counts.erase("b") != 1 || counts.size() != 2 || counts.contains("b")) return 29;
+    std::pair<std::map<std::string, int>::iterator, bool> added =
+        counts.insert(std::make_pair(std::string("d"), 4));
+    if (!added.second || added.first->second != 4) return 29;
+
+    std::unordered_map<std::string, int> table;
+    table["one"] = 1;
+    table["two"] = 2;
+    table["three"] = 3;
+    if (table.size() != 3 || table.at("two") != 2 || !table.contains("one")
+        || table.contains("four")) return 30;
+    if (table.find("three") == table.end() || table.find("three")->second != 3) return 30;
+    int unordered_total = 0;
+    for (const auto &item : table) unordered_total += item.second;
+    if (unordered_total != 6) return 31;
+    table.erase("two");
+    if (table.size() != 2 || table.contains("two")) return 31;
+    table.reserve(64);
+    if (table.bucket_count() < 64 || table.size() != 2) return 31;
+
+    std::shared_ptr<std::string> owner = std::make_shared<std::string>("shared");
+    std::weak_ptr<std::string> observer(owner);
+    if (owner.use_count() != 1 || observer.expired() || !owner) return 32;
+    std::shared_ptr<std::string> second = observer.lock();
+    if (!second || second.use_count() != 2 || *second != "shared") return 32;
+    owner.reset();
+    second.reset();
+    if (!observer.expired() || observer.lock()) return 33;
     return 0;
 }
 

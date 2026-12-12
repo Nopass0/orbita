@@ -1,0 +1,140 @@
+#ifndef ORBITA_CXX_MAP
+#define ORBITA_CXX_MAP
+
+#include <functional>
+#include <stdlib.h>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+/* Ordered map backed by a sorted vector.  This keeps the freestanding
+ * implementation allocation-light and predictable.  Iterators are stable
+ * until the next insertion, unlike a node-based std::map; the trade-off is
+ * documented in docs/cxx-stl.md. */
+template <class Key, class Value, class Compare = less<Key>>
+class map {
+public:
+    typedef Key key_type;
+    typedef Value mapped_type;
+    typedef pair<Key, Value> value_type;
+    typedef Compare key_compare;
+    typedef value_type *iterator;
+    typedef const value_type *const_iterator;
+    typedef decltype(sizeof(0)) size_type;
+
+    map() = default;
+    explicit map(const Compare &compare) : compare_(compare) {}
+
+    iterator begin() noexcept { return values_.begin(); }
+    const_iterator begin() const noexcept { return values_.begin(); }
+    iterator end() noexcept { return values_.end(); }
+    const_iterator end() const noexcept { return values_.end(); }
+    size_type size() const noexcept { return values_.size(); }
+    bool empty() const noexcept { return values_.empty(); }
+    void clear() noexcept { values_.clear(); }
+    key_compare key_comp() const { return compare_; }
+
+    iterator lower_bound(const Key &key) {
+        return values_.begin() + lower_index(key);
+    }
+    const_iterator lower_bound(const Key &key) const {
+        return values_.begin() + lower_index(key);
+    }
+    iterator upper_bound(const Key &key) {
+        size_type position = lower_index(key);
+        while (position < values_.size() && !compare_(key, values_[position].first)) ++position;
+        return values_.begin() + position;
+    }
+    const_iterator upper_bound(const Key &key) const {
+        size_type position = lower_index(key);
+        while (position < values_.size() && !compare_(key, values_[position].first)) ++position;
+        return values_.begin() + position;
+    }
+    iterator find(const Key &key) {
+        const size_type position = lower_index(key);
+        if (position < values_.size() && same_key(values_[position].first, key))
+            return values_.begin() + position;
+        return end();
+    }
+    const_iterator find(const Key &key) const {
+        const size_type position = lower_index(key);
+        if (position < values_.size() && same_key(values_[position].first, key))
+            return values_.begin() + position;
+        return end();
+    }
+    size_type count(const Key &key) const { return find(key) == end() ? 0 : 1; }
+    bool contains(const Key &key) const { return find(key) != end(); }
+
+    pair<iterator, bool> insert(const value_type &value) { return insert(value_type(value)); }
+    pair<iterator, bool> insert(value_type &&value) {
+        const size_type position = lower_index(value.first);
+        if (position < values_.size() && same_key(values_[position].first, value.first))
+            return pair<iterator, bool>(values_.begin() + position, false);
+        values_.push_back(move(value));
+        for (size_type i = values_.size() - 1; i > position; --i)
+            swap(values_[i], values_[i - 1]);
+        return pair<iterator, bool>(values_.begin() + position, true);
+    }
+    template <class... Arguments>
+    pair<iterator, bool> emplace(Arguments &&...arguments) {
+        return insert(value_type(forward<Arguments>(arguments)...));
+    }
+
+    mapped_type &operator[](const Key &key) {
+        const size_type position = lower_index(key);
+        if (position < values_.size() && same_key(values_[position].first, key))
+            return values_[position].second;
+        insert(value_type(key, mapped_type()));
+        return values_[lower_index(key)].second;
+    }
+    mapped_type &at(const Key &key) {
+        iterator found = find(key);
+        if (found == end()) abort();
+        return found->second;
+    }
+    const mapped_type &at(const Key &key) const {
+        const_iterator found = find(key);
+        if (found == end()) abort();
+        return found->second;
+    }
+
+    size_type erase(const Key &key) {
+        const size_type position = lower_index(key);
+        if (position >= values_.size() || !same_key(values_[position].first, key)) return 0;
+        for (size_type i = position; i + 1 < values_.size(); ++i)
+            values_[i] = move(values_[i + 1]);
+        values_.pop_back();
+        return 1;
+    }
+
+    bool operator==(const map &other) const {
+        if (size() != other.size()) return false;
+        for (size_type i = 0; i < size(); ++i)
+            if (!(values_[i].first == other.values_[i].first)
+                || !(values_[i].second == other.values_[i].second)) return false;
+        return true;
+    }
+    bool operator!=(const map &other) const { return !(*this == other); }
+
+private:
+    bool same_key(const Key &left, const Key &right) const {
+        return !compare_(left, right) && !compare_(right, left);
+    }
+    size_type lower_index(const Key &key) const {
+        size_type first = 0, last = values_.size();
+        while (first < last) {
+            const size_type middle = (first + last) / 2;
+            if (compare_(values_[middle].first, key)) first = middle + 1;
+            else last = middle;
+        }
+        return first;
+    }
+
+    vector<value_type> values_;
+    Compare compare_{};
+};
+
+} // namespace std
+
+#endif

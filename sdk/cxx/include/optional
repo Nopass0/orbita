@@ -1,0 +1,125 @@
+#ifndef ORBITA_CXX_OPTIONAL
+#define ORBITA_CXX_OPTIONAL
+
+#include <new>
+#include <stdlib.h>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+struct nullopt_t {
+    explicit constexpr nullopt_t(int) {}
+};
+inline constexpr nullopt_t nullopt{0};
+
+template <class Type>
+class optional {
+public:
+    typedef Type value_type;
+
+    constexpr optional() noexcept : present_(false) {}
+    constexpr optional(nullopt_t) noexcept : present_(false) {}
+    optional(const Type &value) : present_(true) { new (storage_) Type(value); }
+    optional(Type &&value) : present_(true) { new (storage_) Type(move(value)); }
+    optional(const optional &other) : present_(other.present_) {
+        if (present_) new (storage_) Type(*other);
+    }
+    optional(optional &&other) : present_(other.present_) {
+        if (present_) new (storage_) Type(move(*other));
+    }
+    ~optional() { reset(); }
+
+    optional &operator=(nullopt_t) noexcept {
+        reset();
+        return *this;
+    }
+    optional &operator=(const optional &other) {
+        if (this != &other) {
+            if (present_ && other.present_) **this = *other;
+            else if (other.present_) { new (storage_) Type(*other); present_ = true; }
+            else reset();
+        }
+        return *this;
+    }
+    optional &operator=(optional &&other) {
+        if (this != &other) {
+            if (present_ && other.present_) **this = move(*other);
+            else if (other.present_) { new (storage_) Type(move(*other)); present_ = true; }
+            else reset();
+        }
+        return *this;
+    }
+
+    explicit operator bool() const noexcept { return present_; }
+    bool has_value() const noexcept { return present_; }
+    Type &value() {
+        if (!present_) abort();
+        return *reinterpret_cast<Type *>(storage_);
+    }
+    const Type &value() const {
+        if (!present_) abort();
+        return *reinterpret_cast<const Type *>(storage_);
+    }
+    Type &operator*() { return value(); }
+    const Type &operator*() const { return value(); }
+    Type *operator->() { return &value(); }
+    const Type *operator->() const { return &value(); }
+
+    template <class Other>
+    Type value_or(Other &&fallback) const {
+        return present_ ? value() : static_cast<Type>(forward<Other>(fallback));
+    }
+
+    template <class... Arguments>
+    Type &emplace(Arguments &&...arguments) {
+        reset();
+        new (storage_) Type(forward<Arguments>(arguments)...);
+        present_ = true;
+        return value();
+    }
+
+    void reset() noexcept {
+        if (present_) {
+            reinterpret_cast<Type *>(storage_)->~Type();
+            present_ = false;
+        }
+    }
+    void swap(optional &other) {
+        optional temporary = move(*this);
+        *this = move(other);
+        other = move(temporary);
+    }
+
+private:
+    alignas(Type) unsigned char storage_[sizeof(Type)];
+    bool present_;
+};
+
+template <class Type>
+bool operator==(const optional<Type> &left, const optional<Type> &right) {
+    if (left.has_value() != right.has_value()) return false;
+    return !left.has_value() || *left == *right;
+}
+template <class Type>
+bool operator!=(const optional<Type> &left, const optional<Type> &right) {
+    return !(left == right);
+}
+template <class Type>
+bool operator==(const optional<Type> &value, nullopt_t) { return !value.has_value(); }
+template <class Type>
+bool operator!=(const optional<Type> &value, nullopt_t) { return value.has_value(); }
+
+template <class Type>
+void swap(optional<Type> &left, optional<Type> &right) { left.swap(right); }
+
+template <class Type>
+optional<typename remove_cv<typename remove_reference<Type>::type>::type>
+make_optional(Type &&value) {
+    return optional<typename remove_cv<typename remove_reference<Type>::type>::type>(
+        forward<Type>(value));
+}
+
+} // namespace std
+
+#endif
