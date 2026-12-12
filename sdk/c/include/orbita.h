@@ -27,7 +27,8 @@ enum orb_fs_status {
     ORB_FS_UNSUPPORTED = 4,
     ORB_FS_INVALID_ARGUMENT = 5,
     ORB_FS_BAD_DESCRIPTOR = 6,
-    ORB_FS_DESCRIPTOR_LIMIT = 7
+    ORB_FS_DESCRIPTOR_LIMIT = 7,
+    ORB_FS_BUSY = 8
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -122,6 +123,9 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
 /* Change permission bits (masked to 0o7777). Returns zero or a negative
  * orb_fs_status. */
 int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode);
+/* Advisory path lock: 0 unlock, 1 exclusive try, 2 shared try. Returns zero
+ * or a negative orb_fs_status (-ORB_FS_BUSY when held). */
+int64_t orb_std_lock(const void *path, size_t len, uint32_t operation);
 /* Create a directory and missing parents. Returns zero or a negative
  * orb_fs_status (-ORB_FS_UNSUPPORTED on an older kernel). */
 int64_t orb_std_mkdir(const void *path, size_t len);

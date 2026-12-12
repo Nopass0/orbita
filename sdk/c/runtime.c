@@ -232,6 +232,12 @@ int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
     return (int64_t)orb_call(59, (uintptr_t)path, len, mode, 0);
 }
 
+/* Advisory path lock: 0 unlock, 1 exclusive try, 2 shared try. */
+int64_t orb_std_lock(const void *path, size_t len, uint32_t operation) {
+    if (path == NULL || len == 0 || operation > 2) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(60, (uintptr_t)path, len, operation, 0);
+}
+
 /* Create a directory (with parents). Returns zero or a negative status. */
 int64_t orb_std_mkdir(const void *path, size_t len) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;

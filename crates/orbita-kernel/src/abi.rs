@@ -61,6 +61,9 @@ static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(Non
 static NESTED_CHILD: AtomicBool = AtomicBool::new(false);
 /// Captured stdout/stderr of the most recent child (stderr shares stdout).
 static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
+/// Advisory path locks for the running application (cleared per run).
+static FILE_LOCKS: Mutex<alloc::collections::BTreeMap<String, (bool, u32)>> =
+    Mutex::new(alloc::collections::BTreeMap::new());
 struct StartupGuard;
 impl Drop for StartupGuard {
     fn drop(&mut self) { STARTUP.lock().take(); }
@@ -375,6 +378,7 @@ fn run_nested_child(
     let saved_user_rsp = orbita_arch_x86_64::syscall::syscall_user_rsp();
     let saved_descriptors = core::mem::replace(&mut *READ_DESCRIPTORS.lock(), ProcessFiles::new());
     *CHILD_OUTPUT.lock() = None;
+    FILE_LOCKS.lock().clear();
 
     const CHILD_STACK: usize = 64 * 1024;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
@@ -444,6 +448,7 @@ pub(crate) fn exec_native(
     ring3: bool,
     startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
+    FILE_LOCKS.lock().clear();
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
@@ -910,6 +915,46 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_LOCK => {
+            if req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let mut locks = FILE_LOCKS.lock();
+            match req.a3 {
+                0 => {
+                    if let Some(entry) = locks.get_mut(path) {
+                        if entry.0 {
+                            entry.0 = false;
+                        } else if entry.1 > 0 {
+                            entry.1 -= 1;
+                        }
+                    }
+                    0
+                }
+                1 => {
+                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
+                    if entry.0 || entry.1 > 0 {
+                        count_error(AbiStatus::Busy)
+                    } else {
+                        entry.0 = true;
+                        0
+                    }
+                }
+                2 => {
+                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
+                    if entry.0 {
+                        count_error(AbiStatus::Busy)
+                    } else {
+                        entry.1 += 1;
+                        0
+                    }
+                }
+                _ => count_error(AbiStatus::InvalidArgument),
             }
         }
         op::FS_MKDIR => {

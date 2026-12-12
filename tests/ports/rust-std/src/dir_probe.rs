@@ -91,5 +91,22 @@ pub(crate) fn verify() -> io::Result<()> {
     assert!(!fs::metadata(permission_path)?.permissions().readonly());
     fs::remove_file(permission_path)?;
     println!("upstream std: directory listing, metadata, copy and removal passed");
+
+    let lock_path = "/home/dir-probe-lock.txt";
+    fs::write(lock_path, b"x")?;
+    let first = fs::File::open(lock_path)?;
+    let second = fs::File::open(lock_path)?;
+    first.lock()?;
+    assert!(second.try_lock().is_err());
+    first.unlock()?;
+    second.try_lock()?;
+    second.unlock()?;
+    first.lock_shared()?;
+    second.lock_shared()?;
+    assert!(first.try_lock().is_err());
+    first.unlock()?;
+    second.unlock()?;
+    fs::remove_file(lock_path)?;
+    println!("upstream std: advisory file locks passed");
     Ok(())
 }
