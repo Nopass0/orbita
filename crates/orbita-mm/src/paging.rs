@@ -10,6 +10,18 @@
 
 extern crate alloc;
 
+mod active_root;
+mod alias;
+mod mtrr;
+mod pat;
+pub use mtrr::{mtrr_coverage, mtrr_default, MtrrCoverage, MtrrCoverageError, mtrr_variable, MtrrDecodeError, MtrrDefault, MtrrType, MtrrVariable, MtrrVariableError};
+pub use pat::{pat_entry, PatDecodeError, PatMemoryType};
+pub use active_root::ActiveRootError;
+
+pub use alias::{
+    low_kernel_aliases, AliasWindowError, AliasWindowObservation, LOW_ALIAS_HIGH_BASE,
+    LOW_ALIAS_PHYSICAL_END, MAX_ALIAS_PAGES,
+};
 use crate::PAGE_SIZE;
 
 /// Number of entries in one page table.
@@ -58,6 +70,27 @@ pub trait FrameMemory {
     fn alloc_frame(&mut self) -> Option<u64>;
     fn frame_mut(&mut self, frame: u64) -> Option<&mut [u64; ENTRIES]>;
     fn frame(&self, frame: u64) -> Option<&[u64; ENTRIES]>;
+}
+
+/// Read-only interpretation of a 4 KiB or 2 MiB mapping in four-level paging.
+///
+/// This is derived from the supplied page tables, not from the CPU's TLB or
+/// its control registers. It does not prove the final memory type or the
+/// absence of other mappings to the physical page.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct MappingObservation {
+    /// Physical address including the offset within the leaf.
+    pub physical: Phys,
+    /// Size of the decoded leaf in bytes.
+    pub page_bytes: u64,
+    /// All paging levels permit user access.
+    pub user: bool,
+    /// All paging levels set R/W. Supervisor behavior also depends on CR0.WP.
+    pub writable: bool,
+    /// At least one paging level sets XD. Interpretation depends on EFER.NXE.
+    pub execute_disabled: bool,
+    /// Leaf PAT selector (PAT, PCD, PWT), not an effective memory type.
+    pub pat_index: u8,
 }
 
 /// Page-table mapper rooted at a PML4 frame.
@@ -132,6 +165,56 @@ impl PageTableMapper {
                 return Some((Phys(next), entry & FLAGS_MASK));
             }
             frame = next;
+        }
+        None
+    }
+
+    /// Observe `virt` without creating, replacing or dereferencing a mapping.
+    ///
+    /// Reads at most four entries from `mem`. Returns `None` for unmapped,
+    /// noncanonical or unsupported virtual addresses (including 1 GiB leaves).
+    /// Use this for diagnostics; PAT/MTRR, CR0.WP, EFER.NXE, stale TLB entries
+    /// and aliases are outside its model. Unlike [Self::translate], this
+    /// reports inherited permission bits and the full physical byte address.
+    pub fn observe_mapping(&self, mem: &dyn FrameMemory, virt: Virt) -> Option<MappingObservation> {
+        if (((virt.0 as i64) << 16) >> 16) as u64 != virt.0 {
+            return None;
+        }
+        const TYPE_BITS: u64 = (1 << 3) | (1 << 4);
+        const HUGE_PAT: u64 = 1 << 12;
+        const HUGE_RESERVED: u64 = 0x1f_e000;
+
+        let mut frame = self.pml4_frame;
+        let (mut user, mut writable, mut execute_disabled) = (true, true, false);
+        for level in 0..4 {
+            let entry = mem.frame(frame)?[index_at(virt, level)];
+            if entry & PRESENT == 0 || (level < 2 && entry & HUGE != 0) {
+                return None;
+            }
+            user &= entry & USER != 0;
+            writable &= entry & WRITABLE != 0;
+            execute_disabled |= entry & NO_EXEC != 0;
+            let (address_mask, page_bytes, pat_bit) = if level == 2 && entry & HUGE != 0 {
+                if entry & HUGE_RESERVED != 0 {
+                    return None;
+                }
+                (HUGE_ADDR_MASK, PAGE_SIZE_2M, HUGE_PAT)
+            } else if level == 3 {
+                (ADDR_MASK, PAGE_SIZE as u64, HUGE)
+            } else {
+                frame = entry & ADDR_MASK;
+                continue;
+            };
+            let offset = virt.0 & (page_bytes - 1);
+            let low_bits = ((entry & TYPE_BITS) >> 3) as u8;
+            return Some(MappingObservation {
+                physical: Phys((entry & address_mask) | offset),
+                page_bytes,
+                user,
+                writable,
+                execute_disabled,
+                pat_index: low_bits | if entry & pat_bit != 0 { 4 } else { 0 },
+            });
         }
         None
     }
@@ -290,6 +373,138 @@ mod tests {
         assert_eq!(phys, Phys(0x5000));
         assert_eq!(flags & WRITABLE, WRITABLE);
         assert_eq!(flags & USER, USER);
+    }
+
+    #[test]
+    fn observe_small_mapping_accounts_for_parent_permissions_and_leaf_pat() {
+        let mut ram = RamFrames::new(64);
+        let mut mapper = PageTableMapper::new(ram.alloc_frame().unwrap());
+        mapper
+            .map_page(
+                &mut ram,
+                Virt(0x4000),
+                Phys(0x9000),
+                WRITABLE | USER | HUGE | 1 << 3,
+            )
+            .unwrap();
+
+        let address = Virt(0x4abc);
+        let initial = mapper.observe_mapping(&ram, address).unwrap();
+        assert_eq!(initial.physical, Phys(0x9abc));
+        assert_eq!(initial.page_bytes, 4096);
+        assert!(initial.user && initial.writable && !initial.execute_disabled);
+        assert_eq!(initial.pat_index, 5);
+
+        let root = &mut ram.frame_mut(mapper.pml4_frame).unwrap()[0];
+        *root = (*root & !(USER | WRITABLE)) | NO_EXEC | 1 << 4;
+        let restricted = mapper.observe_mapping(&ram, address).unwrap();
+        assert_eq!(
+            restricted,
+            MappingObservation {
+                user: false,
+                writable: false,
+                execute_disabled: true,
+                ..initial
+            }
+        );
+        assert_eq!(mapper.translate(&ram, address).unwrap().1 & USER, USER);
+    }
+
+    #[test]
+    fn observe_huge_mapping_distinguishes_pat_and_rejects_unsupported_entries() {
+        let mut ram = RamFrames::new(64);
+        let mut mapper = PageTableMapper::new(ram.alloc_frame().unwrap());
+        let address = Virt(0xffff_8000_0060_1234);
+        mapper
+            .map_2mib(
+                &mut ram,
+                Virt(address.0 & !(PAGE_SIZE_2M - 1)),
+                Phys(0x0040_0000),
+                1 << 12 | 1 << 4,
+            )
+            .unwrap();
+        let snapshot = mapper.observe_mapping(&ram, address).unwrap();
+        assert_eq!(snapshot.physical, Phys(0x0040_1234));
+        assert_eq!(snapshot.page_bytes, PAGE_SIZE_2M);
+        assert_eq!(snapshot.pat_index, 6);
+        assert!(!snapshot.user && !snapshot.writable);
+        assert!(
+            mapper
+                .observe_mapping(&ram, Virt(0x0000_8000_0060_1234))
+                .is_none()
+        );
+
+        let parent = ram.frame(mapper.pml4_frame).unwrap()[index_at(address, 0)] & ADDR_MASK;
+        let directory = ram.frame(parent).unwrap()[index_at(address, 1)] & ADDR_MASK;
+        ram.frame_mut(directory).unwrap()[index_at(address, 2)] |= 1 << 13;
+        assert!(mapper.observe_mapping(&ram, address).is_none());
+        ram.frame_mut(parent).unwrap()[index_at(address, 1)] |= HUGE;
+        assert!(mapper.observe_mapping(&ram, address).is_none());
+    }
+
+    #[test]
+    fn observes_two_aliases_across_huge_leaf_boundary_and_mixed_leaf_sizes() {
+        let mut ram = RamFrames::new(64);
+        let mut mapper = PageTableMapper::new(ram.alloc_frame().unwrap());
+        let p = 0x3ff000;
+        let high = 0xffff_8000_0040_8000;
+        let aliases = [Virt(p), Virt(high)];
+        for a in [0x20_0000, 0x40_0000] {
+            mapper.map_2mib(&mut ram, Virt(a), Phys(a), WRITABLE | NO_EXEC | (1 << 12))
+                .unwrap();
+        }
+        for i in 0..3 {
+            let flags = HUGE | if i != 1 { NO_EXEC } else { 0 };
+            mapper.map_page(&mut ram, Virt(high + i * 4096), Phys(p + i * 4096), flags)
+                .unwrap();
+        }
+        assert_eq!(
+            mapper.observe_supervisor_aliases(&ram, aliases, Phys(p), 3 * 4096),
+            Ok(AliasWindowObservation { pat_index: 4, any_writable: [true, false],
+                all_execute_disabled: [true, false] })
+        );
+    }
+
+    #[test]
+    fn window_rejects_tail_page_holes_wrong_physical_user_and_different_pat() {
+        let p = 0x1fe000;
+        let aliases = [Virt(0x400000), Virt(0xffff_8000_0000_8000)];
+        for (second_phys, second_flags, expected) in [
+            (None, 0, AliasWindowError::NoMapping { alias: 1, page: 1 }),
+            (Some(p + 8192), 0, AliasWindowError::WrongPhysical { alias: 1, page: 1 }),
+            (Some(p + 4096), USER, AliasWindowError::UserPage { alias: 1, page: 1 }),
+            (Some(p + 4096), 1 << 4, AliasWindowError::DifferentPat { alias: 1, page: 1 }),
+        ] {
+            let mut ram = RamFrames::new(64);
+            let mut mapper = PageTableMapper::new(ram.alloc_frame().unwrap());
+            for alias in aliases {
+                mapper.map_page(&mut ram, alias, Phys(p), NO_EXEC).unwrap();
+            }
+            mapper.map_page(&mut ram, Virt(aliases[0].0 + 4096), Phys(p + 4096), 0).unwrap();
+            if let Some(addr) = second_phys {
+                mapper.map_page(&mut ram, Virt(aliases[1].0 + 4096), Phys(addr), second_flags).unwrap();
+            }
+            assert_eq!(mapper.observe_supervisor_aliases(&ram, aliases, Phys(p), 8192), Err(expected));
+        }
+    }
+
+    #[test]
+    fn window_rejects_invalid_shapes_before_reading_frames() {
+        let ram = RamFrames::new(0);
+        let mapper = PageTableMapper::new(0);
+        for (aliases, physical, len) in [
+            ([Virt(0x2000), Virt(0x10000)], Phys(0x2000), 0),
+            ([Virt(0x2000), Virt(0x10000)], Phys(0x2000), 65536 + 4096),
+            ([Virt(0x2000), Virt(0x10000)], Phys(0x2000), 8191),
+            ([Virt(0x2000), Virt(0x10001)], Phys(0x2000), 8192),
+            ([Virt(0x2000), Virt(0x10000)], Phys(0x2001), 8192),
+            ([Virt(0x2000), Virt(0x3000)], Phys(0x2000), 8192),
+            ([Virt(0x2000), Virt(0xffff_ffff_ffff_f000)], Phys(0x2000), 8192),
+            ([Virt(0x2000), Virt(0x10000)], Phys(0xffff_ffff_ffff_f000), 8192),
+        ] {
+            assert_eq!(mapper.observe_supervisor_aliases(&ram, aliases, physical, len),
+                Err(AliasWindowError::Shape));
+        }
     }
 
     #[test]

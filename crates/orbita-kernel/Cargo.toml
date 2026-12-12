@@ -20,6 +20,9 @@ keyboard-installed-probe = []
 keyboard-installed-menu = ["keyboard-installed-probe"]
 keyboard-installed-persist = ["keyboard-installed-menu"]
 xhci-firmware-probe = ["dep:r-efi"]
+xhci-page-root-audit = ["xhci-firmware-probe"]
+xhci-pat-entry-audit = ["xhci-page-root-audit"]
+xhci-mtrr-default-audit = ["xhci-pat-entry-audit"]
 
 [dependencies]
 spin.workspace = true

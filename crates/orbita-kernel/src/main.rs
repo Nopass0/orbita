@@ -253,7 +253,7 @@ fn kernel_main(
 
     let pci_inventory = PciInventory::scan();
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
-    if let Some(observation) = xhci_observation {
+    if let Some(observation) = xhci_observation.as_ref() {
         let address = observation.address();
         let matches = pci_inventory.devices().iter().any(|device| observation.matches_inventory(device));
         platform::log_line_fmt(format_args!(
@@ -262,6 +262,12 @@ fn kernel_main(
             address.segment, address.bus, address.device, address.function,
         ));
     }
+    #[cfg(all(feature = "xhci-page-root-audit", not(feature = "live-usb")))]
+    let xhci_for_tables = xhci_observation.as_ref().filter(|obs| {
+        pci_inventory.devices().iter().any(|device| obs.matches_inventory(device))
+    });
+    #[cfg(not(all(feature = "xhci-page-root-audit", not(feature = "live-usb"))))]
+    let xhci_for_tables = None;
     let gpu_identity = detect_primary_gpu(&pci_inventory);
     let pci_inventory_lines = build_pci_inventory_report(&pci_inventory, gpu_identity.as_deref());
     for line in &pci_inventory_lines {
@@ -778,6 +784,7 @@ fn kernel_main(
                     extra
                 },
                 &conf_text,
+                xhci_for_tables,
             );
             if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
                 // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
@@ -868,7 +875,7 @@ fn kernel_main(
         }
         if paging_setup::maybe_switch_cr3(
             &mut frame_allocator, boot_info.memory_regions(),
-            Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(),
+            Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(), None,
         ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {

@@ -12,7 +12,7 @@
 
 use orbita_mm::paging::{
     FrameMemory, PageTableMapper, Phys, Virt, ADDR_MASK, ENTRIES, PAGE_SIZE_2M, PRESENT, USER,
-    WRITABLE,
+    WRITABLE, LOW_ALIAS_HIGH_BASE as HI_HALF_BASE, LOW_ALIAS_PHYSICAL_END as LOW_SPACE_TOP,
 };
 use orbita_mm::{BootstrapFrameAllocator, MemoryRegion, MemoryRegionKind};
 
@@ -166,8 +166,6 @@ pub(crate) fn build_full_address_space(
     framebuffer: Option<(u64, u64)>,
     extra_mmio: &[(u64, u64)],
 ) -> Option<AddressSpaceReport> {
-    const LOW_SPACE_TOP: u64 = 0x1_0000_0000; // 4 GiB
-
     let mut memory = KernelFrameMemory::new(allocator);
     // alloc_frame returns zeroed frames (see impl), so the root needs no
     // extra initialization.
@@ -188,7 +186,6 @@ pub(crate) fn build_full_address_space(
     // space inherits (user PML4s clone these supervisor entries).
     // Structural prep for executing kernel code up there; today the
     // kernel still runs at identity.
-    const HI_HALF_BASE: u64 = 0xFFFF_8000_0000_0000;
     let mut at = 0u64;
     while at < LOW_SPACE_TOP {
         mapper
@@ -255,6 +252,7 @@ pub(crate) fn maybe_switch_cr3(
     framebuffer: Option<(u64, u64)>,
     extra_mmio: &[(u64, u64)],
     conf_text: &str,
+    _xhci_observation: Option<&orbita_hw::xhci_observation::Observation>,
 ) -> bool {
     if !config::wants_paging_cr3(conf_text) {
         return false;
@@ -280,6 +278,10 @@ pub(crate) fn maybe_switch_cr3(
             {
                 let memory = KernelFrameMemory::new(allocator);
                 let mapper = PageTableMapper::new(report.pml4_phys);
+                #[cfg(all(feature = "xhci-page-root-audit", not(feature = "live-usb")))]
+                if let Some(observation) = _xhci_observation {
+                    audit_xhci_tables(&mapper, &memory, observation);
+                }
                 let probe = Virt(0xFFFF_8000_0000_0000 + 0x1000_0000);
                 match mapper.translate(&memory, probe) {
                     Some((Phys(phys), _)) if phys == 0x1000_0000 => {
@@ -294,6 +296,95 @@ pub(crate) fn maybe_switch_cr3(
             orbita_platform::log_line("paging: cr3 build FAILED (staying on firmware tables)");
             false
         }
+    }
+}
+
+#[cfg(all(feature = "xhci-page-root-audit", not(feature = "live-usb")))]
+fn audit_xhci_tables(
+    mapper: &PageTableMapper,
+    memory: &dyn FrameMemory,
+    observation: &orbita_hw::xhci_observation::Observation,
+) {
+    use orbita_arch_x86_64::cpu::{read_cr3, read_cr4};
+    use orbita_mm::paging::low_kernel_aliases;
+
+    // Called on the BSP, just after installing our root and before user
+    // address spaces or AP startup. No BAR dereference or CPU writes here.
+    if let Err(error) = mapper.check_active_root(read_cr3(), read_cr4()) {
+        orbita_platform::log_line_fmt(format_args!("xhci page-root audit: refused root {error:?}"));
+        return;
+    }
+    let (base, length) = observation.bar_window();
+    let physical = Phys(base);
+    let Some(aliases) = low_kernel_aliases(physical, length as u64) else {
+        orbita_platform::log_line("xhci page-root audit: refused window shape");
+        return;
+    };
+    let address = observation.address();
+    match mapper.observe_supervisor_aliases(memory, aliases, physical, length as u64) {
+        Ok(report) => {
+            orbita_platform::log_line_fmt(format_args!(
+                "xhci page-root audit: bdf={:04x}:{:02x}:{:02x}.{} bytes={} selector={} writable={:?} xd={:?} (table-only)",
+                address.segment, address.bus, address.device, address.function, length,
+                report.pat_index, report.any_writable, report.all_execute_disabled,
+            ));
+            #[cfg(feature = "xhci-pat-entry-audit")]
+            audit_xhci_pat_entry(report.pat_index);
+        }
+        Err(error) => orbita_platform::log_line_fmt(format_args!("xhci page-root audit: refused mapping {error:?}")),
+    }
+}
+
+#[cfg(all(feature = "xhci-pat-entry-audit", not(feature = "live-usb")))]
+fn audit_xhci_pat_entry(selector: u8) {
+    use core::arch::x86_64::__cpuid;
+    const MSR_SUPPORTED: u32 = 1 << 5;
+    const PAT_SUPPORTED: u32 = 1 << 16;
+    const IA32_PAT: u32 = 0x277;
+    if __cpuid(0).eax < 1
+        || (__cpuid(1).edx & (MSR_SUPPORTED | PAT_SUPPORTED)) != (MSR_SUPPORTED | PAT_SUPPORTED)
+    {
+        orbita_platform::log_line("xhci PAT entry audit: unsupported CPU (no MSR read)");
+        return;
+    }
+    // SAFETY: running in CPL0, on the BSP in the existing table audit.
+    // CPUID declared both the instruction and the IA32_PAT facility.
+    // No CPU register or device memory is written.
+    let raw = unsafe { orbita_arch_x86_64::msr::read(IA32_PAT) };
+    match orbita_mm::paging::pat_entry(raw, selector) {
+        Ok(kind) => {
+            orbita_platform::log_line_fmt(format_args!(
+                "xhci PAT entry audit: selector={selector} type={kind:?} (PAT only; effective type unknown)"
+            ));
+            #[cfg(feature = "xhci-mtrr-default-audit")]
+            audit_xhci_mtrr_default();
+        }
+        Err(error) => orbita_platform::log_line_fmt(format_args!(
+            "xhci PAT entry audit: refused {error:?}"
+        )),
+    }
+}
+
+#[cfg(all(feature = "xhci-mtrr-default-audit", not(feature = "live-usb")))]
+fn audit_xhci_mtrr_default() {
+    use core::arch::x86_64::__cpuid;
+    const REQUIRED: u32 = (1 << 5) | (1 << 12); // MSR and MTRR
+    if __cpuid(0).eax < 1 || (__cpuid(1).edx & REQUIRED) != REQUIRED {
+        orbita_platform::log_line("xhci MTRR default audit: unsupported CPU (no MTRR MSR read)");
+        return;
+    }
+    // SAFETY: this BSP-only boot diagnostic runs at CPL0 after the PAT
+    // check. The processor advertises RDMSR and both standard MTRR controls.
+    // No settings, per-range registers, device memory or DMA are accessed.
+    let (capability, default) = unsafe {
+        (orbita_arch_x86_64::msr::read(0xfe), orbita_arch_x86_64::msr::read(0x2ff))
+    };
+    match orbita_mm::paging::mtrr_default(capability, default) {
+        Ok(sample) => orbita_platform::log_line_fmt(format_args!(
+            "xhci MTRR default audit: enabled={} fixed_active={} variable_capacity={} fallback={:?} (default only; effective type unknown)",
+            sample.enabled, sample.fixed_active, sample.variable_capacity, sample.enabled_fallback,
+        )),
+        Err(error) => orbita_platform::log_line_fmt(format_args!("xhci MTRR default audit: refused {error:?}")),
     }
 }
 
