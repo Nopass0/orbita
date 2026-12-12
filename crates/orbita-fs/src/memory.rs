@@ -26,6 +26,7 @@ struct MemoryNode {
     parent: Option<InodeId>,
     data: MemoryNodeData,
     acl: Option<Vec<AclEntry>>,
+    default_acl: Option<Vec<AclEntry>>,
 }
 
 impl MemoryNode {
@@ -46,6 +47,7 @@ impl MemoryNode {
             parent: Some(parent),
             data: MemoryNodeData::File(Vec::new()),
             acl: None,
+            default_acl: None,
         }
     }
 
@@ -67,6 +69,7 @@ impl MemoryNode {
             parent: Some(parent),
             data: MemoryNodeData::Symlink(target),
             acl: None,
+            default_acl: None,
         }
     }
 
@@ -92,6 +95,7 @@ impl MemoryNode {
             parent,
             data: MemoryNodeData::Directory(BTreeMap::new()),
             acl: None,
+            default_acl: None,
         }
     }
 }
@@ -652,6 +656,39 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Return the default ACL of a directory, if any.
+    pub fn default_acl_path(&self, path: &str) -> Result<Option<Vec<AclEntry>>, FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node(inode)?;
+        if !node.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        Ok(node.default_acl.clone())
+    }
+
+    /// Replace a directory default ACL.
+    pub fn set_default_acl_path(
+        &mut self, path: &str, entries: &[AclEntry],
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        if !self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        validate_acl(entries)?;
+        self.node_mut(inode)?.default_acl = Some(entries.to_vec());
+        Ok(())
+    }
+
+    /// Remove a directory default ACL.
+    pub fn clear_default_acl_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        if !self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        self.node_mut(inode)?.default_acl = None;
+        Ok(())
+    }
+
     /// Check permission bits along a path for one effective identity.
     ///
     /// Every parent must grant execute (traverse), the final inode must grant
@@ -1102,7 +1139,13 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let inode = self.allocate_inode();
-        let file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
+        let inherited = self
+            .node(parent_inode)?
+            .default_acl
+            .as_ref()
+            .map(|entries| inherit_acl(entries, options.permissions.0));
+        let mut file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
+        file.acl = inherited;
         self.nodes.insert(inode, file);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1141,7 +1184,12 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let inode = self.allocate_inode();
-        let directory = MemoryNode::directory(inode, Some(parent_inode), options.permissions, options.mode);
+        let inherited_default = self.node(parent_inode)?.default_acl.clone();
+        let mut directory = MemoryNode::directory(inode, Some(parent_inode), options.permissions, options.mode);
+        if let Some(entries) = &inherited_default {
+            directory.acl = Some(inherit_acl(entries, options.permissions.0));
+            directory.default_acl = Some(entries.clone());
+        }
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1514,6 +1562,23 @@ fn acl_permissions(
     0
 }
 
+fn inherit_acl(entries: &[AclEntry], mode: u16) -> Vec<AclEntry> {
+    let mut inherited = entries.to_vec();
+    let owner = ((mode >> 6) & 7) as u8;
+    let group = ((mode >> 3) & 7) as u8;
+    let other = (mode & 7) as u8;
+    for entry in &mut inherited {
+        match entry.tag {
+            crate::ACL_USER_OBJ => entry.permissions &= owner,
+            crate::ACL_GROUP_OBJ => entry.permissions &= group,
+            crate::ACL_MASK => entry.permissions &= group,
+            crate::ACL_OTHER => entry.permissions &= other,
+            _ => {}
+        }
+    }
+    inherited
+}
+
 fn validate_name(name: &str) -> Result<(), FsError> {
     if name.is_empty() {
         return Err(FsError::InvalidName);
@@ -1799,9 +1864,9 @@ mod replacement_tests {
 
         let entries = [
             AclEntry::new(ACL_USER_OBJ, 0, 6),
-            AclEntry::new(ACL_USER, 1234, 4),
+            AclEntry::new(ACL_USER, 1234, 5),
             AclEntry::new(ACL_GROUP_OBJ, 0, 0),
-            AclEntry::new(ACL_MASK, 0, 4),
+            AclEntry::new(ACL_MASK, 0, 5),
             AclEntry::new(ACL_OTHER, 0, 0),
         ];
         fs.set_acl_path("/acl-file", &entries).unwrap();
@@ -1831,5 +1896,51 @@ mod replacement_tests {
         assert_eq!(fs.check_access_path("/acl-file", 1234, 1234,
                                         AccessRequest::READ),
                    Err(FsError::PermissionDenied));
+    }
+
+    #[test]
+    fn default_acl_is_inherited_by_files_and_directories() {
+        use crate::{AclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 32,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/default").unwrap();
+        fs.set_owner_path("/default", 1000, 1000).unwrap();
+        fs.set_permissions_path("/default", InodePermissions(0o755)).unwrap();
+        let entries = [
+            AclEntry::new(ACL_USER_OBJ, 0, 7),
+            AclEntry::new(ACL_USER, 1234, 5),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_MASK, 0, 5),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        fs.set_default_acl_path("/default", &entries).unwrap();
+        assert_eq!(fs.default_acl_path("/default").unwrap(), Some(entries.to_vec()));
+
+        fs.create_file_path("/default/inherited", b"x").unwrap();
+        let inherited = fs.acl_path("/default/inherited").unwrap().unwrap();
+        assert!(inherited.iter().any(|entry| entry.tag == ACL_USER
+            && entry.id == 1234 && entry.permissions & 4 != 0));
+        assert!(fs.check_access_path("/default/inherited", 1234, 1234,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/default/inherited", 1234, 1234,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+
+        fs.create_dir_all("/default/sub").unwrap();
+        assert_eq!(fs.default_acl_path("/default/sub").unwrap(), Some(entries.to_vec()));
+        fs.create_file_path("/default/sub/deep", b"y").unwrap();
+        let sub_check = fs.check_access_path("/default/sub", 1234, 1234,
+                                             AccessRequest::EXECUTE);
+        let deep_check = fs.check_access_path("/default/sub/deep", 1234, 1234,
+                                              AccessRequest::READ);
+        assert!(sub_check.is_ok() && deep_check.is_ok(),
+                "sub={sub_check:?} deep={deep_check:?} sub_acl={:?} deep_acl={:?}",
+                fs.acl_path("/default/sub").unwrap(),
+                fs.acl_path("/default/sub/deep").unwrap());
+
+        fs.clear_default_acl_path("/default").unwrap();
+        assert_eq!(fs.default_acl_path("/default").unwrap(), None);
+        fs.create_file_path("/default/plain", b"z").unwrap();
+        assert_eq!(fs.acl_path("/default/plain").unwrap(), None);
     }
 }

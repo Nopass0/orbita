@@ -1406,8 +1406,10 @@ path-операции; уже открытый дескриптор исполь
 `acl_init`, `acl_create_entry`, `acl_get_entry`, теги/qualifier/permset,
 `acl_get_file`/`acl_set_file`. Расширенный ACL хранится в inode и при
 наличии заменяет mode-биты: owner, named user, group class с mask,
-other. `acl_set_file` требует owner/root; ACL_GET/SET идут через новые
-ABI-операции 112/113.
+other. `ACL_TYPE_DEFAULT` хранится у каталога и наследуется новыми
+файлами/каталогами (access-ACL с маскировкой по mode; подкаталог также
+получает default ACL). `acl_set_file` требует owner/root; ACL_GET/SET
+идут через ABI-операции 112/113, default-варианты — 115/116.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,

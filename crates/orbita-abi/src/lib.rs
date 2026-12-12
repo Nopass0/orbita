@@ -476,6 +476,10 @@ pub mod nr {
     /// First Ethernet link-local IPv6 address: `a1` = 16-byte output,
     /// `a2` = capacity. Returns 1 on success, 0 when no link-local exists.
     pub const NET_IPV6_LINK_LOCAL: u64 = 114;
+    /// Read a directory default ACL; arguments match [`ACL_GET`].
+    pub const ACL_GET_DEFAULT: u64 = 115;
+    /// Replace a directory default ACL; arguments match [`ACL_SET`].
+    pub const ACL_SET_DEFAULT: u64 = 116;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -138,11 +138,13 @@ int acl_free(void *object) {
 }
 
 acl_t acl_get_file(const char *path, acl_type_t type) {
-    if (path == NULL || type != ACL_TYPE_ACCESS) {
+    if (path == NULL || (type != ACL_TYPE_ACCESS && type != ACL_TYPE_DEFAULT)) {
         errno = EINVAL;
         return NULL;
     }
-    const int64_t count = orb_acl_get(path, NULL, 0);
+    const int64_t count = type == ACL_TYPE_DEFAULT
+        ? orb_acl_get_default(path, NULL, 0)
+        : orb_acl_get(path, NULL, 0);
     if (count < 0) {
         errno = status_errno(count);
         return NULL;
@@ -156,7 +158,9 @@ acl_t acl_get_file(const char *path, acl_type_t type) {
         return NULL;
     }
     unsigned char raw[64 * 8];
-    const int64_t loaded = orb_acl_get(path, raw, (size_t)count);
+    const int64_t loaded = type == ACL_TYPE_DEFAULT
+        ? orb_acl_get_default(path, raw, (size_t)count)
+        : orb_acl_get(path, raw, (size_t)count);
     if (loaded < 0) {
         const int saved = status_errno(loaded);
         acl_free(acl);
@@ -177,7 +181,8 @@ acl_t acl_get_file(const char *path, acl_type_t type) {
 }
 
 int acl_set_file(const char *path, acl_type_t type, acl_t acl) {
-    if (path == NULL || type != ACL_TYPE_ACCESS || acl == NULL) {
+    if (path == NULL || acl == NULL
+        || (type != ACL_TYPE_ACCESS && type != ACL_TYPE_DEFAULT)) {
         errno = EINVAL;
         return -1;
     }
@@ -197,7 +202,9 @@ int acl_set_file(const char *path, acl_type_t type, acl_t acl) {
         raw[i * 8 + 6] = (unsigned char)(entry->id >> 16);
         raw[i * 8 + 7] = (unsigned char)(entry->id >> 24);
     }
-    const int64_t result = orb_acl_set(path, raw, (size_t)acl->count);
+    const int64_t result = type == ACL_TYPE_DEFAULT
+        ? orb_acl_set_default(path, raw, (size_t)acl->count)
+        : orb_acl_set(path, raw, (size_t)acl->count);
     if (result < 0) {
         errno = status_errno(result);
         return -1;

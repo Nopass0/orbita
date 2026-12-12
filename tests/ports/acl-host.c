@@ -8,7 +8,9 @@
 #include <sys/acl.h>
 
 static unsigned char stored[64 * 8];
+static unsigned char stored_default[64 * 8];
 static int stored_count;
+static int stored_default_count;
 static int store_error;
 
 static int host_errno;
@@ -29,6 +31,24 @@ int64_t orb_acl_set(const char *path, const void *entries, size_t count) {
     if (count > 64) return -ORB_FS_INVALID_ARGUMENT;
     memcpy(stored, entries, count * 8);
     stored_count = (int)count;
+    return 0;
+}
+
+int64_t orb_acl_get_default(const char *path, void *buffer, size_t capacity) {
+    assert(strcmp(path, "/acl-dir") == 0);
+    if (store_error) return store_error;
+    if (buffer == NULL || capacity == 0) return stored_default_count;
+    if (capacity < (size_t)stored_default_count) return -ORB_FS_BUFFER_TOO_SMALL;
+    memcpy(buffer, stored_default, (size_t)stored_default_count * 8);
+    return stored_default_count;
+}
+
+int64_t orb_acl_set_default(const char *path, const void *entries, size_t count) {
+    assert(strcmp(path, "/acl-dir") == 0);
+    if (store_error) return store_error;
+    if (count > 64) return -ORB_FS_INVALID_ARGUMENT;
+    memcpy(stored_default, entries, count * 8);
+    stored_default_count = (int)count;
     return 0;
 }
 
@@ -84,6 +104,28 @@ int main(void) {
     acl = acl_init(0);
     assert(acl_set_file("/acl-target", ACL_TYPE_ACCESS, acl) == 0);
     assert(stored_count == 0);
+    assert(acl_free(acl) == 0);
+
+    acl = acl_init(5);
+    add_entry(acl, ACL_USER_OBJ, 0, ACL_READ | ACL_WRITE | ACL_EXECUTE);
+    add_entry(acl, ACL_USER, 1234, ACL_READ);
+    add_entry(acl, ACL_GROUP_OBJ, 0, ACL_READ | ACL_EXECUTE);
+    add_entry(acl, ACL_MASK, 0, ACL_READ | ACL_EXECUTE);
+    add_entry(acl, ACL_OTHER, 0, 0);
+    assert(acl_set_file("/acl-dir", ACL_TYPE_DEFAULT, acl) == 0);
+    assert(acl_free(acl) == 0);
+    assert(stored_default_count == 5);
+    acl = acl_get_file("/acl-dir", ACL_TYPE_DEFAULT);
+    assert(acl != NULL);
+    count = 0;
+    while (acl_get_entry(acl, count == 0 ? ACL_FIRST_ENTRY : ACL_NEXT_ENTRY,
+                         &entry) == 1)
+        ++count;
+    assert(count == 5);
+    assert(acl_free(acl) == 0);
+    acl = acl_init(0);
+    assert(acl_set_file("/acl-dir", ACL_TYPE_DEFAULT, acl) == 0);
+    assert(stored_default_count == 0);
     assert(acl_free(acl) == 0);
 
     store_error = -ORB_FS_PERMISSION_DENIED;

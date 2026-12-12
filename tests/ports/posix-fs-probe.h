@@ -798,6 +798,62 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 140;
     unlink("/home/acl-file");
 
+    unlink("/home/acl-dir/inherited");
+    rmdir("/home/acl-dir");
+    if (mkdir("/home/acl-dir", 0755) != 0
+        || fchmodat(AT_FDCWD, "/home/acl-dir", 0755, 0) != 0) return 144;
+    acl_t default_acl = acl_init(5);
+    if (default_acl == NULL) return 144;
+    acl_entry_t default_entry;
+    if (acl_create_entry(&default_acl, &default_entry) != 0
+        || acl_set_tag_type(default_entry, ACL_USER_OBJ) != 0) return 144;
+    acl_permset_t default_perms;
+    if (acl_get_permset(default_entry, &default_perms) != 0
+        || acl_add_perm(default_perms, ACL_READ) != 0
+        || acl_add_perm(default_perms, ACL_WRITE) != 0
+        || acl_add_perm(default_perms, ACL_EXECUTE) != 0) return 144;
+    if (acl_create_entry(&default_acl, &default_entry) != 0
+        || acl_set_tag_type(default_entry, ACL_USER) != 0) return 144;
+    const uint32_t default_uid = 1234;
+    if (acl_set_qualifier(default_entry, &default_uid) != 0
+        || acl_get_permset(default_entry, &default_perms) != 0
+        || acl_add_perm(default_perms, ACL_READ) != 0
+        || acl_add_perm(default_perms, ACL_EXECUTE) != 0) return 144;
+    if (acl_create_entry(&default_acl, &default_entry) != 0
+        || acl_set_tag_type(default_entry, ACL_GROUP_OBJ) != 0) return 144;
+    if (acl_create_entry(&default_acl, &default_entry) != 0
+        || acl_set_tag_type(default_entry, ACL_MASK) != 0
+        || acl_get_permset(default_entry, &default_perms) != 0
+        || acl_add_perm(default_perms, ACL_READ) != 0
+        || acl_add_perm(default_perms, ACL_EXECUTE) != 0) return 144;
+    if (acl_create_entry(&default_acl, &default_entry) != 0
+        || acl_set_tag_type(default_entry, ACL_OTHER) != 0) return 144;
+    if (acl_set_file("/home/acl-dir", ACL_TYPE_DEFAULT, default_acl) != 0)
+        return 145;
+    acl_free(default_acl);
+    descriptor = open("/home/acl-dir/inherited", O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    if (descriptor <= 0 || close(descriptor) != 0) return 145;
+    default_acl = acl_get_file("/home/acl-dir", ACL_TYPE_DEFAULT);
+    if (default_acl == NULL) return 145;
+    int default_entries = 0;
+    while (acl_get_entry(default_acl, default_entries == 0 ? ACL_FIRST_ENTRY
+                                                           : ACL_NEXT_ENTRY,
+                         &default_entry) == 1)
+        ++default_entries;
+    if (default_entries != 5) return 145;
+    acl_free(default_acl);
+
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 146;
+    descriptor = open("/home/acl-dir/inherited", O_RDONLY);
+    if (descriptor <= 0) return 147;
+    close(descriptor);
+    errno = 0;
+    if (open("/home/acl-dir/inherited", O_WRONLY) != -1 || errno != EACCES)
+        return 147;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 148;
+    unlink("/home/acl-dir/inherited");
+    rmdir("/home/acl-dir");
+
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;
     if (link6[0] != 0xfe || (link6[1] & 0xc0) != 0x80) return 141;

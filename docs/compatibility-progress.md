@@ -124,7 +124,8 @@ r/w/x-биты вдоль пути для open/read/write/execute, создан�
 каталога ссылки, вложенные ссылки рекурсивны. Access-ACL
 (`<sys/acl.h>`, `acl_get_file`/`acl_set_file`) хранится в inode и при
 наличии заменяет mode-биты для owner, named user, group class с mask и
-other; изменение ACL разрешено owner/root. Это не Linux-таблица
+других; изменение ACL разрешено owner/root. Default ACL каталога
+наследуется новыми файлами и подкаталогами. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)

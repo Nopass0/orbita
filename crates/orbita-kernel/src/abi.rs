@@ -2507,6 +2507,81 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
+        op::ACL_GET_DEFAULT => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
+            let entries = match fs.default_acl_path(path) {
+                Ok(entries) => entries,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            let Some(entries) = entries else { return 0 };
+            if req.a3 == 0 || req.a4 == 0 {
+                return entries.len() as u64;
+            }
+            if entries.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4 * 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the destination buffer was range checked above.
+            let out = unsafe {
+                core::slice::from_raw_parts_mut(req.a3 as *mut u8, req.a4 as usize * 8)
+            };
+            for (index, entry) in entries.iter().enumerate() {
+                let base = index * 8;
+                out[base..base + 2].copy_from_slice(&entry.tag.to_le_bytes());
+                out[base + 2] = entry.permissions;
+                out[base + 3] = 0;
+                out[base + 4..base + 8].copy_from_slice(&entry.id.to_le_bytes());
+            }
+            entries.len() as u64
+        }
+        op::ACL_SET_DEFAULT => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 > 64 || (req.a4 != 0 && !user_range_ok(req.a3, req.a4 * 8)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+                return error;
+            }
+            if req.a4 == 0 {
+                return match fs.clear_default_acl_path(path) {
+                    Ok(()) => 0,
+                    Err(error) => count_error(filesystem_status(error)),
+                };
+            }
+            // SAFETY: a nonempty entry array was range checked above.
+            let raw = unsafe {
+                core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize * 8)
+            };
+            let mut entries = [AclEntry::new(0, 0, 0); 64];
+            for index in 0..req.a4 as usize {
+                let base = index * 8;
+                entries[index] = AclEntry::new(
+                    u16::from_le_bytes([raw[base], raw[base + 1]]),
+                    u32::from_le_bytes([
+                        raw[base + 4], raw[base + 5], raw[base + 6], raw[base + 7],
+                    ]),
+                    raw[base + 2],
+                );
+            }
+            match fs.set_default_acl_path(path, &entries[..req.a4 as usize]) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
                 || !user_range_ok(req.a1, req.a2)

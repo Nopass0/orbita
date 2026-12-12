@@ -1258,3 +1258,23 @@ Unicode, выбор локали и остальные функции POSIX не
   `boots=1`.
 - ✅ Host workspace: `cargo test --workspace` — 55 ok;
   `check-c-adapters.py` — 0.
+
+## 2026-12-13 — default ACL и наследование
+
+- `MemoryNode` получил `default_acl`; `default_acl_path`/
+  `set_default_acl_path`/`clear_default_acl_path` работают только для
+  каталогов.
+- При создании файла/каталога access-ACL наследуется из default ACL
+  родителя с маскировкой USER_OBJ/GROUP_OBJ/MASK/OTHER по mode;
+  подкаталог также наследует default ACL.
+- ABI `ACL_GET_DEFAULT` (115) / `ACL_SET_DEFAULT` (116); C
+  `acl_get_file`/`acl_set_file` понимают `ACL_TYPE_DEFAULT`.
+- ✅ Host: `cargo test -p orbita-fs` — 47+2, тест
+  `default_acl_is_inherited_by_files_and_directories` (file, subdir,
+  clear); `check-c-sdk-acl.sh` — 0 (access+default);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит default ACL на каталог, создаёт
+  файл 0640; под uid 1234 чтение разрешено, запись `EACCES`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities, полная saved-id модель, наследование
+  default ACL для symlink/специальных файлов.
