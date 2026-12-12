@@ -407,6 +407,158 @@ int shutdown(int sockfd, int how)
     return -1;
 }
 
+static void endpoint_raw6(uint32_t address, uint16_t port, unsigned char raw[6])
+{
+    raw[0] = (unsigned char)(address >> 24);
+    raw[1] = (unsigned char)(address >> 16);
+    raw[2] = (unsigned char)(address >> 8);
+    raw[3] = (unsigned char)address;
+    raw[4] = (unsigned char)(port >> 8);
+    raw[5] = (unsigned char)port;
+}
+
+ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
+               const struct sockaddr *dest_addr, socklen_t addrlen)
+{
+    if (buf == NULL && len != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if ((flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t token = 0;
+    int udp = 0;
+    const int kind = orb_socket_fd_info((uint64_t)sockfd, &token, &udp);
+    if (kind == 0) {
+        errno = ENOTSOCK;
+        return -1;
+    }
+    if (kind != 1) {
+        errno = kind == 2 ? ENOTCONN : EBADF;
+        return -1;
+    }
+    if (udp) {
+        if (len > 1472) {
+            errno = EMSGSIZE;
+            return -1;
+        }
+        unsigned char raw[6];
+        const void *destination = NULL;
+        if (dest_addr != NULL) {
+            uint32_t address;
+            uint16_t port;
+            if (parse_sockaddr(dest_addr, addrlen, &address, &port) != 0)
+                return -1;
+            endpoint_raw6(address, port, raw);
+            destination = raw;
+        }
+        const int64_t result = orb_socket_udp_send(token, buf, len, destination);
+        if (result >= 0) return (ssize_t)result;
+        errno = (destination == NULL && result == -ORB_FS_BAD_DESCRIPTOR)
+            ? EDESTADDRREQ : status_errno(result);
+        return -1;
+    }
+    if (dest_addr != NULL) {
+        errno = EISCONN;
+        return -1;
+    }
+    if (len == 0) return 0;
+    const int64_t result = orb_socket_send(token, buf, len);
+    if (result > 0) return (ssize_t)result;
+    if (result == 0) {
+        errno = EIO;
+        return -1;
+    }
+    errno = status_errno(result);
+    return -1;
+}
+
+ssize_t send(int sockfd, const void *buf, size_t len, int flags)
+{
+    return sendto(sockfd, buf, len, flags, NULL, 0);
+}
+
+ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
+                 struct sockaddr *src_addr, socklen_t *addrlen)
+{
+    if (buf == NULL && len != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (src_addr != NULL && addrlen == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if ((flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    const int peek = (flags & MSG_PEEK) != 0;
+    uint64_t token = 0;
+    int udp = 0;
+    const int kind = orb_socket_fd_info((uint64_t)sockfd, &token, &udp);
+    if (kind == 0) {
+        errno = ENOTSOCK;
+        return -1;
+    }
+    if (kind != 1) {
+        errno = kind == 2 ? ENOTCONN : EBADF;
+        return -1;
+    }
+    if (udp) {
+        const int64_t readiness = orb_socket_poll(token);
+        if (readiness < 0) {
+            errno = status_errno(readiness);
+            return -1;
+        }
+        if ((readiness & 1) == 0) {
+            errno = EAGAIN;
+            return -1;
+        }
+        unsigned char raw[6];
+        const int64_t result = peek
+            ? orb_socket_udp_peek(token, buf, len, raw)
+            : orb_socket_udp_recv(token, buf, len, raw);
+        if (result < 0) {
+            errno = result == -1 ? EAGAIN : status_errno(result);
+            return -1;
+        }
+        if (src_addr != NULL) {
+            uint32_t address;
+            uint16_t port;
+            raw6_endpoint(raw, &address, &port);
+            if (fill_sockaddr(address, port, src_addr, addrlen) != 0)
+                return -1;
+        }
+        return (ssize_t)result;
+    }
+    const int64_t result = orb_socket_read(token, buf, len, peek ? 1 : 0);
+    if (result >= 0) {
+        if (src_addr != NULL) {
+            unsigned char raw[6];
+            if (orb_socket_peer(token, raw, sizeof raw) == 6) {
+                uint32_t address;
+                uint16_t port;
+                raw6_endpoint(raw, &address, &port);
+                if (fill_sockaddr(address, port, src_addr, addrlen) != 0)
+                    return -1;
+            } else if (fill_sockaddr(INADDR_ANY, 0, src_addr, addrlen) != 0) {
+                return -1;
+            }
+        }
+        return (ssize_t)result;
+    }
+    errno = status_errno(result);
+    return -1;
+}
+
+ssize_t recv(int sockfd, void *buf, size_t len, int flags)
+{
+    return recvfrom(sockfd, buf, len, flags, NULL, NULL);
+}
+
 in_addr_t inet_addr(const char *text)
 {
     struct in_addr address;

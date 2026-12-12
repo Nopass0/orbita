@@ -24,6 +24,15 @@ static uint32_t last_udp_connect_address;
 static uint16_t last_udp_connect_port;
 static uint32_t last_shutdown_directions;
 static uint64_t last_closed_token;
+static uint32_t last_udp_send_address;
+static uint16_t last_udp_send_port;
+static int udp_peer_connected;
+static int udp_send_used_null;
+static int udp_peek_calls;
+static int64_t udp_recv_result;
+static int64_t socket_poll_bits;
+static int64_t socket_read_result;
+static int64_t socket_send_result;
 
 int64_t orb_socket_listen(uint32_t address, uint16_t port) {
     last_listen_address = address;
@@ -47,6 +56,7 @@ int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port) 
     (void)token;
     last_udp_connect_address = address;
     last_udp_connect_port = port;
+    udp_peer_connected = 1;
     return 0;
 }
 int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
@@ -71,6 +81,48 @@ int64_t orb_socket_shutdown(uint64_t token, uint32_t directions) {
 int orb_socket_close_fd(uint64_t token) {
     last_closed_token = token;
     return 0;
+}
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    (void)token; (void)data;
+    if (destination == NULL) {
+        if (!udp_peer_connected) return -ORB_FS_BAD_DESCRIPTOR;
+        udp_send_used_null = 1;
+    } else {
+        const unsigned char *raw = destination;
+        last_udp_send_address = ((uint32_t)raw[0] << 24)
+            | ((uint32_t)raw[1] << 16) | ((uint32_t)raw[2] << 8) | raw[3];
+        last_udp_send_port = (uint16_t)(((uint16_t)raw[4] << 8) | raw[5]);
+    }
+    return (int64_t)length;
+}
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length,
+                            void *source) {
+    (void)token;
+    if (source != NULL) {
+        static const unsigned char raw[6] = {10, 0, 2, 2, 0x30, 0x39};
+        memcpy(source, raw, sizeof raw);
+    }
+    if (data != NULL && length != 0) *(char *)data = 'U';
+    return udp_recv_result;
+}
+int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length,
+                            void *source) {
+    ++udp_peek_calls;
+    return orb_socket_udp_recv(token, data, length, source);
+}
+int64_t orb_socket_poll(uint64_t token) {
+    (void)token;
+    return socket_poll_bits;
+}
+int64_t orb_socket_read(uint64_t token, void *data, size_t length,
+                        uint32_t peek) {
+    (void)token; (void)data; (void)length; (void)peek;
+    return socket_read_result;
+}
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
+    (void)token; (void)data; (void)length;
+    return socket_send_result;
 }
 
 int main(void)
@@ -107,6 +159,11 @@ int main(void)
     assert(peer_length == sizeof peer);
     assert(getpeername(accepted, (struct sockaddr *)&peer, &peer_length) == 0);
     assert(ntohs(peer.sin_port) == 12345);
+    socket_send_result = 1;
+    assert(send(client, "x", 1, 0) == 1);
+    socket_read_result = 1;
+    char tcp_byte = 0;
+    assert(recv(accepted, &tcp_byte, 1, MSG_PEEK) == 1);
 
     assert(shutdown(client, SHUT_WR) == 0 && last_shutdown_directions == 2);
     assert(orb_posix_socket_close_fd(accepted) == 0
@@ -124,10 +181,41 @@ int main(void)
     assert(bind(datagram, (const struct sockaddr *)&udp_address,
                 sizeof udp_address) == 0);
     assert(last_udp_bind_address == 0x7f000001u && last_udp_bind_port == 23456);
+    assert(sendto(datagram, "s", 1, 0, (const struct sockaddr *)&udp_address,
+                  sizeof udp_address) == 1);
+    assert(last_udp_send_address == 0x7f000001u && last_udp_send_port == 23456);
+    error_slot = 0;
+    assert(sendto(datagram, "s", 1, 0, NULL, 0) == -1
+           && error_slot == EDESTADDRREQ);
     assert(connect(datagram, (const struct sockaddr *)&udp_address,
                    sizeof udp_address) == 0);
     assert(last_udp_connect_address == 0x7f000001u
            && last_udp_connect_port == 23456);
+    assert(sendto(datagram, "s", 1, 0, NULL, 0) == 1 && udp_send_used_null);
+
+    socket_poll_bits = 3;
+    udp_recv_result = 1;
+    struct sockaddr_in source;
+    socklen_t source_length = sizeof source;
+    char udp_byte = 0;
+    assert(recvfrom(datagram, &udp_byte, 1, 0, (struct sockaddr *)&source,
+                    &source_length) == 1 && udp_byte == 'U');
+    assert(source.sin_family == AF_INET && ntohs(source.sin_port) == 12345);
+    assert(!strcmp(inet_ntoa(source.sin_addr), "10.0.2.2"));
+    assert(udp_peek_calls == 0);
+    source_length = sizeof source;
+    assert(recvfrom(datagram, &udp_byte, 1, MSG_PEEK, (struct sockaddr *)&source,
+                    &source_length) == 1 && udp_peek_calls == 1);
+    socket_poll_bits = 2;
+    error_slot = 0;
+    assert(recvfrom(datagram, &udp_byte, 1, 0, NULL, NULL) == -1
+           && error_slot == EAGAIN);
+    char large[1473] = {0};
+    error_slot = 0;
+    assert(sendto(datagram, large, sizeof large, 0, NULL, 0) == -1
+           && error_slot == EMSGSIZE);
+    error_slot = 0;
+    assert(sendto(9999, "x", 1, 0, NULL, 0) == -1 && error_slot == ENOTSOCK);
     assert(orb_posix_socket_close_fd(datagram) == 0);
 
     error_slot = 0;

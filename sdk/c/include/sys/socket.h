@@ -32,6 +32,11 @@ typedef uint32_t socklen_t;
 
 #define SOMAXCONN 8
 
+#define MSG_OOB 0x1
+#define MSG_PEEK 0x2
+#define MSG_DONTWAIT 0x40
+#define MSG_NOSIGNAL 0x4000
+
 struct sockaddr {
     sa_family_t sa_family;
     char sa_data[14];
@@ -41,6 +46,13 @@ struct sockaddr_storage {
     sa_family_t ss_family;
     char __orbita_padding[126];
 };
+
+ssize_t send(int sockfd, const void *buf, size_t len, int flags);
+ssize_t recv(int sockfd, void *buf, size_t len, int flags);
+ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
+               const struct sockaddr *dest_addr, socklen_t addrlen);
+ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
+                 struct sockaddr *src_addr, socklen_t *addrlen);
 
 int socket(int domain, int type, int protocol);
 int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);

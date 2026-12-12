@@ -93,10 +93,12 @@
 `select`, `close`, `read` и `write` работают с ними как с
 POSIX-дескрипторами (TCP — короткие чтения/записи до 512 байт, UDP —
 до 1472 байт и `EAGAIN` при пустой очереди). Есть POSIX-фасад
-`socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in` и
-`inet_addr`; он привязывает kernel endpoint к логическому fd. `backlog`
-игнорируется, `accept` неблокирующий, `sendto`/`recvfrom` и sockopt
-пока отсутствуют. Символические ссылки хранятся как
+`socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in`,
+`inet_addr` и `sendto`/`recvfrom`/`send`/`recv` (UDP-адреса
+конвертируются туда и обратно, `MSG_PEEK` поддержан); он привязывает
+kernel endpoint к логическому fd. `backlog` игнорируется, `accept`
+неблокирующий, sockopt и `MSG_OOB`/`MSG_WAITALL` пока отсутствуют.
+Символические ссылки хранятся как
 спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
 висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
 принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для

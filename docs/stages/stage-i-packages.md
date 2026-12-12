@@ -956,8 +956,8 @@ Unicode, выбор локали и остальные функции POSIX не
   `orb_socket_fd_info` разрешает логические и прямые encoded fd, поэтому
   `poll`/`select`/`read`/`write`/`close` работают единообразно.
 - Ограничения: `backlog` игнорируется, `accept` неблокирующий (`EAGAIN`),
-  TCP bind клиента до connect не переносится в kernel, `sendto`/
-  `recvfrom`/sockopt отсутствуют, `inet_ntoa` не реентерабельна.
+  TCP bind клиента до connect не переносится в kernel, sockopt
+  отсутствует, `inet_ntoa` не реентерабельна.
 - ✅ Host: `scripts/check-c-sdk-socket.sh` проверяет
   `socket/bind/listen/connect/accept`, `getsockname`/`getpeername`,
   `shutdown`, UDP bind/connect, `inet_addr`/`inet_ntoa`, ошибки;
@@ -969,5 +969,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
   `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
-- 🔄 Остаётся: `sendto`/`recvfrom`, sockopt, неблокирующий/блокирующий
-  режим через `fcntl`, `SO_REUSEADDR`, IPv6.
+- 🔄 Остаётся: sockopt, неблокирующий/блокирующий режим через `fcntl`,
+  `SO_REUSEADDR`, IPv6.
+
+## 2026-12-12 — POSIX sendto/recvfrom и send/recv
+
+- `<sys/socket.h>`: `send`, `recv`, `sendto`, `recvfrom`,
+  `MSG_PEEK`/`MSG_DONTWAIT`/`MSG_NOSIGNAL`.
+- `socket.c`: UDP `sendto` конвертирует `sockaddr_in` в 6-байтовый
+  kernel-формат; `recvfrom` заполняет `src_addr` из source-байтов.
+  `MSG_PEEK` использует `SOCKET_UDP_PEEK`/peek-режим TCP. TCP `sendto`
+  с адресом → `EISCONN`, UDP без адреса на неподключённом сокете →
+  `EDESTADDRREQ`, датаграмма >1472 байт → `EMSGSIZE`, не-сокет →
+  `ENOTSOCK`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет `sendto`/`recvfrom`,
+  UDP source/destination, `MSG_PEEK`, `EAGAIN`, `EDESTADDRREQ`,
+  `EMSGSIZE`, `ENOTSOCK`, `send`/`recv`; остальные C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX UDP `bind→sendto→poll→recvfrom`
+  (проверка source `127.0.0.1:48002`), `sendto→MSG_PEEK→recvfrom`,
+  затем connect→`send`→`recv`; `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `MSG_OOB`/`MSG_WAITALL`, sockopt, блокирующий режим,
+  IPv6.

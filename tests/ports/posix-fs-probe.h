@@ -296,9 +296,42 @@ static int posix_fs_probe(void) {
     posix_udp_address.sin_addr.s_addr = inet_addr("127.0.0.1");
     if (bind(posix_udp, (struct sockaddr *)&posix_udp_address,
              sizeof posix_udp_address) != 0) return 67;
+    if (sendto(posix_udp, "S", 1, 0,
+               (struct sockaddr *)&posix_udp_address,
+               sizeof posix_udp_address) != 1) return 70;
+    int udp_packet_ready = 0;
+    for (int attempt = 0; attempt < 64 && !udp_packet_ready; ++attempt) {
+        struct pollfd udp_ready = {.fd = posix_udp, .events = POLLIN,
+                                   .revents = 0};
+        if (poll(&udp_ready, 1, 0) == 1
+            && (udp_ready.revents & POLLIN) != 0) udp_packet_ready = 1;
+    }
+    if (!udp_packet_ready) return 71;
+    struct sockaddr_in source;
+    socklen_t source_length = sizeof source;
+    char udp_byte = 0;
+    if (recvfrom(posix_udp, &udp_byte, 1, 0, (struct sockaddr *)&source,
+                 &source_length) != 1 || udp_byte != 'S') return 72;
+    if (source.sin_family != AF_INET || ntohs(source.sin_port) != 48002
+        || strcmp(inet_ntoa(source.sin_addr), "127.0.0.1") != 0) return 72;
+    if (sendto(posix_udp, "P", 1, 0,
+               (struct sockaddr *)&posix_udp_address,
+               sizeof posix_udp_address) != 1) return 73;
+    udp_packet_ready = 0;
+    for (int attempt = 0; attempt < 64 && !udp_packet_ready; ++attempt) {
+        struct pollfd udp_ready = {.fd = posix_udp, .events = POLLIN,
+                                   .revents = 0};
+        if (poll(&udp_ready, 1, 0) == 1
+            && (udp_ready.revents & POLLIN) != 0) udp_packet_ready = 1;
+    }
+    if (!udp_packet_ready) return 74;
+    if (recvfrom(posix_udp, &udp_byte, 1, MSG_PEEK, NULL, NULL) != 1
+        || udp_byte != 'P') return 74;
+    if (recvfrom(posix_udp, &udp_byte, 1, 0, NULL, NULL) != 1
+        || udp_byte != 'P') return 74;
     if (connect(posix_udp, (struct sockaddr *)&posix_udp_address,
                 sizeof posix_udp_address) != 0) return 67;
-    if (write(posix_udp, "R", 1) != 1) return 67;
+    if (send(posix_udp, "R", 1, 0) != 1) return 67;
     int posix_udp_ready = 0;
     for (int attempt = 0; attempt < 64 && !posix_udp_ready; ++attempt) {
         struct pollfd udp_ready = {.fd = posix_udp, .events = POLLIN,
@@ -307,8 +340,7 @@ static int posix_fs_probe(void) {
             && (udp_ready.revents & POLLIN) != 0) posix_udp_ready = 1;
     }
     if (!posix_udp_ready) return 68;
-    char udp_byte = 0;
-    if (read(posix_udp, &udp_byte, 1) != 1 || udp_byte != 'R') return 68;
+    if (recv(posix_udp, &udp_byte, 1, 0) != 1 || udp_byte != 'R') return 68;
     if (close(posix_udp) != 0) return 69;
     return 0;
 }

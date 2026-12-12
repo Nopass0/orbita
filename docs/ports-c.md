@@ -1253,10 +1253,16 @@ read/write-токен с общим курсором. Дескриптор — �
 из диапазона `ORB_POSIX_SOCKET_FD_BASE` (16 слотов); `bind`/`connect`/
 `listen` создают kernel endpoint и привязывают его токен, `accept`
 выделяет новый логический fd. `poll`/`select`/`read`/`write`/`close`
-разрешают такой fd через `orb_socket_fd_info`. Ограничения: `backlog`
-игнорируется, `accept` неблокирующий (`EAGAIN`), `SO_REUSEADDR`/
-`SO_ERROR` и `sendto`/`recvfrom` не реализованы, `bind` TCP-клиента до
-`connect` не переносится в kernel.
+разрешают такой fd через `orb_socket_fd_info`.
+`sendto`/`recvfrom` и `send`/`recv` работают с UDP и TCP: для UDP
+`dest_addr`/`src_addr` конвертируются в 6-байтовый kernel-формат и
+обратно в `sockaddr_in`; `MSG_PEEK` использует peek-операции,
+`MSG_DONTWAIT` допустим, но сокеты и так неблокирующие. `sendto` на
+TCP с адресом даёт `EISCONN`, на неподключённом UDP без адреса —
+`EDESTADDRREQ`, датаграмма >1472 байт — `EMSGSIZE`. Ограничения:
+`backlog` игнорируется, `accept` неблокирующий (`EAGAIN`),
+`SO_REUSEADDR`/`SO_ERROR` и `MSG_OOB`/`MSG_WAITALL` не реализованы,
+`bind` TCP-клиента до `connect` не переносится в kernel.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
 меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
