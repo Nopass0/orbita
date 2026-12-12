@@ -147,6 +147,16 @@ static int clock_resolution_probe(void) {
         out.tv_sec == 0 && out.tv_nsec == 1000000L;
 }
 
+static int wall_resolution_probe(void) {
+    struct timespec out = {-8, 777};
+    errno = EDOM;
+    if (timespec_getres(&out, TIME_UTC) != TIME_UTC ||
+        out.tv_sec != 1 || out.tv_nsec != 0 || errno != EDOM ||
+        timespec_getres(NULL, TIME_UTC) != TIME_UTC || errno != EDOM) return 0;
+    return timespec_getres(&out, -1) == 0 && errno == EINVAL &&
+        out.tv_sec == 1 && out.tv_nsec == 0;
+}
+
 static int realtime_probe(void) {
     time_t stored = -9;
     struct timespec ts = { -8, 777 };
