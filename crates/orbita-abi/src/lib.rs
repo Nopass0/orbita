@@ -305,6 +305,9 @@ pub mod nr {
     /// Peek at queued socket data: `a1` = id, `a2`/`a3` = buffer ptr/cap.
     /// Returns the available byte count without consuming them.
     pub const SOCKET_PEEK: u64 = 58;
+    /// Change permission bits: `a1`/`a2` = path ptr/len, `a3` = mode
+    /// (0o7777 mask), `a4` zero. Returns zero or a negated status.
+    pub const FS_CHMOD: u64 = 59;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
@@ -315,8 +318,8 @@ pub struct FileStat {
     pub size: u64,
     /// One for a directory, zero for a regular file.
     pub kind: u32,
-    /// Reserved for a compatible future extension; the kernel writes zero.
-    pub reserved: u32,
+    /// Permission bits (for example 0o755); zero when the volume has none.
+    pub mode: u32,
 }
 
 /// Byte size expected in `a4` of [`nr::FS_STAT`].
@@ -443,7 +446,8 @@ mod memory_tests {
         assert_eq!(core::mem::size_of::<FileStat>(), 16);
         assert_eq!(FILE_STAT_SIZE, 16);
         assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
-        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, reserved: 0 });
+        assert_eq!(core::mem::offset_of!(FileStat, mode), 12);
+        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, mode: 0 });
     }
 }
 

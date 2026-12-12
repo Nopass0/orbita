@@ -586,4 +586,14 @@ Unicode, выбор локали и остальные функции POSIX не
 - Гостевая проба проверяет `WouldBlock` для accept/read, peek без
   потребления и сохранение таймаутов; `Upstream std passed in Orbita ring
   3` и workspace-тесты зелёные.
+## 2026-12-12 - права файлов: FS_STAT mode и FS_CHMOD
 
+- ABI `FileStat.reserved` заменён на `mode` (биты прав); `FS_CHMOD`
+  (59) меняет права пути. `MemoryVolume::set_permissions_path` обновляет
+  метаданные в текущей сессии ( persistence не заявлена).
+- std PAL: `FilePermissions` хранит mode, `readonly`/`set_readonly`
+  работают, `metadata().permissions()`, `fs::set_permissions` и
+  `File::set_permissions` идут через ABI.
+- Тесты: `orbita-fs` host-тест stat/chmod; C-фикстура проверяет mode 0644
+  и chmod 0400/0644; гостевая std-проба проверяет readonly до и после смены,
+  в том числе через `File`. C и Rust std QEMU-смоуки и workspace зелёные.

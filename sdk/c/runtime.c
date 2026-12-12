@@ -226,6 +226,12 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Replaces the permission bits of a path. */
+int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
+    if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(59, (uintptr_t)path, len, mode, 0);
+}
+
 /* Create a directory (with parents). Returns zero or a negative status. */
 int64_t orb_std_mkdir(const void *path, size_t len) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;

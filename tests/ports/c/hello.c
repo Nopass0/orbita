@@ -270,9 +270,12 @@ int orb_app_main(void) {
     struct orb_stat info;
     static const char home[] = "/home";
     if (orb_std_stat(path, sizeof path - 1, &info) != 0 || info.kind != 0
-        || info.size != sizeof sample || info.reserved != 0) return 117;
+        || info.size != sizeof sample || (info.mode & 0777) != 0644) return 117;
     if (orb_std_stat(home, sizeof home - 1, &info) != 0 || info.kind != 1
         || info.size != 0) return 118;
+    if (orb_std_chmod(path, sizeof path - 1, 0400) != 0
+        || orb_std_stat(path, sizeof path - 1, &info) != 0 || (info.mode & 0777) != 0400
+        || orb_std_chmod(path, sizeof path - 1, 0644) != 0) return 119;
     if (orb_std_stat(path, sizeof path - 1, NULL) != -ORB_FS_INVALID_ARGUMENT
         || orb_std_stat(missing, sizeof missing - 1, &info) != -ORB_FS_NOT_FOUND) return 119;
     static const char stat_ok[] = "c-sdk fs stat: exact size, directory kind and errors";

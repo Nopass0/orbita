@@ -734,7 +734,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -889,12 +889,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     let stat = orbita_abi::FileStat {
                         size: if directory { 0 } else { metadata.size_bytes },
                         kind: u32::from(directory),
-                        reserved: 0,
+                        mode: metadata.permissions.0 as u32,
                     };
                     // SAFETY: a3/a4 are a checked user range of exactly this type.
                     unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
                     0
                 }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_CHMOD => {
+            if req.a4 != 0 || req.a3 > 0o7777 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
+                Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
