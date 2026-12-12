@@ -42,9 +42,15 @@ struct tm {
  * precision of double. Subtraction never overflows the signed type. */
 double difftime(time_t later, time_t earlier);
 
-/* The C SDK does not implement wall-clock time(). Return (time_t)-1,
- * set ENOSYS and store (time_t)-1 in *out when out is non-NULL. */
+/* Read epoch seconds from the RTC configured for UTC. The clock has
+ * one-second resolution and is not monotonic. On failure, return -1 and
+ * write -1 to non-null out; errno is ENOSYS (ABI unavailable) or EIO. */
 time_t time(time_t *out);
+
+#define TIME_UTC 1
+/* C11 UTC wall clock. Success returns TIME_UTC and stores tv_nsec=0.
+ * Otherwise returns 0, with EINVAL, ENOSYS or EIO; an existing out is unchanged. */
+int timespec_get(struct timespec *out, int base);
 
 /* Convert *timestamp to UTC into caller-owned *out. Returns out on
  * success, or null with EINVAL for a null pointer or EOVERFLOW for
