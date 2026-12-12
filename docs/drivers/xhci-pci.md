@@ -225,3 +225,9 @@ MTRR после него нет, хотя обе проверки включен
 `scripts/qemu-live-usb.sh` отдельно отклоняет расширенные сообщения
 firmware, page-root, PAT и MTRR. Диагностика не должна запускаться
 даже при сборке образа сразу с `live-usb,xhci-mtrr-default-audit`.
+
+
+The mixed xHCI/EHCI Live USB proof explicitly rejects a post-firmware
+handoff diagnostic as well as firmware, page-root, PAT and MTRR audits.
+Only the inventory record for the emulated xHCI is expected; that record
+does not imply USB transport, keyboard or physical controller support.
