@@ -1,0 +1,29 @@
+"""Run freestanding C adapter tests with native Clang on Windows or Linux."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+sdk = root / "sdk/c"
+cc = shutil.which("clang") or "C:/Program Files/LLVM/bin/clang.exe"
+cases = [
+    ("time-monotonic", ["time_monotonic"], "clock_gettime time timespec_get"),
+    ("dirent", ["dirent"], "orb_std_list opendir readdir closedir rewinddir telldir seekdir scandir alphasort"),
+    ("adapters", ["paths", "startup", "string_alloc", "wchar"],
+     "stat chmod remove rename setenv unsetenv getenv reallocarray strdup strndup wcsdup "
+     "btowc wctob wcslen wcscmp wcscoll wcsxfrm wcsncmp wcsspn wcscspn wcstok wcschr "
+     "wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy "
+     "wmemmove wmemset wcsnlen wcpcpy wcpncpy"),
+]
+
+with tempfile.TemporaryDirectory() as tmp:
+    for name, units, symbols in cases:
+        exe = Path(tmp) / (name + ".exe")
+        flags = [f"-D{s}=orb_test_{s.removeprefix('orb_std_')}" for s in symbols.split()]
+        subprocess.run([cc, "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra",
+                        "-Werror", "-I", sdk / "include", *flags,
+                        *(sdk / (unit + ".c") for unit in units),
+                        root / f"tests/ports/{name}-host.c", "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+        print(name, "passed")

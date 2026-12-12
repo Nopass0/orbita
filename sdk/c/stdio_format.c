@@ -13,7 +13,7 @@ struct output {
 };
 
 enum { LEFT = 1, PLUS = 2, SPACE = 4, ALT = 8, ZERO = 16 };
-enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN };
+enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN, SHORT_LEN, CHAR_LEN };
 
 struct format {
     unsigned flags;
@@ -101,7 +101,14 @@ flags_done:
     } else if (**cursor == 'j') {
         ++*cursor;
         f->length = INT_MAX_LEN;
-    } else if (**cursor == 'z') {
+    } else if (**cursor == 'h') {
+        ++*cursor;
+        f->length = SHORT_LEN;
+        if (**cursor == 'h') {
+            ++*cursor;
+            f->length = CHAR_LEN;
+        }
+    } else if (**cursor == 'z' || **cursor == 't') {
         ++*cursor;
         f->length = SIZE_LEN;
     }
@@ -113,6 +120,8 @@ flags_done:
 
 static intmax_t signed_arg(va_list *args, enum length length) {
     switch (length) {
+        case SHORT_LEN: return (short)va_arg(*args, int);
+        case CHAR_LEN: return (signed char)va_arg(*args, int);
         case LONG: return va_arg(*args, long);
         case LONG_LONG: return va_arg(*args, long long);
         case INT_MAX_LEN: return va_arg(*args, intmax_t);
@@ -124,6 +133,8 @@ static intmax_t signed_arg(va_list *args, enum length length) {
 
 static uintmax_t unsigned_arg(va_list *args, enum length length) {
     switch (length) {
+        case SHORT_LEN: return (unsigned short)va_arg(*args, int);
+        case CHAR_LEN: return (unsigned char)va_arg(*args, int);
         case LONG: return va_arg(*args, unsigned long);
         case LONG_LONG: return va_arg(*args, unsigned long long);
         case INT_MAX_LEN: return va_arg(*args, uintmax_t);
@@ -155,6 +166,28 @@ static int text_field(struct output *out, const struct format *f, va_list *args)
     return error;
 }
 
+/* %n counts the full logical output even when the destination was clipped. */
+static int store_count(size_t count, const struct format *f, va_list *args) {
+    if (f->flags || f->width || f->precision >= 0) return EINVAL;
+#define STORE(type, limit) do { \
+    type *dst = va_arg(*args, type *); \
+    if (!dst) return EINVAL; \
+    if (count > (size_t)(limit)) return ERANGE; \
+    *dst = (type)count; \
+    return 0; \
+} while (0)
+    switch (f->length) {
+        case CHAR_LEN: STORE(signed char, SCHAR_MAX);
+        case SHORT_LEN: STORE(short, SHRT_MAX);
+        case LONG: STORE(long, LONG_MAX);
+        case LONG_LONG: STORE(long long, LLONG_MAX);
+        case INT_MAX_LEN: STORE(intmax_t, INTMAX_MAX);
+        case SIZE_LEN: STORE(ptrdiff_t, PTRDIFF_MAX);
+        default: STORE(int, INT_MAX);
+    }
+#undef STORE
+}
+
 static int integer_field(struct output *out, const struct format *f, va_list *args) {
     char digits[sizeof(uintmax_t) * CHAR_BIT];
     char *end = digits + sizeof digits;
@@ -163,11 +196,16 @@ static int integer_field(struct output *out, const struct format *f, va_list *ar
     size_t npre = 0;
     const int is_signed = f->kind == 'd' || f->kind == 'i';
     const unsigned radix = f->kind == 'o' ? 8u :
-                           (f->kind == 'x' || f->kind == 'X') ? 16u : 10u;
+                           (f->kind == 'x' || f->kind == 'X' || f->kind == 'p') ? 16u : 10u;
     if ((f->flags & ALT) && radix == 10) return ENOTSUP;
     if (!is_signed && (f->flags & (PLUS | SPACE))) return ENOTSUP;
     uintmax_t n;
-    if (is_signed) {
+    if (f->kind == 'p') {
+        if (f->length != DEFAULT || f->precision >= 0 || (f->flags & ALT)) return ENOTSUP;
+        n = (uintptr_t)va_arg(*args, void *);
+        prefix[npre++] = '0';
+        prefix[npre++] = 'x';
+    } else if (is_signed) {
         intmax_t s = signed_arg(args, f->length);
         n = s < 0 ? (uintmax_t)0 - (uintmax_t)s : (uintmax_t)s;
         if (s < 0 || f->flags & (PLUS | SPACE))
@@ -547,6 +585,10 @@ int vsnprintf(char *buffer, size_t size, const char *format, va_list source_args
         error = parse(&format, &field, &args);
         if (error) break;
         switch (field.kind) {
+            case 'n':
+                error = store_count(out.total, &field, &args);
+                break;
+            case 'p':
             case 'd': case 'i': case 'u': case 'o': case 'x': case 'X':
                 error = integer_field(&out, &field, &args);
                 break;

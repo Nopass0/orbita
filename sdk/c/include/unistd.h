@@ -11,9 +11,7 @@
 extern "C" {
 #endif
 
-typedef int64_t ssize_t;
-typedef int64_t off_t;
-typedef int32_t pid_t;
+#include <sys/types.h>
 
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1

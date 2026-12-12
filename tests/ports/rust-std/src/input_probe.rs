@@ -1,8 +1,7 @@
 //! Verify console input through the raw STDIN_READ ABI.
 //!
-//! The automated smoke does not inject keys, so this probe reports what it
-//! observed instead of failing: "received" with a QEMU sendkey driver,
-//! "unavailable" without one.
+//! The automated smoke injects keys and requires receipt. Manual boots may
+//! run without a keyboard and report "unavailable".
 pub(crate) fn verify() {
     unsafe extern "C" {
         fn orb_stdin_read(buffer: *mut u8, capacity: usize) -> i64;

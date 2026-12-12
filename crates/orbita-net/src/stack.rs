@@ -1260,11 +1260,19 @@ impl NetworkStack {
         id: usize,
         buffer: &mut [u8],
     ) -> Option<(usize, Ipv4Address, u16)> {
-        let endpoint = self.udp.get_mut(id)?;
-        if !endpoint.open || endpoint.rx.is_empty() {
-            return None;
-        }
-        let packet = endpoint.rx.remove(0);
+        let result = self.udp_peek(id, buffer)?;
+        self.udp[id].rx.remove(0);
+        Some(result)
+    }
+
+    /// Copy the front datagram without consuming it, even on truncation.
+    pub fn udp_peek(
+        &self,
+        id: usize,
+        buffer: &mut [u8],
+    ) -> Option<(usize, Ipv4Address, u16)> {
+        let endpoint = self.udp.get(id).filter(|endpoint| endpoint.open)?;
+        let packet = endpoint.rx.first()?;
         let count = packet.payload.len().min(buffer.len());
         buffer[..count].copy_from_slice(&packet.payload[..count]);
         Some((count, packet.source_ip, packet.source_port))
@@ -1449,6 +1457,28 @@ mod tests {
         assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::LOCALHOST, 0).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::ZERO, 80).is_some());
+    }
+
+    #[test]
+    fn udp_peek_preserves_the_whole_front_datagram() {
+        let mut stack = NetworkStack::new();
+        let ip = Ipv4Address::LOCALHOST;
+        let rx = stack.udp_bind(ip, 47500).unwrap();
+        let tx = stack.udp_bind(ip, 47501).unwrap();
+        assert!(stack.udp_peek(rx, &mut []).is_none());
+        assert!(stack.udp_send_to(tx, ip, 47500, b"first"));
+        assert!(stack.udp_send_to(tx, ip, 47500, b"next"));
+        stack.tcp_pump();
+        let mut buf = [0; 5];
+        assert_eq!(stack.udp_peek(rx, &mut []), Some((0, ip, 47501)));
+        assert_eq!(stack.udp_peek(rx, &mut buf[..2]), Some((2, ip, 47501)));
+        assert_eq!(&buf[..2], b"fi");
+        assert_eq!(stack.udp_recv(rx, &mut buf), Some((5, ip, 47501)));
+        assert_eq!(&buf, b"first");
+        assert_eq!(stack.udp_peek(rx, &mut buf), Some((4, ip, 47501)));
+        assert_eq!(&buf[..4], b"next");
+        assert!(stack.udp_close(rx));
+        assert!(stack.udp_peek(rx, &mut buf).is_none());
     }
 
     #[test]

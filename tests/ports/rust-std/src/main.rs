@@ -45,7 +45,10 @@ fn main() -> io::Result<()> {
     assert_eq!(file.stream_position()?, text.len() as u64 - 1);
     file.rewind()?;
     let mut prefix = [0; 2];
-    file.read_exact(&mut prefix)?;
+    let mut second = file.try_clone()?;
+    second.read_exact(&mut prefix)?;
+    drop(second);
+    assert_eq!(file.stream_position()?, 2);
     let mut bytes = prefix.to_vec();
     file.read_to_end(&mut bytes)?;
     assert_eq!(bytes, text);

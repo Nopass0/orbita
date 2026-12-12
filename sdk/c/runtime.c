@@ -174,10 +174,14 @@ uint64_t orb_std_millis(void) {
     return orb_call(8, 0, 0, 0, 0);
 }
 
-/* Wall-clock Unix seconds from the kernel RTC. A negative status (invalid RTC
- * fields or an older kernel) maps to 0 instead of a huge wrapped value. */
+/* Preserve the signed RTC error for C time(). The Rust adapter below
+ * retains its original fallback to zero. */
+int64_t orb_rtc_seconds(void) {
+    return (int64_t)orb_call(44, 0, 0, 0, 0);
+}
+
 uint64_t orb_std_unix_time(void) {
-    const int64_t seconds = (int64_t)orb_call(44, 0, 0, 0, 0);
+    const int64_t seconds = orb_rtc_seconds();
     return seconds > 0 ? (uint64_t)seconds : 0;
 }
 
@@ -311,6 +315,11 @@ int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(55, token, (uintptr_t)data, length, (uintptr_t)source);
+}
+
+int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length, void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(70, token, (uintptr_t)data, length, (uintptr_t)source);
 }
 
 int64_t orb_socket_udp_close(uint64_t token) {

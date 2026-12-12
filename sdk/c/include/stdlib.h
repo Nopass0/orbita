@@ -39,6 +39,9 @@ int at_quick_exit(void (*callback)(void));
 
 /* Value in the calling process's environment, or NULL if absent. */
 char *getenv(const char *name);
+/* Process-local changes. Serialize mutations with all environment reads. */
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *ptr, size_t size);

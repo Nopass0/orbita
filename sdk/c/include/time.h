@@ -18,10 +18,12 @@ struct timespec {
     long tv_nsec;
 };
 
-/* Orbita C SDK subset: a millisecond reading of the kernel's TIME_MS.
- * Only CLOCK_MONOTONIC is supported. On an invalid ID or null out,
- * return -1 with EINVAL; failure does not change a valid out object.
- * Equal consecutive readings are allowed. This is not a wall clock. */
+/* RTC resolution is one second. Monotonic time has millisecond resolution.
+ * Failure leaves the output unchanged (EINVAL for invalid arguments, EIO
+ * for RTC failure). timespec_get returns zero for unsupported bases. */
+#define CLOCK_REALTIME 0
+#define TIME_UTC 1
+int timespec_get(struct timespec *out, int base);
 typedef int clockid_t;
 #define CLOCK_MONOTONIC 1
 int clock_gettime(clockid_t clock, struct timespec *out);
@@ -42,8 +44,7 @@ struct tm {
  * precision of double. Subtraction never overflows the signed type. */
 double difftime(time_t later, time_t earlier);
 
-/* The C SDK does not implement wall-clock time(). Return (time_t)-1,
- * set ENOSYS and store (time_t)-1 in *out when out is non-NULL. */
+/* Read Unix seconds, or -1 with EIO. Store the result if out is non-NULL. */
 time_t time(time_t *out);
 
 /* Convert *timestamp to UTC into caller-owned *out. Returns out on

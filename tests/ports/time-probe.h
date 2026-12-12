@@ -139,7 +139,10 @@ static int local_calendar_probe(void) {
     time_t stored = 123;
     struct tm value;
     errno = EDOM;
-    if (time(&stored) != (time_t)-1 || stored != (time_t)-1 || errno != ENOSYS) return 0;
+    struct timespec now;
+    if (time(&stored) < 1 || stored < 1 || errno != EDOM
+        || timespec_get(&now, TIME_UTC) != TIME_UTC || now.tv_nsec != 0
+        || now.tv_sec < stored || now.tv_sec - stored > 60) return 0;
     if (!localtime_r(&epoch, &value) || value.tm_year != 70 || value.tm_mon != 0
         || value.tm_mday != 1 || value.tm_wday != 4 || value.tm_yday != 0
         || value.tm_hour || value.tm_min || value.tm_sec || value.tm_isdst) return 0;

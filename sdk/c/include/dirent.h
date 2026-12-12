@@ -38,6 +38,11 @@ void rewinddir(DIR *directory);
 /* Current position cookie and restoring it. */
 long telldir(DIR *directory);
 void seekdir(DIR *directory, long position);
+/* Free each selected entry and then the array. Both callbacks are optional. */
+int scandir(const char *path, struct dirent ***out,
+            int (*select_entry)(const struct dirent *),
+            int (*compare)(const struct dirent **, const struct dirent **));
+int alphasort(const struct dirent **left, const struct dirent **right);
 
 #ifdef __cplusplus
 }

@@ -156,6 +156,8 @@ int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination);
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
+/* Like recv, without removing the datagram. */
+int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length, void *source);
 int64_t orb_socket_udp_close(uint64_t token);
 /* Resolve an IPv4 name (numeric or DNS through the gateway). Returns the
  * address as a host-order 32-bit value or a negative status. */

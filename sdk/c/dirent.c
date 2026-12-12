@@ -130,3 +130,50 @@ void seekdir(DIR *directory, long position)
     const size_t offset = (size_t)position;
     directory->offset = offset < directory->length ? offset : directory->length;
 }
+
+int alphasort(const struct dirent **left, const struct dirent **right) {
+    return strcoll((*left)->d_name, (*right)->d_name);
+}
+
+int scandir(const char *path, struct dirent ***out,
+            int (*select_entry)(const struct dirent *),
+            int (*compare)(const struct dirent **, const struct dirent **)) {
+    if (!out) { errno = EINVAL; return -1; }
+    DIR *dir = opendir(path);
+    if (!dir) return -1;
+    struct dirent **items = NULL;
+    size_t count = 0, capacity = 0;
+    int error = ENOMEM;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (select_entry && !select_entry(entry)) continue;
+        if (count == INT32_MAX) { error = EOVERFLOW; goto fail; }
+        if (count == capacity) {
+            capacity = capacity ? capacity * 2 : 8;
+            struct dirent **grown = realloc(items, capacity * sizeof *items);
+            if (!grown) goto fail;
+            items = grown;
+        }
+        struct dirent *copy = malloc(sizeof *copy);
+        if (!copy) goto fail;
+        *copy = *entry;
+        /* Keep the typed comparator local to this call, including nested scans. */
+        size_t i = count++;
+        while (compare && i) {
+            const struct dirent *a = items[i - 1], *b = copy;
+            if (compare(&a, &b) <= 0) break;
+            items[i] = items[i - 1];
+            --i;
+        }
+        items[i] = copy;
+    }
+    closedir(dir);
+    *out = items;
+    return (int)count;
+fail:
+    closedir(dir);
+    while (count) free(items[--count]);
+    free(items);
+    errno = error;
+    return -1;
+}

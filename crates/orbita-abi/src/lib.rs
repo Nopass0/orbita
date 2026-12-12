@@ -337,6 +337,8 @@ pub mod nr {
     /// PS/2 controller and copies pending ASCII bytes (Enter is `\n`,
     /// backspace is 0x08). Returns the count (zero when no key is pending).
     pub const STDIN_READ: u64 = 69;
+    /// Same arguments and result as SOCKET_UDP_RECV, preserving the datagram.
+    pub const SOCKET_UDP_PEEK: u64 = 70;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

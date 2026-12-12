@@ -1482,7 +1482,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (-(AbiStatus::IoError as i64)) as u64
             }
         }
-        op::SOCKET_UDP_RECV => {
+        op::SOCKET_UDP_RECV | op::SOCKET_UDP_PEEK => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
@@ -1498,7 +1498,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             } else {
                 unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
             };
-            match stack.udp_recv(req.a1 as usize, buffer) {
+            let packet = if nr == op::SOCKET_UDP_PEEK {
+                stack.udp_peek(req.a1 as usize, buffer)
+            } else {
+                stack.udp_recv(req.a1 as usize, buffer)
+            };
+            match packet {
                 Some((count, source, port)) => {
                     if req.a4 != 0 {
                         let bytes = [

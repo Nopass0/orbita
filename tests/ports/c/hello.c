@@ -41,6 +41,7 @@
 #include "../threads-probe.h"
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 #include "../scanf-probe.h"
@@ -225,7 +226,7 @@ int orb_app_main(void) {
     if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
 
     static const char unistd_ok[] = "c-sdk unistd: descriptor read, seek, close and access";
-    {
+    if (orb_fd_available()) {
         const char unistd_path[] = "/home/c-sdk-unistd.bin";
         const unsigned char payload[] = {1, 2, 3, 4, 5};
         if (orb_fs_write(unistd_path, sizeof unistd_path - 1, payload, sizeof payload) != ORB_FS_OK) return 132;
@@ -238,6 +239,28 @@ int orb_app_main(void) {
         if (close(descriptor) != 0 || close(descriptor) != -1) return 137;
         if (access(unistd_path, F_OK) != 0 || access("/home/missing-unistd", F_OK) != -1) return 138;
         if (getpid() != 1 || isatty(0) != 0 || sleep(0) != 0) return 139;
+        struct stat st;
+        const char *dest = "/home/c-sdk-renamed.bin";
+        if (rename(unistd_path, dest) || chmod(dest, 0600) || stat(dest, &st)
+            || !S_ISREG(st.st_mode) || (st.st_mode & 0777) != 0600 || st.st_size != 5
+            || remove(dest) || stat(dest, &st) != -1 || errno != ENOENT) return 147;
+        if (setenv("ORB_TEST", "first", 1) || setenv("ORB_TEST", "second", 0)
+            || !getenv("ORB_TEST") || strcmp(getenv("ORB_TEST"), "first")
+            || unsetenv("ORB_TEST") || getenv("ORB_TEST")) return 148;
+        struct dirent **names;
+        int n = scandir("/", &names, NULL, alphasort);
+        if (n <= 0) return 149;
+        for (int i = 1; i < n; ++i)
+            if (strcmp(names[i-1]->d_name, names[i]->d_name) > 0) return 150;
+        while (n) free(names[--n]);
+        free(names);
+        wchar_t wide[4], *copy = wcsdup(L"abc");
+        if (!copy || wcsnlen(copy, 2) != 2 || wcpcpy(wide, copy) != wide + 3
+            || wcscmp(wide, copy) || wcpncpy(wide, L"x", 4) != wide + 1
+            || wide[1] || wide[2] || wide[3]) return 151;
+        free(copy);
+        static const char adapters[] = "c-sdk: stat, rename, environment, scandir and wide copies";
+        if (orb_stdout_ascii(adapters, sizeof adapters - 1)) return 152;
         if (orb_stdout_ascii(unistd_ok, sizeof unistd_ok - 1) != 0) return 140;
     }
 

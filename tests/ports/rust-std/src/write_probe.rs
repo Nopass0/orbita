@@ -13,9 +13,11 @@ pub fn verify() -> io::Result<()> {
     writer.flush()?;
     assert!(writer.seek(SeekFrom::Start(0)).is_err());
     assert!(writer.read(&mut [0]).is_err());
-    assert!(writer.try_clone().is_err());
-    writer.write_all(b"!")?;
+    let mut alias = writer.try_clone()?;
+    assert_eq!(alias.stream_position()?, 4);
     drop(writer);
+    alias.write_all(b"!")?;
+    drop(alias);
     assert_eq!(fs::read(PATH)?, b"a\0\xffb!");
 
     fs::write(PATH, OLD)?;

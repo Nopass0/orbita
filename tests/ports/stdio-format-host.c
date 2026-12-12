@@ -104,9 +104,16 @@ int main(void) {
     }
     char buf[5];
     int sentinel = 92;
-    assert(orb_test_snprintf(buf, sizeof buf, "pre%n", &sentinel) == -1 &&
-           sentinel == 92 && !buf[0] && orb_error == ENOTSUP);
-    assert(orb_test_snprintf(buf, sizeof buf, "%p", (void *)0) == -1 && orb_error == ENOTSUP);
+    assert(orb_test_snprintf(buf, sizeof buf, "prefix%n", &sentinel) == 6 &&
+           sentinel == 6 && !strcmp(buf, "pref"));
+    assert(orb_test_snprintf(buf, sizeof buf, "%p", (void *)0) == 3 && !strcmp(buf, "0x0"));
+    signed char tiny = 7;
+    assert(orb_test_snprintf(NULL, 0, "%128d%hhn", 0, &tiny) == -1 &&
+           tiny == 7 && orb_error == ERANGE);
+    short h; long l; long long ll; intmax_t j; ptrdiff_t t, z;
+    assert(orb_test_snprintf(NULL, 0, "x%hhn%hn%ln%lln%jn%tn%zn",
+                             &tiny, &h, &l, &ll, &j, &t, &z) == 1);
+    assert(tiny == 1 && h == 1 && l == 1 && ll == 1 && j == 1 && t == 1 && z == 1);
     assert(orb_test_snprintf(buf, sizeof buf, "bad%") == -1 && orb_error == EINVAL);
     assert(orb_test_snprintf(buf, sizeof buf, "%2147483648d", 0) == -1 && orb_error == ERANGE);
     assert(orb_test_snprintf(buf, sizeof buf, "%*d", INT_MIN, 1) == -1 && orb_error == ERANGE);

@@ -292,7 +292,7 @@ new file mode 100644
 index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,362 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -404,8 +404,10 @@ index 0000000..8a985fb
 +    pub fn nofollow(&mut self,v:bool) { self.nofollow=v; }
 +}
 +#[derive(Debug)]
-+pub struct File { token: u64, writable: bool, path: PathBuf }
-+impl Drop for File { fn drop(&mut self) { unsafe { orb_fd_close(self.token); } } }
++struct Descriptor(u64);
++impl Drop for Descriptor { fn drop(&mut self) { unsafe { orb_fd_close(self.0); } } }
++#[derive(Debug, Clone)]
++pub struct File { token: crate::sync::Arc<Descriptor>, writable: bool, path: PathBuf }
 +impl File {
 +    pub fn open(path:&Path, opts:&OpenOptions) -> io::Result<Self> {
 +        let name = encoded(path)?;
@@ -423,11 +425,11 @@ index 0000000..8a985fb
 +            _ => return unsupported(),
 +        };
 +        if token <= 0 { Err(status(-token)) } else {
-+            Ok(Self { token: token as u64, writable: opts.write || opts.append, path: path.to_owned() })
++            Ok(Self { token: crate::sync::Arc::new(Descriptor(token as u64)), writable: opts.write || opts.append, path: path.to_owned() })
 +        }
 +    }
 +    pub fn read(&self, buf:&mut [u8]) -> io::Result<usize> {
-+        let n = unsafe { orb_fd_read(self.token, buf.as_mut_ptr(), buf.len().min(65536)) };
++        let n = unsafe { orb_fd_read(self.token.0, buf.as_mut_ptr(), buf.len().min(65536)) };
 +        if n < 0 { Err(status(-n)) } else { Ok(n as usize) }
 +    }
 +    pub fn read_vectored(&self, bufs:&mut [IoSliceMut<'_>]) -> io::Result<usize> {
@@ -439,7 +441,7 @@ index 0000000..8a985fb
 +    }
 +    pub fn truncate(&self, _size: u64) -> io::Result<()> { unsupported() }
 +    pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
-+        let n = unsafe { orb_std_fd_write(self.token, buf.as_ptr(), buf.len().min(65536)) };
++        let n = unsafe { orb_std_fd_write(self.token.0, buf.as_ptr(), buf.len().min(65536)) };
 +        if n < 0 { Err(status(-n)) } else { Ok(n as usize) }
 +    }
 +    pub fn size(&self) -> Option<io::Result<u64>> { Some(stat(&self.path).map(|attr| attr.size())) }
@@ -473,17 +475,17 @@ index 0000000..8a985fb
 +            SeekFrom::Current(d) => (d, 1),
 +            SeekFrom::End(d) => (d, 2),
 +        };
-+        let result = unsafe { orb_std_seek(self.token, offset, origin) };
++        let result = unsafe { orb_std_seek(self.token.0, offset, origin) };
 +        if result < 0 { Err(status(-result)) } else { Ok(result as u64) }
 +    }
 +    pub fn tell(&self) -> io::Result<u64> {
 +        if !self.writable {
 +            return self.seek(SeekFrom::Current(0));
 +        }
-+        let result = unsafe { orb_fd_write_position(self.token) };
++        let result = unsafe { orb_fd_write_position(self.token.0) };
 +        if result < 0 { Err(status(-result)) } else { Ok(result as u64) }
 +    }
-+    pub fn duplicate(&self) -> io::Result<File> { unsupported() }
++    pub fn duplicate(&self) -> io::Result<File> { Ok(self.clone()) }
 +    pub fn set_permissions(&self, perm: FilePermissions) -> io::Result<()> {
 +        set_perm(&self.path, perm)
 +    }
@@ -718,9 +720,8 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,549 @@
-+// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
-+// receive, state and close, so listener and UDP operations stay unsupported.
+@@ -0,0 +1,558 @@
++// IPv4 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::cell::Cell;
 +use crate::fmt;
 +use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
@@ -743,13 +744,16 @@ index 0000000..898791b
 +    ))
 +}
 +
-+pub struct UdpSocket {
++// Clones share one queue, one set of options and one final close.
++pub struct UdpSocket(crate::sync::Arc<UdpEndpoint>);
++
++struct UdpEndpoint {
 +    token: u64,
 +    local: SocketAddr,
-+    peer: Cell<Option<SocketAddr>>,
-+    read_timeout: Cell<Option<Duration>>,
-+    write_timeout: Cell<Option<Duration>>,
-+    nonblocking: Cell<bool>,
++    peer: crate::sync::Mutex<Option<SocketAddr>>,
++    read_timeout: crate::sync::Mutex<Option<Duration>>,
++    write_timeout: crate::sync::Mutex<Option<Duration>>,
++    nonblocking: crate::sync::Mutex<bool>,
 +}
 +
 +impl UdpSocket {
@@ -763,40 +767,44 @@ index 0000000..898791b
 +        if token < 0 {
 +            return Err(status(token));
 +        }
-+        Ok(UdpSocket {
++        Ok(UdpSocket(crate::sync::Arc::new(UdpEndpoint {
 +            token: token as u64,
 +            local: address,
-+            peer: Cell::new(None),
-+            read_timeout: Cell::new(None),
-+            write_timeout: Cell::new(None),
-+            nonblocking: Cell::new(false),
-+        })
++            peer: crate::sync::Mutex::new(None),
++            read_timeout: crate::sync::Mutex::new(None),
++            write_timeout: crate::sync::Mutex::new(None),
++            nonblocking: crate::sync::Mutex::new(false),
++        })))
 +    }
 +
 +    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-+        self.peer
-+            .get()
++        (*self.0.peer.lock().unwrap())
 +            .ok_or_else(|| io::const_error!(io::ErrorKind::NotConnected, "not connected"))
 +    }
 +
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
-+        Ok(self.local)
++        Ok(self.0.local)
 +    }
 +
 +    pub fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-+        let deadline = poll_deadline(self.read_timeout.get());
++        self.receive(buffer, false)
++    }
++
++    fn receive(&self, buffer: &mut [u8], peek: bool) -> io::Result<(usize, SocketAddr)> {
++        let read = if peek { orb_socket_udp_peek } else { orb_socket_udp_recv };
++        let deadline = poll_deadline(*self.0.read_timeout.lock().unwrap());
 +        let mut spins = 0u64;
 +        loop {
 +            let mut source = [0u8; 6];
 +            let count = unsafe {
-+                orb_socket_udp_recv(self.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++                read(self.0.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
 +            };
 +            if count == -1 {
 +                // Nothing queued yet; the kernel progresses the stack here.
-+                if self.nonblocking.get() {
++                if *self.0.nonblocking.lock().unwrap() {
 +                    return Err(io::ErrorKind::WouldBlock.into());
 +                }
-+                if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
++                if (*self.0.read_timeout.lock().unwrap()).is_some() && !poll_again(deadline, &mut spins) {
 +                    return Err(io::ErrorKind::WouldBlock.into());
 +                }
 +                core::hint::spin_loop();
@@ -809,73 +817,73 @@ index 0000000..898791b
 +        }
 +    }
 +
-+    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-+        unsupported()
++    pub fn peek_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        self.receive(buffer, true)
 +    }
 +
 +    pub fn send_to(&self, buffer: &[u8], address: &SocketAddr) -> io::Result<usize> {
 +        let destination = encode_address(*address)?;
 +        let count = unsafe {
-+            orb_socket_udp_send(self.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
++            orb_socket_udp_send(self.0.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
 +        };
 +        if count < 0 { Err(status(count)) } else { Ok(count as usize) }
 +    }
 +
 +    pub fn duplicate(&self) -> io::Result<UdpSocket> {
-+        unsupported()
++        Ok(Self(self.0.clone()))
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-+        self.read_timeout.set(timeout);
++        *self.0.read_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
 +    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-+        self.write_timeout.set(timeout);
++        *self.0.write_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
-+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.read_timeout.get()) }
-+    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.write_timeout.get()) }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { Ok(*self.0.read_timeout.lock().unwrap()) }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(*self.0.write_timeout.lock().unwrap()) }
 +    pub fn set_broadcast(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn broadcast(&self) -> io::Result<bool> { unsupported() }
 +    pub fn set_multicast_loop_v4(&self, enabled: bool) -> io::Result<()> {
-+        let code = unsafe { orb_socket_set_multicast_loop(self.token, enabled as u32) };
++        let code = unsafe { orb_socket_set_multicast_loop(self.0.token, enabled as u32) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn multicast_loop_v4(&self) -> io::Result<bool> {
-+        let value = unsafe { orb_socket_get_multicast_loop(self.token) };
++        let value = unsafe { orb_socket_get_multicast_loop(self.0.token) };
 +        if value < 0 { Err(status(value)) } else { Ok(value == 1) }
 +    }
 +    /// The stack has one TTL per socket; multicast shares it.
 +    pub fn set_multicast_ttl_v4(&self, ttl: u32) -> io::Result<()> {
-+        let code = unsafe { orb_socket_udp_set_ttl(self.token, ttl) };
++        let code = unsafe { orb_socket_udp_set_ttl(self.0.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn multicast_ttl_v4(&self) -> io::Result<u32> {
-+        let value = unsafe { orb_socket_udp_get_ttl(self.token) };
++        let value = unsafe { orb_socket_udp_get_ttl(self.0.token) };
 +        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
 +    }
 +    pub fn set_multicast_loop_v6(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn multicast_loop_v6(&self) -> io::Result<bool> { unsupported() }
 +    pub fn join_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
 +        let code = unsafe {
-+            orb_socket_join_multicast(self.token, u32::from(*group), u32::from(*interface))
++            orb_socket_join_multicast(self.0.token, u32::from(*group), u32::from(*interface))
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
 +    pub fn leave_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
 +        let code = unsafe {
-+            orb_socket_leave_multicast(self.token, u32::from(*group), u32::from(*interface))
++            orb_socket_leave_multicast(self.0.token, u32::from(*group), u32::from(*interface))
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
 +    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-+        let code = unsafe { orb_socket_udp_set_ttl(self.token, ttl) };
++        let code = unsafe { orb_socket_udp_set_ttl(self.0.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn ttl(&self) -> io::Result<u32> {
-+        let value = unsafe { orb_socket_udp_get_ttl(self.token) };
++        let value = unsafe { orb_socket_udp_get_ttl(self.0.token) };
 +        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
 +    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
@@ -884,13 +892,15 @@ index 0000000..898791b
 +    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
 +    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-+        self.nonblocking.set(nonblocking);
++        *self.0.nonblocking.lock().unwrap() = nonblocking;
 +        Ok(())
 +    }
 +    pub fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
 +        self.recv_from(buffer).map(|(count, _)| count)
 +    }
-+    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> { unsupported() }
++    pub fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        self.peek_from(buffer).map(|(count, _)| count)
++    }
 +    pub fn send(&self, buffer: &[u8]) -> io::Result<usize> {
 +        let peer = self.peer_addr()?;
 +        self.send_to(buffer, &peer)
@@ -905,13 +915,13 @@ index 0000000..898791b
 +            }
 +        }
 +        match connected {
-+            Some(address) => { self.peer.set(Some(address)); Ok(()) }
++            Some(address) => { *self.0.peer.lock().unwrap() = Some(address); Ok(()) }
 +            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
 +        }
 +    }
 +}
 +
-+impl Drop for UdpSocket {
++impl Drop for UdpEndpoint {
 +    fn drop(&mut self) {
 +        unsafe { orb_socket_udp_close(self.token) };
 +    }
@@ -919,7 +929,7 @@ index 0000000..898791b
 +
 +impl fmt::Debug for UdpSocket {
 +    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-+        f.debug_struct("UdpSocket").field("local", &self.local).finish()
++        f.debug_struct("UdpSocket").field("local", &self.0.local).finish()
 +    }
 +}
 +
@@ -934,6 +944,7 @@ index 0000000..898791b
 +    fn orb_socket_peer(token: u64, address: *mut u8, capacity: usize) -> i64;
 +    fn orb_socket_udp_bind(address: u32, port: u16) -> i64;
 +    fn orb_socket_udp_send(token: u64, data: *const u8, length: usize, destination: *const u8) -> i64;
++    fn orb_socket_udp_peek(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;

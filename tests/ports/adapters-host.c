@@ -1,0 +1,71 @@
+#include <assert.h>
+#include <errno.h>
+#include <orbita.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#define mbstate_t orb_test_mbstate_t
+#include <wchar.h>
+
+static int slot;
+int *orb_errno_location(void) { return &slot; }
+
+uint64_t orb_start_section(unsigned section, char *out, size_t cap) {
+    static const char env[] = "KEY=initial\0NEXT=2";
+    assert(section == 1);
+    if (out) { assert(cap == sizeof env); memcpy(out, env, cap); }
+    return sizeof env;
+}
+
+void *reallocarray(void *ptr, size_t n, size_t size) {
+    assert(!size || n <= SIZE_MAX / size);
+    return realloc(ptr, n * size);
+}
+
+static struct orb_stat metadata = { 9, 0, 0644 };
+int64_t orb_std_stat(const void *p, size_t len, struct orb_stat *out) {
+    assert(p && len == 1);
+    *out = metadata;
+    return 0;
+}
+int64_t orb_std_chmod(const void *p, size_t len, uint32_t mode) {
+    assert(p && len == 1 && mode == 0600);
+    return -ORB_FS_UNSUPPORTED;
+}
+int orb_std_delete(const void *p, size_t len) {
+    assert(p && len == 1);
+    return ORB_FS_NOT_FOUND;
+}
+int64_t orb_std_rename(const void *p, size_t n, const void *q, size_t m) {
+    assert(p && n == 1 && q && m == 2);
+    return -ORB_FS_BUSY;
+}
+
+int main(void) {
+    assert(!strcmp(getenv("KEY"), "initial"));
+    assert(!setenv("KEY", "x", 0) && !strcmp(getenv("KEY"), "initial"));
+    assert(!setenv("KEY", getenv("KEY") + 1, 1) && !strcmp(getenv("KEY"), "nitial"));
+    assert(!unsetenv("KEY") && !unsetenv("KEY") && !getenv("KEY"));
+    assert(!strcmp(getenv("NEXT"), "2"));
+    assert(!setenv("NEW", "", 1) && !*getenv("NEW"));
+    assert(setenv("", "val", 0) == -1 && errno == EINVAL);
+    assert(unsetenv("K=") == -1 && errno == EINVAL);
+    struct stat st;
+    assert(!stat("a", &st) && S_ISREG(st.st_mode) && st.st_size == 9);
+    metadata.kind = 1;
+    assert(!stat("b", &st) && S_ISDIR(st.st_mode));
+    metadata.size = UINT64_MAX;
+    assert(stat("c", &st) == -1 && errno == EOVERFLOW && st.st_size == 9);
+    assert(chmod("f", S_IFREG | 0600) == -1 && errno == ENOTSUP);
+    assert(remove("a") == -1 && errno == ENOENT);
+    assert(rename("a", "bc") == -1 && errno == EBUSY);
+    wchar_t buf[4] = {1,2,3,4};
+    assert(wcpncpy(buf, L"abcd", 3) == buf + 3 && buf[3] == 4);
+    assert(wcsnlen(buf, 3) == 3 && wcpncpy(buf, L"a", 3) == buf + 1);
+    assert(!buf[1] && !buf[2] && buf[3] == 4);
+    wchar_t *copy = wcsdup(buf);
+    assert(copy && wcpcpy(buf, copy) == buf + 1 && copy[0] == L'a');
+    free(copy);
+    return 0;
+}
