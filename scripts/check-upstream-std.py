@@ -38,6 +38,7 @@ def verify(log):
         "upstream std: DNS name resolution passed",
         "upstream std: DNS via lookup_host",
         "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
+        "upstream std: collections, channels, sync and formatting conformance passed",
         "upstream std: SystemTime from RTC and Instant passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",

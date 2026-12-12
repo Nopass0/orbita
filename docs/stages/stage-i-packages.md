@@ -623,3 +623,8 @@ Unicode, выбор локали и остальные функции POSIX не
 - Новые `unistd.h`/`unistd.c`: `read`/`write`/`close`/`lseek` над дескрипторными токенами ABI, `access` (только существование), `getpid`, `isatty`, `_exit`, `sleep`.
 - Добавлен `EBUSY` в `errno.h`/`strerror`.
 - Тесты: `scripts/check-c-sdk-unistd.sh` с моделью дескрипторов проверяет успешные вызовы, каждый статус ошибки, сохранение `errno` и `NULL`-аргументы; гостевая C11-фикстура читает/позиционирует/закрывает реальный дескриптор и проверяет `access`/`getpid`/`isatty`/`sleep`. C-смоук завершился ring 3 с кодом 23.
+## 2026-12-12 - расширенное подмножество тестов std
+
+- Новая гостевая проба `conformance_probe`: `mpsc::channel` между потоками, `sync_channel` (blocking/try), `OnceLock`, `LazyLock`, `Barrier` на два потока, `Arc`/`Weak`, `BTreeMap`/`HashMap`/`VecDeque`, `fmt::Write`, `Path`, `ffi` OsStr/OsString, биты `f64`, `from_str_radix`, checked-арифметика, `NonZero`, `Mutex::try_lock`, `RwLock` и `Condvar::wait_timeout`.
+- Отравление `Mutex` не тестируется: на Orbita паника = abort, поэтому проверяется конкуренция через `try_lock` вместо восстановления после паники.
+- `Upstream std passed in Orbita ring 3`; маркер `collections, channels, sync and formatting conformance passed` добавлен в проверочный сценарий.

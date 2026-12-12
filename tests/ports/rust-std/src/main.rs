@@ -1,5 +1,6 @@
 mod buffered_probe;
 mod bytes_probe;
+mod conformance_probe;
 mod copy_probe;
 mod dir_probe;
 mod env_probe;
@@ -70,6 +71,7 @@ fn main() -> io::Result<()> {
     input_probe::verify();
     net_probe::verify();
     process_probe::verify();
+    conformance_probe::verify();
     time_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
