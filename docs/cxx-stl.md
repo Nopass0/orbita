@@ -27,6 +27,9 @@
 | `<tuple>` | `tuple`, `make_tuple`, `tie`, `forward_as_tuple`, `get<I>`, `get<T>`, `tuple_size`, `tuple_element` |
 | `<ratio>` | `ratio`, `ratio_add/subtract/multiply/divide`, `ratio_equal/not_equal/less`, SI-префиксы |
 | `<chrono>` | `duration`, `duration_cast`, `time_point`, `steady_clock`, `system_clock`, `high_resolution_clock`, `nanoseconds`…`hours` |
+| `<iostream>`, `<ostream>`, `<istream>` | `cout`/`cerr`/`cin`, `operator<<` для целых/строк/`double`, `operator>>` для целых/строк/символов, `getline`, `endl`, `hex`/`dec`/`oct` |
+| `<sstream>` | `ostringstream`, `istringstream`, `stringstream` с `str()` |
+| `<iomanip>` | `setw`, `setfill`, `setprecision` |
 | `<algorithm>` | `min`/`max`, `find`, `find_if`, `count`, `count_if`, `copy`, `copy_n`, `fill`, `equal`, `for_each`, `reverse`, `sort`, `min_element`, `max_element`, `lower_bound`, `binary_search` |
 | `<cstddef>`, `<cstdint>` | стандартные целочисленные типы и `std::size_t` |
 
@@ -45,9 +48,11 @@ flowchart LR
   `unordered_map::at` и выход за границы вызывают `abort()`, а не
   `std::out_of_range`; переполнение `new` завершает процесс через
   `abort()`, если не запрошена `nothrow`-форма.
-- Нет потоков, локалей, `iostream`/`fstream`, `unordered_set`,
-  `shared_mutex` и полного набора алгоритмов. Строки работают с `char`,
-  не с `std::wstring`. `function` требует копируемый callable.
+- Нет потоков, локалей, `fstream`, `unordered_set`, `shared_mutex` и
+  полного набора алгоритмов. Строки работают с `char`, не с
+  `std::wstring`. `function` требует копируемый callable. `iostream`
+  поддерживает базовые целые, строки, `double` и манипуляторы; ширины
+  полей для чтения и локализованных чисел нет.
 - `chrono` использует монотонные миллисекунды TSC для `steady_clock` и
   секунды RTC для `system_clock`; `sleep_for`/`sleep_until` и календарные
   зоны не входят.
@@ -74,7 +79,8 @@ flowchart LR
 `tests/ports/cxx-stl-probe.h` входит в гостевую C++-фикстуру и проверяет
 вектор (рост, перемещение, копирование, сортировку), строку, `array`,
 `unique_ptr`, `shared_ptr`/`weak_ptr`, `optional`, `variant`, `map`,
-`unordered_map`, `tuple`, `function`, `chrono`, `pair` и type traits. `tests/ports/cxx-stl-host.cc`
+`unordered_map`, `tuple`, `function`, `chrono`, `iostream`/`sstream`,
+`pair` и type traits. `tests/ports/cxx-stl-host.cc`
 запускает тот же probe на хосте с `scripts/check-cxx-stl.sh`.
 
 Гостевой пакет `cpp-hello` собран `pack-all --cpp-smoke` и запущен в QEMU
@@ -82,6 +88,7 @@ flowchart LR
 
 ```text
 pkg delivery staged 5 bundle(s) from esp
+[app] cpp-sdk iostream: ostream and stringstream
 [app] cpp-sdk stl: vector, string, array, algorithms, memory and traits
 autorun cpp-hello exit=27
 autorun3 cpp-hello exit=27 ring3

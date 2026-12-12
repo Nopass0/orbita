@@ -1,0 +1,51 @@
+#ifndef ORBITA_CXX_IOSTREAM
+#define ORBITA_CXX_IOSTREAM
+
+#include <istream>
+#include <ostream>
+#include <stddef.h>
+#include <stdint.h>
+
+extern "C" {
+int64_t orb_console_write(const void *bytes, size_t length);
+int64_t orb_stderr_write(const void *bytes, size_t length);
+int64_t orb_stdin_read(void *buffer, size_t capacity);
+}
+
+namespace std {
+
+class console_ostream : public ostream {
+public:
+    explicit console_ostream(bool error = false) : error_(error) {}
+
+protected:
+    void emit(const char *data, size_t length) override {
+        if (error_) orb_stderr_write(data, length);
+        else orb_console_write(data, length);
+    }
+
+private:
+    bool error_;
+};
+
+class console_istream : public istream {
+protected:
+    int underflow() override {
+        unsigned char byte = 0;
+        for (;;) {
+            const int64_t count = orb_stdin_read(&byte, 1);
+            if (count == 1) return byte;
+            if (count < 0) return -1;
+            __asm__ volatile("pause");
+        }
+    }
+};
+
+inline console_ostream cout;
+inline console_ostream clog(true);
+inline console_ostream cerr(true);
+inline console_istream cin;
+
+} // namespace std
+
+#endif

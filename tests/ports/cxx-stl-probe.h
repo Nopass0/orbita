@@ -6,9 +6,12 @@
 #include <chrono>
 #include <functional>
 #include <initializer_list>
+#include <iomanip>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -182,6 +185,32 @@ static int cxx_stl_probe(void) {
     if (steady_end.time_since_epoch().count()
         != steady_start.time_since_epoch().count() + 250) return 36;
     if (system_clock::now().time_since_epoch().count() <= 0) return 36;
+
+    std::ostringstream output;
+    output << "n=" << 42 << ' ' << std::hex << 255 << std::dec << " tail";
+    if (output.str() != "n=42 ff tail") return 37;
+    std::ostringstream padded;
+    padded << std::setw(5) << std::setfill('0') << 42;
+    if (padded.str() != "00042") return 37;
+    std::ostringstream real;
+    real << std::fixed << std::setprecision(2) << 1.5;
+    if (real.str() != "1.50") return 37;
+    std::istringstream input("12 word");
+    int parsed_number = 0;
+    std::string word;
+    input >> parsed_number >> word;
+    if (parsed_number != 12 || word != "word") return 38;
+    std::stringstream combined;
+    combined << "abc 7";
+    std::string text_value;
+    int int_value = 0;
+    combined >> text_value >> int_value;
+    if (text_value != "abc" || int_value != 7) return 38;
+    std::istringstream lines("first\nsecond");
+    std::string line;
+    std::getline(lines, line);
+    if (line != "first") return 38;
+    std::cout << "cpp-sdk iostream: ostream and stringstream\n";
     return 0;
 }
 

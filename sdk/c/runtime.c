@@ -175,8 +175,19 @@ extern void orb_c_drain_exit_handlers(void);
 
 /* Load entry point named by ORBEXEC. In Ring 3 EXIT does not return.
  * In the trusted legacy fixture it records the code before returning. */
+extern void (*__init_array_start[])(void) __attribute__((weak));
+extern void (*__init_array_end[])(void) __attribute__((weak));
+
+static void orb_run_cpp_initializers(void) {
+    if (__init_array_start == NULL) return;
+    for (void (**entry)(void) = __init_array_start; entry < __init_array_end; ++entry) {
+        if (*entry != NULL) (*entry)();
+    }
+}
+
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
+    orb_run_cpp_initializers();
     int code = orb_app_main();
 #ifdef ORBITA_C_START_ATEXIT
     orb_c_drain_exit_handlers();

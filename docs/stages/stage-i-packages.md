@@ -738,13 +738,13 @@ Unicode, выбор локали и остальные функции POSIX не
   `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
   `<unordered_map>`, `<tuple>`, `<functional>` (включая `function`),
-  `<chrono>`, `<ratio>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
-  заменяемые `operator new`/`delete` вынесены в
+  `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`, `<iomanip>`,
+  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
 - Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
-  `iostream`, `unordered_set`; `function` требует копируемый callable,
-  `map` — сортированный
+  `fstream`, `unordered_set`; `iostream` — базовые целые/строки/`double`,
+  `function` требует копируемый callable, `map` — сортированный
   вектор (итераторы инвалидируются вставкой), `unordered_map` не
   копируется, `sort` — вставками, `at` вызывает `abort`.
 - ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,

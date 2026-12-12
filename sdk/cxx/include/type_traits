@@ -81,6 +81,17 @@ template <class Type>
 struct is_reference<Type &&> : true_type {};
 
 template <class Type>
+struct is_signed {
+    static constexpr bool value = __is_signed(Type);
+    typedef integral_constant<value> type;
+};
+template <class Type>
+struct is_unsigned {
+    static constexpr bool value = __is_unsigned(Type);
+    typedef integral_constant<value> type;
+};
+
+template <class Type>
 struct is_integral {
     static constexpr bool value = false;
     typedef integral_constant<false> type;

@@ -6,6 +6,19 @@
 
 extern "C" uint64_t orb_std_millis(void) { return 1234; }
 extern "C" uint64_t orb_std_unix_time(void) { return 1700000000; }
+extern "C" int64_t orb_console_write(const void *bytes, size_t length) {
+    (void)bytes;
+    return (int64_t)length;
+}
+extern "C" int64_t orb_stderr_write(const void *bytes, size_t length) {
+    (void)bytes;
+    return (int64_t)length;
+}
+extern "C" int64_t orb_stdin_read(void *buffer, size_t capacity) {
+    (void)buffer;
+    (void)capacity;
+    return -1;
+}
 
 int main() {
     /* The exit code is the first failing probe group, zero on success. */
