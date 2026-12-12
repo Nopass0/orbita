@@ -27,6 +27,7 @@ def verify(log):
         "upstream std: native x87 math bindings and extended functions passed",
         "upstream std: env overrides and process cwd passed",
         "upstream std: argv and environment from PROCESS_START passed",
+        "upstream std: console input",
         "upstream std: TcpStream connect, write, read and shutdown passed",
         "upstream std: TcpListener bind, accept and loopback exchange passed",
         "upstream std: UdpSocket bind, send_to, recv_from and connect passed",

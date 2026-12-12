@@ -3,6 +3,7 @@ mod bytes_probe;
 mod copy_probe;
 mod dir_probe;
 mod env_probe;
+mod input_probe;
 mod math_probe;
 mod net_probe;
 mod process_probe;
@@ -66,6 +67,7 @@ fn main() -> io::Result<()> {
     sync_probe::verify();
     math_probe::verify();
     env_probe::verify();
+    input_probe::verify();
     net_probe::verify();
     process_probe::verify();
     time_probe::verify();
