@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -679,6 +680,35 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (all_end != all_picked.begin() + (decltype(pool.size()))pool.size())
         return 50;
     std::cout << "cpp-sdk random algorithms: shuffle and sample\n";
+
+    std::minstd_rand0 engine0(1);
+    if (engine0() != 16807u || engine0() != 282475249u) return 51;
+    std::minstd_rand engine1(1);
+    if (engine1() != 48271u || engine1() != 182605794u) return 51;
+    std::minstd_rand0 engine_copy(1);
+    engine_copy.discard(2);
+    std::minstd_rand0 engine_compare(1);
+    (void)engine_compare();
+    (void)engine_compare();
+    if (engine_copy != engine_compare) return 51;
+
+    std::uniform_int_distribution<int> dice(1, 6);
+    std::minstd_rand0 dice_engine(1234);
+    for (int i = 0; i < 200; ++i) {
+        const int value = dice(dice_engine);
+        if (value < 1 || value > 6) return 51;
+    }
+    std::minstd_rand0 first_dice(99), second_dice(99);
+    for (int i = 0; i < 20; ++i)
+        if (dice(first_dice) != dice(second_dice)) return 51;
+
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::minstd_rand0 real_engine(7);
+    for (int i = 0; i < 100; ++i) {
+        const double value = unit(real_engine);
+        if (value < 0.0 || value >= 1.0) return 51;
+    }
+    std::cout << "cpp-sdk random engines: lcg and distributions\n";
     return 0;
 }
 

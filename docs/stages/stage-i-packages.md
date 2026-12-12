@@ -1361,3 +1361,20 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: `<random>` engines/distributions, execution policy,
   comparator-перегрузки для остальных алгоритмов.
+
+## 2026-12-13 — C++ `<random>` engines и distributions
+
+- Новый `sdk/cxx/include/random`: `linear_congruential_engine`,
+  `minstd_rand0`, `minstd_rand`, `default_random_engine`,
+  `uniform_int_distribution`, `uniform_real_distribution`.
+- `uniform_int_distribution` использует rejection по диапазону
+  генератора; `uniform_real_distribution` масштабирует `[min,max]` в
+  `[a,b)`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (minstd seed values, discard,
+  determinism, dice range, unit interval); `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random engines: lcg and distributions`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: Mersenne Twister, seed_seq, distributions
+  normal/bernoulli/discrete, `random_device`, execution policy.

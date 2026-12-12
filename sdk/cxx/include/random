@@ -1,0 +1,130 @@
+#ifndef ORBITA_CXX_RANDOM
+#define ORBITA_CXX_RANDOM
+
+#include <stdint.h>
+
+namespace std {
+
+template <class UIntType, UIntType Multiplier, UIntType Increment,
+          UIntType Modulus>
+class linear_congruential_engine {
+public:
+    typedef UIntType result_type;
+    static constexpr result_type multiplier = Multiplier;
+    static constexpr result_type increment = Increment;
+    static constexpr result_type modulus = Modulus;
+
+    static constexpr result_type min() noexcept {
+        return Increment == 0 ? 1 : 0;
+    }
+    static constexpr result_type max() noexcept {
+        return Modulus - 1;
+    }
+
+    linear_congruential_engine() : state_(1) {}
+    explicit linear_congruential_engine(result_type seed_value) {
+        seed(seed_value);
+    }
+
+    void seed(result_type value = 1) {
+        state_ = (Increment == 0 && value % Modulus == 0) ? 1 : value % Modulus;
+    }
+    result_type operator()() {
+        state_ = static_cast<result_type>(
+            (static_cast<unsigned long long>(Multiplier) * state_ + Increment)
+            % Modulus);
+        return state_;
+    }
+    void discard(unsigned long long count) {
+        for (unsigned long long i = 0; i < count; ++i) (void)(*this)();
+    }
+
+    bool operator==(const linear_congruential_engine &other) const {
+        return state_ == other.state_;
+    }
+    bool operator!=(const linear_congruential_engine &other) const {
+        return !(*this == other);
+    }
+
+private:
+    result_type state_;
+};
+
+typedef linear_congruential_engine<uint32_t, 16807, 0, 2147483647>
+    minstd_rand0;
+typedef linear_congruential_engine<uint32_t, 48271, 0, 2147483647>
+    minstd_rand;
+typedef minstd_rand0 default_random_engine;
+
+template <class IntType = int>
+class uniform_int_distribution {
+public:
+    typedef IntType result_type;
+
+    uniform_int_distribution() : low_(0), high_(static_cast<IntType>(2147483647)) {}
+    explicit uniform_int_distribution(IntType low,
+                                      IntType high = static_cast<IntType>(2147483647))
+        : low_(low), high_(high) {}
+
+    result_type a() const { return low_; }
+    result_type b() const { return high_; }
+    result_type min() const { return low_; }
+    result_type max() const { return high_; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        if (low_ == high_) return low_;
+        const unsigned long long span =
+            static_cast<unsigned long long>(high_)
+            - static_cast<unsigned long long>(low_);
+        const unsigned long long buckets =
+            static_cast<unsigned long long>(generator.max())
+            - static_cast<unsigned long long>(generator.min()) + 1;
+        const unsigned long long limit = buckets - buckets % (span + 1);
+        unsigned long long value;
+        do {
+            value = static_cast<unsigned long long>(generator())
+                - static_cast<unsigned long long>(generator.min());
+        } while (value >= limit);
+        return static_cast<result_type>(
+            static_cast<unsigned long long>(low_) + value % (span + 1));
+    }
+
+private:
+    IntType low_;
+    IntType high_;
+};
+
+template <class RealType = double>
+class uniform_real_distribution {
+public:
+    typedef RealType result_type;
+
+    uniform_real_distribution() : low_(0), high_(1) {}
+    explicit uniform_real_distribution(RealType low, RealType high = 1)
+        : low_(low), high_(high) {}
+
+    result_type a() const { return low_; }
+    result_type b() const { return high_; }
+    result_type min() const { return low_; }
+    result_type max() const { return high_; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        const double unit = (static_cast<double>(generator())
+                             - static_cast<double>(generator.min())) / span;
+        return static_cast<result_type>(low_ + unit * (high_ - low_));
+    }
+
+private:
+    RealType low_;
+    RealType high_;
+};
+
+} // namespace std
+
+#endif
