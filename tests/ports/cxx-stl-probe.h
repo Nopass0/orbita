@@ -17,6 +17,7 @@
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -144,6 +145,39 @@ static int cxx_stl_probe(bool file_streams = true) {
     table.reserve(64);
     if (table.bucket_count() < 64 || table.size() != 2) return 31;
 
+    std::unordered_set<std::string> tags;
+    if (!tags.empty() || tags.size() != 0) return 41;
+    std::pair<std::unordered_set<std::string>::iterator, bool> first_tag =
+        tags.insert("alpha");
+    if (!first_tag.second || *first_tag.first != "alpha") return 41;
+    if (tags.insert("alpha").second) return 41;
+    if (!tags.insert(std::string("beta")).second) return 41;
+    if (!tags.emplace("gamma").second) return 41;
+    if (tags.size() != 3 || !tags.contains("beta") || tags.count("alpha") != 1)
+        return 41;
+    if (tags.find("gamma") == tags.end() || *tags.find("gamma") != "gamma")
+        return 41;
+    std::string::size_type tag_length = 0;
+    std::string::size_type tag_count = 0;
+    for (const auto &tag : tags) {
+        tag_length += tag.size();
+        ++tag_count;
+    }
+    if (tag_count != 3 || tag_length != 14) return 41;
+    tags.reserve(64);
+    if (tags.bucket_count() < 64 || tags.size() != 3) return 41;
+    if (tags.erase("beta") != 1 || tags.contains("beta")) return 41;
+    if (tags.erase("beta") != 0) return 41;
+    std::unordered_set<std::string> moved_tags(std::move(tags));
+    if (moved_tags.size() != 2 || !moved_tags.contains("alpha")) return 41;
+    moved_tags.clear();
+    if (!moved_tags.empty()) return 41;
+
+    std::unordered_set<int> number_set;
+    for (int value = 0; value < 20; ++value) number_set.insert(value * 3);
+    if (number_set.size() != 20 || !number_set.contains(57)
+        || number_set.contains(58)) return 41;
+
     std::shared_ptr<std::string> owner = std::make_shared<std::string>("shared");
     std::weak_ptr<std::string> observer(owner);
     if (owner.use_count() != 1 || observer.expired() || !owner) return 32;
@@ -251,6 +285,7 @@ static int cxx_stl_probe(bool file_streams = true) {
     ::remove(stream_path);
 
     std::cout << "cpp-sdk fstream: file input, output and append\n";
+    std::cout << "cpp-sdk unordered_set: insert, lookup and erase\n";
     return 0;
 }
 

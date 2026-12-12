@@ -737,14 +737,14 @@ Unicode, выбор локали и остальные функции POSIX не
 - `sdk/cxx/include`: `<new>`, `<type_traits>`, `<utility>`,
   `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
-  `<unordered_map>`, `<tuple>`, `<functional>` (включая `function`),
-  `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`, `<fstream>`,
-  `<iomanip>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
+  `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`
+  (включая `function`), `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`,
+  `<fstream>`, `<iomanip>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
   заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
-- Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
-  `unordered_set`; `iostream` — базовые целые/строки/`double`, `fstream`
+- Ограничения записаны честно: нет исключений/RTTI, потоков, локалей;
+  `iostream` — базовые целые/строки/`double`, `fstream`
   поверх C `FILE *` (`rb`/`wb`/`ab`, без `in|out` в госте), `function`
   требует копируемый callable, `map` — сортированный
   вектор (итераторы инвалидируются вставкой), `unordered_map` не
@@ -870,8 +870,21 @@ Unicode, выбор локали и остальные функции POSIX не
 - ✅ Гость C/C++ QEMU TCG: новый маркер
   `[app] cpp-sdk fstream: file input, output and append`,
   `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
-- 🔄 Остаётся: `basic_filebuf`/локали, `in|out` в госте, `unordered_set`,
-  полный набор алгоритмов.
+- 🔄 Остаётся: `basic_filebuf`/локали, `in|out` в госте, полный набор
+  алгоритмов.
+
+## 2026-12-12 — C++ unordered_set
+
+- `sdk/cxx/include/unordered_set`: цепочки по бакетам, `insert`/
+  `emplace`/`find`/`count`/`contains`/`erase`, `reserve`/`rehash`,
+  `bucket_count`, move-семантика и range-for. Итератор отдаёт
+  `const Key &`.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe проверяет дедупликацию,
+  поиск, erase, reserve и целочисленный набор.
+- ✅ Гость C/C++ QEMU TCG: новый маркер
+  `[app] cpp-sdk unordered_set: insert, lookup and erase`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: локали, полный набор алгоритмов, `basic_filebuf`.
 
 ## 2026-12-12 — poll для сокетов через отдельный fd-диапазон
 

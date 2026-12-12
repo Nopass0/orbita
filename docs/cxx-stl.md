@@ -23,6 +23,7 @@
 | `<variant>` | `variant`, `monostate`, `get<I>`, `get<T>`, `get_if`, `holds_alternative`, `visit`, `variant_size`, `variant_alternative` |
 | `<map>` | упорядоченный `map` на сортированном векторе: `insert`, `emplace`, `operator[]`, `at`, `find`, `count`, `contains`, `erase`, `lower_bound`, `upper_bound` |
 | `<unordered_map>` | `unordered_map` на цепочках: `insert`, `emplace`, `operator[]`, `at`, `find`, `count`, `contains`, `erase`, `reserve`, `rehash`, `bucket_count` |
+| `<unordered_set>` | `unordered_set` на цепочках: `insert`, `emplace`, `find`, `count`, `contains`, `erase`, `reserve`, `rehash`, `bucket_count` |
 | `<functional>` | `less`, `greater`, `equal_to`, `not_equal_to`, `hash` для целых, указателей и `std::string`, `function<R(Args...)>` с копированием/перемещением |
 | `<tuple>` | `tuple`, `make_tuple`, `tie`, `forward_as_tuple`, `get<I>`, `get<T>`, `tuple_size`, `tuple_element` |
 | `<ratio>` | `ratio`, `ratio_add/subtract/multiply/divide`, `ratio_equal/not_equal/less`, SI-префиксы |
@@ -49,8 +50,8 @@ flowchart LR
   `unordered_map::at` и выход за границы вызывают `abort()`, а не
   `std::out_of_range`; переполнение `new` завершает процесс через
   `abort()`, если не запрошена `nothrow`-форма.
-- Нет локалей, `unordered_set`, `shared_mutex` и полного набора
-  алгоритмов. Строки работают с `char`, не с `std::wstring`. `function`
+- Нет локалей, `shared_mutex` и полного набора алгоритмов. Строки
+  работают с `char`, не с `std::wstring`. `function`
   требует копируемый callable. `iostream` поддерживает базовые целые,
   строки, `double` и манипуляторы; ширины полей для чтения и
   локализованных чисел нет.
@@ -84,8 +85,9 @@ flowchart LR
 `tests/ports/cxx-stl-probe.h` входит в гостевую C++-фикстуру и проверяет
 вектор (рост, перемещение, копирование, сортировку), строку, `array`,
 `unique_ptr`, `shared_ptr`/`weak_ptr`, `optional`, `variant`, `map`,
-`unordered_map`, `tuple`, `function`, `chrono`, `iostream`/`sstream`,
-`fstream`, `pair` и type traits. `tests/ports/cxx-stl-host.cc`
+`unordered_map`, `unordered_set`, `tuple`, `function`, `chrono`,
+`iostream`/`sstream`, `fstream`, `pair` и type traits.
+`tests/ports/cxx-stl-host.cc`
 запускает тот же probe на хосте с `scripts/check-cxx-stl.sh`.
 
 Гостевой пакет `cpp-hello` собран `pack-all --cpp-smoke` и запущен в QEMU
@@ -95,6 +97,7 @@ flowchart LR
 pkg delivery staged 5 bundle(s) from esp
 [app] cpp-sdk fstream: file input, output and append
 [app] cpp-sdk iostream: ostream and stringstream
+[app] cpp-sdk unordered_set: insert, lookup and erase
 [app] cpp-sdk stl: vector, string, array, algorithms, memory and traits
 autorun cpp-hello exit=27
 autorun3 cpp-hello exit=27 ring3
