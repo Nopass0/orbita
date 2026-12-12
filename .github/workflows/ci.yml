@@ -74,6 +74,8 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-dirent.sh
       - name: Test C SDK file metadata adapters
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stat.sh
+      - name: Test C SDK rename and remove
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-path-stdio.sh
       - name: Test C11 atomics header
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-atomics.sh
       - name: Test UTF-16/32 conversions

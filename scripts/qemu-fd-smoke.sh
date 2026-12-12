@@ -99,6 +99,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk stdio: logical seek and tell with unchanged bytes",
                "[app] c-sdk stdio: saved position, rewind and same-file stream",
                "[app] c-sdk stat: exact size, types and permission metadata",
+               "[app] c-sdk stdio paths: rename and remove exact bytes",
                "autorun3 c-hello exit=23 ring3",
                "[app] cpp-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk wchar: restartable ASCII conversion",
@@ -146,6 +147,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk stdio: logical seek and tell with unchanged bytes",
                "[app] cpp-sdk stdio: saved position, rewind and same-file stream",
                "[app] cpp-sdk stat: exact size, types and permission metadata",
+               "[app] cpp-sdk stdio paths: rename and remove exact bytes",
                "autorun3 cpp-hello exit=27 ring3"):
     assert guest.count(marker) == 1, (marker, guest[-5000:])
     position = guest.index(marker, position) + len(marker)

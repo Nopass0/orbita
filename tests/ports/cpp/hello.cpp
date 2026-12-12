@@ -41,6 +41,7 @@
 #include "../setjmp-probe.h"
 #include "../strtod-probe.h"
 #include "../stat-probe.h"
+#include "../path-stdio-probe.h"
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 
@@ -310,6 +311,9 @@ extern "C" int orb_app_main(void) {
         const int stat_check = stat_probe("/home/cpp-stat-proof.bin",
             "cpp-sdk stat: exact size, types and permission metadata");
         if (stat_check != 0) return stat_check;
+        const int path_check = path_stdio_probe("/home/cpp-path-source.bin",
+            "/home/cpp-path-destination.bin", "cpp-sdk stdio paths: rename and remove exact bytes");
+        if (path_check != 0) return path_check;
     }
     constexpr char errno_ok[] = "cpp-sdk file errno: missing, short buffer and exact bytes";
     return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&

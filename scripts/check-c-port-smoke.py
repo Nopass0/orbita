@@ -67,6 +67,7 @@ GUEST_MARKERS = (
     "c-sdk file errno: missing, short buffer and exact bytes",
     "c-sdk fs stat: exact size, directory kind and errors",
     "c-sdk stat: exact size, types and permission metadata",
+    "c-sdk stdio paths: rename and remove exact bytes",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )
@@ -118,6 +119,7 @@ CPP_MARKERS = (
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
     "cpp-sdk stat: exact size, types and permission metadata",
+    "cpp-sdk stdio paths: rename and remove exact bytes",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",
 )
