@@ -21,6 +21,7 @@
 - Software/GOP: повторно использует шаг шума на прямых участках, сохраняя прежние пиксели на границах.
 
 ### Совместимость C и C++
+- C SDK: `clock_gettime(CLOCK_REALTIME)` читает те же целые секунды RTC, что `time()` и `timespec_get(TIME_UTC)`.
 - C SDK: `time()` и C11 `timespec_get(TIME_UTC)` читают RTC с секундным разрешением.
 - C SDK: `rename` и `remove` используют существующий файловый ABI.
 - C SDK: `<sys/stat.h>` возвращает тип и размер файла; `chmod` меняет метаданные прав в сеансе.

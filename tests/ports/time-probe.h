@@ -142,8 +142,12 @@ static int realtime_probe(void) {
     if (before < INT64_C(946684800) || stored != before || errno != EDOM) return 0;
     if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_nsec != 0 || errno != EDOM)
         return 0;
+    struct timespec posix = {-7, 123};
+    if (clock_gettime(CLOCK_REALTIME, &posix) != 0 || posix.tv_nsec != 0 || errno != EDOM)
+        return 0;
     const time_t after = time(NULL);
-    if (ts.tv_sec < before || ts.tv_sec > after || errno != EDOM) return 0;
+    if (ts.tv_sec < before || ts.tv_sec > after || posix.tv_sec < before ||
+        posix.tv_sec > after || errno != EDOM) return 0;
     const time_t cached = ts.tv_sec;
     return !timespec_get(&ts, -1) && errno == EINVAL && ts.tv_sec == cached && ts.tv_nsec == 0;
 }

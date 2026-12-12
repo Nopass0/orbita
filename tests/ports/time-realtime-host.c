@@ -5,9 +5,10 @@
 
 static int error_slot;
 static int64_t reading;
-static unsigned calls;
+static unsigned calls, monotonic_calls;
 int *orb_errno_location(void) { return &error_slot; }
 int64_t orb_c_unix_seconds(void) { ++calls; return reading; }
+uint64_t orb_std_millis(void) { ++monotonic_calls; return 1001; }
 
 int main(void) {
     time_t destination = -9;
@@ -31,5 +32,23 @@ int main(void) {
     out.tv_nsec = 13;
     if (time(NULL) != -1 || errno != EIO || timespec_get(&out, TIME_UTC) != 0 ||
         errno != EIO || out.tv_sec != 4 || out.tv_nsec != 13 || calls != 7) return 6;
+    if (clock_gettime(CLOCK_REALTIME, &out) != -1 || errno != EIO ||
+        out.tv_sec != 4 || out.tv_nsec != 13 || calls != 8) return 7;
+    reading = -ORB_FS_UNSUPPORTED;
+    if (clock_gettime(CLOCK_REALTIME, &out) != -1 || errno != ENOSYS ||
+        out.tv_sec != 4 || out.tv_nsec != 13 || calls != 9) return 8;
+    if (clock_gettime(CLOCK_REALTIME, NULL) != -1 || errno != EINVAL ||
+        clock_gettime(-1, &out) != -1 || errno != EINVAL ||
+        out.tv_sec != 4 || out.tv_nsec != 13 || calls != 9) return 9;
+    for (unsigned n = 0; n < 2; ++n) {
+        reading = n ? INT64_MAX : 0;
+        errno = EDOM;
+        if (clock_gettime(CLOCK_REALTIME, &out) != 0 || errno != EDOM ||
+            out.tv_sec != reading || out.tv_nsec != 0 || calls != n + 10 ||
+            monotonic_calls != 0) return 10;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &out) != 0 || errno != EDOM ||
+        out.tv_sec != 1 || out.tv_nsec != 1000000L || calls != 11 ||
+        monotonic_calls != 1) return 11;
     return 0;
 }
