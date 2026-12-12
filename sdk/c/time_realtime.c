@@ -4,6 +4,24 @@
 #include "orbita.h"
 
 extern int64_t orb_c_unix_seconds(void);
+extern int orb_c_realtime_available(void);
+
+int clock_getres(clockid_t clock, struct timespec *out) {
+    struct timespec resolution = {0, 1000000L};
+    if (clock == CLOCK_REALTIME) {
+        if (!orb_c_realtime_available()) {
+            errno = ENOSYS;
+            return -1;
+        }
+        resolution.tv_sec = 1;
+        resolution.tv_nsec = 0;
+    } else if (clock != CLOCK_MONOTONIC) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (out != NULL) *out = resolution;
+    return 0;
+}
 
 static time_t read_utc_seconds(void) {
     const int64_t seconds = orb_c_unix_seconds();

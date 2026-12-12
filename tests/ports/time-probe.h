@@ -134,6 +134,19 @@ static int calendar_c_locale_probe(void) {    const time_t stamp = 0;
         && errno == EINVAL && !strcmp(out + 1, expected);
 }
 /* Local time is UTC in the fixed C locale: no zone database is installed. */
+static int clock_resolution_probe(void) {
+    struct timespec out = {-8, 777};
+    errno = EDOM;
+    if (clock_getres(CLOCK_REALTIME, &out) != 0 || out.tv_sec != 1 ||
+        out.tv_nsec != 0 || errno != EDOM ||
+        clock_getres(CLOCK_REALTIME, NULL) != 0 || errno != EDOM) return 0;
+    if (clock_getres(CLOCK_MONOTONIC, &out) != 0 || out.tv_sec != 0 ||
+        out.tv_nsec != 1000000L || errno != EDOM ||
+        clock_getres(CLOCK_MONOTONIC, NULL) != 0 || errno != EDOM) return 0;
+    return clock_getres(-1, &out) == -1 && errno == EINVAL &&
+        out.tv_sec == 0 && out.tv_nsec == 1000000L;
+}
+
 static int realtime_probe(void) {
     time_t stored = -9;
     struct timespec ts = { -8, 777 };
