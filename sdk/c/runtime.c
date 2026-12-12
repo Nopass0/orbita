@@ -181,6 +181,18 @@ uint64_t orb_std_unix_time(void) {
     return seconds > 0 ? (uint64_t)seconds : 0;
 }
 
+/* Keep the legacy Rust adapter above unchanged; C needs a distinct error
+ * result and must not read a positive unknown-call status as epoch seconds. */
+int orb_c_realtime_available(void) {
+    const uint64_t version = UINT64_C(0x4f52425455000001);
+    return orb_call(44, version, 0, 0, 0) == version;
+}
+
+int64_t orb_c_unix_seconds(void) {
+    if (!orb_c_realtime_available()) return -ORB_FS_UNSUPPORTED;
+    return (int64_t)orb_call(44, 0, 0, 0, 0);
+}
+
 _Noreturn void orb_std_exit(int code) {
     (void)orb_call(ORB_EXIT, (uint32_t)code, 0, 0, 0);
     __builtin_trap();
@@ -247,7 +259,7 @@ int64_t orb_std_mkdir(const void *path, size_t len) {
     return -ORB_FS_UNSUPPORTED;
 }
 
-/* Rename a path, replacing an existing destination. */
+/* Rename a path to a vacant destination. */
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len) {
     if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)
@@ -366,6 +378,12 @@ int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled) {
 
 int64_t orb_socket_get_multicast_loop(uint64_t token) {
     return (int64_t)orb_call(68, token, 0, 0, 0);
+}
+
+/* Console input: drains the PS/2 controller and copies pending ASCII. */
+int64_t orb_stdin_read(void *buffer, size_t capacity) {
+    if (buffer == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(69, (uintptr_t)buffer, capacity, 0, 0);
 }
 
 /* Packed argv/environment for the current process; see PROCESS_START. */

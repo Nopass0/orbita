@@ -353,8 +353,17 @@ fn seg_distance_squared(px: f32, py: f32, s: [f32; 4]) -> f32 {
 pub fn hash_noise(x: f32, y: f32) -> f32 {
     let xi = x as i32 as u32;
     let yi = y as i32 as u32;
-    let mut h = xi.wrapping_mul(374_761_393) ^ yi.wrapping_mul(668_265_263);
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    noise_from_seeds(xi.wrapping_mul(NOISE_X_STEP), yi.wrapping_mul(NOISE_Y_STEP))
+}
+
+const NOISE_X_STEP: u32 = 374_761_393;
+const NOISE_Y_STEP: u32 = 668_265_263;
+
+/// Mix weighted integer coordinates with the common pixel-grain hash.
+#[inline]
+fn noise_from_seeds(column: u32, row: u32) -> f32 {
+    let h = column ^ row;
+    let mut h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     h ^= h >> 16;
     (h & 0xffff) as f32 / 65535.0
 }
@@ -1417,6 +1426,21 @@ fn draw_material_core(
                 *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
             }
         }
+    } else if x1 <= 1 << 23 && y1 <= 1 << 23 {
+        // In this range every nonnegative pixel centre is exact in f32.
+        // Reuse the row seed and advance the column seed modulo 2^32.
+        let first_column = (x0 as u32).wrapping_mul(NOISE_X_STEP);
+        let mut row = (y0 as u32).wrapping_mul(NOISE_Y_STEP);
+        for y in y0..y1 {
+            let mut column = first_column;
+            for dst in &mut target[y * stride + x0..y * stride + x1] {
+                let src = noise_color(noise_from_seeds(column, row), inst.params[2], 1.0);
+                column = column.wrapping_add(NOISE_X_STEP);
+                if src.a <= 0.0005 { continue; }
+                *dst = pack(src.over(unpack(*dst)));
+            }
+            row = row.wrapping_add(NOISE_Y_STEP);
+        }
     } else {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
@@ -2380,6 +2404,27 @@ mod tests {
             BackdropRows::size_row(&mut row, width);
             assert_eq!(row.len(), width);
             assert!(row.capacity() <= 4096);
+        }
+    }
+
+    #[test]
+    fn noise_row_seeds_match_original_centres_at_wraps_and_precision_boundary() {
+        for (x0, y0) in [(0, 0), (29, 273), (2047, 1079), ((1 << 23) - 31, (1 << 23) - 7)] {
+            let mut row = (y0 as u32).wrapping_mul(NOISE_Y_STEP);
+            for y in y0..y0 + 7 {
+                let mut column = (x0 as u32).wrapping_mul(NOISE_X_STEP);
+                for x in x0..x0 + 31 {
+                    let xi = (x as f32 + 0.5) as i32 as u32;
+                    let yi = (y as f32 + 0.5) as i32 as u32;
+                    let mut h = xi.wrapping_mul(374_761_393) ^ yi.wrapping_mul(668_265_263);
+                    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                    h ^= h >> 16;
+                    let expected = (h & 0xffff) as f32 / 65535.0;
+                    assert_eq!(noise_from_seeds(column, row).to_bits(), expected.to_bits());
+                    column = column.wrapping_add(NOISE_X_STEP);
+                }
+                row = row.wrapping_add(NOISE_Y_STEP);
+            }
         }
     }
 

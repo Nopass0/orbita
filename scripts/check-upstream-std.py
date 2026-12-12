@@ -27,6 +27,8 @@ def verify(log):
         "upstream std: native x87 math bindings and extended functions passed",
         "upstream std: env overrides and process cwd passed",
         "upstream std: argv and environment from PROCESS_START passed",
+        "upstream std: relative canonicalize returns an absolute path",
+        "upstream std: console input",
         "upstream std: TcpStream connect, write, read and shutdown passed",
         "upstream std: TcpListener bind, accept and loopback exchange passed",
         "upstream std: UdpSocket bind, send_to, recv_from and connect passed",
@@ -37,7 +39,9 @@ def verify(log):
         "upstream std: DNS name resolution passed",
         "upstream std: DNS via lookup_host",
         "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
+        "upstream std: collections, channels, sync and formatting conformance passed",
         "upstream std: SystemTime from RTC and Instant passed",
+        "upstream std: SHA-256 exact vectors and streaming chunks passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
