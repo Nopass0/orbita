@@ -4,13 +4,19 @@ use crate::design::{MAX_DOCUMENT, Sources};
 
 const MAGIC: &[u8; 4] = b"ODS1";
 const HEADER: usize = 10;
+const _: () = assert!(MAX_DOCUMENT <= u16::MAX as usize);
 pub(super) const MAX_SNAPSHOT: usize = HEADER + 3 * MAX_DOCUMENT;
 
 pub(super) struct Snapshot([String; 3]);
 
 impl Snapshot {
-    pub(super) fn from_sources(sources: Sources<'_>) -> Self {
-        Self([sources.html, sources.dark_css, sources.light_css].map(String::from))
+    /// Establish the same byte limit as decode before any owned copies.
+    pub(super) fn from_sources(sources: Sources<'_>) -> Option<Self> {
+        let parts = [sources.html, sources.dark_css, sources.light_css];
+        if parts.iter().any(|part| part.len() > MAX_DOCUMENT) {
+            return None;
+        }
+        Some(Self(parts.map(String::from)))
     }
 
     pub(super) fn sources(&self) -> Sources<'_> {
@@ -58,9 +64,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_snapshot_enforces_exact_byte_limit_for_every_source() {
+        let at_limit = "я".repeat(MAX_DOCUMENT / 2);
+        assert_eq!(at_limit.len(), MAX_DOCUMENT);
+        let sources = Sources {
+            html: &at_limit,
+            dark_css: &at_limit,
+            light_css: &at_limit,
+        };
+        let encoded = Snapshot::from_sources(sources).unwrap().encode();
+        assert_eq!(encoded.len(), MAX_SNAPSHOT);
+        assert_eq!(Snapshot::decode(&encoded).unwrap().parts(), [at_limit.as_str(); 3]);
+
+        let mut oversized = at_limit;
+        oversized.push('x');
+        let ordinary = Sources { html: "", dark_css: "", light_css: "" };
+        for sources in [
+            Sources { html: &oversized, ..ordinary },
+            Sources { dark_css: &oversized, ..ordinary },
+            Sources { light_css: &oversized, ..ordinary },
+        ] {
+            assert!(Snapshot::from_sources(sources).is_none());
+        }
+    }
+
+    #[test]
     fn rejects_wrong_version_utf8_size_and_trailing_data() {
         let sources = Sources { html: "Орбита", dark_css: "dark", light_css: "light" };
-        let encoded = Snapshot::from_sources(sources).encode();
+        let encoded = Snapshot::from_sources(sources).unwrap().encode();
         assert_eq!(Snapshot::decode(&encoded).unwrap().parts(), ["Орбита", "dark", "light"]);
         for n in 0..encoded.len() {
             assert!(Snapshot::decode(&encoded[..n]).is_none());

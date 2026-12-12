@@ -149,11 +149,13 @@ impl Spec {
         if html.is_none() && dark_css.is_none() && light_css.is_none() {
             return Ok(None);
         }
-        Ok(Some(Snapshot::from_sources(Sources {
+        Snapshot::from_sources(Sources {
             html: source(&html, fallback.html)?,
             dark_css: source(&dark_css, fallback.dark_css)?,
             light_css: source(&light_css, fallback.light_css)?,
-        })))
+        })
+        .map(Some)
+        .ok_or_else(|| format!("Файл оформления превышает {MAX_DOCUMENT} байт"))
     }
 }
 
@@ -659,7 +661,7 @@ mod tests {
                 .replace(r#"<button data-action="window.close"></button>"#, "")
                 .replace(r#"<button data-action="window.minimize"></button>"#, "")
                 .replace(r#"<button data-action="window.maximize"></button>"#, "");
-            let old = Snapshot::from_sources(Sources { html: &old_html, ..spec.defaults });
+            let old = Snapshot::from_sources(Sources { html: &old_html, ..spec.defaults }).unwrap();
             sys.mkdir("/etc/orbita/ui").unwrap();
             sys.write_file(spec.backup, &old.encode()).unwrap();
             let desktop = Desktop::new(sys);
@@ -699,7 +701,7 @@ mod tests {
         // Model two independently persisted files: an old valid disk copy
         // under /system and the newer complete save under /etc.
         sys.write_file(CALC_PATHS[1], CALC.dark_css.as_bytes()).unwrap();
-        let snapshot = Snapshot::from_sources(Sources { dark_css: saved, ..CALC });
+        let snapshot = Snapshot::from_sources(Sources { dark_css: saved, ..CALC }).unwrap();
         sys.write_file(CALC_SPEC.backup, &snapshot.encode()).unwrap();
 
         let mut desktop = Desktop::new(sys);
@@ -724,7 +726,7 @@ mod tests {
         let invalid_sources = Sources { dark_css: &invalid, ..FILES };
         assert!(FILES_SPEC.compile(valid_sources).is_ok());
         assert!(FILES_SPEC.compile(invalid_sources).is_err());
-        let backup = Snapshot::from_sources(invalid_sources).encode();
+        let backup = Snapshot::from_sources(invalid_sources).unwrap().encode();
         assert!(Snapshot::decode(&backup).is_some());
 
         let mut sys = DemoSystem::boxed();
@@ -750,7 +752,7 @@ mod tests {
         sys.mkdir("/system/ui/apps/calculator").unwrap();
         sys.mkdir("/etc/orbita/ui").unwrap();
         sys.write_file(CALC_PATHS[1], raw.as_bytes()).unwrap();
-        let foreign = Snapshot::from_sources(FILES).encode();
+        let foreign = Snapshot::from_sources(FILES).unwrap().encode();
         sys.write_file(CALC_SPEC.backup, &foreign).unwrap();
 
         let mut desktop = Desktop::new(sys);
