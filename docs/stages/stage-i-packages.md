@@ -1317,3 +1317,21 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Остаётся: раздельные effective/permitted/inheritable наборы,
   наследование при обычном `exec`, CAP_SETPCAP-проверки для
   не-root, полная saved-id модель.
+
+## 2026-12-13 — расширенный C++ `<algorithm>`
+
+- Добавлены `partition`/`stable_partition`/`is_partitioned`/
+  `partition_point`, `adjacent_find`, `search`/`search_n`/`find_end`,
+  `lexicographical_compare`, predicate `equal`, `merge` (default и
+  comparator), `includes`, `set_union`/`set_intersection`/`set_difference`/
+  `set_symmetric_difference`, `stable_sort` (default и comparator),
+  comparator-перегрузки `min_element`/`max_element`/`lower_bound`/
+  `upper_bound`/`binary_search`/`is_sorted*`, comparator `clamp`, `iota`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (partition, stable partition, search,
+  merge, set operations, stable sort, comparator bounds, iota);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk algorithm extended: partition, search, merge and sets`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: heap-алгоритмы, random shuffle/sample, execution policy,
+  полный набор comparator-перегрузок для остальных алгоритмов.

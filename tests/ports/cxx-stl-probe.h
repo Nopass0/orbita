@@ -531,6 +531,91 @@ static int cxx_stl_probe(bool file_streams = true) {
         != std::string("Datei nicht gefunden")) return 47;
     catalog_facet.close(catalog);
     std::cout << "cpp-sdk locale facets: money, time and messages\n";
+
+    std::vector<int> algorithm_data{5, 1, 4, 2, 3, 2};
+    auto even_end = std::partition(algorithm_data.begin(), algorithm_data.end(),
+                                   [](int value) { return value % 2 == 0; });
+    if (!std::is_partitioned(algorithm_data.begin(), algorithm_data.end(),
+                             [](int value) { return value % 2 == 0; })) return 48;
+    if (even_end != std::partition_point(algorithm_data.begin(),
+                                         algorithm_data.end(),
+                                         [](int value) { return value % 2 == 0; }))
+        return 48;
+    std::vector<int> stable_values{5, 1, 4, 2, 3, 2};
+    std::stable_partition(stable_values.begin(), stable_values.end(),
+                          [](int value) { return value % 2 == 0; });
+    if (stable_values[0] != 4 || stable_values[1] != 2
+        || stable_values[2] != 2) return 48;
+    if (std::adjacent_find(stable_values.begin(), stable_values.end())
+        == stable_values.end()) return 48;
+    const std::vector<int> search_pattern{4, 2};
+    if (std::search(stable_values.begin(), stable_values.end(),
+                    search_pattern.begin(), search_pattern.end())
+        == stable_values.end()) return 48;
+    const std::vector<int> repeats{1, 1, 1, 2, 1, 1};
+    const std::vector<int> pair_pattern{1, 1};
+    const auto three = std::search_n(repeats.begin(), repeats.end(), 3, 1);
+    if (three == repeats.end()) return 48;
+    const auto last_pair = std::find_end(repeats.begin(), repeats.end(),
+                                         pair_pattern.begin(), pair_pattern.end());
+    if (last_pair == repeats.end() || last_pair - repeats.begin() != 4)
+        return 48;
+    const std::vector<int> lex_left{1, 2, 3}, lex_right{1, 2, 4};
+    if (!std::lexicographical_compare(lex_left.begin(), lex_left.end(),
+                                      lex_right.begin(), lex_right.end()))
+        return 48;
+    if (!std::equal(lex_left.begin(), lex_left.end(), lex_left.begin(),
+                    [](int a, int b) { return a == b; })) return 48;
+
+    const std::vector<int> merge_left{1, 3, 5}, merge_right{2, 4, 6};
+    std::vector<int> merged(6);
+    std::merge(merge_left.begin(), merge_left.end(), merge_right.begin(),
+               merge_right.end(), merged.begin());
+    if (merged[0] != 1 || merged[5] != 6) return 48;
+    if (!std::includes(merged.begin(), merged.end(), merge_left.begin(),
+                       merge_left.end())) return 48;
+    std::vector<int> set_output(12);
+    auto set_end = std::set_union(merge_left.begin(), merge_left.end(),
+                                  merge_right.begin(), merge_right.end(),
+                                  set_output.begin());
+    if (set_end - set_output.begin() != 6) return 48;
+    set_end = std::set_intersection(merge_left.begin(), merge_left.end(),
+                                    merge_right.begin(), merge_right.end(),
+                                    set_output.begin());
+    if (set_end != set_output.begin()) return 48;
+    set_end = std::set_difference(merge_left.begin(), merge_left.end(),
+                                  merge_right.begin(), merge_right.end(),
+                                  set_output.begin());
+    if (set_end - set_output.begin() != 3) return 48;
+    set_end = std::set_symmetric_difference(
+        merge_left.begin(), merge_left.end(), merge_right.begin(),
+        merge_right.end(), set_output.begin());
+    if (set_end - set_output.begin() != 6) return 48;
+
+    std::vector<int> algo_sorted{3, 1, 2};
+    std::stable_sort(algo_sorted.begin(), algo_sorted.end());
+    if (algo_sorted[0] != 1 || algo_sorted[2] != 3) return 48;
+    std::stable_sort(algo_sorted.begin(), algo_sorted.end(),
+                     [](int a, int b) { return a > b; });
+    if (algo_sorted[0] != 3 || algo_sorted[2] != 1) return 48;
+    if (std::min_element(algo_sorted.begin(), algo_sorted.end(),
+                         [](int a, int b) { return a < b; })
+        != algo_sorted.begin() + 2) return 48;
+    if (std::max_element(algo_sorted.begin(), algo_sorted.end(),
+                         [](int a, int b) { return a < b; })
+        != algo_sorted.begin()) return 48;
+    if (std::lower_bound(algo_sorted.begin(), algo_sorted.end(), 2,
+                         [](int a, int b) { return a > b; })
+        != algo_sorted.begin() + 1) return 48;
+    if (!std::binary_search(algo_sorted.begin(), algo_sorted.end(), 1,
+                            [](int a, int b) { return a > b; })) return 48;
+    if (!std::is_sorted(algo_sorted.begin(), algo_sorted.end(),
+                        [](int a, int b) { return a > b; })) return 48;
+
+    std::vector<int> iota_values(5);
+    std::iota(iota_values.begin(), iota_values.end(), 7);
+    if (iota_values[0] != 7 || iota_values[4] != 11) return 48;
+    std::cout << "cpp-sdk algorithm extended: partition, search, merge and sets\n";
     return 0;
 }
 
