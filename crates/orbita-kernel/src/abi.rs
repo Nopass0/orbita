@@ -45,7 +45,13 @@ pub(crate) fn disable_nx() {
 
 /// Fixed load base for native applications — must match the orbita-build
 /// linker script (`apps` are statically linked here, identity-mapped).
-pub(crate) const APP_LOAD_BASE: u64 = 0x1000_0000;
+pub(crate) const APP_LOAD_BASE: u64 = orbita_abi::APP_BASE;
+static APP_RESERVED: AtomicBool = AtomicBool::new(false);
+
+/// Publish the UEFI reservation before any legacy or ring-3 application runs.
+pub(crate) fn set_app_region_reserved(reserved: bool) {
+    APP_RESERVED.store(reserved, Ordering::Release);
+}
 
 /// OS summary line reported through `os_info` (boot init).
 pub(crate) fn set_os_summary(summary: String) {
@@ -339,6 +345,7 @@ const PT_LOAD: u32 = 1;
 /// Errors from [`load_elf`].
 #[derive(Debug)]
 pub(crate) enum LoadError {
+    NoReservation,
     NotElf,
     UnsupportedElf,
     NoEntry,
@@ -369,6 +376,9 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
+    if !APP_RESERVED.load(Ordering::Acquire) {
+        return Err(LoadError::NoReservation);
+    }
     if image.len() < 64 || image[..4] != ELF_MAGIC {
         return Err(LoadError::NotElf);
     }
@@ -387,35 +397,44 @@ pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
     if entry == 0 {
         return Err(LoadError::NoEntry);
     }
-    // Security (stage-A portion 10): every address the loader writes or
-    // jumps to must stay inside the reserved app region, below the SDK
-    // heap base — a crafted ORBEXEC must not reach kernel memory through
-    // the loader.
-    if entry < APP_LOAD_BASE || entry >= orbita_abi::APP_IMAGE_LIMIT {
+    if phentsize < 56 || phnum == 0 {
+        return Err(LoadError::UnsupportedElf);
+    }
+    let table = image.get(phoff..).and_then(|tail| tail.get(..phnum * phentsize))
+        .ok_or(LoadError::UnsupportedElf)?;
+    let segments = table.chunks_exact(phentsize).filter(|ph| u32_at(ph, 0) == PT_LOAD);
+    let is_heap = |ph: &[u8]| orbita_abi::is_std_heap(
+        u64_at(ph, 24), u64_at(ph, 32), u64_at(ph, 40), u32_at(ph, 4),
+    );
+    let limit = if segments.clone().any(is_heap) {
+        orbita_abi::STD_HEAP_BASE
+    } else {
+        orbita_abi::APP_IMAGE_LIMIT
+    };
+    if !(APP_LOAD_BASE..limit).contains(&entry) {
         return Err(LoadError::EntryOutOfRange);
     }
 
-    for index in 0..phnum {
-        let ph = phoff + index * phentsize;
-        if ph + phentsize > image.len() {
+    // Check the whole layout before touching the previous application image.
+    for ph in segments.clone() {
+        let offset = u64_at(ph, 8);
+        let address = u64_at(ph, 24);
+        let file_size = u64_at(ph, 32);
+        let memory_size = u64_at(ph, 40);
+        if file_size > memory_size
+            || offset.checked_add(file_size).is_none_or(|end| end > image.len() as u64)
+        {
             return Err(LoadError::UnsupportedElf);
         }
-        if u32_at(image, ph) != PT_LOAD {
-            continue;
-        }
-        let p_offset = u64_at(image, ph + 8) as usize;
-        let p_paddr = u64_at(image, ph + 24);
-        let p_filesz = u64_at(image, ph + 32);
-        let p_memsz = u64_at(image, ph + 40);
-        if p_offset as u64 + p_filesz > image.len() as u64 {
-            return Err(LoadError::UnsupportedElf);
-        }
-        let Some(seg_end) = p_paddr.checked_add(p_memsz) else {
-            return Err(LoadError::SegmentOutOfRange);
-        };
-        if p_paddr < APP_LOAD_BASE || seg_end > orbita_abi::APP_IMAGE_LIMIT {
+        if !is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size) {
             return Err(LoadError::SegmentOutOfRange);
         }
+    }
+    for ph in segments {
+        let p_offset = u64_at(ph, 8) as usize;
+        let p_paddr = u64_at(ph, 24);
+        let p_filesz = u64_at(ph, 32);
+        let p_memsz = u64_at(ph, 40);
         // SAFETY: identity-mapped execution; destination addresses are
         // validated against the reserved region above.
         unsafe {
@@ -767,11 +786,10 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
 }
 
 /// The user load region (validated for every syscall argument).
-const USER_REGION: core::ops::Range<u64> = APP_LOAD_BASE..APP_LOAD_BASE + 0x10_0000;
+const USER_REGION: core::ops::Range<u64> = APP_LOAD_BASE..orbita_abi::APP_END;
 
-/// User stack top inside the region (256 KiB below the region end);
-/// `| 8` mimics the post-`call` RSP alignment a normal entry would see.
-const USER_STACK_TOP: u64 = APP_LOAD_BASE + 0x10_0000 - 0x1000 - 8;
+/// Reserve the top page and mimic the SysV post-call alignment.
+const USER_STACK_TOP: u64 = orbita_abi::APP_END - 0x1000 - 8;
 
 /// Checks the numeric range of a caller buffer before dereferencing it.
 /// In the trusted legacy path the caller owns a kernel-mapped buffer.
@@ -861,7 +879,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     match nr {
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
-                APP_LOAD_BASE..orbita_abi::APP_IMAGE_LIMIT, req.a1, req.a2, req.a3,
+                APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
             ) { 0 } else { AbiStatus::InvalidArgument as u64 }
         }
         op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {

@@ -114,12 +114,11 @@ fn main() -> Status {
 
     // Reserve the native-application load region (matches the orbita-build
     // linker base) BEFORE the heap allocation, so UEFI never hands these
-    // pages to the kernel heap or anything else. 1 MiB is plenty for v1
-    // statically linked apps.
+    // pages to the kernel heap or anything else.
     let app_region = uefi_boot::allocate_pages(
         AllocateType::Address(crate::abi::APP_LOAD_BASE),
         MemoryType::LOADER_DATA,
-        256,
+        paging_setup::APP_REGION_PAGES,
     );
     if app_region.is_err() {
         platform::log_line_fmt(format_args!(
@@ -180,6 +179,7 @@ fn kernel_main(
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
 ) -> ! {
+    abi::set_app_region_reserved(_apps_reserved);
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -798,11 +798,13 @@ fn kernel_main(
             }
 
             // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
-            paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            if _apps_reserved {
+                paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            }
             // Stage-A portion 7: re-run every installed app as a ring-3
             // user process (the first autorun pass ran on ring 0 before
             // the kernel tables existed). Proves `run` isolation per boot.
-            if switched && config::wants_apps_ring3(&conf_text) {
+            if _apps_reserved && switched && config::wants_apps_ring3(&conf_text) {
                 if let Ok(apps) = shell_fs.list_path("/apps") {
                     for entry in apps.entries {
                         let path = alloc::format!("/apps/{}", entry.name);

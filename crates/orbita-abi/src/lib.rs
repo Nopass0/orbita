@@ -376,7 +376,7 @@ impl SyscallReq {
     }
 }
 
-/// Ceiling of the linked application image inside the user load region
+/// Ceiling of the classic SDK application image inside the user load region
 /// (`0x1000_0000 .. APP_IMAGE_LIMIT`): the SDK's bump heap starts exactly
 /// here, so the kernel loader must reject any ELF segment crossing it
 /// (an image that big would silently corrupt the application's own heap
@@ -385,6 +385,21 @@ impl SyscallReq {
 /// Shared contract between `orbita-build` (linker base), the kernel ELF
 /// loader and `orbita-sdk` (`RegionHeap::BASE`).
 pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
+
+/// Fixed identity-mapped base for classic and extended applications.
+pub const APP_BASE: u64 = 0x1000_0000;
+/// Exclusive upper bound of the complete application reservation, including stack.
+pub const APP_END: u64 = APP_BASE + (8 << 20);
+/// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
+pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
+/// Bytes reserved by the std linker for heap allocations and worker stacks.
+pub const STD_HEAP_SIZE: u64 = 4 << 20;
+
+/// Identify an extended std heap segment by its address, permissions and geometry.
+/// The kernel retains the original image limit for binaries without this segment.
+pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
+    address == STD_HEAP_BASE && file_size == 0 && memory_size == STD_HEAP_SIZE && flags == 6
+}
 
 
 /// Returns whether a buffer at `start` of `len` bytes fits the half-open
@@ -459,6 +474,28 @@ pub fn unix_seconds_from_utc(
 #[cfg(test)]
 mod memory_tests {
     use super::buffer_fits;
+
+    #[test]
+    fn application_layout_matches_huge_pages_and_std_linker() {
+        use super::*;
+        let huge = 2 << 20;
+        assert_eq!(APP_BASE % huge, 0);
+        assert_eq!(APP_END - APP_BASE, 4 * huge);
+        assert_eq!(APP_END - STD_HEAP_BASE - STD_HEAP_SIZE, 1 << 20);
+        let script = include_str!("../../../sdk/rust-std/app.ld");
+        assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
+        assert!(script.contains(". += 0x400000;"));
+        assert!(is_std_heap(0x1030_0000, 0, 0x400000, 6));
+    }
+
+    #[test]
+    fn only_an_exact_zero_fill_rw_segment_selects_the_extended_profile() {
+        use super::*;
+        assert!(!is_std_heap(APP_IMAGE_LIMIT, 0, STD_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 1, STD_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, STD_HEAP_SIZE - 1, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, STD_HEAP_SIZE, 7));
+    }
 
     #[test]
     fn buffers_handle_empty_ranges_endpoints_and_overflow() {

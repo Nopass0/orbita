@@ -51,6 +51,10 @@ def verify(log):
         "autorun3 std-abort exit=134 ring3",
         "upstream std: allocation, growth, release and exhaustion passed",
         "autorun3 std-exit exit=37 ring3",
+        "libraries: Clap argument validation and Chrono UTC passed",
+        "libraries: Rayon workers and Itertools windows passed",
+        "libraries: Tokio workers, timer, channel, filesystem and Serde passed",
+        "autorun3 std-libraries exit=0 ring3",
     ):
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")

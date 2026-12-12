@@ -29,6 +29,8 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
+      - name: Exercise upstream library workload on the host
+        run: cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries
 
   kernel-build:
     name: Kernel (x86_64-orbita-uefi)
@@ -191,7 +193,11 @@ jobs:
         with:
           name: orbita-std-smoke-image
           path: std-input
-      - name: Verify upstream Rust std and Serde in ring 3
+      - name: Enable hardware virtualization for the std smoke
+        run: |
+          test -c /dev/kvm
+          if [ ! -w /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Verify upstream Rust std and libraries in ring 3
         run: |
           bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
             std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \

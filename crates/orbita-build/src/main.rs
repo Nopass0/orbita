@@ -382,7 +382,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::RustStd) => {
-            for name in ["std-demo", "std-abort", "std-exit"] {
+            for name in ["std-demo", "std-abort", "std-exit", "std-libraries"] {
                 pack_std(&root.join("tests/ports/rust-std"), name, true, Some("orbita-pkg"), &mut packed_files);
                 packed += 1;
             }

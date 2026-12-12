@@ -3,14 +3,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Orbita reserves this range between the ELF image limit and the user stack.
- * A single app executes on one thread. The loader clears first on each exec. */
+/* Rust std declares its heap as a dedicated zero-fill segment. Keep the
+ * historical layout for standalone C and C++ binaries. */
+#ifdef ORBITA_STD_HEAP
+extern unsigned char __orb_heap_start[], __orb_heap_end[];
+#define HEAP_START __orb_heap_start
+#define HEAP_BYTES ((uintptr_t)__orb_heap_end - (uintptr_t)__orb_heap_start)
+#else
 enum { HEAP_BYTES = 256 * 1024 };
 #ifdef ORBITA_HEAP_HOST_TEST
 _Alignas(max_align_t) static unsigned char test_heap[HEAP_BYTES];
 #define HEAP_START test_heap
 #else
 #define HEAP_START ((unsigned char *)(uintptr_t)0x10080000)
+#endif
 #endif
 
 typedef struct block {

@@ -1,0 +1,113 @@
+"""Hardware-only Windows smoke for the upstream std packages, with keyboard input."""
+from contextlib import ExitStack
+from pathlib import Path
+import os
+import runpy
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import select
+import time
+
+HERE = Path(__file__).resolve().parent
+TARGET = HERE.parent / "target"
+VERIFY = runpy.run_path(str(HERE / "check-upstream-std.py"))["verify"]
+
+
+def echo(server):
+    with server.accept()[0] as client:
+        client.settimeout(5)
+        data = bytearray()
+        while len(data) < len(b"orbita-net"):
+            part = client.recv(64)
+            if not part:
+                return
+            data.extend(part)
+        client.sendall(data)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+    process.wait(timeout=5)
+
+
+def run():
+    if sys.platform != "win32":
+        raise RuntimeError("This smoke requires Windows Hypervisor Platform")
+    qemu = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-x86_64") or (
+        Path(os.environ["ProgramFiles"]) / "qemu/qemu-system-x86_64.exe")
+    firmware = TARGET / "qemu-firmware"
+    work = Path(tempfile.mkdtemp(dir=TARGET, prefix="std-whpx-"))
+    print(f"Proof directory: {work}", flush=True)
+    boot = work / "esp/EFI/BOOT"
+    boot.mkdir(parents=True)
+    shutil.copyfile(TARGET / "x86_64-orbita-uefi/release/orbita-kernel.efi", boot / "BOOTX64.EFI")
+    shutil.copyfile(firmware / "edk2-vars.fd", work / "vars.fd")
+    shutil.copyfile(firmware / "edk2-x86_64-code.fd", work / "code.fd")
+    shutil.copyfile(TARGET / "orbita-std-smoke-pkg.img", work / "packages.img")
+    with (work / "disk.img").open("wb") as disk:
+        disk.truncate(32 << 20)
+    command = [
+        qemu, "-machine", "q35", "-accel", "whpx,kernel-irqchip=off",
+        "-m", "512", "-smp", "2", "-display", "none", "-no-reboot",
+        "-serial", "file:serial.log", "-monitor", "stdio",
+        "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
+        "-drive", "if=pflash,format=raw,file=vars.fd",
+        "-drive", "format=raw,file=fat:rw:esp",
+        "-drive", "if=none,id=d,format=raw,file=disk.img",
+        "-device", "ich9-ahci,id=a", "-device", "ide-hd,drive=d,bus=a.0",
+        "-drive", "if=none,id=k,format=raw,file=packages.img",
+        "-device", "ide-hd,drive=k,bus=a.1",
+        "-netdev", "user,id=n", "-device", "e1000,netdev=n",
+    ]
+    log = work / "serial.log"
+    ready = work / "dns.ready"
+    with ExitStack() as cleanup:
+        server = cleanup.enter_context(socket.socket())
+        server.bind(("127.0.0.1", 47321))
+        server.listen(1)
+        echoed = False
+        dns = subprocess.Popen([sys.executable, HERE / "orbita-test-dns.py", "5399", ready])
+        cleanup.callback(stop, dns)
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            if dns.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("local DNS fixture did not start")
+            time.sleep(.05)
+        guest = subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        cleanup.callback(guest.stdin.close)
+        cleanup.callback(stop, guest)
+        sent = False
+        deadline = time.monotonic() + 110
+        while time.monotonic() < deadline:
+            if guest.poll() is not None:
+                raise RuntimeError(f"WHPX guest stopped, code {guest.returncode}")
+            if not echoed and select.select([server], [], [], 0)[0]:
+                echo(server)
+                echoed = True
+            text = log.read_text(errors="replace") if log.exists() else ""
+            if not sent and "argv and environment from PROCESS_START passed" in text:
+                for key in "abc":
+                    guest.stdin.write(f"sendkey {key} 30\n".encode())
+                    guest.stdin.flush()
+                    time.sleep(.08)
+                sent = True
+            if "gui first frame" in text:
+                VERIFY(text)
+                if "console input received" not in text:
+                    raise RuntimeError("missing injected input")
+                print("Orbita std hardware-accelerated smoke passed")
+                return
+            time.sleep(.05)
+        raise RuntimeError("no first frame within 110 seconds")
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

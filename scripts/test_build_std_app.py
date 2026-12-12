@@ -1,6 +1,7 @@
 """Portable tests of the host tool policy used by the Rust std packager."""
 from pathlib import Path
 import runpy
+import struct
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -8,6 +9,30 @@ from unittest.mock import Mock
 TOOLS = runpy.run_path(str(Path(__file__).with_name("build-std-app.py")))
 resolve = TOOLS["resolve_compiler"]
 start = TOOLS["start_tool"]
+
+
+class LayoutTests(unittest.TestCase):
+    def image(self):
+        image = bytearray(192)
+        image[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<QQ", image, 24, 0x10000000, 64)
+        struct.pack_into("<HH", image, 54, 56, 2)
+        struct.pack_into("<II6Q", image, 64, 1, 5, 176, 0x10000000, 0x10000000, 16, 16, 16)
+        struct.pack_into("<II6Q", image, 120, 1, 6, 0, 0x10300000, 0x10300000, 0, 0x400000, 4096)
+        return image
+
+    def test_extended_layout(self):
+        TOOLS["check_layout"](self.image())
+
+    def test_wrong_heap_entry_and_truncated_images(self):
+        for field, value in [(24, 0x10300000), (64 + 40, 0x300001), (120 + 40, 0x200000)]:
+            image = self.image()
+            struct.pack_into("<Q", image, field, value)
+            with self.assertRaises(ValueError):
+                TOOLS["check_layout"](image)
+        for size in (0, 60, 175, 191):
+            with self.assertRaises(ValueError):
+                TOOLS["check_layout"](self.image()[:size])
 
 
 class CompilerTests(unittest.TestCase):
