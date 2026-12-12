@@ -30,7 +30,7 @@ class SerialOracle(unittest.TestCase):
 
     def test_new_and_existing_markers_are_required(self):
         for new in (
-            "env overrides and process cwd", "from PROCESS_START",
+            "env overrides and process cwd", "relative canonicalize", "from PROCESS_START",
             "TcpListener bind", "UdpSocket bind", "socket timeouts, nonblocking and peek",
             "numeric host lookup", "DNS name resolution", "DNS via lookup_host",
             "PROCESS_SPAWN child", "SHA-256",
