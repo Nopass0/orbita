@@ -797,6 +797,25 @@ static int posix_fs_probe(void) {
         return 140;
     if (seteuid(0) != 0 || setegid(0) != 0) return 140;
     unlink("/home/acl-file");
+
+    unsigned char link6[16];
+    if (orb_ipv6_link_local(link6) != 1) return 141;
+    if (link6[0] != 0xfe || (link6[1] & 0xc0) != 0x80) return 141;
+    int udp6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (udp6 < 0) return 142;
+    struct sockaddr_in6 link_sock;
+    memset(&link_sock, 0, sizeof link_sock);
+    link_sock.sin6_family = AF_INET6;
+    link_sock.sin6_port = htons(49010);
+    memcpy(link_sock.sin6_addr.s6_addr, link6, 16);
+    if (bind(udp6, (struct sockaddr *)&link_sock, sizeof link_sock) != 0)
+        return 142;
+    struct sockaddr_in6 neighbor_sock = link_sock;
+    neighbor_sock.sin6_port = htons(49011);
+    neighbor_sock.sin6_addr.s6_addr[15] ^= 0x01;
+    if (sendto(udp6, "N", 1, 0, (struct sockaddr *)&neighbor_sock,
+               sizeof neighbor_sock) != 1) return 143;
+    if (close(udp6) != 0) return 143;
     return 0;
 }
 #endif

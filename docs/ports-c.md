@@ -1322,8 +1322,11 @@ TCP с адресом даёт `EISCONN`, на неподключённом UDP 
 `sendto`/`recvfrom`, `send`/`recv`, `poll`/`select`, `close`; source и
 destination конвертируются в 18-байтовый kernel-endpoint (16 адрес +
 big-endian порт). IPv6-дескрипторы живут в `ORB_SOCKET6_FD_BASE`.
-Поддержан только loopback (`::1`); non-loopback IPv6, NDP и IPv6
-multicast пока не выставлены. IPv6-сокеты принимают
+Интерфейс получает link-local `fe80::/64` из MAC (modified EUI-64);
+`orb_ipv6_link_local` возвращает его, а исходящие пакеты на
+link-local/on-link адрес разрешаются через NDP (NS/NA, соседский
+кеш и очередь до ответа). Loopback `::1` работает без NDP.
+IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
 `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 `inet_pton`/`inet_ntop` работают для `AF_INET` и `AF_INET6`

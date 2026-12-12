@@ -102,7 +102,11 @@ TCP `bind`/`connect`/`listen`/`accept`/`read`/`write`/`poll`/`select`,
 UDP `bind`/`connect`/`sendto`/`recvfrom`/`poll`/`select`.
 IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 `SO_ACCEPTCONN`, буферы и таймауты) и `inet_pton`/`inet_ntop` для
-`AF_INET6` поддержаны. Non-loopback IPv6 и NDP пока не выставлены в ABI.
+`AF_INET6` поддержаны. Ethernet-интерфейс получает link-local
+`fe80::/64` из MAC; исходящие link-local/on-link пакеты проходят NDP
+(NS/NA, кеш соседей, очередь до разрешения), а `orb_ipv6_link_local`
+отдаёт адрес в ABI. Router discovery и non-link-local routing пока
+не реализованы.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,

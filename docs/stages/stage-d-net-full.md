@@ -305,3 +305,25 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: non-loopback IPv6, NDP, IPv4-mapped `::ffff:a.b.c.d`
   в `inet_pton`, IPv6 multicast sockopt и Rust std `AF_INET6`.
+
+## 2026-12-13 — link-local IPv6 и NDP
+
+- `NetworkInterface` получил `link_local: Option<Ipv6Addr>`; адрес
+  строится из MAC по modified EUI-64 (`fe80::/64`), loopback остаётся
+  без link-local.
+- `v6.rs`: NDP-соседи (`Neighbor`), очередь `Pending6`, ICMPv6
+  NS (135) и NA (136) с checksum, solicited-node
+  multicast, source/target link-layer options. `emit_ipv6` выбирает
+  Ethernet-интерфейс, разрешает MAC через NDP, при промахе отправляет
+  NS и держит пакет до NA. UDP6 и TCP6 используют этот путь вместо
+  loopback-only.
+- ABI 114 `NET_IPV6_LINK_LOCAL` возвращает 16 байт адреса; C SDK —
+  `orb_ipv6_link_local`.
+- ✅ Host: `cargo test -p orbita-net` — 100 (EUI-64, NS build/checksum,
+  NA learning/flush, NS→NA); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0; `check-c-sdk-acl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: probe получает link-local, bind UDP6 на него
+  и отправляет на соседний link-local адрес (пакет уходит в NDP-очередь);
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: реальный NDP-обмен с QEMU-соседом/роутером, router
+  discovery, non-link-local routing, IPv6 multicast и extension headers.

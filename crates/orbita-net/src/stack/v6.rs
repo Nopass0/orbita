@@ -40,10 +40,30 @@ pub struct Udp6Endpoint {
     pub open: bool,
 }
 
+/// One resolved IPv6 neighbour.
+#[derive(Debug, Clone)]
+pub struct Neighbor {
+    pub address: Ipv6Addr,
+    pub mac: MacAddress,
+}
+
+/// An IPv6 frame waiting for neighbour discovery.
+#[derive(Debug)]
+struct Pending6 {
+    next_hop: Ipv6Addr,
+    source: Ipv6Addr,
+    destination: Ipv6Addr,
+    next: u8,
+    hop_limit: u8,
+    upper: Vec<u8>,
+}
+
 /// IPv6-owned state attached to [`crate::stack::NetworkStack`].
 #[derive(Debug, Default)]
 pub struct State {
     pub udp: Vec<Udp6Endpoint>,
+    pub neighbors: Vec<Neighbor>,
+    pending: Vec<Pending6>,
 }
 
 fn add_words(sum: &mut u32, data: &[u8]) {
@@ -140,6 +160,240 @@ fn build_udp6(
     Some(total)
 }
 
+fn link_local(address: &Ipv6Addr) -> bool {
+    address.octets()[0] == 0xfe && (address.octets()[1] & 0xc0) == 0x80
+}
+
+fn solicited_node(target: &Ipv6Addr) -> Ipv6Addr {
+    let octets = target.octets();
+    Ipv6Addr::from([
+        0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xff,
+        octets[13], octets[14], octets[15],
+    ])
+}
+
+fn multicast_mac(destination: &Ipv6Addr) -> MacAddress {
+    let octets = destination.octets();
+    MacAddress([0x33, 0x33, octets[12], octets[13], octets[14], octets[15]])
+}
+
+impl super::NetworkStack {
+    /// Link-local address of the first Ethernet interface.
+    pub fn ipv6_link_local(&self) -> Option<Ipv6Addr> {
+        self.interfaces
+            .iter()
+            .find(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
+            .and_then(|interface| interface.link_local)
+    }
+
+    /// Resolved neighbour MAC for tests and diagnostics.
+    pub fn neighbor6_mac(&self, address: Ipv6Addr) -> Option<MacAddress> {
+        self.v6
+            .neighbors
+            .iter()
+            .find(|neighbor| neighbor.address == address)
+            .map(|neighbor| neighbor.mac)
+    }
+
+    /// Number of IPv6 frames waiting for neighbour discovery.
+    pub fn pending6_len(&self) -> usize {
+        self.v6.pending.len()
+    }
+}
+
+fn emit_ipv6(
+    stack: &mut super::NetworkStack,
+    source: Ipv6Addr,
+    destination: Ipv6Addr,
+    next: u8,
+    upper: &[u8],
+    hop_limit: u8,
+) -> bool {
+    if source.is_loopback() && destination.is_loopback() {
+        return emit_loopback_frame(stack, source, destination, next, upper, hop_limit);
+    }
+    if upper.len() + HEADER_LEN > 1600 {
+        return false;
+    }
+    let Some(index) = stack
+        .interfaces
+        .iter()
+        .position(|interface| {
+            interface.kind == super::InterfaceKind::Ethernet
+                && interface.up
+                && (interface.link_local == Some(source)
+                    || source.is_unspecified()
+                    || !link_local(&source))
+        })
+    else {
+        return false;
+    };
+    let interface = &stack.interfaces[index];
+    let source = if source.is_unspecified() {
+        let Some(link) = interface.link_local else { return false };
+        link
+    } else {
+        source
+    };
+    let source_mac = interface.mac;
+    let own_link = interface.link_local;
+    let destination_mac = if destination.is_multicast() {
+        multicast_mac(&destination)
+    } else if own_link == Some(destination) {
+        source_mac
+    } else {
+        match stack
+            .v6
+            .neighbors
+            .iter()
+            .find(|neighbor| neighbor.address == destination)
+        {
+            Some(neighbor) => neighbor.mac,
+            None => {
+                stack.v6.pending.push(Pending6 {
+                    next_hop: destination,
+                    source,
+                    destination,
+                    next,
+                    hop_limit,
+                    upper: upper.to_vec(),
+                });
+                send_neighbor_solicitation(stack, index, destination);
+                return true;
+            }
+        }
+    };
+    let mut ip = [0u8; HEADER_LEN + 1600];
+    let Some(ip_len) = build_ipv6(source, destination, next, upper.len(), hop_limit, &mut ip)
+    else {
+        return false;
+    };
+    ip[HEADER_LEN..ip_len].copy_from_slice(upper);
+    let mut frame = [0u8; 14 + HEADER_LEN + 1600];
+    let Some(total) = EthernetFrame::build(
+        destination_mac,
+        source_mac,
+        EtherType::Ipv6,
+        &ip[..ip_len],
+        &mut frame,
+    ) else {
+        return false;
+    };
+    if own_link == Some(destination) && !destination.is_multicast() {
+        stack.loopback_rx.push(frame[..total].to_vec());
+    } else {
+        stack.pending_tx.push(frame[..total].to_vec());
+    }
+    true
+}
+
+fn send_neighbor_solicitation(stack: &mut super::NetworkStack, index: usize, target: Ipv6Addr) {
+    let interface = &stack.interfaces[index];
+    let Some(source) = interface.link_local else { return };
+    let mac = interface.mac;
+    let solicited = solicited_node(&target);
+    let mut message = [0u8; 32];
+    message[0] = 135;
+    message[8..24].copy_from_slice(&target.octets());
+    message[24] = 1;
+    message[25] = 1;
+    message[26..32].copy_from_slice(&mac.0);
+    let checksum = checksum6(&source, &solicited, 58, &message);
+    message[2..4].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+    let mut ip = [0u8; HEADER_LEN + 32];
+    let Some(ip_len) = build_ipv6(source, solicited, 58, message.len(), 255, &mut ip) else {
+        return;
+    };
+    ip[HEADER_LEN..ip_len].copy_from_slice(&message);
+    let mut frame = [0u8; 14 + HEADER_LEN + 32];
+    let Some(total) = EthernetFrame::build(
+        multicast_mac(&solicited),
+        mac,
+        EtherType::Ipv6,
+        &ip[..ip_len],
+        &mut frame,
+    ) else {
+        return;
+    };
+    stack.pending_tx.push(frame[..total].to_vec());
+}
+
+fn flush_pending6(stack: &mut super::NetworkStack, next_hop: Ipv6Addr, mac: MacAddress) {
+    let Some(index) = stack.interfaces.iter().position(|interface| {
+        interface.kind == super::InterfaceKind::Ethernet && interface.up
+    }) else {
+        return;
+    };
+    let source_mac = stack.interfaces[index].mac;
+    let mut position = 0;
+    while position < stack.v6.pending.len() {
+        if stack.v6.pending[position].next_hop != next_hop {
+            position += 1;
+            continue;
+        }
+        let pending = stack.v6.pending.remove(position);
+        let mut ip = [0u8; HEADER_LEN + 1600];
+        let Some(ip_len) = build_ipv6(
+            pending.source,
+            pending.destination,
+            pending.next,
+            pending.upper.len(),
+            pending.hop_limit,
+            &mut ip,
+        ) else {
+            continue;
+        };
+        ip[HEADER_LEN..ip_len].copy_from_slice(&pending.upper);
+        let mut frame = [0u8; 14 + HEADER_LEN + 1600];
+        if let Some(total) = EthernetFrame::build(
+            mac,
+            source_mac,
+            EtherType::Ipv6,
+            &ip[..ip_len],
+            &mut frame,
+        ) {
+            stack.pending_tx.push(frame[..total].to_vec());
+        }
+    }
+}
+
+fn send_neighbor_advertisement(
+    stack: &mut super::NetworkStack,
+    index: usize,
+    target: Ipv6Addr,
+    destination: Ipv6Addr,
+    destination_mac: MacAddress,
+) {
+    let interface = &stack.interfaces[index];
+    let Some(source) = interface.link_local else { return };
+    let mac = interface.mac;
+    let mut message = [0u8; 32];
+    message[0] = 136;
+    message[4..8].copy_from_slice(&0x6000_0000u32.to_be_bytes());
+    message[8..24].copy_from_slice(&target.octets());
+    message[24] = 2;
+    message[25] = 1;
+    message[26..32].copy_from_slice(&mac.0);
+    let checksum = checksum6(&source, &destination, 58, &message);
+    message[2..4].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+    let mut ip = [0u8; HEADER_LEN + 32];
+    let Some(ip_len) = build_ipv6(source, destination, 58, message.len(), 255, &mut ip) else {
+        return;
+    };
+    ip[HEADER_LEN..ip_len].copy_from_slice(&message);
+    let mut frame = [0u8; 14 + HEADER_LEN + 32];
+    let Some(total) = EthernetFrame::build(
+        destination_mac,
+        mac,
+        EtherType::Ipv6,
+        &ip[..ip_len],
+        &mut frame,
+    ) else {
+        return;
+    };
+    stack.pending_tx.push(frame[..total].to_vec());
+}
+
 fn emit_loopback_frame(
     stack: &mut super::NetworkStack,
     source: Ipv6Addr,
@@ -148,8 +402,7 @@ fn emit_loopback_frame(
     upper: &[u8],
     hop_limit: u8,
 ) -> bool {
-    if !source.is_loopback() && !destination.is_loopback() {
-        // No IPv6 neighbour discovery yet: only loopback is wired.
+    if !source.is_loopback() || !destination.is_loopback() {
         return false;
     }
     let mut ip = [0u8; HEADER_LEN + 1600];
@@ -225,7 +478,7 @@ impl super::NetworkStack {
         else {
             return false;
         };
-        emit_loopback_frame(self, source, destination, 17, &udp[..len], 64)
+        emit_ipv6(self, source, destination, 17, &udp[..len], 64)
     }
 
     /// Copy the front IPv6 UDP datagram without consuming it.
@@ -337,8 +590,83 @@ impl super::NetworkStack {
         match next {
             17 => self.input6_udp(source, destination, body),
             6 => self.input6_tcp(source, destination, body),
+            58 => self.input6_icmp(source, destination, body),
             _ => false,
         }
+    }
+
+    fn input6_icmp(&mut self, source: Ipv6Addr, destination: Ipv6Addr, body: &[u8]) -> bool {
+        if body.len() < 8 || checksum6(&source, &destination, 58, body) != 0 {
+            return false;
+        }
+        match body[0] {
+            135 => {
+                if body.len() < 24 {
+                    return false;
+                }
+                let mut target_octets = [0u8; 16];
+                target_octets.copy_from_slice(&body[8..24]);
+                let target = Ipv6Addr::from(target_octets);
+                let mut source_mac = None;
+                if body.len() >= 32 && body[24] == 1 && body[25] == 1 {
+                    let mut mac = [0u8; 6];
+                    mac.copy_from_slice(&body[26..32]);
+                    source_mac = Some(MacAddress(mac));
+                }
+                if let Some(mac) = source_mac {
+                    if !source.is_unspecified() {
+                        self.learn_neighbor(source, mac);
+                    }
+                }
+                let index = self.interfaces.iter().position(|interface| {
+                    interface.link_local == Some(target)
+                });
+                if let Some(index) = index {
+                    let (reply_destination, reply_mac) = match source_mac {
+                        Some(mac) if !source.is_unspecified() => (source, mac),
+                        _ => {
+                            let all_nodes = Ipv6Addr::from([
+                                0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                            ]);
+                            (all_nodes, multicast_mac(&all_nodes))
+                        }
+                    };
+                    send_neighbor_advertisement(
+                        self, index, target, reply_destination, reply_mac,
+                    );
+                }
+                true
+            }
+            136 => {
+                if body.len() < 32 {
+                    return false;
+                }
+                let mut target_octets = [0u8; 16];
+                target_octets.copy_from_slice(&body[8..24]);
+                let target = Ipv6Addr::from(target_octets);
+                if body[24] == 2 && body[25] == 1 {
+                    let mut mac = [0u8; 6];
+                    mac.copy_from_slice(&body[26..32]);
+                    self.learn_neighbor(target, MacAddress(mac));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn learn_neighbor(&mut self, address: Ipv6Addr, mac: MacAddress) {
+        if let Some(neighbor) = self
+            .v6
+            .neighbors
+            .iter_mut()
+            .find(|neighbor| neighbor.address == address)
+        {
+            neighbor.mac = mac;
+        } else {
+            self.v6.neighbors.push(Neighbor { address, mac });
+        }
+        flush_pending6(self, address, mac);
     }
 
     fn input6_udp(&mut self, source: Ipv6Addr, destination: Ipv6Addr, body: &[u8]) -> bool {
@@ -431,13 +759,149 @@ impl super::NetworkStack {
         let checksum = checksum6(&local, &peer, 6, &segment[..len]);
         segment[16..18]
             .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
-        emit_loopback_frame(self, local, peer, 6, &segment[..len], ttl)
+        emit_ipv6(self, local, peer, 6, &segment[..len], ttl)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv6_link_local_and_ndp_resolution() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::{InterfaceKind, NetworkInterface};
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:03.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 15]),
+            Some(super::super::Ipv4Address::new([10, 0, 2, 2])),
+            24,
+        ));
+        let link = stack.ipv6_link_local().expect("link-local");
+        assert_eq!(
+            link.octets(),
+            [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x50, 0x54, 0, 0xff, 0xfe, 0x12, 0x34, 0x56]
+        );
+        assert_eq!(
+            stack.interfaces.last().map(|i| i.kind),
+            Some(InterfaceKind::Ethernet)
+        );
+
+        let id = stack.udp6_bind(link, 50000).unwrap();
+        let target = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0x99,
+        ]);
+        assert!(stack.udp6_send_to(id, target, 50000, b"ndp"));
+        assert_eq!(stack.pending6_len(), 1);
+        let solicitation = stack.pending_tx.last().unwrap().clone();
+        let frame = EthernetFrame::parse(&solicitation).unwrap();
+        assert_eq!(frame.ether_type, EtherType::Ipv6);
+        let (source, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
+        assert_eq!(source, link);
+        assert_eq!(destination, solicited_node(&target));
+        assert_eq!(next, 58);
+        assert_eq!(hop, 255);
+        assert_eq!(body[0], 135);
+        assert_eq!(&body[8..24], &target.octets());
+        assert_eq!(checksum6(&source, &destination, 58, body), 0);
+
+        let target_mac = MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x99]);
+        let mut advertisement = [0u8; 32];
+        advertisement[0] = 136;
+        advertisement[4..8].copy_from_slice(&0x6000_0000u32.to_be_bytes());
+        advertisement[8..24].copy_from_slice(&target.octets());
+        advertisement[24] = 2;
+        advertisement[25] = 1;
+        advertisement[26..32].copy_from_slice(&target_mac.0);
+        let checksum = checksum6(&target, &link, 58, &advertisement);
+        advertisement[2..4]
+            .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+        let mut ip = [0u8; HEADER_LEN + 32];
+        let ip_len = build_ipv6(target, link, 58, 32, 255, &mut ip).unwrap();
+        ip[HEADER_LEN..ip_len].copy_from_slice(&advertisement);
+        let mut wire = [0u8; 14 + HEADER_LEN + 32];
+        let total = EthernetFrame::build(
+            stack.interfaces.last().unwrap().mac,
+            target_mac,
+            EtherType::Ipv6,
+            &ip[..ip_len],
+            &mut wire,
+        )
+        .unwrap();
+        stack.receive(&wire[..total]);
+        assert_eq!(stack.neighbor6_mac(target), Some(target_mac));
+        assert_eq!(stack.pending6_len(), 0);
+        let resolved = stack.pending_tx.last().unwrap().clone();
+        let resolved_frame = EthernetFrame::parse(&resolved).unwrap();
+        assert_eq!(resolved_frame.destination, target_mac);
+        let (_, _, next, _, udp) = parse_ipv6(resolved_frame.payload).unwrap();
+        assert_eq!(next, 17);
+        assert_eq!(&udp[8..11], b"ndp");
+    }
+
+    #[test]
+    fn ndp_neighbor_solicitation_gets_advertisement() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::{InterfaceKind, NetworkInterface};
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:04.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 16]),
+            None,
+            24,
+        ));
+        let link = stack.ipv6_link_local().unwrap();
+        let peer = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0x42,
+        ]);
+        let peer_mac = MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x42]);
+        let mut solicitation = [0u8; 32];
+        solicitation[0] = 135;
+        solicitation[8..24].copy_from_slice(&link.octets());
+        solicitation[24] = 1;
+        solicitation[25] = 1;
+        solicitation[26..32].copy_from_slice(&peer_mac.0);
+        let checksum = checksum6(&peer, &solicited_node(&link), 58, &solicitation);
+        solicitation[2..4]
+            .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+        let mut ip = [0u8; HEADER_LEN + 32];
+        let ip_len = build_ipv6(peer, solicited_node(&link), 58, 32, 255, &mut ip).unwrap();
+        ip[HEADER_LEN..ip_len].copy_from_slice(&solicitation);
+        let mut wire = [0u8; 14 + HEADER_LEN + 32];
+        let total = EthernetFrame::build(
+            multicast_mac(&solicited_node(&link)),
+            peer_mac,
+            EtherType::Ipv6,
+            &ip[..ip_len],
+            &mut wire,
+        )
+        .unwrap();
+        let mut events = stack.receive(&wire[..total]);
+        events.clear();
+        assert_eq!(stack.neighbor6_mac(peer), Some(peer_mac));
+        let reply = stack.pending_tx.last().unwrap().clone();
+        let reply_frame = EthernetFrame::parse(&reply).unwrap();
+        assert_eq!(reply_frame.destination, peer_mac);
+        let (source, destination, next, _, body) = parse_ipv6(reply_frame.payload).unwrap();
+        assert_eq!(source, link);
+        assert_eq!(destination, peer);
+        assert_eq!(next, 58);
+        assert_eq!(body[0], 136);
+        assert_eq!(checksum6(&source, &destination, 58, body), 0);
+    }
 
     #[test]
     fn udp6_frame_reaches_input() {

@@ -473,6 +473,9 @@ pub mod nr {
     /// Replace an access ACL: `a1`/`a2` = path ptr/len, `a3` = entries,
     /// `a4` = count. A zero count removes the extended ACL.
     pub const ACL_SET: u64 = 113;
+    /// First Ethernet link-local IPv6 address: `a1` = 16-byte output,
+    /// `a2` = capacity. Returns 1 on success, 0 when no link-local exists.
+    pub const NET_IPV6_LINK_LOCAL: u64 = 114;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -18,6 +18,26 @@ use crate::tcp_socket::{find_endpoint, TcpEndpoint};
 use crate::tcp_state::{SendPlan, TcpAction, TcpState};
 use crate::udp::UdpDatagram;
 use orbita_std::{String, Vec, format};
+use core::net::Ipv6Addr;
+
+/// Derive an RFC 4291 modified EUI-64 link-local address from a MAC.
+pub fn link_local_from_mac(mac: MacAddress) -> Option<Ipv6Addr> {
+    if mac == MacAddress::ZERO || mac.is_multicast() {
+        return None;
+    }
+    let mut octets = [0u8; 16];
+    octets[0] = 0xfe;
+    octets[1] = 0x80;
+    octets[8] = mac.0[0] ^ 0x02;
+    octets[9] = mac.0[1];
+    octets[10] = mac.0[2];
+    octets[11] = 0xff;
+    octets[12] = 0xfe;
+    octets[13] = mac.0[3];
+    octets[14] = mac.0[4];
+    octets[15] = mac.0[5];
+    Some(Ipv6Addr::from(octets))
+}
 
 /// Interface medium.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -36,6 +56,7 @@ pub struct NetworkInterface {
     pub gateway: Option<Ipv4Address>,
     pub prefix: u8,
     pub up: bool,
+    pub link_local: Option<Ipv6Addr>,
 }
 
 impl NetworkInterface {
@@ -48,6 +69,7 @@ impl NetworkInterface {
             gateway: None,
             prefix: 8,
             up: true,
+            link_local: None,
         }
     }
 
@@ -65,6 +87,7 @@ impl NetworkInterface {
             gateway,
             prefix,
             up: nic.status.is_up(),
+            link_local: link_local_from_mac(nic.mac),
         }
     }
 

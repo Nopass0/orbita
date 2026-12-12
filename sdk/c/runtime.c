@@ -872,3 +872,8 @@ int64_t orb_acl_set(const char *path, const void *entries, size_t count) {
     return (int64_t)orb_call(113, (uintptr_t)path, strlen(path),
                              (uintptr_t)entries, count);
 }
+
+int64_t orb_ipv6_link_local(void *address) {
+    if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);
+}
