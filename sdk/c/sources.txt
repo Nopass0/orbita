@@ -34,3 +34,4 @@ scanf.c
 setjmp.c
 signal.c
 unistd.c
+dirent.c

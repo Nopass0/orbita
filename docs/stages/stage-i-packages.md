@@ -628,3 +628,8 @@ Unicode, выбор локали и остальные функции POSIX не
 - Новая гостевая проба `conformance_probe`: `mpsc::channel` между потоками, `sync_channel` (blocking/try), `OnceLock`, `LazyLock`, `Barrier` на два потока, `Arc`/`Weak`, `BTreeMap`/`HashMap`/`VecDeque`, `fmt::Write`, `Path`, `ffi` OsStr/OsString, биты `f64`, `from_str_radix`, checked-арифметика, `NonZero`, `Mutex::try_lock`, `RwLock` и `Condvar::wait_timeout`.
 - Отравление `Mutex` не тестируется: на Orbita паника = abort, поэтому проверяется конкуренция через `try_lock` вместо восстановления после паники.
 - `Upstream std passed in Orbita ring 3`; маркер `collections, channels, sync and formatting conformance passed` добавлен в проверочный сценарий.
+## 2026-12-12 - `<dirent.h>` в C SDK
+
+- Новые `dirent.h`/`dirent.c`: `opendir`/`readdir`/`closedir`/`rewinddir`/`telldir`/`seekdir` поверх ABI списка каталогов, `struct dirent` с `d_type` (DT_REG/DT_DIR) и `d_name` (усечение до 255), пропуск `.`/`..`.
+- Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
+
