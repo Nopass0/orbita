@@ -189,7 +189,7 @@ extern "C" int orb_app_main(void) {
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
     static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
     if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
-    constexpr char realtime_ok[] = "cpp-sdk time: RTC epoch seconds and C11 UTC";
+    constexpr char realtime_ok[] = "cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME";
     if (!realtime_probe() || orb_stdout_ascii(realtime_ok, sizeof realtime_ok - 1) != 0) return 146;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
