@@ -202,6 +202,8 @@ pub enum Request {
     CloseSelf,
     /// Показать уведомление.
     Notify(Notice),
+    /// Revalidate the bundled window pilot after saving an exact design path.
+    ReloadDesign(AppKind),
 }
 
 /// Контекст, который оболочка передаёт приложению каждый кадр.

@@ -38,6 +38,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+pub(crate) mod design_materials;
 mod dock;
 mod window_controls;
 pub mod logo;
@@ -259,6 +260,7 @@ pub struct Desktop {
     /// Whether the trusted host supplies explicit selection persistence.
     pub installed_layout_persistence: bool,
     wanted_installed_preference: Option<orbita_abi::keyboard_layout::preference::InstalledPreference>,
+    stock_designs: design_materials::StockDesigns,
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
@@ -308,7 +310,8 @@ impl Desktop {
     }
 
     /// Создаёт рабочий стол поверх порта системы.
-    pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
+    pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
+        let stock_designs = design_materials::StockDesigns::load(sys.as_mut());
         let icons = alloc::vec![
             DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
             DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
@@ -324,6 +327,7 @@ impl Desktop {
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
             wanted_installed_preference: None,
+            stock_designs,
             windows: Vec::new(),
             next_id: 1,
             dock: dock::Dock::default(),
@@ -659,6 +663,13 @@ impl Desktop {
                     }
                 }
                 Request::Notify(n) => self.notify(n),
+                Request::ReloadDesign(kind) => {
+                    match self.stock_designs.reload(kind, self.sys.as_mut()) {
+                        Ok(()) => self.ui.anims.mark_active(),
+                        Err(error) => self.notify(Notice::new("Оформление не изменилось", &error, Status::Warning)),
+                    }
+                }
+
             }
         }
 
@@ -810,22 +821,29 @@ impl Desktop {
             ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
         };
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let mut style = self.ui.menu_style();
-        style.border = t.stroke_subtle;
-        style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
-        style.saturate = 1.0 + 0.8 * fa;
-        if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
-            style.fill = bg;
-        }
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
-        if max_t < 0.999 {
-            self.ui.p.glass(r, rad, &style, &[shadow]);
+        let kind = self.windows[idx].app.kind();
+        if let Some(design) = self.stock_designs.style(kind, t.mode) {
+            design_materials::paint(&mut self.ui, r, rad, design, self.stock_designs.sidebar_width(kind),
+                                    (max_t < 0.999).then_some(shadow));
         } else {
-            style.border = Color::TRANSPARENT;
-            if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
-                style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
+            let mut style = self.ui.menu_style();
+            style.border = t.stroke_subtle;
+            style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
+            style.saturate = 1.0 + 0.8 * fa;
+            if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
+                style.fill = bg;
             }
-            self.ui.p.glass(r, 0.0, &style, &[]);
+            if max_t < 0.999 {
+                self.ui.p.glass(r, rad, &style, &[shadow]);
+            } else {
+                style.border = Color::TRANSPARENT;
+                if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
+                    style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
+                }
+                self.ui.p.glass(r, 0.0, &style, &[]);
+            }
+
         }
 
         // Строка заголовка.
@@ -847,14 +865,20 @@ impl Desktop {
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
         if max_t < 0.5 {
-            if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Minimize)
+                && window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked
+            {
                 self.set_minimized(wid, true);
             }
             let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Maximize)
+                && window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked
+            {
                 self.toggle_maximize(wid);
             }
-            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked {
+            if self.stock_designs.window_button(kind, design_materials::TitleControl::Close)
+                && window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked
+            {
                 self.close(wid);
             }
         }
@@ -946,7 +970,12 @@ impl Desktop {
             if let Some(e) = extra {
                 windows[idx].app.title_bar(&mut cx, e);
             }
-            windows[idx].app.ui(&mut cx, body);
+            match &mut windows[idx].app {
+                App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button()),
+                App::Files(app) => app.ui_with_design(&mut cx, body,
+                    self.stock_designs.sidebar_width(AppKind::Files), self.stock_designs.files_up_button()),
+                app => app.ui(&mut cx, body),
+            }
         }
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {

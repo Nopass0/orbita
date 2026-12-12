@@ -115,6 +115,31 @@ def wait_for_gui_cycles(path, count=2, timeout=65):
     raise TimeoutError("the guest did not finish processing input")
 
 
+def wait_for_workspace_appearance(path, offset, theme, language, revision, timeout=45):
+    # Only accept a complete kernel announcement from this command, not shell
+    # echo, a previous session, a truncated write, or a prefix of another revision.
+    expected = f"Orbita OS: appearance theme={theme} lang={language} revision={revision}".encode()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() <= deadline:
+        with path.open("rb") as log:
+            if log.seek(0, 2) < offset:
+                raise RuntimeError("workspace appearance: guest serial log was truncated")
+            log.seek(max(0, offset - 1))
+            starts_line = offset == 0 or log.read(1) == b"\n"
+            tail = log.read((1 << 19) + 1)
+        if len(tail) > 1 << 19:
+            raise RuntimeError("workspace appearance: guest serial log exceeded the event budget")
+        if b"PANIC:" in tail or b"Exception Type" in tail:
+            raise RuntimeError("guest stopped during workspace appearance")
+        lines = tail.split(b"\n")[0 if starts_line else 1:-1]
+        if any(line.rstrip(b"\r") == b"Orbita OS: UEFI entry reached" for line in lines):
+            raise RuntimeError("guest rebooted during workspace appearance")
+        if any(line.rstrip(b"\r") == expected for line in lines):
+            return
+        time.sleep(0.25)
+    raise TimeoutError(f"workspace appearance: missing {expected.decode()}")
+
+
 def workspace_flow(args, capture, send, observe, click):
     """Navigate actual windows via QMP; verify edited text and script on disk."""
     image = args.workspace_disk
@@ -198,6 +223,28 @@ def workspace_flow(args, capture, send, observe, click):
     else:
         send("x")
         wait_for_gui_cycles(args.serial)
+    if args.workspace_appearance:
+        # Keep the same unsaved Editor open underneath a separate Terminal.
+        edit = capture("workspace-appearance-editor-dark")
+        send("ctrl", "alt", "t")
+        observe(edit, lambda d: d >= 0.025, "workspace-appearance-terminal", timeout=30)
+        wait_for_gui_cycles(args.serial, count=1)
+        for revision, (command, language) in enumerate(
+            (("theme light", "ru"), ("lang en", "en")), start=1
+        ):
+            type_console_text(command, send, after_key=lambda: wait_for_gui_cycles(args.serial, count=1))
+            log_offset = args.serial.stat().st_size
+            send("ret")
+            wait_for_workspace_appearance(args.serial, log_offset, "light", language, revision)
+            wait_for_gui_cycles(args.serial, count=1)
+        send("ctrl", "w")
+        wait_for_gui_cycles(args.serial)
+        capture("workspace-appearance-editor-light")
+        # 'y' must follow the earlier unsaved 'x'; exact disk bytes reject
+        # lost focus, a re-opened buffer, and a reset cursor independently.
+        send("y")
+        wait_for_gui_cycles(args.serial)
+        before = disk_sync_count(args.serial)
     # A real multiline cut/paste must round-trip the old text. Inserting
     # "z" before pasting makes an ignored cut or paste distinguishable.
     send("ctrl", "a")
@@ -213,7 +260,9 @@ def workspace_flow(args, capture, send, observe, click):
         wait_for_disk_sync(args.serial, before)
     finally:
         capture("workspace-saved")
-    subprocess.run([verifier, "verify-editor", image], check=True)
+    editor_check = "verify-editor-appearance" if args.workspace_appearance else "verify-editor"
+    full_check = "verify-appearance-workspace" if args.workspace_appearance else "verify"
+    subprocess.run([verifier, editor_check, image], check=True)
     editor = capture("workspace-saved")
     send("ctrl", "alt", "t")
     observe(editor, lambda d: d >= 0.025, "workspace-terminal", timeout=30)
@@ -228,13 +277,14 @@ def workspace_flow(args, capture, send, observe, click):
         wait_for_disk_sync(args.serial, before)
     except TimeoutError:
         # Read-only and gives a specific error if no proof file exists.
-        subprocess.run([verifier, "verify", image], check=True)
+        subprocess.run([verifier, full_check, image], check=True)
         raise
     finally:
         capture("workspace-script")
-    subprocess.run([verifier, "verify", image], check=True)
+    subprocess.run([verifier, full_check, image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True,
+            **({"appearance_preserved_unsaved_editor_cursor": True} if args.workspace_appearance else {}),
             **({"keyboard_layout_shortcut_and_tray": True, "keyboard_layout_menu": True} if args.workspace_keyboard_layout else {})}
 
 
@@ -549,6 +599,8 @@ def main():
     parser.add_argument("--workspace-verifier", type=Path, help="path to gui_workflow_disk executable")
     parser.add_argument("--workspace-keyboard-layout", action="store_true",
                         help="verify a layout shortcut and mouse switch before the nested workflow")
+    parser.add_argument("--workspace-appearance", action="store_true",
+                        help="switch appearance while the nested editor contains unsaved input")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
@@ -563,8 +615,10 @@ def main():
         parser.error("terminal, live app and appearance checks require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
-    if (args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout) and args.workspace_disk is None:
+    if (args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout or args.workspace_appearance) and args.workspace_disk is None:
         parser.error("workspace extensions require the workspace disk and verifier")
+    if args.workspace_appearance and (args.workspace_keyboard_layout or args.workspace_terminal_history):
+        parser.error("--workspace-appearance needs its own fresh seeded text fixture")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
     try:
