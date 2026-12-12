@@ -266,3 +266,23 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
 - ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
 - 🔄 UDP6, `sockaddr_in6` options/`inet_pton`, non-loopback IPv6 и
   Rust std `AF_INET6` пока не реализованы.
+
+## 2026-12-12 — IPv6 UDP в C ABI
+
+- ABI: `SOCKET6_UDP_BIND` (107), `SOCKET6_UDP_CONNECT` (108),
+  `SOCKET6_SENDTO` (109), `SOCKET6_RECV` (110), `SOCKET6_PEEK` (111).
+  UDP6 id — `UDP6 | index` с `UDP6 = 1 << 30`, чтобы id оставался
+  положительным в C-статусах; `SOCKET_UDP_POLL`/`CLOSE` уже
+  диспетчеризуют по этому биту.
+- `socket6.c`: `socket(AF_INET6, SOCK_DGRAM)`, `bind`/`connect`,
+  `sendto`/`recvfrom`, `send`/`recv`, `read`/`write`, `poll`/`select`;
+  `sockaddr_in6` ↔ 18-байтовый endpoint.
+- ✅ Host: socket-host проверяет UDP6 bind/connect/sendto/recvfrom,
+  source `sockaddr_in6`, `send`/`recv`, close; все C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: UDP6 `::1:48005`
+  bind→sendto→poll→recvfrom→connect→send→poll→recv→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
+- 🔄 Остаётся: non-loopback IPv6, NDP, `inet_pton`/`inet_ntop` для
+  IPv6, IPv6 sockopt и Rust std `AF_INET6`.

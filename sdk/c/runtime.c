@@ -709,6 +709,46 @@ int64_t orb_socket6_close_id(uint64_t id) {
     return (int64_t)orb_call(23, id, 0, 0, 0);
 }
 
+int64_t orb_socket6_udp_bind(const void *local) {
+    if (local == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(107, (uintptr_t)local, 0, 0, 0);
+}
+
+int64_t orb_socket6_udp_connect(uint64_t id, const void *peer) {
+    if (peer == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(108, id, (uintptr_t)peer, 0, 0);
+}
+
+int64_t orb_socket6_sendto_id(uint64_t id, const void *data, size_t length,
+                              const void *destination) {
+    if ((data == NULL && length != 0) || destination == NULL || length > 1472)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(109, id, (uintptr_t)data, length,
+                             (uintptr_t)destination);
+}
+
+int64_t orb_socket6_recv_id(uint64_t id, void *data, size_t length,
+                            void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(110, id, (uintptr_t)data, length,
+                             (uintptr_t)source);
+}
+
+int64_t orb_socket6_peek_id(uint64_t id, void *data, size_t length,
+                            void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(111, id, (uintptr_t)data, length,
+                             (uintptr_t)source);
+}
+
+int64_t orb_socket6_udp_poll_id(uint64_t id) {
+    return (int64_t)orb_call(94, id, 0, 0, 0);
+}
+
+int64_t orb_socket6_udp_close_id(uint64_t id) {
+    return (int64_t)orb_call(56, id, 0, 0, 0);
+}
+
 /* Console input: drains the PS/2 controller and copies pending ASCII. */
 int64_t orb_stdin_read(void *buffer, size_t capacity) {
     if (buffer == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;

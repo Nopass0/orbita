@@ -22,6 +22,14 @@ struct posix_socket6 {
 static struct posix_socket6 sockets6[ORB_SOCKET6_SLOTS];
 static uint16_t next_ephemeral6 = 49152;
 
+static int is_udp6(uint64_t id) {
+    return (id & (UINT64_C(1) << 30)) != 0;
+}
+
+static int64_t poll_id6(uint64_t id) {
+    return is_udp6(id) ? orb_socket6_udp_poll_id(id) : orb_socket6_poll_id(id);
+}
+
 static int slot_for_fd(int fd) {
     if (fd < (int)ORB_SOCKET6_FD_BASE
         || fd >= (int)(ORB_SOCKET6_FD_BASE + ORB_SOCKET6_SLOTS))
@@ -93,8 +101,8 @@ static int is_loopback6(const unsigned char address[16]) {
 }
 
 int orb_socket6_create(int type) {
-    if (type != SOCK_STREAM) {
-        errno = ENOTSUP;
+    if (type != SOCK_STREAM && type != SOCK_DGRAM) {
+        errno = EINVAL;
         return -1;
     }
     for (int slot = 0; slot < ORB_SOCKET6_SLOTS; ++slot) {
@@ -120,6 +128,19 @@ int orb_socket6_bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
         return -1;
     }
     if (parse6(addr, addrlen, sockets6[slot].local) != 0) return -1;
+    if (sockets6[slot].local[16] == 0 && sockets6[slot].local[17] == 0) {
+        const uint16_t port = ephemeral_port6();
+        sockets6[slot].local[16] = (unsigned char)(port >> 8);
+        sockets6[slot].local[17] = (unsigned char)port;
+    }
+    if (sockets6[slot].type == SOCK_DGRAM) {
+        const int64_t id = orb_socket6_udp_bind(sockets6[slot].local);
+        if (id <= 0) {
+            errno = error_status(id);
+            return -1;
+        }
+        sockets6[slot].id = (uint64_t)id;
+    }
     sockets6[slot].bound = 1;
     return 0;
 }
@@ -157,7 +178,8 @@ int orb_socket6_connect(int sockfd, const struct sockaddr *addr, socklen_t addrl
         errno = EBADF;
         return -1;
     }
-    if (sockets6[slot].id != 0 || sockets6[slot].peer_set) {
+    if (sockets6[slot].peer_set
+        || (sockets6[slot].type == SOCK_STREAM && sockets6[slot].id != 0)) {
         errno = EISCONN;
         return -1;
     }
@@ -174,12 +196,32 @@ int orb_socket6_connect(int sockfd, const struct sockaddr *addr, socklen_t addrl
     } else {
         memset(local, 0, 18);
     }
-    const int64_t id = orb_socket6_tcp_connect(local, peer, 64);
-    if (id <= 0) {
-        errno = error_status(id);
-        return -1;
+    if (sockets6[slot].type == SOCK_DGRAM) {
+        if (sockets6[slot].id == 0) {
+            const uint16_t port = ephemeral_port6();
+            local[16] = (unsigned char)(port >> 8);
+            local[17] = (unsigned char)port;
+            const int64_t id = orb_socket6_udp_bind(local);
+            if (id <= 0) {
+                errno = error_status(id);
+                return -1;
+            }
+            sockets6[slot].id = (uint64_t)id;
+        }
+        if (orb_socket6_udp_connect(sockets6[slot].id, peer) != 0) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        memcpy(sockets6[slot].local, local, 18);
+        sockets6[slot].bound = 1;
+    } else {
+        const int64_t id = orb_socket6_tcp_connect(local, peer, 64);
+        if (id <= 0) {
+            errno = error_status(id);
+            return -1;
+        }
+        sockets6[slot].id = (uint64_t)id;
     }
-    sockets6[slot].id = (uint64_t)id;
     memcpy(sockets6[slot].peer, peer, 18);
     sockets6[slot].peer_set = 1;
     return 0;
@@ -187,7 +229,8 @@ int orb_socket6_connect(int sockfd, const struct sockaddr *addr, socklen_t addrl
 
 int orb_socket6_accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
     const int slot = slot_for_fd(sockfd);
-    if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0) {
+    if (slot < 0 || !sockets6[slot].used
+        || sockets6[slot].type != SOCK_STREAM || sockets6[slot].id == 0) {
         errno = EINVAL;
         return -1;
     }
@@ -275,7 +318,12 @@ int orb_socket6_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrle
 
 int orb_socket6_shutdown(int sockfd, int how) {
     const int slot = slot_for_fd(sockfd);
-    if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0) {
+    if (slot < 0 || !sockets6[slot].used) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (sockets6[slot].type == SOCK_DGRAM) return 0;
+    if (sockets6[slot].id == 0) {
         errno = ENOTCONN;
         return -1;
     }
@@ -293,7 +341,7 @@ int orb_socket6_shutdown(int sockfd, int how) {
 static int wait6(uint64_t id, int sockfd, int write_side) {
     const int mask = write_side ? 2 : 1;
     for (;;) {
-        const int64_t readiness = orb_socket6_poll_id(id);
+        const int64_t readiness = poll_id6(id);
         if (readiness < 0) {
             errno = error_status(readiness);
             return -1;
@@ -311,7 +359,7 @@ int64_t orb_socket6_poll(int fd) {
     const int slot = slot_for_fd(fd);
     if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0)
         return -ORB_FS_BAD_DESCRIPTOR;
-    return orb_socket6_poll_id(sockets6[slot].id);
+    return poll_id6(sockets6[slot].id);
 }
 
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek) {
@@ -319,8 +367,14 @@ int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek) {
     if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0)
         return -ORB_FS_BAD_DESCRIPTOR;
     if (wait6(sockets6[slot].id, fd, 0) != 0) return -1;
-    const int64_t result =
-        orb_socket6_read_id(sockets6[slot].id, buffer, count, peek);
+    int64_t result;
+    if (sockets6[slot].type == SOCK_DGRAM) {
+        result = peek
+            ? orb_socket6_peek_id(sockets6[slot].id, buffer, count, NULL)
+            : orb_socket6_recv_id(sockets6[slot].id, buffer, count, NULL);
+    } else {
+        result = orb_socket6_read_id(sockets6[slot].id, buffer, count, peek);
+    }
     if (result >= 0) return result;
     errno = error_status(result);
     return -1;
@@ -331,6 +385,17 @@ int64_t orb_socket6_write(int fd, const void *buffer, size_t count) {
     if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0)
         return -ORB_FS_BAD_DESCRIPTOR;
     if (count == 0) return 0;
+    if (sockets6[slot].type == SOCK_DGRAM) {
+        if (!sockets6[slot].peer_set) {
+            errno = EDESTADDRREQ;
+            return -1;
+        }
+        const int64_t result = orb_socket6_sendto_id(
+            sockets6[slot].id, buffer, count, sockets6[slot].peer);
+        if (result >= 0) return result;
+        errno = error_status(result);
+        return -1;
+    }
     if (wait6(sockets6[slot].id, fd, 1) != 0) return -1;
     const int64_t result =
         orb_socket6_send_id(sockets6[slot].id, buffer, count);
@@ -339,21 +404,79 @@ int64_t orb_socket6_write(int fd, const void *buffer, size_t count) {
     return -1;
 }
 
-ssize_t orb_socket6_send(int sockfd, const void *buf, size_t len, int flags) {
+ssize_t orb_socket6_sendto(int sockfd, const void *buf, size_t len, int flags,
+                           const struct sockaddr *destination,
+                           socklen_t addrlen) {
     if ((flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
         errno = EINVAL;
         return -1;
     }
-    return (ssize_t)orb_socket6_write(sockfd, buf, len);
+    const int slot = slot_for_fd(sockfd);
+    if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0) {
+        errno = EBADF;
+        return -1;
+    }
+    if (sockets6[slot].type == SOCK_STREAM) {
+        if (destination != NULL) {
+            errno = EISCONN;
+            return -1;
+        }
+        return (ssize_t)orb_socket6_write(sockfd, buf, len);
+    }
+    if (len > 1472) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    unsigned char endpoint[18];
+    if (destination != NULL) {
+        if (parse6(destination, addrlen, endpoint) != 0) return -1;
+    } else if (sockets6[slot].peer_set) {
+        memcpy(endpoint, sockets6[slot].peer, 18);
+    } else {
+        errno = EDESTADDRREQ;
+        return -1;
+    }
+    const int64_t result = orb_socket6_sendto_id(
+        sockets6[slot].id, buf, len, endpoint);
+    if (result >= 0) return (ssize_t)result;
+    errno = error_status(result);
+    return -1;
 }
 
-ssize_t orb_socket6_recv(int sockfd, void *buf, size_t len, int flags) {
+ssize_t orb_socket6_recvfrom(int sockfd, void *buf, size_t len, int flags,
+                             struct sockaddr *source, socklen_t *addrlen) {
     if ((flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
         errno = EINVAL;
         return -1;
     }
-    return (ssize_t)orb_socket6_read(sockfd, buf, len,
-                                    (flags & MSG_PEEK) ? 1 : 0);
+    const int slot = slot_for_fd(sockfd);
+    if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0) {
+        errno = EBADF;
+        return -1;
+    }
+    if (sockets6[slot].type == SOCK_STREAM) {
+        return (ssize_t)orb_socket6_read(sockfd, buf, len,
+                                        (flags & MSG_PEEK) ? 1 : 0);
+    }
+    if (wait6(sockets6[slot].id, sockfd, 0) != 0) return -1;
+    unsigned char endpoint[18];
+    const int64_t result = (flags & MSG_PEEK)
+        ? orb_socket6_peek_id(sockets6[slot].id, buf, len, endpoint)
+        : orb_socket6_recv_id(sockets6[slot].id, buf, len, endpoint);
+    if (result < 0) {
+        errno = error_status(result);
+        return -1;
+    }
+    if (source != NULL && fill6(endpoint, source, addrlen) != 0) return -1;
+    return (ssize_t)result;
+}
+
+ssize_t orb_socket6_send(int sockfd, const void *buf, size_t len, int flags) {
+    return orb_socket6_sendto(sockfd, buf, len, flags, NULL, 0);
+}
+
+ssize_t orb_socket6_recv(int sockfd, void *buf, size_t len, int flags) {
+    return orb_socket6_recvfrom(sockfd, buf, len, flags, NULL, NULL);
 }
 
 int orb_socket6_close(int fd) {
@@ -364,6 +487,9 @@ int orb_socket6_close(int fd) {
     }
     const uint64_t id = sockets6[slot].id;
     memset(&sockets6[slot], 0, sizeof sockets6[slot]);
-    if (id != 0) (void)orb_socket6_close_id(id);
+    if (id != 0) {
+        if (is_udp6(id)) (void)orb_socket6_udp_close_id(id);
+        else (void)orb_socket6_close_id(id);
+    }
     return 0;
 }

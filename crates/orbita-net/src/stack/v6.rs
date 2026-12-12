@@ -14,7 +14,8 @@ use crate::tcp::TcpSegment;
 use crate::tcp_state::TcpState;
 
 /// Marks a UDP endpoint id that belongs to the IPv6 table.
-pub const UDP6: usize = 1usize << (usize::BITS - 1);
+/// Bit 30 keeps the id positive in the C SDK's signed 64-bit status space.
+pub const UDP6: usize = 1usize << 30;
 
 const HEADER_LEN: usize = 40;
 const UDP_HEADER_LEN: usize = 8;

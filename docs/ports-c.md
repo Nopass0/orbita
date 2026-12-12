@@ -1309,14 +1309,15 @@ TCP с адресом даёт `EISCONN`, на неподключённом UDP 
 `EDESTADDRREQ`, датаграмма >1472 байт — `EMSGSIZE`.
 Параметры логических дескрипторов доступны через `setsockopt` и `getsockopt`.
 
-`AF_INET6` + `SOCK_STREAM` использует `sockaddr_in6` и
-`IN6ADDR_LOOPBACK_INIT`: `bind`/`listen`/`connect`/`accept`,
+`AF_INET6` использует `sockaddr_in6` и `IN6ADDR_LOOPBACK_INIT`.
+`SOCK_STREAM`: `bind`/`listen`/`connect`/`accept`,
 `getsockname`/`getpeername`, `read`/`write`, `send`/`recv`,
-`poll`/`select`, `shutdown` и `close`. IPv6-дескрипторы живут в
-`ORB_SOCKET6_FD_BASE`, а kernel-endpoint — в том же TCP-слое.
-Поддержан только loopback (`::1`); UDP6, non-loopback IPv6 и IPv6
-socket options пока не выставлены. `socket(AF_INET6, SOCK_DGRAM, ...)`
-возвращает `ENOTSUP`.
+`poll`/`select`, `shutdown`, `close`. `SOCK_DGRAM`: `bind`/`connect`,
+`sendto`/`recvfrom`, `send`/`recv`, `poll`/`select`, `close`; source и
+destination конвертируются в 18-байтовый kernel-endpoint (16 адрес +
+big-endian порт). IPv6-дескрипторы живут в `ORB_SOCKET6_FD_BASE`.
+Поддержан только loopback (`::1`); non-loopback IPv6, NDP и IPv6
+socket options пока не выставлены.
 
 | Уровень | Параметры | Поведение |
 |---|---|---|

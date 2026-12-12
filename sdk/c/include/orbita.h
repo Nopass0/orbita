@@ -208,6 +208,16 @@ int64_t orb_socket6_send_id(uint64_t id, const void *data, size_t length);
 int64_t orb_socket6_read_id(uint64_t id, void *data, size_t length, uint32_t peek);
 int64_t orb_socket6_poll_id(uint64_t id);
 int64_t orb_socket6_close_id(uint64_t id);
+int64_t orb_socket6_udp_bind(const void *local);
+int64_t orb_socket6_udp_connect(uint64_t id, const void *peer);
+int64_t orb_socket6_sendto_id(uint64_t id, const void *data, size_t length,
+                              const void *destination);
+int64_t orb_socket6_recv_id(uint64_t id, void *data, size_t length,
+                            void *source);
+int64_t orb_socket6_peek_id(uint64_t id, void *data, size_t length,
+                            void *source);
+int64_t orb_socket6_udp_poll_id(uint64_t id);
+int64_t orb_socket6_udp_close_id(uint64_t id);
 int64_t orb_socket6_poll(int fd);
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
 int64_t orb_socket6_write(int fd, const void *buffer, size_t count);

@@ -96,11 +96,11 @@ POSIX-дескрипторами (TCP — короткие чтения/запи
 `socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in`,
 `inet_addr` и `sendto`/`recvfrom`/`send`/`recv` (UDP-адреса
 конвертируются туда и обратно, `MSG_PEEK` поддержан); он привязывает
-kernel endpoint к логическому fd. `AF_INET6` + `SOCK_STREAM` и
-`sockaddr_in6` проходят тот же TCP-слой для loopback `::1`
-(`bind`/`connect`/`listen`/`accept`/`read`/`write`/`poll`/`select`);
-UDP6 и non-loopback IPv6 пока не выставлены в ABI. По умолчанию
-`accept` ждёт соединения.
+kernel endpoint к логическому fd. `AF_INET6` + `sockaddr_in6` проходят TCP и UDP loopback `::1`:
+TCP `bind`/`connect`/`listen`/`accept`/`read`/`write`/`poll`/`select`,
+UDP `bind`/`connect`/`sendto`/`recvfrom`/`poll`/`select`.
+Non-loopback IPv6, NDP и IPv6 sockopt пока не выставлены в ABI.
+По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
 keepalive и [другие параметры сокетов](ports-c.md). `SO_REUSEADDR`

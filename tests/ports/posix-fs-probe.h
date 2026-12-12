@@ -547,6 +547,46 @@ static int posix_fs_probe(void) {
     if (close(accepted6) != 0 || close(client6) != 0 || close(listener6) != 0)
         return 118;
 
+    int datagram6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (datagram6 < 0) return 119;
+    struct sockaddr_in6 udp6_address;
+    memset(&udp6_address, 0, sizeof udp6_address);
+    udp6_address.sin6_family = AF_INET6;
+    udp6_address.sin6_port = htons(48005);
+    udp6_address.sin6_addr = loopback6;
+    if (bind(datagram6, (struct sockaddr *)&udp6_address,
+             sizeof udp6_address) != 0) return 120;
+    if (sendto(datagram6, "V", 1, 0, (struct sockaddr *)&udp6_address,
+               sizeof udp6_address) != 1) return 120;
+    int udp6_ready = 0;
+    for (int attempt = 0; attempt < 64 && !udp6_ready; ++attempt) {
+        struct pollfd ready6 = {.fd = datagram6, .events = POLLIN, .revents = 0};
+        if (poll(&ready6, 1, 0) == 1 && (ready6.revents & POLLIN) != 0)
+            udp6_ready = 1;
+    }
+    if (!udp6_ready) return 121;
+    struct sockaddr_in6 source6;
+    socklen_t source6_length = sizeof source6;
+    char udp6_byte = 0;
+    if (recvfrom(datagram6, &udp6_byte, 1, 0,
+                 (struct sockaddr *)&source6, &source6_length) != 1
+        || udp6_byte != 'V') return 122;
+    if (source6.sin6_family != AF_INET6 || ntohs(source6.sin6_port) != 48005)
+        return 122;
+    if (connect(datagram6, (struct sockaddr *)&udp6_address,
+                sizeof udp6_address) != 0) return 123;
+    if (send(datagram6, "W", 1, 0) != 1) return 123;
+    udp6_ready = 0;
+    for (int attempt = 0; attempt < 64 && !udp6_ready; ++attempt) {
+        struct pollfd ready6 = {.fd = datagram6, .events = POLLIN, .revents = 0};
+        if (poll(&ready6, 1, 0) == 1 && (ready6.revents & POLLIN) != 0)
+            udp6_ready = 1;
+    }
+    if (!udp6_ready) return 124;
+    if (recv(datagram6, &udp6_byte, 1, 0) != 1 || udp6_byte != 'W')
+        return 124;
+    if (close(datagram6) != 0) return 125;
+
     /* Permission bits and effective identity. The autorun fixture is root. */
     if (getuid() != 0 || getgid() != 0) return 95;
     unlink("/home/perm-own");

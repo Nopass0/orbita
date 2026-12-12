@@ -1807,6 +1807,80 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => count_error(AbiStatus::InvalidArgument),
             }
         }
+        op::SOCKET6_UDP_BIND => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some((local, port)) = user_endpoint6(req.a1) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            stack.udp6_bind(local, port).map_or(
+                (-(AbiStatus::InvalidArgument as i64)) as u64,
+                |id| id as u64,
+            )
+        }
+        op::SOCKET6_UDP_CONNECT => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let Some((peer, port)) = user_endpoint6(req.a2) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if stack.udp6_connect(req.a1 as usize, peer, port) { 0 }
+            else { count_error(AbiStatus::InvalidArgument) }
+        }
+        op::SOCKET6_SENDTO => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 > 1472 || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the nonempty payload range was checked above.
+            let payload = unsafe {
+                if req.a3 == 0 { &[] }
+                else { core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize) }
+            };
+            let Some((destination, port)) = user_endpoint6(req.a4) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if stack.udp6_send_to(req.a1 as usize, destination, port, payload) {
+                req.a3
+            } else {
+                count_error(AbiStatus::IoError)
+            }
+        }
+        op::SOCKET6_RECV | op::SOCKET6_PEEK => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 != 0 && !user_range_ok(req.a2, req.a3) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if req.a4 != 0 && !user_range_ok(req.a4, 18) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: an empty buffer uses an empty slice.
+            let buffer = if req.a3 == 0 {
+                &mut [][..]
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
+            };
+            let packet = if nr == op::SOCKET6_PEEK {
+                stack.udp6_peek(req.a1 as usize, buffer)
+            } else {
+                stack.udp6_recv(req.a1 as usize, buffer)
+            };
+            match packet {
+                Some((count, source, port)) => {
+                    if req.a4 != 0 && !write_endpoint6(req.a4, source, port) {
+                        return count_error(AbiStatus::InvalidArgument);
+                    }
+                    count as u64
+                }
+                None => u64::MAX,
+            }
+        }
         op::SOCKET_SHUTDOWN => {
             if !(1..=3).contains(&req.a2) || req.a3 != 0 || req.a4 != 0 {
                 return count_error(AbiStatus::InvalidArgument);

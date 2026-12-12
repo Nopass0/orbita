@@ -451,6 +451,20 @@ pub mod nr {
     /// Peer IPv6 endpoint: `a1` = id, `a2` = 18-byte output, `a3`/`a4`
     /// zero. Returns 18 or a negated status.
     pub const SOCKET6_PEER: u64 = 106;
+    /// IPv6 UDP bind: `a1` = local 18-byte endpoint, `a2`/`a3`/`a4` zero.
+    /// Returns the UDP6 endpoint id or a negated status.
+    pub const SOCKET6_UDP_BIND: u64 = 107;
+    /// IPv6 UDP connect: `a1` = id, `a2` = peer 18-byte endpoint.
+    pub const SOCKET6_UDP_CONNECT: u64 = 108;
+    /// IPv6 UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472),
+    /// `a4` = destination 18-byte endpoint. Returns the sent length.
+    pub const SOCKET6_SENDTO: u64 = 109;
+    /// IPv6 UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap,
+    /// `a4` = optional source 18-byte output. Returns the length, or
+    /// `u64::MAX` when nothing is queued.
+    pub const SOCKET6_RECV: u64 = 110;
+    /// IPv6 UDP peek with the same arguments as [`SOCKET6_RECV`].
+    pub const SOCKET6_PEEK: u64 = 111;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

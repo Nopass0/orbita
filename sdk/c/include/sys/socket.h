@@ -96,6 +96,11 @@ int orb_socket6_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrle
 int orb_socket6_shutdown(int sockfd, int how);
 ssize_t orb_socket6_send(int sockfd, const void *buf, size_t len, int flags);
 ssize_t orb_socket6_recv(int sockfd, void *buf, size_t len, int flags);
+ssize_t orb_socket6_sendto(int sockfd, const void *buf, size_t len, int flags,
+                           const struct sockaddr *destination,
+                           socklen_t addrlen);
+ssize_t orb_socket6_recvfrom(int sockfd, void *buf, size_t len, int flags,
+                             struct sockaddr *source, socklen_t *addrlen);
 
 #ifdef __cplusplus
 }

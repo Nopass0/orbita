@@ -205,11 +205,13 @@ int orb_posix_socket_close_fd(int descriptor)
 int socket(int domain, int type, int protocol)
 {
     if (domain == AF_INET6) {
-        if (type != SOCK_STREAM) {
-            errno = ENOTSUP;
+        if (type != SOCK_STREAM && type != SOCK_DGRAM) {
+            errno = EINVAL;
             return -1;
         }
-        if (protocol != 0 && protocol != IPPROTO_TCP) {
+        if (protocol != 0
+            && !((type == SOCK_STREAM && protocol == IPPROTO_TCP)
+                 || (type == SOCK_DGRAM && protocol == IPPROTO_UDP))) {
             errno = EPROTONOSUPPORT;
             return -1;
         }
@@ -846,13 +848,8 @@ static void endpoint_raw6(uint32_t address, uint16_t port, unsigned char raw[6])
 ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
                const struct sockaddr *dest_addr, socklen_t addrlen)
 {
-    if (orb_socket6_is_fd(sockfd)) {
-        if (dest_addr != NULL) {
-            errno = EISCONN;
-            return -1;
-        }
-        return orb_socket6_send(sockfd, buf, len, flags);
-    }
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_sendto(sockfd, buf, len, flags, dest_addr, addrlen);
     if (buf == NULL && len != 0) {
         errno = EINVAL;
         return -1;
@@ -927,12 +924,8 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags)
 ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
                  struct sockaddr *src_addr, socklen_t *addrlen)
 {
-    if (orb_socket6_is_fd(sockfd)) {
-        const ssize_t result = orb_socket6_recv(sockfd, buf, len, flags);
-        if (result >= 0 && src_addr != NULL)
-            (void)orb_socket6_getpeername(sockfd, src_addr, addrlen);
-        return result;
-    }
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_recvfrom(sockfd, buf, len, flags, src_addr, addrlen);
     if (buf == NULL && len != 0) {
         errno = EINVAL;
         return -1;

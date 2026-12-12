@@ -217,6 +217,35 @@ int64_t orb_socket6_read_id(uint64_t id, void *data, size_t length, uint32_t pee
 }
 int64_t orb_socket6_poll_id(uint64_t id) { (void)id; return 3; }
 int64_t orb_socket6_close_id(uint64_t id) { (void)id; return 0; }
+int64_t orb_socket6_udp_bind(const void *local) {
+    (void)local;
+    return (int64_t)((UINT64_C(1) << 30) | 5);
+}
+int64_t orb_socket6_udp_connect(uint64_t id, const void *peer) {
+    (void)id; (void)peer;
+    return 0;
+}
+int64_t orb_socket6_sendto_id(uint64_t id, const void *data, size_t length,
+                              const void *destination) {
+    (void)id; (void)data; (void)destination;
+    return (int64_t)length;
+}
+int64_t orb_socket6_recv_id(uint64_t id, void *data, size_t length,
+                            void *source) {
+    (void)id;
+    if (source != NULL) {
+        unsigned char endpoint[18] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0x30,0x39};
+        memcpy(source, endpoint, 18);
+    }
+    if (data != NULL && length != 0) *(char *)data = 'U';
+    return 1;
+}
+int64_t orb_socket6_peek_id(uint64_t id, void *data, size_t length,
+                            void *source) {
+    return orb_socket6_recv_id(id, data, length, source);
+}
+int64_t orb_socket6_udp_poll_id(uint64_t id) { (void)id; return 3; }
+int64_t orb_socket6_udp_close_id(uint64_t id) { (void)id; return 0; }
 
 int main(void)
 {
@@ -448,7 +477,23 @@ int main(void)
     assert(orb_socket6_close(accepted6) == 0);
     assert(orb_socket6_close(client6) == 0);
     assert(orb_socket6_close(listener6) == 0);
-    error_slot = 0;
-    assert(socket(AF_INET6, SOCK_DGRAM, 0) == -1 && error_slot == ENOTSUP);
+    int datagram6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    assert(datagram6 >= 0);
+    assert(bind(datagram6, (const struct sockaddr *)&address6,
+                sizeof address6) == 0);
+    assert(sendto(datagram6, "u", 1, 0, (const struct sockaddr *)&address6,
+                  sizeof address6) == 1);
+    struct sockaddr_in6 source6;
+    socklen_t source6_length = sizeof source6;
+    char udp6_byte = 0;
+    assert(recvfrom(datagram6, &udp6_byte, 1, 0,
+                    (struct sockaddr *)&source6, &source6_length) == 1
+           && udp6_byte == 'U');
+    assert(source6.sin6_family == AF_INET6 && ntohs(source6.sin6_port) == 12345);
+    assert(connect(datagram6, (const struct sockaddr *)&address6,
+                   sizeof address6) == 0);
+    assert(send(datagram6, "u", 1, 0) == 1);
+    assert(recv(datagram6, &udp6_byte, 1, 0) == 1 && udp6_byte == 'U');
+    assert(orb_socket6_close(datagram6) == 0);
     return 0;
 }
