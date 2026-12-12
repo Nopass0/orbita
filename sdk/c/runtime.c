@@ -661,6 +661,54 @@ int64_t orb_socket_get_multicast_loop(uint64_t token) {
     return (int64_t)orb_call(68, id, 0, 0, 0);
 }
 
+/* IPv6 TCP and endpoint adapters over the raw ABI ids. */
+int64_t orb_socket6_tcp_connect(const void *local, const void *peer, uint32_t ttl) {
+    if (local == NULL || peer == NULL || ttl > 255) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(103, (uintptr_t)local, (uintptr_t)peer, ttl, 0);
+}
+
+int64_t orb_socket6_tcp_listen(const void *local) {
+    if (local == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(104, (uintptr_t)local, 0, 0, 0);
+}
+
+int64_t orb_socket6_local_id(uint64_t id, void *out) {
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(105, id, (uintptr_t)out, 0, 0);
+}
+
+int64_t orb_socket6_peer_id(uint64_t id, void *out) {
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(106, id, (uintptr_t)out, 0, 0);
+}
+
+int64_t orb_socket6_accept_id(uint64_t id) {
+    return (int64_t)orb_call(51, id, 0, 0, 0);
+}
+
+int64_t orb_socket6_shutdown_id(uint64_t id, uint32_t directions) {
+    if (directions < 1 || directions > 3) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(74, id, directions, 0, 0);
+}
+
+int64_t orb_socket6_send_id(uint64_t id, const void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(21, id, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_socket6_read_id(uint64_t id, void *data, size_t length, uint32_t peek) {
+    if ((data == NULL && length != 0) || peek > 1) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(75, id, (uintptr_t)data, length, peek);
+}
+
+int64_t orb_socket6_poll_id(uint64_t id) {
+    return (int64_t)orb_call(93, id, 0, 0, 0);
+}
+
+int64_t orb_socket6_close_id(uint64_t id) {
+    return (int64_t)orb_call(23, id, 0, 0, 0);
+}
+
 /* Console input: drains the PS/2 controller and copies pending ASCII. */
 int64_t orb_stdin_read(void *buffer, size_t capacity) {
     if (buffer == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;

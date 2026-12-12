@@ -502,6 +502,51 @@ static int posix_fs_probe(void) {
     static const char marker[] = "posix sockets: blocking read, EAGAIN, MSG_OOB and MSG_WAITALL+PEEK passed";
     if (orb_stdout_ascii(marker, sizeof marker - 1) != 0) return 79;
 
+    /* IPv6 TCP loopback through AF_INET6 and sockaddr_in6. */
+    int listener6 = socket(AF_INET6, SOCK_STREAM, 0);
+    if (listener6 < 0) return 110;
+    struct in6_addr loopback6 = IN6ADDR_LOOPBACK_INIT;
+    struct sockaddr_in6 address6;
+    memset(&address6, 0, sizeof address6);
+    address6.sin6_family = AF_INET6;
+    address6.sin6_port = htons(48004);
+    address6.sin6_addr = loopback6;
+    if (bind(listener6, (struct sockaddr *)&address6, sizeof address6) != 0
+        || listen(listener6, 4) != 0) return 111;
+    struct sockaddr_in6 local6;
+    socklen_t local6_length = sizeof local6;
+    if (getsockname(listener6, (struct sockaddr *)&local6, &local6_length) != 0
+        || local6.sin6_family != AF_INET6 || ntohs(local6.sin6_port) != 48004)
+        return 111;
+    int client6 = socket(AF_INET6, SOCK_STREAM, 0);
+    if (client6 < 0 || connect(client6, (struct sockaddr *)&address6,
+                               sizeof address6) != 0) return 112;
+    int accepted6 = -1;
+    for (int attempt = 0; attempt < 64 && accepted6 < 0; ++attempt) {
+        struct pollfd ready6 = {.fd = listener6, .events = POLLIN, .revents = 0};
+        if (poll(&ready6, 1, 0) == 1 && (ready6.revents & POLLIN) != 0) {
+            struct sockaddr_in6 peer6;
+            socklen_t peer6_length = sizeof peer6;
+            accepted6 = accept(listener6, (struct sockaddr *)&peer6,
+                               &peer6_length);
+            if (accepted6 >= 0 && ntohs(peer6.sin6_port) == 0) return 113;
+        }
+    }
+    if (accepted6 < 0) return 113;
+    if (write(client6, "6", 1) != 1) return 114;
+    int ready6 = 0;
+    for (int attempt = 0; attempt < 64 && !ready6; ++attempt) {
+        struct pollfd child6 = {.fd = accepted6, .events = POLLIN, .revents = 0};
+        if (poll(&child6, 1, 0) == 1 && (child6.revents & POLLIN) != 0)
+            ready6 = 1;
+    }
+    if (!ready6) return 115;
+    char byte6 = 0;
+    if (read(accepted6, &byte6, 1) != 1 || byte6 != '6') return 116;
+    if (shutdown(client6, SHUT_WR) != 0) return 117;
+    if (close(accepted6) != 0 || close(client6) != 0 || close(listener6) != 0)
+        return 118;
+
     /* Permission bits and effective identity. The autorun fixture is root. */
     if (getuid() != 0 || getgid() != 0) return 95;
     unlink("/home/perm-own");

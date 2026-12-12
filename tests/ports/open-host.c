@@ -103,6 +103,11 @@ int64_t orb_park_network(uint64_t deadline) {
 int64_t orb_socket_poll(uint64_t token) {
     return token == (uint64_t)0x40000005u ? socket_readiness : -ORB_FS_BAD_DESCRIPTOR;
 }
+static int socket6_is_fd_value;
+int orb_socket6_is_fd(int fd) {
+    return socket6_is_fd_value && fd == (int)0x51000005u;
+}
+int64_t orb_socket6_poll(int fd) { (void)fd; return -ORB_FS_BAD_DESCRIPTOR; }
 
 int main(void) {
     const int read_fd = open("/read", O_RDONLY);
@@ -167,6 +172,13 @@ int main(void) {
     assert(orb_posix_nonblocking((uint64_t)socket_test_fd));
     assert(fcntl(socket_test_fd, F_SETFL, 0) == 0);
     assert(!orb_posix_nonblocking((uint64_t)socket_test_fd));
+    socket6_is_fd_value = 1;
+    const int socket6_test_fd = (int)0x51000005u;
+    assert(fcntl(socket6_test_fd, F_GETFL) == O_RDWR);
+    assert(fcntl(socket6_test_fd, F_SETFL, O_NONBLOCK) == 0);
+    assert(orb_posix_nonblocking((uint64_t)socket6_test_fd));
+    assert(fcntl(socket6_test_fd, F_SETFL, 0) == 0);
+    socket6_is_fd_value = 0;
 
     socket_readiness = 3;
     struct pollfd socket_ready = {.fd = (int)0x40000005u, .events = POLLIN};

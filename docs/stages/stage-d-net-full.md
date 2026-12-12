@@ -246,3 +246,23 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
 - 🔄 Ограничения: нет IPv6-адресации интерфейсов, NDP/соседского
   разрешения, extension headers, ABI-обёрток `AF_INET6` и non-loopback
   отправки. IPv6 пока не входит в C/Rust std API.
+
+## 2026-12-12 — IPv6 TCP в C ABI
+
+- ABI: `SOCKET6_TCP_CONNECT` (103), `SOCKET6_TCP_LISTEN` (104),
+  `SOCKET6_LOCAL` (105), `SOCKET6_PEER` (106). Адрес — 18 байт
+  (16 байт IPv6 + big-endian порт).
+- `orbita-net`: `tcp6_local`/`tcp6_peer`; C SDK `socket6.c` —
+  `socket(AF_INET6, SOCK_STREAM)` и `bind`/`listen`/`connect`/`accept`/
+  `getsockname`/`getpeername`/`shutdown`/`send`/`recv` над loopback.
+- `poll`/`select`/`read`/`write`/`close` распознают IPv6 fd через
+  `orb_socket6_*`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет IPv6 TCP bind/listen/
+  connect/accept/getsockname/getpeername/send/recv, а
+  `check-c-adapters.py` — тот же срез; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `AF_INET6` TCP loopback `::1:48004`
+  bind→listen→connect→poll→accept→write→read→shutdown→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
+- 🔄 UDP6, `sockaddr_in6` options/`inet_pton`, non-loopback IPv6 и
+  Rust std `AF_INET6` пока не реализованы.

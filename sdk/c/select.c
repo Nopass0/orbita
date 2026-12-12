@@ -16,6 +16,14 @@ static int descriptor_ready(int descriptor, int write_side, int *valid)
     if (descriptor == 0) {
         return write_side ? 0 : orb_stdin_pending() > 0;
     }
+    if (orb_socket6_is_fd(descriptor)) {
+        const int64_t readiness = orb_socket6_poll(descriptor);
+        if (readiness < 0) {
+            *valid = 0;
+            return 0;
+        }
+        return write_side ? (readiness & 2) != 0 : (readiness & 1) != 0;
+    }
     uint64_t token = 0;
     int udp = 0;
     const int kind = orb_socket_fd_info((uint64_t)descriptor, &token, &udp);

@@ -9,7 +9,7 @@ sdk = root / "sdk/c"
 cc = shutil.which("clang") or "C:/Program Files/LLVM/bin/clang.exe"
 cases = [
     ("open", ["open", "poll", "select"], "open openat fcntl poll select"),
-    ("socket", ["socket"], "socket bind connect listen accept getsockname getpeername "
+    ("socket", ["socket", "socket6"], "socket bind connect listen accept getsockname getpeername "
      "shutdown inet_addr inet_aton inet_ntoa send sendto recv recvfrom getsockopt setsockopt"),
     ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat chmod "
      "remove rename access symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat "

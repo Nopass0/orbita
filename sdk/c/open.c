@@ -170,18 +170,19 @@ int fcntl(int descriptor, int command, ...)
     int socket_udp = 0;
     const int socket_kind = orb_socket_fd_info((uint64_t)descriptor,
                                                &socket_token, &socket_udp);
+    const int socket6 = orb_socket6_is_fd(descriptor);
     if (socket_kind == 3) {
         errno = EBADF;
         return -1;
     }
-    if (slot == NULL && socket_kind == 0) {
+    if (slot == NULL && socket_kind == 0 && !socket6) {
         struct orb_stat info;
         if (orb_fd_stat((uint64_t)descriptor, &info) != 0) {
             errno = EBADF;
             return -1;
         }
     }
-    const int lazy_flags = socket_kind != 0 ? O_RDWR : O_RDONLY;
+    const int lazy_flags = (socket_kind != 0 || socket6) ? O_RDWR : O_RDONLY;
     switch (command) {
         case F_DUPFD:
         case F_DUPFD_CLOEXEC: {

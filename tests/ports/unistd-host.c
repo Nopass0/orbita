@@ -141,6 +141,16 @@ int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
         return -ORB_FS_BAD_DESCRIPTOR;
     return socket_udp_send_result;
 }
+int orb_socket6_is_fd(int fd) { (void)fd; return 0; }
+int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek) {
+    (void)fd; (void)buffer; (void)count; (void)peek;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket6_write(int fd, const void *buffer, size_t count) {
+    (void)fd; (void)buffer; (void)count;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int orb_socket6_close(int fd) { (void)fd; return -1; }
 
 int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     ++seek_calls;

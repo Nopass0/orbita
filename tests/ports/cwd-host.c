@@ -41,6 +41,16 @@ int64_t orb_posix_tcp_prepare(int fd, int dontwait) {
     return 0;
 }
 int orb_posix_nonblocking(uint64_t token) { (void)token; return 0; }
+int orb_socket6_is_fd(int fd) { (void)fd; return 0; }
+int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek) {
+    (void)fd; (void)buffer; (void)count; (void)peek;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket6_write(int fd, const void *buffer, size_t count) {
+    (void)fd; (void)buffer; (void)count;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int orb_socket6_close(int fd) { (void)fd; return -1; }
 int orb_socket_close_fd(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_park_network(uint64_t deadline) {
     (void)deadline; return -ORB_FS_UNSUPPORTED;

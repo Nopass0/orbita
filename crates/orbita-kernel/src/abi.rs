@@ -833,6 +833,32 @@ fn filesystem_status(error: FsError) -> AbiStatus {
     }
 }
 
+fn user_endpoint6(pointer: u64) -> Option<(core::net::Ipv6Addr, u16)> {
+    if !user_range_ok(pointer, 18) {
+        return None;
+    }
+    // SAFETY: the whole 18-byte range belongs to the stopped guest.
+    let bytes = unsafe { core::slice::from_raw_parts(pointer as *const u8, 18) };
+    let mut address = [0u8; 16];
+    address.copy_from_slice(&bytes[..16]);
+    Some((
+        core::net::Ipv6Addr::from(address),
+        u16::from_be_bytes([bytes[16], bytes[17]]),
+    ))
+}
+
+fn write_endpoint6(pointer: u64, address: core::net::Ipv6Addr, port: u16) -> bool {
+    if pointer == 0 || !user_range_ok(pointer, 18) {
+        return false;
+    }
+    let mut bytes = [0u8; 18];
+    bytes[..16].copy_from_slice(&address.octets());
+    bytes[16..18].copy_from_slice(&port.to_be_bytes());
+    // SAFETY: the 18-byte output range was checked above.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), pointer as *mut u8, 18) };
+    true
+}
+
 fn current_identity() -> (u32, u32) {
     STARTUP.lock().as_ref().map_or((0, 0), |start| (start.uid, start.gid))
 }
@@ -1719,6 +1745,66 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     id as u64
                 }
                 None => (-(AbiStatus::IoError as i64)) as u64,
+            }
+        }
+        op::SOCKET6_TCP_CONNECT => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a4 != 0 || req.a3 > 255 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let (Some(local), Some(peer)) =
+                (user_endpoint6(req.a1), user_endpoint6(req.a2))
+            else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            let ttl = if req.a3 == 0 { 64 } else { req.a3 as u8 };
+            let Some(id) = stack.tcp6_connect(local.0, peer.0, peer.1) else {
+                return (-(AbiStatus::IoError as i64)) as u64;
+            };
+            for _ in 0..8 {
+                tcp_progress(stack);
+                if matches!(
+                    stack.tcp_state(id),
+                    orbita_net::tcp_state::TcpState::Established
+                        | orbita_net::tcp_state::TcpState::CloseWait
+                ) {
+                    break;
+                }
+            }
+            let _ = ttl;
+            id as u64
+        }
+        op::SOCKET6_TCP_LISTEN => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some((local, port)) = user_endpoint6(req.a1) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            stack.tcp6_listen_at(local, port).map_or(
+                (-(AbiStatus::InvalidArgument as i64)) as u64,
+                |id| id as u64,
+            )
+        }
+        op::SOCKET6_LOCAL | op::SOCKET6_PEER => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let result = if nr == op::SOCKET6_LOCAL {
+                stack.tcp6_local(req.a1 as usize)
+            } else {
+                stack.tcp6_peer(req.a1 as usize)
+            };
+            match result {
+                Some((address, port)) if write_endpoint6(req.a2, address, port) => 18,
+                Some(_) => count_error(AbiStatus::InvalidArgument),
+                None => count_error(AbiStatus::InvalidArgument),
             }
         }
         op::SOCKET_SHUTDOWN => {

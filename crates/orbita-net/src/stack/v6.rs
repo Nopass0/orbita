@@ -310,6 +310,20 @@ impl super::NetworkStack {
         )
     }
 
+    /// Local IPv6 endpoint of a TCP6 stream or listener.
+    pub fn tcp6_local(&self, id: usize) -> Option<(Ipv6Addr, u16)> {
+        let endpoint = self.tcp.get(id)?;
+        let (local, _) = endpoint.addresses6?;
+        Some((local, endpoint.local_port))
+    }
+
+    /// IPv6 peer endpoint of a connected TCP6 stream.
+    pub fn tcp6_peer(&self, id: usize) -> Option<(Ipv6Addr, u16)> {
+        let endpoint = self.tcp.get(id)?;
+        let (_, peer) = endpoint.addresses6?;
+        Some((peer, endpoint.remote_port))
+    }
+
     /// Parse and dispatch one IPv6 Ethernet frame.
     pub(super) fn input6(&mut self, frame: &EthernetFrame<'_>, _loopback: bool) -> bool {
         if frame.ether_type != EtherType::Ipv6 {

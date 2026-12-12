@@ -18,6 +18,7 @@ typedef uint32_t socklen_t;
 
 #define AF_UNSPEC 0
 #define AF_INET 2
+#define AF_INET6 10
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
@@ -83,6 +84,18 @@ int setsockopt(int sockfd, int level, int optname, const void *optval,
                socklen_t optlen);
 int getsockopt(int sockfd, int level, int optname, void *optval,
                socklen_t *optlen);
+
+/* Internal AF_INET6 facade used by the POSIX entry points. */
+int orb_socket6_create(int type);
+int orb_socket6_bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+int orb_socket6_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+int orb_socket6_listen(int sockfd, int backlog);
+int orb_socket6_accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+int orb_socket6_getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+int orb_socket6_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+int orb_socket6_shutdown(int sockfd, int how);
+ssize_t orb_socket6_send(int sockfd, const void *buf, size_t len, int flags);
+ssize_t orb_socket6_recv(int sockfd, void *buf, size_t len, int flags);
 
 #ifdef __cplusplus
 }

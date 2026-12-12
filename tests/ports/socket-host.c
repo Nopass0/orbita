@@ -173,6 +173,51 @@ int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
     return socket_send_result;
 }
 
+static uint64_t last6_connect_local;
+static uint64_t last6_connect_peer;
+int64_t orb_socket6_tcp_connect(const void *local, const void *peer, uint32_t ttl) {
+    (void)ttl;
+    last6_connect_local = (uint64_t)(uintptr_t)local;
+    last6_connect_peer = (uint64_t)(uintptr_t)peer;
+    return 42;
+}
+int64_t orb_socket6_tcp_listen(const void *local) {
+    (void)local;
+    return 42;
+}
+int64_t orb_socket6_local_id(uint64_t id, void *out) {
+    (void)id;
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    unsigned char endpoint[18] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0xbb,0x80};
+    memcpy(out, endpoint, 18);
+    return 18;
+}
+int64_t orb_socket6_peer_id(uint64_t id, void *out) {
+    (void)id;
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    unsigned char endpoint[18] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0x30,0x39};
+    memcpy(out, endpoint, 18);
+    return 18;
+}
+int64_t orb_socket6_accept_id(uint64_t id) {
+    return id == 42 ? 44 : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket6_shutdown_id(uint64_t id, uint32_t directions) {
+    (void)id; (void)directions;
+    return 0;
+}
+int64_t orb_socket6_send_id(uint64_t id, const void *data, size_t length) {
+    (void)id; (void)data;
+    return (int64_t)length;
+}
+int64_t orb_socket6_read_id(uint64_t id, void *data, size_t length, uint32_t peek) {
+    (void)id; (void)peek;
+    if (data != NULL && length != 0) *(char *)data = '6';
+    return 1;
+}
+int64_t orb_socket6_poll_id(uint64_t id) { (void)id; return 3; }
+int64_t orb_socket6_close_id(uint64_t id) { (void)id; return 0; }
+
 int main(void)
 {
     int listener = socket(AF_INET, SOCK_STREAM, 0);
@@ -365,5 +410,45 @@ int main(void)
            && error_slot == EBADF);
     error_slot = 0;
     assert(socket(AF_UNSPEC, SOCK_STREAM, 0) == -1 && error_slot == EINVAL);
+
+    struct in6_addr loop6 = IN6ADDR_LOOPBACK_INIT;
+    struct sockaddr_in6 address6;
+    memset(&address6, 0, sizeof address6);
+    address6.sin6_family = AF_INET6;
+    address6.sin6_port = htons(48004);
+    address6.sin6_addr = loop6;
+    int listener6 = socket(AF_INET6, SOCK_STREAM, 0);
+    assert(listener6 >= 0);
+    assert(bind(listener6, (const struct sockaddr *)&address6,
+                sizeof address6) == 0);
+    assert(listen(listener6, 4) == 0);
+    struct sockaddr_in6 local6;
+    socklen_t local6_length = sizeof local6;
+    assert(getsockname(listener6, (struct sockaddr *)&local6,
+                       &local6_length) == 0);
+    assert(local6.sin6_family == AF_INET6 && ntohs(local6.sin6_port) == 48004);
+    int client6 = socket(AF_INET6, SOCK_STREAM, 0);
+    assert(client6 >= 0);
+    assert(connect(client6, (const struct sockaddr *)&address6,
+                   sizeof address6) == 0);
+    assert(last6_connect_local != 0 && last6_connect_peer != 0);
+    struct sockaddr_in6 peer6;
+    socklen_t peer6_length = sizeof peer6;
+    int accepted6 = accept(listener6, (struct sockaddr *)&peer6,
+                           &peer6_length);
+    assert(accepted6 >= 0 && ntohs(peer6.sin6_port) == 12345);
+    peer6_length = sizeof peer6;
+    assert(getpeername(accepted6, (struct sockaddr *)&peer6,
+                       &peer6_length) == 0);
+    assert(ntohs(peer6.sin6_port) == 12345);
+    assert(shutdown(client6, SHUT_WR) == 0);
+    assert(send(accepted6, "x", 1, 0) == 1);
+    char byte6 = 0;
+    assert(recv(accepted6, &byte6, 1, 0) == 1 && byte6 == '6');
+    assert(orb_socket6_close(accepted6) == 0);
+    assert(orb_socket6_close(client6) == 0);
+    assert(orb_socket6_close(listener6) == 0);
+    error_slot = 0;
+    assert(socket(AF_INET6, SOCK_DGRAM, 0) == -1 && error_slot == ENOTSUP);
     return 0;
 }

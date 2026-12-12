@@ -53,6 +53,8 @@ ssize_t read(int descriptor, void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (descriptor > 0 && orb_socket6_is_fd(descriptor))
+        return (ssize_t)orb_socket6_read(descriptor, buffer, count, 0);
     uint64_t token = 0;
     int udp = 0;
     const int socket_kind = descriptor > 0
@@ -95,6 +97,8 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (descriptor > 0 && orb_socket6_is_fd(descriptor))
+        return (ssize_t)orb_socket6_write(descriptor, buffer, count);
     uint64_t token = 0;
     int udp = 0;
     const int socket_kind = descriptor > 0
@@ -136,6 +140,14 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 
 int close(int descriptor)
 {
+    if (descriptor > 0 && orb_socket6_is_fd(descriptor)) {
+        const int result = orb_socket6_close(descriptor);
+        if (result == 0) {
+            orb_posix_forget((uint64_t)descriptor);
+            return 0;
+        }
+        return -1;
+    }
     if (descriptor > 0) {
         uint64_t token = 0;
         int udp = 0;

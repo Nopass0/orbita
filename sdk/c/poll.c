@@ -29,6 +29,19 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
                 if (pending < 0) entry->revents = POLLERR;
                 else if (pending > 0)
                     entry->revents = (short)(entry->events & (POLLIN | POLLRDNORM));
+            } else if (orb_socket6_is_fd(entry->fd)) {
+                const int64_t readiness = orb_socket6_poll(entry->fd);
+                if (readiness < 0) {
+                    entry->revents = POLLNVAL;
+                } else {
+                    short bits = 0;
+                    if ((readiness & 1) != 0)
+                        bits = (short)(bits | (entry->events & (POLLIN | POLLRDNORM)));
+                    if ((readiness & 2) != 0)
+                        bits = (short)(bits | (entry->events & (POLLOUT | POLLWRNORM)));
+                    if ((readiness & 4) != 0) bits = (short)(bits | POLLHUP);
+                    entry->revents = bits;
+                }
             } else {
                 uint64_t token = 0;
                 int udp = 0;

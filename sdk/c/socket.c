@@ -204,6 +204,17 @@ int orb_posix_socket_close_fd(int descriptor)
 
 int socket(int domain, int type, int protocol)
 {
+    if (domain == AF_INET6) {
+        if (type != SOCK_STREAM) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        if (protocol != 0 && protocol != IPPROTO_TCP) {
+            errno = EPROTONOSUPPORT;
+            return -1;
+        }
+        return orb_socket6_create(type);
+    }
     if (domain != AF_INET || (type != SOCK_STREAM && type != SOCK_DGRAM)) {
         errno = EINVAL;
         return -1;
@@ -303,6 +314,8 @@ static int attach_endpoint(int slot, uint64_t token)
 
 int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_bind(sockfd, addr, addrlen);
     const int slot = logical_slot(sockfd);
     if (slot < 0 || !sockets[slot].used) {
         errno = EBADF;
@@ -333,6 +346,8 @@ int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 int listen(int sockfd, int backlog)
 {
     (void)backlog;
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_listen(sockfd, backlog);
     const int slot = logical_slot(sockfd);
     if (slot < 0 || !sockets[slot].used || sockets[slot].type != SOCK_STREAM) {
         errno = EINVAL;
@@ -377,6 +392,8 @@ int64_t orb_posix_tcp_prepare(int fd, int dontwait)
 
 int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_connect(sockfd, addr, addrlen);
     const int slot = logical_slot(sockfd);
     if (slot < 0 || !sockets[slot].used) {
         errno = EBADF;
@@ -455,6 +472,8 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
 
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_accept(sockfd, addr, addrlen);
     const int slot = logical_slot(sockfd);
     if (slot < 0 || !sockets[slot].used || sockets[slot].type != SOCK_STREAM
         || !sockets[slot].listening) {
@@ -518,6 +537,8 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 
 int getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_getsockname(sockfd, addr, addrlen);
     const int slot = logical_slot(sockfd);
     uint32_t address = INADDR_ANY;
     uint16_t port = 0;
@@ -547,6 +568,8 @@ int getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 
 int getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_getpeername(sockfd, addr, addrlen);
     const int slot = logical_slot(sockfd);
     uint32_t address = 0;
     uint16_t port = 0;
@@ -575,6 +598,8 @@ int getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 
 int shutdown(int sockfd, int how)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_shutdown(sockfd, how);
     const int slot = logical_slot(sockfd);
     uint64_t token;
     int udp;
@@ -821,6 +846,13 @@ static void endpoint_raw6(uint32_t address, uint16_t port, unsigned char raw[6])
 ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
                const struct sockaddr *dest_addr, socklen_t addrlen)
 {
+    if (orb_socket6_is_fd(sockfd)) {
+        if (dest_addr != NULL) {
+            errno = EISCONN;
+            return -1;
+        }
+        return orb_socket6_send(sockfd, buf, len, flags);
+    }
     if (buf == NULL && len != 0) {
         errno = EINVAL;
         return -1;
@@ -895,6 +927,12 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags)
 ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
                  struct sockaddr *src_addr, socklen_t *addrlen)
 {
+    if (orb_socket6_is_fd(sockfd)) {
+        const ssize_t result = orb_socket6_recv(sockfd, buf, len, flags);
+        if (result >= 0 && src_addr != NULL)
+            (void)orb_socket6_getpeername(sockfd, src_addr, addrlen);
+        return result;
+    }
     if (buf == NULL && len != 0) {
         errno = EINVAL;
         return -1;

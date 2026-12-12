@@ -438,6 +438,19 @@ pub mod nr {
     /// field; non-root may switch to its current or saved id. Returns zero or
     /// a negated status.
     pub const PROCESS_SET_IDENTITY: u64 = 102;
+    /// IPv6 TCP active open: `a1` = local 18-byte endpoint (16 address bytes
+    /// then big-endian port), `a2` = peer endpoint, `a3` = TTL, `a4` zero.
+    /// Returns the endpoint id or a negated status.
+    pub const SOCKET6_TCP_CONNECT: u64 = 103;
+    /// IPv6 TCP listener: `a1` = local 18-byte endpoint, `a2`/`a3`/`a4`
+    /// zero. Returns the endpoint id or a negated status.
+    pub const SOCKET6_TCP_LISTEN: u64 = 104;
+    /// Local IPv6 endpoint: `a1` = id, `a2` = 18-byte output, `a3`/`a4`
+    /// zero. Returns 18 or a negated status.
+    pub const SOCKET6_LOCAL: u64 = 105;
+    /// Peer IPv6 endpoint: `a1` = id, `a2` = 18-byte output, `a3`/`a4`
+    /// zero. Returns 18 or a negated status.
+    pub const SOCKET6_PEER: u64 = 106;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

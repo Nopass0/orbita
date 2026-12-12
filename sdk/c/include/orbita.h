@@ -193,6 +193,25 @@ int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp);
 int orb_posix_socket_close_fd(int fd);
 /* Nonzero when fcntl(F_SETFL) marked this descriptor O_NONBLOCK. */
 int orb_posix_nonblocking(uint64_t token);
+
+/* IPv6 POSIX socket facade. Logical fds live below the kernel token range. */
+#define ORB_SOCKET6_FD_BASE 0x51000000u
+#define ORB_SOCKET6_SLOTS 16
+int orb_socket6_is_fd(int fd);
+int64_t orb_socket6_tcp_connect(const void *local, const void *peer, uint32_t ttl);
+int64_t orb_socket6_tcp_listen(const void *local);
+int64_t orb_socket6_local_id(uint64_t id, void *out);
+int64_t orb_socket6_peer_id(uint64_t id, void *out);
+int64_t orb_socket6_accept_id(uint64_t id);
+int64_t orb_socket6_shutdown_id(uint64_t id, uint32_t directions);
+int64_t orb_socket6_send_id(uint64_t id, const void *data, size_t length);
+int64_t orb_socket6_read_id(uint64_t id, void *data, size_t length, uint32_t peek);
+int64_t orb_socket6_poll_id(uint64_t id);
+int64_t orb_socket6_close_id(uint64_t id);
+int64_t orb_socket6_poll(int fd);
+int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
+int64_t orb_socket6_write(int fd, const void *buffer, size_t count);
+int orb_socket6_close(int fd);
 /* Readiness bits for a socket descriptor: 1 readable, 2 writable,
  * 4 hangup, 8 urgent; negative for an unknown or closed socket. */
 int64_t orb_socket_poll(uint64_t token);
