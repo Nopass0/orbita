@@ -23,6 +23,8 @@ extern "C" {
 #define EADDRNOTAVAIL 99
 #define EISCONN 106
 #define ECONNREFUSED 111
+#define EINPROGRESS 115
+#define EALREADY 114
 #define ENOMEM 12
 #define EEXIST 17
 #define ENOTDIR 20

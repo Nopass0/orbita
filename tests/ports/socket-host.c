@@ -33,6 +33,16 @@ static int64_t udp_recv_result;
 static int64_t socket_poll_bits;
 static int64_t socket_read_result;
 static int64_t socket_send_result;
+static int nonblocking;
+static int accept_pending;
+static int wait_yields;
+int orb_posix_nonblocking(uint64_t fd) { (void)fd; return nonblocking; }
+void thrd_yield(void) {
+    ++wait_yields;
+    socket_poll_bits = 3;
+    socket_read_result = 1;
+    accept_pending = 0;
+}
 
 int64_t orb_socket_listen(uint32_t address, uint16_t port) {
     last_listen_address = address;
@@ -45,6 +55,7 @@ int64_t orb_socket_connect(uint32_t address, uint16_t port) {
     return 0x40000001;
 }
 int64_t orb_socket_accept(uint64_t listener) {
+    if (accept_pending) return 0;
     return listener == 0x40000000 ? 0x40000002 : -ORB_FS_BAD_DESCRIPTOR;
 }
 int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
@@ -180,12 +191,20 @@ int main(void)
     assert(getsockopt(9999, SOL_SOCKET, SO_REUSEADDR, &got_reuse,
                       &option_length) == -1 && error_slot == ENOTSOCK);
     assert(connect(client, (const struct sockaddr *)&address, sizeof address) == 0);
+    assert(wait_yields == 1);
+    wait_yields = 0;
+    socket_poll_bits = 0;
     assert(last_connect_address == 0x7f000001u && last_connect_port == 12345);
 
     struct sockaddr_in peer;
     socklen_t peer_length = sizeof peer;
+    char invalid_byte;
+    assert(recv(listener, &invalid_byte, 1, 0) == -1 && error_slot == ENOTCONN);
+    nonblocking = accept_pending = 1;
+    assert(accept(listener, NULL, NULL) == -1 && error_slot == EAGAIN);
+    nonblocking = 0;
     int accepted = accept(listener, (struct sockaddr *)&peer, &peer_length);
-    assert(accepted >= 0);
+    assert(accepted >= 0 && wait_yields == 1);
     assert(peer.sin_family == AF_INET && ntohs(peer.sin_port) == 12345);
     assert(peer_length == sizeof peer);
     assert(getpeername(accepted, (struct sockaddr *)&peer, &peer_length) == 0);
@@ -195,12 +214,39 @@ int main(void)
     socket_read_result = 1;
     char tcp_byte = 0;
     assert(recv(accepted, &tcp_byte, 1, MSG_PEEK) == 1);
+    char whole[3];
+    assert(recv(accepted, whole, sizeof whole, MSG_WAITALL) == 3);
+    socket_poll_bits = 0;
+    socket_read_result = -ORB_FS_BUSY;
+    assert(recv(accepted, whole, 1, MSG_DONTWAIT) == -1 && error_slot == EAGAIN);
+    assert(recv(accepted, whole, 1, 0) == 1 && wait_yields == 2);
+    socket_read_result = 0;
+    assert(recv(accepted, whole, 3, MSG_WAITALL) == 0);
 
     assert(shutdown(client, SHUT_WR) == 0 && last_shutdown_directions == 2);
     assert(orb_posix_socket_close_fd(accepted) == 0
            && last_closed_token == 0x40000002);
     assert(orb_posix_socket_close_fd(client) == 0);
     assert(orb_posix_socket_close_fd(listener) == 0);
+
+    int pending = socket(AF_INET, SOCK_STREAM, 0);
+    nonblocking = 1;
+    socket_poll_bits = 0;
+    assert(connect(pending, (const struct sockaddr *)&address, sizeof address) == -1
+           && error_slot == EINPROGRESS);
+    assert(connect(pending, (const struct sockaddr *)&address, sizeof address) == -1
+           && error_slot == EALREADY);
+    assert(send(pending, "x", 1, 0) == -1 && error_slot == EAGAIN);
+    assert(getpeername(pending, (struct sockaddr *)&peer, &peer_length) == -1
+           && error_slot == ENOTCONN);
+    socket_poll_bits = -ORB_FS_BAD_DESCRIPTOR;
+    option_length = sizeof so_error;
+    assert(getsockopt(pending, SOL_SOCKET, SO_ERROR, &so_error, &option_length) == 0
+           && so_error == ECONNREFUSED);
+    assert(getsockopt(pending, SOL_SOCKET, SO_ERROR, &so_error, &option_length) == 0
+           && so_error == 0);
+    assert(orb_posix_socket_close_fd(pending) == 0);
+    nonblocking = 0;
 
     int datagram = socket(AF_INET, SOCK_DGRAM, 0);
     assert(datagram >= 0);
@@ -238,6 +284,8 @@ int main(void)
     assert(recvfrom(datagram, &udp_byte, 1, MSG_PEEK, (struct sockaddr *)&source,
                     &source_length) == 1 && udp_peek_calls == 1);
     socket_poll_bits = 2;
+    udp_recv_result = -1;
+    nonblocking = 1;
     error_slot = 0;
     assert(recvfrom(datagram, &udp_byte, 1, 0, NULL, NULL) == -1
            && error_slot == EAGAIN);

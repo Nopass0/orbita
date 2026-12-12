@@ -88,8 +88,24 @@ int orb_posix_socket_close_fd(int descriptor) {
 int orb_socket_close_fd(uint64_t token) {
     return token == socket_close_token ? 0 : -ORB_FS_BAD_DESCRIPTOR;
 }
+static int socket_nonblocking;
+static int wait_yields;
+void thrd_yield(void) {
+    ++wait_yields;
+    socket_poll_bits = 3;
+    socket_read_result = 1;
+}
+int64_t orb_posix_tcp_prepare(int fd, int dontwait) {
+    (void)fd; (void)dontwait;
+    return 0;
+}
+int orb_posix_nonblocking(uint64_t token) {
+    (void)token;
+    return socket_nonblocking;
+}
 int64_t orb_socket_poll(uint64_t token) {
-    return token == socket_udp_token ? socket_poll_bits : -ORB_FS_BAD_DESCRIPTOR;
+    return (token == socket_udp_token || token == socket_read_token)
+        ? socket_poll_bits : -ORB_FS_BAD_DESCRIPTOR;
 }
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
     (void)data; (void)length; (void)peek;
@@ -196,16 +212,34 @@ int main(void) {
     socket_close_token = 0;
 
     socket_read_token = (uint64_t)0x40000005u;
+    socket_poll_bits = 3;
+    socket_nonblocking = 0;
     socket_read_result = 3;
     const unsigned read_before_socket = read_calls;
     assert(orb_test_read((int)socket_read_token, buffer, sizeof buffer) == 3
            && read_calls == read_before_socket);
     socket_read_result = -ORB_FS_BUSY;
+    socket_poll_bits = 0;
+    assert(orb_test_read((int)socket_read_token, NULL, 0) == 0 && wait_yields == 0);
+    assert(orb_test_read((int)socket_read_token, buffer, 1) == 1 && wait_yields == 1);
+    socket_read_result = -ORB_FS_BUSY;
+    socket_nonblocking = 1;
+    socket_poll_bits = 2;
     error_slot = 0;
     assert(orb_test_read((int)socket_read_token, buffer, 1) == -1
            && error_slot == EAGAIN);
+    socket_nonblocking = 0;
+    socket_poll_bits = 3;
     socket_send_result = 5;
     assert(orb_test_write((int)socket_read_token, "hello", 5) == 5);
+    socket_nonblocking = 1;
+    socket_send_result = -ORB_FS_BUSY;
+    socket_poll_bits = 1;
+    error_slot = 0;
+    assert(orb_test_write((int)socket_read_token, "x", 1) == -1
+           && error_slot == EAGAIN);
+    socket_nonblocking = 0;
+    socket_poll_bits = 3;
     socket_send_result = 0;
     error_slot = 0;
     assert(orb_test_write((int)socket_read_token, "x", 1) == -1
@@ -217,10 +251,14 @@ int main(void) {
     buffer[0] = 0;
     assert(orb_test_read((int)socket_udp_token, buffer, 1) == 1
            && buffer[0] == 'U');
+    socket_udp_recv_result = -1;
+    socket_nonblocking = 1;
     socket_poll_bits = 2;
     error_slot = 0;
     assert(orb_test_read((int)socket_udp_token, buffer, 1) == -1
            && error_slot == EAGAIN);
+    socket_nonblocking = 0;
+    socket_poll_bits = 3;
     socket_udp_send_result = 1;
     assert(orb_test_write((int)socket_udp_token, "u", 1) == 1);
     char large[1473] = {0};

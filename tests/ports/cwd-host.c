@@ -32,6 +32,12 @@ int orb_posix_socket_close_fd(int descriptor) {
     (void)descriptor;
     return -ORB_FS_BAD_DESCRIPTOR;
 }
+void thrd_yield(void) {}
+int64_t orb_posix_tcp_prepare(int fd, int dontwait) {
+    (void)fd; (void)dontwait;
+    return 0;
+}
+int orb_posix_nonblocking(uint64_t token) { (void)token; return 0; }
 int orb_socket_close_fd(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_socket_poll(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {

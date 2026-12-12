@@ -157,6 +157,14 @@ int main(void) {
     assert(fds[2].revents == 0);
 
     socket_is_fd = 1;
+    const int socket_test_fd = (int)0x40000005u;
+    assert(fcntl(socket_test_fd, F_GETFL) == O_RDWR);
+    assert(fcntl(socket_test_fd, F_SETFL, fcntl(socket_test_fd, F_GETFL) | O_NONBLOCK) == 0);
+    assert((fcntl(socket_test_fd, F_GETFL) & O_NONBLOCK) != 0);
+    assert(orb_posix_nonblocking((uint64_t)socket_test_fd));
+    assert(fcntl(socket_test_fd, F_SETFL, 0) == 0);
+    assert(!orb_posix_nonblocking((uint64_t)socket_test_fd));
+
     socket_readiness = 3;
     struct pollfd socket_ready = {.fd = (int)0x40000005u, .events = POLLIN};
     assert(poll(&socket_ready, 1, 0) == 1 && socket_ready.revents == POLLIN);

@@ -1,4 +1,5 @@
-"""Hardware-only Windows smoke for the upstream std packages, with keyboard input."""
+"""Windows WHPX smoke for upstream std or the mixed C/C++ image."""
+import argparse
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -34,20 +35,29 @@ def stop(process):
     process.wait(timeout=5)
 
 
-def run():
+def verify_mixed(text):
+    checks = runpy.run_path(str(HERE / "check-c-port-smoke.py"))
+    for suite in ("GUEST_MARKERS", "CPP_MARKERS"):
+        checks["check_serial"](text, checks[suite])
+    if text.count("posix sockets: blocking read, EAGAIN and MSG_WAITALL passed") != 2:
+        raise ValueError("expected both C and C++ ring-3 socket probes")
+
+
+def run(mixed=False):
     if sys.platform != "win32":
         raise RuntimeError("This smoke requires Windows Hypervisor Platform")
     qemu = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-x86_64") or (
         Path(os.environ["ProgramFiles"]) / "qemu/qemu-system-x86_64.exe")
     firmware = TARGET / "qemu-firmware"
-    work = Path(tempfile.mkdtemp(dir=TARGET, prefix="std-whpx-"))
+    profile = "mixed" if mixed else "std"
+    work = Path(tempfile.mkdtemp(dir=TARGET, prefix=f"{profile}-whpx-"))
     print(f"Proof directory: {work}", flush=True)
     boot = work / "esp/EFI/BOOT"
     boot.mkdir(parents=True)
     shutil.copyfile(TARGET / "x86_64-orbita-uefi/release/orbita-kernel.efi", boot / "BOOTX64.EFI")
     shutil.copyfile(firmware / "edk2-vars.fd", work / "vars.fd")
     shutil.copyfile(firmware / "edk2-x86_64-code.fd", work / "code.fd")
-    shutil.copyfile(TARGET / "orbita-std-smoke-pkg.img", work / "packages.img")
+    shutil.copyfile(TARGET / f"orbita-{profile}-smoke-pkg.img", work / "packages.img")
     with (work / "disk.img").open("wb") as disk:
         disk.truncate(32 << 20)
     command = [
@@ -66,17 +76,18 @@ def run():
     log = work / "serial.log"
     ready = work / "dns.ready"
     with ExitStack() as cleanup:
-        server = cleanup.enter_context(socket.socket())
-        server.bind(("127.0.0.1", 47321))
-        server.listen(1)
-        echoed = False
-        dns = subprocess.Popen([sys.executable, HERE / "orbita-test-dns.py", "5399", ready])
-        cleanup.callback(stop, dns)
-        deadline = time.monotonic() + 5
-        while not ready.exists():
-            if dns.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("local DNS fixture did not start")
-            time.sleep(.05)
+        if not mixed:
+            server = cleanup.enter_context(socket.socket())
+            server.bind(("127.0.0.1", 47321))
+            server.listen(1)
+            echoed = False
+            dns = subprocess.Popen([sys.executable, HERE / "orbita-test-dns.py", "5399", ready])
+            cleanup.callback(stop, dns)
+            deadline = time.monotonic() + 5
+            while not ready.exists():
+                if dns.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("local DNS fixture did not start")
+                time.sleep(.05)
         guest = subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         cleanup.callback(guest.stdin.close)
@@ -86,17 +97,21 @@ def run():
         while time.monotonic() < deadline:
             if guest.poll() is not None:
                 raise RuntimeError(f"WHPX guest stopped, code {guest.returncode}")
-            if not echoed and select.select([server], [], [], 0)[0]:
+            if not mixed and not echoed and select.select([server], [], [], 0)[0]:
                 echo(server)
                 echoed = True
             text = log.read_text(errors="replace") if log.exists() else ""
-            if not sent and "argv and environment from PROCESS_START passed" in text:
+            if not mixed and not sent and "argv and environment from PROCESS_START passed" in text:
                 for key in "abc":
                     guest.stdin.write(f"sendkey {key} 30\n".encode())
                     guest.stdin.flush()
                     time.sleep(.08)
                 sent = True
             if "gui first frame" in text:
+                if mixed:
+                    verify_mixed(text)
+                    print("Orbita mixed hardware-accelerated smoke passed")
+                    return
                 VERIFY(text)
                 if "console input received" not in text:
                     raise RuntimeError("missing injected input")
@@ -108,6 +123,8 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--mixed", action="store_true", help="run C and C++ probes")
+        run(parser.parse_args().mixed)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(str(exc))

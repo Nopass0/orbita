@@ -188,6 +188,8 @@ int orb_socket_is_fd(uint64_t token);
 int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp);
 /* Close a configured or unconfigured POSIX socket fd or a direct token. */
 int orb_posix_socket_close_fd(int fd);
+/* Nonzero when fcntl(F_SETFL) marked this descriptor O_NONBLOCK. */
+int orb_posix_nonblocking(uint64_t token);
 /* Readiness bits for a socket descriptor: 1 readable, 2 writable,
  * 4 hangup; negative for an unknown or closed socket. */
 int64_t orb_socket_poll(uint64_t token);

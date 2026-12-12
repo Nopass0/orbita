@@ -11,6 +11,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <threads.h>
+
+static int posix_delayed_write(void *context) {
+    const int fd = *(int *)context;
+    thrd_yield();
+    if (send(fd, "Q", 1, 0) != 1) return 1;
+    thrd_yield();
+    return write(fd, "RS", 2) == 2 ? 0 : 2;
+}
 
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
  * guest. Returns zero or a group number. */
@@ -28,6 +37,8 @@ static int posix_fs_probe(void) {
     if (readlink(target, readback, sizeof readback) != -1 || errno != EINVAL) return 4;
 
     if (truncate(symlink_path, 3) != 0) return 5;
+    /* Legacy ring 0 has path operations but no descriptor capabilities. */
+    if (!orb_fd_available()) return 0;
     FILE *file = fopen(target, "rb");
     if (!file) return 6;
     char bytes[8] = {0};
@@ -260,6 +271,10 @@ static int posix_fs_probe(void) {
     if (bind(posix_listener, (struct sockaddr *)&posix_address,
              sizeof posix_address) != 0) return 59;
     if (listen(posix_listener, 4) != 0) return 59;
+    if (fcntl(posix_listener, F_SETFL, O_NONBLOCK) != 0) return 76;
+    errno = 0;
+    if (accept(posix_listener, NULL, NULL) != -1 || errno != EAGAIN) return 76;
+    if (fcntl(posix_listener, F_SETFL, 0) != 0) return 76;
     struct sockaddr_in local_name;
     socklen_t local_length = sizeof local_name;
     if (getsockname(posix_listener, (struct sockaddr *)&local_name,
@@ -286,24 +301,38 @@ static int posix_fs_probe(void) {
         }
     }
     if (posix_child < 0) return 61;
-    if (write(posix_client, "Q", 1) != 1) return 62;
-    int posix_ready = 0;
-    for (int attempt = 0; attempt < 64 && !posix_ready; ++attempt) {
-        struct pollfd child_ready = {.fd = posix_child, .events = POLLIN,
-                                     .revents = 0};
-        if (poll(&child_ready, 1, 0) == 1
-            && (child_ready.revents & POLLIN) != 0) posix_ready = 1;
-    }
-    if (!posix_ready) return 63;
+    int old_flags = fcntl(posix_child, F_GETFL);
+    if (old_flags != O_RDWR || fcntl(posix_child, F_SETFL, old_flags | O_NONBLOCK) != 0)
+        return 75;
+    if ((fcntl(posix_child, F_GETFL) & O_NONBLOCK) == 0) return 75;
     char posix_byte = 0;
-    if (read(posix_child, &posix_byte, 1) != 1 || posix_byte != 'Q')
-        return 64;
+    errno = 0;
+    if (read(posix_child, &posix_byte, 1) != -1 || errno != EAGAIN)
+        return 75;
+    if (fcntl(posix_child, F_SETFL, 0) != 0) return 75;
+    if (read(posix_child, NULL, 0) != 0) return 75;
+    if (recv(posix_child, &posix_byte, 1, MSG_DONTWAIT) != -1 || errno != EAGAIN)
+        return 76;
+    thrd_t writer;
+    if (thrd_create(&writer, posix_delayed_write, &posix_client) != thrd_success)
+        return 62;
+    const ssize_t first_count = read(posix_child, &posix_byte, 1);
+    int writer_result = -1;
+    if (thrd_join(writer, &writer_result) != thrd_success || writer_result != 0)
+        return 62;
+    if (first_count != 1 || posix_byte != 'Q') return 64;
+    if (send(posix_client, "T", 1, 0) != 1) return 76;
     if (shutdown(posix_client, SHUT_WR) != 0) return 65;
+    char tail[4];
+    if (recv(posix_child, tail, sizeof tail, MSG_WAITALL) != 3
+        || memcmp(tail, "RST", 3) != 0) return 77;
+    if (fcntl(posix_listener, F_SETFL, O_NONBLOCK) != 0) return 78;
     if (close(posix_child) != 0 || close(posix_client) != 0
         || close(posix_listener) != 0) return 66;
 
     int posix_udp = socket(AF_INET, SOCK_DGRAM, 0);
     if (posix_udp < 0) return 67;
+    if (fcntl(posix_udp, F_GETFL) != O_RDWR) return 78;
     struct sockaddr_in posix_udp_address;
     memset(&posix_udp_address, 0, sizeof posix_udp_address);
     posix_udp_address.sin_family = AF_INET;
@@ -311,6 +340,12 @@ static int posix_fs_probe(void) {
     posix_udp_address.sin_addr.s_addr = inet_addr("127.0.0.1");
     if (bind(posix_udp, (struct sockaddr *)&posix_udp_address,
              sizeof posix_udp_address) != 0) return 67;
+    if (fcntl(posix_udp, F_SETFL, O_NONBLOCK) != 0) return 75;
+    errno = 0;
+    char nonblocking_byte = 0;
+    if (read(posix_udp, &nonblocking_byte, 1) != -1 || errno != EAGAIN)
+        return 75;
+    if (fcntl(posix_udp, F_SETFL, 0) != 0) return 75;
     if (sendto(posix_udp, "S", 1, 0,
                (struct sockaddr *)&posix_udp_address,
                sizeof posix_udp_address) != 1) return 70;
@@ -357,6 +392,8 @@ static int posix_fs_probe(void) {
     if (!posix_udp_ready) return 68;
     if (recv(posix_udp, &udp_byte, 1, 0) != 1 || udp_byte != 'R') return 68;
     if (close(posix_udp) != 0) return 69;
+    static const char marker[] = "posix sockets: blocking read, EAGAIN and MSG_WAITALL passed";
+    if (orb_stdout_ascii(marker, sizeof marker - 1) != 0) return 79;
     return 0;
 }
 #endif

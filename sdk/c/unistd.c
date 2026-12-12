@@ -1,6 +1,7 @@
 /* POSIX-style adapters over the Orbita descriptor ABI. */
 #include "unistd.h"
 #include "orbita.h"
+#include "socket_wait.h"
 #include "errno.h"
 #include "stdlib.h"
 #include "path_internal.h"
@@ -53,22 +54,18 @@ ssize_t read(int descriptor, void *buffer, size_t count)
     const int socket_kind = descriptor > 0
         ? orb_socket_fd_info((uint64_t)descriptor, &token, &udp) : 0;
     if (socket_kind == 1) {
+        if (count == 0) return 0;
+        int64_t result;
         if (udp) {
-            const int64_t readiness = orb_socket_poll(token);
-            if (readiness < 0) {
-                errno = socket_errno(readiness);
-                return -1;
+            for (;;) {
+                result = orb_socket_udp_recv(token, buffer, count, NULL);
+                if (result != -1) break;
+                result = socket_wait(descriptor, token, 1, 0);
+                if (result != 0) break;
             }
-            if ((readiness & 1) == 0) {
-                errno = EAGAIN;
-                return -1;
-            }
-            const int64_t result = orb_socket_udp_recv(token, buffer, count, NULL);
-            if (result >= 0) return (ssize_t)result;
-            errno = socket_errno(result);
-            return -1;
+        } else {
+            result = socket_tcp_read(descriptor, token, buffer, count, 0, 0);
         }
-        const int64_t result = orb_socket_read(token, buffer, count, 0);
         if (result >= 0) return (ssize_t)result;
         errno = socket_errno(result);
         return -1;
@@ -109,7 +106,7 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
             return -1;
         }
         if (count == 0) return 0;
-        const int64_t result = orb_socket_send(token, buffer, count);
+        const int64_t result = socket_tcp_write(descriptor, token, buffer, count, 0);
         if (result > 0) return (ssize_t)result;
         if (result == 0) {
             errno = EIO;
@@ -140,7 +137,10 @@ int close(int descriptor)
         const int kind = orb_socket_fd_info((uint64_t)descriptor, &token, &udp);
         if (kind == 1 || kind == 2) {
             const int result = orb_posix_socket_close_fd(descriptor);
-            if (result == 0) return 0;
+            if (result == 0) {
+                orb_posix_forget((uint64_t)descriptor);
+                return 0;
+            }
             errno = socket_errno(result);
             return -1;
         }

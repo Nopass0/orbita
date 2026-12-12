@@ -118,6 +118,7 @@ CPP_MARKERS = (
     "cpp-sdk uchar: UTF-16 and UTF-32 ASCII conversions",
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
+    "cpp-sdk fstream: file input, output and append",
     "autorun cpp-hello exit=27",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",

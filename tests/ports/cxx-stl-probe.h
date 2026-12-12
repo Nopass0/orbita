@@ -27,7 +27,7 @@ static_assert(std::is_same<int, int>::value, "type_traits identity");
 static_assert(std::is_same<std::remove_reference<int &>::type, int>::value,
               "type_traits reference");
 
-static int cxx_stl_probe(void) {
+static int cxx_stl_probe(bool file_streams = true) {
     std::vector<int> values{5, 2, 9, 1};
     if (values.size() != 4 || values[0] != 5 || values.back() != 1) return 1;
     values.push_back(3);
@@ -212,6 +212,8 @@ static int cxx_stl_probe(void) {
     std::getline(lines, line);
     if (line != "first") return 38;
 
+    std::cout << "cpp-sdk iostream: ostream and stringstream\n";
+    if (!file_streams) return 0;
     const char stream_path[] = "fstream-probe.tmp";
     {
         std::ofstream out(stream_path);
@@ -249,7 +251,6 @@ static int cxx_stl_probe(void) {
     ::remove(stream_path);
 
     std::cout << "cpp-sdk fstream: file input, output and append\n";
-    std::cout << "cpp-sdk iostream: ostream and stringstream\n";
     return 0;
 }
 

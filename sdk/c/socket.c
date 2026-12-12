@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <string.h>
 #include "orbita.h"
+#include "socket_wait.h"
 
 struct posix_socket {
     int used;
@@ -22,6 +23,8 @@ struct posix_socket {
     uint32_t peer_address;
     uint16_t peer_port;
     int reuseaddr;
+    int listening;
+    int connecting;
 };
 
 static struct posix_socket sockets[ORB_POSIX_SOCKET_SLOTS];
@@ -208,6 +211,24 @@ int listen(int sockfd, int backlog)
         return -1;
     }
     sockets[slot].token = (uint64_t)token;
+    sockets[slot].listening = 1;
+    return 0;
+}
+
+int64_t orb_posix_tcp_prepare(int fd, int dontwait)
+{
+    const int slot = logical_slot(fd);
+    if (slot < 0) return 0;
+    struct posix_socket *s = &sockets[slot];
+    if (s->listening) return -ORB_FS_NOT_FOUND;
+    if (!s->connecting) return 0;
+    const int64_t ready = orb_socket_poll(s->token);
+    if (ready < 0) return -ORB_FS_NOT_FOUND;
+    if (!(ready & 2)) {
+        const int64_t status = socket_wait(fd, s->token, 2, dontwait);
+        if (status < 0) return status;
+    }
+    s->connecting = 0;
     return 0;
 }
 
@@ -221,6 +242,13 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
     uint32_t address;
     uint16_t port;
     if (parse_sockaddr(addr, addrlen, &address, &port) != 0) return -1;
+    if (sockets[slot].connecting) {
+        const int64_t status = orb_posix_tcp_prepare(sockfd, 1);
+        if (status != 0) {
+            errno = status == -ORB_FS_BUSY ? EALREADY : ECONNREFUSED;
+            return -1;
+        }
+    }
     if (sockets[slot].peer_set) {
         errno = EISCONN;
         return -1;
@@ -262,6 +290,23 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
     sockets[slot].peer_set = 1;
     sockets[slot].peer_address = address;
     sockets[slot].peer_port = port;
+    if (sockets[slot].type == SOCK_STREAM) {
+        const uint64_t token = sockets[slot].token;
+        sockets[slot].connecting = 1;
+        const int64_t status = orb_posix_tcp_prepare(sockfd, 0);
+        if (status == -ORB_FS_BUSY) {
+            errno = EINPROGRESS;
+            return -1;
+        }
+        if (status < 0) {
+            sockets[slot].connecting = 0;
+            (void)orb_socket_close_fd(token);
+            sockets[slot].token = 0;
+            sockets[slot].peer_set = 0;
+            errno = ECONNREFUSED;
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -269,14 +314,15 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
 {
     const int slot = logical_slot(sockfd);
     if (slot < 0 || !sockets[slot].used || sockets[slot].type != SOCK_STREAM
-        || sockets[slot].token == 0) {
+        || !sockets[slot].listening) {
         errno = EINVAL;
         return -1;
     }
-    const int64_t child = orb_socket_accept(sockets[slot].token);
-    if (child == 0) {
-        errno = EAGAIN;
-        return -1;
+    const uint64_t listener = sockets[slot].token;
+    int64_t child;
+    while ((child = orb_socket_accept(listener)) == 0) {
+        child = socket_wait(sockfd, listener, 1, 0);
+        if (child < 0) break;
     }
     if (child < 0) {
         errno = status_errno(child);
@@ -357,7 +403,8 @@ int getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
             errno = EBADF;
             return -1;
         }
-        if (!sockets[slot].peer_set) {
+        if (!sockets[slot].peer_set
+            || (sockets[slot].connecting && orb_posix_tcp_prepare(sockfd, 1) != 0)) {
             errno = ENOTCONN;
             return -1;
         }
@@ -465,6 +512,18 @@ int getsockopt(int sockfd, int level, int optname, void *optval,
             return -1;
         }
         if (optname == SO_REUSEADDR) value = sockets[slot].reuseaddr;
+        if (optname == SO_ERROR && sockets[slot].connecting) {
+            const int64_t ready = orb_socket_poll(sockets[slot].token);
+            if (ready < 0) {
+                sockets[slot].connecting = 0;
+                sockets[slot].peer_set = 0;
+                (void)orb_socket_close_fd(sockets[slot].token);
+                sockets[slot].token = 0;
+                value = ECONNREFUSED;
+            } else if (ready & 2) {
+                sockets[slot].connecting = 0;
+            }
+        }
     } else {
         uint64_t token = 0;
         int udp = 0;
@@ -541,7 +600,7 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
         return -1;
     }
     if (len == 0) return 0;
-    const int64_t result = orb_socket_send(token, buf, len);
+    const int64_t result = socket_tcp_write(sockfd, token, buf, len, flags & MSG_DONTWAIT);
     if (result > 0) return (ssize_t)result;
     if (result == 0) {
         errno = EIO;
@@ -567,7 +626,7 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         errno = EINVAL;
         return -1;
     }
-    if ((flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
+    if ((flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | MSG_WAITALL)) != 0) {
         errno = EINVAL;
         return -1;
     }
@@ -584,21 +643,17 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         return -1;
     }
     if (udp) {
-        const int64_t readiness = orb_socket_poll(token);
-        if (readiness < 0) {
-            errno = status_errno(readiness);
-            return -1;
-        }
-        if ((readiness & 1) == 0) {
-            errno = EAGAIN;
-            return -1;
-        }
         unsigned char raw[6];
-        const int64_t result = peek
-            ? orb_socket_udp_peek(token, buf, len, raw)
-            : orb_socket_udp_recv(token, buf, len, raw);
+        int64_t result;
+        for (;;) {
+            result = peek ? orb_socket_udp_peek(token, buf, len, raw)
+                          : orb_socket_udp_recv(token, buf, len, raw);
+            if (result != -1) break;
+            result = socket_wait(sockfd, token, 1, flags & MSG_DONTWAIT);
+            if (result != 0) break;
+        }
         if (result < 0) {
-            errno = result == -1 ? EAGAIN : status_errno(result);
+            errno = status_errno(result);
             return -1;
         }
         if (src_addr != NULL) {
@@ -610,24 +665,36 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         }
         return (ssize_t)result;
     }
-    const int64_t result = orb_socket_read(token, buf, len, peek ? 1 : 0);
-    if (result >= 0) {
-        if (src_addr != NULL) {
-            unsigned char raw[6];
-            if (orb_socket_peer(token, raw, sizeof raw) == 6) {
-                uint32_t address;
-                uint16_t port;
-                raw6_endpoint(raw, &address, &port);
-                if (fill_sockaddr(address, port, src_addr, addrlen) != 0)
-                    return -1;
-            } else if (fill_sockaddr(INADDR_ANY, 0, src_addr, addrlen) != 0) {
-                return -1;
-            }
-        }
-        return (ssize_t)result;
+    if (peek && (flags & MSG_WAITALL)) {
+        /* Repeated peeks would duplicate the same prefix. */
+        errno = ENOTSUP;
+        return -1;
     }
-    errno = status_errno(result);
-    return -1;
+    size_t total = 0;
+    while (total < len) {
+        const int64_t n = socket_tcp_read(sockfd, token, (unsigned char *)buf + total,
+                                          len - total, peek, flags & MSG_DONTWAIT);
+        if (n < 0 && total == 0) {
+            errno = status_errno(n);
+            return -1;
+        }
+        if (n <= 0) break;
+        total += (size_t)n;
+        if (!(flags & MSG_WAITALL)) break;
+    }
+    if (src_addr != NULL) {
+        unsigned char raw[6];
+        if (orb_socket_peer(token, raw, sizeof raw) == 6) {
+            uint32_t address;
+            uint16_t port;
+            raw6_endpoint(raw, &address, &port);
+            if (fill_sockaddr(address, port, src_addr, addrlen) != 0)
+                return -1;
+        } else if (fill_sockaddr(INADDR_ANY, 0, src_addr, addrlen) != 0) {
+            return -1;
+        }
+    }
+    return (ssize_t)total;
 }
 
 ssize_t recv(int sockfd, void *buf, size_t len, int flags)

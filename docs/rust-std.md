@@ -306,10 +306,12 @@ flowchart LR
 аллокатор SDK и panic handler устанавливаются только для `target_os = "none"`.
 Упаковщик удаляет символы из итогового ELF и проверяет заголовки до упаковки.
 
-Для Windows с активным гипервизором после сборки ядра и подготовки прошивки
-выполните следующие команды из корня проекта.
+Для Windows с активным гипервизором после подготовки прошивки выполните
+следующие команды из корня проекта. Скрипт берёт SSE-ядро из
+`target/x86_64-orbita-uefi/release`. Пересобирайте его при изменении ABI.
 
 ```powershell
+cargo kernel
 cargo run --release -p orbita-build -- pack-all --std-smoke
 python scripts/qemu-std-whpx.py
 ```

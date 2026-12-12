@@ -18,7 +18,7 @@ struct open_entry {
     int fd_flags;
 };
 
-static struct open_entry entries[16];
+static struct open_entry entries[16 + ORB_POSIX_SOCKET_SLOTS];
 
 /* Shared mapping of the additive signed descriptor status space onto errno. */
 static int descriptor_errno(int64_t status)
@@ -60,6 +60,12 @@ void orb_posix_forget(uint64_t token)
 {
     struct open_entry *slot = find_entry(token);
     if (slot != NULL) *slot = (struct open_entry){0};
+}
+
+int orb_posix_nonblocking(uint64_t token)
+{
+    struct open_entry *slot = find_entry(token);
+    return slot != NULL && (slot->flags & O_NONBLOCK) != 0;
 }
 
 int open(const char *path, int flags, ...)
@@ -159,13 +165,22 @@ int fcntl(int descriptor, int command, ...)
     }
 
     struct open_entry *slot = find_entry((uint64_t)descriptor);
-    if (slot == NULL) {
+    uint64_t socket_token = 0;
+    int socket_udp = 0;
+    const int socket_kind = orb_socket_fd_info((uint64_t)descriptor,
+                                               &socket_token, &socket_udp);
+    if (socket_kind == 3) {
+        errno = EBADF;
+        return -1;
+    }
+    if (slot == NULL && socket_kind == 0) {
         struct orb_stat info;
         if (orb_fd_stat((uint64_t)descriptor, &info) != 0) {
             errno = EBADF;
             return -1;
         }
     }
+    const int lazy_flags = socket_kind != 0 ? O_RDWR : O_RDONLY;
     switch (command) {
         case F_DUPFD:
         case F_DUPFD_CLOEXEC: {
@@ -202,12 +217,7 @@ int fcntl(int descriptor, int command, ...)
                 return -1;
             }
             if (slot == NULL) {
-                struct orb_stat info;
-                if (orb_fd_stat((uint64_t)descriptor, &info) != 0) {
-                    errno = EBADF;
-                    return -1;
-                }
-                if (remember((uint64_t)descriptor, O_RDONLY, 0) != 0) {
+                if (remember((uint64_t)descriptor, lazy_flags, 0) != 0) {
                     errno = EMFILE;
                     return -1;
                 }
@@ -216,26 +226,21 @@ int fcntl(int descriptor, int command, ...)
             slot->fd_flags = argument;
             return 0;
         case F_GETFL:
-            return slot == NULL ? O_RDONLY : slot->flags;
+            return slot == NULL ? lazy_flags : slot->flags;
         case F_SETFL: {
             const int allowed = O_APPEND | O_NONBLOCK;
-            if ((argument & ~allowed) != 0) {
+            if ((argument & ~(allowed | O_ACCMODE)) != 0) {
                 errno = EINVAL;
                 return -1;
             }
             if (slot == NULL) {
-                struct orb_stat info;
-                if (orb_fd_stat((uint64_t)descriptor, &info) != 0) {
-                    errno = EBADF;
-                    return -1;
-                }
-                if (remember((uint64_t)descriptor, O_RDONLY, 0) != 0) {
+                if (remember((uint64_t)descriptor, lazy_flags, 0) != 0) {
                     errno = EMFILE;
                     return -1;
                 }
                 slot = find_entry((uint64_t)descriptor);
             }
-            slot->flags = (slot->flags & O_ACCMODE) | argument;
+            slot->flags = (slot->flags & O_ACCMODE) | (argument & allowed);
             return 0;
         }
         case F_GETLK:

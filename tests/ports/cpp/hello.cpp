@@ -211,9 +211,9 @@ extern "C" int orb_app_main(void) {
     static const char posix_fs_ok[] = "cpp-sdk posix: symlink, readlink, truncate, fsync and at paths";
     const int posix_fs_status = posix_fs_probe();
     if (posix_fs_status != 0) return 160 + posix_fs_status;
-    if (orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
+    if (orb_fd_available() && orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
     static const char cxx_stl_ok[] = "cpp-sdk stl: vector, string, array, algorithms, memory and traits";
-    if (cxx_stl_probe() != 0
+    if (cxx_stl_probe(orb_fd_available() != 0) != 0
         || orb_stdout_ascii(cxx_stl_ok, sizeof cxx_stl_ok - 1) != 0) return 154;
     static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()

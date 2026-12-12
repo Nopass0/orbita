@@ -8,6 +8,13 @@ root = Path(__file__).resolve().parents[1]
 sdk = root / "sdk/c"
 cc = shutil.which("clang") or "C:/Program Files/LLVM/bin/clang.exe"
 cases = [
+    ("open", ["open", "poll", "select"], "open openat fcntl poll select"),
+    ("socket", ["socket"], "socket bind connect listen accept getsockname getpeername "
+     "shutdown inet_addr inet_aton inet_ntoa send sendto recv recvfrom getsockopt setsockopt"),
+    ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat chmod "
+     "remove rename access symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat "
+     "renameat fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat "
+     "_exit sleep getpid isatty read write close lseek"),
     ("unistd", ["unistd"], "read write close lseek access getpid isatty _exit sleep "
      "ftruncate fsync fdatasync fstat fchmod fchown"),
     ("stdio-read", ["stdio_read"], "stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc "
@@ -26,8 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / (name + ".exe")
         flags = [f"-D{s}=orb_test_{s.removeprefix('orb_std_')}" for s in symbols.split()]
         subprocess.run([cc, "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra",
-                        "-Werror", "-I", sdk / "include", *flags,
+                        "-Werror", "-I", sdk / "include", "-I", sdk, *flags,
                         *(sdk / (unit + ".c") for unit in units),
                         root / f"tests/ports/{name}-host.c", "-o", exe], check=True)
-        subprocess.run([exe], check=True)
+        subprocess.run([exe], check=True, timeout=20)
         print(name, "passed")
