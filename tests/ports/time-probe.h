@@ -134,12 +134,24 @@ static int calendar_c_locale_probe(void) {    const time_t stamp = 0;
         && errno == EINVAL && !strcmp(out + 1, expected);
 }
 /* Local time is UTC in the fixed C locale: no zone database is installed. */
+static int realtime_probe(void) {
+    time_t stored = -9;
+    struct timespec ts = { -8, 777 };
+    errno = EDOM;
+    const time_t before = time(&stored);
+    if (before < INT64_C(946684800) || stored != before || errno != EDOM) return 0;
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_nsec != 0 || errno != EDOM)
+        return 0;
+    const time_t after = time(NULL);
+    if (ts.tv_sec < before || ts.tv_sec > after || errno != EDOM) return 0;
+    const time_t cached = ts.tv_sec;
+    return !timespec_get(&ts, -1) && errno == EINVAL && ts.tv_sec == cached && ts.tv_nsec == 0;
+}
+
 static int local_calendar_probe(void) {
     const time_t epoch = 0;
-    time_t stored = 123;
     struct tm value;
     errno = EDOM;
-    if (time(&stored) != (time_t)-1 || stored != (time_t)-1 || errno != ENOSYS) return 0;
     if (!localtime_r(&epoch, &value) || value.tm_year != 70 || value.tm_mon != 0
         || value.tm_mday != 1 || value.tm_wday != 4 || value.tm_yday != 0
         || value.tm_hour || value.tm_min || value.tm_sec || value.tm_isdst) return 0;
