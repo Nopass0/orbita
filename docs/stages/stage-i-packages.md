@@ -738,7 +738,8 @@ Unicode, выбор локали и остальные функции POSIX не
   `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
   `<unordered_map>`, `<tuple>`, `<functional>` (включая `function`),
-  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
+  `<chrono>`, `<ratio>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
+  заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
 - Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,

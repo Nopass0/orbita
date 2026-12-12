@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -169,6 +170,18 @@ static int cxx_stl_probe(void) {
     if (transform) return 35;
     transform = function_moved;
     if (!transform || transform(5) != 15) return 35;
+
+    using namespace std::chrono;
+    const auto short_duration = milliseconds(1500);
+    if (duration_cast<seconds>(short_duration).count() != 1) return 36;
+    if (duration_cast<milliseconds>(seconds(2)).count() != 2000) return 36;
+    if ((short_duration + milliseconds(500)).count() != 2000) return 36;
+    if (milliseconds(1000) != seconds(1)) return 36;
+    const auto steady_start = steady_clock::now();
+    const auto steady_end = steady_start + milliseconds(250);
+    if (steady_end.time_since_epoch().count()
+        != steady_start.time_since_epoch().count() + 250) return 36;
+    if (system_clock::now().time_since_epoch().count() <= 0) return 36;
     return 0;
 }
 
