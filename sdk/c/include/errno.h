@@ -6,13 +6,19 @@ extern "C" {
 #endif
 
 /* Orbita C SDK error numbers, not a Linux or POSIX binary ABI. */
-#define ENOMEM 12
+#define EPERM 1
+#define ENOENT 2
 #define EIO 5
 #define EBADF 9
-#define ENOENT 2
+#define ENOMEM 12
+#define EEXIST 17
+#define ENOTDIR 20
+#define EISDIR 21
 #define EINVAL 22
 #define EMFILE 24
 #define EBUSY 16
+#define ENOTEMPTY 39
+#define ENAMETOOLONG 36
 #define ESPIPE 29
 #define EDOM 33
 #define ERANGE 34

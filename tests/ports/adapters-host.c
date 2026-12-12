@@ -11,6 +11,14 @@
 static int slot;
 int *orb_errno_location(void) { return &slot; }
 
+/* This adapter test exercises errno mapping, not cwd resolution. */
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
+
 uint64_t orb_start_section(unsigned section, char *out, size_t cap) {
     static const char env[] = "KEY=initial\0NEXT=2";
     assert(section == 1);

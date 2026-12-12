@@ -4,6 +4,7 @@
 #include "errno.h"
 #include <limits.h>
 #include <assert.h>
+#include <string.h>
 
 enum { INPUT_SIZE = 70001 };
 
@@ -71,6 +72,14 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
 }
 
 int *orb_errno_location(void) { return &error_slot; }
+
+/* The stream fixtures use absolute names; only pass-through is required. */
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { error_slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
 
 static size_t stderr_bytes;
 int64_t orb_stderr_write(const void *bytes, size_t len) {

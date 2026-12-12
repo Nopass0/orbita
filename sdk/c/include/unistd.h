@@ -39,6 +39,13 @@ off_t lseek(int descriptor, off_t offset, int whence);
 /* Only F_OK is enforced: the ABI has no permission checks, so W_OK/R_OK/X_OK
  * are accepted and succeed when the path exists. Returns 0 or -1 with errno. */
 int access(const char *path, int mode);
+/* Process-local cwd. chdir verifies that the target is a directory; getcwd
+ * accepts a caller buffer or allocates when buffer is NULL. */
+char *getcwd(char *buffer, size_t size);
+int chdir(const char *path);
+/* Remove a regular file or an empty directory. */
+int unlink(const char *path);
+int rmdir(const char *path);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
 /* No terminal device exists in the ABI; always reports false. */

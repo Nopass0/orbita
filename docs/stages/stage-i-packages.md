@@ -696,3 +696,56 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Linux CI и прохождение нового маркера в госте ещё не подтверждены.
   WHPX недоступен. Для Tokio net и Reqwest потребуется поддержка
   ожидания готовности сокетов в ядре и адаптер Orbita в Mio.
+
+## 2026-12-12 — вторая половина C99 `<math.h>` 🔄
+
+- Новый `sdk/c/math_extra.c` закрывает `frexp`/`ldexp`/`scalbn`/
+  `scalbln`/`modf`/`logb`/`ilogb`/`nextafter`/`nexttoward`/`rint`/
+  `nearbyint`/`lrint`/`llrint`/`lround`/`llround`/`remainder`/`remquo`/
+  `fdim`/`fma`/`nan`, `erf`/`erfc`, `tgamma`/`lgamma`/`lgamma_r` и
+  `signgam`; добавлены float- и `long double`-варианты. `rint` следует
+  режиму x87/MXCSR, `ldexp` сохраняет субнормали, `erfc` считает хвост
+  через цепную дробь, `lgamma` имеет отдельные ветви для субнормалей.
+- ✅ `tests/ports/math-extra-host.c`: 364 766 дифференциальных сравнений
+  с libc Windows-хоста (точные функции побитно, гамма/`erf` 2e-13,
+  `fma` до 2 ulp), ноль расхождений. Скрипт
+  `scripts/check-c-sdk-math-extra.sh` добавлен в Linux CI.
+- ✅ Гостевой `math_extra_probe` включён в C и C++ фикстуры; обе пробы
+  компилируются и линкуются для `x86_64-unknown-linux-gnu` с полным
+  набором `sdk/c/sources.txt` (ELF 221 736 и 212 464 байта).
+- ✅ `cargo test --workspace --exclude orbita-kernel` — зелёный.
+- 🔄 Живой QEMU-прогон новых маркеров не выполнен: WHPX недоступен.
+
+## 2026-12-12 — process-local cwd и POSIX-каталоги в C SDK 🔄
+
+- `sdk/c/cwd.c`: `getcwd`/`chdir` поверх `PROCESS_START` секции 2,
+  нормализация `.`/`..`/повторных `/`, ошибки `ERANGE`/`ENAMETOOLONG`/
+  `ENOENT`/`ENOTDIR`. `mkdir`/`unlink`/`rmdir` проверяют тип цели
+  (`EEXIST`/`EISDIR`/`ENOTDIR`) и применяют mode через `FS_CHMOD`.
+- Относительные пути `fopen`, `stat`, `chmod`, `remove`, `rename`,
+  `access`, `opendir`/`scandir` теперь разрешаются от cwd; абсолютные
+  пути и низкоуровневые `orb_*` адаптеры не меняются.
+- ✅ `scripts/check-c-sdk-cwd.sh` на in-memory дереве: нормализация,
+  `getcwd` (буфер/выделение/ERANGE), `chdir`, `mkdir`/`unlink`/`rmdir`,
+  `stat`/`chmod`/`rename`/`remove`/`access` — 0 расхождений.
+- ✅ C и C++ фикстуры по-прежнему компилируются и линкуются с полным
+  `sources.txt`; `cargo test` зелёный.
+- 🔄 Живой QEMU-прогон не выполнен (WHPX).
+
+## 2026-12-12 — первый срез C++17 STL 🔄
+
+- `sdk/cxx/include`: `<new>`, `<type_traits>`, `<utility>`,
+  `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>`,
+  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/
+  `delete` вынесены в `sdk/cxx/src/new.cc`. `orbita-build` добавляет
+  `sdk/cxx/include` и объект `new.cc` в C++-пакет.
+- Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
+  `iostream`, `map`, `unordered_map`, `shared_ptr`, `optional`/`variant`;
+  `sort` — вставками, `at` вызывает `abort`.
+- ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,
+  `unique_ptr`, `pair`, type traits и алгоритмов — 0 при возврате.
+- ✅ Гостевая C++-фикстура (`hello.cpp` + `cxx-stl-probe.h`) компилируется
+  и линкуется с полным `sources.txt`, `new.cc` и линкер-скриптом
+  (ELF 222 112 байт). C-фикстура — 222 120 байт.
+- 🔄 QEMU-прогон маркера `cpp-sdk stl` не выполнен (WHPX). Шкала STL
+  остаётся 0/8: нет выбранной libstdc++/libc++ и гостевого подтверждения.

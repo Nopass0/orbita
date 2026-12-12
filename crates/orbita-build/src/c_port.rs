@@ -139,6 +139,7 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     }
     let source = plain_absolute(source.canonicalize()?);
     let sdk = root.join("sdk/c");
+    let cxx = root.join("sdk/cxx/include");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
     let output = out_dir.join(format!("{name}.elf"));
@@ -149,6 +150,22 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
     let mut objects = Vec::new();
+    let runtime = root.join("sdk/cxx/src/new.cc");
+    if runtime.is_file() {
+        let object = out_dir.join(format!("{name}-new.o"));
+        let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+            .args(X86_64_BASELINE).args(common).args([
+                "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
+                "-fno-threadsafe-statics", "-c", "-I",
+            ])
+            .arg(&cxx)
+            .arg("-I").arg(sdk.join("include"))
+            .arg(&runtime).arg("-o").arg(&object).status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("C++ runtime compilation failed: {status}")));
+        }
+        objects.push(object);
+    }
     for unit in c_units() {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
@@ -163,7 +180,10 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
         .args(X86_64_BASELINE)
         .args(common)
         .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
-            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-I"])
+            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+            "-I"])
+        .arg(&cxx)
+        .arg("-I")
         .arg(sdk.join("include"))
         .args(["-Xlinker", "-T", "-Xlinker"]).arg(&link)
         .args(objects).arg(source).arg("-o").arg(&output).status()?;

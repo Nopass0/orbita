@@ -3,6 +3,7 @@
 #include "orbita.h"
 #include "errno.h"
 #include "stdlib.h"
+#include "path_internal.h"
 #include <string.h>
 
 /* Shared mapping of the finite SDK status space onto errno. */
@@ -69,8 +70,10 @@ int access(const char *path, int mode)
         errno = EINVAL;
         return -1;
     }
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
     struct orb_stat info;
-    const int64_t result = orb_std_stat(path, strlen(path), &info);
+    const int64_t result = orb_std_stat(absolute, strlen(absolute), &info);
     if (result == 0) return 0;
     if (result == -ORB_FS_NOT_FOUND) {
         errno = ENOENT;

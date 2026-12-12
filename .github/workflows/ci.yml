@@ -76,6 +76,8 @@ jobs:
         run: bash scripts/check-c-sdk-string.sh
       - name: Compare SDK math core with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math.sh
+      - name: Compare SDK decomposition, gamma and error functions with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-extra.sh
       - name: Bound SDK transcendental functions against host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
       - name: Bound SDK long double math against host reference
@@ -86,6 +88,10 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
       - name: Test POSIX-style descriptor adapters
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
+      - name: Test process cwd and POSIX directory helpers
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-cwd.sh
+      - name: Test the freestanding C++ STL subset
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-cxx-stl.sh
       - name: Test directory streams
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-dirent.sh
       - name: Test C11 atomics header

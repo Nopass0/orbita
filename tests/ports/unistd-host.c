@@ -9,6 +9,14 @@
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
 
+/* The adapter test uses absolute names; only pass-through is required. */
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { error_slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
+
 static int64_t read_result, write_result, close_result, seek_result, stat_result;
 static unsigned read_calls, write_calls, close_calls, seek_calls, stat_calls;
 static uint64_t last_token;

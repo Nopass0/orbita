@@ -1,0 +1,144 @@
+#ifndef ORBITA_CXX_ALGORITHM
+#define ORBITA_CXX_ALGORITHM
+
+#include <utility>
+
+namespace std {
+
+template <class Type>
+constexpr const Type &min(const Type &left, const Type &right) {
+    return right < left ? right : left;
+}
+template <class Type>
+constexpr const Type &max(const Type &left, const Type &right) {
+    return left < right ? right : left;
+}
+template <class Type, class Compare>
+constexpr const Type &min(const Type &left, const Type &right, Compare compare) {
+    return compare(right, left) ? right : left;
+}
+template <class Type, class Compare>
+constexpr const Type &max(const Type &left, const Type &right, Compare compare) {
+    return compare(left, right) ? right : left;
+}
+
+template <class Iterator, class Type>
+Iterator find(Iterator first, Iterator last, const Type &value) {
+    for (; first != last; ++first) if (*first == value) return first;
+    return last;
+}
+template <class Iterator, class Predicate>
+Iterator find_if(Iterator first, Iterator last, Predicate predicate) {
+    for (; first != last; ++first) if (predicate(*first)) return first;
+    return last;
+}
+template <class Iterator, class Type>
+decltype(sizeof(0)) count(Iterator first, Iterator last, const Type &value) {
+    decltype(sizeof(0)) total = 0;
+    for (; first != last; ++first) if (*first == value) ++total;
+    return total;
+}
+template <class Iterator, class Predicate>
+decltype(sizeof(0)) count_if(Iterator first, Iterator last, Predicate predicate) {
+    decltype(sizeof(0)) total = 0;
+    for (; first != last; ++first) if (predicate(*first)) ++total;
+    return total;
+}
+template <class Iterator, class Output>
+Output copy(Iterator first, Iterator last, Output destination) {
+    for (; first != last; ++first, ++destination) *destination = *first;
+    return destination;
+}
+template <class Iterator, class Output>
+Output copy_n(Iterator first, decltype(sizeof(0)) count, Output destination) {
+    for (decltype(sizeof(0)) i = 0; i < count; ++i, ++first, ++destination)
+        *destination = *first;
+    return destination;
+}
+template <class Iterator, class Type>
+void fill(Iterator first, Iterator last, const Type &value) {
+    for (; first != last; ++first) *first = value;
+}
+template <class Iterator, class Type>
+void fill_n(Iterator first, decltype(sizeof(0)) count, const Type &value) {
+    for (decltype(sizeof(0)) i = 0; i < count; ++i, ++first) *first = value;
+}
+template <class Left, class Right>
+bool equal(Left first, Left last, Right other) {
+    for (; first != last; ++first, ++other) if (!(*first == *other)) return false;
+    return true;
+}
+template <class Iterator, class Function>
+Function for_each(Iterator first, Iterator last, Function function) {
+    for (; first != last; ++first) function(*first);
+    return function;
+}
+template <class Iterator>
+void reverse(Iterator first, Iterator last) {
+    while (first != last) {
+        --last;
+        if (first == last) break;
+        swap(*first, *last);
+        ++first;
+    }
+}
+template <class Iterator, class Compare>
+void sort(Iterator first, Iterator last, Compare compare) {
+    /* Insertion sort: predictable, allocation-free and adequate for the
+     * small startup/configuration arrays served by this freestanding STL. */
+    for (Iterator current = first; current != last; ++current) {
+        Iterator hole = current;
+        while (hole != first) {
+            Iterator previous = hole;
+            --previous;
+            if (!compare(*hole, *previous)) break;
+            swap(*hole, *previous);
+            hole = previous;
+        }
+    }
+}
+template <class Iterator>
+void sort(Iterator first, Iterator last) {
+    sort(first, last, [](const auto &left, const auto &right) { return left < right; });
+}
+template <class Iterator>
+Iterator min_element(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator best = first;
+    for (++first; first != last; ++first) if (*first < *best) best = first;
+    return best;
+}
+template <class Iterator>
+Iterator max_element(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator best = first;
+    for (++first; first != last; ++first) if (*best < *first) best = first;
+    return best;
+}
+template <class Iterator, class Type>
+Iterator lower_bound(Iterator first, Iterator last, const Type &value) {
+    decltype(sizeof(0)) length = 0;
+    for (Iterator cursor = first; cursor != last; ++cursor) ++length;
+    while (length > 0) {
+        const decltype(sizeof(0)) half = length / 2;
+        Iterator middle = first;
+        for (decltype(sizeof(0)) i = 0; i < half; ++i) ++middle;
+        if (*middle < value) {
+            first = middle;
+            ++first;
+            length -= half + 1;
+        } else {
+            length = half;
+        }
+    }
+    return first;
+}
+template <class Iterator, class Type>
+bool binary_search(Iterator first, Iterator last, const Type &value) {
+    Iterator found = lower_bound(first, last, value);
+    return found != last && !(value < *found);
+}
+
+} // namespace std
+
+#endif

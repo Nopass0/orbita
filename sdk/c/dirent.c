@@ -2,6 +2,7 @@
 #include "dirent.h"
 #include "errno.h"
 #include "orbita.h"
+#include "path_internal.h"
 #include "stdlib.h"
 #include <string.h>
 
@@ -29,8 +30,10 @@ DIR *opendir(const char *path)
         errno = EINVAL;
         return NULL;
     }
-    const size_t path_length = strlen(path);
-    const int64_t needed = orb_std_list(path, path_length, NULL, 0);
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return NULL;
+    const size_t path_length = strlen(absolute);
+    const int64_t needed = orb_std_list(absolute, path_length, NULL, 0);
     if (needed < 0) {
         errno = listing_errno(needed);
         return NULL;
@@ -47,7 +50,7 @@ DIR *opendir(const char *path)
         return NULL;
     }
     const int64_t copied = needed == 0 ? 0
-        : orb_std_list(path, path_length, directory->listing, (size_t)needed);
+        : orb_std_list(absolute, path_length, directory->listing, (size_t)needed);
     if (copied < 0) {
         const int saved = listing_errno(copied);
         free(directory->listing);

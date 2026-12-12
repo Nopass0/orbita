@@ -10,6 +10,14 @@
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
 
+/* Directory fixtures are absolute; only pass-through is required. */
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { error_slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
+
 static const char *canned;
 static int64_t canned_status;
 

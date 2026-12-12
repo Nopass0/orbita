@@ -1,0 +1,171 @@
+/* Exercise process-local cwd normalisation and the POSIX directory helpers
+ * against a small in-memory tree. */
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "orbita.h"
+#include "path_internal.h"
+#include "stdio.h"
+#include "sys/stat.h"
+#include "unistd.h"
+
+static int error_slot;
+int *orb_errno_location(void) { return &error_slot; }
+
+/* The unistd unit carries descriptor adapters; unused here but linked. */
+int64_t orb_fd_read(uint64_t token, void *out, size_t capacity) {
+    (void)token; (void)out; (void)capacity; return 0;
+}
+int64_t orb_fd_write(uint64_t token, const void *data, size_t capacity) {
+    (void)token; (void)data; (void)capacity; return 0;
+}
+int orb_fd_close(uint64_t token) { (void)token; return 0; }
+int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
+    (void)token; (void)offset; (void)origin; return 0;
+}
+uint32_t orb_process_id(void) { return 1; }
+uint64_t orb_std_millis(void) { return 0; }
+
+static const char start_directory[] = "/home/user";
+uint64_t orb_process_start(uint64_t section, void *out, uint64_t capacity) {
+    assert(section == 2);
+    if (out == NULL) return sizeof start_directory;
+    if (capacity < sizeof start_directory) return UINT64_MAX;
+    memcpy(out, start_directory, sizeof start_directory);
+    return sizeof start_directory;
+}
+
+static const char *const directories[] = {
+    "/", "/home", "/home/user", "/home/user/dir", "/tmp"
+};
+static const char *const files[] = {
+    "/home/user/file.txt", "/tmp/file"
+};
+
+static int path_kind(const char *path, size_t length) {
+    char buffer[256];
+    if (length >= sizeof buffer) return -1;
+    memcpy(buffer, path, length);
+    buffer[length] = '\0';
+    for (size_t i = 0; i < sizeof directories / sizeof *directories; ++i)
+        if (!strcmp(buffer, directories[i])) return 1;
+    for (size_t i = 0; i < sizeof files / sizeof *files; ++i)
+        if (!strcmp(buffer, files[i])) return 0;
+    return -1;
+}
+
+int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
+    const int kind = path_kind(path, length);
+    if (kind < 0) return -ORB_FS_NOT_FOUND;
+    *out = (struct orb_stat){.size = kind ? 0 : 7, .kind = (uint32_t)kind, .mode = 0755};
+    return 0;
+}
+
+static char last_path[256];
+static int last_kind;
+
+static void remember(const char *path, size_t length, int kind) {
+    assert(length < sizeof last_path);
+    memcpy(last_path, path, length);
+    last_path[length] = '\0';
+    last_kind = kind;
+}
+
+int64_t orb_std_mkdir(const void *path, size_t length) {
+    remember(path, length, 1);
+    return 0;
+}
+
+int64_t orb_std_chmod(const void *path, size_t length, uint32_t mode) {
+    remember(path, length, 2);
+    assert(mode == 0700 || mode == 0600);
+    return 0;
+}
+
+int orb_std_delete(const void *path, size_t length) {
+    remember(path, length, 3);
+    return 0;
+}
+
+int64_t orb_std_rename(const void *old_path, size_t old_length,
+                       const void *new_path, size_t new_length) {
+    remember(old_path, old_length, 4);
+    assert(new_length < sizeof last_path);
+    memcpy(last_path + sizeof last_path - new_length - 1, new_path, new_length);
+    last_path[sizeof last_path - 1] = '\0';
+    return 0;
+}
+
+static void expect_absolute(const char *input, const char *want) {
+    char out[ORB_PATH_MAX];
+    assert(orb_path_absolute(input, out, sizeof out) == 0);
+    if (strcmp(out, want)) {
+        __builtin_printf("absolute %s: got %s, expected %s\n", input, out, want);
+        assert(0);
+    }
+}
+
+int main(void) {
+    char buffer[128];
+    assert(!strcmp(getcwd(buffer, sizeof buffer), "/home/user"));
+    char *allocated = getcwd(NULL, 0);
+    assert(allocated && !strcmp(allocated, "/home/user"));
+    free(allocated);
+    char small[4];
+    error_slot = 0;
+    assert(getcwd(small, sizeof small) == NULL && error_slot == ERANGE);
+
+    expect_absolute("dir", "/home/user/dir");
+    expect_absolute("./dir/", "/home/user/dir");
+    expect_absolute("../home/./user/file.txt", "/home/home/user/file.txt");
+    expect_absolute("/x//y/../z/", "/x/z");
+    expect_absolute("/..", "/");
+    expect_absolute("../../..", "/");
+
+    assert(chdir("dir") == 0 && !strcmp(getcwd(buffer, sizeof buffer), "/home/user/dir"));
+    assert(chdir("..") == 0 && !strcmp(getcwd(buffer, sizeof buffer), "/home/user"));
+    assert(chdir("/tmp") == 0 && !strcmp(getcwd(buffer, sizeof buffer), "/tmp"));
+    error_slot = 0;
+    assert(chdir("missing") == -1 && error_slot == ENOENT);
+    error_slot = 0;
+    assert(chdir("/home/user/file.txt") == -1 && error_slot == ENOTDIR);
+    assert(chdir("/home/user") == 0);
+
+    struct stat info;
+    assert(stat("file.txt", &info) == 0 && S_ISREG(info.st_mode)
+           && info.st_size == 7 && (info.st_mode & 0777) == 0755);
+    assert(stat("dir", &info) == 0 && S_ISDIR(info.st_mode));
+
+    assert(mkdir("new", 0700) == 0 && !strcmp(last_path, "/home/user/new")
+           && last_kind == 2);
+    error_slot = 0;
+    assert(mkdir("file.txt", 0700) == -1 && error_slot == EEXIST);
+
+    assert(unlink("file.txt") == 0 && !strcmp(last_path, "/home/user/file.txt"));
+    error_slot = 0;
+    assert(unlink("dir") == -1 && error_slot == EISDIR);
+    error_slot = 0;
+    assert(rmdir("file.txt") == -1 && error_slot == ENOTDIR);
+    assert(rmdir("dir") == 0 && !strcmp(last_path, "/home/user/dir"));
+    assert(remove("file.txt") == 0);
+
+    assert(rename("file.txt", "other.txt") == 0);
+    assert(!strcmp(last_path + sizeof last_path - strlen("/home/user/other.txt") - 1,
+                   "/home/user/other.txt"));
+
+    assert(chmod("file.txt", 0600) == 0 && last_kind == 2);
+    assert(access("file.txt", F_OK) == 0);
+
+    char long_path[ORB_PATH_MAX + 8];
+    memset(long_path, 'a', sizeof long_path - 1);
+    long_path[sizeof long_path - 1] = '\0';
+    error_slot = 0;
+    char out[ORB_PATH_MAX];
+    assert(orb_path_absolute(long_path, out, sizeof out) == -1
+           && error_slot == ENAMETOOLONG);
+
+    return 0;
+}

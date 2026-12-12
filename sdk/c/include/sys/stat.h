@@ -26,6 +26,9 @@ extern "C" {
 /* Orbita exposes only type, permission bits and byte length. */
 struct stat { mode_t st_mode; off_t st_size; };
 int stat(const char *path, struct stat *out);
+/* Create a directory (the ABI also creates missing parents). The mode is
+ * applied as permission bits when the volume stores them. */
+int mkdir(const char *path, mode_t mode);
 /* Stored metadata only. The VFS does not enforce access checks yet. */
 int chmod(const char *path, mode_t mode);
 #ifdef __cplusplus
