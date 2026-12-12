@@ -4,6 +4,7 @@ use super::{DEFAULT_SIDEBAR_WIDTH, DesignError, MAX_ACTIONS, Region};
 pub(super) struct Layout {
     pub sidebar_width: Option<u16>,
     pub declared_titlebar_controls: bool,
+    pub declared_content_controls: bool,
     pub actions: [Option<(u16, Region)>; MAX_ACTIONS],
 }
 
@@ -37,6 +38,7 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     let mut count = 0;
     let mut surfaces = 0u8;
     let mut declared_titlebar_controls = false;
+    let mut declared_content_controls = false;
     let mut sidebar_width = None;
     loop {
         let region = strip_tag(&mut tail)?;
@@ -73,6 +75,10 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
                 (2, "/nav", Region::Sidebar)
             }
             r#"main id="content""# => (4, "/main", Region::Content),
+            r#"main id="content" data-controls="declared""# => {
+                declared_content_controls = true;
+                (4, "/main", Region::Content)
+            }
             "/section" if skip_trivia(tail)?.is_empty() => break,
             _ => return Err(Markup),
         };
@@ -105,5 +111,5 @@ pub(super) fn parse(mut tail: &str, names: &[&str]) -> Result<Layout, DesignErro
     if surfaces & 5 != 5 {
         return Err(Regions);
     }
-    Ok(Layout { sidebar_width, declared_titlebar_controls, actions })
+    Ok(Layout { sidebar_width, declared_titlebar_controls, declared_content_controls, actions })
 }

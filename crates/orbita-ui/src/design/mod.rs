@@ -62,6 +62,7 @@ pub(crate) const DEFAULT_SIDEBAR_WIDTH: u16 = 212;
 #[derive(Debug, PartialEq, Eq)]
 pub struct WindowDesign {
     declared_titlebar_controls: bool,
+    declared_content_controls: bool,
     styles: [WindowStyle; 2],
     sidebar_width: Option<u16>,
     actions: [Option<(u16, Region)>; MAX_ACTIONS],
@@ -101,13 +102,19 @@ impl WindowDesign {
         let light = styles::parse(sources.light_css, layout.sidebar_width.is_some())?;
         Ok(Self { styles: [dark, light], actions: layout.actions,
             sidebar_width: layout.sidebar_width,
-            declared_titlebar_controls: layout.declared_titlebar_controls })
+            declared_titlebar_controls: layout.declared_titlebar_controls,
+            declared_content_controls: layout.declared_content_controls })
     }
 
     /// Whether the titlebar explicitly opts into declaring all of its controls.
     /// Legacy markup without the opt-in keeps its default shell controls.
     pub(crate) fn declared_titlebar_controls(&self) -> bool {
         self.declared_titlebar_controls
+    }
+
+    /// Whether the content explicitly declares its opt-in controls.
+    pub(crate) fn declared_content_controls(&self) -> bool {
+        self.declared_content_controls
     }
 
     /// Retrieves a pre-validated dark (`false`) or light (`true`) style.
@@ -173,7 +180,7 @@ mod tests {
     };
 
     const FILES_ACTIONS: &[&str] = &["window.close", "files.up", "window.minimize", "window.maximize"];
-    const CALC_ACTIONS: &[&str] = &["calculator.clear", "window.close", "window.minimize", "window.maximize"];
+    const CALC_ACTIONS: &[&str] = &["calculator.clear", "window.close", "window.minimize", "window.maximize", "calculator.copy"];
 
     #[test]
     fn sidebar_width_is_bounded_theme_independent_geometry() {
@@ -292,6 +299,8 @@ mod tests {
         assert!(calc.declared_titlebar_controls());
         assert_eq!(calc.action(2), Some(1));
         assert_eq!(calc.action(3), Some(0));
+        assert!(!calc.declared_content_controls());
+        assert!(!files.declared_content_controls());
         assert_eq!(calc.action(16), None);
     }
 

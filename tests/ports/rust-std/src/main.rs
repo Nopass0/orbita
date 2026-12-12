@@ -10,6 +10,7 @@ mod net_probe;
 mod process_probe;
 mod postcard_probe;
 mod replace_probe;
+mod sha256_probe;
 mod smallvec_probe;
 mod sync_probe;
 mod thread_probe;
@@ -73,6 +74,7 @@ fn main() -> io::Result<()> {
     process_probe::verify();
     conformance_probe::verify();
     time_probe::verify();
+    sha256_probe::verify();
     println!("upstream std: elapsed={}ms", start.elapsed().as_millis());
     Ok(())
 }

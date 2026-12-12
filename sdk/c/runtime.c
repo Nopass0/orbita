@@ -247,7 +247,7 @@ int64_t orb_std_mkdir(const void *path, size_t len) {
     return -ORB_FS_UNSUPPORTED;
 }
 
-/* Rename a path, replacing an existing destination. */
+/* Rename a path to a vacant destination. */
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len) {
     if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)

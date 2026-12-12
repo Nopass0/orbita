@@ -48,6 +48,8 @@
 #include "../wchar-format-probe.h"
 #include "../setjmp-probe.h"
 #include "../strtod-probe.h"
+#include "../stat-probe.h"
+#include "../path-stdio-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -424,6 +426,12 @@ int orb_app_main(void) {
         if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
+        const int stat_check = stat_probe("/home/c-stat-proof.bin",
+            "c-sdk stat: exact size, types and permission metadata");
+        if (stat_check != 0) return stat_check;
+        const int path_check = path_stdio_probe("/home/c-path-source.bin",
+            "/home/c-path-destination.bin", "c-sdk stdio paths: rename and remove exact bytes");
+        if (path_check != 0) return path_check;
     }
     static const char errno_ok[] = "c-sdk file errno: missing, short buffer and exact bytes";
     unsigned char *heap = calloc(23, 41);

@@ -971,7 +971,7 @@ impl Desktop {
                 windows[idx].app.title_bar(&mut cx, e);
             }
             match &mut windows[idx].app {
-                App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button()),
+                App::Calculator(app) => app.ui_with_design(&mut cx, body, self.stock_designs.calculator_clear_button(), self.stock_designs.calculator_copy_button()),
                 App::Files(app) => app.ui_with_design(&mut cx, body,
                     self.stock_designs.sidebar_width(AppKind::Files), self.stock_designs.files_up_button()),
                 app => app.ui(&mut cx, body),

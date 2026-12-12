@@ -88,30 +88,30 @@ struct Spec {
     defaults: Sources<'static>,
     paths: [&'static str; 3],
     backup: &'static str,
-    actions: [&'static str; 4],
+    actions: &'static [&'static str],
     sidebar: bool,
-    action_regions: [Region; 4],
+    action_regions: &'static [Region],
 }
 
 const FILES_SPEC: Spec = Spec {
     defaults: FILES, paths: FILES_PATHS, backup: "/etc/orbita/ui/files.ods",
-    actions: ["window.close", "files.up", "window.minimize", "window.maximize"], sidebar: true,
-    action_regions: [Region::Titlebar, Region::Sidebar, Region::Titlebar, Region::Titlebar],
+    actions: &["window.close", "files.up", "window.minimize", "window.maximize"], sidebar: true,
+    action_regions: &[Region::Titlebar, Region::Sidebar, Region::Titlebar, Region::Titlebar],
 };
 const CALC_SPEC: Spec = Spec {
     defaults: CALC, paths: CALC_PATHS, backup: "/etc/orbita/ui/calculator.ods",
-    actions: ["window.close", "calculator.clear", "window.minimize", "window.maximize"], sidebar: false,
-    action_regions: [Region::Titlebar, Region::Content, Region::Titlebar, Region::Titlebar],
+    actions: &["window.close", "calculator.clear", "window.minimize", "window.maximize", "calculator.copy"], sidebar: false,
+    action_regions: &[Region::Titlebar, Region::Content, Region::Titlebar, Region::Titlebar, Region::Content],
 };
 
 impl Spec {
     fn compile(&self, sources: Sources<'_>) -> Result<WindowDesign, String> {
-        let next = WindowDesign::compile(sources, &self.actions)
+        let next = WindowDesign::compile(sources, self.actions)
             .map_err(|e| format!("Неверное оформление: {e:?}"))?;
         if next.style(false).sidebar.is_some() != self.sidebar {
             return Err(String::from("Оформление не соответствует структуре встроенного окна"));
         }
-        for (index, expected) in self.action_regions.into_iter().enumerate() {
+        for (index, &expected) in self.action_regions.iter().enumerate() {
             if next.action_region(index as u16).is_some_and(|actual| actual != expected) {
                 return Err(String::from("Кнопка оформления находится не в своей области"));
             }
@@ -262,6 +262,13 @@ impl StockDesigns {
             .is_none_or(|design| design.action_region(1) == Some(Region::Content))
     }
 
+    /// Explicit content declares the fixed copy slot; legacy content keeps it.
+    pub(super) fn calculator_copy_button(&self) -> bool {
+        self.calculator.current.as_ref().is_none_or(|design| {
+            !design.declared_content_controls() || design.action_region(4) == Some(Region::Content)
+        })
+    }
+
     /// Returns whether the active Files design declares its parent button.
     pub(super) fn files_up_button(&self) -> bool {
         self.files.current.as_ref()
@@ -388,6 +395,58 @@ mod tests {
             draw(&mut desktop, alloc::vec![], "", 0);
             draw(&mut desktop, alloc::vec![key(Key::Char('c'), true)], "", 0);
             assert_eq!(desktop.ui.clipboard.text(), if visible { "" } else { "7" });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "system")]
+    fn calculator_copy_slot_is_opt_in_and_shortcut_is_unchanged() {
+        use crate::geom::Vec2;
+        use crate::input::{Key, KeyEvent, Modifiers, MouseButtons};
+        const COPY: &str = r#"<button data-action="calculator.copy"></button>"#;
+        const CONTENT: &str = r#"<main id="content" data-controls="declared">"#;
+
+        for (explicit, declared) in [(false, false), (true, false), (true, true)] {
+            let mut sys = DemoSystem::boxed();
+            let html = if explicit {
+                let tag = if declared { format!("{CONTENT}{COPY}") } else { String::from(CONTENT) };
+                CALC.html.replace(r#"<main id="content">"#, &tag)
+            } else {
+                String::from(CALC.html)
+            };
+            sys.mkdir("/system/ui/apps/calculator").unwrap();
+            sys.write_file(CALC_PATHS[0], html.as_bytes()).unwrap();
+            let mut desktop = Desktop::new(sys);
+            desktop.settings.look.animations = false;
+            desktop.open(AppKind::Calculator, None);
+            let expected = !explicit || declared;
+            assert_eq!(desktop.stock_designs.calculator_copy_button(), expected);
+            let wrong = html.replace(COPY, "").replace("</header>", &format!("{COPY}</header>"));
+            desktop.sys.write_file(CALC_PATHS[0], wrong.as_bytes()).unwrap();
+            assert!(desktop.stock_designs.reload(AppKind::Calculator, desktop.sys.as_mut()).is_err());
+            assert_eq!(desktop.stock_designs.calculator_copy_button(), expected);
+
+            let (_, body) = desktop.windows[0].rect.split_top(super::super::WINDOW_BAR_H);
+            let content = body.inset(12.0);
+            let header = (content.h * 0.24).clamp(60.0, 88.0) + 8.0;
+            let (w, h) = ((content.w - 15.0) / 4.0, (content.h - header - 20.0) / 5.0);
+            let mouse = Some(Vec2::new(content.x + 1.5 * w + 5.0,
+                content.y + header + 4.5 * h + 20.0));
+            let draw = |desktop: &mut Desktop, time, text: &str, keys, buttons| {
+                desktop.frame(&FrameInput {
+                    width: 1280, height: 800, scale: 1.0, time, mouse, keys,
+                    text: String::from(text), buttons: MouseButtons(buttons), ..Default::default()
+                });
+            };
+            desktop.ui.clipboard.set_text("unchanged").unwrap();
+            draw(&mut desktop, 20.0, "1/4=", alloc::vec![], 0);
+            draw(&mut desktop, 21.0, "", alloc::vec![], MouseButtons::LEFT);
+            draw(&mut desktop, 22.0, "", alloc::vec![], 0);
+            assert_eq!(desktop.ui.clipboard.text(), if expected { "0.25" } else { "unchanged" });
+            draw(&mut desktop, 23.0, "", alloc::vec![KeyEvent {
+                key: Key::Char('c'), down: true, mods: Modifiers { ctrl: true, ..Default::default() }
+            }], 0);
+            assert_eq!(desktop.ui.clipboard.text(), "0.25");
         }
     }
 

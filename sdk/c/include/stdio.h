@@ -128,6 +128,13 @@ int ferror(FILE *stream);
 /* Clear both indicators without changing position or errno. */
 void clearerr(FILE *stream);
 
+/* Remove a file or empty directory. Returns 0 or -1 with errno.
+ * The current delete ABI reports filesystem failures as EIO. */
+int remove(const char *path);
+/* Rename to a vacant destination; the current volume does not replace an
+ * existing entry. Returns 0 or -1 with errno; success preserves errno. */
+int rename(const char *source, const char *destination);
+
 #ifdef __cplusplus
 }
 #endif
