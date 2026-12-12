@@ -51,6 +51,26 @@ pub(crate) fn verify() {
     assert_eq!(&datagram[..count], b"connected");
     println!("upstream std: UdpSocket bind, send_to, recv_from and connect passed");
 
+    // Non-blocking, timeout and peek paths on the loopback listener.
+    let listener = TcpListener::bind("127.0.0.1:47405").expect("bind options");
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    listener.set_nonblocking(false).unwrap();
+    let mut peer = TcpStream::connect("127.0.0.1:47405").expect("options connect");
+    let (mut server, _) = listener.accept().expect("options accept");
+    peer.write_all(b"peek").unwrap();
+    let mut seen = [0u8; 8];
+    assert_eq!(server.peek(&mut seen).unwrap(), 4);
+    assert_eq!(&seen[..4], b"peek");
+    assert_eq!(server.read(&mut seen).unwrap(), 4);
+    assert_eq!(&seen[..4], b"peek");
+    server.set_read_timeout(Some(std::time::Duration::from_millis(1))).unwrap();
+    assert_eq!(server.read_timeout().unwrap(), Some(std::time::Duration::from_millis(1)));
+    assert_eq!(server.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    peer.set_nonblocking(true).unwrap();
+    assert_eq!(peer.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    println!("upstream std: socket timeouts, nonblocking and peek passed");
+
     use std::net::ToSocketAddrs;
     let numeric = ("127.0.0.1", 47400).to_socket_addrs().unwrap().next().unwrap();
     assert_eq!(numeric.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));

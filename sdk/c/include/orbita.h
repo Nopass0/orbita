@@ -157,6 +157,8 @@ int64_t orb_socket_resolve(const char *name, size_t length);
  * zero keeps the gateway and port 53. */
 int64_t orb_socket_resolve_at(const char *name, size_t length,
                               uint32_t address, uint16_t port);
+/* Copies up to length queued bytes without consuming them; returns the count. */
+int64_t orb_socket_peek(uint64_t token, void *data, size_t length);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

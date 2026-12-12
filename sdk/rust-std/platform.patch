@@ -669,10 +669,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..01cbca8
+index 0000000..161e9ee
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,500 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -701,6 +701,9 @@ index 0000000..01cbca8
 +    token: u64,
 +    local: SocketAddr,
 +    peer: Cell<Option<SocketAddr>>,
++    read_timeout: Cell<Option<Duration>>,
++    write_timeout: Cell<Option<Duration>>,
++    nonblocking: Cell<bool>,
 +}
 +
 +impl UdpSocket {
@@ -714,7 +717,14 @@ index 0000000..01cbca8
 +        if token < 0 {
 +            return Err(status(token));
 +        }
-+        Ok(UdpSocket { token: token as u64, local: address, peer: Cell::new(None) })
++        Ok(UdpSocket {
++            token: token as u64,
++            local: address,
++            peer: Cell::new(None),
++            read_timeout: Cell::new(None),
++            write_timeout: Cell::new(None),
++            nonblocking: Cell::new(false),
++        })
 +    }
 +
 +    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
@@ -728,6 +738,8 @@ index 0000000..01cbca8
 +    }
 +
 +    pub fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        let deadline = poll_deadline(self.read_timeout.get());
++        let mut spins = 0u64;
 +        loop {
 +            let mut source = [0u8; 6];
 +            let count = unsafe {
@@ -735,6 +747,12 @@ index 0000000..01cbca8
 +            };
 +            if count == -1 {
 +                // Nothing queued yet; the kernel progresses the stack here.
++                if self.nonblocking.get() {
++                    return Err(io::ErrorKind::WouldBlock.into());
++                }
++                if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
++                    return Err(io::ErrorKind::WouldBlock.into());
++                }
 +                core::hint::spin_loop();
 +                continue;
 +            }
@@ -761,10 +779,16 @@ index 0000000..01cbca8
 +        unsupported()
 +    }
 +
-+    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
-+    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
-+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
-+    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        self.read_timeout.set(timeout);
++        Ok(())
++    }
++    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        self.write_timeout.set(timeout);
++        Ok(())
++    }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.read_timeout.get()) }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.write_timeout.get()) }
 +    pub fn set_broadcast(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn broadcast(&self) -> io::Result<bool> { unsupported() }
 +    pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> { unsupported() }
@@ -784,7 +808,10 @@ index 0000000..01cbca8
 +    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
-+    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
++        self.nonblocking.set(nonblocking);
++        Ok(())
++    }
 +    pub fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
 +        self.recv_from(buffer).map(|(count, _)| count)
 +    }
@@ -835,6 +862,7 @@ index 0000000..01cbca8
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
++    fn orb_socket_peek(token: u64, data: *mut u8, length: usize) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +
@@ -853,6 +881,25 @@ index 0000000..01cbca8
 +    token: u64,
 +    peer: SocketAddr,
 +    closed: Cell<bool>,
++    read_timeout: Cell<Option<Duration>>,
++    write_timeout: Cell<Option<Duration>>,
++    nonblocking: Cell<bool>,
++}
++
++/// Millisecond deadline for a polling wait (the guest clock may be frozen,
++/// so callers also bound the spin count).
++fn poll_deadline(timeout: Option<Duration>) -> Option<u64> {
++    timeout.map(|duration| unsafe { orb_std_millis() }.saturating_add(duration.as_millis() as u64))
++}
++
++fn poll_again(deadline: Option<u64>, spins: &mut u64) -> bool {
++    if let Some(limit) = deadline {
++        if unsafe { orb_std_millis() } >= limit {
++            return false;
++        }
++    }
++    *spins += 1;
++    *spins < 200_000
 +}
 +
 +impl TcpStream {
@@ -863,8 +910,15 @@ index 0000000..01cbca8
 +    fn connect_addr(address: SocketAddr) -> io::Result<TcpStream> {
 +        let SocketAddr::V4(peer) = address else { return unsupported() };
 +        let token = unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) };
-+        if token <= 0 { return Err(status(token)); }
-+        let stream = TcpStream { token: token as u64, peer: address, closed: Cell::new(false) };
++        if token < 0 { return Err(status(token)); }
++        let stream = TcpStream {
++            token: token as u64,
++            peer: address,
++            closed: Cell::new(false),
++            read_timeout: Cell::new(None),
++            write_timeout: Cell::new(None),
++            nonblocking: Cell::new(false),
++        };
 +        // The kernel progresses TCP only during syscalls; poll the state.
 +        let start = unsafe { orb_std_millis() };
 +        let mut spins = 0u64;
@@ -889,17 +943,48 @@ index 0000000..01cbca8
 +
 +    /// Wraps a socket id accepted by a listener.
 +    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
-+        TcpStream { token, peer, closed: Cell::new(false) }
++        TcpStream {
++            token,
++            peer,
++            closed: Cell::new(false),
++            read_timeout: Cell::new(None),
++            write_timeout: Cell::new(None),
++            nonblocking: Cell::new(false),
++        }
 +    }
 +
-+    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
-+    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
-+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
-+    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
-+    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> { unsupported() }
++    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        self.read_timeout.set(timeout);
++        Ok(())
++    }
++    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        self.write_timeout.set(timeout);
++        Ok(())
++    }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.read_timeout.get()) }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.write_timeout.get()) }
++
++    pub fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        let deadline = poll_deadline(self.read_timeout.get());
++        let mut spins = 0u64;
++        loop {
++            let count = unsafe { orb_socket_peek(self.token, buffer.as_mut_ptr(), buffer.len()) };
++            if count > 0 { return Ok(count as usize); }
++            if count < 0 { return Err(status(count)); }
++            if self.nonblocking.get() {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
++            if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
++            core::hint::spin_loop();
++        }
++    }
 +
 +    pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
 +        if buffer.is_empty() { return Ok(0); }
++        let deadline = poll_deadline(self.read_timeout.get());
++        let mut spins = 0u64;
 +        loop {
 +            let count = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
 +            if count > 0 { return Ok(count as usize); }
@@ -908,6 +993,12 @@ index 0000000..01cbca8
 +                // Established connections that report no state are closed.
 +                let again = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
 +                return Ok(if again > 0 { again as usize } else { 0 });
++            }
++            if self.nonblocking.get() {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
++            if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
++                return Err(io::ErrorKind::WouldBlock.into());
 +            }
 +            core::hint::spin_loop();
 +        }
@@ -968,7 +1059,10 @@ index 0000000..01cbca8
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
-+    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
++        self.nonblocking.set(nonblocking);
++        Ok(())
++    }
 +}
 +
 +impl Drop for TcpStream {
@@ -989,6 +1083,7 @@ index 0000000..01cbca8
 +pub struct TcpListener {
 +    token: u64,
 +    address: SocketAddr,
++    nonblocking: Cell<bool>,
 +}
 +
 +impl TcpListener {
@@ -1000,7 +1095,7 @@ index 0000000..01cbca8
 +        let SocketAddr::V4(peer) = address else { return unsupported() };
 +        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
 +        if token <= 0 { return Err(status(token)); }
-+        Ok(TcpListener { token: token as u64, address })
++        Ok(TcpListener { token: token as u64, address, nonblocking: Cell::new(false) })
 +    }
 +
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
@@ -1022,6 +1117,9 @@ index 0000000..01cbca8
 +                return Ok((TcpStream::from_parts(token, peer), peer));
 +            }
 +            if child < 0 { return Err(status(child)); }
++            if self.nonblocking.get() {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
 +            core::hint::spin_loop();
 +        }
 +    }
@@ -1034,7 +1132,10 @@ index 0000000..01cbca8
 +    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn only_v6(&self) -> io::Result<bool> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
-+    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
++        self.nonblocking.set(nonblocking);
++        Ok(())
++    }
 +}
 +
 +impl Drop for TcpListener {

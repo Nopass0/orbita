@@ -1028,6 +1028,14 @@ impl NetworkStack {
         n
     }
 
+    /// Copies at most `buf.len()` queued bytes without consuming them.
+    pub fn tcp_peek(&self, id: usize, buf: &mut [u8]) -> usize {
+        let Some(endpoint) = self.tcp.get(id) else { return 0 };
+        let count = endpoint.rx.len().min(buf.len());
+        buf[..count].copy_from_slice(&endpoint.rx[..count]);
+        count
+    }
+
     /// Takes one accepted connection from a listener.
     pub fn tcp_accept(&mut self, listener: usize) -> Option<usize> {
         let position = self.tcp_accepted.iter().position(|(l, _)| *l == listener)?;
@@ -1289,6 +1297,8 @@ mod tests {
         assert!(stack.tcp_send(client, b"ping"));
         stack.tcp_pump();
         let mut buffer = [0u8; 8];
+        assert_eq!(stack.tcp_peek(server, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"ping");
         assert_eq!(stack.tcp_read(server, &mut buffer), 4);
         assert_eq!(&buffer[..4], b"ping");
         assert!(stack.tcp_send(server, b"pong"));

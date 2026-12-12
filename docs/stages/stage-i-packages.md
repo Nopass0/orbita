@@ -574,3 +574,16 @@ Unicode, выбор локали и остальные функции POSIX не
 - Гостевая проба проверяет set/remove/read, удаление унаследованного `PWD` и
   восстановление, смену cwd с записью/чтением относительного файла и отказ для
   отсутствующего каталога. `Upstream std passed in Orbita ring 3`.
+## 2026-12-12 - socket options: nonblocking, timeouts и peek
+
+- ABI `SOCKET_PEEK` (58) копирует данные из rx-очереди без потребления;
+  `orbita-net::tcp_peek` покрыт host-тестом в сценарии listener.
+- std PAL `TcpStream`/`UdpSocket`: `set_nonblocking`, таймауты
+  чтения/записи (опрос с миллисекундным дедлайном и ограничением итераций,
+  потому что часы гостя могут стоять), `peek`; `TcpListener` получил
+  nonblocking `accept`. Multicast и опции, которых нет в стеке
+  (Nagle/keepalive/linger), остаются неподдержанными честно.
+- Гостевая проба проверяет `WouldBlock` для accept/read, peek без
+  потребления и сохранение таймаутов; `Upstream std passed in Orbita ring
+  3` и workspace-тесты зелёные.
+

@@ -1429,6 +1429,22 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             stack.udp_close(endpoint);
             (-(AbiStatus::NotFound as i64)) as u64
         }
+        op::SOCKET_PEEK => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a3 != 0 && !user_range_ok(req.a2, req.a3) {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            tcp_progress(stack);
+            // SAFETY: a nonempty destination was range checked above.
+            let buffer = if req.a3 == 0 {
+                &mut [][..]
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
+            };
+            stack.tcp_peek(req.a1 as usize, buffer) as u64
+        }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
             REPORTED_EXIT.store(code, Ordering::Relaxed);

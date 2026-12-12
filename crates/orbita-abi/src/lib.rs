@@ -302,6 +302,9 @@ pub mod nr {
     /// `a4` = optional DNS port (zero = 53). `ret` = IPv4 (big-endian u32)
     /// or a negated status.
     pub const SOCKET_RESOLVE: u64 = 57;
+    /// Peek at queued socket data: `a1` = id, `a2`/`a3` = buffer ptr/cap.
+    /// Returns the available byte count without consuming them.
+    pub const SOCKET_PEEK: u64 = 58;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
