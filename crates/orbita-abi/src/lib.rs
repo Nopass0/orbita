@@ -401,6 +401,13 @@ pub mod nr {
     /// Store owner/group ids through a live descriptor: `a1` = token,
     /// `a2` = uid, `a3` = gid, `a4` zero. Returns zero or a negated status.
     pub const FS_FD_CHOWN: u64 = 92;
+    /// Readiness of a TCP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
+    /// Returns bit 0 readable, bit 1 writable, bit 2 hangup, or a negated
+    /// status for an unknown or fully closed endpoint.
+    pub const SOCKET_TCP_POLL: u64 = 93;
+    /// Readiness of a UDP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
+    /// Returns the same readiness bits or a negated status.
+    pub const SOCKET_UDP_POLL: u64 = 94;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

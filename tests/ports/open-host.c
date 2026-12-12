@@ -86,6 +86,15 @@ static int64_t stdin_pending;
 int64_t orb_stdin_pending(void) { return stdin_pending; }
 uint64_t orb_std_millis(void) { return 0; }
 
+static int socket_is_fd;
+static int64_t socket_readiness;
+int orb_socket_is_fd(uint64_t token) {
+    return socket_is_fd && token == (uint64_t)0x40000005u;
+}
+int64_t orb_socket_poll(uint64_t token) {
+    return token == (uint64_t)0x40000005u ? socket_readiness : -ORB_FS_BAD_DESCRIPTOR;
+}
+
 int main(void) {
     const int read_fd = open("/read", O_RDONLY);
     assert(read_fd == 21 && last_opened == 21);
@@ -140,6 +149,22 @@ int main(void) {
     assert((fds[0].revents & (POLLIN | POLLOUT)) == (POLLIN | POLLOUT));
     assert(fds[1].revents == POLLNVAL);
     assert(fds[2].revents == 0);
+
+    socket_is_fd = 1;
+    socket_readiness = 3;
+    struct pollfd socket_ready = {.fd = (int)0x40000005u, .events = POLLIN};
+    assert(poll(&socket_ready, 1, 0) == 1 && socket_ready.revents == POLLIN);
+    socket_readiness = 5;
+    socket_ready.revents = 0;
+    assert(poll(&socket_ready, 1, 0) == 1
+           && socket_ready.revents == (POLLIN | POLLHUP));
+    socket_readiness = 2;
+    socket_ready.revents = 0;
+    assert(poll(&socket_ready, 1, 0) == 0 && socket_ready.revents == 0);
+    socket_readiness = -ORB_FS_BAD_DESCRIPTOR;
+    socket_ready.revents = 0;
+    assert(poll(&socket_ready, 1, 0) == 1 && socket_ready.revents == POLLNVAL);
+    socket_is_fd = 0;
 
     stdin_pending = 0;
     struct pollfd input = {.fd = 0, .events = POLLIN};

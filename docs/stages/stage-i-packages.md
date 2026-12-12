@@ -872,3 +872,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: `basic_filebuf`/локали, `in|out` в госте, `unordered_set`,
   полный набор алгоритмов.
+
+## 2026-12-12 — poll для сокетов через отдельный fd-диапазон
+
+- `orbita-net`: `SocketReadiness` и `tcp_readiness`/`udp_readiness`.
+  TCP-listener читаем при ожидающем accept, поток — при данных/EOF,
+  UDP — при непустой очереди; закрытые/неизвестные id → `None`.
+- ABI: `SOCKET_TCP_POLL` (93) и `SOCKET_UDP_POLL` (94) возвращают биты
+  1/2/4 (readable/writable/hangup) или отрицательный статус.
+- C SDK: сокетные id кодируются в `ORB_SOCKET_FD_BASE` (TCP) и
+  `ORB_SOCKET_FD_UDP` (UDP), низкие биты — id; все `orb_socket_*`
+  адаптеры кодируют/декодируют. Файловые токены ограничены значениями
+  ниже базы (`ProcessFiles::free_slots`/`dup`).
+- `poll` распознаёт сокетный fd через `orb_socket_poll` и отдаёт
+  `POLLIN`/`POLLOUT`/`POLLHUP`, а закрытый/неизвестный — `POLLNVAL`.
+  `close(2)` для сокетного fd вызывает TCP/UDP close.
+- ✅ Host: `cargo test -p orbita-net` — 84 теста; `check-c-sdk-open`
+  (poll-моки сокета), `cwd`, `unistd`, `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: UDP loopback bind → poll POLLOUT → send →
+  poll POLLIN → recv `P` → close → poll POLLNVAL; `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
+  маркеры прошли, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: POSIX `read`/`write` по сокетному fd (сейчас payload —
+  через `orb_socket_read`/`orb_socket_send`), `select`, `accept(2)`,
+  sockaddr-обёртки.

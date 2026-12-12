@@ -397,86 +397,153 @@ int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
     return (int64_t)orb_call(85, token, mode, 0, 0);
 }
 
-/* TCP client adapters used by the Rust std net PAL. The kernel owns the
- * socket table; these are thin transports, not a POSIX socket API. */
+/* TCP/UDP adapters used by the Rust std net PAL. Kernel ids are small table
+ * indices; this layer maps them into the distinct POSIX-fd range so poll and
+ * close can separate them from regular-file tokens. */
+static int socket_decode(uint64_t token, int udp, uint64_t *id) {
+    if (token < ORB_SOCKET_FD_BASE || token > 0xffffffffu) return -1;
+    if (((token & ORB_SOCKET_FD_UDP) != 0) != (udp != 0)) return -1;
+    *id = token & ORB_SOCKET_FD_ID_MASK;
+    return 0;
+}
+
+static int64_t socket_encode(uint64_t id, int udp) {
+    if (id > ORB_SOCKET_FD_ID_MASK) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)(ORB_SOCKET_FD_BASE | (udp ? ORB_SOCKET_FD_UDP : 0) | id);
+}
+
+int orb_socket_is_fd(uint64_t token) {
+    return token >= ORB_SOCKET_FD_BASE && token <= 0xffffffffu;
+}
+
+int64_t orb_socket_poll(uint64_t token) {
+    if (!orb_socket_is_fd(token)) return -ORB_FS_BAD_DESCRIPTOR;
+    const int udp = (token & ORB_SOCKET_FD_UDP) != 0;
+    uint64_t id;
+    if (socket_decode(token, udp, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(udp ? 94 : 93, id, 0, 0, 0);
+}
+
+int orb_socket_close_fd(uint64_t token) {
+    const int udp = (token & ORB_SOCKET_FD_UDP) != 0;
+    uint64_t id;
+    if (socket_decode(token, udp, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    const int64_t result = (int64_t)orb_call(udp ? 56 : 23, id, 0, 0, 0);
+    /* TCP close reports 1 on success, UDP close reports 0. */
+    if (result < 0) return (int)result;
+    return (udp ? result == 0 : result > 0) ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
+
 int64_t orb_socket_connect(uint32_t address, uint16_t port) {
-    return (int64_t)orb_call(20, address, port, 0, 0);
+    const int64_t id = (int64_t)orb_call(20, address, port, 0, 0);
+    return id >= 0 ? socket_encode((uint64_t)id, 0) : id;
 }
 
 int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
+    uint64_t id;
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(21, token, (uintptr_t)data, length, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(21, id, (uintptr_t)data, length, 0);
 }
 
 int64_t orb_socket_recv(uint64_t token, void *data, size_t length) {
+    uint64_t id;
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(22, token, (uintptr_t)data, length, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(22, id, (uintptr_t)data, length, 0);
 }
 
 int64_t orb_socket_shutdown(uint64_t token, uint32_t directions) {
+    uint64_t id;
     if (directions < 1 || directions > 3) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(74, token, directions, 0, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(74, id, directions, 0, 0);
 }
 
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
+    uint64_t id;
     if ((!data && length) || peek > 1) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(75, token, (uintptr_t)data, length, peek);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(75, id, (uintptr_t)data, length, peek);
 }
 
 int64_t orb_socket_local(uint64_t token, void *address, size_t capacity) {
+    uint64_t id;
     if (!address || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(76, token, (uintptr_t)address, capacity, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(76, id, (uintptr_t)address, capacity, 0);
 }
 
 int64_t orb_socket_close(uint64_t token) {
-    return (int64_t)orb_call(23, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(23, id, 0, 0, 0);
 }
 
 int64_t orb_socket_state(uint64_t token) {
-    return (int64_t)orb_call(24, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(24, id, 0, 0, 0);
 }
 
 int64_t orb_socket_listen(uint32_t address, uint16_t port) {
-    return (int64_t)orb_call(50, address, port, 0, 0);
+    const int64_t id = (int64_t)orb_call(50, address, port, 0, 0);
+    return id >= 0 ? socket_encode((uint64_t)id, 0) : id;
 }
 
 int64_t orb_socket_accept(uint64_t listener) {
-    return (int64_t)orb_call(51, listener, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(listener, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    const int64_t child = (int64_t)orb_call(51, id, 0, 0, 0);
+    return child > 0 ? socket_encode((uint64_t)child, 0) : child;
 }
 
 /* Writes six bytes: IPv4 address then big-endian port. */
 int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
+    uint64_t id;
     if (address == NULL || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(52, token, (uintptr_t)address, capacity, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(52, id, (uintptr_t)address, capacity, 0);
 }
 
 int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
-    return (int64_t)orb_call(53, address, port, 0, 0);
+    const int64_t id = (int64_t)orb_call(53, address, port, 0, 0);
+    return id >= 0 ? socket_encode((uint64_t)id, 1) : id;
 }
 
 int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port) {
-    return (int64_t)orb_call(77, token, address, port, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(77, id, address, port, 0);
 }
 
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination) {
+    uint64_t id;
     if ((data == NULL && length != 0) || destination == NULL || length > 1472)
         return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(54, token, (uintptr_t)data, length, (uintptr_t)destination);
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(54, id, (uintptr_t)data, length, (uintptr_t)destination);
 }
 
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    uint64_t id;
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(55, token, (uintptr_t)data, length, (uintptr_t)source);
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(55, id, (uintptr_t)data, length, (uintptr_t)source);
 }
 
 int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length, void *source) {
+    uint64_t id;
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(70, token, (uintptr_t)data, length, (uintptr_t)source);
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(70, id, (uintptr_t)data, length, (uintptr_t)source);
 }
 
 int64_t orb_socket_udp_close(uint64_t token) {
-    return (int64_t)orb_call(56, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(56, id, 0, 0, 0);
 }
 
 /* Resolve an IPv4 name; returns the address or a negative status. */
@@ -494,40 +561,58 @@ int64_t orb_socket_resolve_at(const char *name, size_t length,
 
 /* Copies queued socket bytes without consuming them. */
 int64_t orb_socket_peek(uint64_t token, void *data, size_t length) {
+    uint64_t id;
     if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(58, token, (uintptr_t)data, length, 0);
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(58, id, (uintptr_t)data, length, 0);
 }
 
 int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl) {
-    return (int64_t)orb_call(61, token, ttl, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(61, id, ttl, 0, 0);
 }
 
 int64_t orb_socket_get_ttl(uint64_t token) {
-    return (int64_t)orb_call(62, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(62, id, 0, 0, 0);
 }
 
 int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl) {
-    return (int64_t)orb_call(63, token, ttl, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(63, id, ttl, 0, 0);
 }
 
 int64_t orb_socket_udp_get_ttl(uint64_t token) {
-    return (int64_t)orb_call(64, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(64, id, 0, 0, 0);
 }
 
 int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
-    return (int64_t)orb_call(65, token, group, interface_address, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(65, id, group, interface_address, 0);
 }
 
 int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
-    return (int64_t)orb_call(66, token, group, interface_address, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(66, id, group, interface_address, 0);
 }
 
 int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled) {
-    return (int64_t)orb_call(67, token, enabled, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(67, id, enabled, 0, 0);
 }
 
 int64_t orb_socket_get_multicast_loop(uint64_t token) {
-    return (int64_t)orb_call(68, token, 0, 0, 0);
+    uint64_t id;
+    if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(68, id, 0, 0, 0);
 }
 
 /* Console input: drains the PS/2 controller and copies pending ASCII. */

@@ -1,6 +1,6 @@
 /* poll for the POSIX C surface. Regular-file descriptors are always ready;
- * stdin uses the kernel's pending-byte query. Socket tokens are not exposed
- * as POSIX fds by this SDK, so they report POLLNVAL here. */
+ * stdin uses the kernel's pending-byte query. Socket descriptors occupy the
+ * ORB_SOCKET_FD_* range and use SOCKET_TCP_POLL/SOCKET_UDP_POLL for readiness. */
 #include "poll.h"
 #include "errno.h"
 #include "orbita.h"
@@ -27,6 +27,19 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
                 if (pending < 0) entry->revents = POLLERR;
                 else if (pending > 0)
                     entry->revents = (short)(entry->events & (POLLIN | POLLRDNORM));
+            } else if (orb_socket_is_fd((uint64_t)entry->fd)) {
+                const int64_t readiness = orb_socket_poll((uint64_t)entry->fd);
+                if (readiness < 0) {
+                    entry->revents = POLLNVAL;
+                } else {
+                    short bits = 0;
+                    if ((readiness & 1) != 0)
+                        bits = (short)(bits | (entry->events & (POLLIN | POLLRDNORM)));
+                    if ((readiness & 2) != 0)
+                        bits = (short)(bits | (entry->events & (POLLOUT | POLLWRNORM)));
+                    if ((readiness & 4) != 0) bits = (short)(bits | POLLHUP);
+                    entry->revents = bits;
+                }
             } else {
                 struct orb_stat info;
                 const int64_t result = orb_fd_stat((uint64_t)entry->fd, &info);

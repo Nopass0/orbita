@@ -94,6 +94,24 @@ pub enum StackEvent {
     FrameDropped { reason: &'static str },
 }
 
+/// Poll-style readiness for one TCP or UDP endpoint.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SocketReadiness {
+    /// A read returns data now, or the stream has reached EOF.
+    pub readable: bool,
+    /// A send can make progress now.
+    pub writable: bool,
+    /// The peer closed; unread data may still remain.
+    pub hangup: bool,
+}
+
+impl SocketReadiness {
+    /// Bit 0 readable, bit 1 writable, bit 2 hangup.
+    pub fn bits(self) -> u8 {
+        u8::from(self.readable) | (u8::from(self.writable) << 1) | (u8::from(self.hangup) << 2)
+    }
+}
+
 /// One received UDP datagram.
 #[derive(Debug, Clone)]
 pub struct UdpReceived {
@@ -1210,6 +1228,42 @@ impl NetworkStack {
                 | TcpState::TimeWait | TcpState::Closed)))
     }
 
+    /// Poll readiness for a TCP stream or listener.
+    ///
+    /// Returns `None` for an unknown id and for a fully released (`Closed`)
+    /// endpoint, so callers can report a POSIX `POLLNVAL`. A listener is
+    /// readable while an accepted child is waiting.
+    pub fn tcp_readiness(&self, id: usize) -> Option<SocketReadiness> {
+        let endpoint = self.tcp.get(id)?;
+        if endpoint.cb.state == TcpState::Listen {
+            return Some(SocketReadiness {
+                readable: self.tcp_accepted.iter().any(|(listener, _)| *listener == id),
+                writable: false,
+                hangup: false,
+            });
+        }
+        if endpoint.cb.state == TcpState::Closed {
+            return None;
+        }
+        let eof = self.tcp_eof(id)?;
+        Some(SocketReadiness {
+            readable: eof || !endpoint.rx.is_empty(),
+            writable: endpoint.cb.state.can_send_data(),
+            hangup: eof,
+        })
+    }
+
+    /// Poll readiness for a bound UDP endpoint. Closed or unknown ids return
+    /// `None`; a live endpoint is always writable.
+    pub fn udp_readiness(&self, id: usize) -> Option<SocketReadiness> {
+        let endpoint = self.udp.get(id).filter(|endpoint| endpoint.open)?;
+        Some(SocketReadiness {
+            readable: !endpoint.rx.is_empty(),
+            writable: true,
+            hangup: false,
+        })
+    }
+
     /// Shut down one or both directions. A write shutdown sends FIN once.
     pub fn tcp_shutdown(&mut self, id: usize, read: bool, write: bool) -> bool {
         if !read && !write { return false; }
@@ -1715,6 +1769,48 @@ mod tests {
         assert!(stack.udp_recv(server, &mut buffer).is_none());
         assert!(stack.udp_close(server));
         assert!(!stack.udp_send_to(server, Ipv4Address::LOCALHOST, 47501, b"gone"));
+    }
+
+    #[test]
+    fn udp_loopback_readiness_survives_an_ethernet_interface() {
+        let mut stack = stack_with_nic();
+        let id = stack.udp_bind(Ipv4Address::LOCALHOST, 48000).unwrap();
+        assert!(stack.udp_send_to(id, Ipv4Address::LOCALHOST, 48000, b"P"));
+        stack.tcp_pump();
+        let ready = stack.udp_readiness(id).unwrap();
+        assert!(ready.readable && ready.writable);
+        let mut byte = [0u8; 1];
+        assert_eq!(stack.udp_recv(id, &mut byte), Some((1, Ipv4Address::LOCALHOST, 48000)));
+        assert_eq!(byte, *b"P");
+    }
+
+    #[test]
+    fn udp_readiness_tracks_pending_datagrams_and_close() {
+        let mut stack = NetworkStack::new();
+        let server = stack.udp_bind(Ipv4Address::LOCALHOST, 47700).unwrap();
+        let client = stack.udp_bind(Ipv4Address::LOCALHOST, 47701).unwrap();
+        let mut ready = stack.udp_readiness(server).unwrap();
+        assert!(!ready.readable && ready.writable && !ready.hangup);
+        assert_eq!(ready.bits(), 2);
+        assert!(stack.udp_send_to(client, Ipv4Address::LOCALHOST, 47700, b"x"));
+        stack.tcp_pump();
+        ready = stack.udp_readiness(server).unwrap();
+        assert!(ready.readable && ready.writable && !ready.hangup);
+        assert_eq!(ready.bits(), 3);
+        assert!(stack.udp_close(server));
+        assert!(stack.udp_readiness(server).is_none());
+        assert!(stack.udp_readiness(9999).is_none());
+    }
+
+    #[test]
+    fn tcp_readiness_reports_connecting_and_released_endpoints() {
+        let mut stack = NetworkStack::new();
+        let id = stack.tcp_connect(Ipv4Address::LOCALHOST, 47702).unwrap();
+        let ready = stack.tcp_readiness(id).unwrap();
+        assert!(!ready.readable && !ready.writable && !ready.hangup);
+        assert!(stack.tcp_release(id));
+        assert!(stack.tcp_readiness(id).is_none());
+        assert!(stack.tcp_readiness(9999).is_none());
     }
 
     #[test]

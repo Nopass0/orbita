@@ -87,11 +87,13 @@
 `open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
 `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
 `F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
-файлов/stdin, `link`/`linkat`, `fchmodat`, `fchownat`/`fchown` с
-сохранением uid/gid и отражением в `st_uid`/`st_gid`, а также `*at` с
-`AT_FDCWD`. Символические ссылки хранятся как спец-inode и разрешаются
-при пути; `unlink`/`rmdir` не следуют за висячей ссылкой. Это не
-Linux-таблица дескрипторов и не полный POSIX: `poll` для сокетов,
+файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `fchownat`/`fchown`
+с сохранением uid/gid и отражением в `st_uid`/`st_gid`, а также `*at`
+с `AT_FDCWD`. Сокеты получают отдельный fd-диапазон, поэтому `poll` и
+`close` работают с ними как с POSIX-дескрипторами; payload идёт через
+`orb_socket_read`/`orb_socket_send`. Символические ссылки хранятся как
+спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
+висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
 принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для
 chown отсутствуют.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)

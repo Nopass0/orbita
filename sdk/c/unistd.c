@@ -55,6 +55,12 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 
 int close(int descriptor)
 {
+    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
+        const int result = orb_socket_close_fd((uint64_t)descriptor);
+        if (result == 0) return 0;
+        errno = descriptor_errno(result);
+        return -1;
+    }
     const int result = orb_fd_close((uint64_t)descriptor);
     if (result == 0) {
         orb_posix_forget((uint64_t)descriptor);

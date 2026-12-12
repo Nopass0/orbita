@@ -24,6 +24,8 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t capacity) {
     (void)token; (void)data; (void)capacity; return 0;
 }
 int orb_fd_close(uint64_t token) { (void)token; return 0; }
+int orb_socket_is_fd(uint64_t token) { (void)token; return 0; }
+int orb_socket_close_fd(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     (void)token; (void)offset; (void)origin; return 0;
 }

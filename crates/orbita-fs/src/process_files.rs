@@ -6,6 +6,10 @@ use crate::{FsError, InodeId, InodeMetadata, InodePermissions, MemoryVolume};
 /// The existing name preserves the C/Rust read descriptor limit.
 pub const READ_DESCRIPTOR_LIMIT: usize = 16;
 
+/// First token reserved by the C SDK for encoded socket descriptors.
+/// File tokens stay below this bound so `poll` can tell the two apart.
+const SOCKET_FD_BASE: u64 = 0x4000_0000;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Read,
@@ -163,7 +167,7 @@ impl ProcessFiles {
     /// usable; the description is released with its last descriptor.
     pub fn dup(&mut self, token: u64, minimum: u64) -> Result<u64, ReadDescriptorError> {
         let (_, description) = self.locate(token)?;
-        if self.next > i64::MAX as u64 || minimum > i64::MAX as u64 {
+        if self.next >= SOCKET_FD_BASE || minimum >= SOCKET_FD_BASE {
             return Err(ReadDescriptorError::Limit);
         }
         let slot = self.entries.iter().position(Option::is_none)
@@ -202,7 +206,7 @@ impl ProcessFiles {
 
     /// Find reusable entry/description slots without consuming anything.
     fn free_slots(&self) -> Result<(usize, usize), ReadDescriptorError> {
-        if self.next > i64::MAX as u64 {
+        if self.next >= SOCKET_FD_BASE {
             return Err(ReadDescriptorError::Limit);
         }
         let entry = self.entries.iter().position(Option::is_none).ok_or(ReadDescriptorError::Limit)?;
@@ -595,6 +599,9 @@ mod tests {
         files.next = i64::MAX as u64 + 1;
         assert_eq!(files.create(&mut volume, "/new"), Err(ReadDescriptorError::Limit));
         assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
+        files.next = SOCKET_FD_BASE;
+        assert_eq!(files.open(&volume, "/file"), Err(ReadDescriptorError::Limit));
+        assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
     }
 
     #[test]
@@ -616,6 +623,7 @@ mod tests {
 
         let far = files.dup(reader, 100).unwrap();
         assert!(far >= 100);
+        assert_eq!(files.dup(reader, SOCKET_FD_BASE), Err(ReadDescriptorError::Limit));
         assert_eq!(files.dup(reader, u64::MAX), Err(ReadDescriptorError::Limit));
         files.close(reader).unwrap();
         assert_eq!(files.read(&volume, far, 1).unwrap(), b"c");

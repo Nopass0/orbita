@@ -56,6 +56,13 @@ int orb_fd_close(uint64_t token) {
     last_token = token;
     return (int)close_result;
 }
+static uint64_t socket_close_token;
+int orb_socket_is_fd(uint64_t token) {
+    return socket_close_token != 0 && token == socket_close_token;
+}
+int orb_socket_close_fd(uint64_t token) {
+    return token == socket_close_token ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     ++seek_calls;
@@ -132,6 +139,12 @@ int main(void) {
     assert(orb_test_close(23) == 0 && close_calls == 1 && last_token == 23);
     close_result = -ORB_FS_BAD_DESCRIPTOR;
     assert(orb_test_close(23) == -1 && error_slot == EBADF);
+
+    const unsigned close_before_socket = close_calls;
+    socket_close_token = (uint64_t)0x40000005u;
+    assert(orb_test_close((int)socket_close_token) == 0
+           && close_calls == close_before_socket);
+    socket_close_token = 0;
 
     seek_result = 17;
     assert(orb_test_lseek(24, -3, SEEK_END) == 17);

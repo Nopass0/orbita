@@ -1646,6 +1646,24 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     | orbita_net::tcp_state::TcpState::CloseWait
             ) as u64
         }
+        op::SOCKET_TCP_POLL | op::SOCKET_UDP_POLL => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            tcp_progress(stack);
+            let ready = if nr == op::SOCKET_TCP_POLL {
+                stack.tcp_readiness(req.a1 as usize)
+            } else {
+                stack.udp_readiness(req.a1 as usize)
+            };
+            match ready {
+                Some(readiness) => u64::from(readiness.bits()),
+                None => (-(AbiStatus::BadDescriptor as i64)) as u64,
+            }
+        }
         op::SOCKET_LISTEN => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;

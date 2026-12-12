@@ -153,6 +153,34 @@ static int posix_fs_probe(void) {
     errno = 0;
     if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
         || errno != ENOTSUP) return 41;
+
+    /* Socket descriptors use the high fd range, so poll/close work through
+     * the same POSIX calls as regular files. */
+    unsigned char destination[6] = {127, 0, 0, 1, (unsigned char)(48000 >> 8),
+                                    (unsigned char)(48000 & 0xff)};
+    const int64_t udp = orb_socket_udp_bind(0x7f000001u, 48000);
+    if (udp <= 0) return 43;
+    struct pollfd socket_ready = {.fd = (int)udp, .events = POLLOUT, .revents = 0};
+    if (poll(&socket_ready, 1, 0) != 1 || (socket_ready.revents & POLLOUT) == 0)
+        return 43;
+    if (orb_socket_udp_send(udp, "P", 1, destination) != 1) return 43;
+    int readable = 0;
+    for (int attempt = 0; attempt < 64 && !readable; ++attempt) {
+        socket_ready.events = POLLIN;
+        socket_ready.revents = 0;
+        if (poll(&socket_ready, 1, 0) == 1 && (socket_ready.revents & POLLIN) != 0)
+            readable = 1;
+    }
+    if (!readable) return 45;
+    char received = 0;
+    if (orb_socket_udp_recv(udp, &received, 1, NULL) != 1) return 46;
+    if (received != 'P') return 47;
+    if (close((int)udp) != 0) return 48;
+    socket_ready.fd = (int)udp;
+    socket_ready.events = POLLIN;
+    socket_ready.revents = 0;
+    if (poll(&socket_ready, 1, 0) != 1 || socket_ready.revents != POLLNVAL)
+        return 49;
     return 0;
 }
 #endif

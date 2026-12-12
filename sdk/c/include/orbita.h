@@ -171,6 +171,19 @@ int64_t orb_fd_fsync(uint64_t token);
 int64_t orb_fd_stat(uint64_t token, struct orb_stat *out);
 int64_t orb_fd_chmod(uint64_t token, uint32_t mode);
 
+/* Socket descriptors live in a distinct high range so poll/close can tell
+ * them apart from regular-file tokens. The low bits hold the kernel id; the
+ * UDP bit selects the UDP table instead of the TCP table. */
+#define ORB_SOCKET_FD_BASE 0x40000000u
+#define ORB_SOCKET_FD_UDP 0x20000000u
+#define ORB_SOCKET_FD_ID_MASK 0x1fffffffu
+int orb_socket_is_fd(uint64_t token);
+/* Readiness bits for a socket descriptor: 1 readable, 2 writable,
+ * 4 hangup; negative for an unknown or closed socket. */
+int64_t orb_socket_poll(uint64_t token);
+/* Close a socket descriptor, returning zero or a negative orb_fs_status. */
+int orb_socket_close_fd(uint64_t token);
+
 /* TCP client transport for the Rust std net PAL: IPv4 address as a host-order
  * u32, port, and a session-local socket token. Returns a token or a negative
  * status; send/recv return a byte count or a negative status. */
