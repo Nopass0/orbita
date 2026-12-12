@@ -47,10 +47,8 @@ orbita_syscall_kernel_stack:
     .zero 16384
 orbita_syscall_kernel_stack_end:
     .align 8
+    .global orbita_syscall_user_rsp
 orbita_syscall_user_rsp:
-    .zero 8
-    .align 8
-orbita_ring3_saved_krsp:
     .zero 8
     .align 8
     .global orbita_ring3_finished
@@ -60,33 +58,21 @@ orbita_ring3_finished:
     .global orbita_syscall_ring0
 orbita_syscall_ring0:
     .zero 1
-    .align 8
-orbita_ring3_saved_rdi:
-    .zero 8
-    .align 8
-orbita_ring3_saved_rsi:
-    .zero 8
-    .align 8
-orbita_ring3_saved_rbx:
-    .zero 8
-    .align 8
-orbita_ring3_saved_rbp:
-    .zero 8
-    .align 8
-orbita_ring3_saved_r12:
-    .zero 8
-    .align 8
-orbita_ring3_saved_r13:
-    .zero 8
-    .align 8
-orbita_ring3_saved_r14:
-    .zero 8
-    .align 8
-orbita_ring3_saved_r15:
-    .zero 8
     .align 16
-orbita_xmm_save:
-    .zero 160
+    # Four 256-byte saved ring-3 resume contexts (nested executions).
+orbita_ring3_context_slots:
+    .zero 1024
+orbita_ring3_context_slots_end:
+    .section .data
+    .align 8
+orbita_ring3_context:
+    .quad orbita_ring3_context_slots
+    .align 8
+    # Top of the kernel stack used by syscall entry; nested runs install a
+    # private child stack and restore this value afterwards.
+    .global orbita_syscall_kernel_stack_ptr
+orbita_syscall_kernel_stack_ptr:
+    .quad orbita_syscall_kernel_stack_end
     .section .text
 
     # Kill path for user-mode CPU faults (roadmap A.7): the fault handler
@@ -98,25 +84,27 @@ orbita_xmm_save:
     .global orbita_x86_64_ring3_kill_restore
 orbita_x86_64_ring3_kill_restore:
     mov qword ptr [rip + orbita_ring3_finished], 0
-    mov rdi, [rip + orbita_ring3_saved_rdi]
-    mov rsi, [rip + orbita_ring3_saved_rsi]
-    mov rbx, [rip + orbita_ring3_saved_rbx]
-    mov rbp, [rip + orbita_ring3_saved_rbp]
-    mov r12, [rip + orbita_ring3_saved_r12]
-    mov r13, [rip + orbita_ring3_saved_r13]
-    mov r14, [rip + orbita_ring3_saved_r14]
-    mov r15, [rip + orbita_ring3_saved_r15]
-    movaps xmm6, [rip + orbita_xmm_save + 0]
-    movaps xmm7, [rip + orbita_xmm_save + 16]
-    movaps xmm8, [rip + orbita_xmm_save + 32]
-    movaps xmm9, [rip + orbita_xmm_save + 48]
-    movaps xmm10, [rip + orbita_xmm_save + 64]
-    movaps xmm11, [rip + orbita_xmm_save + 80]
-    movaps xmm12, [rip + orbita_xmm_save + 96]
-    movaps xmm13, [rip + orbita_xmm_save + 112]
-    movaps xmm14, [rip + orbita_xmm_save + 128]
-    movaps xmm15, [rip + orbita_xmm_save + 144]
-    mov rsp, [rip + orbita_ring3_saved_krsp]
+    sub qword ptr [rip + orbita_ring3_context], 256
+    mov r10, [rip + orbita_ring3_context]
+    mov rdi, [r10 + 8]
+    mov rsi, [r10 + 16]
+    mov rbx, [r10 + 24]
+    mov rbp, [r10 + 32]
+    mov r12, [r10 + 40]
+    mov r13, [r10 + 48]
+    mov r14, [r10 + 56]
+    mov r15, [r10 + 64]
+    movaps xmm6, [r10 + 80]
+    movaps xmm7, [r10 + 96]
+    movaps xmm8, [r10 + 112]
+    movaps xmm9, [r10 + 128]
+    movaps xmm10, [r10 + 144]
+    movaps xmm11, [r10 + 160]
+    movaps xmm12, [r10 + 176]
+    movaps xmm13, [r10 + 192]
+    movaps xmm14, [r10 + 208]
+    movaps xmm15, [r10 + 224]
+    mov rsp, [r10 + 0]
     mov rax, 0xCAFEF139
     ret
 
@@ -124,7 +112,7 @@ orbita_x86_64_ring3_kill_restore:
 orbita_x86_64_syscall_entry:
     # rax = nr, rdi/rsi/rdx = args (SysV), rcx = user rip, r11 = user rflags.
     mov [rip + orbita_syscall_user_rsp], rsp
-    lea rsp, [rip + orbita_syscall_kernel_stack_end]
+    mov rsp, [rip + orbita_syscall_kernel_stack_ptr]
     push rcx
     push r11
     mov rcx, rax        # nr    -> Win64 arg1
@@ -176,56 +164,69 @@ orbita_syscall_done_path:
     # symmetric with the kill path and robust against any handler
     # codegen (rax = exit code).
     mov qword ptr [rip + orbita_ring3_finished], 0
-    mov rdi, [rip + orbita_ring3_saved_rdi]
-    mov rsi, [rip + orbita_ring3_saved_rsi]
-    mov rbx, [rip + orbita_ring3_saved_rbx]
-    mov rbp, [rip + orbita_ring3_saved_rbp]
-    mov r12, [rip + orbita_ring3_saved_r12]
-    mov r13, [rip + orbita_ring3_saved_r13]
-    mov r14, [rip + orbita_ring3_saved_r14]
-    mov r15, [rip + orbita_ring3_saved_r15]
-    movaps xmm6, [rip + orbita_xmm_save + 0]
-    movaps xmm7, [rip + orbita_xmm_save + 16]
-    movaps xmm8, [rip + orbita_xmm_save + 32]
-    movaps xmm9, [rip + orbita_xmm_save + 48]
-    movaps xmm10, [rip + orbita_xmm_save + 64]
-    movaps xmm11, [rip + orbita_xmm_save + 80]
-    movaps xmm12, [rip + orbita_xmm_save + 96]
-    movaps xmm13, [rip + orbita_xmm_save + 112]
-    movaps xmm14, [rip + orbita_xmm_save + 128]
-    movaps xmm15, [rip + orbita_xmm_save + 144]
-    mov rsp, [rip + orbita_ring3_saved_krsp]
+    sub qword ptr [rip + orbita_ring3_context], 256
+    mov r10, [rip + orbita_ring3_context]
+    mov rdi, [r10 + 8]
+    mov rsi, [r10 + 16]
+    mov rbx, [r10 + 24]
+    mov rbp, [r10 + 32]
+    mov r12, [r10 + 40]
+    mov r13, [r10 + 48]
+    mov r14, [r10 + 56]
+    mov r15, [r10 + 64]
+    movaps xmm6, [r10 + 80]
+    movaps xmm7, [r10 + 96]
+    movaps xmm8, [r10 + 112]
+    movaps xmm9, [r10 + 128]
+    movaps xmm10, [r10 + 144]
+    movaps xmm11, [r10 + 160]
+    movaps xmm12, [r10 + 176]
+    movaps xmm13, [r10 + 192]
+    movaps xmm14, [r10 + 208]
+    movaps xmm15, [r10 + 224]
+    mov rsp, [r10 + 0]
     ret
 
     .global orbita_x86_64_enter_ring3
 orbita_x86_64_enter_ring3:
     # rcx = user rip, rdx = user rsp (Win64 args). Returns to its caller
     # only when a kernel-side finish_ring3() ends ring-3 execution.
-    mov [rip + orbita_ring3_saved_krsp], rsp
-    mov [rip + orbita_ring3_saved_rdi], rdi
-    mov [rip + orbita_ring3_saved_rsi], rsi
-    mov [rip + orbita_ring3_saved_rbx], rbx
-    mov [rip + orbita_ring3_saved_rbp], rbp
-    mov [rip + orbita_ring3_saved_r12], r12
-    mov [rip + orbita_ring3_saved_r13], r13
-    mov [rip + orbita_ring3_saved_r14], r14
-    mov [rip + orbita_ring3_saved_r15], r15
-    movaps [rip + orbita_xmm_save + 0], xmm6
-    movaps [rip + orbita_xmm_save + 16], xmm7
-    movaps [rip + orbita_xmm_save + 32], xmm8
-    movaps [rip + orbita_xmm_save + 48], xmm9
-    movaps [rip + orbita_xmm_save + 64], xmm10
-    movaps [rip + orbita_xmm_save + 80], xmm11
-    movaps [rip + orbita_xmm_save + 96], xmm12
-    movaps [rip + orbita_xmm_save + 112], xmm13
-    movaps [rip + orbita_xmm_save + 128], xmm14
-    movaps [rip + orbita_xmm_save + 144], xmm15
+    # Nested executions use the next 256-byte context slot.
+    mov r10, [rip + orbita_ring3_context]
+    lea r11, [rip + orbita_ring3_context_slots_end]
+    cmp r10, r11
+    jae orbita_ring3_context_overflow
+    add qword ptr [rip + orbita_ring3_context], 256
+    mov [r10 + 0], rsp
+    mov [r10 + 8], rdi
+    mov [r10 + 16], rsi
+    mov [r10 + 24], rbx
+    mov [r10 + 32], rbp
+    mov [r10 + 40], r12
+    mov [r10 + 48], r13
+    mov [r10 + 56], r14
+    mov [r10 + 64], r15
+    movaps [r10 + 80], xmm6
+    movaps [r10 + 96], xmm7
+    movaps [r10 + 112], xmm8
+    movaps [r10 + 128], xmm9
+    movaps [r10 + 144], xmm10
+    movaps [r10 + 160], xmm11
+    movaps [r10 + 176], xmm12
+    movaps [r10 + 192], xmm13
+    movaps [r10 + 208], xmm14
+    movaps [r10 + 224], xmm15
     push 0x23           # user SS
     push rdx            # user RSP
     push 0x202          # RFLAGS: interrupts enabled
     push 0x2B           # user CS
     push rcx            # user RIP
     iretq
+orbita_ring3_context_overflow:
+    cli
+orbita_ring3_context_halt:
+    hlt
+    jmp orbita_ring3_context_halt
     "#,
 );
 
@@ -239,6 +240,10 @@ unsafe extern "C" {
     static mut orbita_ring3_finished: u64;
     /// Ring-0 syscall-return selector shared with the asm epilogue.
     static mut orbita_syscall_ring0: u8;
+    /// User stack pointer saved by the current syscall entry.
+    static mut orbita_syscall_user_rsp: u64;
+    /// Top of the kernel stack used by syscall entry.
+    static mut orbita_syscall_kernel_stack_ptr: u64;
 }
 
 /// Sentinel returned by [`enter_ring3`] when the process was killed by a
@@ -264,6 +269,28 @@ pub fn ring3_active() -> bool {
 pub unsafe fn kill_ring3_from_fault() -> ! {
     // SAFETY: caller guarantees an active ring-3 context to unwind to.
     unsafe { orbita_x86_64_ring3_kill_restore() }
+}
+
+/// User RSP saved by the current syscall entry (restored on return).
+pub fn syscall_user_rsp() -> u64 {
+    unsafe { orbita_syscall_user_rsp }
+}
+
+/// Overwrite the saved user RSP (nested execution restores the parent's).
+pub fn set_syscall_user_rsp(value: u64) {
+    unsafe { orbita_syscall_user_rsp = value };
+}
+
+/// Top of the kernel stack used by syscall entry.
+pub fn kernel_stack_top() -> u64 {
+    unsafe { orbita_syscall_kernel_stack_ptr }
+}
+
+/// Install a private kernel stack for a nested execution; returns the old top.
+pub fn set_kernel_stack_top(value: u64) -> u64 {
+    let previous = unsafe { orbita_syscall_kernel_stack_ptr };
+    unsafe { orbita_syscall_kernel_stack_ptr = value };
+    previous
 }
 
 /// Number of syscalls dispatched (telemetry).

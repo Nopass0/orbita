@@ -68,6 +68,8 @@ pub enum AbiStatus {
     BadDescriptor = 6,
     /// The current session cannot open another descriptor.
     DescriptorLimit = 7,
+    /// The resource is held by another owner (advisory locks).
+    Busy = 8,
 }
 
 /// The Orbita application ABI table.
@@ -240,6 +242,22 @@ pub mod nr {
     /// QEMU's default RTC base is UTC; `-rtc base=localtime` (used by the
     /// desktop runner) makes the value follow local time instead.
     pub const TIME_UNIX: u64 = 44;
+    /// Register a user instruction range and a user-mode timer upcall.
+    pub const THREAD_QUANTUM: u64 = 45;
+    /// Consume the user instruction pointer saved for the current upcall.
+    pub const THREAD_RESUME_PC: u64 = 46;
+    /// Query or copy packed argv (section 0) or environment (section 1).
+    pub const PROCESS_START: u64 = 47;
+    /// Run a child package synchronously: `a1`/`a2` = package path in the
+    /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, `argv[0]` first;
+    /// zero/zero means no arguments). The parent is suspended and resumed
+    /// afterwards. Returns the child exit code, or a negated status.
+    pub const PROCESS_SPAWN: u64 = 48;
+    /// Query or copy the most recent child's captured output: `a1` = section
+    /// (0 stdout, 1 stderr), `a2`/`a3` = buffer ptr/cap (zero/zero probes the
+    /// length). Returns the byte length or `u64::MAX`. Orbita routes stderr to
+    /// the same text channel as stdout, so section 1 is currently empty.
+    pub const PROCESS_CHILD_OUTPUT: u64 = 49;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.
@@ -250,6 +268,7 @@ pub mod nr {
     /// `ret` = socket id, or negative status.
     pub const SOCKET_CONNECT: u64 = 20;
     /// Send on a socket: `a1` = id, `a2` = data ptr, `a3` = len (≤512).
+    /// `ret` = accepted byte count, or zero when the stack rejects it.
     pub const SOCKET_SEND: u64 = 21;
     /// Receive from a socket (snapshot): `a1` = id, `a2` = buf, `a3` = cap.
     /// `ret` = length (0 = nothing yet), negative when closed.
@@ -258,6 +277,62 @@ pub mod nr {
     pub const SOCKET_CLOSE: u64 = 23;
     /// Socket state: `a1` = id. `ret` = 1 when ESTABLISHED/CLOSE-WAIT.
     pub const SOCKET_STATE: u64 = 24;
+    /// TCP listen: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = listener id or negative.
+    pub const SOCKET_LISTEN: u64 = 50;
+    /// Accept on listener `a1` (`a2`/`a3`/`a4` zero). `ret` = socket id, zero
+    /// when nothing is pending yet, or a negative status.
+    pub const SOCKET_ACCEPT: u64 = 51;
+    /// Peer of socket `a1` into `a2` (6 bytes: IPv4 then big-endian port),
+    /// `a3` >= 6, `a4` zero. `ret` = 6 or a negative status.
+    pub const SOCKET_PEER: u64 = 52;
+    /// UDP bind: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = endpoint id or negative.
+    pub const SOCKET_UDP_BIND: u64 = 53;
+    /// UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472), `a4` = ptr to
+    /// 6 bytes of destination (IPv4 then big-endian port). `ret` = sent length.
+    pub const SOCKET_UDP_SEND: u64 = 54;
+    /// UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap, `a4` = optional ptr
+    /// for the 6-byte source. `ret` = datagram length (0 is valid), `u64::MAX`
+    /// when nothing is queued, or a negative status.
+    pub const SOCKET_UDP_RECV: u64 = 55;
+    /// Release a UDP endpoint: `a1` = id, other arguments zero.
+    pub const SOCKET_UDP_CLOSE: u64 = 56;
+    /// Resolve an IPv4 name: `a1`/`a2` = UTF-8 name ptr/len. Numeric names
+    /// return directly; other names ask the interface gateway as DNS.
+    /// `a3` = optional DNS server IPv4 (big-endian u32, zero = gateway),
+    /// `a4` = optional DNS port (zero = 53). `ret` = IPv4 (big-endian u32)
+    /// or a negated status.
+    pub const SOCKET_RESOLVE: u64 = 57;
+    /// Peek at queued socket data: `a1` = id, `a2`/`a3` = buffer ptr/cap.
+    /// Returns the available byte count without consuming them.
+    pub const SOCKET_PEEK: u64 = 58;
+    /// Change permission bits: `a1`/`a2` = path ptr/len, `a3` = mode
+    /// (0o7777 mask), `a4` zero. Returns zero or a negated status.
+    pub const FS_CHMOD: u64 = 59;
+    /// Advisory path lock: `a1`/`a2` = path ptr/len, `a3` = operation
+    /// (0 unlock, 1 exclusive try-lock, 2 shared try-lock), `a4` zero.
+    /// Returns zero or a negated status (ResourceBusy when held).
+    pub const FS_LOCK: u64 = 60;
+    /// Set a TCP socket's IPv4 TTL: `a1` = id, `a2` = 1..255. Zero or a
+    /// negated status.
+    pub const SOCKET_SET_TTL: u64 = 61;
+    /// Get a TCP socket's IPv4 TTL: `a1` = id. Returns the TTL or zero.
+    pub const SOCKET_GET_TTL: u64 = 62;
+    /// Set a UDP endpoint's IPv4 TTL (same arguments as `SOCKET_SET_TTL`).
+    pub const SOCKET_UDP_SET_TTL: u64 = 63;
+    /// Get a UDP endpoint's IPv4 TTL. Returns the TTL or zero.
+    pub const SOCKET_UDP_GET_TTL: u64 = 64;
+    /// Join a multicast group: `a1` = UDP id, `a2` = group IPv4
+    /// (big-endian u32), `a3` = optional interface IPv4 (zero = any),
+    /// `a4` zero. Returns zero or a negated status.
+    pub const SOCKET_JOIN_MULTICAST: u64 = 65;
+    /// Leave a multicast group (same arguments as join).
+    pub const SOCKET_LEAVE_MULTICAST: u64 = 66;
+    /// Set local multicast delivery: `a1` = UDP id, `a2` = 0/1.
+    pub const SOCKET_SET_MULTICAST_LOOP: u64 = 67;
+    /// Get local multicast delivery: `a1` = UDP id. Returns 0/1.
+    pub const SOCKET_GET_MULTICAST_LOOP: u64 = 68;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
@@ -268,8 +343,8 @@ pub struct FileStat {
     pub size: u64,
     /// One for a directory, zero for a regular file.
     pub kind: u32,
-    /// Reserved for a compatible future extension; the kernel writes zero.
-    pub reserved: u32,
+    /// Permission bits (for example 0o755); zero when the volume has none.
+    pub mode: u32,
 }
 
 /// Byte size expected in `a4` of [`nr::FS_STAT`].
@@ -396,7 +471,8 @@ mod memory_tests {
         assert_eq!(core::mem::size_of::<FileStat>(), 16);
         assert_eq!(FILE_STAT_SIZE, 16);
         assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
-        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, reserved: 0 });
+        assert_eq!(core::mem::offset_of!(FileStat, mode), 12);
+        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, mode: 0 });
     }
 }
 

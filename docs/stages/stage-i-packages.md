@@ -458,3 +458,158 @@ Unicode, выбор локали и остальные функции POSIX не
 - В C SDK добавлены недостающие символы `cmath`: `acosh`, `asinh`,
   `atanh`, `expm1`, `log1p`, `cbrt` и float-варианты, чтобы Rust-методы
   не упирались в неопределённые символы.
+
+## 2026-12-12 — запуск процессов из приложения: аудит
+
+- `std::process::Command` остаётся Unsupported. Аудит показал, что
+  вложенное ring-3 исполнение упирается не в одну функцию, а в три
+  архитектурных ограничения:
+  1. состояние возврата из ring 3 хранится в статиках
+     (`orbita_ring3_saved_krsp`, сохранённые GPR/XMM, `orbita_syscall_user_rsp`),
+     поэтому дочерний запуск затирает контекст родителя;
+  2. syscall-шлюз всегда переключается на единственный 16 КиБ стек ядра,
+     поэтому syscall ребёнка затирает кадры родителя;
+  3. регион приложения один, и загрузка дочернего ELF затирает код/данные
+     родителя.
+- План реализации: per-depth сохранение контекста в asm, переменный
+  указатель стека ядра со стеком ребёнка, снимок/восстановление app-региона
+  и ABI-глобалов, новая операция `PROCESS_SPAWN` с argv, затем std PAL и
+  гостевая проба. Это отдельный крупный этап; `PROCESS_START` (argv/env)
+  уже работает.
+
+
+## 2026-12-12 — TCP-клиент Rust std в QEMU
+
+- Rust std PAL получил `TcpStream` поверх ABI сокетов: connect по
+  числовому IPv4, read/write, `shutdown(Shutdown::Both)` и `peer_addr`;
+  `TcpListener`, `UdpSocket`, DNS и таймауты остаются неподдержанными.
+  `lookup_host` разбирает только числовые адреса.
+- Найдены и исправлены три ошибки сетевого стека: контрольная сумма TCP
+  складывала октеты адресов не как 16-битные слова (на loopback ошибка
+  сокращалась); `Ipv4Header::payload` включал Ethernet-паддинг в TCP-длину;
+  `SOCKET_SEND`/`SOCKET_CONNECT` возвращали статус в неправильном знаке.
+  Добавлено ожидание ARP с очередью пакетов, а также передача и приём
+  кадров NIC во время syscall (раньше очередь TX не выгружалась, пока
+  приложение не завершится).
+- Тесты: `cargo test -p orbita-net` (64 теста, включая захваченный
+  SYN+ACK и проверку псевдо-заголовка контрольной суммы). Гостевой
+  `std-demo` с QEMU user networking и echo-сервером на хосте:
+  `TcpStream connect, write, read and shutdown passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — TcpListener и захват вывода ребёнка
+
+- ABI: `SOCKET_LISTEN` (50), `SOCKET_ACCEPT` (51) и `SOCKET_PEER` (52)
+  поверх существующих listener/accept-очередей стека;
+  `PROCESS_CHILD_OUTPUT` (49) отдаёт захваченный текст последнего
+  дочернего процесса.
+- `orbita-net`: `tcp_listen_at` проверяет адрес интерфейса (нулевой адрес
+  выбирает Ethernet), `tcp_peer` возвращает адрес и порт. Два новых
+  host-теста: loopback handshake/обмен и отказ для чужого адреса.
+- Rust std PAL: реальный `TcpListener` (bind/accept/socket_addr, peer
+  через ABI) и `Command::output()` с захватом stdout; stderr пока
+  сливается с stdout.
+- Гостевой `std-demo` в QEMU: `TcpListener bind, accept and loopback
+  exchange passed`, `TcpStream connect, write, read and shutdown passed`,
+  `PROCESS_SPAWN child exit code and parent restore passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — UDP в Rust std
+
+- `orbita-net`: UDP-эндпоинты (`udp_bind`, `udp_send_to`, `udp_recv`,
+  `udp_close`) с доставкой по адресу/порту, loopback-путём и ARP-очередью
+  для внешних адресов. Новый host-тест проверяет loopback-датаграммы,
+  источник, дубли портов, чужой адрес и закрытие.
+- ABI: `SOCKET_UDP_BIND` (53), `SOCKET_UDP_SEND` (54), `SOCKET_UDP_RECV`
+  (55), `SOCKET_UDP_CLOSE` (56); C SDK-адаптеры и документация.
+- Rust std PAL: настоящий `UdpSocket` (bind, send_to, recv_from, connect,
+  send, local_addr/peer_addr); опции, multicast и таймауты Unsupported.
+- Гостевой `std-demo`: `UdpSocket bind, send_to, recv_from and connect
+  passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
+  (67 тестов) и полный workspace-набор зелёные.
+
+## 2026-12-12 — DNS-клиент
+
+- Новый `orbita-net::dns`: сборка A-запроса и разбор ответа (сжатые имена,
+  проверка id/QR/rcode, первый A/IN-ответ), с host-тестами на кодирование,
+  сжатие и усечённые/ошибочные ответы.
+- `NetworkStack::dns_send`/`dns_take` поверх UDP-эндпоинтов; host-тест
+  прогоняет полный запрос-ответ через loopback.
+- ABI `SOCKET_RESOLVE` (57): числовое имя возвращается сразу, иначе запрос
+  идёт на шлюз:53; `a3`/`a4` позволяют явно задать DNS-сервер и порт.
+  std PAL `lookup_host` использует это для нечисловых имён.
+- Гостевой `std-demo` с ответчиком на хосте: `DNS name resolution passed`;
+  путь `lookup_host` через шлюз:53 помечается `skipped`, если slirp
+  перехватывает порт 53. `cargo test -p orbita-net` (72 теста) и workspace
+  зелёные.
+
+
+
+
+## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
+
+- `<stdatomic.h>` реализован через встроенные операции компилятора
+  (`__c11_atomic_*` в clang, `__atomic_*` в GCC): все стандартные
+  `atomic_*`-типы, load/store/exchange/CAS/fetch, fences, `atomic_flag`,
+  `atomic_is_lock_free`. На x86-64 это обычные загрузки или инструкции с
+  префиксом `lock`, без `libatomic`.
+- `<uchar.h>` добавляет `mbrtoc16`/`mbrtoc32`/`c16rtomb`/`c32rtomb` в
+  фиксированной ASCII-локали; `char16_t`/`char32_t` определены для C и
+  не переопределяют встроенные типы C++.
+- Тесты: `scripts/check-c-sdk-atomics.sh` проверяет операции, CAS,
+  fetch-операции, флаг и fences; `scripts/check-c-sdk-uchar.sh` проверяет
+  преобразования и ошибки с реальным `mbascii`. Гостевые C11/C++17 пробы
+  прошли в QEMU ring 3, C/C++ пакеты завершились с кодом 23.
+## 2026-12-12 - env overrides и cwd процесса в Rust std
+
+- `sys::env::orbita` хранит процесс-локальную таблицу переопределений поверх
+  неизменяемого стартового окружения: `set_var`/`remove_var` теперь
+  работают (включая tombstone для удалённого имени), `vars`/`var` видят
+  изменения. Дочерние процессы наследуют стартовое окружение ядра, не эту
+  таблицу.
+- `sys::paths::orbita` реализует `current_dir`/`set_current_dir` с
+  проверкой каталога, `current_exe`, `temp_dir`, `home_dir` и
+  разбор/сборку path-list через `:`. Файловый PAL разрешает относительные
+  пути от процессного cwd (пустой путь остаётся пустым по контракту).
+- Гостевая проба проверяет set/remove/read, удаление унаследованного `PWD` и
+  восстановление, смену cwd с записью/чтением относительного файла и отказ для
+  отсутствующего каталога. `Upstream std passed in Orbita ring 3`.
+## 2026-12-12 - socket options: nonblocking, timeouts и peek
+
+- ABI `SOCKET_PEEK` (58) копирует данные из rx-очереди без потребления;
+  `orbita-net::tcp_peek` покрыт host-тестом в сценарии listener.
+- std PAL `TcpStream`/`UdpSocket`: `set_nonblocking`, таймауты
+  чтения/записи (опрос с миллисекундным дедлайном и ограничением итераций,
+  потому что часы гостя могут стоять), `peek`; `TcpListener` получил
+  nonblocking `accept`. Multicast и опции, которых нет в стеке
+  (Nagle/keepalive/linger), остаются неподдержанными честно.
+- Гостевая проба проверяет `WouldBlock` для accept/read, peek без
+  потребления и сохранение таймаутов; `Upstream std passed in Orbita ring
+  3` и workspace-тесты зелёные.
+## 2026-12-12 - права файлов: FS_STAT mode и FS_CHMOD
+
+- ABI `FileStat.reserved` заменён на `mode` (биты прав); `FS_CHMOD`
+  (59) меняет права пути. `MemoryVolume::set_permissions_path` обновляет
+  метаданные в текущей сессии ( persistence не заявлена).
+- std PAL: `FilePermissions` хранит mode, `readonly`/`set_readonly`
+  работают, `metadata().permissions()`, `fs::set_permissions` и
+  `File::set_permissions` идут через ABI.
+- Тесты: `orbita-fs` host-тест stat/chmod; C-фикстура проверяет mode 0644
+  и chmod 0400/0644; гостевая std-проба проверяет readonly до и после смены,
+  в том числе через `File`. C и Rust std QEMU-смоуки и workspace зелёные.
+## 2026-12-12 - advisory-блокировки файлов
+
+- ABI `FS_LOCK` (60): исключительная/общая пробная блокировка и разблокировка по пути; таблица блокировок очищается при старте и завершении приложения, поэтому она не переживает процесс.
+- std PAL `File::lock`/`lock_shared`/`try_lock`/`try_lock_shared`/`unlock` работают через ABI; блокирующие варианты уступают другим потокам, пока замок занят.
+- Гостевая проба открывает два дескриптора одного файла: эксклюзивный замок, отказ второму, разблокировка, общий замок обоими и отказ эксклюзивному. `Upstream std passed in Orbita ring 3`; workspace-тесты зелёные.
+## 2026-12-12 - IPv4 TTL для сокетов
+
+- `orbita-net`: у TCP-эндпоинтов и UDP-эндпоинтов появилось поле TTL (по умолчанию 64), которое `tcp_emit`/`udp_emit` пишут в IPv4-заголовок; API `tcp_ttl`/`set_tcp_ttl`/`udp_ttl`/`set_udp_ttl`. Host-тест проверяет, что установленный TTL реально попадает в байт заголовка.
+- ABI: `SOCKET_SET_TTL` (61), `SOCKET_GET_TTL` (62), `SOCKET_UDP_SET_TTL` (63), `SOCKET_UDP_GET_TTL` (64); C SDK-адаптеры.
+- std PAL: `set_ttl`/`ttl` для `TcpStream`, `TcpListener` и `UdpSocket`. Гостевая проба ставит и читает TTL 42/43. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (73 теста) и workspace зелёные.
+## 2026-12-12 - multicast v4 в Rust std
+
+- `orbita-net`: UDP-эндпоинт хранит список групп и флаг local loop; multicast-датаграммы доставляются joined-эндпоинтам, отправляются на multicast MAC (01:00:5e/23 бита) и при loop дублируются в локальную очередь. API `join_multicast`/`leave_multicast`/`multicast_loop`/`set_multicast_loop`; host-тест проверяет доставку, отключение loop и выход из группы.
+- ABI: `SOCKET_JOIN_MULTICAST` (65), `SOCKET_LEAVE_MULTICAST` (66), `SOCKET_SET_MULTICAST_LOOP` (67), `SOCKET_GET_MULTICAST_LOOP` (68); C SDK-адаптеры.
+- std PAL: `join_multicast_v4`/`leave_multicast_v4`/`multicast_loop_v4`/`set_multicast_loop_v4` и `multicast_ttl_v4` (общий TTL сокета). IPv6-варианты остаются Unsupported.
+- Гостевая проба: приём multicast на joined-сокет, проверка source, loop и TTL. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (74 теста) и workspace зелёные.

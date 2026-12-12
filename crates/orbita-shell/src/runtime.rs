@@ -184,7 +184,7 @@ pub trait ShellHost {
     /// Execute a checked image from the authoritative store. Return None only
     /// when no such image exists or this host uses volatile installation.
     fn exec_manual(
-        &mut self, _fs: &mut MemoryVolume, _name: PackageName<'_>,
+        &mut self, _fs: &mut MemoryVolume, _name: PackageName<'_>, _env: &ShellEnvironment, _args: &[String],
     ) -> Result<Option<(i32, String)>, String> { Ok(None) }
     /// Snapshot of the process table (pid, name, state) for `ps`.
     fn process_rows(&mut self) -> Vec<(u32, String, String)>;
@@ -1302,7 +1302,7 @@ fn command_run(
     // package names resolve to the managed image before transient staging.
     let direct = resolve_path(env.cwd(), name);
     if let Some(key) = PackageName::parse(&stem) {
-        match host.exec_manual(fs, key) {
+        match host.exec_manual(fs, key, env, &args[1..]) {
             Ok(Some(execution)) => return run_result(&stem, Ok(execution)),
             Ok(None) => {}
             Err(message) => return run_result(&stem, Err(message)),
@@ -1765,7 +1765,7 @@ mod file_command_tests {
         fn remove_manual(&mut self, name: PackageName<'_>) -> Result<ManualRemoval, String> {
             Ok(if self.images.remove(name.as_str()).is_some() { ManualRemoval::Removed } else { ManualRemoval::Absent })
         }
-        fn exec_manual(&mut self, _: &mut MemoryVolume, name: PackageName<'_>) -> Result<Option<(i32, String)>, String> {
+        fn exec_manual(&mut self, _: &mut MemoryVolume, name: PackageName<'_>, _: &ShellEnvironment, _: &[String]) -> Result<Option<(i32, String)>, String> {
             if self.fail { return Err(String::from("test storage error")); }
             Ok(self.images.get(name.as_str()).map(|bytes| (0, String::from_utf8_lossy(bytes).into_owned())))
         }

@@ -68,6 +68,10 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
       - name: Test C SDK cooperative threads
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Test C11 atomics header
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-atomics.sh
+      - name: Test UTF-16/32 conversions
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-uchar.sh
       - name: Compare SDK scanf subset with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-scanf.sh
       - name: Compare SDK floating conversions with host reference
@@ -231,6 +235,8 @@ jobs:
           check "calculator editor smoke: append, backspace, submit and clear ok"
           check "paging: cr3 switched"
           check "paging: hi-half alias ok"
+          check "smp AP bring-up started_cpus=4 firmware_aps=3"
+          check "smp parallel self-test workers=3 completed=2 foreign_cpus=2 checksum_ok=true"
           check "gdt installed"
           check "ring3: user address space ready"
           check "ring3: roundtrip ok=true"

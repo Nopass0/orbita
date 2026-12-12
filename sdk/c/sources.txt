@@ -1,4 +1,5 @@
 runtime.c
+startup.c
 string.c
 string_alloc.c
 ctype.c
@@ -10,6 +11,7 @@ mbascii.c
 wchar.c
 wchar_io.c
 wchar_format.c
+uchar.c
 wctype.c
 locale.c
 sort_search.c
@@ -17,6 +19,7 @@ random.c
 time_utc.c
 time_format.c
 int_arithmetic.c
+fenv.c
 math.c
 math_transcendental.c
 math_long_double.c

@@ -24,7 +24,7 @@ typedef __typeof__((wint_t)0 + 0) promoted_wint_t;
 
 static int reserve(struct wide_output *out, size_t extra) {
     if (out->failed) return 0;
-    if (extra > SIZE_MAX - out->length - 1) { out->failed = 1; return 0; }
+    if (extra > (size_t)INT_MAX - out->length) { errno = EOVERFLOW; out->failed = 1; return 0; }
     const size_t need = out->length + extra + 1;
     if (need <= out->capacity) return 1;
     size_t capacity = out->capacity ? out->capacity : 64;
@@ -32,6 +32,7 @@ static int reserve(struct wide_output *out, size_t extra) {
         if (capacity > SIZE_MAX / 2) { capacity = need; break; }
         capacity *= 2;
     }
+    if (capacity > SIZE_MAX / sizeof(wchar_t)) { errno = EOVERFLOW; out->failed = 1; return 0; }
     wchar_t *grown = realloc(out->text, capacity * sizeof *grown);
     if (grown == NULL) { out->failed = 1; return 0; }
     out->text = grown;
@@ -50,6 +51,30 @@ static int put_bytes(struct wide_output *out, const char *text, size_t length) {
         if (!put(out, (wchar_t)(unsigned char)text[i])) return 0;
     }
     return 1;
+}
+
+/* Numeric fields are ASCII in the C locale. Let the narrow formatter size
+ * the result before copying so width and precision can exceed local storage. */
+static int numeric_field(struct wide_output *out, const char *spec, ...) {
+    char local[64];
+    va_list args, copy;
+    va_start(args, spec);
+    va_copy(copy, args);
+    const int count = vsnprintf(local, sizeof local, spec, copy);
+    va_end(copy);
+    int ok = 0;
+    if (count >= 0 && reserve(out, (size_t)count)) {
+        if ((size_t)count < sizeof local) {
+            ok = put_bytes(out, local, (size_t)count);
+        } else {
+            char *field = malloc((size_t)count + 1);
+            if (field && vsnprintf(field, (size_t)count + 1, spec, args) == count)
+                ok = put_bytes(out, field, (size_t)count);
+            free(field);
+        }
+    }
+    va_end(args);
+    return ok;
 }
 
 static intmax_t signed_argument(va_list *args, enum wide_length length) {
@@ -160,9 +185,12 @@ static int format_wide(struct wide_output *out, const wchar_t *format, va_list s
         if (kind == 0) { errno = EINVAL; goto failed; }
         ++cursor;
         switch (kind) {
-            case L'd': case L'i': case L'u': case L'o': case L'x': case L'X': {
+            case L'd': case L'i': case L'u': case L'o': case L'x': case L'X':
+            case L'f': case L'F': case L'e': case L'E': case L'g': case L'G': {
+                const int floating = kind == L'f' || kind == L'F' || kind == L'e'
+                    || kind == L'E' || kind == L'g' || kind == L'G';
+                if (floating && length != WL_DEFAULT && length != WL_L) { errno = EINVAL; goto failed; }
                 char spec[32];
-                char text[64];
                 size_t used = 0;
                 spec[used++] = '%';
                 if (left) spec[used++] = '-';
@@ -170,15 +198,20 @@ static int format_wide(struct wide_output *out, const wchar_t *format, va_list s
                 if (space) spec[used++] = ' ';
                 if (alternate) spec[used++] = '#';
                 if (zero) spec[used++] = '0';
-                if (width) used += (size_t)snprintf(spec + used, sizeof spec - used, "%d", width);
-                if (precision >= 0) used += (size_t)snprintf(spec + used, sizeof spec - used, ".%d", precision);
-                spec[used++] = 'j';
+                spec[used++] = '*';
+                spec[used++] = '.';
+                spec[used++] = '*';
+                if (!floating) spec[used++] = 'j';
                 spec[used++] = (char)kind;
                 spec[used] = 0;
-                const int wrote = kind == L'd' || kind == L'i'
-                    ? snprintf(text, sizeof text, spec, signed_argument(&args, length))
-                    : snprintf(text, sizeof text, spec, unsigned_argument(&args, length));
-                if (wrote < 0 || !put_bytes(out, text, (size_t)wrote)) goto failed;
+                int ok;
+                if (floating)
+                    ok = numeric_field(out, spec, width, precision, va_arg(args, double));
+                else if (kind == L'd' || kind == L'i')
+                    ok = numeric_field(out, spec, width, precision, signed_argument(&args, length));
+                else
+                    ok = numeric_field(out, spec, width, precision, unsigned_argument(&args, length));
+                if (!ok) goto failed;
                 break;
             }
             case L'c': {

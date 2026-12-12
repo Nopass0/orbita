@@ -21,14 +21,36 @@ def verify(log):
         "upstream std: chained I/O preserved a partial write, read errors and vector bounds",
         "upstream std: write_vectored preserved order, exact bytes and cursor",
         "upstream std: directory listing, metadata, copy and removal passed",
+        "upstream std: advisory file locks passed",
+        "upstream std: thread preemption, TLS, condvar and join passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
+        "upstream std: env overrides and process cwd passed",
+        "upstream std: argv and environment from PROCESS_START passed",
+        "upstream std: TcpStream connect, write, read and shutdown passed",
+        "upstream std: TcpListener bind, accept and loopback exchange passed",
+        "upstream std: UdpSocket bind, send_to, recv_from and connect passed",
+        "upstream std: socket timeouts, nonblocking and peek passed",
+        "upstream std: socket TTL options passed",
+        "upstream std: UdpSocket multicast join, send and receive passed",
+        "upstream std: numeric host lookup passed",
+        "upstream std: DNS name resolution passed",
+        "upstream std: DNS via lookup_host",
+        "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
         "upstream std: SystemTime from RTC and Instant passed",
         "upstream std: SHA-256 exact vectors and streaming chunks passed",
         "upstream std: elapsed=",
         "autorun3 std-demo exit=0 ring3",
     )
     for marker in markers:
+        if log.count(marker) != 1:
+            raise ValueError(f"expected one occurrence of {marker!r}")
+    for marker in (
+        "upstream std: abort hook reached",
+        "autorun3 std-abort exit=134 ring3",
+        "upstream std: allocation, growth, release and exhaustion passed",
+        "autorun3 std-exit exit=37 ring3",
+    ):
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
     positions = [log.index(marker) for marker in markers]

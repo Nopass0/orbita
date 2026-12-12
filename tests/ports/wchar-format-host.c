@@ -177,7 +177,10 @@ int main(void) {
     assert(orb_test_swprintf(sdk, 128, L"abc%n", &sdk_tail) == 3 && sdk_tail == 3);
 
     error_slot = 0;
-    assert(orb_test_swprintf(sdk, 128, L"%f", 1.0) == -1 && error_slot != 0);
+    assert(swprintf(host, 128, L"%+090.4f|%.1E", 1.125, 2.5)
+        == orb_test_swprintf(sdk, 128, L"%+090.4f|%.1E", 1.125, 2.5));
+    assert(!wcscmp(host, sdk));
+    assert(orb_test_swprintf(sdk, 128, L"%0100d", 1) == 100 && sdk[98] == L'0' && sdk[99] == L'1');
     assert(orb_test_swprintf(sdk, 4, L"%d", 12345) == -1 && !wcscmp(sdk, L"123"));
 
     stream_len = 0;
