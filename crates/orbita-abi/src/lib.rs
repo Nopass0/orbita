@@ -296,6 +296,12 @@ pub mod nr {
     pub const SOCKET_UDP_RECV: u64 = 55;
     /// Release a UDP endpoint: `a1` = id, other arguments zero.
     pub const SOCKET_UDP_CLOSE: u64 = 56;
+    /// Resolve an IPv4 name: `a1`/`a2` = UTF-8 name ptr/len. Numeric names
+    /// return directly; other names ask the interface gateway as DNS.
+    /// `a3` = optional DNS server IPv4 (big-endian u32, zero = gateway),
+    /// `a4` = optional DNS port (zero = 53). `ret` = IPv4 (big-endian u32)
+    /// or a negated status.
+    pub const SOCKET_RESOLVE: u64 = 57;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -14,7 +14,7 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU16, Ordering};
 use core::time::Duration;
 
 use alloc::string::String;
@@ -1365,6 +1365,69 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             } else {
                 (-(AbiStatus::InvalidArgument as i64)) as u64
             }
+        }
+        op::SOCKET_RESOLVE => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            }
+            let Some(name) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            if let Ok(address) = name.parse::<core::net::Ipv4Addr>() {
+                return address.to_bits() as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some(interface) = stack
+                .interfaces
+                .iter()
+                .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)
+            else {
+                return (-(AbiStatus::NotFound as i64)) as u64;
+            };
+            // a3/a4 optionally override the gateway resolver for tests.
+            let server = if req.a3 != 0 {
+                orbita_net::Ipv4Address::new([
+                    (req.a3 >> 24) as u8,
+                    (req.a3 >> 16) as u8,
+                    (req.a3 >> 8) as u8,
+                    req.a3 as u8,
+                ])
+            } else {
+                let Some(gateway) = interface.gateway else {
+                    return (-(AbiStatus::NotFound as i64)) as u64;
+                };
+                gateway
+            };
+            let server_port = if req.a4 != 0 { req.a4 as u16 } else { 53 };
+            let local = interface.address;
+            let mut endpoint = None;
+            for port in 53000..53100u16 {
+                if let Some(id) = stack.udp_bind(local, port) {
+                    endpoint = Some(id);
+                    break;
+                }
+            }
+            let Some(endpoint) = endpoint else {
+                return (-(AbiStatus::IoError as i64)) as u64;
+            };
+            static DNS_ID: AtomicU16 = AtomicU16::new(0x4200);
+            let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
+            if !stack.dns_send(endpoint, server, server_port, id, name) {
+                stack.udp_close(endpoint);
+                return (-(AbiStatus::IoError as i64)) as u64;
+            }
+            // The guest clock may be frozen, so bound the wait by polls.
+            for _ in 0..500_000 {
+                tcp_progress(stack);
+                if let Some(address) = stack.dns_take(endpoint, id) {
+                    stack.udp_close(endpoint);
+                    return u32::from_be_bytes(address.0) as u64;
+                }
+            }
+            stack.udp_close(endpoint);
+            (-(AbiStatus::NotFound as i64)) as u64
         }
         op::EXIT => {
             let code = req.a1 as u32 as i32;

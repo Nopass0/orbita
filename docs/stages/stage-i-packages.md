@@ -528,6 +528,22 @@ Unicode, выбор локали и остальные функции POSIX не
   passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
   (67 тестов) и полный workspace-набор зелёные.
 
+## 2026-12-12 — DNS-клиент
+
+- Новый `orbita-net::dns`: сборка A-запроса и разбор ответа (сжатые имена,
+  проверка id/QR/rcode, первый A/IN-ответ), с host-тестами на кодирование,
+  сжатие и усечённые/ошибочные ответы.
+- `NetworkStack::dns_send`/`dns_take` поверх UDP-эндпоинтов; host-тест
+  прогоняет полный запрос-ответ через loopback.
+- ABI `SOCKET_RESOLVE` (57): числовое имя возвращается сразу, иначе запрос
+  идёт на шлюз:53; `a3`/`a4` позволяют явно задать DNS-сервер и порт.
+  std PAL `lookup_host` использует это для нечисловых имён.
+- Гостевой `std-demo` с ответчиком на хосте: `DNS name resolution passed`;
+  путь `lookup_host` через шлюз:53 помечается `skipped`, если slirp
+  перехватывает порт 53. `cargo test -p orbita-net` (72 теста) и workspace
+  зелёные.
+
+
 
 
 ## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK

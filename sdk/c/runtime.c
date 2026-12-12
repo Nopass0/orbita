@@ -305,6 +305,19 @@ int64_t orb_socket_udp_close(uint64_t token) {
     return (int64_t)orb_call(56, token, 0, 0, 0);
 }
 
+/* Resolve an IPv4 name; returns the address or a negative status. */
+int64_t orb_socket_resolve(const char *name, size_t length) {
+    return orb_socket_resolve_at(name, length, 0, 0);
+}
+
+/* Same with an explicit DNS server (zero address/port keeps the gateway:53
+ * default). address is IPv4 in host order. */
+int64_t orb_socket_resolve_at(const char *name, size_t length,
+                              uint32_t address, uint16_t port) {
+    if (name == NULL || length == 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(57, (uintptr_t)name, length, address, port);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;

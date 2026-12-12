@@ -20,6 +20,7 @@ extern crate alloc;
 
 pub mod arp;
 pub mod dhcp;
+pub mod dns;
 pub mod bluetooth;
 pub mod ethernet;
 pub mod icmp;

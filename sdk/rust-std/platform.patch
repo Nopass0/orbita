@@ -622,10 +622,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..bad77cb
+index 0000000..01cbca8
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,399 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -787,6 +787,7 @@ index 0000000..bad77cb
 +    fn orb_socket_udp_send(token: u64, data: *const u8, length: usize, destination: *const u8) -> i64;
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
++    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +
@@ -1008,7 +1009,7 @@ index 0000000..bad77cb
 +    fn next(&mut self) -> Option<SocketAddr> { self.entries.next() }
 +}
 +
-+/* Numeric literals only: there is no resolver or DNS service in the ABI. */
++/* Numeric literals first; other names go through the kernel DNS client. */
 +pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
 +    let mut entries: Vec<SocketAddr> = Vec::new();
 +    if let Ok(address) = host.parse::<Ipv4Addr>() {
@@ -1016,7 +1017,11 @@ index 0000000..bad77cb
 +    } else if let Ok(address) = host.parse::<Ipv6Addr>() {
 +        entries.push(SocketAddr::from((address, port)));
 +    } else {
-+        return Err(io::ErrorKind::Unsupported.into());
++        let resolved = unsafe { orb_socket_resolve(host.as_ptr(), host.len()) };
++        if resolved < 0 {
++            return Err(io::ErrorKind::NotFound.into());
++        }
++        entries.push(SocketAddr::from((Ipv4Addr::from(resolved as u32), port)));
 +    }
 +    Ok(LookupHost { entries: entries.into_iter() })
 +}

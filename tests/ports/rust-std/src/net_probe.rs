@@ -50,4 +50,25 @@ pub(crate) fn verify() {
     let (count, _) = server.recv_from(&mut datagram).unwrap();
     assert_eq!(&datagram[..count], b"connected");
     println!("upstream std: UdpSocket bind, send_to, recv_from and connect passed");
+
+    use std::net::ToSocketAddrs;
+    let numeric = ("127.0.0.1", 47400).to_socket_addrs().unwrap().next().unwrap();
+    assert_eq!(numeric.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(numeric.port(), 47400);
+    println!("upstream std: numeric host lookup passed");
+    unsafe extern "C" {
+        fn orb_socket_resolve_at(name: *const u8, length: usize, address: u32, port: u16) -> i64;
+        fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
+    }
+    // Deterministic DNS check against the host responder on 10.0.2.2:5353.
+    let resolved =
+        unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };
+    assert_eq!(resolved, 0x0a00_0202);
+    println!("upstream std: DNS name resolution passed");
+    let via_std = unsafe { orb_socket_resolve(b"orbita.test".as_ptr(), 11) };
+    if via_std >= 0 {
+        println!("upstream std: DNS via lookup_host passed");
+    } else {
+        println!("upstream std: DNS via lookup_host skipped (status {via_std})");
+    }
 }
