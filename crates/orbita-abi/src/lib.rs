@@ -333,6 +333,10 @@ pub mod nr {
     pub const SOCKET_SET_MULTICAST_LOOP: u64 = 67;
     /// Get local multicast delivery: `a1` = UDP id. Returns 0/1.
     pub const SOCKET_GET_MULTICAST_LOOP: u64 = 68;
+    /// Console input: `a1`/`a2` = buffer ptr/cap, `a3`/`a4` zero. Drains the
+    /// PS/2 controller and copies pending ASCII bytes (Enter is `\n`,
+    /// backspace is 0x08). Returns the count (zero when no key is pending).
+    pub const STDIN_READ: u64 = 69;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
