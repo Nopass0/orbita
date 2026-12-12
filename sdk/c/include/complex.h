@@ -39,6 +39,29 @@ double _Complex clog(double _Complex value);
 double _Complex csqrt(double _Complex value);
 double _Complex cpow(double _Complex base, double _Complex power);
 
+/* Trigonometric, hyperbolic and inverse families. The inverse functions
+ * use the principal branches of csqrt and clog:
+ * casin(z) = -i log(iz + sqrt(1 - z^2)),
+ * cacos(z) = pi/2 - casin(z),
+ * catan(z) = (i/2) log((i + z)/(i - z)),
+ * casinh(z) = log(z + sqrt(z^2 + 1)),
+ * cacosh(z) = log(z + sqrt(z + 1) sqrt(z - 1)),
+ * catanh(z) = (1/2) log((1 + z)/(1 - z)).
+ * cproj maps an infinite component to (+inf, copysign(0, imag)). */
+double _Complex csin(double _Complex value);
+double _Complex ccos(double _Complex value);
+double _Complex ctan(double _Complex value);
+double _Complex csinh(double _Complex value);
+double _Complex ccosh(double _Complex value);
+double _Complex ctanh(double _Complex value);
+double _Complex casin(double _Complex value);
+double _Complex cacos(double _Complex value);
+double _Complex catan(double _Complex value);
+double _Complex casinh(double _Complex value);
+double _Complex cacosh(double _Complex value);
+double _Complex catanh(double _Complex value);
+double _Complex cproj(double _Complex value);
+
 #ifdef __cplusplus
 }
 #endif

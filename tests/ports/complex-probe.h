@@ -24,6 +24,37 @@ static int complex_probe(void) {
     if (fabs(creal(root)) > 1e-16 || fabs(cimag(root) - 1.0) > 1e-16) return 0;
     const double complex power = cpow(2.0 + 0.0 * I, 10.0 + 0.0 * I);
     if (fabs(creal(power) - 1024.0) > 1e-10 || fabs(cimag(power)) > 1e-10) return 0;
+    if (cabs(csin(0.0 + 0.0 * I)) != 0.0) return 0;
+    if (cabs(ccos(0.0 + 0.0 * I) - 1.0) != 0.0) return 0;
+    const double complex sine = csin(1.0 + 0.5 * I);
+    const double complex expected_sine = __builtin_complex(
+        sin(1.0) * cosh(0.5), cos(1.0) * sinh(0.5));
+    if (cabs(sine - expected_sine) > 1e-15) return 0;
+    const double complex cosine = ccos(1.0 + 0.5 * I);
+    const double complex expected_cosine = __builtin_complex(
+        cos(1.0) * cosh(0.5), -sin(1.0) * sinh(0.5));
+    if (cabs(cosine - expected_cosine) > 1e-15) return 0;
+    const double tan_denominator = cos(1.0) + cosh(0.5);
+    const double complex expected_tangent = __builtin_complex(
+        sin(1.0) / tan_denominator, sinh(0.5) / tan_denominator);
+    if (cabs(ctan(0.5 + 0.25 * I) - expected_tangent) > 1e-15) return 0;
+    const double complex expected_sinh = __builtin_complex(
+        sinh(0.5) * cos(1.0), cosh(0.5) * sin(1.0));
+    if (cabs(csinh(0.5 + 1.0 * I) - expected_sinh) > 1e-14) return 0;
+    if (cabs(catanh(0.5 + 0.0 * I) - 0.5493061443340549) > 1e-14) return 0;
+    const double complex arc_sine = casin(0.5 + 0.0 * I);
+    if (fabs(creal(arc_sine) - 0.5235987755982989) > 1e-15
+        || fabs(cimag(arc_sine)) > 1e-15) return 0;
+    const double complex arc_tangent = catan(1.0 + 0.0 * I);
+    if (fabs(creal(arc_tangent) - 0.7853981633974483) > 1e-15
+        || fabs(cimag(arc_tangent)) > 1e-15) return 0;
+    const double complex arc_hyperbolic = casinh(1.0 + 0.0 * I);
+    if (fabs(creal(arc_hyperbolic) - 0.881373587019543) > 1e-14
+        || fabs(cimag(arc_hyperbolic)) > 1e-15) return 0;
+    if (cabs(cacosh(1.0 + 0.0 * I)) != 0.0) return 0;
+    const double complex projected =
+        cproj(__builtin_complex((double)INFINITY, -2.0));
+    if (!isinf(creal(projected)) || !signbit(cimag(projected))) return 0;
     return 1;
 }
 #endif

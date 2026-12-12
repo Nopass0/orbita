@@ -91,3 +91,79 @@ double complex csqrt(double complex value) {
 double complex cpow(double complex base, double complex power) {
     return cexp(cmul(power, clog(base)));
 }
+
+double complex csin(double complex value) {
+    const double x = creal(value), y = cimag(value);
+    return __builtin_complex(sin(x) * cosh(y), cos(x) * sinh(y));
+}
+
+double complex ccos(double complex value) {
+    const double x = creal(value), y = cimag(value);
+    return __builtin_complex(cos(x) * cosh(y), -sin(x) * sinh(y));
+}
+
+double complex ctan(double complex value) {
+    return cdiv(csin(value), ccos(value));
+}
+
+double complex csinh(double complex value) {
+    const double x = creal(value), y = cimag(value);
+    return __builtin_complex(sinh(x) * cos(y), cosh(x) * sin(y));
+}
+
+double complex ccosh(double complex value) {
+    const double x = creal(value), y = cimag(value);
+    return __builtin_complex(cosh(x) * cos(y), sinh(x) * sin(y));
+}
+
+double complex ctanh(double complex value) {
+    return cdiv(csinh(value), ccosh(value));
+}
+
+/* -i log(iz + sqrt(1 - z^2)) with the principal square root and log. */
+double complex casin(double complex value) {
+    const double complex one = __builtin_complex(1.0, 0.0);
+    const double complex imaginary_value =
+        __builtin_complex(-cimag(value), creal(value));
+    const double complex inside = cadd(
+        imaginary_value, csqrt(csub(one, cmul(value, value))));
+    const double complex logarithm = clog(inside);
+    return __builtin_complex(cimag(logarithm), -creal(logarithm));
+}
+
+double complex cacos(double complex value) {
+    const double complex half_pi = __builtin_complex(1.57079632679489661923, 0.0);
+    return csub(half_pi, casin(value));
+}
+
+/* (i/2) log((i + z) / (i - z)). */
+double complex catan(double complex value) {
+    const double complex imaginary_unit = __builtin_complex(0.0, 1.0);
+    const double complex logarithm = clog(cdiv(
+        cadd(imaginary_unit, value), csub(imaginary_unit, value)));
+    return __builtin_complex(-0.5 * cimag(logarithm), 0.5 * creal(logarithm));
+}
+
+double complex casinh(double complex value) {
+    const double complex one = __builtin_complex(1.0, 0.0);
+    return clog(cadd(value, csqrt(cadd(cmul(value, value), one))));
+}
+
+double complex cacosh(double complex value) {
+    const double complex one = __builtin_complex(1.0, 0.0);
+    return clog(cadd(value,
+                     cmul(csqrt(cadd(value, one)), csqrt(csub(value, one)))));
+}
+
+double complex catanh(double complex value) {
+    const double complex one = __builtin_complex(1.0, 0.0);
+    const double complex logarithm = clog(cdiv(
+        cadd(one, value), csub(one, value)));
+    return __builtin_complex(0.5 * creal(logarithm), 0.5 * cimag(logarithm));
+}
+
+double complex cproj(double complex value) {
+    if (isinf(creal(value)) || isinf(cimag(value)))
+        return __builtin_complex((double)INFINITY, copysign(0.0, cimag(value)));
+    return value;
+}

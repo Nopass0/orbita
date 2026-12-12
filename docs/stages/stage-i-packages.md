@@ -949,6 +949,23 @@ Unicode, выбор локали и остальные функции POSIX не
   файлы, stdin, сокетные наборы, `FD_CLR`, таймаут и `EBADF`;
   `cargo test --workspace` — 0 failed; остальные C-скрипты и
   `check-c-adapters.py` — 0.
+
+## 2026-12-13 — тригонометрические комплексные функции C SDK
+
+- `<complex.h>`/`complex.c`: добавлены `csin`, `ccos`, `ctan`, `csinh`,
+  `ccosh`, `ctanh`, обратные `casin`/`cacos`/`catan` и
+  `casinh`/`cacosh`/`catanh` по главным ветвям, а также `cproj`.
+- Формулы построены на вещественном ядре и `csqrt`/`clog`;
+  `ctan`/`ctanh` используют `cdiv`, поэтому фристендинг-линковка
+  не требует `__muldc3`.
+- ✅ Host: `check-c-sdk-complex.sh` — 151 776 компонентных сравнений
+  (прямые формулы, round-trip обратных функций, полюса/ветви),
+  остальные C-скрипты и `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`; гостевая проба проверяет `csin`/`ccos`/`ctan`/`csinh`,
+  `casin`/`catan`/`casinh`/`cacosh`/`catanh` и `cproj`.
+- 🔄 Остаётся: float/long double комплексные варианты и C++
+  `<complex>` (сейчас только C11 `double`).
 - ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
   write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.

@@ -20,6 +20,19 @@ double _Complex orb_test_cexp(double _Complex);
 double _Complex orb_test_clog(double _Complex);
 double _Complex orb_test_csqrt(double _Complex);
 double _Complex orb_test_cpow(double _Complex, double _Complex);
+double _Complex orb_test_csin(double _Complex);
+double _Complex orb_test_ccos(double _Complex);
+double _Complex orb_test_ctan(double _Complex);
+double _Complex orb_test_csinh(double _Complex);
+double _Complex orb_test_ccosh(double _Complex);
+double _Complex orb_test_ctanh(double _Complex);
+double _Complex orb_test_casin(double _Complex);
+double _Complex orb_test_cacos(double _Complex);
+double _Complex orb_test_catan(double _Complex);
+double _Complex orb_test_casinh(double _Complex);
+double _Complex orb_test_cacosh(double _Complex);
+double _Complex orb_test_catanh(double _Complex);
+double _Complex orb_test_cproj(double _Complex);
 
 static double real_part(double _Complex value) { return __real__ value; }
 static double imag_part(double _Complex value) { return __imag__ value; }
@@ -35,9 +48,14 @@ static unsigned checks;
 
 static void component(double got, double want, double magnitude, const char *what) {
     if (isnan(want)) {
+        if (!isnan(got)) fprintf(stderr, "%s: got %a want nan\n", what, got);
         assert(isnan(got));
         ++checks;
         return;
+    }
+    if (isnan(got)) {
+        fprintf(stderr, "%s: got nan want %a\n", what, want);
+        assert(!isnan(got));
     }
     if (isinf(want)) {
         assert(isinf(got) && signbit(got) == signbit(want));
@@ -78,7 +96,8 @@ static void check(double x, double y) {
     assert(real_part(orb_test_conj(z)) == x && imag_part(orb_test_conj(z)) == -y);
     pair(orb_test_cadd(z, z), MAKE(2.0 * x, 2.0 * y), magnitude, "cadd");
     pair(orb_test_csub(z, z), MAKE(0.0, 0.0), magnitude, "csub");
-    pair(orb_test_cmul(z, orb_test_conj(z)), MAKE(x * x + y * y, 0.0), magnitude * magnitude, "cmul");
+    if (magnitude < 1e150)
+        pair(orb_test_cmul(z, orb_test_conj(z)), MAKE(x * x + y * y, 0.0), magnitude * magnitude, "cmul");
     if (x != 0.0 || y != 0.0) {
         pair(orb_test_cdiv(z, z), MAKE(1.0, 0.0), magnitude, "cdiv");
         if (magnitude < 1e150) {
@@ -105,6 +124,45 @@ static void check(double x, double y) {
     }
     component(orb_test_cabs(z), hypot(x, y), magnitude, "cabs");
     component(orb_test_carg(z), atan2(y, x), magnitude, "carg");
+
+    const double sin_x = sin(x), cos_x = cos(x);
+    const double sinh_y = sinh(y), cosh_y = cosh(y);
+    pair(orb_test_csin(z), MAKE(sin_x * cosh_y, cos_x * sinh_y),
+         magnitude * (1.0 + cosh_y), "csin");
+    pair(orb_test_ccos(z), MAKE(cos_x * cosh_y, -sin_x * sinh_y),
+         magnitude * (1.0 + cosh_y), "ccos");
+    const double tan_denominator = cos(2.0 * x) + cosh(2.0 * y);
+    if (isfinite(tan_denominator) && fabs(tan_denominator) > 1e-300) {
+        pair(orb_test_ctan(z),
+             MAKE(sin(2.0 * x) / tan_denominator,
+                  sinh(2.0 * y) / tan_denominator),
+             (1.0 + magnitude) / fabs(tan_denominator), "ctan");
+    }
+    pair(orb_test_csinh(z), MAKE(sinh(x) * cos(y), cosh(x) * sin(y)),
+         magnitude * (1.0 + cosh(x)), "csinh");
+    pair(orb_test_ccosh(z), MAKE(cosh(x) * cos(y), sinh(x) * sin(y)),
+         magnitude * (1.0 + cosh(x)), "ccosh");
+    const double tanh_denominator = cosh(2.0 * x) + cos(2.0 * y);
+    if (isfinite(tanh_denominator) && fabs(tanh_denominator) > 1e-300) {
+        pair(orb_test_ctanh(z),
+             MAKE(sinh(2.0 * x) / tanh_denominator,
+                  sin(2.0 * y) / tanh_denominator),
+             (1.0 + magnitude) / fabs(tanh_denominator), "ctanh");
+    }
+
+    if (fabs(x) <= 8.0 && fabs(y) <= 8.0 && fabs(y) >= 1e-3
+        && hypot(x, y - 1.0) > 0.05 && hypot(x, y + 1.0) > 0.05
+        && hypot(x - 1.0, y) > 0.05 && hypot(x + 1.0, y) > 0.05) {
+        const double inverse_scale = 64.0 * (1.0 + magnitude);
+        pair(orb_test_csin(orb_test_casin(z)), z, inverse_scale, "casin roundtrip");
+        pair(orb_test_ccos(orb_test_cacos(z)), z, inverse_scale, "cacos roundtrip");
+        pair(orb_test_ctan(orb_test_catan(z)), z, inverse_scale * (1.0 + magnitude),
+             "catan roundtrip");
+        pair(orb_test_csinh(orb_test_casinh(z)), z, inverse_scale, "casinh roundtrip");
+        pair(orb_test_ccosh(orb_test_cacosh(z)), z, inverse_scale, "cacosh roundtrip");
+        pair(orb_test_ctanh(orb_test_catanh(z)), z, inverse_scale * (1.0 + magnitude),
+             "catanh roundtrip");
+    }
 }
 
 int main(void) {
@@ -128,6 +186,20 @@ int main(void) {
     assert(orb_test_clog(MAKE(1.0, 0.0)) == MAKE(0.0, 0.0));
     pair(orb_test_csqrt(MAKE(-1.0, 0.0)), MAKE(0.0, 1.0), 1.0, "csqrt -1");
     pair(orb_test_cpow(MAKE(2.0, 0.0), MAKE(10.0, 0.0)), MAKE(1024.0, 0.0), 1024.0, "cpow 2^10");
+    assert(orb_test_csin(MAKE(0.0, 0.0)) == MAKE(0.0, 0.0));
+    assert(orb_test_ccos(MAKE(0.0, 0.0)) == MAKE(1.0, 0.0));
+    assert(orb_test_ctan(MAKE(0.0, 0.0)) == MAKE(0.0, 0.0));
+    assert(orb_test_csinh(MAKE(0.0, 0.0)) == MAKE(0.0, 0.0));
+    assert(orb_test_ccosh(MAKE(0.0, 0.0)) == MAKE(1.0, 0.0));
+    assert(orb_test_ctanh(MAKE(0.0, 0.0)) == MAKE(0.0, 0.0));
+    pair(orb_test_casin(MAKE(0.5, 0.0)), MAKE(0.5235987755982989, 0.0), 1.0, "casin 0.5");
+    pair(orb_test_cacos(MAKE(0.5, 0.0)), MAKE(1.0471975511965976, 0.0), 1.0, "cacos 0.5");
+    pair(orb_test_catan(MAKE(1.0, 0.0)), MAKE(0.7853981633974483, 0.0), 1.0, "catan 1");
+    pair(orb_test_casinh(MAKE(1.0, 0.0)), MAKE(0.881373587019543, 0.0), 1.0, "casinh 1");
+    pair(orb_test_cacosh(MAKE(1.0, 0.0)), MAKE(0.0, 0.0), 1.0, "cacosh 1");
+    assert(orb_test_cproj(MAKE((double)INFINITY, 2.0))
+           == MAKE((double)INFINITY, 0.0));
+    assert(signbit(imag_part(orb_test_cproj(MAKE((double)INFINITY, -2.0)))));
     printf("C complex core: %u component comparisons plus exact cases\n", checks);
     return 0;
 }

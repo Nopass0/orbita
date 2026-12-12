@@ -10,7 +10,8 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
 rename=()
-for name in creal cimag conj cabs carg cadd csub cmul cdiv cexp clog csqrt cpow; do
+for name in creal cimag conj cabs carg cadd csub cmul cdiv cexp clog csqrt cpow \
+  csin ccos ctan csinh ccosh ctanh casin cacos catan casinh cacosh catanh cproj; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
