@@ -68,6 +68,8 @@ pub enum AbiStatus {
     BadDescriptor = 6,
     /// The current session cannot open another descriptor.
     DescriptorLimit = 7,
+    /// The resource is held by another owner (advisory locks).
+    Busy = 8,
 }
 
 /// The Orbita application ABI table.
@@ -308,6 +310,10 @@ pub mod nr {
     /// Change permission bits: `a1`/`a2` = path ptr/len, `a3` = mode
     /// (0o7777 mask), `a4` zero. Returns zero or a negated status.
     pub const FS_CHMOD: u64 = 59;
+    /// Advisory path lock: `a1`/`a2` = path ptr/len, `a3` = operation
+    /// (0 unlock, 1 exclusive try-lock, 2 shared try-lock), `a4` zero.
+    /// Returns zero or a negated status (ResourceBusy when held).
+    pub const FS_LOCK: u64 = 60;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

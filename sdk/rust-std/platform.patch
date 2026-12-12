@@ -289,10 +289,10 @@ index 4f8dcce..b5573e7 100644
          use motor as imp;
 diff --git a/std/src/sys/fs/orbita.rs b/std/src/sys/fs/orbita.rs
 new file mode 100644
-index 0000000..44b3c61
+index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,360 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -324,6 +324,7 @@ index 0000000..44b3c61
 +    fn orb_std_mkdir(path: *const u8, len: usize) -> i64;
 +    fn orb_std_rename(old: *const u8, old_len: usize, new: *const u8, new_len: usize) -> i64;
 +    fn orb_std_chmod(path: *const u8, len: usize, mode: u32) -> i64;
++    fn orb_std_lock(path: *const u8, len: usize, operation: u32) -> i64;
 +}
 +#[repr(C)]
 +#[derive(Clone, Copy, Default)]
@@ -343,6 +344,7 @@ index 0000000..44b3c61
 +        4 => Unsupported,
 +        5 | 6 => InvalidInput,
 +        7 => ResourceBusy,
++        8 => ResourceBusy,
 +        _ => Other,
 +    }
 +    .into()
@@ -358,6 +360,23 @@ index 0000000..44b3c61
 +    let name = path.into_os_string();
 +    let bytes = name.as_encoded_bytes();
 +    if bytes.contains(&0) { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(bytes.to_vec()) }
++}
++
++/// One advisory lock operation: 0 unlock, 1 exclusive, 2 shared.
++fn lock_path(path: &Path, operation: u32) -> io::Result<()> {
++    let name = encoded(path)?;
++    let code = unsafe { orb_std_lock(name.as_ptr(), name.len(), operation) };
++    if code == 0 { Ok(()) } else { Err(status(-code)) }
++}
++
++fn blocking_lock(path: &Path, operation: u32) -> io::Result<()> {
++    loop {
++        match lock_path(path, operation) {
++            Ok(()) => return Ok(()),
++            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => crate::thread::yield_now(),
++            Err(error) => return Err(error),
++        }
++    }
 +}
 +pub fn exists(path: &Path) -> io::Result<bool> {
 +    let name = encoded(path)?;
@@ -425,14 +444,25 @@ index 0000000..44b3c61
 +    }
 +    pub fn size(&self) -> Option<io::Result<u64>> { Some(stat(&self.path).map(|attr| attr.size())) }
 +    pub fn flush(&self) -> io::Result<()> { Ok(()) }
-+    pub fn try_lock(&self) -> Result<(), TryLockError> { Err(TryLockError::Error(io::ErrorKind::Unsupported.into())) }
-+    pub fn try_lock_shared(&self) -> Result<(), TryLockError> { self.try_lock() }
++    pub fn try_lock(&self) -> Result<(), TryLockError> {
++        lock_path(&self.path, 1).map_err(TryLockError::Error)
++    }
++    pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
++        lock_path(&self.path, 2).map_err(TryLockError::Error)
++    }
 +    pub fn file_attr(&self) -> io::Result<FileAttr> { stat(&self.path) }
 +    pub fn fsync(&self) -> io::Result<()> { unsupported() }
 +    pub fn datasync(&self) -> io::Result<()> { unsupported() }
-+    pub fn lock(&self) -> io::Result<()> { unsupported() }
-+    pub fn lock_shared(&self) -> io::Result<()> { unsupported() }
-+    pub fn unlock(&self) -> io::Result<()> { unsupported() }
++    /// Blocking advisory locks yield to other threads while held.
++    pub fn lock(&self) -> io::Result<()> {
++        blocking_lock(&self.path, 1)
++    }
++    pub fn lock_shared(&self) -> io::Result<()> {
++        blocking_lock(&self.path, 2)
++    }
++    pub fn unlock(&self) -> io::Result<()> {
++        lock_path(&self.path, 0)
++    }
 +    pub fn write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
 +        self.write(bufs.iter().find(|slice| !slice.is_empty()).map_or(&[][..], |slice| &slice[..]))
 +    }
