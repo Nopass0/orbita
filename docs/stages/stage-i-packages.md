@@ -633,3 +633,5 @@ Unicode, выбор локали и остальные функции POSIX не
 - Новые `dirent.h`/`dirent.c`: `opendir`/`readdir`/`closedir`/`rewinddir`/`telldir`/`seekdir` поверх ABI списка каталогов, `struct dirent` с `d_type` (DT_REG/DT_DIR) и `d_name` (усечение до 255), пропуск `.`/`..`.
 - Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
 
+
+- 2026-12-12: C SDK `time()` и `timespec_get(TIME_UTC)` над проверяемым `TIME_UNIX`; это не `CLOCK_REALTIME` и не полный POSIX. Контракт и тесты: [C SDK](../ports-c.md#локальное-время-и-ctime).
