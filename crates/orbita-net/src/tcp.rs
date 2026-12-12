@@ -68,6 +68,11 @@ pub const HEADER_LEN: usize = 20;
 impl<'a> TcpSegment<'a> {
     /// Parses a segment, verifying the checksum.
     pub fn parse(data: &'a [u8], source: Ipv4Address, destination: Ipv4Address) -> Option<Self> {
+        if tcp_checksum(source, destination, data) != 0 { return None; }
+        Self::parse_checked(data)
+    }
+
+    pub(crate) fn parse_checked(data: &'a [u8]) -> Option<Self> {
         if data.len() < HEADER_LEN {
             return None;
         }
@@ -87,9 +92,6 @@ impl<'a> TcpSegment<'a> {
             urgent_pointer: u16::from_be_bytes([data[18], data[19]]),
             payload: &data[data_offset..],
         };
-        if tcp_checksum(source, destination, data) != 0 {
-            return None;
-        }
         Some(segment)
     }
 
@@ -107,6 +109,16 @@ impl<'a> TcpSegment<'a> {
         payload: &[u8],
         out: &mut [u8],
     ) -> Option<usize> {
+        let total = Self::encode(source_port, destination_port, sequence, acknowledgment, flags, window, payload, out)?;
+        let checksum = tcp_checksum(source, destination, &out[..total]);
+        out[16..18].copy_from_slice(&checksum.to_be_bytes());
+        Some(total)
+    }
+
+    pub(crate) fn encode(
+        source_port: u16, destination_port: u16, sequence: u32, acknowledgment: u32,
+        flags: TcpFlags, window: u16, payload: &[u8], out: &mut [u8],
+    ) -> Option<usize> {
         let total = HEADER_LEN + payload.len();
         if out.len() < total {
             return None;
@@ -123,8 +135,6 @@ impl<'a> TcpSegment<'a> {
         let urgent = if flags.has(TcpFlags::URG) { u16::try_from(payload.len()).ok()? } else { 0 };
         out[18..20].copy_from_slice(&urgent.to_be_bytes());
         out[HEADER_LEN..total].copy_from_slice(payload);
-        let checksum = tcp_checksum(source, destination, &out[..total]);
-        out[16..18].copy_from_slice(&checksum.to_be_bytes());
         Some(total)
     }
 }

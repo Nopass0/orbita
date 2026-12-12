@@ -15,6 +15,8 @@ use orbita_std::Vec;
 pub struct TcpEndpoint {
     /// Our address (the interface the connection lives on).
     pub local_ip: Ipv4Address,
+    /// Native IPv6 address pair for an IPv6 socket. IPv4 demux excludes these.
+    pub addresses6: Option<(core::net::Ipv6Addr, core::net::Ipv6Addr)>,
     pub local_port: u16,
     /// Peer address; meaningless for a listener.
     pub remote_ip: Ipv4Address,
@@ -116,6 +118,7 @@ impl TcpEndpoint {
     pub fn listener(ip: Ipv4Address, port: u16) -> Self {
         Self {
             local_ip: ip,
+            addresses6: None,
             local_port: port,
             remote_ip: Ipv4Address::new([0, 0, 0, 0]),
             remote_port: 0,
@@ -144,7 +147,7 @@ pub fn find_endpoint(
     endpoints
         .iter()
         .position(|e| {
-            e.local_port == local_port
+            e.addresses6.is_none() && e.local_port == local_port
                 && !e.cb.state.is_closed()
                 && e.local_ip == local_ip
                 && e.remote_port == remote_port
@@ -152,7 +155,7 @@ pub fn find_endpoint(
         })
         .or_else(|| {
             endpoints.iter().position(|e| {
-                e.cb.state == crate::tcp_state::TcpState::Listen
+                e.addresses6.is_none() && e.cb.state == crate::tcp_state::TcpState::Listen
                     && e.local_ip == local_ip
                     && e.local_port == local_port
             })

@@ -231,3 +231,18 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
   буфера после ACK и задержку второго короткого сегмента.
 - 🔄 Остаются IPv6, SACK, fast recovery, адаптивный RTO и более полная
   поддержка socket options.
+
+## 2026-12-12 — IPv6 loopback plumbing
+
+- Добавлен `stack/v6.rs`: разбор/сборка фиксированного IPv6-заголовка,
+  checksum с IPv6 pseudo-header для TCP/UDP, UDP6 endpoints и
+  TCP6-демультиплексирование.
+- `TcpEndpoint` получил `Option<(Ipv6Addr, Ipv6Addr)>`; IPv4-демультиплекс
+  исключает IPv6-эндпоинты. `emit_endpoint` выбирает `emit_tcp6`.
+- Работает IPv6 **loopback**: `udp6_bind/udp6_send_to/udp6_recv` и
+  `tcp6_listen_at/tcp6_connect` с рукопожатием и передачей данных.
+- ✅ 98 тестов orbita-net, включая IPv6 UDP и TCP loopback, а также
+  проверку checksum и доставки кадра.
+- 🔄 Ограничения: нет IPv6-адресации интерфейсов, NDP/соседского
+  разрешения, extension headers, ABI-обёрток `AF_INET6` и non-loopback
+  отправки. IPv6 пока не входит в C/Rust std API.

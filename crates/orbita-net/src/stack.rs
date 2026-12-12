@@ -5,6 +5,8 @@
 //! [`NetworkStack::receive`] and gets [`StackEvent`]s back; outbound
 //! packets returned by build helpers are the driver's to transmit.
 
+mod v6;
+
 use crate::arp::{ArpCache, ArpOperation, ArpPacket};
 use crate::ethernet::{EthernetFrame, EtherType, MacAddress};
 use crate::icmp::{IcmpKind, IcmpMessage};
@@ -176,6 +178,7 @@ pub struct NetworkStack {
     tcp_isn: u32,
     tcp_now: u64,
     network_changed: bool,
+    v6: v6::State,
 }
 
 impl NetworkStack {
@@ -197,6 +200,7 @@ impl NetworkStack {
             tcp_isn: 0x1D00_0000,
             tcp_now: 0,
             network_changed: false,
+            v6: Default::default(),
         };
         stack.interfaces.push(NetworkInterface::loopback());
         stack
@@ -268,7 +272,11 @@ impl NetworkStack {
         match frame.ether_type {
             EtherType::Arp => self.receive_arp(frame.payload, &mut events),
             EtherType::Ipv4 => self.receive_ipv4(frame.payload, &mut events),
-            EtherType::Ipv6 => events.push(StackEvent::FrameDropped { reason: "ipv6-unhandled" }),
+            EtherType::Ipv6 => {
+                if !self.input6(&frame, false) {
+                    events.push(StackEvent::FrameDropped { reason: "ipv6-invalid-or-unsupported" });
+                }
+            }
             EtherType::Unknown(_) => events.push(StackEvent::FrameDropped { reason: "ethertype" }),
         }
         events
@@ -586,7 +594,7 @@ impl NetworkStack {
     /// child connection (with a fresh ISN — both sides' sequence spaces
     /// must be independent).
     fn receive_tcp(&mut self, header: &Ipv4Header, segment: &TcpSegment<'_>) {
-        let Some(mut index) = find_endpoint(
+        let Some(index) = find_endpoint(
             &self.tcp,
             header.destination,
             segment.destination_port,
@@ -597,15 +605,21 @@ impl NetworkStack {
             // hardening step).
             return;
         };
+        self.dispatch_tcp(index, header.destination, header.source, None, segment);
+    }
+
+    fn dispatch_tcp(&mut self, mut index: usize, local: Ipv4Address, remote: Ipv4Address,
+                    addresses6: Option<(core::net::Ipv6Addr, core::net::Ipv6Addr)>, segment: &TcpSegment<'_>) {
         if self.tcp[index].cb.state == TcpState::Listen && segment.flags.has(TcpFlags::SYN) {
             // Seed the child's ISN before feeding the SYN so the Listen
             // branch answers from a proper sequence space.
             let isn = self.tcp_isn;
             self.tcp_isn = self.tcp_isn.wrapping_add(64_000);
             let mut child = TcpEndpoint {
-                local_ip: header.destination,
+                local_ip: local,
+                addresses6,
                 local_port: segment.destination_port,
-                remote_ip: header.source,
+                remote_ip: remote,
                 remote_port: segment.source_port,
                 cb: crate::tcp_state::TcpControlBlock::listen(),
                 rx: Vec::new(),
@@ -709,6 +723,9 @@ impl NetworkStack {
 
     fn emit_endpoint(&mut self, id: usize, plan: SendPlan, data: &[u8]) -> bool {
         let ep = &self.tcp[id];
+        if let Some((local, peer)) = ep.addresses6 {
+            return self.emit_tcp6(id, local, peer, plan, data);
+        }
         self.tcp_emit(ep.local_ip, ep.local_port, ep.remote_ip, ep.remote_port,
                       plan, data, ep.ttl, ep.window())
     }
@@ -1040,7 +1057,12 @@ impl NetworkStack {
         let mut steps = 0usize;
         while !self.loopback_rx.is_empty() && steps < 64 {
             let frame = self.loopback_rx.remove(0);
-            let _ = self.receive(&frame);
+            if let Some(ip6) = EthernetFrame::parse(&frame).filter(|f| f.ether_type == EtherType::Ipv6) {
+                self.network_changed = true;
+                self.input6(&ip6, true);
+            } else {
+                let _ = self.receive(&frame);
+            }
             steps += 1;
         }
     }
@@ -1085,12 +1107,12 @@ impl NetworkStack {
 
     /// Local address selected during bind or connect.
     pub fn tcp_local(&self, id: usize) -> Option<(Ipv4Address, u16)> {
-        self.tcp.get(id).map(|ep| (ep.local_ip, ep.local_port))
+        self.tcp.get(id).filter(|ep| ep.addresses6.is_none()).map(|ep| (ep.local_ip, ep.local_port))
     }
 
     /// Peer address of an established connection.
     pub fn tcp_peer(&self, id: usize) -> Option<(Ipv4Address, u16)> {
-        self.tcp.get(id).map(|endpoint| (endpoint.remote_ip, endpoint.remote_port))
+        self.tcp.get(id).filter(|ep| ep.addresses6.is_none()).map(|endpoint| (endpoint.remote_ip, endpoint.remote_port))
     }
 
     /// IPv4 TTL of a TCP endpoint.
@@ -1189,7 +1211,12 @@ impl NetworkStack {
     pub fn tcp_connect_ttl(&mut self, remote: Ipv4Address, remote_port: u16, ttl: u8) -> Option<usize> {
         if ttl == 0 { return None; }
         let (interface, _) = self.route(remote)?;
-        let local_ip = interface.address;
+        self.open_stream(interface.address, remote, None, remote_port, ttl)
+    }
+
+    fn open_stream(&mut self, local_ip: Ipv4Address, remote: Ipv4Address,
+                   addresses6: Option<(core::net::Ipv6Addr, core::net::Ipv6Addr)>,
+                   remote_port: u16, ttl: u8) -> Option<usize> {
         let local_port = self.next_ephemeral;
         self.next_ephemeral = self.next_ephemeral.wrapping_add(1).max(49152);
         let isn = self.tcp_isn;
@@ -1197,6 +1224,7 @@ impl NetworkStack {
         let (cb, action) = crate::tcp_state::TcpControlBlock::active_open(isn);
         self.tcp.push(TcpEndpoint {
             local_ip,
+            addresses6,
             local_port,
             remote_ip: remote,
             remote_port,
@@ -1525,6 +1553,7 @@ impl NetworkStack {
     /// Poll readiness for a bound UDP endpoint. Closed or unknown ids return
     /// `None`; a live endpoint is always writable.
     pub fn udp_readiness(&self, id: usize) -> Option<SocketReadiness> {
+        if id & v6::UDP6 != 0 { return self.udp6_ready(id); }
         let endpoint = self.udp.get(id).filter(|endpoint| endpoint.open)?;
         Some(SocketReadiness {
             readable: !endpoint.rx.is_empty(),
@@ -1657,6 +1686,7 @@ impl NetworkStack {
 
     /// Releases a UDP endpoint and its queued datagrams.
     pub fn udp_close(&mut self, id: usize) -> bool {
+        if id & v6::UDP6 != 0 { return self.udp6_close(id); }
         match self.udp.get_mut(id) {
             Some(endpoint) => {
                 endpoint.open = false;
@@ -2066,6 +2096,55 @@ mod tests {
         let mut byte = [0u8; 1];
         assert_eq!(stack.udp_recv(id, &mut byte), Some((1, Ipv4Address::LOCALHOST, 48000)));
         assert_eq!(byte, *b"P");
+    }
+
+    #[test]
+    fn ipv6_udp_loopback_reports_readiness_and_payload() {
+        use core::net::Ipv6Addr;
+        let mut stack = NetworkStack::new();
+        let id = stack.udp6_bind(Ipv6Addr::LOCALHOST, 49000).unwrap();
+        assert!(stack.udp6_send_to(id, Ipv6Addr::LOCALHOST, 49000, b"v6"));
+        for _ in 0..4 {
+            stack.tcp_pump();
+        }
+        let ready = stack.udp6_readiness(id).unwrap();
+        assert!(ready.readable && ready.writable);
+        let mut buffer = [0u8; 4];
+        assert_eq!(
+            stack.udp6_recv(id, &mut buffer),
+            Some((2, Ipv6Addr::LOCALHOST, 49000))
+        );
+        assert_eq!(&buffer[..2], b"v6");
+        assert!(stack.udp6_close(id));
+        assert!(stack.udp6_readiness(id).is_none());
+    }
+
+    #[test]
+    fn ipv6_tcp_loopback_handshake_and_data() {
+        use core::net::Ipv6Addr;
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp6_listen_at(Ipv6Addr::LOCALHOST, 49001).unwrap();
+        let client = stack
+            .tcp6_connect(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 49001)
+            .unwrap();
+        for _ in 0..8 {
+            stack.tcp_pump();
+            if stack.tcp_readiness(listener).map(|r| r.readable).unwrap_or(false) {
+                break;
+            }
+        }
+        assert!(stack.tcp_readiness(listener).unwrap().readable);
+        let child = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_send(client, b"v6tcp"));
+        for _ in 0..8 {
+            stack.tcp_pump();
+            if stack.tcp_readiness(child).map(|r| r.readable).unwrap_or(false) {
+                break;
+            }
+        }
+        let mut buffer = [0u8; 8];
+        let count = stack.tcp_read(child, &mut buffer);
+        assert_eq!(&buffer[..count], b"v6tcp");
     }
 
     #[test]
