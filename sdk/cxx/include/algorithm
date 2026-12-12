@@ -700,6 +700,111 @@ void iota(Iterator first, Iterator last, Type value) {
     for (; first != last; ++first, ++value) *first = value;
 }
 
+namespace __orbita_algorithm {
+
+template <class Iterator, class Difference, class Compare>
+void heap_sift_down(Iterator first, Difference root, Difference length,
+                    Compare compare) {
+    for (;;) {
+        const auto left = root * 2 + 1;
+        if (left >= length) return;
+        auto child = left;
+        if (left + 1 < length && compare(*(first + left), *(first + left + 1)))
+            child = left + 1;
+        if (!compare(*(first + root), *(first + child))) return;
+        swap(*(first + root), *(first + child));
+        root = child;
+    }
+}
+
+template <class Iterator, class Difference, class Compare>
+void heap_sift_up(Iterator first, Difference index, Compare compare) {
+    while (index > 0) {
+        const auto parent = (index - 1) / 2;
+        if (!compare(*(first + parent), *(first + index))) return;
+        swap(*(first + parent), *(first + index));
+        index = parent;
+    }
+}
+
+} // namespace __orbita_algorithm
+
+template <class Iterator, class Compare>
+void make_heap(Iterator first, Iterator last, Compare compare) {
+    auto length = last - first;
+    if (length < 2) return;
+    for (auto root = length / 2; root-- > 0;)
+        __orbita_algorithm::heap_sift_down(first, root, length, compare);
+}
+template <class Iterator>
+void make_heap(Iterator first, Iterator last) {
+    make_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void push_heap(Iterator first, Iterator last, Compare compare) {
+    if (last - first < 2) return;
+    __orbita_algorithm::heap_sift_up(first, (last - first) - 1, compare);
+}
+template <class Iterator>
+void push_heap(Iterator first, Iterator last) {
+    push_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void pop_heap(Iterator first, Iterator last, Compare compare) {
+    if (last - first < 2) return;
+    --last;
+    swap(*first, *last);
+    __orbita_algorithm::heap_sift_down(first, decltype(last - first)(0), last - first, compare);
+}
+template <class Iterator>
+void pop_heap(Iterator first, Iterator last) {
+    pop_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void sort_heap(Iterator first, Iterator last, Compare compare) {
+    while (last - first > 1) pop_heap(first, last--, compare);
+}
+template <class Iterator>
+void sort_heap(Iterator first, Iterator last) {
+    sort_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+Iterator is_heap_until(Iterator first, Iterator last, Compare compare) {
+    const auto length = last - first;
+    for (auto child = decltype(length)(1); child < length; ++child) {
+        const auto parent = (child - 1) / 2;
+        if (compare(*(first + parent), *(first + child)))
+            return first + child;
+    }
+    return last;
+}
+template <class Iterator>
+Iterator is_heap_until(Iterator first, Iterator last) {
+    return is_heap_until(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+template <class Iterator, class Compare>
+bool is_heap(Iterator first, Iterator last, Compare compare) {
+    return is_heap_until(first, last, compare) == last;
+}
+template <class Iterator>
+bool is_heap(Iterator first, Iterator last) {
+    return is_heap_until(first, last) == last;
+}
+
 } // namespace std
 
 #endif

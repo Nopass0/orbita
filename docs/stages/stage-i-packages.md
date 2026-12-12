@@ -1335,3 +1335,15 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: heap-алгоритмы, random shuffle/sample, execution policy,
   полный набор comparator-перегрузок для остальных алгоритмов.
+
+## 2026-12-13 — C++ heap algorithms
+
+- `<algorithm>`: `make_heap`, `push_heap`, `pop_heap`, `sort_heap`,
+  `is_heap`, `is_heap_until`, default и comparator-перегрузки.
+- ✅ Host: `check-cxx-stl.sh` — 0 (max/min heap, push/pop, sort_heap,
+  is_heap); `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk heap algorithm: make, push, pop and sort`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: random shuffle/sample, execution policy, полный набор
+  comparator-перегрузок для остальных алгоритмов.

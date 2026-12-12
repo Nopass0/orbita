@@ -615,7 +615,31 @@ static int cxx_stl_probe(bool file_streams = true) {
     std::vector<int> iota_values(5);
     std::iota(iota_values.begin(), iota_values.end(), 7);
     if (iota_values[0] != 7 || iota_values[4] != 11) return 48;
+
+    std::vector<int> heap_values{3, 1, 4, 1, 5, 9, 2, 6};
+    std::make_heap(heap_values.begin(), heap_values.end());
+    if (!std::is_heap(heap_values.begin(), heap_values.end())
+        || heap_values.front() != 9) return 49;
+    heap_values.push_back(7);
+    std::push_heap(heap_values.begin(), heap_values.end());
+    if (!std::is_heap(heap_values.begin(), heap_values.end())
+        || heap_values.front() != 9) return 49;
+    std::pop_heap(heap_values.begin(), heap_values.end());
+    if (heap_values.back() != 9) return 49;
+    heap_values.pop_back();
+    if (!std::is_heap(heap_values.begin(), heap_values.end())) return 49;
+    std::sort_heap(heap_values.begin(), heap_values.end());
+    for (std::size_t i = 1; i < heap_values.size(); ++i)
+        if (heap_values[i - 1] > heap_values[i]) return 49;
+
+    std::vector<int> min_heap{5, 1, 4, 2, 3};
+    std::make_heap(min_heap.begin(), min_heap.end(),
+                   [](int left, int right) { return left > right; });
+    if (!std::is_heap(min_heap.begin(), min_heap.end(),
+                      [](int left, int right) { return left > right; })
+        || min_heap.front() != 1) return 49;
     std::cout << "cpp-sdk algorithm extended: partition, search, merge and sets\n";
+    std::cout << "cpp-sdk heap algorithm: make, push, pop and sort\n";
     return 0;
 }
 
