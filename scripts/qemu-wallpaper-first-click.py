@@ -14,7 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gui-smoke", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--preset", choices=("alpine", "cloud-castle"), default="alpine")
+    parser.add_argument("--preset", choices=("alpine", "cloud-castle", "glacier-arc"), default="alpine")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -143,7 +143,7 @@ def trace(out, serial, helper, qmp, preset="alpine"):
     report = {"settings_open_ms": measure(lambda: event(False),
             lambda f: difference(window(f), desktop) >= 0.65, "opened"), "rows": []}
     for case, name, y, expected_before in [
-            (f"first-{preset}", preset, {"alpine": 886, "cloud-castle": 1030}[preset], False),
+            (f"first-{preset}", preset, {"alpine": 404, "cloud-castle": 548, "glacier-arc": 584}[preset], False),
     ]:
         move_to(1196, 590)
         closed = settle()
