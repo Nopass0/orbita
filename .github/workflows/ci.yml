@@ -68,6 +68,10 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
       - name: Test C SDK cooperative threads
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Test POSIX-style descriptor adapters
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
+      - name: Test directory streams
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-dirent.sh
       - name: Test C11 atomics header
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-atomics.sh
       - name: Test UTF-16/32 conversions
