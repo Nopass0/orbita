@@ -22,6 +22,11 @@ extern "C" int64_t orb_stdin_read(void *buffer, size_t capacity) {
 static int host_errno_slot;
 extern "C" int *orb_errno_location(void) { return &host_errno_slot; }
 
+static_assert(std::is_signed<const int>::value && std::is_signed<long double>::value);
+static_assert(!std::is_signed<unsigned>::value && !std::is_signed<int &>::value);
+static_assert(std::is_unsigned<const unsigned>::value && std::is_unsigned<bool>::value);
+static_assert(!std::is_unsigned<void>::value && !std::is_unsigned<double>::value);
+
 int main() {
     /* The exit code is the first failing probe group, zero on success. */
     return cxx_stl_probe();

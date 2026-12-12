@@ -709,6 +709,30 @@ static int cxx_stl_probe(bool file_streams = true) {
         if (value < 0.0 || value >= 1.0) return 51;
     }
     std::cout << "cpp-sdk random engines: lcg and distributions\n";
+
+    std::mt19937 twister(5489u);
+    if (twister() != 3499211612u || twister() != 581869302u
+        || twister() != 3890346734u) return 52;
+    std::mt19937_64 twister64(5489u);
+    const uint64_t first64 = twister64();
+    if (first64 == 0) return 52;
+    std::seed_seq seed_sequence_values{1, 2, 3, 4};
+    std::mt19937 seeded_first(seed_sequence_values);
+    std::mt19937 seeded_second(seed_sequence_values);
+    for (int i = 0; i < 8; ++i)
+        if (seeded_first() != seeded_second()) return 52;
+
+    std::normal_distribution<double> normal(0.0, 1.0);
+    std::minstd_rand0 normal_engine(42);
+    double total = 0.0;
+    for (int i = 0; i < 1000; ++i) total += normal(normal_engine);
+    if (total < -500.0 || total > 500.0) return 52;
+    std::bernoulli_distribution always_true(1.0);
+    std::bernoulli_distribution always_false(0.0);
+    for (int i = 0; i < 20; ++i)
+        if (!always_true(normal_engine) || always_false(normal_engine))
+            return 52;
+    std::cout << "cpp-sdk random extended: mt19937, seed_seq and distributions\n";
     return 0;
 }
 
