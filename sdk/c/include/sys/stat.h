@@ -23,8 +23,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Orbita exposes only type, permission bits and byte length. */
-struct stat { mode_t st_mode; off_t st_size; };
+/* Orbita exposes type, permission bits, byte length and stored owner ids. */
+struct stat { mode_t st_mode; off_t st_size; uid_t st_uid; gid_t st_gid; };
 int stat(const char *path, struct stat *out);
 /* Create a directory (the ABI also creates missing parents). The mode is
  * applied as permission bits when the volume stores them. */

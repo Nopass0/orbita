@@ -59,6 +59,10 @@ pub struct InodeMetadata {
     pub file_type: FileType,
     pub permissions: InodePermissions,
     pub mode: FileMode,
+    /// Stored owner id. The VFS records it but does not enforce access yet.
+    pub uid: u32,
+    /// Stored group id. The VFS records it but does not enforce access yet.
+    pub gid: u32,
     pub size_bytes: u64,
     pub blocks: u64,
     pub generation: u64,

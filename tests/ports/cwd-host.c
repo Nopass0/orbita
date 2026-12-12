@@ -124,6 +124,21 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
 }
 
 static int last_kind;
+static uint32_t last_owner;
+static uint32_t last_group;
+
+int64_t orb_std_chown(const void *path, size_t length, uint32_t owner, uint32_t group) {
+    if (path_kind(path, length) < 0) return -ORB_FS_NOT_FOUND;
+    last_owner = owner;
+    last_group = group;
+    return 0;
+}
+
+int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
+    last_owner = owner;
+    last_group = group;
+    return token == last_fd_truncate ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 static void remember(const char *path, size_t length, int kind) {
     assert(length < sizeof last_path);
@@ -265,7 +280,16 @@ int main(void) {
     assert(linkat(AT_FDCWD, "file.txt", AT_FDCWD, "hard3", AT_SYMLINK_FOLLOW) == -1
            && error_slot == ENOTSUP);
     assert(fchmodat(AT_FDCWD, "file.txt", 0600, 0) == 0);
+    assert(fchownat(AT_FDCWD, "file.txt", 123, 456, 0) == 0
+           && last_owner == 123 && last_group == 456);
     error_slot = 0;
-    assert(fchownat(AT_FDCWD, "file.txt", 0, 0, 0) == -1 && error_slot == ENOTSUP);
+    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == ENOTSUP);
+    error_slot = 0;
+    assert(fchownat(AT_FDCWD, "missing.txt", 1, 2, 0) == -1 && error_slot == ENOENT);
+    error_slot = 0;
+    assert(fchownat(AT_FDCWD, "", 1, 2, 0) == -1 && error_slot == ENOENT);
+    assert(fchownat((int)last_fd_truncate, "", 9, 8, AT_EMPTY_PATH) == 0
+           && last_owner == 9 && last_group == 8);
     return 0;
 }

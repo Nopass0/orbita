@@ -348,6 +348,17 @@ impl ProcessFiles {
             .map_err(ReadDescriptorError::Filesystem)
     }
 
+    /// Store owner/group ids through any live descriptor.
+    pub fn chown(
+        &mut self, volume: &mut MemoryVolume, token: u64, uid: u32, gid: u32,
+    ) -> Result<(), ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, _) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.set_owner_inode(inode, uid, gid)
+            .map_err(ReadDescriptorError::Filesystem)
+    }
+
     /// Close an open token and release its slot; repeated close is an error.
     /// The shared description survives while another duplicate still uses it.
     pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
@@ -611,6 +622,30 @@ mod tests {
         assert_eq!(files.read(&volume, reader, 1), Err(ReadDescriptorError::BadDescriptor));
         assert_eq!(files.dup(reader, 0), Err(ReadDescriptorError::BadDescriptor));
         files.close(far).unwrap();
+    }
+
+    #[test]
+    fn chown_records_owner_and_leaves_unspecified_fields() {
+        let mut volume = volume();
+        volume.replace_file_path("/source", b"x").unwrap();
+        assert_eq!((volume.stat_path("/source").unwrap().uid,
+                    volume.stat_path("/source").unwrap().gid), (0, 0));
+        let mut files = ProcessFiles::new();
+        let token = files.open(&volume, "/source").unwrap();
+        files.chown(&mut volume, token, 7, 9).unwrap();
+        let metadata = files.stat(&volume, token).unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (7, 9));
+        files.chown(&mut volume, token, u32::MAX, 11).unwrap();
+        let metadata = files.stat(&volume, token).unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (7, 11));
+        files.chown(&mut volume, token, 3, u32::MAX).unwrap();
+        let metadata = volume.stat_path("/source").unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (3, 11));
+        volume.set_owner_path("/source", 5, 6).unwrap();
+        let metadata = volume.stat_path("/source").unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (5, 6));
+        assert_eq!(files.chown(&mut volume, token + 100, 1, 1),
+                   Err(ReadDescriptorError::BadDescriptor));
     }
 
     #[test]

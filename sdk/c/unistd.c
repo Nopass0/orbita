@@ -98,6 +98,8 @@ int fstat(int descriptor, struct stat *out)
     }
     out->st_mode = (info.kind ? S_IFDIR : S_IFREG) | (info.mode & 07777);
     out->st_size = (off_t)info.size;
+    out->st_uid = info.uid;
+    out->st_gid = info.gid;
     return 0;
 }
 
@@ -108,6 +110,18 @@ int fchmod(int descriptor, mode_t mode)
         return -1;
     }
     const int64_t result = orb_fd_chmod((uint64_t)descriptor, mode & 07777);
+    if (result == 0) return 0;
+    errno = descriptor_errno(result);
+    return -1;
+}
+
+int fchown(int descriptor, uid_t owner, gid_t group)
+{
+    if (descriptor <= 0) {
+        errno = EBADF;
+        return -1;
+    }
+    const int64_t result = orb_fd_chown((uint64_t)descriptor, owner, group);
     if (result == 0) return 0;
     errno = descriptor_errno(result);
     return -1;

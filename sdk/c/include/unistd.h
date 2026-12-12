@@ -54,6 +54,10 @@ int truncate(const char *path, off_t size);
 int ftruncate(int descriptor, off_t size);
 int fsync(int descriptor);
 int fdatasync(int descriptor);
+/* Store owner/group ids on the file behind a descriptor. The VFS records
+ * ownership but does not enforce it. `(uid_t)-1`/`(gid_t)-1` leave a field
+ * unchanged. Returns 0 or -1 with errno. */
+int fchown(int descriptor, uid_t owner, gid_t group);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
 /* No terminal device exists in the ABI; always reports false. */

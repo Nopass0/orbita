@@ -36,6 +36,8 @@ impl MemoryNode {
                 file_type: FileType::Regular,
                 permissions,
                 mode,
+                uid: 0,
+                gid: 0,
                 size_bytes: 0,
                 blocks: 0,
                 generation: 0,
@@ -54,6 +56,8 @@ impl MemoryNode {
                 file_type: FileType::Symlink,
                 permissions: InodePermissions(0o777),
                 mode: FileMode(0o120777),
+                uid: 0,
+                gid: 0,
                 size_bytes: length,
                 blocks: 0,
                 generation: 0,
@@ -76,6 +80,8 @@ impl MemoryNode {
                 file_type: FileType::Directory,
                 permissions,
                 mode,
+                uid: 0,
+                gid: 0,
                 size_bytes: 0,
                 blocks: 0,
                 generation: 0,
@@ -578,6 +584,28 @@ impl MemoryVolume {
         let inode = self.resolve_path(path)?;
         self.node_mut(inode)?.metadata.permissions = permissions;
         Ok(())
+    }
+
+    /// Store an owner/group id on an inode already resolved by a descriptor.
+    ///
+    /// A value of `u32::MAX` leaves that field unchanged, matching the
+    /// POSIX `(uid_t)-1` / `(gid_t)-1` convention. OrbitaFS records
+    /// ownership but does not enforce permissions from it yet.
+    pub fn set_owner_inode(&mut self, inode: InodeId, uid: u32, gid: u32) -> Result<(), FsError> {
+        let metadata = &mut self.node_mut(inode)?.metadata;
+        if uid != u32::MAX {
+            metadata.uid = uid;
+        }
+        if gid != u32::MAX {
+            metadata.gid = gid;
+        }
+        Ok(())
+    }
+
+    /// Store owner/group ids on the inode a path resolves to.
+    pub fn set_owner_path(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.set_owner_inode(inode, uid, gid)
     }
 
     /// Check whether a path resolves to a file or directory without opening it.

@@ -107,6 +107,10 @@ static int posix_fs_probe(void) {
     if (read(descriptor, &shared, 1) != 1 || shared != 'D') return 42;
     const int cloexec = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
     if (cloexec <= 0 || fcntl(cloexec, F_GETFD) != FD_CLOEXEC) return 42;
+    if (fchown(descriptor, 77, 88) != 0) return 42;
+    struct stat owner_info;
+    if (fstat(descriptor, &owner_info) != 0
+        || owner_info.st_uid != 77 || owner_info.st_gid != 88) return 42;
     if (close(duplicate) != 0 || close(cloexec) != 0 || close(descriptor) != 0)
         return 42;
     if (unlink(opened_path) != 0) return 42;
@@ -139,7 +143,16 @@ static int posix_fs_probe(void) {
     if (linkat(AT_FDCWD, opened_path, AT_FDCWD, "/home/posix-linkat", 0) != 0) return 38;
     if (unlink(opened_path) != 0 || unlink("/home/posix-linkat") != 0) return 39;
     if (fchmodat(AT_FDCWD, "/home", 0755, 0) != 0) return 40;
-    if (fchownat(AT_FDCWD, "/home", 0, 0, 0) != -1 || errno != ENOTSUP) return 41;
+    if (fchownat(AT_FDCWD, "/home", 1234, 5678, 0) != 0) return 41;
+    struct stat owned;
+    if (stat("/home", &owned) != 0 || owned.st_uid != 1234 || owned.st_gid != 5678)
+        return 41;
+    if (fchownat(AT_FDCWD, "/home", (uid_t)-1, 4321, 0) != 0) return 41;
+    if (stat("/home", &owned) != 0 || owned.st_uid != 1234 || owned.st_gid != 4321)
+        return 41;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOTSUP) return 41;
     return 0;
 }
 #endif

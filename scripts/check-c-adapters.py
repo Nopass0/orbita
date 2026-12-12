@@ -9,7 +9,7 @@ sdk = root / "sdk/c"
 cc = shutil.which("clang") or "C:/Program Files/LLVM/bin/clang.exe"
 cases = [
     ("unistd", ["unistd"], "read write close lseek access getpid isatty _exit sleep "
-     "ftruncate fsync fdatasync fstat fchmod"),
+     "ftruncate fsync fdatasync fstat fchmod fchown"),
     ("stdio-read", ["stdio_read"], "stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc "
      "fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr fflush"),
     ("time-monotonic", ["time_monotonic"], "clock_gettime time timespec_get"),

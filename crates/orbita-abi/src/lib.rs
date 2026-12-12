@@ -394,6 +394,13 @@ pub mod nr {
     /// both tokens use one cursor and access mode. Returns a positive token
     /// or a negated status.
     pub const FS_FD_DUP: u64 = 90;
+    /// Store owner/group ids for a path: `a1`/`a2` = path, `a3` = uid,
+    /// `a4` = gid. `u32::MAX` leaves that field unchanged. The VFS records
+    /// ownership but does not enforce it. Returns zero or a negated status.
+    pub const FS_CHOWN: u64 = 91;
+    /// Store owner/group ids through a live descriptor: `a1` = token,
+    /// `a2` = uid, `a3` = gid, `a4` zero. Returns zero or a negated status.
+    pub const FS_FD_CHOWN: u64 = 92;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
@@ -406,6 +413,10 @@ pub struct FileStat {
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,
+    /// Stored owner id (zero when the volume has no ownership model).
+    pub uid: u32,
+    /// Stored group id (zero when the volume has no ownership model).
+    pub gid: u32,
 }
 
 /// Byte size expected in `a4` of [`nr::FS_STAT`].
@@ -566,11 +577,14 @@ mod memory_tests {
     #[test]
     fn file_stat_layout_is_stable() {
         use crate::{FileStat, FILE_STAT_SIZE};
-        assert_eq!(core::mem::size_of::<FileStat>(), 16);
-        assert_eq!(FILE_STAT_SIZE, 16);
+        assert_eq!(core::mem::size_of::<FileStat>(), 24);
+        assert_eq!(FILE_STAT_SIZE, 24);
         assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
         assert_eq!(core::mem::offset_of!(FileStat, mode), 12);
-        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, mode: 0 });
+        assert_eq!(core::mem::offset_of!(FileStat, uid), 16);
+        assert_eq!(core::mem::offset_of!(FileStat, gid), 20);
+        assert_eq!(FileStat::default(),
+                   FileStat { size: 0, kind: 0, mode: 0, uid: 0, gid: 0 });
     }
 }
 

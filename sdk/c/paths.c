@@ -33,6 +33,8 @@ int stat(const char *path, struct stat *out) {
     if (info.kind > 1) return checked(-ORB_FS_IO_ERROR);
     out->st_mode = (info.kind ? S_IFDIR : S_IFREG) | (info.mode & 07777);
     out->st_size = (off_t)info.size;
+    out->st_uid = info.uid;
+    out->st_gid = info.gid;
     return 0;
 }
 

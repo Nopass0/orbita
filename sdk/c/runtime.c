@@ -295,6 +295,23 @@ int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
     return (int64_t)orb_call(59, (uintptr_t)path, len, mode, 0);
 }
 
+/* Stores owner/group ids on a path. u32::MAX means "leave unchanged". */
+int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(91, (uintptr_t)path, len, owner, group);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
+    if (token == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(92, token, owner, group, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
 /* Advisory path lock: 0 unlock, 1 exclusive try, 2 shared try. */
 int64_t orb_std_lock(const void *path, size_t len, uint32_t operation) {
     if (path == NULL || len == 0 || operation > 2) return -ORB_FS_INVALID_ARGUMENT;

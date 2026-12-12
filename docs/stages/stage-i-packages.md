@@ -781,7 +781,8 @@ Unicode, выбор локали и остальные функции POSIX не
   `mkdirat`/
   `unlinkat`/`renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat`/
   `linkat`/`fchmodat`/`fchownat` (`AT_FDCWD`; иные dirfd → `EBADF`;
-  `fchownat` → `ENOTSUP`, владения нет), `link`/`unlink`, `<poll.h>`
+  `fchownat`/`fchown` сохраняют uid/gid, `stat` отдаёт
+  `st_uid`/`st_gid`), `link`/`unlink`, `<poll.h>`
   для файлов и stdin; `unlink`/`rmdir` корректно работают с висячими
   ссылками.
 - Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
@@ -823,4 +824,30 @@ Unicode, выбор локали и остальные функции POSIX не
   `F_DUPFD_CLOEXEC`; `autorun3 c-hello exit=23 ring3`,
   `autorun3 cpp-hello exit=27 ring3`, `boots=1`.
 - 🔄 Остаётся: `poll` для сокетов требует общей таблицы fd для
-  файлов и сокетов; `fchownat` — модель uid/gid.
+  файлов и сокетов.
+
+## 2026-12-12 — модель владения uid/gid и fchown
+
+- `InodeMetadata` получил `uid`/`gid`; `MemoryVolume::set_owner_inode`/
+  `set_owner_path` трактуют `u32::MAX` как «не менять». `ProcessFiles::
+  chown` работает по токену.
+- ABI: `FS_CHOWN` (91, путь/uid/gid) и `FS_FD_CHOWN` (92, токен/uid/gid).
+  `FileStat` расширен до 24 байт (`uid`, `gid`), `struct stat` получил
+  `st_uid`/`st_gid`; Rust std `OrbStat` обновлён тем же размером.
+- C SDK: `fchownat` разрешает путь (AT_FDCWD), `AT_EMPTY_PATH` с пустым
+  путём вызывает `fchown`, `AT_SYMLINK_NOFOLLOW` — `ENOTSUP`;
+  `fchown(2)` добавлен в `<unistd.h>`. `stat`/`fstat` заполняют uid/gid.
+- ✅ Host: `cargo test -p orbita-abi -p orbita-fs` — 16/43/5/2 теста;
+  `check-c-sdk-open|cwd|unistd.sh` — 0; `check-c-adapters.py` — все
+  passed (в adapters-host добавлен отсутствовавший mock `orb_std_link`).
+- ✅ Гость C/C++ QEMU TCG: `fchown` по дескриптору и `fchownat` по пути
+  сохраняют uid/gid, `fstat`/`stat` их возвращают; маркер
+  `c-sdk posix...`, `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): `set_len, sync_all and symlink
+  read/follow passed`, `directory listing, metadata, copy and removal
+  passed`, `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`,
+  `std-exit exit=37`.
+- 🔄 Остаётся: проверка прав по uid/gid (сейчас владение только
+  хранится), `fchmodat`/`fchownat` с `AT_SYMLINK_NOFOLLOW`, `poll` для
+  сокетов.

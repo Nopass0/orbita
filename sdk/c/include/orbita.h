@@ -132,8 +132,15 @@ struct orb_stat {
     uint64_t size;
     uint32_t kind;
     uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
 };
 int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* Store owner/group ids. u32::MAX leaves that field unchanged. The VFS
+ * records ownership but does not enforce it. Returns zero or a negative
+ * orb_fs_status. */
+int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group);
+int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group);
 /* Change permission bits (masked to 0o7777). Returns zero or a negative
  * orb_fs_status. */
 int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode);

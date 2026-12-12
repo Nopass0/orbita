@@ -11,7 +11,7 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
 fi
 rename=()
 for name in read write close lseek access getpid isatty _exit sleep \
-  ftruncate fsync fdatasync fstat fchmod; do
+  ftruncate fsync fdatasync fstat fchmod fchown; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \

@@ -1049,10 +1049,12 @@ C11-проба отличает подтверждённое ожидание о
 `orb_std_stat(path, len, &out)` — адаптер SDK для Rust `std`, а не функция
 ISO C. Он возвращает тип и размер без открытия файла: `kind` равен 0 для
 обычного файла и 1 для каталога, `size` — длина файла в байтах (у каталога
-0). Успех возвращает 0 и заполняет `struct orb_stat`; ошибки приходят
-отрицательным `orb_fs_status`, а ядро без операции даёт
+0), `mode` — биты прав, `uid`/`gid` — сохранённые владелец и группа.
+`struct orb_stat` занимает 24 байта; `struct stat` пробрасывает те же
+поля в `st_mode`/`st_size`/`st_uid`/`st_gid`. Успех возвращает 0; ошибки
+приходят отрицательным `orb_fs_status`, а ядро без операции даёт
 `-ORB_FS_UNSUPPORTED`. Нулевой путь или выходной указатель отклоняется с
-`-ORB_FS_INVALID_ARGUMENT`. Время, права и владение не возвращаются.
+`-ORB_FS_INVALID_ARGUMENT`. Время доступа и изменения не возвращается.
 
 `orb_std_mkdir(path, len)` создаёт каталог вместе с отсутствующими
 родителями (ABI `FS_MKDIR`), а `orb_std_rename(old, old_len, new, new_len)`
@@ -1224,8 +1226,11 @@ read/write-токен с общим курсором. Дескриптор — �
 `ENOSYS`. `poll` сообщает готовность обычных файлов и stdin через
 `STDIN_PENDING`; токены сокетов не являются POSIX-fd и дают `POLLNVAL`.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
-меняет mode, `fchownat` возвращает `ENOTSUP`, потому что владения в
-OrbitaFS нет. Это не Linux-таблица дескрипторов и не полный POSIX.
+меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
+(`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
+изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
+`AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`. Права по владельцу пока не
+проверяются. Это не Linux-таблица дескрипторов и не полный POSIX.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh` и `scripts/check-c-sdk-open.sh` проверяют
 нормализацию, смену каталога, `getcwd`, цели symlink/truncate/fsync,

@@ -24,6 +24,8 @@ static uint64_t last_token;
 static size_t last_length;
 static int64_t last_offset;
 static unsigned last_origin;
+static uint32_t last_uid;
+static uint32_t last_gid;
 
 static void fill(unsigned char *out, size_t capacity, int64_t result) {
     if (result < 0) return;
@@ -83,11 +85,18 @@ int64_t orb_fd_fsync(uint64_t token) {
 }
 int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
     if (token != 25 || out == NULL) return -ORB_FS_BAD_DESCRIPTOR;
-    *out = (struct orb_stat){.size = 4, .kind = 0, .mode = 0644};
+    *out = (struct orb_stat){.size = 4, .kind = 0, .mode = 0644,
+                              .uid = 12, .gid = 34};
     return 0;
 }
 int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
     return token == 25 && mode == 0600 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
+    if (token != 25) return -ORB_FS_BAD_DESCRIPTOR;
+    last_uid = owner;
+    last_gid = group;
+    return 0;
 }
 
 int main(void) {
@@ -150,8 +159,13 @@ int main(void) {
     assert(orb_test_ftruncate(25, -1) == -1 && error_slot == EINVAL);
     struct stat info;
     assert(orb_test_fstat(25, &info) == 0 && S_ISREG(info.st_mode)
-           && info.st_size == 4 && (info.st_mode & 0777) == 0644);
+           && info.st_size == 4 && (info.st_mode & 0777) == 0644
+           && info.st_uid == 12 && info.st_gid == 34);
     assert(orb_test_fchmod(25, 0600) == 0);
+    assert(orb_test_fchown(25, 56, 78) == 0
+           && last_uid == 56 && last_gid == 78);
+    error_slot = 0;
+    assert(orb_test_fchown(26, 1, 2) == -1 && error_slot == EBADF);
     error_slot = 0;
     assert(orb_test_fstat(26, &info) == -1 && error_slot == EBADF);
 

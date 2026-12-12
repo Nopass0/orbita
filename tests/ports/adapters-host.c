@@ -31,7 +31,7 @@ void *reallocarray(void *ptr, size_t n, size_t size) {
     return realloc(ptr, n * size);
 }
 
-static struct orb_stat metadata = { 9, 0, 0644 };
+static struct orb_stat metadata = { 9, 0, 0644, 42, 7 };
 int64_t orb_std_stat(const void *p, size_t len, struct orb_stat *out) {
     assert(p && len == 1);
     *out = metadata;
@@ -49,6 +49,11 @@ int64_t orb_std_rename(const void *p, size_t n, const void *q, size_t m) {
     assert(p && n == 1 && q && m == 2);
     return -ORB_FS_BUSY;
 }
+int64_t orb_std_link(const void *old_path, size_t old_len,
+                     const void *new_path, size_t new_len) {
+    (void)old_path; (void)old_len; (void)new_path; (void)new_len;
+    return 0;
+}
 int64_t orb_std_symlink(const void *target, size_t target_len,
                         const void *link, size_t link_len) {
     assert(target && target_len == 1 && link && link_len == 2);
@@ -65,7 +70,7 @@ int64_t orb_std_truncate(const void *p, size_t n, uint64_t size) {
 }
 int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
     if (token == 0 || out == NULL) return -ORB_FS_BAD_DESCRIPTOR;
-    *out = (struct orb_stat){9, 0, 0644};
+    *out = (struct orb_stat){9, 0, 0644, 42, 7};
     return 0;
 }
 int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
@@ -82,7 +87,8 @@ int main(void) {
     assert(setenv("", "val", 0) == -1 && errno == EINVAL);
     assert(unsetenv("K=") == -1 && errno == EINVAL);
     struct stat st;
-    assert(!stat("a", &st) && S_ISREG(st.st_mode) && st.st_size == 9);
+    assert(!stat("a", &st) && S_ISREG(st.st_mode) && st.st_size == 9
+           && st.st_uid == 42 && st.st_gid == 7);
     metadata.kind = 1;
     assert(!stat("b", &st) && S_ISDIR(st.st_mode));
     metadata.size = UINT64_MAX;

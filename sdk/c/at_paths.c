@@ -2,6 +2,8 @@
  * so AT_FDCWD is the only supported base; other values fail with EBADF. */
 #include "fcntl.h"
 #include "errno.h"
+#include "orbita.h"
+#include "path_internal.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -98,15 +100,30 @@ int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 
 int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags)
 {
-    (void)owner;
-    (void)group;
-    if (require_cwd(dirfd) != 0) return -1;
-    if (path == NULL || (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
+    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
         errno = EINVAL;
         return -1;
     }
-    /* OrbitaFS stores no ownership; report the unsupported operation
-     * instead of pretending to change an owner. */
-    errno = ENOTSUP;
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (path[0] == '\0') {
+        if ((flags & AT_EMPTY_PATH) == 0) {
+            errno = ENOENT;
+            return -1;
+        }
+        return fchown(dirfd, owner, group);
+    }
+    if (require_cwd(dirfd) != 0) return -1;
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    const int64_t result = orb_std_chown(absolute, strlen(absolute), owner, group);
+    if (result == 0) return 0;
+    errno = orb_path_errno(result);
     return -1;
 }
