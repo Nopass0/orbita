@@ -58,6 +58,9 @@ int64_t orb_std_fd_append(const void *path, size_t length) {
 int64_t orb_fd_open_write(const char *path, size_t length) {
     (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
 }
+int64_t orb_fd_open_rw(const char *path, size_t length) {
+    (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
+}
 int orb_fd_close(uint64_t token) { last_closed = token; return 0; }
 void orb_posix_forget(uint64_t token);
 int close(int descriptor) {
@@ -66,7 +69,7 @@ int close(int descriptor) {
     return result;
 }
 int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
-    if (token < 21 || token > 25 || token == last_closed)
+    if (token < 21 || token > 26 || token == last_closed)
         return -ORB_FS_BAD_DESCRIPTOR;
     *out = (struct orb_stat){.size = 3, .kind = 0, .mode = 0644};
     return 0;
@@ -97,10 +100,13 @@ int main(void) {
     assert(open("/write", O_WRONLY | O_APPEND | O_CREAT) == 23);
     assert(open("/write", O_WRONLY) == 24);
     assert(openat(AT_FDCWD, "/read", O_RDONLY) == 25);
+    const int rw_fd = open("/read", O_RDWR);
+    assert(rw_fd == 26 && (fcntl(rw_fd, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert(close(rw_fd) == 0);
     error_slot = 0;
     assert(openat(4, "/read", O_RDONLY) == -1 && error_slot == EBADF);
     error_slot = 0;
-    assert(open("/read", O_RDWR) == -1 && error_slot == ENOTSUP);
+    assert(open("/read", O_RDWR | O_TRUNC) == -1 && error_slot == ENOTSUP);
     error_slot = 0;
     assert(open("/read", O_WRONLY | O_CREAT | O_EXCL) == -1 && error_slot == EEXIST);
     error_slot = 0;

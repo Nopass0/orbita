@@ -383,6 +383,11 @@ pub mod nr {
     /// Open an existing regular file for sequential writing at offset zero:
     /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
     pub const FS_FD_OPEN_WRITE: u64 = 87;
+    /// Create a hard link: `a1`/`a2` = existing path, `a3`/`a4` = new path.
+    pub const FS_LINK: u64 = 88;
+    /// Open an existing regular file for reading and writing at offset zero:
+    /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
+    pub const FS_FD_OPEN_RDWR: u64 = 89;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -1,7 +1,7 @@
 //! Exercise file resizing, flushing and symbolic links through upstream std.
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 unsafe extern "C" {
@@ -28,6 +28,17 @@ pub fn verify() -> io::Result<()> {
     assert!(fs::metadata(PATH)?.permissions().readonly());
     let read_only = File::open(PATH)?;
     assert!(read_only.set_len(1).is_err());
+
+    const RW_PATH: &str = "/home/upstream-std-rw.bin";
+    fs::write(RW_PATH, b"abcd")?;
+    let mut read_write = OpenOptions::new().read(true).write(true).open(RW_PATH)?;
+    read_write.seek(SeekFrom::Start(1))?;
+    read_write.write_all(b"Z")?;
+    read_write.seek(SeekFrom::Start(0))?;
+    let mut rw_bytes = [0u8; 4];
+    read_write.read_exact(&mut rw_bytes)?;
+    assert_eq!(&rw_bytes, b"aZcd");
+    fs::remove_file(RW_PATH)?;
 
     let code = unsafe {
         orb_std_symlink(PATH.as_ptr(), PATH.len(), LINK.as_ptr(), LINK.len())

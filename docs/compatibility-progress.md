@@ -84,12 +84,13 @@
 `strerror`, чтение/запись целого файла через собственный SDK, process-local
 `getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
 `truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
-`open`/`openat` (read/write/create/truncate/append), `fcntl`
-(`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`) и `poll` для файлов/stdin,
-а также `*at` с `AT_FDCWD`. Символические ссылки хранятся как спец-inode
-и разрешаются при пути; `unlink`/`rmdir` не следуют за висячей ссылкой.
-Это не Linux-таблица дескрипторов и не полный POSIX: `O_RDWR`,
-`F_DUPFD`, `poll` для сокетов, `linkat` и `fchmodat` отсутствуют.
+`open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
+`fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`) и `poll` для
+файлов/stdin, `link`/`linkat`, `fchmodat`, а также `*at` с `AT_FDCWD`.
+Символические ссылки хранятся как спец-inode и разрешаются при пути;
+`unlink`/`rmdir` не следуют за висячей ссылкой. Это не Linux-таблица
+дескрипторов и не полный POSIX: `F_DUPFD`, `poll` для сокетов и
+`fchownat` (нет модели владения) отсутствуют.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил
@@ -175,11 +176,11 @@ Freestanding C++17, шаблоны и вызовы C SDK не засчитыва
 Появился первый срез собственного freestanding STL в `sdk/cxx/include`
 (`<new>`, `<type_traits>`, `<utility>`, `<initializer_list>`, `<vector>`,
 `<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
-`<unordered_map>`, `<functional>`, `<algorithm>`). Хостовый probe и живой
-QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
-ring3`, маркер `cpp-sdk stl`. Это всё ещё не выбранная libstdc++/libc++;
-нет исключений, RTTI, потоков, локалей, `iostream`, `tuple`, `function`
-и полного набора алгоритмов, поэтому шкала остаётся **0/8**.
+`<unordered_map>`, `<tuple>`, `<functional>`, `<algorithm>`). Хостовый
+probe и живой QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3
+cpp-hello exit=27 ring3`, маркер `cpp-sdk stl`. Это всё ещё не выбранная
+libstdc++/libc++; нет исключений, RTTI, потоков, локалей, `iostream` и
+полного набора алгоритмов, поэтому шкала остаётся **0/8**.
 Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы

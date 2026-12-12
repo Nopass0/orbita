@@ -134,6 +134,25 @@ int64_t orb_stdin_pending(void) {
     return (int64_t)orb_call(86, 0, 0, 0, 0);
 }
 
+int64_t orb_fd_open_rw(const char *path, size_t path_len) {
+    if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(89, (uintptr_t)path, path_len, 0, 0);
+    if (result > 0) return result;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_std_link(const void *old_path, size_t old_len,
+                     const void *new_path, size_t new_len) {
+    if (old_path == NULL || old_len == 0 || new_path == NULL || new_len == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(88, (uintptr_t)old_path, old_len,
+                                             (uintptr_t)new_path, new_len);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
 int64_t orb_fd_read(uint64_t token, void *out, size_t capacity) {
     if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
     if ((out == NULL && capacity != 0) || capacity > 65536) return -ORB_FS_INVALID_ARGUMENT;

@@ -12,7 +12,8 @@ fi
 rename=()
 for name in getcwd chdir mkdir unlink rmdir stat chmod remove rename access \
   symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat renameat \
-  fstatat faccessat symlinkat readlinkat _exit sleep getpid isatty; do
+  fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat \
+  _exit sleep getpid isatty; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \

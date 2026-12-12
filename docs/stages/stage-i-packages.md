@@ -737,12 +737,13 @@ Unicode, выбор локали и остальные функции POSIX не
 - `sdk/cxx/include`: `<new>`, `<type_traits>`, `<utility>`,
   `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
-  `<unordered_map>`, `<functional>`, `<algorithm>`, `<cstddef>`,
-  `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
+  `<unordered_map>`, `<tuple>`, `<functional>` (включая `function`),
+  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
 - Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
-  `iostream`, `tuple`, `function`, `unordered_set`; `map` — сортированный
+  `iostream`, `unordered_set`; `function` требует копируемый callable,
+  `map` — сортированный
   вектор (итераторы инвалидируются вставкой), `unordered_map` не
   копируется, `sort` — вставками, `at` вызывает `abort`.
 - ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,
@@ -773,11 +774,13 @@ Unicode, выбор локали и остальные функции POSIX не
   передавал inode id в `inode_for_handle`, где он мог совпасть с handle id;
   добавлен `list_inode` и регрессионный host-тест.
 - C SDK: `symlink`/`readlink`, `truncate`/`ftruncate`, `fsync`/`fdatasync`,
-  `fstat`/`fchmod`, `<fcntl.h>` с `open`/`openat`, `fcntl`
-  (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), `mkdirat`/`unlinkat`/
-  `renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat` (`AT_FDCWD`;
-  иные dirfd → `EBADF`), `<poll.h>` для файлов и stdin;
-  `unlink`/`rmdir` корректно работают с висячими ссылками.
+  `fstat`/`fchmod`, `<fcntl.h>` с `open`/`openat` (включая `O_RDWR`),
+  `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), `mkdirat`/
+  `unlinkat`/`renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat`/
+  `linkat`/`fchmodat`/`fchownat` (`AT_FDCWD`; иные dirfd → `EBADF`;
+  `fchownat` → `ENOTSUP`, владения нет), `link`/`unlink`, `<poll.h>`
+  для файлов и stdin; `unlink`/`rmdir` корректно работают с висячими
+  ссылками.
 - Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
   → `FS_FD_FSYNC`, `File::metadata`/`set_permissions` →
   `FS_FD_STAT`/`FS_FD_CHMOD`, `fs::read_link` и переход по ссылке при

@@ -60,6 +60,7 @@ static int path_kind(const char *path, size_t length) {
 
 static void remember(const char *path, size_t length, int kind);
 
+static char last_path[256];
 static char link_target[128];
 static char last_link[128];
 int64_t orb_std_symlink(const void *target, size_t target_len,
@@ -81,6 +82,15 @@ int64_t orb_std_readlink(const void *path, size_t length, void *out, size_t capa
     (void)length;
     return (int64_t)needed;
 }
+int64_t orb_std_link(const void *old_path, size_t old_length,
+                     const void *new_path, size_t new_length) {
+    remember(old_path, old_length, 7);
+    assert(new_length < sizeof last_path);
+    memcpy(last_path + sizeof last_path - new_length - 1, new_path, new_length);
+    last_path[sizeof last_path - 1] = '\0';
+    return 0;
+}
+
 int64_t orb_std_truncate(const void *path, size_t length, uint64_t size) {
     remember(path, length, 5);
     assert(size == 3 || size == 1);
@@ -113,7 +123,6 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     return 0;
 }
 
-static char last_path[256];
 static int last_kind;
 
 static void remember(const char *path, size_t length, int kind) {
@@ -250,5 +259,13 @@ int main(void) {
     assert(unlink("link") == 0 && link_target[0] == '\0');
     assert(symlinkat("/home/user/file.txt", AT_FDCWD, "link") == 0);
     assert(readlinkat(AT_FDCWD, "link", target, sizeof target) == 19);
+    assert(link("file.txt", "hard") == 0 && last_kind == 7);
+    assert(linkat(AT_FDCWD, "file.txt", AT_FDCWD, "hard2", 0) == 0);
+    error_slot = 0;
+    assert(linkat(AT_FDCWD, "file.txt", AT_FDCWD, "hard3", AT_SYMLINK_FOLLOW) == -1
+           && error_slot == ENOTSUP);
+    assert(fchmodat(AT_FDCWD, "file.txt", 0600, 0) == 0);
+    error_slot = 0;
+    assert(fchownat(AT_FDCWD, "file.txt", 0, 0, 0) == -1 && error_slot == ENOTSUP);
     return 0;
 }

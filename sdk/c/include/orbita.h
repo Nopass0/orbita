@@ -62,6 +62,8 @@ int orb_fd_available(void);
 int64_t orb_fd_open_read(const char *path, size_t path_len);
 /* Open an existing regular file for sequential writing at offset zero. */
 int64_t orb_fd_open_write(const char *path, size_t path_len);
+/* Open an existing regular file for reading and writing at offset zero. */
+int64_t orb_fd_open_rw(const char *path, size_t path_len);
 
 /* Read up to capacity (at most 64 KiB) into a writable output buffer.
  * Returns a byte count, zero at EOF, or a negative orb_fs_status.
@@ -140,6 +142,8 @@ int64_t orb_std_mkdir(const void *path, size_t len);
  * pointer/length pairs; returns zero or a negative orb_fs_status. */
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len);
+int64_t orb_std_link(const void *old_path, size_t old_len,
+                     const void *new_path, size_t new_len);
 /* Symbolic links. The target need not exist. readlink writes at most
  * capacity bytes and returns the stored target length; a null buffer with
  * zero capacity only probes it. */

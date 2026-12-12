@@ -60,6 +60,19 @@ int rename(const char *from, const char *to) {
                                   absolute_to, strlen(absolute_to)));
 }
 
+int link(const char *old_path, const char *new_path) {
+    if (!old_path || !new_path) {
+        errno = EINVAL;
+        return -1;
+    }
+    char absolute_old[ORB_PATH_MAX];
+    char absolute_new[ORB_PATH_MAX];
+    if (orb_path_absolute(old_path, absolute_old, sizeof absolute_old) != 0
+        || orb_path_absolute(new_path, absolute_new, sizeof absolute_new) != 0) return -1;
+    return checked(orb_std_link(absolute_old, strlen(absolute_old),
+                                absolute_new, strlen(absolute_new)));
+}
+
 int symlink(const char *target, const char *link_path) {
     if (!target || !*target || !link_path || !*link_path) {
         errno = EINVAL;

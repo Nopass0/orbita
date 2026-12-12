@@ -12,6 +12,7 @@
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_REMOVEDIR 0x200
 #define AT_EACCESS 0x200
+#define AT_SYMLINK_FOLLOW 0x400
 #define AT_EMPTY_PATH 0x1000
 
 #define O_RDONLY 0
@@ -52,6 +53,10 @@ int fstatat(int dirfd, const char *path, struct stat *out, int flags);
 int faccessat(int dirfd, const char *path, int mode, int flags);
 int symlinkat(const char *target, int dirfd, const char *link_path);
 ssize_t readlinkat(int dirfd, const char *path, char *buffer, size_t size);
+int linkat(int olddirfd, const char *old_path,
+           int newdirfd, const char *new_path, int flags);
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags);
 
 #ifdef __cplusplus
 }

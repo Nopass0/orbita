@@ -72,3 +72,41 @@ ssize_t readlinkat(int dirfd, const char *path, char *buffer, size_t size)
     if (require_cwd(dirfd) != 0) return -1;
     return readlink(path, buffer, size);
 }
+
+int linkat(int olddirfd, const char *old_path,
+           int newdirfd, const char *new_path, int flags)
+{
+    if (require_cwd(olddirfd) != 0 || require_cwd(newdirfd) != 0) return -1;
+    if ((flags & ~AT_SYMLINK_FOLLOW) != 0
+        || (flags & AT_SYMLINK_FOLLOW) != 0) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return link(old_path, new_path);
+}
+
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+    if (require_cwd(dirfd) != 0) return -1;
+    if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0
+        || (flags & AT_SYMLINK_NOFOLLOW) != 0) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return chmod(path, mode);
+}
+
+int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags)
+{
+    (void)owner;
+    (void)group;
+    if (require_cwd(dirfd) != 0) return -1;
+    if (path == NULL || (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* OrbitaFS stores no ownership; report the unsupported operation
+     * instead of pretending to change an owner. */
+    errno = ENOTSUP;
+    return -1;
+}

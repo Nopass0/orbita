@@ -8,6 +8,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+/* open.c provides the strong implementation; a standalone unistd unit may
+ * omit it. */
+__attribute__((weak)) void orb_posix_forget(uint64_t token)
+{
+    (void)token;
+}
+
 /* Shared mapping of the finite SDK status space onto errno. */
 static int descriptor_errno(int64_t status)
 {
@@ -50,7 +57,6 @@ int close(int descriptor)
 {
     const int result = orb_fd_close((uint64_t)descriptor);
     if (result == 0) {
-        extern void orb_posix_forget(uint64_t token);
         orb_posix_forget((uint64_t)descriptor);
         return 0;
     }

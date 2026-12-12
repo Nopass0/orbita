@@ -494,6 +494,28 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Create a hard link. The source directory entry is linked without
+    /// following a final symlink; directories cannot be hard-linked.
+    pub fn create_hard_link_path(&mut self, old_path: &str, new_path: &str) -> Result<(), FsError> {
+        let (old_parent, old_name) = self.resolve_parent_path(old_path)?;
+        let inode = self.lookup_child(old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        if self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::IsDirectory);
+        }
+        let (new_parent, new_name) = self.resolve_parent_path(new_path)?;
+        if self.lookup_child(new_parent, new_name)?.is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        let parent_node = self.node_mut(new_parent)?;
+        match &mut parent_node.data {
+            MemoryNodeData::Directory(children) => {
+                children.insert(new_name.to_string(), inode);
+            }
+            _ => return Err(FsError::NotDirectory),
+        }
+        Ok(())
+    }
+
     /// Read a symbolic link without following its final component.
     pub fn read_link_path(&self, path: &str) -> Result<String, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
@@ -1107,7 +1129,9 @@ impl FilesystemVolume for MemoryVolume {
                 return Err(FsError::NotDirectory);
             }
         }
-        self.nodes.remove(&child_inode);
+        if !inode_has_other_names(self, child_inode) {
+            self.nodes.remove(&child_inode);
+        }
         Ok(())
     }
 
@@ -1158,6 +1182,13 @@ impl FilesystemVolume for MemoryVolume {
             committed_transactions: 0,
         })
     }
+}
+
+fn inode_has_other_names(volume: &MemoryVolume, inode: InodeId) -> bool {
+    volume.nodes.values().any(|node| match &node.data {
+        MemoryNodeData::Directory(children) => children.values().any(|child| *child == inode),
+        MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => false,
+    })
 }
 
 fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {

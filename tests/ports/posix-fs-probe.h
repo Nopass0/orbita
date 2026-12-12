@@ -12,26 +12,26 @@
  * guest. Returns zero or a group number. */
 static int posix_fs_probe(void) {
     static const char target[] = "/home/posix-target.bin";
-    static const char link[] = "/home/posix-link";
+    static const char symlink_path[] = "/home/posix-link";
     static const char payload[] = "abcdef";
     if (orb_fs_write(target, sizeof target - 1, payload, sizeof payload - 1) != ORB_FS_OK)
         return 1;
-    unlink(link);
-    if (symlink("posix-target.bin", link) != 0) return 2;
+    unlink(symlink_path);
+    if (symlink("posix-target.bin", symlink_path) != 0) return 2;
     char readback[64];
-    ssize_t length = readlink(link, readback, sizeof readback);
+    ssize_t length = readlink(symlink_path, readback, sizeof readback);
     if (length != 16 || memcmp(readback, "posix-target.bin", 16) != 0) return 3;
     if (readlink(target, readback, sizeof readback) != -1 || errno != EINVAL) return 4;
 
-    if (truncate(link, 3) != 0) return 5;
+    if (truncate(symlink_path, 3) != 0) return 5;
     FILE *file = fopen(target, "rb");
     if (!file) return 6;
     char bytes[8] = {0};
     size_t got = fread(bytes, 1, sizeof bytes, file);
     fclose(file);
     if (got != 3 || memcmp(bytes, "abc", 3) != 0) return 7;
-    if (truncate(link, 5) != 0) return 8;
-    file = fopen(link, "rb");
+    if (truncate(symlink_path, 5) != 0) return 8;
+    file = fopen(symlink_path, "rb");
     if (!file) return 9;
     memset(bytes, 0xff, sizeof bytes);
     got = fread(bytes, 1, sizeof bytes, file);
@@ -63,10 +63,10 @@ static int posix_fs_probe(void) {
     if (mkdirat(AT_FDCWD, "/home/posix-at-dir", 0700) != 0) return 21;
     if (unlinkat(AT_FDCWD, "/home/posix-at-dir", AT_REMOVEDIR) != 0) return 22;
     if (renameat(AT_FDCWD, target, AT_FDCWD, "/home/posix-renamed.bin") != 0) return 23;
-    unlink(link);
-    if (symlinkat("posix-renamed.bin", AT_FDCWD, link) != 0) return 24;
-    if (readlinkat(AT_FDCWD, link, readback, sizeof readback) != 17) return 25;
-    if (unlink(link) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+    unlink(symlink_path);
+    if (symlinkat("posix-renamed.bin", AT_FDCWD, symlink_path) != 0) return 24;
+    if (readlinkat(AT_FDCWD, symlink_path, readback, sizeof readback) != 17) return 25;
+    if (unlink(symlink_path) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
 
     static const char opened_path[] = "/home/posix-open.bin";
     int descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -85,6 +85,46 @@ static int posix_fs_probe(void) {
     if (read(descriptor, first, sizeof first) != 2 || memcmp(first, "xy", 2) != 0)
         return 30;
     if (close(descriptor) != 0 || unlink(opened_path) != 0) return 30;
+
+    descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || write(descriptor, "AB", 2) != 2) return 31;
+    if (close(descriptor) != 0) return 31;
+    descriptor = open(opened_path, O_RDWR);
+    if (descriptor <= 0) return 31;
+    if (write(descriptor, "CD", 2) != 2 || lseek(descriptor, 0, SEEK_SET) != 0) return 31;
+    char both[2] = {0};
+    if (read(descriptor, both, 2) != 2 || memcmp(both, "CD", 2) != 0) return 31;
+    if (close(descriptor) != 0) return 31;
+
+    static const char hard_source[] = "/home/posix-hard-src";
+    static const char hard_target[] = "/home/posix-hard-dst";
+    descriptor = open(hard_source, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || write(descriptor, "Q", 1) != 1 || close(descriptor) != 0)
+        return 32;
+    unlink(hard_target);
+    if (link(hard_source, hard_target) != 0) return 32;
+    descriptor = open(hard_target, O_WRONLY);
+    if (descriptor <= 0 || write(descriptor, "R", 1) != 1 || close(descriptor) != 0)
+        return 32;
+    descriptor = open(hard_source, O_RDONLY);
+    char linked = 0;
+    if (descriptor <= 0 || read(descriptor, &linked, 1) != 1 || linked != 'R')
+        return 32;
+    close(descriptor);
+    if (unlink(hard_source) != 0) return 32;
+    descriptor = open(hard_target, O_RDONLY);
+    if (descriptor <= 0 || close(descriptor) != 0) return 32;
+    if (unlink(hard_target) != 0) return 32;
+
+    unlink(opened_path);
+    if (linkat(AT_FDCWD, opened_path, AT_FDCWD, "/home/posix-linkat", 0) != -1
+        || errno != ENOENT) return 36;
+    descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || close(descriptor) != 0) return 37;
+    if (linkat(AT_FDCWD, opened_path, AT_FDCWD, "/home/posix-linkat", 0) != 0) return 38;
+    if (unlink(opened_path) != 0 || unlink("/home/posix-linkat") != 0) return 39;
+    if (fchmodat(AT_FDCWD, "/home", 0755, 0) != 0) return 40;
+    if (fchownat(AT_FDCWD, "/home", 0, 0, 0) != -1 || errno != ENOTSUP) return 41;
     return 0;
 }
 #endif

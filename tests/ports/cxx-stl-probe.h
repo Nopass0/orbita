@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -145,6 +147,28 @@ static int cxx_stl_probe(void) {
     owner.reset();
     second.reset();
     if (!observer.expired() || observer.lock()) return 33;
+
+    std::tuple<int, std::string> tuple = std::make_tuple(7, std::string("tuple"));
+    if (std::get<0>(tuple) != 7 || std::get<1>(tuple) != "tuple") return 34;
+    if (std::tuple_size<decltype(tuple)>::value != 2) return 34;
+    if (!std::is_same<std::tuple_element<1, decltype(tuple)>::type, std::string>::value)
+        return 34;
+    int tied_number = 1;
+    std::string tied_text = "a";
+    auto tied = std::tie(tied_number, tied_text);
+    if (&std::get<0>(tied) != &tied_number || &std::get<1>(tied) != &tied_text)
+        return 34;
+
+    std::function<int(int)> transform = [](int value) { return value * 3; };
+    if (!transform || transform(4) != 12) return 35;
+    std::function<int(int)> function_copied(transform);
+    if (function_copied(2) != 6) return 35;
+    std::function<int(int)> function_moved(std::move(function_copied));
+    if (function_copied || !function_moved || function_moved(3) != 9) return 35;
+    transform = nullptr;
+    if (transform) return 35;
+    transform = function_moved;
+    if (!transform || transform(5) != 15) return 35;
     return 0;
 }
 

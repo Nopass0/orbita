@@ -1,8 +1,11 @@
 #ifndef ORBITA_CXX_FUNCTIONAL
 #define ORBITA_CXX_FUNCTIONAL
 
+#include <new>
 #include <stddef.h>
 #include <stdint.h>
+#include <type_traits>
+#include <utility>
 
 namespace std {
 
@@ -34,6 +37,82 @@ struct not_equal_to {
     constexpr bool operator()(const Type &left, const Type &right) const {
         return left != right;
     }
+};
+
+template <class Signature>
+class function;
+
+template <class Result, class... Arguments>
+class function<Result(Arguments...)> {
+    struct callable {
+        virtual ~callable() {}
+        virtual Result invoke(Arguments...arguments) = 0;
+        virtual callable *clone() const = 0;
+    };
+    template <class Type>
+    struct model : callable {
+        Type value;
+        explicit model(const Type &source) : value(source) {}
+        explicit model(Type &&source) : value(move(source)) {}
+        Result invoke(Arguments...arguments) override {
+            return value(forward<Arguments>(arguments)...);
+        }
+        callable *clone() const override { return new model(value); }
+    };
+
+public:
+    function() noexcept : target_(nullptr) {}
+    function(decltype(nullptr)) noexcept : target_(nullptr) {}
+    template <class Type,
+              typename enable_if<!is_same<typename remove_cv<typename remove_reference<Type>::type>::type,
+                                          function>::value, int>::type = 0>
+    function(Type &&value)
+        : target_(new model<typename remove_cv<typename remove_reference<Type>::type>::type>(
+              forward<Type>(value))) {}
+    function(const function &other) : target_(other.target_ ? other.target_->clone() : nullptr) {}
+    function(function &&other) noexcept : target_(other.target_) { other.target_ = nullptr; }
+    ~function() { delete target_; }
+
+    function &operator=(decltype(nullptr)) noexcept {
+        delete target_;
+        target_ = nullptr;
+        return *this;
+    }
+    function &operator=(const function &other) {
+        if (this != &other) {
+            callable *replacement = other.target_ ? other.target_->clone() : nullptr;
+            delete target_;
+            target_ = replacement;
+        }
+        return *this;
+    }
+    function &operator=(function &&other) noexcept {
+        if (this != &other) {
+            delete target_;
+            target_ = other.target_;
+            other.target_ = nullptr;
+        }
+        return *this;
+    }
+    template <class Type>
+    function &operator=(Type &&value) {
+        function replacement(forward<Type>(value));
+        swap(replacement);
+        return *this;
+    }
+
+    explicit operator bool() const noexcept { return target_ != nullptr; }
+    Result operator()(Arguments...arguments) const {
+        return target_->invoke(forward<Arguments>(arguments)...);
+    }
+    void swap(function &other) noexcept {
+        callable *temporary = target_;
+        target_ = other.target_;
+        other.target_ = temporary;
+    }
+
+private:
+    callable *target_;
 };
 
 template <class Type>

@@ -46,7 +46,8 @@ int chdir(const char *path);
 /* Remove a regular file or an empty directory. */
 int unlink(const char *path);
 int rmdir(const char *path);
-/* Symbolic links, file resizing and flushing. */
+/* Hard and symbolic links, file resizing and flushing. */
+int link(const char *old_path, const char *new_path);
 int symlink(const char *target, const char *link_path);
 ssize_t readlink(const char *path, char *buffer, size_t size);
 int truncate(const char *path, off_t size);

@@ -11,6 +11,7 @@ enum Access {
     Read,
     Write,
     Append,
+    ReadWrite,
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +84,15 @@ impl ProcessFiles {
         let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
         let slot = self.free_slot()?;
         Ok(self.install(slot, inode, Access::Write))
+    }
+
+    /// Open an existing regular file for reading and writing at offset zero.
+    pub fn open_readwrite(
+        &mut self, volume: &MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
+        let slot = self.free_slot()?;
+        Ok(self.install(slot, inode, Access::ReadWrite))
     }
 
     /// Open an existing regular file for writing at its current end.
@@ -182,7 +192,9 @@ impl ProcessFiles {
     pub fn read<'a>(
         &mut self, volume: &'a MemoryVolume, token: u64, capacity: usize,
     ) -> Result<&'a [u8], ReadDescriptorError> {
-        let entry = self.entries.iter_mut().flatten().find(|entry| entry.token == token && entry.access == Access::Read)
+        let entry = self.entries.iter_mut().flatten()
+            .find(|entry| entry.token == token
+                && matches!(entry.access, Access::Read | Access::ReadWrite))
             .ok_or(ReadDescriptorError::BadDescriptor)?;
         let bytes = volume.regular_file_range(entry.inode, entry.offset, capacity)
             .map_err(ReadDescriptorError::Filesystem)?;
@@ -195,7 +207,9 @@ impl ProcessFiles {
     /// Reposition a live read descriptor relative to start, cursor or EOF.
     /// Invalid offsets preserve its previous position.
     pub fn seek(&mut self, volume: &MemoryVolume, token: u64, delta: i64, origin: u64) -> Result<u64, ReadDescriptorError> {
-        let entry = self.entries.iter_mut().flatten().find(|entry| entry.token == token && entry.access == Access::Read)
+        let entry = self.entries.iter_mut().flatten()
+            .find(|entry| entry.token == token
+                && matches!(entry.access, Access::Read | Access::ReadWrite))
             .ok_or(ReadDescriptorError::BadDescriptor)?;
         let invalid = ReadDescriptorError::Filesystem(FsError::InvalidPath);
         let base = match origin {

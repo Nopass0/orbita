@@ -57,7 +57,7 @@ int open(const char *path, int flags, ...)
         errno = EINVAL;
         return -1;
     }
-    if (mode == O_RDWR || (flags & O_DIRECTORY) != 0) {
+    if ((flags & O_DIRECTORY) != 0) {
         errno = ENOTSUP;
         return -1;
     }
@@ -87,6 +87,12 @@ int open(const char *path, int flags, ...)
             return -1;
         }
         token = orb_fd_open_read(absolute, length);
+    } else if (mode == O_RDWR) {
+        if ((flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0) {
+            errno = ENOTSUP;
+            return -1;
+        }
+        token = orb_fd_open_rw(absolute, length);
     } else if ((flags & O_TRUNC) != 0) {
         token = orb_std_fd_create(absolute, length);
     } else if ((flags & O_APPEND) != 0) {
