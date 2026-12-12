@@ -33,6 +33,9 @@ int orb_posix_socket_close_fd(int descriptor) {
     return -ORB_FS_BAD_DESCRIPTOR;
 }
 void thrd_yield(void) {}
+uint64_t orb_socket_deadline(int fd, int sending) {
+    (void)fd; (void)sending; return 0;
+}
 int64_t orb_posix_tcp_prepare(int fd, int dontwait) {
     (void)fd; (void)dontwait;
     return 0;

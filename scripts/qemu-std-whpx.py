@@ -39,7 +39,7 @@ def verify_mixed(text):
     checks = runpy.run_path(str(HERE / "check-c-port-smoke.py"))
     for suite in ("GUEST_MARKERS", "CPP_MARKERS"):
         checks["check_serial"](text, checks[suite])
-    if text.count("posix sockets: blocking read, EAGAIN and MSG_WAITALL passed") != 2:
+    if text.count("posix sockets: blocking read, EAGAIN, MSG_OOB and MSG_WAITALL+PEEK passed") != 2:
         raise ValueError("expected both C and C++ ring-3 socket probes")
 
 

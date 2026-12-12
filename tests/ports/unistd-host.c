@@ -95,6 +95,9 @@ void thrd_yield(void) {
     socket_poll_bits = 3;
     socket_read_result = 1;
 }
+uint64_t orb_socket_deadline(int fd, int sending) {
+    (void)fd; (void)sending; return 0;
+}
 int64_t orb_posix_tcp_prepare(int fd, int dontwait) {
     (void)fd; (void)dontwait;
     return 0;

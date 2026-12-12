@@ -13,6 +13,7 @@ extern "C" {
 #define EAGAIN 11
 #define EWOULDBLOCK EAGAIN
 #define ENOTCONN 107
+#define ETIMEDOUT 110
 #define EMSGSIZE 90
 #define ENOTSOCK 88
 #define EDESTADDRREQ 89

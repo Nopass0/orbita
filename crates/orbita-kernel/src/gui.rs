@@ -613,6 +613,7 @@ fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bo
         *dhcp_logged = true;
         println!("Orbita OS: dhcp bound ok (gui)");
     }
+    net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
     while let Some(frame) = net.take_tx_frame() {
         nic.send(&frame);

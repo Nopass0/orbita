@@ -92,14 +92,16 @@
 с `AT_FDCWD`. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
 `select`, `close`, `read` и `write` работают с ними как с
 POSIX-дескрипторами (TCP — короткие чтения/записи до 512 байт, UDP —
-до 1472 байт и `EAGAIN` при пустой очереди). Есть POSIX-фасад
+до 1472 байт и `EAGAIN` при пустой очереди в неблокирующем режиме). Есть POSIX-фасад
 `socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in`,
 `inet_addr` и `sendto`/`recvfrom`/`send`/`recv` (UDP-адреса
 конвертируются туда и обратно, `MSG_PEEK` поддержан); он привязывает
-kernel endpoint к логическому fd. `setsockopt`/`getsockopt` понимают
-`SO_REUSEADDR` (хранится в логическом слоте) и `SO_ERROR` (0).
-`backlog` игнорируется, `accept` неблокирующий, `MSG_OOB`/`MSG_WAITALL`
-пока отсутствуют. Символические ссылки хранятся как
+kernel endpoint к логическому fd. По умолчанию `accept` ждёт соединения.
+Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
+`POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
+keepalive и [другие параметры сокетов](ports-c.md). `SO_REUSEADDR`
+хранится в логическом слоте. Ядро игнорирует `backlog`. Ожидание
+использует опрос, стек работает с IPv4. Символические ссылки хранятся как
 спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
 висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
 принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для

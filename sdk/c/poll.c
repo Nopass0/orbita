@@ -34,13 +34,14 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
                 if (kind == 1) {
                     const int64_t readiness = orb_socket_poll(token);
                     if (readiness < 0) {
-                        entry->revents = POLLNVAL;
+                        entry->revents = readiness == -ORB_SOCKET_TIMEOUT ? POLLERR : POLLNVAL;
                     } else {
                         short bits = 0;
                         if ((readiness & 1) != 0)
                             bits = (short)(bits | (entry->events & (POLLIN | POLLRDNORM)));
                         if ((readiness & 2) != 0)
                             bits = (short)(bits | (entry->events & (POLLOUT | POLLWRNORM)));
+                        if (readiness & 8) bits |= entry->events & POLLPRI;
                         if ((readiness & 4) != 0) bits = (short)(bits | POLLHUP);
                         entry->revents = bits;
                     }

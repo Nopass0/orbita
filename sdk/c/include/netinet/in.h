@@ -26,6 +26,7 @@ struct sockaddr_in {
 #define INADDR_BROADCAST ((in_addr_t)0xffffffffu)
 
 #define IPPROTO_IP 0
+#define IP_TTL 2
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 

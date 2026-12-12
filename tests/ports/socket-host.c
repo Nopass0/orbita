@@ -5,9 +5,11 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include "orbita.h"
 
@@ -53,6 +55,14 @@ int64_t orb_socket_connect(uint32_t address, uint16_t port) {
     last_connect_address = address;
     last_connect_port = port;
     return 0x40000001;
+}
+int64_t orb_socket_connect_ttl(uint32_t address, uint16_t port, uint32_t ttl) {
+    assert(ttl <= 255);
+    return orb_socket_connect(address, port);
+}
+int64_t orb_socket_ttl(uint64_t token, uint32_t ttl) {
+    assert(token && ttl <= 255);
+    return ttl ? 0 : 64;
 }
 int64_t orb_socket_accept(uint64_t listener) {
     if (accept_pending) return 0;
@@ -126,9 +136,27 @@ int64_t orb_socket_poll(uint64_t token) {
     (void)token;
     return socket_poll_bits;
 }
+uint64_t orb_std_millis(void) { static uint64_t ticks; return ++ticks; }
+static uint32_t read_mode;
+int64_t orb_socket_send_urgent(uint64_t token, const void *data, size_t length) {
+    assert(token && length == 1 && *(const char *)data == '!');
+    return 1;
+}
+int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, uint32_t count) {
+    assert(token && idle <= 32767 && interval && count);
+    return 0;
+}
+int64_t orb_socket_sndbuf(uint64_t token, uint32_t size) {
+    assert(token && size && size <= 65535);
+    return 0;
+}
+int64_t orb_socket_set_inline(uint64_t token, uint32_t enabled) {
+    assert(token && enabled <= 1);
+    return 0;
+}
 int64_t orb_socket_read(uint64_t token, void *data, size_t length,
                         uint32_t peek) {
-    (void)token; (void)data; (void)length; (void)peek;
+    (void)token; (void)data; (void)length; read_mode = peek;
     return socket_read_result;
 }
 int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
@@ -209,12 +237,20 @@ int main(void)
     assert(peer_length == sizeof peer);
     assert(getpeername(accepted, (struct sockaddr *)&peer, &peer_length) == 0);
     assert(ntohs(peer.sin_port) == 12345);
+    int excessive = 128;
+    assert(setsockopt(accepted, IPPROTO_TCP, TCP_KEEPCNT, &excessive, sizeof excessive) == -1);
+    assert(error_slot == EINVAL);
     socket_send_result = 1;
     assert(send(client, "x", 1, 0) == 1);
     socket_read_result = 1;
     char tcp_byte = 0;
     assert(recv(accepted, &tcp_byte, 1, MSG_PEEK) == 1);
+    assert(send(client, "!", 1, MSG_OOB) == 1);
+    assert(recv(accepted, &tcp_byte, 1, MSG_OOB | MSG_PEEK) == 1 && read_mode == 4);
+    assert(recv(accepted, &tcp_byte, 1, MSG_OOB) == 1 && read_mode == 3);
     char whole[3];
+    assert(recv(accepted, whole, 3, MSG_PEEK | MSG_WAITALL) == 1 && read_mode == 2);
+    assert(recv(accepted, whole, 3, MSG_PEEK | MSG_WAITALL | MSG_DONTWAIT) == 1 && read_mode == 5);
     assert(recv(accepted, whole, sizeof whole, MSG_WAITALL) == 3);
     socket_poll_bits = 0;
     socket_read_result = -ORB_FS_BUSY;
@@ -223,6 +259,16 @@ int main(void)
     socket_read_result = 0;
     assert(recv(accepted, whole, 3, MSG_WAITALL) == 0);
 
+    struct timeval duration = {0, 1};
+    assert(setsockopt(accepted, SOL_SOCKET, SO_RCVTIMEO, &duration, sizeof duration) == 0);
+    socklen_t duration_size = sizeof duration;
+    assert(getsockopt(accepted, SOL_SOCKET, SO_RCVTIMEO, &duration, &duration_size) == 0
+           && duration.tv_usec == 1000);
+    duration.tv_usec = 1000000;
+    assert(setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &duration, sizeof duration) == -1);
+    socket_read_result = -ORB_FS_BUSY;
+    assert(recv(accepted, whole, 3, 0) == -1 && error_slot == EAGAIN);
+    socket_read_result = 0;
     assert(shutdown(client, SHUT_WR) == 0 && last_shutdown_directions == 2);
     assert(orb_posix_socket_close_fd(accepted) == 0
            && last_closed_token == 0x40000002);

@@ -70,6 +70,8 @@ pub enum AbiStatus {
     DescriptorLimit = 7,
     /// The resource is held by another owner (advisory locks).
     Busy = 8,
+    /// The TCP retry budget was exhausted.
+    TimedOut = 10,
 }
 
 /// The Orbita application ABI table.
@@ -263,11 +265,12 @@ pub mod nr {
     pub const NET_INTERFACES: u64 = 10;
     /// Terminate the application: `a1` = exit code. Does not return.
     pub const EXIT: u64 = 11;
-    /// TCP connect: `a1` = IPv4 (big-endian u32), `a2` = port.
+    /// TCP connect: a1 IPv4 (big-endian u32), a2 port, a3 TTL (zero selects 64).
     /// `ret` = socket id, or negative status.
     pub const SOCKET_CONNECT: u64 = 20;
     /// Send on a socket: `a1` = id, `a2` = data ptr, `a3` = len (≤512).
     /// `ret` = accepted byte count, zero on queue failure or a negative status.
+    /// a4 = 1 marks the final transmitted byte urgent.
     pub const SOCKET_SEND: u64 = 21;
     /// Receive from a socket (snapshot): `a1` = id, `a2` = buf, `a3` = cap.
     /// `ret` = length (0 = nothing yet), negative when closed.
@@ -349,7 +352,8 @@ pub mod nr {
     pub const STDERR_WRITE: u64 = 73;
     /// TCP half-close. a1 = endpoint, a2 = read (1), write (2), both (3).
     pub const SOCKET_SHUTDOWN: u64 = 74;
-    /// TCP read (a4 = 0) or peek (1) into a2/a3. For nonempty buffers,
+    /// TCP read into a2/a3. a4 = 0 normal, 1 peek, 2 wait-all snapshot,
+    /// 3 urgent, 4 urgent peek, 5 immediate snapshot. For nonempty buffers,
     /// zero means EOF and -Busy means there is no data yet.
     pub const SOCKET_READ: u64 = 75;
     /// Local TCP IPv4 address and port in the same format as SOCKET_PEER.
@@ -403,12 +407,18 @@ pub mod nr {
     /// `a2` = uid, `a3` = gid, `a4` zero. Returns zero or a negated status.
     pub const FS_FD_CHOWN: u64 = 92;
     /// Readiness of a TCP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
-    /// Returns bit 0 readable, bit 1 writable, bit 2 hangup, or a negated
+    /// Returns bit 0 readable, bit 1 writable, bit 2 hangup, bit 3 urgent, or a negated
     /// status for an unknown or fully closed endpoint.
     pub const SOCKET_TCP_POLL: u64 = 93;
     /// Readiness of a UDP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
     /// Returns the same readiness bits or a negated status.
     pub const SOCKET_UDP_POLL: u64 = 94;
+    /// TCP urgent inline delivery: a1 endpoint, a2 0/1, a3/a4 zero.
+    pub const SOCKET_TCP_INLINE: u64 = 95;
+    /// TCP unacknowledged byte limit, a1 endpoint and a2 in 1..=65535.
+    pub const SOCKET_TCP_SNDBUF: u64 = 96;
+    /// a1 TCP endpoint, a2 idle seconds (0 disables), a3 interval seconds, a4 count.
+    pub const SOCKET_TCP_KEEPALIVE: u64 = 97;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

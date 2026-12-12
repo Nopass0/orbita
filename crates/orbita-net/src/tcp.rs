@@ -15,6 +15,8 @@ pub struct TcpSegment<'a> {
     pub flags: TcpFlags,
     pub window: u16,
     pub checksum: u16,
+    /// Offset of the byte after urgent data, meaningful only with URG set.
+    pub urgent_pointer: u16,
     pub payload: &'a [u8],
 }
 
@@ -82,6 +84,7 @@ impl<'a> TcpSegment<'a> {
             flags: TcpFlags(data[13]),
             window: u16::from_be_bytes([data[14], data[15]]),
             checksum: u16::from_be_bytes([data[16], data[17]]),
+            urgent_pointer: u16::from_be_bytes([data[18], data[19]]),
             payload: &data[data_offset..],
         };
         if tcp_checksum(source, destination, data) != 0 {
@@ -116,7 +119,9 @@ impl<'a> TcpSegment<'a> {
         out[13] = flags.0;
         out[14..16].copy_from_slice(&window.to_be_bytes());
         out[16..18].copy_from_slice(&0u16.to_be_bytes()); // checksum
-        out[18..20].copy_from_slice(&0u16.to_be_bytes()); // urgent pointer
+        // send(MSG_OOB) marks the final byte of this payload.
+        let urgent = if flags.has(TcpFlags::URG) { u16::try_from(payload.len()).ok()? } else { 0 };
+        out[18..20].copy_from_slice(&urgent.to_be_bytes());
         out[HEADER_LEN..total].copy_from_slice(payload);
         let checksum = tcp_checksum(source, destination, &out[..total]);
         out[16..18].copy_from_slice(&checksum.to_be_bytes());

@@ -30,7 +30,8 @@ enum orb_fs_status {
     ORB_FS_INVALID_ARGUMENT = 5,
     ORB_FS_BAD_DESCRIPTOR = 6,
     ORB_FS_DESCRIPTOR_LIMIT = 7,
-    ORB_FS_BUSY = 8
+    ORB_FS_BUSY = 8,
+    ORB_SOCKET_TIMEOUT = 10
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -191,7 +192,7 @@ int orb_posix_socket_close_fd(int fd);
 /* Nonzero when fcntl(F_SETFL) marked this descriptor O_NONBLOCK. */
 int orb_posix_nonblocking(uint64_t token);
 /* Readiness bits for a socket descriptor: 1 readable, 2 writable,
- * 4 hangup; negative for an unknown or closed socket. */
+ * 4 hangup, 8 urgent; negative for an unknown or closed socket. */
 int64_t orb_socket_poll(uint64_t token);
 /* Close a socket descriptor, returning zero or a negative orb_fs_status. */
 int orb_socket_close_fd(uint64_t token);
@@ -205,7 +206,18 @@ int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
 int64_t orb_socket_close(uint64_t token);
 /* Shut down read (1), write (2) or both directions (3). */
 int64_t orb_socket_shutdown(uint64_t token, uint32_t directions);
-/* Nonempty buffer: 0 EOF, -ORB_FS_BUSY pending, positive count on success. */
+/* Set TTL before the TCP handshake or access TTL on an existing endpoint. */
+int64_t orb_socket_connect_ttl(uint32_t address, uint16_t port, uint32_t ttl);
+int64_t orb_socket_ttl(uint64_t token, uint32_t ttl);
+/* Set idle seconds (0 disables), probe interval in seconds and probe count. */
+int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, uint32_t count);
+/* Bound TCP bytes awaiting acknowledgment. */
+int64_t orb_socket_sndbuf(uint64_t token, uint32_t length);
+/* Mark the final byte as urgent. */
+int64_t orb_socket_send_urgent(uint64_t token, const void *data, size_t length);
+int64_t orb_socket_set_inline(uint64_t token, uint32_t enabled);
+/* Nonempty buffer: 0 EOF, -ORB_FS_BUSY pending, positive count on success.
+ * Modes 0 consume, 1 peek, 2 peek-all, 3/4 urgent consume/peek, 5 snapshot. */
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek);
 /* Six bytes: local IPv4 address followed by the big-endian port. */
 int64_t orb_socket_local(uint64_t token, void *address, size_t capacity);

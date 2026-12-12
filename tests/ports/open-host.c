@@ -168,6 +168,16 @@ int main(void) {
     socket_readiness = 3;
     struct pollfd socket_ready = {.fd = (int)0x40000005u, .events = POLLIN};
     assert(poll(&socket_ready, 1, 0) == 1 && socket_ready.revents == POLLIN);
+    socket_readiness = 8;
+    socket_ready.events = POLLPRI;
+    assert(poll(&socket_ready, 1, 0) == 1 && socket_ready.revents == POLLPRI);
+    fd_set exceptional;
+    FD_ZERO(&exceptional);
+    FD_SET(socket_ready.fd, &exceptional);
+    struct timeval immediate = {0, 0};
+    assert(select(socket_ready.fd + 1, NULL, NULL, &exceptional, &immediate) == 1);
+    assert(FD_ISSET(socket_ready.fd, &exceptional));
+    socket_ready.events = POLLIN;
     socket_readiness = 5;
     socket_ready.revents = 0;
     assert(poll(&socket_ready, 1, 0) == 1

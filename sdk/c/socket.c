@@ -5,14 +5,21 @@
  * fd for the accepted child. poll/select/read/write/close resolve logical
  * fds through orb_socket_fd_info. */
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <string.h>
 #include "orbita.h"
 #include "socket_wait.h"
 
+struct keepalive_settings {
+    int enabled, idle, interval, count;
+};
+
 struct posix_socket {
+    struct keepalive_settings keep;
     int used;
     int type;
     int bound;
@@ -22,7 +29,11 @@ struct posix_socket {
     int peer_set;
     uint32_t peer_address;
     uint16_t peer_port;
+    int sndbuf;
+    int ttl;
     int reuseaddr;
+    int oobinline;
+    uint64_t timeout_ms[2];
     int listening;
     int connecting;
 };
@@ -38,6 +49,7 @@ static int status_errno(int64_t status)
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
+        case -ORB_SOCKET_TIMEOUT: return ETIMEDOUT;
         case -ORB_FS_BUSY: return EAGAIN;
         default: return EIO;
     }
@@ -49,6 +61,43 @@ static int logical_slot(int descriptor)
         || descriptor >= (int)(ORB_POSIX_SOCKET_FD_BASE + ORB_POSIX_SOCKET_SLOTS))
         return -1;
     return descriptor - (int)ORB_POSIX_SOCKET_FD_BASE;
+}
+
+uint64_t orb_socket_deadline(int fd, int sending)
+{
+    const int slot = logical_slot(fd);
+    if (slot < 0) return 0;
+    const uint64_t ms = sockets[slot].timeout_ms[sending != 0];
+    if (!ms) return 0;
+    const uint64_t now = orb_std_millis();
+    return ms > UINT64_MAX - now ? UINT64_MAX : now + ms;
+}
+
+static int timeout_option(int fd, int name, const void *input, void *output, socklen_t *size)
+{
+    const int slot = logical_slot(fd);
+    if (slot < 0 || !sockets[slot].used) { errno = EBADF; return -1; }
+    if ((!input && !output) || !size || *size < sizeof(struct timeval)) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t *ms = &sockets[slot].timeout_ms[name == SO_SNDTIMEO];
+    struct timeval tv;
+    if (input) {
+        memcpy(&tv, input, sizeof tv);
+        if (tv.tv_sec < 0 || (uint64_t)tv.tv_sec > (UINT64_MAX - 1000) / 1000
+            || tv.tv_usec < 0 || tv.tv_usec >= 1000000) {
+            errno = EINVAL;
+            return -1;
+        }
+        *ms = (uint64_t)tv.tv_sec * 1000 + (tv.tv_usec + 999) / 1000;
+    } else {
+        tv.tv_sec = *ms / 1000;
+        tv.tv_usec = (*ms % 1000) * 1000;
+        memcpy(output, &tv, sizeof tv);
+        *size = sizeof tv;
+    }
+    return 0;
 }
 
 static int fd_for_slot(int slot)
@@ -151,11 +200,80 @@ int socket(int domain, int type, int protocol)
             memset(&sockets[slot], 0, sizeof sockets[slot]);
             sockets[slot].used = 1;
             sockets[slot].type = type;
+            sockets[slot].keep = (struct keepalive_settings){0, 7200, 75, 9};
             return fd_for_slot(slot);
         }
     }
     errno = EMFILE;
     return -1;
+}
+
+static int apply_keepalive(uint64_t token, const struct keepalive_settings *k)
+{
+    if (orb_socket_keepalive(token, k->enabled ? k->idle : 0, k->interval, k->count) < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+static int keepalive_option(int fd, int name, const void *input, void *output, socklen_t *size)
+{
+    const int slot = logical_slot(fd);
+    if (slot < 0 || !sockets[slot].used) { errno = EBADF; return -1; }
+    if (sockets[slot].type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+    if ((!input && !output) || !size || *size < sizeof(int)) { errno = EINVAL; return -1; }
+    struct keepalive_settings k = sockets[slot].keep;
+    int *setting;
+    switch (name) {
+        case SO_KEEPALIVE: setting = &k.enabled; break;
+        case TCP_KEEPIDLE: setting = &k.idle; break;
+        case TCP_KEEPINTVL: setting = &k.interval; break;
+        case TCP_KEEPCNT: setting = &k.count; break;
+        default: errno = ENOPROTOOPT; return -1;
+    }
+    if (input) {
+        memcpy(setting, input, sizeof *setting);
+        if (name == SO_KEEPALIVE) k.enabled = k.enabled != 0;
+        else if (*setting < 1 || *setting > (name == TCP_KEEPCNT ? 127 : 32767)) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (sockets[slot].token && apply_keepalive(sockets[slot].token, &k)) return -1;
+        sockets[slot].keep = k;
+    } else {
+        memcpy(output, setting, sizeof *setting);
+        *size = sizeof *setting;
+    }
+    return 0;
+}
+
+static int attach_endpoint(int slot, uint64_t token)
+{
+    if (sockets[slot].keep.enabled && apply_keepalive(token, &sockets[slot].keep)) {
+        (void)orb_socket_close_fd(token);
+        return -1;
+    }
+    if (sockets[slot].sndbuf && orb_socket_sndbuf(token, sockets[slot].sndbuf) < 0) {
+        (void)orb_socket_close_fd(token);
+        errno = EINVAL;
+        return -1;
+    }
+    if (sockets[slot].ttl && orb_socket_ttl(token, sockets[slot].ttl) < 0) {
+        (void)orb_socket_close_fd(token);
+        errno = EINVAL;
+        return -1;
+    }
+    if (sockets[slot].oobinline) {
+        int64_t status = orb_socket_set_inline(token, 1);
+        if (status < 0) {
+            (void)orb_socket_close_fd(token);
+            errno = status_errno(status);
+            return -1;
+        }
+    }
+    sockets[slot].token = token;
+    return 0;
 }
 
 int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
@@ -179,7 +297,7 @@ int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
             errno = status_errno(token);
             return -1;
         }
-        sockets[slot].token = (uint64_t)token;
+        if (attach_endpoint(slot, (uint64_t)token) != 0) return -1;
     }
     sockets[slot].bound = 1;
     sockets[slot].address = address;
@@ -210,7 +328,7 @@ int listen(int sockfd, int backlog)
         errno = status_errno(token);
         return -1;
     }
-    sockets[slot].token = (uint64_t)token;
+    if (attach_endpoint(slot, (uint64_t)token) != 0) return -1;
     sockets[slot].listening = 1;
     return 0;
 }
@@ -223,9 +341,9 @@ int64_t orb_posix_tcp_prepare(int fd, int dontwait)
     if (s->listening) return -ORB_FS_NOT_FOUND;
     if (!s->connecting) return 0;
     const int64_t ready = orb_socket_poll(s->token);
-    if (ready < 0) return -ORB_FS_NOT_FOUND;
+    if (ready < 0) return ready;
     if (!(ready & 2)) {
-        const int64_t status = socket_wait(fd, s->token, 2, dontwait);
+        const int64_t status = socket_wait(fd, s->token, 2, dontwait, orb_socket_deadline(fd, 1));
         if (status < 0) return status;
     }
     s->connecting = 0;
@@ -258,12 +376,12 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
             errno = EISCONN;
             return -1;
         }
-        const int64_t token = orb_socket_connect(address, port);
+        const int64_t token = orb_socket_connect_ttl(address, port, sockets[slot].ttl);
         if (token <= 0) {
             errno = status_errno(token);
             return -1;
         }
-        sockets[slot].token = (uint64_t)token;
+        if (attach_endpoint(slot, (uint64_t)token) != 0) return -1;
     } else {
         if (sockets[slot].token == 0) {
             const uint16_t local_port = ephemeral_port();
@@ -278,7 +396,7 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
                 errno = status_errno(token);
                 return -1;
             }
-            sockets[slot].token = (uint64_t)token;
+            if (attach_endpoint(slot, (uint64_t)token) != 0) return -1;
             sockets[slot].bound = 1;
             sockets[slot].port = local_port;
         }
@@ -303,7 +421,7 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
             (void)orb_socket_close_fd(token);
             sockets[slot].token = 0;
             sockets[slot].peer_set = 0;
-            errno = ECONNREFUSED;
+            errno = status == -ORB_SOCKET_TIMEOUT ? ETIMEDOUT : ECONNREFUSED;
             return -1;
         }
     }
@@ -319,9 +437,10 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
         return -1;
     }
     const uint64_t listener = sockets[slot].token;
+    const uint64_t deadline = orb_socket_deadline(sockfd, 0);
     int64_t child;
     while ((child = orb_socket_accept(listener)) == 0) {
-        child = socket_wait(sockfd, listener, 1, 0);
+        child = socket_wait(sockfd, listener, 1, 0, deadline);
         if (child < 0) break;
     }
     if (child < 0) {
@@ -343,6 +462,11 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
     memset(&sockets[child_slot], 0, sizeof sockets[child_slot]);
     sockets[child_slot].used = 1;
     sockets[child_slot].type = SOCK_STREAM;
+    sockets[child_slot].keep = sockets[slot].keep;
+    for (int i = 0; i < 2; ++i)
+        sockets[child_slot].timeout_ms[i] = sockets[slot].timeout_ms[i];
+    sockets[child_slot].sndbuf = sockets[slot].sndbuf;
+    sockets[child_slot].oobinline = sockets[slot].oobinline;
     sockets[child_slot].token = (uint64_t)child;
 
     unsigned char raw[6];
@@ -458,7 +582,26 @@ int shutdown(int sockfd, int how)
 int setsockopt(int sockfd, int level, int optname, const void *optval,
                socklen_t optlen)
 {
-    if (level != SOL_SOCKET || optname != SO_REUSEADDR) {
+    if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
+        || (level == IPPROTO_TCP && optname >= TCP_KEEPIDLE && optname <= TCP_KEEPCNT))
+        return keepalive_option(sockfd, optname, optval, NULL, &optlen);
+    if (level == IPPROTO_IP && optname == IP_TTL) {
+        const int slot = logical_slot(sockfd);
+        if (slot < 0 || !sockets[slot].used) { errno = EBADF; return -1; }
+        if (!optval || optlen < sizeof(int)) { errno = EINVAL; return -1; }
+        int ttl;
+        memcpy(&ttl, optval, sizeof ttl);
+        if (ttl < 1 || ttl > 255) { errno = EINVAL; return -1; }
+        if (sockets[slot].token && orb_socket_ttl(sockets[slot].token, ttl) < 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        sockets[slot].ttl = ttl;
+        return 0;
+    }
+    if (level == SOL_SOCKET && (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO))
+        return timeout_option(sockfd, optname, optval, NULL, &optlen);
+    if (level != SOL_SOCKET || (optname != SO_REUSEADDR && optname != SO_SNDBUF && optname != SO_OOBINLINE)) {
         errno = ENOPROTOOPT;
         return -1;
     }
@@ -466,14 +609,30 @@ int setsockopt(int sockfd, int level, int optname, const void *optval,
         errno = EINVAL;
         return -1;
     }
-    const int value = *(const int *)optval;
+    int value;
+    memcpy(&value, optval, sizeof value);
     const int slot = logical_slot(sockfd);
     if (slot >= 0) {
         if (!sockets[slot].used) {
             errno = EBADF;
             return -1;
         }
-        sockets[slot].reuseaddr = value != 0;
+        if (optname == SO_SNDBUF) {
+            if (sockets[slot].type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+            if (value <= 0 || value > 65535) { errno = EINVAL; return -1; }
+            if (sockets[slot].token && orb_socket_sndbuf(sockets[slot].token, value) < 0) {
+                errno = EINVAL;
+                return -1;
+            }
+            sockets[slot].sndbuf = value;
+        } else if (optname == SO_OOBINLINE) {
+            if (sockets[slot].type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+            if (sockets[slot].token) {
+                int64_t status = orb_socket_set_inline(sockets[slot].token, value != 0);
+                if (status < 0) { errno = status_errno(status); return -1; }
+            }
+            sockets[slot].oobinline = value != 0;
+        } else sockets[slot].reuseaddr = value != 0;
         return 0;
     }
     uint64_t token = 0;
@@ -487,16 +646,33 @@ int setsockopt(int sockfd, int level, int optname, const void *optval,
         errno = EBADF;
         return -1;
     }
-    /* Direct encoded tokens have no logical table slot; accept the option
-     * as a no-op instead of pretending to store it. */
-    return 0;
+    errno = ENOPROTOOPT;
+    return -1;
 }
 
 int getsockopt(int sockfd, int level, int optname, void *optval,
                socklen_t *optlen)
 {
+    if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
+        || (level == IPPROTO_TCP && optname >= TCP_KEEPIDLE && optname <= TCP_KEEPCNT))
+        return keepalive_option(sockfd, optname, NULL, optval, optlen);
+    if (level == IPPROTO_IP && optname == IP_TTL) {
+        const int slot = logical_slot(sockfd);
+        if (slot < 0 || !sockets[slot].used) { errno = EBADF; return -1; }
+        if (!optval || !optlen || *optlen < sizeof(int)) { errno = EINVAL; return -1; }
+        int ttl = sockets[slot].token ? (int)orb_socket_ttl(sockets[slot].token, 0)
+                                      : (sockets[slot].ttl ? sockets[slot].ttl : 64);
+        if (ttl <= 0) { errno = EINVAL; return -1; }
+        memcpy(optval, &ttl, sizeof ttl);
+        *optlen = sizeof ttl;
+        return 0;
+    }
+    if (level == SOL_SOCKET && (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO))
+        return timeout_option(sockfd, optname, NULL, optval, optlen);
     if (level != SOL_SOCKET
-        || (optname != SO_REUSEADDR && optname != SO_ERROR)) {
+        || (optname != SO_REUSEADDR && optname != SO_ERROR
+            && optname != SO_SNDBUF && optname != SO_TYPE && optname != SO_ACCEPTCONN
+            && optname != SO_DOMAIN && optname != SO_PROTOCOL && optname != SO_OOBINLINE)) {
         errno = ENOPROTOOPT;
         return -1;
     }
@@ -511,6 +687,18 @@ int getsockopt(int sockfd, int level, int optname, void *optval,
             errno = EBADF;
             return -1;
         }
+        if (optname == SO_SNDBUF) {
+            if (sockets[slot].type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+            value = sockets[slot].sndbuf ? sockets[slot].sndbuf : 65535;
+        }
+        if (optname == SO_TYPE) value = sockets[slot].type;
+        if (optname == SO_DOMAIN) value = AF_INET;
+        if (optname == SO_ACCEPTCONN) value = sockets[slot].listening;
+        if (optname == SO_PROTOCOL) value = sockets[slot].type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
+        if (optname == SO_OOBINLINE) {
+            if (sockets[slot].type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+            value = sockets[slot].oobinline;
+        }
         if (optname == SO_REUSEADDR) value = sockets[slot].reuseaddr;
         if (optname == SO_ERROR && sockets[slot].connecting) {
             const int64_t ready = orb_socket_poll(sockets[slot].token);
@@ -519,7 +707,7 @@ int getsockopt(int sockfd, int level, int optname, void *optval,
                 sockets[slot].peer_set = 0;
                 (void)orb_socket_close_fd(sockets[slot].token);
                 sockets[slot].token = 0;
-                value = ECONNREFUSED;
+                value = ready == -ORB_SOCKET_TIMEOUT ? ETIMEDOUT : ECONNREFUSED;
             } else if (ready & 2) {
                 sockets[slot].connecting = 0;
             }
@@ -536,8 +724,12 @@ int getsockopt(int sockfd, int level, int optname, void *optval,
             errno = EBADF;
             return -1;
         }
+        if (optname == SO_TYPE) value = udp ? SOCK_DGRAM : SOCK_STREAM;
+        else if (optname == SO_DOMAIN) value = AF_INET;
+        else if (optname == SO_PROTOCOL) value = udp ? IPPROTO_UDP : IPPROTO_TCP;
+        else if (optname != SO_ERROR) { errno = ENOPROTOOPT; return -1; }
     }
-    *(int *)optval = value;
+    memcpy(optval, &value, sizeof value);
     *optlen = sizeof(int);
     return 0;
 }
@@ -559,7 +751,7 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
         errno = EINVAL;
         return -1;
     }
-    if ((flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
+    if ((flags & ~(MSG_OOB | MSG_DONTWAIT | MSG_NOSIGNAL)) != 0) {
         errno = EINVAL;
         return -1;
     }
@@ -574,6 +766,7 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
         errno = kind == 2 ? ENOTCONN : EBADF;
         return -1;
     }
+    if (udp && (flags & MSG_OOB)) { errno = ENOTSUP; return -1; }
     if (udp) {
         if (len > 1472) {
             errno = EMSGSIZE;
@@ -600,7 +793,17 @@ ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
         return -1;
     }
     if (len == 0) return 0;
-    const int64_t result = socket_tcp_write(sockfd, token, buf, len, flags & MSG_DONTWAIT);
+    int64_t result;
+    if (flags & MSG_OOB) {
+        if (len > 512) { errno = EMSGSIZE; return -1; }
+        result = orb_posix_tcp_prepare(sockfd, flags & MSG_DONTWAIT);
+        const uint64_t deadline = orb_socket_deadline(sockfd, 1);
+        while (!result) {
+            result = orb_socket_send_urgent(token, buf, len);
+            if (result != -ORB_FS_BUSY) break;
+            result = socket_wait(sockfd, token, 2, flags & MSG_DONTWAIT, deadline);
+        }
+    } else result = socket_tcp_write(sockfd, token, buf, len, flags & MSG_DONTWAIT);
     if (result > 0) return (ssize_t)result;
     if (result == 0) {
         errno = EIO;
@@ -626,10 +829,11 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         errno = EINVAL;
         return -1;
     }
-    if ((flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | MSG_WAITALL)) != 0) {
+    if ((flags & ~(MSG_OOB | MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL | MSG_WAITALL)) != 0) {
         errno = EINVAL;
         return -1;
     }
+    const uint64_t deadline = orb_socket_deadline(sockfd, 0);
     const int peek = (flags & MSG_PEEK) != 0;
     uint64_t token = 0;
     int udp = 0;
@@ -642,6 +846,7 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         errno = kind == 2 ? ENOTCONN : EBADF;
         return -1;
     }
+    if (udp && (flags & MSG_OOB)) { errno = ENOTSUP; return -1; }
     if (udp) {
         unsigned char raw[6];
         int64_t result;
@@ -649,7 +854,7 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
             result = peek ? orb_socket_udp_peek(token, buf, len, raw)
                           : orb_socket_udp_recv(token, buf, len, raw);
             if (result != -1) break;
-            result = socket_wait(sockfd, token, 1, flags & MSG_DONTWAIT);
+            result = socket_wait(sockfd, token, 1, flags & MSG_DONTWAIT, deadline);
             if (result != 0) break;
         }
         if (result < 0) {
@@ -665,22 +870,21 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
         }
         return (ssize_t)result;
     }
-    if (peek && (flags & MSG_WAITALL)) {
-        /* Repeated peeks would duplicate the same prefix. */
-        errno = ENOTSUP;
-        return -1;
-    }
+    int mode = peek;
+    if (flags & MSG_OOB) mode = peek ? 4 : 3;
+    else if (peek && (flags & MSG_WAITALL))
+        mode = ((flags & MSG_DONTWAIT) || orb_posix_nonblocking(sockfd)) ? 5 : 2;
     size_t total = 0;
     while (total < len) {
         const int64_t n = socket_tcp_read(sockfd, token, (unsigned char *)buf + total,
-                                          len - total, peek, flags & MSG_DONTWAIT);
+                                          len - total, mode, flags & MSG_DONTWAIT, deadline);
         if (n < 0 && total == 0) {
             errno = status_errno(n);
             return -1;
         }
         if (n <= 0) break;
         total += (size_t)n;
-        if (!(flags & MSG_WAITALL)) break;
+        if (mode || !(flags & MSG_WAITALL)) break;
     }
     if (src_addr != NULL) {
         unsigned char raw[6];

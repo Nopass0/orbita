@@ -34,6 +34,7 @@ static int descriptor_errno(int64_t status)
 static int socket_errno(int64_t status)
 {
     switch (status) {
+        case -ORB_SOCKET_TIMEOUT: return ETIMEDOUT;
         case -ORB_FS_BUSY: return EAGAIN;
         case -ORB_FS_NOT_FOUND: return ENOTCONN;
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
@@ -56,15 +57,16 @@ ssize_t read(int descriptor, void *buffer, size_t count)
     if (socket_kind == 1) {
         if (count == 0) return 0;
         int64_t result;
+        const uint64_t deadline = orb_socket_deadline(descriptor, 0);
         if (udp) {
             for (;;) {
                 result = orb_socket_udp_recv(token, buffer, count, NULL);
                 if (result != -1) break;
-                result = socket_wait(descriptor, token, 1, 0);
+                result = socket_wait(descriptor, token, 1, 0, deadline);
                 if (result != 0) break;
             }
         } else {
-            result = socket_tcp_read(descriptor, token, buffer, count, 0, 0);
+            result = socket_tcp_read(descriptor, token, buffer, count, 0, 0, deadline);
         }
         if (result >= 0) return (ssize_t)result;
         errno = socket_errno(result);

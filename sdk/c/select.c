@@ -21,10 +21,12 @@ static int descriptor_ready(int descriptor, int write_side, int *valid)
     const int kind = orb_socket_fd_info((uint64_t)descriptor, &token, &udp);
     if (kind == 1) {
         const int64_t readiness = orb_socket_poll(token);
+        if (readiness == -ORB_SOCKET_TIMEOUT) return write_side != 2;
         if (readiness < 0) {
             *valid = 0;
             return 0;
         }
+        if (write_side == 2) return (readiness & 8) != 0;
         return write_side ? (readiness & 2) != 0 : (readiness & 1) != 0;
     }
     if (kind == 2) return 0;
@@ -37,7 +39,7 @@ static int descriptor_ready(int descriptor, int write_side, int *valid)
         *valid = 0;
         return 0;
     }
-    return 1;
+    return write_side != 2;
 }
 
 int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
@@ -97,7 +99,10 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
         if (exceptfds != NULL) {
             for (int i = 0; i < exceptfds->count; ++i) {
                 int entry_valid = 1;
-                (void)descriptor_ready(exceptfds->fds[i], 0, &entry_valid);
+                if (descriptor_ready(exceptfds->fds[i], 2, &entry_valid)) {
+                    FD_SET(exceptfds->fds[i], &ready_except);
+                    ++ready;
+                }
                 if (!entry_valid) valid = 0;
             }
         }

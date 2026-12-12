@@ -768,6 +768,7 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
         poll(stack);
     }
     stack.tcp_pump();
+    stack.tcp_tick(abi_time_ms());
     let service = TCP_SERVICE.load(Ordering::Relaxed);
     if !service.is_null() {
         let service: fn(&mut orbita_net::NetworkStack) =
@@ -862,7 +863,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
     let signed_result = signed_fs_count
-        || matches!(nr, op::SOCKET_SEND | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
+        || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
@@ -1534,7 +1535,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (req.a1 >> 8) as u8,
                 req.a1 as u8,
             ]);
-            match stack.tcp_connect(ip, req.a2 as u16) {
+            stack.tcp_tick(abi_time_ms());
+            let ttl = match req.a3 {
+                0 => 64,
+                1..=255 => req.a3 as u8,
+                _ => return (-(AbiStatus::InvalidArgument as i64)) as u64,
+            };
+            match stack.tcp_connect_ttl(ip, req.a2 as u16, ttl) {
                 // Complete the handshake synchronously where possible
                 // (loopback resolves in one round).
                 Some(id) => {
@@ -1560,18 +1567,58 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             tcp_progress(stack);
             if ok { 0 } else { count_error(AbiStatus::BadDescriptor) }
         }
+        op::SOCKET_TCP_KEEPALIVE => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 32767 || !(1..=32767).contains(&req.a3) || !(1..=127).contains(&req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            stack.tcp_tick(abi_time_ms());
+            if stack.tcp_keepalive(req.a1 as usize, req.a2 as u32, req.a3 as u32, req.a4 as u8) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_TCP_SNDBUF => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 != 0 || req.a4 != 0 || !(1..=65535).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if stack.tcp_set_send_limit(req.a1 as usize, req.a2 as usize) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_TCP_INLINE => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 1 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if stack.tcp_inline(req.a1 as usize, req.a2 != 0) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
         op::SOCKET_READ => {
             let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
             let id = req.a1 as usize;
-            let cap = req.a3.min(512);
-            if req.a4 > 1 || (cap != 0 && !user_range_ok(req.a2, cap)) {
+            let cap = match req.a4 {
+                0 | 1 => req.a3.min(512),
+                2 | 5 => req.a3,
+                3 | 4 => req.a3.min(1),
+                _ => return count_error(AbiStatus::InvalidArgument),
+            };
+            if cap != 0 && !user_range_ok(req.a2, cap) {
                 return count_error(AbiStatus::InvalidArgument);
             }
             if cap == 0 { return 0; }
             tcp_progress(stack);
             // SAFETY: the checked nonempty destination belongs to this caller.
             let buf = unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, cap as usize) };
-            let count = if req.a4 == 1 { stack.tcp_peek(id, buf) } else { stack.tcp_read(id, buf) };
+            if stack.tcp_timed_out(id) { return (-(AbiStatus::TimedOut as i64)) as u64; }
+            if req.a4 == 3 || req.a4 == 4 {
+                return match stack.tcp_urgent(id, req.a4 == 4) {
+                    Some(byte) => { buf[0] = byte; 1 }
+                    None => count_error(AbiStatus::InvalidArgument),
+                };
+            }
+            if req.a4 == 2 && stack.tcp_peek_ready(id, buf.len()) == Some(false) {
+                return count_error(AbiStatus::Busy);
+            }
+            let count = if req.a4 != 0 { stack.tcp_peek(id, buf) } else { stack.tcp_read(id, buf) };
             if count != 0 { return count as u64; }
             match stack.tcp_eof(id) {
                 Some(true) => 0,
@@ -1583,16 +1630,22 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else {
                 return count_error(AbiStatus::Unsupported);
             };
+            tcp_progress(stack);
+            if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
             if !stack.tcp_state(req.a1 as usize).can_send_data() {
                 return count_error(AbiStatus::BadDescriptor);
             }
-            let (ptr, len) = (req.a2, req.a3.min(512) as usize);
+            let space = stack.tcp_send_space(req.a1 as usize);
+            if req.a3 == 0 { return 0; }
+            if space == 0 { return count_error(AbiStatus::Busy); }
+            let (ptr, len) = (req.a2, (req.a3.min(512) as usize).min(space));
             if !user_range_ok(ptr, len as u64) {
                 return count_error(AbiStatus::InvalidArgument);
             }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-            let sent = stack.tcp_send(req.a1 as usize, data);
+            if req.a4 > 1 { return count_error(AbiStatus::InvalidArgument); }
+            let sent = stack.tcp_send_flags(req.a1 as usize, data, req.a4 == 1 && req.a3 == len as u64);
             tcp_progress(stack);
             if sent { len as u64 } else { 0 }
         }
@@ -1655,6 +1708,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             tcp_progress(stack);
             let ready = if nr == op::SOCKET_TCP_POLL {
+                if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
                 stack.tcp_readiness(req.a1 as usize)
             } else {
                 stack.udp_readiness(req.a1 as usize)

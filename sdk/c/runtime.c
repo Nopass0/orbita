@@ -435,7 +435,18 @@ int orb_socket_close_fd(uint64_t token) {
 }
 
 int64_t orb_socket_connect(uint32_t address, uint16_t port) {
-    const int64_t id = (int64_t)orb_call(20, address, port, 0, 0);
+    return orb_socket_connect_ttl(address, port, 0);
+}
+
+int64_t orb_socket_ttl(uint64_t token, uint32_t ttl) {
+    uint64_t id;
+    int udp = (token & ORB_SOCKET_FD_UDP) != 0;
+    if (socket_decode(token, udp, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(udp ? (ttl ? 63 : 64) : (ttl ? 61 : 62), id, ttl, 0, 0);
+}
+
+int64_t orb_socket_connect_ttl(uint32_t address, uint16_t port, uint32_t ttl) {
+    const int64_t id = (int64_t)orb_call(20, address, port, ttl, 0);
     return id >= 0 ? socket_encode((uint64_t)id, 0) : id;
 }
 
@@ -460,9 +471,34 @@ int64_t orb_socket_shutdown(uint64_t token, uint32_t directions) {
     return (int64_t)orb_call(74, id, directions, 0, 0);
 }
 
+int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, uint32_t count) {
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(97, id, idle, interval, count);
+}
+
+int64_t orb_socket_sndbuf(uint64_t token, uint32_t length) {
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(96, id, length, 0, 0);
+}
+
+int64_t orb_socket_send_urgent(uint64_t token, const void *data, size_t length) {
+    uint64_t id;
+    if (!data || !length || length > 512) return -ORB_FS_INVALID_ARGUMENT;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(21, id, (uintptr_t)data, length, 1);
+}
+
+int64_t orb_socket_set_inline(uint64_t token, uint32_t enabled) {
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(95, id, enabled, 0, 0);
+}
+
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
     uint64_t id;
-    if ((!data && length) || peek > 1) return -ORB_FS_INVALID_ARGUMENT;
+    if ((!data && length) || peek > 5) return -ORB_FS_INVALID_ARGUMENT;
     if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
     return (int64_t)orb_call(75, id, (uintptr_t)data, length, peek);
 }

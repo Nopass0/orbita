@@ -6,6 +6,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -248,6 +249,8 @@ static int posix_fs_probe(void) {
     /* POSIX socket facade: socket/bind/connect/listen/accept + sockaddr_in. */
     int posix_listener = socket(AF_INET, SOCK_STREAM, 0);
     if (posix_listener < 0) return 59;
+    int hop_limit = 17;
+    if (setsockopt(posix_listener, IPPROTO_IP, IP_TTL, &hop_limit, sizeof hop_limit)) return 86;
     int reuse_address = 1;
     if (setsockopt(posix_listener, SOL_SOCKET, SO_REUSEADDR, &reuse_address,
                    sizeof reuse_address) != 0) return 59;
@@ -301,6 +304,18 @@ static int posix_fs_probe(void) {
         }
     }
     if (posix_child < 0) return 61;
+    socklen_t option_size = sizeof(int);
+    int option_value = 0;
+    if (getsockopt(posix_child, IPPROTO_IP, IP_TTL, &option_value, &option_size)
+        || option_value != 17
+        || getsockopt(posix_listener, SOL_SOCKET, SO_ACCEPTCONN, &option_value, &option_size)
+        || option_value != 1
+        || getsockopt(posix_child, SOL_SOCKET, SO_TYPE, &option_value, &option_size)
+        || option_value != SOCK_STREAM
+        || getsockopt(posix_child, SOL_SOCKET, SO_DOMAIN, &option_value, &option_size)
+        || option_value != AF_INET
+        || getsockopt(posix_child, SOL_SOCKET, SO_PROTOCOL, &option_value, &option_size)
+        || option_value != IPPROTO_TCP) return 87;
     int old_flags = fcntl(posix_child, F_GETFL);
     if (old_flags != O_RDWR || fcntl(posix_child, F_SETFL, old_flags | O_NONBLOCK) != 0)
         return 75;
@@ -313,6 +328,55 @@ static int posix_fs_probe(void) {
     if (read(posix_child, NULL, 0) != 0) return 75;
     if (recv(posix_child, &posix_byte, 1, MSG_DONTWAIT) != -1 || errno != EAGAIN)
         return 76;
+    char snapshot[514], original[514];
+    int probe_setting = 1;
+    if (setsockopt(posix_client, IPPROTO_TCP, TCP_KEEPIDLE, &probe_setting, sizeof(int))
+        || setsockopt(posix_client, IPPROTO_TCP, TCP_KEEPINTVL, &probe_setting, sizeof(int))
+        || setsockopt(posix_client, IPPROTO_TCP, TCP_KEEPCNT, &probe_setting, sizeof(int))
+        || setsockopt(posix_client, SOL_SOCKET, SO_KEEPALIVE, &probe_setting, sizeof(int))
+        || getsockopt(posix_client, SOL_SOCKET, SO_KEEPALIVE, &option_value, &option_size)
+        || option_value != 1) return 90;
+    /* Cross two probe deadlines without introducing application data. */
+    struct pollfd idle_stream = { posix_client, POLLIN, 0 };
+    if (poll(&idle_stream, 1, 2100) != 0) return 91;
+    int send_limit = 2;
+    if (setsockopt(posix_client, SOL_SOCKET, SO_SNDBUF, &send_limit, sizeof send_limit)
+        || send(posix_client, "buf", 3, 0) != 2
+        || recv(posix_child, snapshot, 2, MSG_WAITALL) != 2 || memcmp(snapshot, "bu", 2)) return 88;
+    send_limit = 65535;
+    if (setsockopt(posix_client, SOL_SOCKET, SO_SNDBUF, &send_limit, sizeof send_limit)) return 89;
+    memset(original, 'x', sizeof original);
+    original[512] = 'y';
+    original[513] = 'z';
+    if (send(posix_client, original, 512, 0) != 512
+        || recv(posix_child, snapshot, 514, MSG_WAITALL | MSG_PEEK | MSG_DONTWAIT) != 512
+        || send(posix_client, original + 512, 2, 0) != 2
+        || recv(posix_child, snapshot, 514, MSG_WAITALL | MSG_PEEK) != 514
+        || memcmp(snapshot, original, 514) != 0
+        || recv(posix_child, snapshot, 514, MSG_WAITALL) != 514
+        || memcmp(snapshot, original, 514) != 0) return 79;
+    struct pollfd priority = { posix_child, POLLPRI, 0 };
+    if (send(posix_client, "ab!", 3, MSG_OOB) != 3
+        || poll(&priority, 1, 0) != 1 || priority.revents != POLLPRI
+        || recv(posix_child, snapshot, 3, MSG_OOB | MSG_PEEK) != 1 || snapshot[0] != '!'
+        || recv(posix_child, snapshot, 3, MSG_OOB) != 1 || snapshot[0] != '!'
+        || poll(&priority, 1, 0) != 0
+        || recv(posix_child, snapshot, 3, 0) != 2 || memcmp(snapshot, "ab", 2)) return 80;
+    if (send(posix_client, ".", 1, 0) != 1
+        || recv(posix_child, snapshot, 1, 0) != 1 || snapshot[0] != '.') return 81;
+    int inline_mode = 1;
+    if (setsockopt(posix_child, SOL_SOCKET, SO_OOBINLINE, &inline_mode, sizeof inline_mode)
+        || send(posix_client, "?", 1, MSG_OOB) != 1
+        || recv(posix_child, snapshot, 1, MSG_OOB) != -1 || errno != EINVAL
+        || recv(posix_child, snapshot, 1, 0) != 1 || snapshot[0] != '?') return 82;
+    struct timeval timeout_recv = { 0, 2000 };
+    if (setsockopt(posix_child, SOL_SOCKET, SO_RCVTIMEO, &timeout_recv, sizeof timeout_recv)
+        || recv(posix_child, snapshot, 1, 0) != -1 || errno != EAGAIN
+        || send(posix_client, "s", 1, 0) != 1
+        || recv(posix_child, snapshot, 2, MSG_PEEK | MSG_WAITALL) != 1 || snapshot[0] != 's'
+        || recv(posix_child, snapshot, 2, MSG_WAITALL) != 1 || snapshot[0] != 's') return 84;
+    timeout_recv.tv_usec = 0;
+    if (setsockopt(posix_child, SOL_SOCKET, SO_RCVTIMEO, &timeout_recv, sizeof timeout_recv)) return 85;
     thrd_t writer;
     if (thrd_create(&writer, posix_delayed_write, &posix_client) != thrd_success)
         return 62;
@@ -324,6 +388,8 @@ static int posix_fs_probe(void) {
     if (send(posix_client, "T", 1, 0) != 1) return 76;
     if (shutdown(posix_client, SHUT_WR) != 0) return 65;
     char tail[4];
+    if (recv(posix_child, tail, sizeof tail, MSG_WAITALL | MSG_PEEK) != 3
+        || memcmp(tail, "RST", 3) != 0) return 83;
     if (recv(posix_child, tail, sizeof tail, MSG_WAITALL) != 3
         || memcmp(tail, "RST", 3) != 0) return 77;
     if (fcntl(posix_listener, F_SETFL, O_NONBLOCK) != 0) return 78;
@@ -392,7 +458,7 @@ static int posix_fs_probe(void) {
     if (!posix_udp_ready) return 68;
     if (recv(posix_udp, &udp_byte, 1, 0) != 1 || udp_byte != 'R') return 68;
     if (close(posix_udp) != 0) return 69;
-    static const char marker[] = "posix sockets: blocking read, EAGAIN and MSG_WAITALL passed";
+    static const char marker[] = "posix sockets: blocking read, EAGAIN, MSG_OOB and MSG_WAITALL+PEEK passed";
     if (orb_stdout_ascii(marker, sizeof marker - 1) != 0) return 79;
     return 0;
 }
