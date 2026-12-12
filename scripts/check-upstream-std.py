@@ -30,6 +30,7 @@ def verify(log):
         "upstream std: argv and environment from PROCESS_START passed",
         "upstream std: console input",
         "upstream std: TcpStream connect, write, read and shutdown passed",
+        "upstream std: TCP half-close, cloned endpoints and EOF passed",
         "upstream std: TcpListener bind, accept and loopback exchange passed",
         "upstream std: UdpSocket bind, send_to, recv_from and connect passed",
         "upstream std: socket timeouts, nonblocking and peek passed",

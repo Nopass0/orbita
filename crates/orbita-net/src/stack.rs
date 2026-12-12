@@ -108,6 +108,8 @@ pub struct UdpEndpoint {
     pub local_ip: Ipv4Address,
     pub local_port: u16,
     pub rx: Vec<UdpReceived>,
+    /// When connected, accept datagrams from this source only.
+    pub peer: Option<(Ipv4Address, u16)>,
     pub open: bool,
     pub ttl: u8,
     /// Multicast groups joined through the socket ABI.
@@ -347,6 +349,9 @@ impl NetworkStack {
                         if !endpoint.open || endpoint.local_port != datagram.destination_port {
                             continue;
                         }
+                        if endpoint.peer.is_some_and(|peer| peer != (header.source, datagram.source_port)) {
+                            continue;
+                        }
                         let direct = endpoint.local_ip == header.destination
                             || header.destination.is_broadcast();
                         let group = header.destination.is_multicast()
@@ -579,6 +584,7 @@ impl NetworkStack {
                 remote_port: segment.source_port,
                 cb: crate::tcp_state::TcpControlBlock::listen(),
                 rx: Vec::new(),
+                read_shutdown: false,
                 parent: Some(index),
                 ttl: 64,
             };
@@ -588,19 +594,28 @@ impl NetworkStack {
         }
 
         let endpoint = &mut self.tcp[index];
+        let receiving = matches!(
+            endpoint.cb.state,
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2
+        );
         let in_order = segment.sequence == endpoint.cb.rcv_nxt;
-        let action = endpoint.cb.on_segment(
+        let mut action = endpoint.cb.on_segment(
             segment.sequence,
             segment.acknowledgment,
             segment.flags,
             segment.payload.len(),
         );
-        let delivers_data = in_order
-            && !segment.payload.is_empty()
-            && matches!(
-                endpoint.cb.state,
-                TcpState::Established | TcpState::CloseWait | TcpState::FinWait2
+        // The last handshake ACK can carry application data and FIN.
+        let opened = matches!(action, TcpAction::Opened);
+        if opened && (!segment.payload.is_empty() || segment.flags.has(TcpFlags::FIN)) {
+            action = endpoint.cb.on_segment(
+                segment.sequence, segment.acknowledgment, segment.flags, segment.payload.len(),
             );
+        }
+        let delivers_data = (receiving || opened) && in_order
+            && !endpoint.read_shutdown
+            && !segment.flags.has(TcpFlags::RST)
+            && !segment.payload.is_empty();
         if delivers_data {
             endpoint.rx.extend_from_slice(segment.payload);
         }
@@ -610,16 +625,16 @@ impl NetworkStack {
         let remote_port = endpoint.remote_port;
         let ttl = endpoint.ttl;
 
+        if opened {
+            if let Some(parent) = endpoint.parent {
+                self.tcp_accepted.push((parent, index));
+            }
+        }
         match action {
             TcpAction::Send(plan) => {
                 self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[], ttl);
             }
-            TcpAction::Opened => {
-                if let Some(parent) = self.tcp[index].parent {
-                    self.tcp_accepted.push((parent, index));
-                }
-            }
-            TcpAction::Closed | TcpAction::Drop => {}
+            TcpAction::Opened | TcpAction::Closed | TcpAction::Drop => {}
         }
     }
 
@@ -984,8 +999,17 @@ impl NetworkStack {
         } else {
             return None;
         };
+        if self.tcp.iter().any(|ep| ep.local_ip == local && ep.local_port == port
+            && ep.cb.state == TcpState::Listen) {
+            return None;
+        }
         self.tcp.push(TcpEndpoint::listener(local, port));
         Some(self.tcp.len() - 1)
+    }
+
+    /// Local address selected during bind or connect.
+    pub fn tcp_local(&self, id: usize) -> Option<(Ipv4Address, u16)> {
+        self.tcp.get(id).map(|ep| (ep.local_ip, ep.local_port))
     }
 
     /// Peer address of an established connection.
@@ -1096,6 +1120,7 @@ impl NetworkStack {
             remote_port,
             cb,
             rx: Vec::new(),
+            read_shutdown: false,
             parent: None,
             ttl: 64,
         });
@@ -1172,18 +1197,78 @@ impl NetworkStack {
     pub fn tcp_accept(&mut self, listener: usize) -> Option<usize> {
         let position = self.tcp_accepted.iter().position(|(l, _)| *l == listener)?;
         let (_, child) = self.tcp_accepted.remove(position);
+        self.tcp[child].parent = None;
         Some(child)
     }
 
-    /// Active close (FIN).
+    /// True only after all pre-FIN data has been consumed, or a local
+    /// read shutdown. An empty live queue is not EOF.
+    pub fn tcp_eof(&self, id: usize) -> Option<bool> {
+        let ep = self.tcp.get(id)?;
+        Some(ep.read_shutdown || (ep.rx.is_empty() && matches!(ep.cb.state,
+            TcpState::CloseWait | TcpState::Closing | TcpState::LastAck
+                | TcpState::TimeWait | TcpState::Closed)))
+    }
+
+    /// Shut down one or both directions. A write shutdown sends FIN once.
+    pub fn tcp_shutdown(&mut self, id: usize, read: bool, write: bool) -> bool {
+        if !read && !write { return false; }
+        let state = self.tcp_state(id);
+        if matches!(state, TcpState::Listen | TcpState::SynSent | TcpState::SynReceived | TcpState::Closed) {
+            return false;
+        }
+        if write && state.can_send_data() && !self.tcp_close(id) {
+            return false;
+        }
+        if read {
+            self.tcp[id].read_shutdown = true;
+            self.tcp[id].rx = Vec::new();
+        }
+        true
+    }
+
+    /// Release the last handle. Cancel an unfinished connect or send FIN,
+    /// and stop retaining incoming data for a reader that no longer exists.
+    pub fn tcp_release(&mut self, id: usize) -> bool {
+        let Some(ep) = self.tcp.get_mut(id) else { return false };
+        ep.read_shutdown = true;
+        ep.rx = Vec::new();
+        match ep.cb.state {
+            TcpState::SynSent | TcpState::SynReceived => {
+                ep.cb.state = TcpState::Closed;
+                true
+            }
+            TcpState::Listen | TcpState::Established | TcpState::CloseWait => self.tcp_close(id),
+            _ => true,
+        }
+    }
+
+    /// Active close (FIN) or release a listener and its unaccepted children.
     pub fn tcp_close(&mut self, id: usize) -> bool {
         let Some(endpoint) = self.tcp.get_mut(id) else { return false };
+        if endpoint.cb.state == TcpState::Listen {
+            endpoint.cb.state = TcpState::Closed;
+            self.tcp_accepted.retain(|(parent, _)| *parent != id);
+            for child in &mut self.tcp {
+                if child.parent == Some(id) {
+                    child.cb.state = TcpState::Closed;
+                    child.rx = Vec::new();
+                }
+            }
+            return true;
+        }
+        let previous = endpoint.cb;
         let action = endpoint.cb.close();
         let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
         let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
         let ttl = endpoint.ttl;
         if let TcpAction::Send(plan) = action {
-            self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[], ttl)
+            if self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[], ttl) {
+                true
+            } else {
+                self.tcp[id].cb = previous;
+                false
+            }
         } else {
             false
         }
@@ -1218,11 +1303,21 @@ impl NetworkStack {
             local_port: port,
             rx: Vec::new(),
             open: true,
+            peer: None,
             ttl: 64,
             multicast: Vec::new(),
             multicast_loop: true,
         });
         Some(self.udp.len() - 1)
+    }
+
+    /// Restrict a socket to one peer, including already queued datagrams.
+    pub fn udp_connect(&mut self, id: usize, address: Ipv4Address, port: u16) -> bool {
+        let Some(ep) = self.udp.get_mut(id).filter(|ep| ep.open) else { return false };
+        if port == 0 { return false; }
+        ep.peer = Some((address, port));
+        ep.rx.retain(|packet| packet.source_ip == address && packet.source_port == port);
+        true
     }
 
     /// Releases a UDP endpoint and its queued datagrams.
@@ -1452,11 +1547,133 @@ mod tests {
     }
 
     #[test]
+    fn write_shutdown_drains_reply_and_reports_eof_after_last_byte() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(8083);
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 8083).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+        assert_eq!(stack.tcp_local(client), stack.tcp_peer(server));
+        assert!(stack.tcp_send(client, b"request"));
+        assert!(stack.tcp_shutdown(client, false, true));
+        assert!(stack.tcp_shutdown(client, false, true));
+        assert!(!stack.tcp_send(client, b"late"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_eof(client), Some(false));
+        assert_eq!(stack.tcp_eof(server), Some(false));
+        assert_eq!(stack.tcp_take_rx(server), b"request");
+        assert_eq!(stack.tcp_eof(server), Some(true));
+        assert!(stack.tcp_send(server, b"reply"));
+        assert!(stack.tcp_shutdown(server, false, true));
+        stack.tcp_pump();
+        let mut buf = [0; 2];
+        assert_eq!(stack.tcp_peek(client, &mut buf), 2);
+        assert_eq!(stack.tcp_read(client, &mut buf), 2);
+        assert_eq!(&buf, b"re");
+        assert_eq!(stack.tcp_eof(client), Some(false));
+        assert_eq!(stack.tcp_take_rx(client), b"ply");
+        assert_eq!(stack.tcp_eof(client), Some(true));
+    }
+
+    #[test]
+    fn read_shutdown_discards_payload_but_allows_writes() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(8084);
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 8084).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_send(server, b"pending"));
+        stack.tcp_pump();
+        assert!(stack.tcp_shutdown(client, true, false));
+        assert!(stack.tcp_send(server, b"ignored"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_eof(client), Some(true));
+        assert!(stack.tcp_take_rx(client).is_empty());
+        assert!(stack.tcp_send(client, b"ok"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_take_rx(server), b"ok");
+        assert!(!stack.tcp_shutdown(listener, true, true));
+        assert_eq!(stack.tcp_eof(usize::MAX), None);
+    }
+
+    #[test]
+    fn last_handle_release_cancels_connect_and_discards_late_data() {
+        let mut stack = NetworkStack::new();
+        let ip = Ipv4Address::LOCALHOST;
+        let pending = stack.tcp_connect(ip, 8086).unwrap();
+        assert!(stack.tcp_release(pending));
+        assert_eq!(stack.tcp_state(pending), TcpState::Closed);
+        let listener = stack.tcp_listen(8087);
+        let client = stack.tcp_connect(ip, 8087).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_send(server, b"unread"));
+        stack.tcp_pump();
+        assert!(stack.tcp_release(client));
+        stack.tcp_pump();
+        assert!(stack.tcp_send(server, b"late"));
+        assert!(stack.tcp_release(server));
+        stack.tcp_pump();
+        assert!(stack.tcp_take_rx(client).is_empty());
+        assert_eq!(stack.tcp_state(client), TcpState::TimeWait);
+    }
+
+    #[test]
+    fn closing_listener_preserves_accepted_connections_and_releases_port() {
+        let mut stack = NetworkStack::new();
+        let ip = Ipv4Address::LOCALHOST;
+        let listener = stack.tcp_listen_at(ip, 8085).unwrap();
+        assert!(stack.tcp_listen_at(ip, 8085).is_none());
+        let client = stack.tcp_connect(ip, 8085).unwrap();
+        stack.tcp_pump();
+        let server = stack.tcp_accept(listener).unwrap();
+        stack.tcp_connect(ip, 8085).unwrap();
+        stack.tcp_pump();
+        assert!(stack.tcp_close(listener));
+        assert!(stack.tcp_accept(listener).is_none());
+        assert!(stack.tcp_listen_at(ip, 8085).is_some());
+        assert!(stack.tcp_send(client, b"still open"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_take_rx(server), b"still open");
+    }
+
+    #[test]
     fn listener_rejects_foreign_addresses_and_zero_ports() {
         let mut stack = NetworkStack::new();
         assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::LOCALHOST, 0).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::ZERO, 80).is_some());
+    }
+
+    #[test]
+    fn connected_udp_filters_queued_and_future_packets_by_ip_and_port() {
+        let mut stack = NetworkStack::new();
+        let ip = Ipv4Address::LOCALHOST;
+        let rx = stack.udp_bind(ip, 47600).unwrap();
+        let a = stack.udp_bind(ip, 47601).unwrap();
+        let b = stack.udp_bind(ip, 47602).unwrap();
+        assert!(stack.udp_send_to(b, ip, 47600, b"skip"));
+        assert!(stack.udp_send_to(a, ip, 47600, b"ok"));
+        stack.tcp_pump();
+        assert!(stack.udp_connect(rx, ip, 47601));
+        assert!(stack.udp_send_to(b, ip, 47600, b"skip"));
+        assert!(stack.udp_send_to(a, ip, 47600, b""));
+        stack.tcp_pump();
+        let mut buf = [0; 8];
+        assert_eq!(stack.udp_recv(rx, &mut buf), Some((2, ip, 47601)));
+        assert_eq!(&buf[..2], b"ok");
+        assert_eq!(stack.udp_recv(rx, &mut buf), Some((0, ip, 47601)));
+        assert_eq!(stack.udp_recv(rx, &mut buf), None);
+        assert!(stack.udp_connect(rx, Ipv4Address::new([192, 0, 2, 1]), 47601));
+        assert!(stack.udp_send_to(a, ip, 47600, b"wrong ip"));
+        stack.tcp_pump();
+        assert_eq!(stack.udp_peek(rx, &mut buf), None);
+        assert!(stack.udp_connect(rx, ip, 47602));
+        assert!(stack.udp_send_to(b, ip, 47600, b"next"));
+        stack.tcp_pump();
+        assert_eq!(stack.udp_recv(rx, &mut buf), Some((4, ip, 47602)));
+        assert!(stack.udp_close(rx));
+        assert!(!stack.udp_connect(rx, ip, 47601));
     }
 
     #[test]

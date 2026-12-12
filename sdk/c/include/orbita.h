@@ -143,6 +143,12 @@ int64_t orb_socket_connect(uint32_t address, uint16_t port);
 int64_t orb_socket_send(uint64_t token, const void *data, size_t length);
 int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
 int64_t orb_socket_close(uint64_t token);
+/* Shut down read (1), write (2) or both directions (3). */
+int64_t orb_socket_shutdown(uint64_t token, uint32_t directions);
+/* Nonempty buffer: 0 EOF, -ORB_FS_BUSY pending, positive count on success. */
+int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek);
+/* Six bytes: local IPv4 address followed by the big-endian port. */
+int64_t orb_socket_local(uint64_t token, void *address, size_t capacity);
 int64_t orb_socket_state(uint64_t token);
 /* Listener/client helpers: address is IPv4 in host order, zero means the
  * first Ethernet address. listen returns an id or a negative status; accept
@@ -155,6 +161,8 @@ int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity);
  * and returns the sent length; recv returns the length, UINT64_MAX when
  * nothing is queued, and optionally writes the 6-byte source; close frees it. */
 int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
+/* Restrict incoming datagrams to a peer, including queued packets. */
+int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port);
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination);
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);

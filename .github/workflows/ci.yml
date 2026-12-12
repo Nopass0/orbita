@@ -18,6 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python scripts/check-c-adapters.py
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Check native process and TCP contracts
+        run: python scripts/check-native-std.py
 
   host-tests:
     name: Host tests (workspace)

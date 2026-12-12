@@ -720,9 +720,10 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,537 @@
 +// IPv4 streams, listeners and datagrams over Orbita's socket ABI.
-+use crate::cell::Cell;
++use crate::sync::{Arc, Mutex};
++use crate::sync::atomic::{AtomicBool, Ordering};
 +use crate::fmt;
 +use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
 +use crate::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, ToSocketAddrs};
@@ -792,8 +793,8 @@ index 0000000..898791b
 +
 +    fn receive(&self, buffer: &mut [u8], peek: bool) -> io::Result<(usize, SocketAddr)> {
 +        let read = if peek { orb_socket_udp_peek } else { orb_socket_udp_recv };
-+        let deadline = poll_deadline(*self.0.read_timeout.lock().unwrap());
-+        let mut spins = 0u64;
++        let timeout = self.read_timeout()?;
++        let start = timeout.map(|_| crate::time::Instant::now());
 +        loop {
 +            let mut source = [0u8; 6];
 +            let count = unsafe {
@@ -804,10 +805,10 @@ index 0000000..898791b
 +                if *self.0.nonblocking.lock().unwrap() {
 +                    return Err(io::ErrorKind::WouldBlock.into());
 +                }
-+                if (*self.0.read_timeout.lock().unwrap()).is_some() && !poll_again(deadline, &mut spins) {
++                if start.zip(timeout).is_some_and(|(t, limit)| t.elapsed() >= limit) {
 +                    return Err(io::ErrorKind::WouldBlock.into());
 +                }
-+                core::hint::spin_loop();
++                crate::thread::yield_now();
 +                continue;
 +            }
 +            if count < 0 {
@@ -834,10 +835,12 @@ index 0000000..898791b
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        if timeout == Some(Duration::ZERO) { return Err(io::ErrorKind::InvalidInput.into()); }
 +        *self.0.read_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
 +    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
++        if timeout == Some(Duration::ZERO) { return Err(io::ErrorKind::InvalidInput.into()); }
 +        *self.0.write_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
@@ -915,7 +918,16 @@ index 0000000..898791b
 +            }
 +        }
 +        match connected {
-+            Some(address) => { *self.0.peer.lock().unwrap() = Some(address); Ok(()) }
++            Some(SocketAddr::V4(peer)) => {
++                let mut saved = self.0.peer.lock().unwrap();
++                let code = unsafe {
++                    orb_socket_udp_connect(self.0.token, u32::from(*peer.ip()), peer.port())
++                };
++                if code != 0 { return Err(status(code)); }
++                *saved = Some(SocketAddr::V4(peer));
++                Ok(())
++            }
++            Some(SocketAddr::V6(_)) => unsupported(),
 +            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
 +        }
 +    }
@@ -936,19 +948,21 @@ index 0000000..898791b
 +unsafe extern "C" {
 +    fn orb_socket_connect(address: u32, port: u16) -> i64;
 +    fn orb_socket_send(token: u64, data: *const u8, length: usize) -> i64;
-+    fn orb_socket_recv(token: u64, data: *mut u8, length: usize) -> i64;
++    fn orb_socket_read(token: u64, data: *mut u8, length: usize, peek: u32) -> i64;
++    fn orb_socket_shutdown(token: u64, directions: u32) -> i64;
++    fn orb_socket_local(token: u64, data: *mut u8, length: usize) -> i64;
 +    fn orb_socket_close(token: u64) -> i64;
 +    fn orb_socket_state(token: u64) -> i64;
 +    fn orb_socket_listen(address: u32, port: u16) -> i64;
 +    fn orb_socket_accept(listener: u64) -> i64;
 +    fn orb_socket_peer(token: u64, address: *mut u8, capacity: usize) -> i64;
++    fn orb_socket_udp_connect(token: u64, address: u32, port: u16) -> i64;
 +    fn orb_socket_udp_bind(address: u32, port: u16) -> i64;
 +    fn orb_socket_udp_send(token: u64, data: *const u8, length: usize, destination: *const u8) -> i64;
 +    fn orb_socket_udp_peek(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
-+    fn orb_socket_peek(token: u64, data: *mut u8, length: usize) -> i64;
 +    fn orb_socket_set_ttl(token: u64, ttl: u32) -> i64;
 +    fn orb_socket_get_ttl(token: u64) -> i64;
 +    fn orb_socket_udp_set_ttl(token: u64, ttl: u32) -> i64;
@@ -957,7 +971,6 @@ index 0000000..898791b
 +    fn orb_socket_leave_multicast(token: u64, group: u32, interface_address: u32) -> i64;
 +    fn orb_socket_set_multicast_loop(token: u64, enabled: u32) -> i64;
 +    fn orb_socket_get_multicast_loop(token: u64) -> i64;
-+    fn orb_std_millis() -> u64;
 +}
 +
 +fn status(code: i64) -> io::Error {
@@ -971,131 +984,101 @@ index 0000000..898791b
 +    .into()
 +}
 +
-+pub struct TcpStream {
++struct TcpHandle {
 +    token: u64,
-+    peer: SocketAddr,
-+    closed: Cell<bool>,
-+    read_timeout: Cell<Option<Duration>>,
-+    write_timeout: Cell<Option<Duration>>,
-+    nonblocking: Cell<bool>,
++    read_timeout: Mutex<Option<Duration>>,
++    write_timeout: Mutex<Option<Duration>>,
++    nonblocking: AtomicBool,
 +}
 +
-+/// Millisecond deadline for a polling wait (the guest clock may be frozen,
-+/// so callers also bound the spin count).
-+fn poll_deadline(timeout: Option<Duration>) -> Option<u64> {
-+    timeout.map(|duration| unsafe { orb_std_millis() }.saturating_add(duration.as_millis() as u64))
-+}
-+
-+fn poll_again(deadline: Option<u64>, spins: &mut u64) -> bool {
-+    if let Some(limit) = deadline {
-+        if unsafe { orb_std_millis() } >= limit {
-+            return false;
-+        }
++impl TcpHandle {
++    fn new(token: u64) -> Arc<Self> {
++        Arc::new(Self {
++            token,
++            read_timeout: Mutex::new(None),
++            write_timeout: Mutex::new(None),
++            nonblocking: AtomicBool::new(false),
++        })
 +    }
-+    *spins += 1;
-+    *spins < 200_000
++}
++
++impl Drop for TcpHandle {
++    fn drop(&mut self) {
++        unsafe { orb_socket_close(self.token) };
++    }
++}
++
++pub struct TcpStream {
++    handle: Arc<TcpHandle>,
++    peer: SocketAddr,
 +}
 +
 +impl TcpStream {
 +    pub fn connect<A: ToSocketAddrs>(addresses: A) -> io::Result<TcpStream> {
-+        crate::sys::net::connection::each_addr(addresses, |address| Self::connect_addr(*address))
++        crate::sys::net::connection::each_addr(addresses, |address| Self::connect_timeout(address, Duration::from_secs(5)))
 +    }
 +
-+    fn connect_addr(address: SocketAddr) -> io::Result<TcpStream> {
++    pub fn connect_timeout(address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
++        if timeout.is_zero() { return Err(io::ErrorKind::InvalidInput.into()); }
++        let address = *address;
 +        let SocketAddr::V4(peer) = address else { return unsupported() };
 +        let token = unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) };
 +        if token < 0 { return Err(status(token)); }
-+        let stream = TcpStream {
-+            token: token as u64,
-+            peer: address,
-+            closed: Cell::new(false),
-+            read_timeout: Cell::new(None),
-+            write_timeout: Cell::new(None),
-+            nonblocking: Cell::new(false),
-+        };
-+        // The kernel progresses TCP only during syscalls; poll the state.
-+        let start = unsafe { orb_std_millis() };
-+        let mut spins = 0u64;
++        let stream = Self::from_parts(token as u64, address);
++        let start = crate::time::Instant::now();
 +        loop {
-+            if unsafe { orb_socket_state(stream.token) } == 1 { return Ok(stream); }
-+            if unsafe { orb_std_millis() }.wrapping_sub(start) > 5000 {
-+                return Err(io::ErrorKind::TimedOut.into());
-+            }
-+            // The guest clock is not guaranteed to tick during a tight syscall
-+            // loop, so bound the wait by iterations as well.
-+            spins += 1;
-+            if spins > 2_000_000 {
-+                return Err(io::ErrorKind::TimedOut.into());
-+            }
-+            core::hint::spin_loop();
++            if unsafe { orb_socket_state(stream.handle.token) } == 1 { return Ok(stream); }
++            if start.elapsed() >= timeout { return Err(io::ErrorKind::TimedOut.into()); }
++            crate::thread::yield_now();
 +        }
 +    }
 +
-+    pub fn connect_timeout(address: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
-+        Self::connect_addr(*address)
-+    }
-+
-+    /// Wraps a socket id accepted by a listener.
 +    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
-+        TcpStream {
-+            token,
-+            peer,
-+            closed: Cell::new(false),
-+            read_timeout: Cell::new(None),
-+            write_timeout: Cell::new(None),
-+            nonblocking: Cell::new(false),
-+        }
++        TcpStream { handle: TcpHandle::new(token), peer }
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-+        self.read_timeout.set(timeout);
++        if timeout == Some(Duration::ZERO) { return Err(io::ErrorKind::InvalidInput.into()); }
++        *self.handle.read_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
 +    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-+        self.write_timeout.set(timeout);
++        if timeout == Some(Duration::ZERO) { return Err(io::ErrorKind::InvalidInput.into()); }
++        *self.handle.write_timeout.lock().unwrap() = timeout;
 +        Ok(())
 +    }
-+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.read_timeout.get()) }
-+    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { Ok(self.write_timeout.get()) }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
++        Ok(*self.handle.read_timeout.lock().unwrap())
++    }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
++        Ok(*self.handle.write_timeout.lock().unwrap())
++    }
++
++    fn receive(&self, buffer: &mut [u8], peek: bool) -> io::Result<usize> {
++        if buffer.is_empty() { return Ok(0); }
++        let timeout = self.read_timeout()?;
++        let start = timeout.map(|_| crate::time::Instant::now());
++        loop {
++            let n = unsafe {
++                orb_socket_read(self.handle.token, buffer.as_mut_ptr(), buffer.len(), peek as u32)
++            };
++            if n >= 0 { return Ok(n as usize); }
++            if n != -8 { return Err(status(n)); }
++            if self.handle.nonblocking.load(Ordering::Relaxed)
++                || start.zip(timeout).is_some_and(|(t, limit)| t.elapsed() >= limit)
++            {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
++            crate::thread::yield_now();
++        }
++    }
 +
 +    pub fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
-+        let deadline = poll_deadline(self.read_timeout.get());
-+        let mut spins = 0u64;
-+        loop {
-+            let count = unsafe { orb_socket_peek(self.token, buffer.as_mut_ptr(), buffer.len()) };
-+            if count > 0 { return Ok(count as usize); }
-+            if count < 0 { return Err(status(count)); }
-+            if self.nonblocking.get() {
-+                return Err(io::ErrorKind::WouldBlock.into());
-+            }
-+            if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
-+                return Err(io::ErrorKind::WouldBlock.into());
-+            }
-+            core::hint::spin_loop();
-+        }
++        self.receive(buffer, true)
 +    }
 +
 +    pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-+        if buffer.is_empty() { return Ok(0); }
-+        let deadline = poll_deadline(self.read_timeout.get());
-+        let mut spins = 0u64;
-+        loop {
-+            let count = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
-+            if count > 0 { return Ok(count as usize); }
-+            if count < 0 { return Ok(0); }
-+            if unsafe { orb_socket_state(self.token) } == 0 {
-+                // Established connections that report no state are closed.
-+                let again = unsafe { orb_socket_recv(self.token, buffer.as_mut_ptr(), buffer.len()) };
-+                return Ok(if again > 0 { again as usize } else { 0 });
-+            }
-+            if self.nonblocking.get() {
-+                return Err(io::ErrorKind::WouldBlock.into());
-+            }
-+            if self.read_timeout.get().is_some() && !poll_again(deadline, &mut spins) {
-+                return Err(io::ErrorKind::WouldBlock.into());
-+            }
-+            core::hint::spin_loop();
-+        }
++        self.receive(buffer, false)
 +    }
 +
 +    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
@@ -1114,8 +1097,13 @@ index 0000000..898791b
 +    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
 +        if buffer.is_empty() { return Ok(0); }
 +        let length = buffer.len().min(512);
-+        let sent = unsafe { orb_socket_send(self.token, buffer.as_ptr(), length) };
-+        if sent < 0 { Err(status(sent)) } else { Ok(sent as usize) }
++        let sent = unsafe { orb_socket_send(self.handle.token, buffer.as_ptr(), length) };
++        match sent {
++            -6 => Err(io::ErrorKind::BrokenPipe.into()),
++            0 => Err(io::ErrorKind::WriteZero.into()),
++            n if n < 0 => Err(status(n)),
++            n => Ok(n as usize),
++        }
 +    }
 +
 +    pub fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -1128,20 +1116,25 @@ index 0000000..898791b
 +    pub fn is_write_vectored(&self) -> bool { false }
 +
 +    pub fn peer_addr(&self) -> io::Result<SocketAddr> { Ok(self.peer) }
-+    pub fn socket_addr(&self) -> io::Result<SocketAddr> { unsupported() }
-+
-+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
-+        match how {
-+            Shutdown::Both => {
-+                unsafe { orb_socket_close(self.token) };
-+                self.closed.set(true);
-+                Ok(())
-+            }
-+            _ => unsupported(),
-+        }
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        let mut raw = [0; 6];
++        let n = unsafe { orb_socket_local(self.handle.token, raw.as_mut_ptr(), raw.len()) };
++        if n == 6 { Ok(decode_address(raw)) } else { Err(status(n)) }
 +    }
 +
-+    pub fn duplicate(&self) -> io::Result<TcpStream> { unsupported() }
++    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
++        let directions = match how {
++            Shutdown::Read => 1,
++            Shutdown::Write => 2,
++            Shutdown::Both => 3,
++        };
++        let code = unsafe { orb_socket_shutdown(self.handle.token, directions) };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpStream> {
++        Ok(Self { handle: self.handle.clone(), peer: self.peer })
++    }
 +    pub fn set_linger(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
 +    pub fn linger(&self) -> io::Result<Option<Duration>> { unsupported() }
 +    pub fn set_keepalive(&self, _: bool) -> io::Result<()> { unsupported() }
@@ -1149,27 +1142,19 @@ index 0000000..898791b
 +    pub fn set_nodelay(&self, _: bool) -> io::Result<()> { unsupported() }
 +    pub fn nodelay(&self) -> io::Result<bool> { unsupported() }
 +    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-+        let code = unsafe { orb_socket_set_ttl(self.token, ttl) };
++        let code = unsafe { orb_socket_set_ttl(self.handle.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn ttl(&self) -> io::Result<u32> {
-+        let value = unsafe { orb_socket_get_ttl(self.token) };
++        let value = unsafe { orb_socket_get_ttl(self.handle.token) };
 +        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
 +    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
 +    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
 +    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-+        self.nonblocking.set(nonblocking);
++        self.handle.nonblocking.store(nonblocking, Ordering::Relaxed);
 +        Ok(())
-+    }
-+}
-+
-+impl Drop for TcpStream {
-+    fn drop(&mut self) {
-+        if !self.closed.get() {
-+            unsafe { orb_socket_close(self.token) };
-+        }
 +    }
 +}
 +
@@ -1179,11 +1164,9 @@ index 0000000..898791b
 +    }
 +}
 +
-+/* Bind/listen/accept exist in the ABI; options and duplication do not. */
 +pub struct TcpListener {
-+    token: u64,
++    handle: Arc<TcpHandle>,
 +    address: SocketAddr,
-+    nonblocking: Cell<bool>,
 +}
 +
 +impl TcpListener {
@@ -1194,15 +1177,15 @@ index 0000000..898791b
 +    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
 +        let SocketAddr::V4(peer) = address else { return unsupported() };
 +        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
-+        if token <= 0 { return Err(status(token)); }
-+        Ok(TcpListener { token: token as u64, address, nonblocking: Cell::new(false) })
++        if token < 0 { return Err(status(token)); }
++        Ok(TcpListener { handle: TcpHandle::new(token as u64), address })
 +    }
 +
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
 +
 +    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
 +        loop {
-+            let child = unsafe { orb_socket_accept(self.token) };
++            let child = unsafe { orb_socket_accept(self.handle.token) };
 +            if child > 0 {
 +                let token = child as u64;
 +                let mut raw = [0u8; 6];
@@ -1217,20 +1200,22 @@ index 0000000..898791b
 +                return Ok((TcpStream::from_parts(token, peer), peer));
 +            }
 +            if child < 0 { return Err(status(child)); }
-+            if self.nonblocking.get() {
++            if self.handle.nonblocking.load(Ordering::Relaxed) {
 +                return Err(io::ErrorKind::WouldBlock.into());
 +            }
-+            core::hint::spin_loop();
++            crate::thread::yield_now();
 +        }
 +    }
 +
-+    pub fn duplicate(&self) -> io::Result<TcpListener> { unsupported() }
++    pub fn duplicate(&self) -> io::Result<TcpListener> {
++        Ok(Self { handle: self.handle.clone(), address: self.address })
++    }
 +    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-+        let code = unsafe { orb_socket_set_ttl(self.token, ttl) };
++        let code = unsafe { orb_socket_set_ttl(self.handle.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +    pub fn ttl(&self) -> io::Result<u32> {
-+        let value = unsafe { orb_socket_get_ttl(self.token) };
++        let value = unsafe { orb_socket_get_ttl(self.handle.token) };
 +        if value > 0 { Ok(value as u32) } else { Err(io::ErrorKind::Other.into()) }
 +    }
 +    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
@@ -1239,14 +1224,8 @@ index 0000000..898791b
 +    pub fn only_v6(&self) -> io::Result<bool> { unsupported() }
 +    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
 +    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-+        self.nonblocking.set(nonblocking);
++        self.handle.nonblocking.store(nonblocking, Ordering::Relaxed);
 +        Ok(())
-+    }
-+}
-+
-+impl Drop for TcpListener {
-+    fn drop(&mut self) {
-+        unsafe { orb_socket_close(self.token) };
 +    }
 +}
 +

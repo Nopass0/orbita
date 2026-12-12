@@ -230,40 +230,33 @@ impl TcpControlBlock {
                 }
                 TcpAction::Drop
             }
-            TcpState::FinWait1 => {
-                if flags.has(TcpFlags::FIN) && flags.has(TcpFlags::ACK) {
-                    self.rcv_nxt = seg_end.wrapping_add(1);
-                    self.state = TcpState::TimeWait;
-                    return TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK));
-                }
-                if flags.has(TcpFlags::FIN) {
-                    self.rcv_nxt = seg_end.wrapping_add(1);
-                    self.state = TcpState::Closing;
+            TcpState::FinWait1 | TcpState::FinWait2 => {
+                // Our FIN closes only the send direction. A response may
+                // arrive before, with or after the ACK for our FIN.
+                if sequence != self.rcv_nxt {
                     return TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK));
                 }
                 if flags.has(TcpFlags::ACK) && acknowledgment == self.snd_nxt {
                     self.state = TcpState::FinWait2;
-                    return TcpAction::Drop;
                 }
-                TcpAction::Drop
-            }
-            TcpState::FinWait2 => {
                 if flags.has(TcpFlags::FIN) {
                     self.rcv_nxt = seg_end.wrapping_add(1);
-                    self.state = TcpState::TimeWait;
-                    return TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK));
-                }
-                if payload_len > 0 && sequence == self.rcv_nxt {
+                    self.state = if self.state == TcpState::FinWait2 {
+                        TcpState::TimeWait
+                    } else {
+                        TcpState::Closing
+                    };
+                } else if payload_len > 0 {
                     self.rcv_nxt = seg_end;
-                    return TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK));
+                } else {
+                    return TcpAction::Drop;
                 }
-                TcpAction::Drop
+                TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK))
             }
             TcpState::CloseWait => {
-                // Waiting for the local app to close(); data may still
-                // arrive from the peer's side (half-close).
-                if sequence == self.rcv_nxt && payload_len > 0 {
-                    self.rcv_nxt = seg_end;
+                // The peer already sent FIN. Re-ACK retransmissions without
+                // extending the stream past its end.
+                if flags.has(TcpFlags::FIN) || payload_len > 0 {
                     return TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK));
                 }
                 TcpAction::Drop
@@ -281,6 +274,9 @@ impl TcpControlBlock {
                     return TcpAction::Closed;
                 }
                 TcpAction::Drop
+            }
+            TcpState::TimeWait if flags.has(TcpFlags::FIN) => {
+                TcpAction::ack(self, TcpFlags::default().set(TcpFlags::ACK))
             }
             TcpState::TimeWait => TcpAction::Drop,
             TcpState::Closed => TcpAction::Drop,
@@ -525,6 +521,20 @@ mod tests {
         assert_eq!(cb.state, TcpState::TimeWait);
         assert_eq!(action, send(ACK, 1002, 5006));
         assert_eq!(cb.timeout(), TcpAction::Closed);
+    }
+
+    #[test]
+    fn data_and_fin_can_cross_local_fin() {
+        let (mut cb, _) = TcpControlBlock::active_open(1000);
+        cb.on_segment(5000, 1001, syn_ack(), 0);
+        cb.close();
+        assert_eq!(cb.on_segment(5001, 1001, ACK, 3), send(ACK, 1002, 5004));
+        assert_eq!(cb.state, TcpState::FinWait1);
+        assert_eq!(cb.on_segment(5006, 1002, fin_ack(), 0), send(ACK, 1002, 5004));
+        assert_eq!(cb.state, TcpState::FinWait1);
+        assert_eq!(cb.on_segment(5004, 1002, fin_ack(), 2), send(ACK, 1002, 5007));
+        assert_eq!(cb.state, TcpState::TimeWait);
+        assert_eq!(cb.on_segment(5006, 1002, fin_ack(), 0), send(ACK, 1002, 5007));
     }
 
     #[test]

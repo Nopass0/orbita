@@ -267,7 +267,7 @@ pub mod nr {
     /// `ret` = socket id, or negative status.
     pub const SOCKET_CONNECT: u64 = 20;
     /// Send on a socket: `a1` = id, `a2` = data ptr, `a3` = len (≤512).
-    /// `ret` = accepted byte count, or zero when the stack rejects it.
+    /// `ret` = accepted byte count, zero on queue failure or a negative status.
     pub const SOCKET_SEND: u64 = 21;
     /// Receive from a socket (snapshot): `a1` = id, `a2` = buf, `a3` = cap.
     /// `ret` = length (0 = nothing yet), negative when closed.
@@ -346,6 +346,15 @@ pub mod nr {
     pub const PROCESS_SPAWN_EX: u64 = 72;
     /// Write stderr bytes with the same pointer and length as STDOUT_WRITE.
     pub const STDERR_WRITE: u64 = 73;
+    /// TCP half-close. a1 = endpoint, a2 = read (1), write (2), both (3).
+    pub const SOCKET_SHUTDOWN: u64 = 74;
+    /// TCP read (a4 = 0) or peek (1) into a2/a3. For nonempty buffers,
+    /// zero means EOF and -Busy means there is no data yet.
+    pub const SOCKET_READ: u64 = 75;
+    /// Local TCP IPv4 address and port in the same format as SOCKET_PEER.
+    pub const SOCKET_LOCAL: u64 = 76;
+    /// UDP receive filter. a1 = endpoint, a2 = packed IPv4, a3 = peer port.
+    pub const SOCKET_UDP_CONNECT: u64 = 77;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

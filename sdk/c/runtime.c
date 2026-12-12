@@ -285,6 +285,21 @@ int64_t orb_socket_recv(uint64_t token, void *data, size_t length) {
     return (int64_t)orb_call(22, token, (uintptr_t)data, length, 0);
 }
 
+int64_t orb_socket_shutdown(uint64_t token, uint32_t directions) {
+    if (directions < 1 || directions > 3) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(74, token, directions, 0, 0);
+}
+
+int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
+    if ((!data && length) || peek > 1) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(75, token, (uintptr_t)data, length, peek);
+}
+
+int64_t orb_socket_local(uint64_t token, void *address, size_t capacity) {
+    if (!address || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(76, token, (uintptr_t)address, capacity, 0);
+}
+
 int64_t orb_socket_close(uint64_t token) {
     return (int64_t)orb_call(23, token, 0, 0, 0);
 }
@@ -309,6 +324,10 @@ int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
 
 int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
     return (int64_t)orb_call(53, address, port, 0, 0);
+}
+
+int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(77, token, address, port, 0);
 }
 
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,

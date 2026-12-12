@@ -23,6 +23,8 @@ pub struct TcpEndpoint {
     pub cb: TcpControlBlock,
     /// In-order bytes received from the peer (drained by the app).
     pub rx: Vec<u8>,
+    /// Local read shutdown discards subsequent payload while still ACKing it.
+    pub read_shutdown: bool,
     /// Listener that spawned this endpoint (accepted children).
     pub parent: Option<usize>,
     /// IPv4 time-to-live for outgoing segments.
@@ -39,6 +41,7 @@ impl TcpEndpoint {
             remote_port: 0,
             cb: TcpControlBlock::listen(),
             rx: Vec::new(),
+            read_shutdown: false,
             parent: None,
             ttl: 64,
         }
@@ -58,6 +61,7 @@ pub fn find_endpoint(
         .iter()
         .position(|e| {
             e.local_port == local_port
+                && !e.cb.state.is_closed()
                 && e.local_ip == local_ip
                 && e.remote_port == remote_port
                 && e.remote_ip == remote_ip
@@ -65,6 +69,7 @@ pub fn find_endpoint(
         .or_else(|| {
             endpoints
                 .iter()
-                .position(|e| e.cb.state == crate::tcp_state::TcpState::Listen && e.local_port == local_port)
+                .position(|e| e.cb.state == crate::tcp_state::TcpState::Listen
+                    && e.local_ip == local_ip && e.local_port == local_port)
         })
 }

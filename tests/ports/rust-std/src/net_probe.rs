@@ -2,6 +2,10 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
 
+#[path = "half_close.rs"]
+mod half_close;
+use half_close::verify_half_close;
+
 pub(crate) fn verify() {
     let mut stream = TcpStream::connect("10.0.2.2:47321").expect("host echo server");
     stream.write_all(b"orbita-net").unwrap();
@@ -13,6 +17,9 @@ pub(crate) fn verify() {
     // Numeric lookup only: a host name has no resolver and must fail fast.
     assert!(TcpStream::connect("orbita.invalid:80").is_err());
     println!("upstream std: TcpStream connect, write, read and shutdown passed");
+
+    verify_half_close();
+    println!("upstream std: TCP half-close, cloned endpoints and EOF passed");
 
     // The loopback interface exercises bind/listen/accept without a NIC.
     let listener = TcpListener::bind("127.0.0.1:47400").expect("bind loopback");
@@ -60,6 +67,21 @@ pub(crate) fn verify() {
     client.send(b"connected").unwrap();
     let (count, _) = server.recv_from(&mut datagram).unwrap();
     assert_eq!(&datagram[..count], b"connected");
+    let sdk = orbita_sdk::sys::net::UdpSocket::bind("127.0.0.1:47403").unwrap();
+    sdk.connect("127.0.0.1:47402").unwrap();
+    sdk.send_to(b"other", "127.0.0.1:47402").unwrap();
+    server.send_to(b"", source).unwrap();
+    client.set_nonblocking(true).unwrap();
+    assert_eq!(client.peek(&mut datagram).unwrap(), 0);
+    assert_eq!(client.recv(&mut datagram).unwrap(), 0);
+    assert_eq!(client.recv(&mut datagram).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    server.send_to(b"other", "127.0.0.1:47403").unwrap();
+    client.send_to(b"sdk", "127.0.0.1:47403").unwrap();
+    assert_eq!(sdk.peek_from(&mut datagram).unwrap().0, 3);
+    let (len, sender) = sdk.recv_from(&mut datagram).unwrap();
+    assert_eq!(&datagram[..len], b"sdk");
+    assert_eq!(sender.port(), 47402);
+    assert_eq!(sdk.recv_from(&mut datagram), Err(orbita_sdk::sys::net::NetError::WouldBlock));
     println!("upstream std: UdpSocket bind, send_to, recv_from and connect passed");
 
     // Non-blocking, timeout and peek paths on the loopback listener.

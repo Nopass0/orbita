@@ -857,7 +857,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count
+        || matches!(nr, op::SOCKET_SEND | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
+        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1342,13 +1344,44 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
+        op::SOCKET_SHUTDOWN => {
+            if !(1..=3).contains(&req.a2) || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let ok = stack.tcp_shutdown(req.a1 as usize, req.a2 & 1 != 0, req.a2 & 2 != 0);
+            tcp_progress(stack);
+            if ok { 0 } else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_READ => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let id = req.a1 as usize;
+            let cap = req.a3.min(512);
+            if req.a4 > 1 || (cap != 0 && !user_range_ok(req.a2, cap)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if cap == 0 { return 0; }
+            tcp_progress(stack);
+            // SAFETY: the checked nonempty destination belongs to this caller.
+            let buf = unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, cap as usize) };
+            let count = if req.a4 == 1 { stack.tcp_peek(id, buf) } else { stack.tcp_read(id, buf) };
+            if count != 0 { return count as u64; }
+            match stack.tcp_eof(id) {
+                Some(true) => 0,
+                Some(false) => count_error(AbiStatus::Busy),
+                None => count_error(AbiStatus::BadDescriptor),
+            }
+        }
         op::SOCKET_SEND => {
             let Some(stack) = net_stack() else {
-                return AbiStatus::Unsupported as i64 as u64;
+                return count_error(AbiStatus::Unsupported);
             };
+            if !stack.tcp_state(req.a1 as usize).can_send_data() {
+                return count_error(AbiStatus::BadDescriptor);
+            }
             let (ptr, len) = (req.a2, req.a3.min(512) as usize);
             if !user_range_ok(ptr, len as u64) {
-                return AbiStatus::InvalidArgument as i64 as u64;
+                return count_error(AbiStatus::InvalidArgument);
             }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
@@ -1391,7 +1424,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else {
                 return AbiStatus::Unsupported as i64 as u64;
             };
-            let ok = stack.tcp_close(req.a1 as usize);
+            let ok = stack.tcp_release(req.a1 as usize);
             tcp_progress(stack);
             ok as u8 as u64
         }
@@ -1434,14 +1467,19 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             tcp_progress(stack);
             stack.tcp_accept(req.a1 as usize).map_or(0, |id| id as u64)
         }
-        op::SOCKET_PEER => {
+        op::SOCKET_PEER | op::SOCKET_LOCAL => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
             if req.a4 != 0 || req.a3 < 6 || !user_range_ok(req.a2, 6) {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
-            let Some((address, port)) = stack.tcp_peer(req.a1 as usize) else {
+            let address = if nr == op::SOCKET_LOCAL {
+                stack.tcp_local(req.a1 as usize)
+            } else {
+                stack.tcp_peer(req.a1 as usize)
+            };
+            let Some((address, port)) = address else {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             };
             let bytes = [
@@ -1474,12 +1512,24 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::InvalidArgument as i64)) as u64,
             }
         }
+        op::SOCKET_UDP_CONNECT => {
+            let Some(stack) = net_stack() else { return (-(AbiStatus::Unsupported as i64)) as u64 };
+            if req.a2 > u32::MAX as u64 || req.a3 > u16::MAX as u64 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let address = orbita_net::Ipv4Address::new((req.a2 as u32).to_be_bytes());
+            if stack.udp_connect(req.a1 as usize, address, req.a3 as u16) {
+                0
+            } else {
+                (-(AbiStatus::InvalidArgument as i64)) as u64
+            }
+        }
         op::SOCKET_UDP_SEND => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
             if req.a3 > 1472
-                || !user_range_ok(req.a2, req.a3)
+                || (req.a3 != 0 && !user_range_ok(req.a2, req.a3))
                 || !user_range_ok(req.a4, 6)
             {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
@@ -1487,7 +1537,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             // SAFETY: both ranges were validated as user memory.
             let (payload, destination) = unsafe {
                 (
-                    core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize),
+                    if req.a3 == 0 { &[] } else {
+                        core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
+                    },
                     core::slice::from_raw_parts(req.a4 as *const u8, 6),
                 )
             };
@@ -1495,6 +1547,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 orbita_net::Ipv4Address::new([destination[0], destination[1], destination[2], destination[3]]);
             let port = u16::from_be_bytes([destination[4], destination[5]]);
             if stack.udp_send_to(req.a1 as usize, address, port, payload) {
+                tcp_progress(stack);
                 req.a3
             } else {
                 (-(AbiStatus::IoError as i64)) as u64
