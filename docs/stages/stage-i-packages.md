@@ -613,3 +613,23 @@ Unicode, выбор локали и остальные функции POSIX не
 - ABI: `SOCKET_JOIN_MULTICAST` (65), `SOCKET_LEAVE_MULTICAST` (66), `SOCKET_SET_MULTICAST_LOOP` (67), `SOCKET_GET_MULTICAST_LOOP` (68); C SDK-адаптеры.
 - std PAL: `join_multicast_v4`/`leave_multicast_v4`/`multicast_loop_v4`/`set_multicast_loop_v4` и `multicast_ttl_v4` (общий TTL сокета). IPv6-варианты остаются Unsupported.
 - Гостевая проба: приём multicast на joined-сокет, проверка source, loop и TTL. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (74 теста) и workspace зелёные.
+## 2026-12-12 - консольный ввод: STDIN_READ
+
+- ABI `STDIN_READ` (69): ядро вычерпывает PS/2 Set-1 скан-коды, декодирует ASCII (shift/caps, Enter как `\n`, backspace 0x08) в кольцевой буфер и копирует его в приложение. Очередь и состояние очищаются на старте каждого приложения.
+- C SDK: `orb_stdin_read`. Rust std PAL: `Stdin::read` блокирующе опрашивает ABI (между опросами приложение остаётся в ring 3, где приходят IRQ клавиатуры).
+- Проверка: гостевая проба читает ввод ограниченным циклом; с инъекцией клавиш через QEMU monitor (`sendkey`) получено `upstream std: console input received` и `autorun3 std-demo exit=0 ring3`. Без инъекции маркер честно печатает `unavailable`. Workspace-тесты зелёные.
+## 2026-12-12 - `<unistd.h>` в C SDK
+
+- Новые `unistd.h`/`unistd.c`: `read`/`write`/`close`/`lseek` над дескрипторными токенами ABI, `access` (только существование), `getpid`, `isatty`, `_exit`, `sleep`.
+- Добавлен `EBUSY` в `errno.h`/`strerror`.
+- Тесты: `scripts/check-c-sdk-unistd.sh` с моделью дескрипторов проверяет успешные вызовы, каждый статус ошибки, сохранение `errno` и `NULL`-аргументы; гостевая C11-фикстура читает/позиционирует/закрывает реальный дескриптор и проверяет `access`/`getpid`/`isatty`/`sleep`. C-смоук завершился ring 3 с кодом 23.
+## 2026-12-12 - расширенное подмножество тестов std
+
+- Новая гостевая проба `conformance_probe`: `mpsc::channel` между потоками, `sync_channel` (blocking/try), `OnceLock`, `LazyLock`, `Barrier` на два потока, `Arc`/`Weak`, `BTreeMap`/`HashMap`/`VecDeque`, `fmt::Write`, `Path`, `ffi` OsStr/OsString, биты `f64`, `from_str_radix`, checked-арифметика, `NonZero`, `Mutex::try_lock`, `RwLock` и `Condvar::wait_timeout`.
+- Отравление `Mutex` не тестируется: на Orbita паника = abort, поэтому проверяется конкуренция через `try_lock` вместо восстановления после паники.
+- `Upstream std passed in Orbita ring 3`; маркер `collections, channels, sync and formatting conformance passed` добавлен в проверочный сценарий.
+## 2026-12-12 - `<dirent.h>` в C SDK
+
+- Новые `dirent.h`/`dirent.c`: `opendir`/`readdir`/`closedir`/`rewinddir`/`telldir`/`seekdir` поверх ABI списка каталогов, `struct dirent` с `d_type` (DT_REG/DT_DIR) и `d_name` (усечение до 255), пропуск `.`/`..`.
+- Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
+

@@ -179,6 +179,9 @@ int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t inter
 int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
 int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled);
 int64_t orb_socket_get_multicast_loop(uint64_t token);
+/* Console input: drains pending PS/2 keys into buffer (ASCII, Enter is \n,
+ * backspace is 0x08) and returns the byte count, zero when nothing is queued. */
+int64_t orb_stdin_read(void *buffer, size_t capacity);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

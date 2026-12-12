@@ -39,6 +39,8 @@
 #include "../math-long-double-probe.h"
 #include "../complex-probe.h"
 #include "../threads-probe.h"
+#include <unistd.h>
+#include <dirent.h>
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 #include "../scanf-probe.h"
@@ -221,6 +223,43 @@ int orb_app_main(void) {
 
     static const char threads_ok[] = "c-sdk threads: cooperative create, join, mutex, condvar and once";
     if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
+
+    static const char unistd_ok[] = "c-sdk unistd: descriptor read, seek, close and access";
+    {
+        const char unistd_path[] = "/home/c-sdk-unistd.bin";
+        const unsigned char payload[] = {1, 2, 3, 4, 5};
+        if (orb_fs_write(unistd_path, sizeof unistd_path - 1, payload, sizeof payload) != ORB_FS_OK) return 132;
+        const int descriptor = (int)orb_fd_open_read(unistd_path, sizeof unistd_path - 1);
+        if (descriptor <= 0) return 133;
+        unsigned char bytes[5] = {0};
+        if (read(descriptor, bytes, 2) != 2 || bytes[0] != 1 || bytes[1] != 2) return 134;
+        if (lseek(descriptor, 3, SEEK_SET) != 3) return 135;
+        if (read(descriptor, bytes, sizeof bytes) != 2 || bytes[0] != 4 || bytes[1] != 5) return 136;
+        if (close(descriptor) != 0 || close(descriptor) != -1) return 137;
+        if (access(unistd_path, F_OK) != 0 || access("/home/missing-unistd", F_OK) != -1) return 138;
+        if (getpid() != 1 || isatty(0) != 0 || sleep(0) != 0) return 139;
+        if (orb_stdout_ascii(unistd_ok, sizeof unistd_ok - 1) != 0) return 140;
+    }
+
+    static const char dirent_ok[] = "c-sdk dirent: directory stream and entry types";
+    {
+        DIR *directory = opendir("/");
+        if (directory == NULL) return 141;
+        int saw_file = 0, saw_dir = 0;
+        struct dirent *entry;
+        while ((entry = readdir(directory)) != NULL) {
+            if (entry->d_type == DT_REG) saw_file = 1;
+            if (entry->d_type == DT_DIR) saw_dir = 1;
+        }
+        const long end = telldir(directory);
+        rewinddir(directory);
+        if (telldir(directory) != 0 || readdir(directory) == NULL) return 142;
+        seekdir(directory, end);
+        if (readdir(directory) != NULL) return 143;
+        if (closedir(directory) != 0 || !saw_file || !saw_dir) return 144;
+        if (opendir("/home/missing-dirent") != NULL) return 145;
+        if (orb_stdout_ascii(dirent_ok, sizeof dirent_ok - 1) != 0) return 146;
+    }
     static const char sleep_ok[] = "c-sdk threads: sleep observed elapsed ticks";
     static const char sleep_unavailable[] = "c-sdk threads: sleep reported unavailable clock";
     if (thread_sleep_result == 0) {
