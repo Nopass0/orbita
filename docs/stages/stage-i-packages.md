@@ -1383,3 +1383,16 @@ Unicode, выбор локали и остальные функции POSIX не
 
 - 2026-12-12: C SDK `time()` и `timespec_get(TIME_UTC)` над проверяемым `TIME_UNIX`; это не `CLOCK_REALTIME` и не полный POSIX. Контракт и тесты: [C SDK](../ports-c.md#локальное-время-и-ctime).
 
+
+## 2026-12-13 — C++ mt19937, seed_seq и распределения
+
+- `<random>`: `mersenne_twister_engine`, `mt19937`, `mt19937_64`,
+  `seed_seq`, `normal_distribution`, `bernoulli_distribution`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (mt19937 seed 5489, mt19937_64,
+  deterministic seed_seq, normal mean, bernoulli p=0/1);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random extended: mt19937, seed_seq and distributions`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: остальные distributions, `random_device`, execution
+  policy, полный набор comparator-перегрузок.

@@ -2,6 +2,10 @@
 #define ORBITA_CXX_RANDOM
 
 #include <stdint.h>
+#include <math.h>
+#include <type_traits>
+#include <initializer_list>
+#include <vector>
 
 namespace std {
 
@@ -55,6 +59,151 @@ typedef linear_congruential_engine<uint32_t, 16807, 0, 2147483647>
 typedef linear_congruential_engine<uint32_t, 48271, 0, 2147483647>
     minstd_rand;
 typedef minstd_rand0 default_random_engine;
+
+class seed_seq {
+public:
+    seed_seq() : values_() {}
+    seed_seq(std::initializer_list<uint32_t> values) : values_(values) {}
+    template <class InputIt>
+    seed_seq(InputIt first, InputIt last) : values_() {
+        for (; first != last; ++first)
+            values_.push_back(static_cast<uint32_t>(*first));
+    }
+
+    template <class RandomIt>
+    void generate(RandomIt first, RandomIt last) {
+        typedef typename std::remove_reference<decltype(*first)>::type Value;
+        const auto count = last - first;
+        for (auto i = decltype(count)(0); i < count; ++i)
+            first[i] = static_cast<Value>(0x8b8b8b8bu);
+        for (std::size_t s = 0; s < values_.size(); ++s) {
+            const uint32_t value = values_[s];
+            for (auto i = decltype(count)(0); i < count; ++i) {
+                first[i] = static_cast<Value>(
+                    (static_cast<uint32_t>(first[i])
+                     ^ (static_cast<uint32_t>(first[i]) >> 27) ^ value)
+                    * 1664525u + 1u);
+            }
+        }
+        if (count == 0) return;
+        for (int round = 0; round < 4; ++round) {
+            uint32_t carry = static_cast<uint32_t>(first[count - 1])
+                ^ (static_cast<uint32_t>(first[count - 1]) >> 27);
+            for (auto i = count; i-- > 0;) {
+                first[i] = static_cast<Value>(
+                    (static_cast<uint32_t>(first[i])
+                     ^ (static_cast<uint32_t>(first[i]) >> 27) ^ carry)
+                    * 1566083941u - static_cast<uint32_t>(i));
+                carry = static_cast<uint32_t>(first[i]);
+            }
+        }
+    }
+
+    std::size_t size() const { return values_.size(); }
+    template <class OutputIt>
+    void param(OutputIt destination) const {
+        for (std::size_t i = 0; i < values_.size(); ++i)
+            *destination++ = values_[i];
+    }
+
+private:
+    std::vector<uint32_t> values_;
+};
+
+template <class UIntType, std::size_t WordSize, std::size_t StateSize,
+          std::size_t MiddleWord, std::size_t SeparatorWord, UIntType XorMask,
+          std::size_t TemperShiftU, UIntType TemperMaskD,
+          std::size_t TemperShiftS, UIntType TemperMaskB,
+          std::size_t TemperShiftT, UIntType TemperMaskC,
+          std::size_t TemperShiftL, UIntType InitializationMultiplier>
+class mersenne_twister_engine {
+public:
+    typedef UIntType result_type;
+    static constexpr std::size_t state_size = StateSize;
+    static constexpr std::size_t word_size = WordSize;
+    static constexpr result_type default_seed = 5489u;
+
+    static constexpr result_type min() noexcept { return 0; }
+    static constexpr result_type max() noexcept {
+        return ~static_cast<result_type>(0);
+    }
+
+    mersenne_twister_engine() { seed(default_seed); }
+    explicit mersenne_twister_engine(result_type value) { seed(value); }
+
+    template <class SeedSequence>
+    explicit mersenne_twister_engine(SeedSequence &sequence) { seed(sequence); }
+
+    void seed(result_type value = default_seed) {
+        state_[0] = value;
+        for (std::size_t i = 1; i < StateSize; ++i) {
+            state_[i] = static_cast<result_type>(
+                InitializationMultiplier
+                * (state_[i - 1]
+                   ^ (state_[i - 1] >> (WordSize - 2)))
+                + static_cast<result_type>(i));
+        }
+        index_ = StateSize;
+    }
+
+    template <class SeedSequence>
+    void seed(SeedSequence &sequence) {
+        sequence.generate(state_, state_ + StateSize);
+        index_ = StateSize;
+    }
+
+    result_type operator()() {
+        if (index_ >= StateSize) twist();
+        result_type value = state_[index_++];
+        value ^= value >> TemperShiftU;
+        value ^= (value << TemperShiftS) & TemperMaskB;
+        value ^= (value << TemperShiftT) & TemperMaskC;
+        value ^= value >> TemperShiftL;
+        return value;
+    }
+
+    void discard(unsigned long long count) {
+        for (unsigned long long i = 0; i < count; ++i) (void)(*this)();
+    }
+
+    bool operator==(const mersenne_twister_engine &other) const {
+        if (index_ != other.index_) return false;
+        for (std::size_t i = 0; i < StateSize; ++i)
+            if (state_[i] != other.state_[i]) return false;
+        return true;
+    }
+    bool operator!=(const mersenne_twister_engine &other) const {
+        return !(*this == other);
+    }
+
+private:
+    void twist() {
+        const result_type lower_mask =
+            (static_cast<result_type>(1) << SeparatorWord) - 1;
+        const result_type upper_mask = ~lower_mask;
+        for (std::size_t i = 0; i < StateSize; ++i) {
+            const result_type value = (state_[i] & upper_mask)
+                | (state_[(i + 1) % StateSize] & lower_mask);
+            result_type twisted = state_[(i + MiddleWord) % StateSize]
+                ^ (value >> 1);
+            if (value & 1u) twisted ^= XorMask;
+            state_[i] = twisted;
+        }
+        index_ = 0;
+    }
+
+    result_type state_[StateSize];
+    std::size_t index_ = StateSize;
+};
+
+typedef mersenne_twister_engine<uint32_t, 32, 624, 397, 31, 0x9908b0dfu,
+    11, 0xffffffffu, 7, 0x9d2c5680u, 15, 0xefc60000u, 18,
+    1812433253u> mt19937;
+typedef mersenne_twister_engine<uint64_t, 64, 312, 156, 31,
+    0xb5026f5aa96619e9ull, 29, 0xffffffffffffffffull, 17,
+    0xfff7eee000000000ull, 37, 0x71d67fffeda60000ull, 43,
+    6364136223846793005ull> mt19937_64;
+
 
 template <class IntType = int>
 class uniform_int_distribution {
@@ -123,6 +272,70 @@ public:
 private:
     RealType low_;
     RealType high_;
+};
+
+template <class RealType = double>
+class normal_distribution {
+public:
+    typedef RealType result_type;
+
+    normal_distribution() : mean_(0), stddev_(1) {}
+    explicit normal_distribution(RealType mean, RealType stddev = 1)
+        : mean_(mean), stddev_(stddev) {}
+
+    result_type mean() const { return mean_; }
+    result_type stddev() const { return stddev_; }
+    result_type min() const { return -HUGE_VAL; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double first = 0.0;
+        do {
+            first = (static_cast<double>(generator())
+                     - static_cast<double>(generator.min())) / span;
+        } while (first <= 0.0);
+        const double second = (static_cast<double>(generator())
+                               - static_cast<double>(generator.min())) / span;
+        const double radius = ::sqrt(-2.0 * ::log(first));
+        const double angle = 6.283185307179586476925286766559 * second;
+        return static_cast<result_type>(
+            static_cast<double>(mean_)
+            + static_cast<double>(stddev_) * radius * ::cos(angle));
+    }
+
+private:
+    RealType mean_;
+    RealType stddev_;
+};
+
+class bernoulli_distribution {
+public:
+    typedef bool result_type;
+
+    bernoulli_distribution() : probability_(0.5) {}
+    explicit bernoulli_distribution(double probability)
+        : probability_(probability) {}
+
+    double p() const { return probability_; }
+    result_type min() const { return false; }
+    result_type max() const { return true; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        const double unit = (static_cast<double>(generator())
+                             - static_cast<double>(generator.min())) / span;
+        return unit < probability_;
+    }
+
+private:
+    double probability_;
 };
 
 } // namespace std
