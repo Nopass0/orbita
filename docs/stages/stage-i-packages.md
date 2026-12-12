@@ -1217,5 +1217,23 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - ✅ Rust std QEMU TCG (root): `std-demo exit=0`, `std-libraries exit=0`,
   `std-exit exit=37`.
-- 🔄 Остаётся: перепроверка компонентов цели symlink, ACL, capabilities,
-  полная POSIX saved-id/real-id модель.
+- 🔄 Остаётся: ACL, capabilities, полная POSIX saved-id/real-id модель.
+
+## 2026-12-13 — повторная авторизация цели symlink
+
+- `MemoryVolume::check_access_path` теперь обходит путь компонент за
+  компонентом и при встрече symlink строит цель: абсолютная цель идёт
+  от корня, относительная — от каталога ссылки; остаток пути
+  дописывается, вложенные ссылки обрабатываются рекурсивно с лимитом 40.
+- Каждый каталог цели требует execute, конечный inode — запрошенные
+  r/w/x; root по-прежнему обходит проверки.
+- ✅ Host: `cargo test -p orbita-fs` — 45 + 2, новый тест
+  `symlink_targets_are_reauthorized_on_traversal` (absolute, relative,
+  directory target, root bypass и смена прав цели).
+- ✅ Гость C/C++ QEMU TCG: `posix-fs-probe.h` создаёт symlink на
+  root-owned 0600 файл, относительный symlink, symlink на 0700 каталог и
+  разрешённый symlink; под uid/gid 1234 первые три дают `EACCES`,
+  разрешённый открывается. `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Host workspace: `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.

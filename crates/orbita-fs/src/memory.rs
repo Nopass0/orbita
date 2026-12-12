@@ -630,13 +630,25 @@ impl MemoryVolume {
     ///
     /// Every parent must grant execute (traverse), the final inode must grant
     /// the requested read/write/execute bits, and uid 0 bypasses the check.
-    /// Symbolic links are followed; their target path components are resolved
-    /// by the shared resolver but not independently re-authorized.
+    /// Symbolic links are followed and their target path is authorized
+    /// independently: absolute targets start at the root, relative targets
+    /// start at the link's parent directory, and nested links recurse with
+    /// the same depth limit as the resolver.
     pub fn check_access_path(
         &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
     ) -> Result<(), FsError> {
         if uid == 0 {
             return Ok(());
+        }
+        self.check_access_path_inner(path, uid, gid, request, 0)
+    }
+
+    fn check_access_path_inner(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+        depth: u32,
+    ) -> Result<(), FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
         }
         let components = normalize_components(path)?;
         let mut current = InodeId(self.superblock.root_inode);
@@ -645,11 +657,33 @@ impl MemoryVolume {
         }
         for (index, component) in components.iter().enumerate() {
             self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
-            current = self.lookup_child_following(current, component, 0)?
-                .ok_or(FsError::NotFound)?;
-            if index + 1 < components.len() {
-                self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            let Some(child) = self.lookup_child(current, component)? else {
+                return Err(FsError::NotFound);
+            };
+            let target = match &self.node(child)?.data {
+                MemoryNodeData::Symlink(target) => Some(target.clone()),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let parent_path = self.path_for_inode(current)?;
+                let mut expanded = if target.starts_with('/') {
+                    target
+                } else if parent_path == "/" {
+                    alloc::format!("/{target}")
+                } else {
+                    alloc::format!("{parent_path}/{target}")
+                };
+                for rest in &components[index + 1..] {
+                    if !expanded.ends_with('/') {
+                        expanded.push('/');
+                    }
+                    expanded.push_str(rest);
+                }
+                return self.check_access_path_inner(
+                    &expanded, uid, gid, request, depth + 1,
+                );
             }
+            current = child;
         }
         self.require_access(current, uid, gid, request)
     }
@@ -1583,5 +1617,48 @@ mod replacement_tests {
         assert_eq!(fs.check_owner_path("/home/user/file", 2000),
                    Err(FsError::PermissionDenied));
         assert!(fs.check_owner_path("/home/user/file", 0).is_ok());
+    }
+
+    #[test]
+    fn symlink_targets_are_reauthorized_on_traversal() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/secret").unwrap();
+        fs.create_dir_all("/public").unwrap();
+        fs.replace_file_path("/secret/data", b"x").unwrap();
+        fs.replace_file_path("/public/target", b"y").unwrap();
+        fs.replace_file_path("/public/closed", b"z").unwrap();
+        fs.set_owner_path("/secret", 1000, 1000).unwrap();
+        fs.set_permissions_path("/secret", InodePermissions(0o700)).unwrap();
+        fs.set_owner_path("/secret/data", 1000, 1000).unwrap();
+        fs.set_permissions_path("/secret/data", InodePermissions(0o600)).unwrap();
+        fs.set_owner_path("/public", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public", InodePermissions(0o755)).unwrap();
+        fs.set_owner_path("/public/target", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public/target", InodePermissions(0o644)).unwrap();
+        fs.set_owner_path("/public/closed", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public/closed", InodePermissions(0o600)).unwrap();
+        fs.create_symlink_path("/public/link", "/secret/data").unwrap();
+        fs.create_symlink_path("/public/relative", "target").unwrap();
+        fs.create_symlink_path("/public/closed_link", "closed").unwrap();
+        fs.create_symlink_path("/public/dir", "/secret").unwrap();
+
+        assert_eq!(fs.check_access_path("/public/link", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/public/relative", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/public/closed_link", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert_eq!(fs.check_access_path("/public/dir/data", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/public/link", 0, 0,
+                                     AccessRequest::READ).is_ok());
+
+        fs.set_permissions_path("/public/closed", InodePermissions(0o644)).unwrap();
+        assert!(fs.check_access_path("/public/closed_link", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
     }
 }

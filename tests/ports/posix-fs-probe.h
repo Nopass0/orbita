@@ -656,6 +656,15 @@ static int posix_fs_probe(void) {
         || fchmodat(AT_FDCWD, "/home/perm-rootdir", 0755, 0) != 0) return 97;
     descriptor = open("/home/perm-rootdir/file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (descriptor <= 0 || close(descriptor) != 0) return 97;
+    unlink("/home/perm-link-abs");
+    unlink("/home/perm-link-rel");
+    unlink("/home/perm-link-dir");
+    unlink("/home/perm-link-home");
+    if (symlink("/home/perm-root", "/home/perm-link-abs") != 0
+        || symlink("perm-root", "/home/perm-link-rel") != 0
+        || symlink("/home/perm-private", "/home/perm-link-dir") != 0
+        || symlink("/home/perm-home/file", "/home/perm-link-home") != 0)
+        return 97;
 
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 98;
     if (getuid() != 1234 || getgid() != 1234) return 98;
@@ -690,6 +699,18 @@ static int posix_fs_probe(void) {
     errno = 0;
     if (fchownat(AT_FDCWD, "/home/perm-root", 0, 0, 0) != -1
         || errno != EACCES) return 108;
+    errno = 0;
+    if (open("/home/perm-link-abs", O_RDONLY) != -1 || errno != EACCES)
+        return 130;
+    errno = 0;
+    if (open("/home/perm-link-rel", O_RDONLY) != -1 || errno != EACCES)
+        return 130;
+    errno = 0;
+    if (open("/home/perm-link-dir/file", O_RDONLY) != -1
+        || errno != EACCES) return 131;
+    descriptor = open("/home/perm-link-home", O_RDONLY);
+    if (descriptor <= 0) return 132;
+    close(descriptor);
 
     if (seteuid(0) != 0 || setegid(0) != 0) return 109;
     if (getuid() != 0 || getgid() != 0) return 109;
@@ -702,6 +723,10 @@ static int posix_fs_probe(void) {
     rmdir("/home/perm-home");
     unlink("/home/perm-rootdir/file");
     rmdir("/home/perm-rootdir");
+    unlink("/home/perm-link-abs");
+    unlink("/home/perm-link-rel");
+    unlink("/home/perm-link-dir");
+    unlink("/home/perm-link-home");
     return 0;
 }
 #endif
