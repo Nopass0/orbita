@@ -1,6 +1,7 @@
 #ifndef ORBITA_CXX_IOS
 #define ORBITA_CXX_IOS
 
+#include <locale>
 #include <stddef.h>
 
 namespace std {
@@ -65,19 +66,28 @@ public:
     int precision(int value) { const int previous = precision_; precision_ = value; return previous; }
     char fill() const { return fill_; }
     char fill(char value) { const char previous = fill_; fill_ = value; return previous; }
+    locale getloc() const { return locale_; }
+    locale imbue(const locale &value) {
+        const locale previous = locale_;
+        locale_ = value;
+        return previous;
+    }
     bool good() const { return true; }
     bool fail() const { return false; }
     bool bad() const { return false; }
     explicit operator bool() const { return !fail(); }
 
 protected:
-    ios_base() : flags_(static_cast<fmtflags>(dec | skipws)), width_(0), precision_(6), fill_(' ') {}
+    ios_base()
+        : flags_(static_cast<fmtflags>(dec | skipws)), width_(0), precision_(6),
+          fill_(' '), locale_() {}
 
 private:
     fmtflags flags_;
     int width_;
     int precision_;
     char fill_;
+    locale locale_;
 };
 
 class ios : public ios_base {};

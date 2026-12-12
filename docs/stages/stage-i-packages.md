@@ -739,12 +739,13 @@ Unicode, выбор локали и остальные функции POSIX не
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
   `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`
   (включая `function`), `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`,
-  `<fstream>`, `<iomanip>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
-  заменяемые `operator new`/`delete` вынесены в
+  `<fstream>`, `<iomanip>`, `<locale>`, `<algorithm>`, `<cstddef>`,
+  `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
-- Ограничения записаны честно: нет исключений/RTTI, потоков, локалей;
-  `iostream` — базовые целые/строки/`double`, `fstream`
+- Ограничения записаны честно: нет исключений/RTTI, потоков; локали
+  ограничены встроенными `C`/`en_US`/`de_DE`; `iostream` — базовые
+  целые/строки/`double`, `fstream`
   поверх C `FILE *` (`rb`/`wb`/`ab`, без `in|out` в госте), `function`
   требует копируемый callable, `map` — сортированный
   вектор (итераторы инвалидируются вставкой), `unordered_map` не
@@ -1069,3 +1070,27 @@ Unicode, выбор локали и остальные функции POSIX не
   отложенный UDP-ответ и возврат из IRQ в обеих программах.
 - 🔄 В poll/select со stdin сохраняется опрос. Отдельный SysV host-тест
   потоков на Windows не запускался.
+
+## 2026-12-12 — C++ локаль и алгоритмы диапазонов
+
+- `sdk/cxx/include/locale`: `numpunct<char>`, `use_facet`/`has_facet`,
+  `locale::classic`, встроенные `C`, `en_US.UTF-8`, `de_DE.UTF-8`.
+  `ios_base::imbue`/`getloc`.
+- `ostream`: группировка тысяч для целых и дробной части `double`,
+  локальный десятичный разделитель; `0x`/знак/ширина сохранены.
+- `<algorithm>`: `all_of`/`any_of`/`none_of`, `find_if_not`, `copy_if`,
+  `copy_backward`, `move`/`move_backward`, `transform` (1/2), `replace*`,
+  `remove*`, `unique*`, `rotate`, `reverse_copy`, `upper_bound`,
+  `is_sorted*`, `generate*`, `for_each_n`, `swap_ranges`, `mismatch`,
+  `clamp`.
+- `sdk/cxx/src/new.cc`: добавлены `__cxa_pure_virtual`/
+  `__cxa_deleted_virtual` для freestanding-линковки abstract-классов.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe проверяет `de_DE`
+  (`1.234.567 1.234,50`), `en_US` и classic, а также диапазонные
+  алгоритмы.
+- ✅ Гость C/C++ QEMU TCG: маркеры
+  `[app] cpp-sdk locale: grouping and decimal point` и
+  `[app] cpp-sdk algorithm: predicates, transform and ranges`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `money`/`time`/`messages` facets, `locale("")` из
+  системной базы, полный `<algorithm>`, полная libstdc++-совместимость.

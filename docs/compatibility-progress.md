@@ -194,11 +194,13 @@ Freestanding C++17, шаблоны и вызовы C SDK не засчитыва
 `<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
 `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`,
 `<chrono>`, `<iostream>`, `<sstream>`, `<fstream>`, `<iomanip>`,
-`<algorithm>`). Хостовый probe и живой QEMU-прогон `cpp-hello` в ring 3
-пройдены: `autorun3 cpp-hello exit=27 ring3`, маркеры `cpp-sdk stl`,
-`cpp-sdk iostream`, `cpp-sdk fstream` и `cpp-sdk unordered_set`. Это
-всё ещё не выбранная libstdc++/libc++; нет исключений, RTTI, потоков,
-локалей и полного набора алгоритмов, поэтому шкала остаётся **0/8**.
+`<locale>`, `<algorithm>`). Локали — встроенные `C`/`en_US`/`de_DE`
+с группировкой тысяч и десятичным разделителем. Хостовый probe и живой
+QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
+ring3`, маркеры `cpp-sdk stl`, `cpp-sdk locale` и
+`cpp-sdk algorithm`. Это всё ещё не выбранная libstdc++/libc++; нет
+исключений, RTTI, потоков и полного набора средств (`money`/`time`
+facets, полный `<algorithm>`), поэтому шкала остаётся **0/8**.
 Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы

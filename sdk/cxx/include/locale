@@ -1,0 +1,126 @@
+#ifndef ORBITA_CXX_LOCALE
+#define ORBITA_CXX_LOCALE
+
+#include <stddef.h>
+#include <string.h>
+#include <string>
+
+namespace std {
+
+/// Numeric punctuation facet. Only `char` is exercised by the freestanding
+/// streams, but the template shape matches the standard name.
+template <class CharT>
+class numpunct {
+public:
+    typedef CharT char_type;
+    virtual ~numpunct() {}
+    virtual CharT decimal_point() const { return static_cast<CharT>('.'); }
+    virtual CharT thousands_sep() const { return static_cast<CharT>(','); }
+    virtual string grouping() const { return string(); }
+    virtual string truename() const { return "true"; }
+    virtual string falsename() const { return "false"; }
+};
+
+namespace orbita_detail {
+
+class comma_numpunct : public numpunct<char> {
+public:
+    char decimal_point() const override { return '.'; }
+    char thousands_sep() const override { return ','; }
+    string grouping() const override { return "\3"; }
+};
+
+class decimal_comma_numpunct : public numpunct<char> {
+public:
+    char decimal_point() const override { return ','; }
+    char thousands_sep() const override { return '.'; }
+    string grouping() const override { return "\3"; }
+};
+
+inline const numpunct<char> &classic_facet() {
+    static const numpunct<char> facet;
+    return facet;
+}
+
+inline const numpunct<char> &english_facet() {
+    static const comma_numpunct facet;
+    return facet;
+}
+
+inline const numpunct<char> &german_facet() {
+    static const decimal_comma_numpunct facet;
+    return facet;
+}
+
+} // namespace orbita_detail
+
+/// Minimal named locale: C, en_US.UTF-8 and de_DE.UTF-8 are built in.
+/// Unknown names fall back to C; there is no OS locale database.
+class locale {
+public:
+    typedef int category;
+    static constexpr category none = 0;
+    static constexpr category collate = 1;
+    static constexpr category ctype = 2;
+    static constexpr category monetary = 4;
+    static constexpr category numeric = 8;
+    static constexpr category time = 16;
+    static constexpr category messages = 32;
+    static constexpr category all = collate | ctype | monetary | numeric | time | messages;
+
+    locale() : facet_(&orbita_detail::classic_facet()), name_("C") {}
+    explicit locale(const char *name)
+        : facet_(&orbita_detail::classic_facet()), name_("C") {
+        if (name == nullptr) return;
+        if (strstr(name, "de_DE") != nullptr) {
+            facet_ = &orbita_detail::german_facet();
+            name_ = "de_DE.UTF-8";
+        } else if (strstr(name, "en_US") != nullptr) {
+            facet_ = &orbita_detail::english_facet();
+            name_ = "en_US.UTF-8";
+        }
+    }
+    explicit locale(const string &name) : locale(name.c_str()) {}
+    locale(const locale &other) : facet_(other.facet_), name_(other.name_) {}
+    locale &operator=(const locale &other) {
+        facet_ = other.facet_;
+        name_ = other.name_;
+        return *this;
+    }
+
+    static const locale &classic() {
+        static const locale value;
+        return value;
+    }
+
+    const string &name() const { return name_; }
+    bool operator==(const locale &other) const {
+        return facet_ == other.facet_ || name_ == other.name_;
+    }
+    bool operator!=(const locale &other) const { return !(*this == other); }
+
+    /// Internal accessor used by `use_facet` and stream formatting.
+    const numpunct<char> &numpunct_facet() const { return *facet_; }
+
+private:
+    const numpunct<char> *facet_;
+    string name_;
+};
+
+template <class Facet>
+const Facet &use_facet(const locale &);
+
+template <>
+inline const numpunct<char> &use_facet<numpunct<char>>(const locale &value) {
+    return value.numpunct_facet();
+}
+
+template <class Facet>
+bool has_facet(const locale &) { return false; }
+
+template <>
+inline bool has_facet<numpunct<char>>(const locale &) { return true; }
+
+} // namespace std
+
+#endif

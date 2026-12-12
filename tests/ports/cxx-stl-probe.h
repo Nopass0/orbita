@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <map>
 #include <memory>
 #include <optional>
@@ -178,6 +179,81 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (number_set.size() != 20 || !number_set.contains(57)
         || number_set.contains(58)) return 41;
 
+    std::ostringstream classic_numbers;
+    classic_numbers << 1234567 << ' ' << std::fixed << std::setprecision(2)
+                    << 1234.5;
+    if (classic_numbers.str() != "1234567 1234.50") return 42;
+    std::locale german("de_DE.UTF-8");
+    if (german.name() != "de_DE.UTF-8") return 42;
+    if (!std::has_facet<std::numpunct<char>>(german)
+        || std::use_facet<std::numpunct<char>>(german).decimal_point() != ','
+        || std::use_facet<std::numpunct<char>>(german).thousands_sep() != '.')
+        return 42;
+    std::ostringstream localized;
+    std::locale previous_locale = localized.imbue(german);
+    if (previous_locale.name() != "C") return 42;
+    localized << 1234567 << ' ' << std::fixed << std::setprecision(2)
+              << 1234.5;
+    if (localized.str() != "1.234.567 1.234,50") return 42;
+    std::ostringstream english;
+    english.imbue(std::locale("en_US.UTF-8"));
+    english << 1234567 << ' ' << std::fixed << std::setprecision(2)
+            << 1234.5;
+    if (english.str() != "1,234,567 1,234.50") return 42;
+    if (std::locale("unknown_LOCALE").name() != "C") return 42;
+
+    std::vector<int> algo{5, 1, 4, 2, 3, 2};
+    if (!std::all_of(algo.begin(), algo.end(), [](int item) { return item > 0; })
+        || !std::any_of(algo.begin(), algo.end(), [](int item) { return item == 4; })
+        || !std::none_of(algo.begin(), algo.end(), [](int item) { return item == 9; }))
+        return 43;
+    if (std::find_if_not(algo.begin(), algo.end(),
+                         [](int item) { return item > 0; }) != algo.end())
+        return 43;
+    if (std::count_if(algo.begin(), algo.end(),
+                      [](int item) { return item % 2 == 0; }) != 3)
+        return 43;
+    std::vector<int> doubled(algo.size());
+    std::transform(algo.begin(), algo.end(), doubled.begin(),
+                   [](int item) { return item * 2; });
+    if (doubled[0] != 10 || doubled.back() != 4) return 43;
+    int evens[8] = {0};
+    int *evens_end = std::copy_if(algo.begin(), algo.end(), evens,
+                                  [](int item) { return item % 2 == 0; });
+    if (evens_end - evens != 3 || evens[0] != 4 || evens[1] != 2) return 43;
+    int replaced[6] = {0};
+    int *replaced_end = std::replace_copy(algo.begin(), algo.end(), replaced, 2, 9);
+    if (replaced_end - replaced != 6 || replaced[3] != 9 || replaced[5] != 9)
+        return 43;
+    int kept[6] = {0};
+    int *kept_end = std::remove_copy(algo.begin(), algo.end(), kept, 2);
+    if (kept_end - kept != 4) return 43;
+    std::vector<int> repeated{1, 1, 2, 2, 2, 3};
+    int unique_values[8] = {0};
+    int *unique_end = std::unique_copy(repeated.begin(), repeated.end(), unique_values);
+    if (unique_end - unique_values != 3 || unique_values[2] != 3) return 43;
+    std::vector<int> rotated{1, 2, 3, 4, 5};
+    std::rotate(rotated.begin(), rotated.begin() + 2, rotated.end());
+    if (rotated[0] != 3 || rotated[2] != 5 || rotated[4] != 2) return 43;
+    std::vector<int> sorted_values{1, 2, 2, 4, 4, 5};
+    if (*std::upper_bound(sorted_values.begin(), sorted_values.end(), 2) != 4)
+        return 43;
+    if (!std::is_sorted(sorted_values.begin(), sorted_values.end())
+        || std::is_sorted(algo.begin(), algo.end())) return 43;
+    if (std::clamp(12, 0, 10) != 10 || std::clamp(-2, 0, 10) != 0) return 43;
+    int lhs[4] = {1, 2, 3, 4};
+    int rhs[4] = {1, 2, 9, 4};
+    std::pair<int *, int *> difference = std::mismatch(lhs, lhs + 4, rhs);
+    if (difference.first - lhs != 2) return 43;
+    int sums[4] = {0};
+    std::transform(lhs, lhs + 4, rhs, sums,
+                   [](int left, int right) { return left + right; });
+    if (sums[2] != 12) return 43;
+    int sequence[4] = {0};
+    int next = 1;
+    std::generate(sequence, sequence + 4, [&next]() { return next++; });
+    if (sequence[3] != 4) return 43;
+
     std::shared_ptr<std::string> owner = std::make_shared<std::string>("shared");
     std::weak_ptr<std::string> observer(owner);
     if (owner.use_count() != 1 || observer.expired() || !owner) return 32;
@@ -286,6 +362,8 @@ static int cxx_stl_probe(bool file_streams = true) {
 
     std::cout << "cpp-sdk fstream: file input, output and append\n";
     std::cout << "cpp-sdk unordered_set: insert, lookup and erase\n";
+    std::cout << "cpp-sdk locale: grouping and decimal point\n";
+    std::cout << "cpp-sdk algorithm: predicates, transform and ranges\n";
     return 0;
 }
 

@@ -24,3 +24,7 @@ void operator delete(void *pointer, std::size_t) noexcept { free(pointer); }
 void operator delete[](void *pointer, std::size_t) noexcept { free(pointer); }
 void operator delete(void *pointer, const std::nothrow_t &) noexcept { free(pointer); }
 void operator delete[](void *pointer, const std::nothrow_t &) noexcept { free(pointer); }
+
+/* Abstract-base vtable hooks normally supplied by libstdc++. */
+extern "C" void __cxa_pure_virtual() { __builtin_trap(); }
+extern "C" void __cxa_deleted_virtual() { __builtin_trap(); }

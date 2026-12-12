@@ -84,15 +84,53 @@ private:
         if (negative) prefix[prefix_length++] = '-';
         else if ((flags() & showpos) && base == 10) prefix[prefix_length++] = '+';
 
-        const size_t text_length = prefix_length + sizeof digits - position;
+        char grouped[160];
+        const size_t digit_length = sizeof digits - position;
+        size_t grouped_length = 0;
+        if (base == 10) {
+            grouped_length = group_digits(digits + position, digit_length,
+                                          grouped, sizeof grouped);
+        }
+        const char *output_digits = grouped_length != 0 ? grouped : digits + position;
+        if (grouped_length == 0) grouped_length = digit_length;
+
+        const size_t text_length = prefix_length + grouped_length;
         const int padding = width() > 0 && static_cast<size_t>(width()) > text_length
             ? width() - static_cast<int>(text_length) : 0;
         const bool pad_left = (flags() & left) != 0;
         if (!pad_left) for (int i = 0; i < padding; ++i) emit_fill();
         if (prefix_length != 0) emit(prefix, prefix_length);
-        emit(digits + position, sizeof digits - position);
+        emit(output_digits, grouped_length);
         if (pad_left) for (int i = 0; i < padding; ++i) emit_fill();
         width(0);
+    }
+
+    size_t group_digits(const char *digits, size_t length,
+                        char *out, size_t capacity) {
+        const numpunct<char> &punct = use_facet<numpunct<char>>(getloc());
+        const string grouping = punct.grouping();
+        const char separator = punct.thousands_sep();
+        if (grouping.empty() || separator == 0) {
+            if (length > capacity) return 0;
+            for (size_t i = 0; i < length; ++i) out[i] = digits[i];
+            return length;
+        }
+        char reversed[160];
+        size_t written = 0;
+        size_t group_index = 0;
+        int group_left = static_cast<unsigned char>(grouping[0]);
+        for (size_t index = length; index > 0; --index) {
+            reversed[written++] = digits[index - 1];
+            if (group_left > 0) --group_left;
+            if (index > 1 && group_left == 0) {
+                reversed[written++] = separator;
+                if (group_index + 1 < grouping.size()) ++group_index;
+                group_left = static_cast<unsigned char>(grouping[group_index]);
+            }
+        }
+        if (written > capacity) return 0;
+        for (size_t i = 0; i < written; ++i) out[i] = reversed[written - 1 - i];
+        return written;
     }
 
     void format_double(double value) {
@@ -101,7 +139,30 @@ private:
         const char *format = (flags() & fixed) ? "%.*f"
             : ((flags() & scientific) ? "%.*e" : "%.*g");
         const int length = snprintf(buffer, sizeof buffer, format, precision_value, value);
-        if (length > 0) write_padded(buffer, static_cast<size_t>(length));
+        if (length > 0) {
+            const char decimal = use_facet<numpunct<char>>(getloc()).decimal_point();
+            char formatted[256];
+            size_t written = 0;
+            const char *cursor = buffer;
+            if (*cursor == '-' || *cursor == '+') formatted[written++] = *cursor++;
+            const char *integer_start = cursor;
+            while (*cursor >= '0' && *cursor <= '9') ++cursor;
+            const size_t integer_length =
+                static_cast<size_t>(cursor - integer_start);
+            char grouped[160];
+            const size_t grouped_length =
+                group_digits(integer_start, integer_length, grouped, sizeof grouped);
+            if (grouped_length != 0) {
+                for (size_t i = 0; i < grouped_length; ++i)
+                    formatted[written++] = grouped[i];
+            } else {
+                for (size_t i = 0; i < integer_length; ++i)
+                    formatted[written++] = integer_start[i];
+            }
+            for (; *cursor != '\0'; ++cursor)
+                formatted[written++] = (*cursor == '.') ? decimal : *cursor;
+            write_padded(formatted, written);
+        }
     }
 
     void write_padded(const char *data, size_t length) {
