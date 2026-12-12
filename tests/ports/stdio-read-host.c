@@ -3,8 +3,21 @@
 #include "stdio.h"
 #include "errno.h"
 #include <limits.h>
+#include <math.h>
 #include <assert.h>
 #include <string.h>
+
+/* Host shims for the long double helpers used by stdio_format.c. The
+ * Windows host C library does not export the long double names. */
+long double orb_test_fabsl(long double value) {
+    return value < 0.0L ? -value : value;
+}
+long double orb_test_frexpl(long double value, int *exponent) {
+    return (long double)frexp((double)value, exponent);
+}
+long double orb_test_ldexpl(long double value, int exponent) {
+    return (long double)ldexp((double)value, exponent);
+}
 
 enum { INPUT_SIZE = 70001 };
 

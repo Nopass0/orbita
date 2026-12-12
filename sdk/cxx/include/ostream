@@ -39,6 +39,7 @@ public:
     ostream &operator<<(const string &text) { write_padded(text.data(), text.size()); return *this; }
     ostream &operator<<(float value) { return operator<<(static_cast<double>(value)); }
     ostream &operator<<(double value) { format_double(value); return *this; }
+    ostream &operator<<(long double value) { format_long_double(value); return *this; }
     ostream &operator<<(ostream &(*manipulator)(ostream &)) { return manipulator(*this); }
 
 protected:
@@ -150,6 +151,38 @@ private:
             const size_t integer_length =
                 static_cast<size_t>(cursor - integer_start);
             char grouped[160];
+            const size_t grouped_length =
+                group_digits(integer_start, integer_length, grouped, sizeof grouped);
+            if (grouped_length != 0) {
+                for (size_t i = 0; i < grouped_length; ++i)
+                    formatted[written++] = grouped[i];
+            } else {
+                for (size_t i = 0; i < integer_length; ++i)
+                    formatted[written++] = integer_start[i];
+            }
+            for (; *cursor != '\0'; ++cursor)
+                formatted[written++] = (*cursor == '.') ? decimal : *cursor;
+            write_padded(formatted, written);
+        }
+    }
+
+    void format_long_double(long double value) {
+        char buffer[256];
+        const int precision_value = precision();
+        const char *format = (flags() & fixed) ? "%.*Lf"
+            : ((flags() & scientific) ? "%.*Le" : "%.*Lg");
+        const int length = snprintf(buffer, sizeof buffer, format, precision_value, value);
+        if (length > 0) {
+            const char decimal = use_facet<numpunct<char>>(getloc()).decimal_point();
+            char formatted[320];
+            size_t written = 0;
+            const char *cursor = buffer;
+            if (*cursor == '-' || *cursor == '+') formatted[written++] = *cursor++;
+            const char *integer_start = cursor;
+            while (*cursor >= '0' && *cursor <= '9') ++cursor;
+            const size_t integer_length =
+                static_cast<size_t>(cursor - integer_start);
+            char grouped[256];
             const size_t grouped_length =
                 group_digits(integer_start, integer_length, grouped, sizeof grouped);
             if (grouped_length != 0) {

@@ -6,6 +6,18 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
+
+/* Windows host C library lacks the long double helper names. */
+long double orb_test_fabsl(long double value) {
+    return value < 0.0L ? -value : value;
+}
+long double orb_test_frexpl(long double value, int *exponent) {
+    return (long double)frexp((double)value, exponent);
+}
+long double orb_test_ldexpl(long double value, int exponent) {
+    return (long double)ldexp((double)value, exponent);
+}
 
 static int orb_error;
 int *orb_errno_location(void) { return &orb_error; }
@@ -120,6 +132,13 @@ int main(void) {
     assert(orb_test_snprintf(buf, sizeof buf, "%*d!", INT_MAX, 1) == -1 && orb_error == ERANGE);
     assert(orb_test_snprintf(buf, sizeof buf, "%*d", INT_MAX, 1) == INT_MAX && !strcmp(buf, "    "));
     assert(orb_test_snprintf(NULL, 1, "%d", 1) == -1 && orb_error == EINVAL);
+    char wide[128];
+    assert(orb_test_snprintf(wide, sizeof wide, "%.2Lf", 1.5L) == 4 &&
+           !strcmp(wide, "1.50"));
+    assert(orb_test_snprintf(wide, sizeof wide, "%.3Le", -0.125L) == 10 &&
+           !strcmp(wide, "-1.250e-01"));
+    assert(orb_test_snprintf(wide, sizeof wide, "%.5Lg", 1.25L) == 4 &&
+           !strcmp(wide, "1.25"));
     printf("C stdio format: %u exact host comparisons plus bounds and error checks\n", count);
     return 0;
 }

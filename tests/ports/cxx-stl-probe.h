@@ -404,6 +404,26 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (std::abs(long_sine - expected_long_sine) > 1e-17L) return 42;
 
     std::cout << "cpp-sdk complex: arithmetic, transcendentals and proj\n";
+
+    std::ostringstream complex_out;
+    complex_out << std::complex<double>(1.5, -2.25);
+    if (complex_out.str() != std::string("(1.5,-2.25)")) return 43;
+    std::istringstream complex_in(std::string("(3.5,-4.5)"));
+    std::complex<double> parsed_complex;
+    complex_in >> parsed_complex;
+    if (parsed_complex != std::complex<double>(3.5, -4.5)) return 43;
+    std::istringstream spaced_in(std::string(" ( 1.25 , 2.5 ) "));
+    std::complex<float> parsed_float;
+    spaced_in >> parsed_float;
+    if (parsed_float != std::complex<float>(1.25f, 2.5f)) return 43;
+    std::ostringstream long_out;
+    long_out << std::complex<long double>(1.5L, -2.5L);
+    if (long_out.str() != std::string("(1.5,-2.5)")) return 43;
+    std::istringstream long_in(std::string("(1.5,-2.5)"));
+    std::complex<long double> parsed_long;
+    long_in >> parsed_long;
+    if (parsed_long != std::complex<long double>(1.5L, -2.5L)) return 43;
+    std::cout << "cpp-sdk complex stream: output and input round-trip\n";
     return 0;
 }
 

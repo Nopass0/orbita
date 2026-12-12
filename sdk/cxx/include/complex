@@ -6,6 +6,10 @@
  * no compiler-rt complex helpers (__muldc3/__mulxc3) are required. */
 
 #include <math.h>
+#include <stdlib.h>
+#include <type_traits>
+#include <istream>
+#include <ostream>
 
 namespace std {
 
@@ -367,6 +371,83 @@ inline complex<Type> proj(const complex<Type> &value) {
                              __orbita_complex_detail::c_copysign(Type(),
                                                                  value.imag()));
     return value;
+}
+
+namespace __orbita_complex_detail {
+
+inline void skip_space(istream &stream) {
+    for (;;) {
+        const int character = stream.peek();
+        if (character == ' ' || character == '\t' || character == '\n'
+            || character == '\r' || character == '\f' || character == '\v')
+            (void)stream.get();
+        else
+            break;
+    }
+}
+
+template <class Type>
+inline bool read_component(istream &stream, Type &value) {
+    char buffer[128];
+    size_t length = 0;
+    for (;;) {
+        const int character = stream.peek();
+        if (character < 0 || character == ',' || character == ')'
+            || character == ' ' || character == '\t' || character == '\n'
+            || character == '\r' || character == '\f' || character == '\v')
+            break;
+        buffer[length++] = static_cast<char>(stream.get());
+        if (length + 1 == sizeof buffer) break;
+    }
+    buffer[length] = '\0';
+    if (length == 0) return false;
+    char *end = nullptr;
+    if constexpr (is_same<Type, float>::value) {
+        value = strtof(buffer, &end);
+    } else if constexpr (is_same<Type, long double>::value) {
+        value = strtold(buffer, &end);
+    } else {
+        value = static_cast<Type>(strtod(buffer, &end));
+    }
+    return end != buffer && *end == '\0';
+}
+
+} // namespace __orbita_complex_detail
+
+template <class Type>
+inline ostream &operator<<(ostream &stream, const complex<Type> &value) {
+    stream.put('(');
+    stream << value.real();
+    stream.put(',');
+    stream << value.imag();
+    stream.put(')');
+    return stream;
+}
+
+template <class Type>
+inline istream &operator>>(istream &stream, complex<Type> &value) {
+    if ((stream.flags() & ios_base::skipws) != 0)
+        __orbita_complex_detail::skip_space(stream);
+    if (stream.peek() != '(') return stream;
+    (void)stream.get();
+    if ((stream.flags() & ios_base::skipws) != 0)
+        __orbita_complex_detail::skip_space(stream);
+    Type real = Type();
+    Type imag = Type();
+    if (!__orbita_complex_detail::read_component(stream, real)) return stream;
+    if ((stream.flags() & ios_base::skipws) != 0)
+        __orbita_complex_detail::skip_space(stream);
+    if (stream.peek() != ',') return stream;
+    (void)stream.get();
+    if ((stream.flags() & ios_base::skipws) != 0)
+        __orbita_complex_detail::skip_space(stream);
+    if (!__orbita_complex_detail::read_component(stream, imag)) return stream;
+    if ((stream.flags() & ios_base::skipws) != 0)
+        __orbita_complex_detail::skip_space(stream);
+    if (stream.peek() != ')') return stream;
+    (void)stream.get();
+    value = complex<Type>(real, imag);
+    return stream;
 }
 
 } // namespace std

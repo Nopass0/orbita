@@ -990,6 +990,26 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-sdk complex`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: `operator<<`/`operator>>` для `std::complex` и смешанные
   `complex<T>`/`complex<U>` операции.
+
+## 2026-12-13 — complex stream I/O и `%L` в printf
+
+- `<complex>`: добавлены `operator<<`/`operator>>` в формате
+  `(real,imag)` для `float`/`double`/`long double`; извлечение читает
+  компоненты через `strtof`/`strtod`/`strtold` и учитывает `skipws`.
+- `<ostream>`: добавлен `operator<<(long double)`; `stdio_format.c`
+  получил модификатор `L` для `%Lf/%Le/%Lg` с точным 80-битным
+  разложением через `frexpl`/`ldexpl` и безопасным fallback вне
+  диапазона буферов.
+- ✅ Host: `check-cxx-stl.sh` — 0 (stream round-trip для трёх типов);
+  `check-c-sdk-stdio.sh` — 0 (66 840 сравнений + `%Lf/%Le/%Lg`);
+  `check-c-sdk-wchar-format.sh` — 0; `check-c-sdk-complex.sh` — 208 608
+  сравнений; `check-c-adapters.py` — 0; `cargo test --workspace` —
+  55 ok.
+- ✅ Гость C/C++ QEMU TCG: маркер
+  `cpp-sdk complex stream: output and input round-trip`,
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: смешанные `complex<T>`/`complex<U>` операции; `%L`
+  вне безопасного диапазона печатает через double-путь.
 - ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
   write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.

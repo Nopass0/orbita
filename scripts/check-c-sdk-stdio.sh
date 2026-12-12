@@ -6,7 +6,7 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 cc="${CC:-cc}"
 rename=()
-for name in stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr fflush; do
+for name in stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr fflush fabsl frexpl ldexpl; do
   rename+=("-D$name=orb_test_$name")
 done
 flags=()
@@ -30,7 +30,9 @@ check_stdio_symbols "$out/check"
 
 # Isolate the SDK symbols so the reference still calls the host libc.
 "$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror "${flags[@]}" \
-  -Dsnprintf=orb_test_snprintf -Dvsnprintf=orb_test_vsnprintf -I "$root/sdk/c/include" \
+  -Dsnprintf=orb_test_snprintf -Dvsnprintf=orb_test_vsnprintf \
+  -Dfabsl=orb_test_fabsl -Dfrexpl=orb_test_frexpl -Dldexpl=orb_test_ldexpl \
+  -I "$root/sdk/c/include" \
   -c "$root/sdk/c/stdio_format.c" -o "$out/fmt.o"
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" \
   "$out/fmt.o" "$root/tests/ports/stdio-format-host.c" -o "$out/fmt"
@@ -43,7 +45,8 @@ rename=(-Dstdin=orb_test_stdin -Dstdout=orb_test_stdout -Dstderr=orb_test_stderr
         -Dvsprintf=orb_test_vsprintf -Dputs=orb_test_puts -Dputchar=orb_test_putchar
         -Dgetchar=orb_test_getchar -Dperror=orb_test_perror
         -Dfwrite=orb_test_fwrite -Dfputc=orb_test_fputc -Dfputs=orb_test_fputs
-        -Dfgetc=orb_test_fgetc -Dsnprintf=orb_test_snprintf -Dvsnprintf=orb_test_vsnprintf)
+        -Dfgetc=orb_test_fgetc -Dsnprintf=orb_test_snprintf -Dvsnprintf=orb_test_vsnprintf
+        -Dfabsl=orb_test_fabsl -Dfrexpl=orb_test_frexpl -Dldexpl=orb_test_ldexpl)
 "$cc" -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror "${flags[@]}" "${rename[@]}" \
   -I "$root/sdk/c/include" "$root/sdk/c/stdio_print.c" "$root/sdk/c/stdio_format.c" \
   "$root/tests/ports/stdio-print-host.c" -o "$out/print"

@@ -13,7 +13,7 @@ struct output {
 };
 
 enum { LEFT = 1, PLUS = 2, SPACE = 4, ALT = 8, ZERO = 16 };
-enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN, SHORT_LEN, CHAR_LEN };
+enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN, SHORT_LEN, CHAR_LEN, LONG_DOUBLE_LEN };
 
 struct format {
     unsigned flags;
@@ -111,6 +111,9 @@ flags_done:
     } else if (**cursor == 'z' || **cursor == 't') {
         ++*cursor;
         f->length = SIZE_LEN;
+    } else if (**cursor == 'L') {
+        ++*cursor;
+        f->length = LONG_DOUBLE_LEN;
     }
     f->kind = **cursor;
     if (f->kind == 0) return EINVAL;
@@ -323,18 +326,10 @@ static size_t big_decimal(const struct big_integer *source, char *out) {
     return count;
 }
 
-/* Every finite double is m * 2^e. Multiplying by 5 for a negative e turns
- * it into an exact terminating decimal with -e fractional places. */
-static void exact_decimal(double value, struct exact_decimal *out) {
-    union { double value; uint64_t bits; } input = {.value = value};
-    const uint64_t fraction = input.bits & UINT64_C(0x000fffffffffffff);
-    const unsigned exponent_field = (unsigned)((input.bits >> 52) & 0x7ff);
-    uint64_t mantissa = fraction;
-    int exponent = -1074;
-    if (exponent_field) {
-        mantissa |= UINT64_C(1) << 52;
-        exponent = (int)exponent_field - 1075;
-    }
+/* Every finite binary value is m * 2^e. Multiplying by 5 for a negative e
+ * turns it into an exact terminating decimal with -e fractional places. */
+static void exact_decimal_components(uint64_t mantissa, int exponent,
+                                     struct exact_decimal *out) {
     if (mantissa == 0) {
         out->digit[0] = '0';
         out->digit[1] = 0;
@@ -354,6 +349,39 @@ static void exact_decimal(double value, struct exact_decimal *out) {
     out->length = big_decimal(&big, out->digit);
     out->point = (int)out->length - places;
     while (out->length > 1 && out->digit[out->length - 1] == '0') --out->length;
+}
+
+static void exact_decimal(double value, struct exact_decimal *out) {
+    union { double value; uint64_t bits; } input = {.value = value};
+    const uint64_t fraction = input.bits & UINT64_C(0x000fffffffffffff);
+    const unsigned exponent_field = (unsigned)((input.bits >> 52) & 0x7ff);
+    uint64_t mantissa = fraction;
+    int exponent = -1074;
+    if (exponent_field) {
+        mantissa |= UINT64_C(1) << 52;
+        exponent = (int)exponent_field - 1075;
+    }
+    exact_decimal_components(mantissa, exponent, out);
+}
+
+static void exact_decimal_long_double(long double value,
+                                      struct exact_decimal *out) {
+    if (value == 0.0L) {
+        exact_decimal_components(0, 0, out);
+        return;
+    }
+    int exponent = 0;
+    const long double fraction = frexpl(fabsl(value), &exponent);
+    const uint64_t mantissa =
+        (uint64_t)ldexpl(fraction, 64);
+    /* The exact big-integer path is bounded by its digit/limb arrays. Values
+     * outside that range fall back to double precision instead of
+     * overflowing the formatter. */
+    if (exponent > 2500 || exponent < -1000) {
+        exact_decimal((double)value, out);
+        return;
+    }
+    exact_decimal_components(mantissa, exponent - 64, out);
 }
 
 /* Round to `keep` significant digits, nearest with ties to even. */
@@ -462,8 +490,10 @@ static int scientific_body(struct output *out, const struct exact_decimal *value
 }
 
 static int float_field(struct output *out, const struct format *f, va_list *args) {
-    if (f->length != DEFAULT && f->length != LONG) return ENOTSUP;
-    const double value = va_arg(*args, double);
+    if (f->length != DEFAULT && f->length != LONG
+        && f->length != LONG_DOUBLE_LEN) return ENOTSUP;
+    const long double wide = f->length == LONG_DOUBLE_LEN
+        ? va_arg(*args, long double) : (long double)va_arg(*args, double);
     const int upper = f->kind >= 'A' && f->kind <= 'Z';
     const char kind = (char)(upper ? f->kind + ('a' - 'A') : f->kind);
     if (kind != 'f' && kind != 'e' && kind != 'g') return ENOTSUP;
@@ -473,14 +503,18 @@ static int float_field(struct output *out, const struct format *f, va_list *args
 
     char prefix[2];
     size_t prefix_length = 0;
-    if (signbit(value)) prefix[prefix_length++] = '-';
+    if (signbit(wide)) prefix[prefix_length++] = '-';
     else if (f->flags & PLUS) prefix[prefix_length++] = '+';
     else if (f->flags & SPACE) prefix[prefix_length++] = ' ';
 
-    const int special = isnan(value) || isinf(value);
+    const int special = isnan(wide) || isinf(wide);
+    const int nan_value = isnan(wide);
     struct exact_decimal exact;
     if (!special) {
-        exact_decimal(value, &exact);
+        if (f->length == LONG_DOUBLE_LEN)
+            exact_decimal_long_double(wide, &exact);
+        else
+            exact_decimal((double)wide, &exact);
         if (kind == 'f') round_significant(&exact, (long long)exact.point + precision);
         else if (kind == 'e') round_significant(&exact, (long long)precision + 1);
         else {
@@ -493,7 +527,7 @@ static int float_field(struct output *out, const struct format *f, va_list *args
     struct output count = {NULL, 0, 0};
     int error;
     if (special) {
-        const char *text = upper ? (isnan(value) ? "NAN" : "INF") : (isnan(value) ? "nan" : "inf");
+        const char *text = upper ? (nan_value ? "NAN" : "INF") : (nan_value ? "nan" : "inf");
         error = emit(&count, text, 3, 0);
     } else if (kind == 'f') {
         error = fixed_body(&count, &exact, precision, (f->flags & ALT) != 0);
@@ -535,7 +569,7 @@ static int float_field(struct output *out, const struct format *f, va_list *args
         padding = 0;
     }
     if (special) {
-        const char *text = upper ? (isnan(value) ? "NAN" : "INF") : (isnan(value) ? "nan" : "inf");
+        const char *text = upper ? (nan_value ? "NAN" : "INF") : (nan_value ? "nan" : "inf");
         error = emit(out, text, 3, 0);
     } else if (kind == 'f') {
         error = fixed_body(out, &exact, precision, (f->flags & ALT) != 0);
