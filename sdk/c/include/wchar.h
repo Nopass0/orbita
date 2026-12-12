@@ -54,6 +54,15 @@ unsigned long wcstoul(const wchar_t *input, wchar_t **end, int base);
 long long wcstoll(const wchar_t *input, wchar_t **end, int base);
 unsigned long long wcstoull(const wchar_t *input, wchar_t **end, int base);
 
+struct tm;
+/* C-locale calendar formatting, measured in wide characters including space for NUL. */
+size_t wcsftime(wchar_t *out, size_t size, const wchar_t *format, const struct tm *date);
+
+/* Floating conversions in the C locale, including hexadecimal, infinity and NaN. */
+float wcstof(const wchar_t *input, wchar_t **end);
+double wcstod(const wchar_t *input, wchar_t **end);
+long double wcstold(const wchar_t *input, wchar_t **end);
+
 /* Wide string operations use wchar_t values, not encoded bytes or locale
  * collation. Readable input must reach its terminating zero unless the
  * supplied count ends comparison earlier. */
@@ -123,7 +132,8 @@ int fwide(struct orb_c_file *stream, int mode);
  * conversions, wide %c/%s fields, flags, width, precision and %n. swprintf
  * writes at most capacity wide characters including the final NUL and
  * returns -1 when the result is truncated. wprintf/fwprintf encode through
- * the fixed C locale onto the stream. Floats, %p and positional arguments
+ * the fixed C locale onto the stream. Binary64 %f/%e/%g and their uppercase variants are supported.
+ * Hexadecimal floating fields, long double, %p and positional arguments
  * are not supported (ENOTSUP). */
 int swprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, ...);
 int vswprintf(wchar_t *buffer, size_t capacity, const wchar_t *format, va_list args);

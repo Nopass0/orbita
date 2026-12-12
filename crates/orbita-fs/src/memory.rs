@@ -433,6 +433,17 @@ impl MemoryVolume {
         Ok(self.node(inode)?.metadata)
     }
 
+    /// Replaces the permission bits of a path (session-local metadata).
+    pub fn set_permissions_path(
+        &mut self,
+        path: &str,
+        permissions: InodePermissions,
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.metadata.permissions = permissions;
+        Ok(())
+    }
+
     /// Check whether a path resolves to a file or directory without opening it.
     pub fn try_exists(&self, path: &str) -> Result<bool, FsError> {        if path.is_empty() {
             return Ok(false);
@@ -1056,6 +1067,10 @@ mod replacement_tests {
         assert_eq!(fs.stat_path("/work/nested/notes/child"), Err(FsError::NotDirectory));
         fs.replace_file_path("/work/nested/notes", b"").unwrap();
         assert_eq!(fs.stat_path("/work/nested/notes").unwrap().size_bytes, 0);
+        assert_eq!(fs.stat_path("/work/nested/notes").unwrap().permissions, InodePermissions(0o644));
+        fs.set_permissions_path("/work/nested/notes", InodePermissions(0o400)).unwrap();
+        assert_eq!(fs.stat_path("/work/nested/notes").unwrap().permissions, InodePermissions(0o400));
+        assert_eq!(fs.set_permissions_path("/missing", InodePermissions(0o400)), Err(FsError::NotFound));
     }
 
     #[test]

@@ -25,6 +25,8 @@ enum wait_kind { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDITION, WAIT_JOIN, WAIT_ONCE
 
 typedef struct orb_thread {
     void *saved_rsp;
+    _Alignas(16) unsigned char fp_state[512];
+    int error_slot;
     unsigned char *stack;
     thrd_start_t start;
     void *argument;
@@ -38,7 +40,7 @@ typedef struct orb_thread {
 } orb_thread;
 
 /* Save callee-saved registers, publish the stack pointer, restore another. */
-extern void orb_switch(void **save, void *restore);
+extern void orb_switch(void **save, void *restore, void *save_fp, const void *restore_fp);
 __asm__(
     ".text\n"
     ".globl orb_switch\n"
@@ -49,6 +51,8 @@ __asm__(
     "  pushq %r13\n"
     "  pushq %r14\n"
     "  pushq %r15\n"
+    "  fxsave64 (%rdx)\n"
+    "  fxrstor64 (%rcx)\n"
     "  movq %rsp, (%rdi)\n"
     "  movq %rsi, %rsp\n"
     "  popq %r15\n"
@@ -86,6 +90,11 @@ static orb_thread *orb_current_thread(void) {
     return orb_slots[orb_current_slot];
 }
 
+/* Used by errno.c when the thread runtime is linked. */
+int *orb_thread_errno(void) {
+    return &orb_current_thread()->error_slot;
+}
+
 static void orb_reap(void) {
     while (orb_zombies) {
         orb_thread *dead = orb_zombies;
@@ -114,7 +123,7 @@ static void orb_switch_to(int index) {
     orb_thread *next = orb_slots[index];
     orb_current_slot = index;
     next->state = THREAD_RUNNING;
-    orb_switch(&previous->saved_rsp, next->saved_rsp);
+    orb_switch(&previous->saved_rsp, next->saved_rsp, previous->fp_state, next->fp_state);
 }
 
 /* Run other threads until this one is runnable again or nothing can run. */
@@ -145,15 +154,19 @@ static void orb_wake(int kind, const void *object, int all) {
 static void orb_thread_finish(int result) __attribute__((noreturn));
 static void orb_thread_entry(void) __attribute__((noreturn));
 
-static int orb_prepare_stack(orb_thread *thread) {
-    thread->stack = malloc(ORB_STACK_SIZE);
+static int orb_prepare_stack(orb_thread *thread, size_t size) {
+    thread->stack = malloc(size);
     if (thread->stack == NULL) return thrd_nomem;
-    uintptr_t top = ((uintptr_t)thread->stack + ORB_STACK_SIZE) & ~(uintptr_t)15;
+    uintptr_t top = ((uintptr_t)thread->stack + size) & ~(uintptr_t)15;
     top -= 8; /* rsp % 16 == 8 at a normal function entry */
     uint64_t *frame = (uint64_t *)(top - 8);
     frame[0] = (uint64_t)(uintptr_t)orb_thread_entry;
     frame -= 6; /* six saved-register slots below the return address */
     for (int i = 0; i < 6; ++i) frame[i] = 0;
+    __asm__ volatile("fxsave64 %0" : "=m"(thread->fp_state));
+    /* Inherit the creator's environment with an empty x87 register stack. */
+    thread->fp_state[4] = 0;
+    thread->fp_state[3] &= ~0x38u;
     thread->saved_rsp = frame;
     return thrd_success;
 }
@@ -164,7 +177,6 @@ static void orb_thread_entry(void) __attribute__((noreturn));
 static void orb_thread_finish(int result) {
     orb_thread *self = orb_current_thread();
     self->result = result;
-    self->state = THREAD_FINISHED;
     for (int round = 0; round < TSS_DTOR_ITERATIONS; ++round) {
         int ran = 0;
         for (int key = 0; key < ORB_TSS_LIMIT; ++key) {
@@ -177,8 +189,10 @@ static void orb_thread_finish(int result) {
         }
         if (!ran) break;
     }
+    self->state = THREAD_FINISHED;
     orb_wake(WAIT_JOIN, self, 1);
     if (self->detached) {
+        orb_slots[orb_current_slot] = NULL;
         self->next = orb_zombies;
         orb_zombies = self;
     }
@@ -188,7 +202,7 @@ static void orb_thread_finish(int result) {
     orb_current_slot = next;
     target->state = THREAD_RUNNING;
     void *discard = NULL;
-    orb_switch(&discard, target->saved_rsp);
+    orb_switch(&discard, target->saved_rsp, self->fp_state, target->fp_state);
     __builtin_unreachable();
 }
 
@@ -198,6 +212,11 @@ static void orb_thread_entry(void) {
 }
 
 int thrd_create(thrd_t *thread, thrd_start_t start, void *argument) {
+    return orb_thrd_create_stack(thread, start, argument, ORB_STACK_SIZE);
+}
+
+int orb_thrd_create_stack(thrd_t *thread, thrd_start_t start, void *argument, size_t size) {
+    if (size < ORB_STACK_SIZE) size = ORB_STACK_SIZE;
     orb_ensure();
     orb_reap();
     if (thread == NULL || start == NULL) return thrd_error;
@@ -211,7 +230,7 @@ int thrd_create(thrd_t *thread, thrd_start_t start, void *argument) {
     created->start = start;
     created->argument = argument;
     created->state = THREAD_RUNNABLE;
-    if (orb_prepare_stack(created) != thrd_success) {
+    if (orb_prepare_stack(created, size) != thrd_success) {
         free(created);
         return thrd_nomem;
     }
@@ -244,7 +263,7 @@ int thrd_join(thrd_t handle, int *result) {
 int thrd_detach(thrd_t handle) {
     orb_ensure();
     orb_thread *target = (orb_thread *)handle;
-    if (target == NULL || target == orb_current_thread() || target->detached) return thrd_error;
+    if (target == NULL || target->detached) return thrd_error;
     target->detached = 1;
     if (target->state == THREAD_FINISHED) {
         for (int i = 0; i < orb_slot_count; ++i) {
@@ -437,6 +456,9 @@ int tss_set(tss_t key, void *value) {
 
 void tss_delete(tss_t key) {
     if (key >= ORB_TSS_LIMIT) return;
+    for (int i = 0; i < orb_slot_count; ++i) {
+        if (orb_slots[i]) orb_slots[i]->tls[key] = NULL;
+    }
     orb_tss_used[key] = 0;
     orb_tss_destructors[key] = NULL;
 }

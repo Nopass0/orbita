@@ -20,8 +20,7 @@ extern "C" {
 #define EILSEQ 84
 #define ENOTSUP 95
 
-/* Address of the current application's error slot. The current C runtime
- * does not support threads or TLS; this slot is per loaded application. */
+/* Address of the running thread's independent error slot. */
 int *orb_errno_location(void);
 
 #define errno (*orb_errno_location())

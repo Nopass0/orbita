@@ -9,6 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
+
+double orb_test_wcstod(const wchar_t *, wchar_t **);
+float orb_test_wcstof(const wchar_t *, wchar_t **);
+long double orb_test_wcstold(const wchar_t *, wchar_t **);
 
 double orb_test_strtod(const char *, char **);
 float orb_test_strtof(const char *, char **);
@@ -249,6 +254,17 @@ int main(void) {
     };
     for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i)
         compare_all(inputs[i]);
+    static const wchar_t *const wide[] = { L"  -.25e2!", L"0x1.123456789abcdefp+2",
+        L"1e-5000", L"123\u0139", L"\u0131", L"inFiniTy?", L"-nAn(foo_1)", L"NAN(a!", L"+.x" };
+    for (size_t i = 0; i < sizeof wide / sizeof *wide; ++i) {
+        wchar_t *host, *sdk;
+        long double a = wcstold(wide[i], &host), b = orb_test_wcstold(wide[i], &sdk);
+        assert(host == sdk && (a == b || (isnan(a) && isnan(b))));
+        double c = wcstod(wide[i], &host), d = orb_test_wcstod(wide[i], &sdk);
+        assert(host == sdk && (c == d || (isnan(c) && isnan(d))));
+        float e = wcstof(wide[i], &host), f = orb_test_wcstof(wide[i], &sdk);
+        assert(host == sdk && (e == f || (isnan(e) && isnan(f))));
+    }
     compare_long_runs();
     check_contract();
     printf("C strtod: %d host comparisons plus contract checks\n", comparisons);

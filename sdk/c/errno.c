@@ -1,10 +1,17 @@
 #include "errno.h"
 #include "string.h"
 
-/* Static storage is private to the loaded program, not the kernel. */
+/* Standalone builds of individual libc units have no scheduler. ELF guest
+ * packages link the strong implementation from threads.c when needed. */
+#if defined(__ELF__)
+extern int *orb_thread_errno(void) __attribute__((weak));
+#endif
 static int error_slot;
 
 int *orb_errno_location(void) {
+#if defined(__ELF__)
+    if (orb_thread_errno) return orb_thread_errno();
+#endif
     return &error_slot;
 }
 

@@ -16,6 +16,45 @@ cp "$vars" "$out/vars.fd"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
 truncate -s 16M "$out/disk.img"
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/input.sha"
+# Start the fixed DNS responder on the QEMU host's private alias port.
+python3 "$here/orbita-test-dns.py" 5399 "$out/dns.ready" >"$out/dns.log" 2>&1 &
+dns_pid=$!
+server_pid=""
+pid=""
+cleanup() {
+  for process in "$pid" "$server_pid" "$dns_pid"; do
+    [[ -n "$process" ]] || continue
+    kill "$process" 2>/dev/null || true
+    wait "$process" 2>/dev/null || true
+  done
+}
+trap cleanup EXIT
+for _ in {1..50}; do
+  [[ -e "$out/dns.ready" ]] && break
+  kill -0 "$dns_pid" 2>/dev/null || break
+  sleep .05
+done
+if [[ ! -e "$out/dns.ready" ]]; then
+  cat "$out/dns.log" >&2
+  echo "The isolated DNS fixture did not bind" >&2
+  exit 1
+fi
+# The std net probe is a TCP client; echo one payload back from the host.
+port=47321
+python3 - "$port" <<'PYCODE' &
+import socket, sys
+port = int(sys.argv[1])
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", port))
+server.listen(1)
+client, _ = server.accept()
+data = client.recv(64)
+client.sendall(data)
+client.close()
+server.close()
+PYCODE
+server_pid=$!
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 timeout --signal=TERM --kill-after=5s 100s "${qemu[@]}" -machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 \
@@ -24,10 +63,8 @@ timeout --signal=TERM --kill-after=5s 100s "${qemu[@]}" -machine q35 -accel tcg 
   -drive "file=$out/pkgs.img,format=raw,if=none,id=pkgs" -device ide-hd,drive=pkgs,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$out/vars.fd" \
   -drive "format=raw,file=fat:rw:$out/esp" -display none -monitor none -serial "file:$out/serial.log" \
-  -net none -no-reboot >"$out/qemu.log" 2>&1 &
+  -netdev user,id=orbitanet -device e1000,netdev=orbitanet -no-reboot >"$out/qemu.log" 2>&1 &
 pid=$!
-cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
-trap cleanup EXIT
 frame_seen=0
 for _ in {1..180}; do
   if ! kill -0 "$pid" 2>/dev/null; then

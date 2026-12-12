@@ -129,11 +129,14 @@ fn tcp_checksum(source: Ipv4Address, destination: Ipv4Address, segment: &[u8]) -
     let mut sum: u32 = 0;
 
     let mut add_u16 = |word: u16| sum = sum.wrapping_add(word as u32);
-    for &octet in &source.0 {
-        add_u16((octet as u16) << 8);
-    }
-    for &octet in &destination.0 {
-        add_u16(octet as u16);
+    // Pseudo header: both addresses are two 16-bit words, high word first.
+    for word in [
+        u16::from_be_bytes([source.0[0], source.0[1]]),
+        u16::from_be_bytes([source.0[2], source.0[3]]),
+        u16::from_be_bytes([destination.0[0], destination.0[1]]),
+        u16::from_be_bytes([destination.0[2], destination.0[3]]),
+    ] {
+        add_u16(word);
     }
     add_u16(protocol::TCP as u16);
     add_u16(segment.len() as u16);
@@ -191,6 +194,52 @@ mod tests {
         assert_eq!(seg.sequence, 1000);
         assert!(seg.flags.has(TcpFlags::SYN));
         assert!(seg.payload.is_empty());
+    }
+
+    #[test]
+    fn checksum_covers_both_addresses_as_words() {
+        let source = Ipv4Address::new([10, 0, 2, 15]);
+        let destination = Ipv4Address::new([10, 0, 2, 2]);
+        let mut buf = [0u8; HEADER_LEN];
+        let n = TcpSegment::build(
+            source,
+            49154,
+            destination,
+            47321,
+            0x1d03_e800,
+            0,
+            TcpFlags::default().set(TcpFlags::SYN),
+            8192,
+            b"",
+            &mut buf,
+        )
+        .unwrap();
+        // Independent pseudo-header sum: two words per address.
+        let mut sum: u32 = 0x0a00 + 0x020f + 0x0a00 + 0x0202 + 6 + n as u32;
+        for chunk in buf[..n].chunks_exact(2) {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        assert_eq!(sum as u16, 0xffff, "valid TCP segment sums to all ones");
+    }
+
+    #[test]
+    fn captured_syn_ack_parses() {
+        // Byte-for-byte SYN+ACK from QEMU's user-mode network.
+        let segment = [
+            0xb8, 0xd9, 0xc0, 0x02, 0x00, 0x00, 0xfa, 0x01, 0x1d, 0x03, 0xe8, 0x01,
+            0x60, 0x12, 0xff, 0xff, 0x08, 0x23, 0x00, 0x00, 0x02, 0x04, 0x05, 0xb4,
+        ];
+        let parsed = TcpSegment::parse(
+            &segment,
+            Ipv4Address::new([10, 0, 2, 2]),
+            Ipv4Address::new([10, 0, 2, 15]),
+        )
+        .expect("slirp SYN+ACK checksum");
+        assert!(parsed.flags.has(TcpFlags::SYN) && parsed.flags.has(TcpFlags::ACK));
+        assert_eq!(parsed.acknowledgment, 0x1d03_e801);
     }
 
     #[test]

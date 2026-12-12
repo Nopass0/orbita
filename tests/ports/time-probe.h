@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#include <wchar.h>
 #include <string.h>
 
 static int utc_probe(void) {
@@ -85,7 +86,10 @@ static int calendar_format_probe(void) {
         return 0;
     if (strftime(result + 1, capacity - 1, fmt, &value) || errno != ERANGE ||
         strcmp(result + 1, expected) || result[capacity + 1] != '@') return 0;
-    return !strftime(result + 1, 47, "no zone %Z", &value) && errno == EINVAL &&
+    wchar_t calendar[32];
+    if (wcsftime(calendar, 32, L"\u2605 %EY %Om %z %Z", &value) != 19
+        || wcscmp(calendar, L"\u2605 2000 02 +0000 UTC")) return 0;
+    return !strftime(result + 1, 47, "unknown %Q", &value) && errno == EINVAL &&
            !strcmp(result + 1, expected);
 }
 static int calendar_week_probe(void) {
