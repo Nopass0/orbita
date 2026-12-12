@@ -10,6 +10,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include "orbita.h"
 #include "socket_wait.h"
@@ -679,6 +680,8 @@ static int stream_option(int fd, int name, const void *in, void *out, socklen_t 
 int setsockopt(int sockfd, int level, int optname, const void *optval,
                socklen_t optlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_setsockopt(sockfd, level, optname, optval, optlen);
     if (is_stream_option(level, optname))
         return stream_option(sockfd, optname, optval, NULL, &optlen);
     if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
@@ -752,6 +755,8 @@ int setsockopt(int sockfd, int level, int optname, const void *optval,
 int getsockopt(int sockfd, int level, int optname, void *optval,
                socklen_t *optlen)
 {
+    if (orb_socket6_is_fd(sockfd))
+        return orb_socket6_getsockopt(sockfd, level, optname, optval, optlen);
     if (is_stream_option(level, optname))
         return stream_option(sockfd, optname, NULL, optval, optlen);
     if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
@@ -1063,4 +1068,161 @@ char *inet_ntoa(struct in_addr address)
     }
     *out = '\0';
     return buffer;
+}
+
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int parse6_groups(const char *start, const char *end,
+                         uint16_t groups[8], int *count)
+{
+    const char *cursor = start;
+    int used = 0;
+    if (cursor == end) {
+        *count = 0;
+        return 1;
+    }
+    while (cursor < end) {
+        uint32_t value = 0;
+        int digits = 0;
+        while (cursor < end && hex_value(*cursor) >= 0) {
+            value = (value << 4) | (uint32_t)hex_value(*cursor);
+            if (value > 0xffffu) return 0;
+            ++cursor;
+            ++digits;
+        }
+        if (digits == 0 || digits > 4) return 0;
+        if (used >= 8) return 0;
+        groups[used++] = (uint16_t)value;
+        if (cursor == end) break;
+        if (*cursor != ':') return 0;
+        ++cursor;
+        if (cursor == end) return 0;
+    }
+    *count = used;
+    return 1;
+}
+
+int inet_pton(int af, const char *src, void *dst)
+{
+    if (src == NULL || dst == NULL) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (af == AF_INET) {
+        struct in_addr address;
+        if (!inet_aton(src, &address)) return 0;
+        memcpy(dst, &address.s_addr, 4);
+        return 1;
+    }
+    if (af != AF_INET6) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    unsigned char *out = dst;
+    const char *end = src + strlen(src);
+    const char *compressed = strstr(src, "::");
+    uint16_t left[8];
+    uint16_t right[8];
+    int left_count = 0;
+    int right_count = 0;
+    if (compressed != NULL) {
+        if (strstr(compressed + 1, "::") != NULL) return 0;
+        if (!parse6_groups(src, compressed, left, &left_count)) return 0;
+        if (!parse6_groups(compressed + 2, end, right, &right_count)) return 0;
+        if (left_count + right_count > 7) return 0;
+        int index = 0;
+        for (int i = 0; i < left_count; ++i) {
+            out[index * 2] = (unsigned char)(left[i] >> 8);
+            out[index * 2 + 1] = (unsigned char)left[i];
+            ++index;
+        }
+        while (index < 8 - right_count) {
+            out[index * 2] = 0;
+            out[index * 2 + 1] = 0;
+            ++index;
+        }
+        for (int i = 0; i < right_count; ++i) {
+            out[index * 2] = (unsigned char)(right[i] >> 8);
+            out[index * 2 + 1] = (unsigned char)right[i];
+            ++index;
+        }
+        return 1;
+    }
+    if (!parse6_groups(src, end, left, &left_count) || left_count != 8) return 0;
+    for (int i = 0; i < 8; ++i) {
+        out[i * 2] = (unsigned char)(left[i] >> 8);
+        out[i * 2 + 1] = (unsigned char)left[i];
+    }
+    return 1;
+}
+
+const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
+{
+    if (src == NULL || dst == NULL) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (af == AF_INET) {
+        const unsigned char *bytes = src;
+        int written = snprintf(dst, size, "%u.%u.%u.%u",
+                               bytes[0], bytes[1], bytes[2], bytes[3]);
+        if (written < 0 || (socklen_t)written >= size) {
+            errno = ENOSPC;
+            return NULL;
+        }
+        return dst;
+    }
+    if (af != AF_INET6) {
+        errno = EAFNOSUPPORT;
+        return NULL;
+    }
+    const unsigned char *bytes = src;
+    uint16_t groups[8];
+    for (int i = 0; i < 8; ++i)
+        groups[i] = (uint16_t)(((uint16_t)bytes[i * 2] << 8) | bytes[i * 2 + 1]);
+    int best_start = -1;
+    int best_length = 0;
+    for (int i = 0; i < 8;) {
+        if (groups[i] != 0) { ++i; continue; }
+        int start = i;
+        while (i < 8 && groups[i] == 0) ++i;
+        const int length = i - start;
+        if (length > best_length && length >= 2) {
+            best_start = start;
+            best_length = length;
+        }
+    }
+    char buffer[64];
+    size_t used = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (i == best_start) {
+            buffer[used++] = ':';
+            buffer[used++] = ':';
+            i += best_length - 1;
+            continue;
+        }
+        if (used != 0 && buffer[used - 1] != ':') buffer[used++] = ':';
+        static const char digits[] = "0123456789abcdef";
+        char part[4];
+        int count = 0;
+        uint16_t value = groups[i];
+        do {
+            part[count++] = digits[value & 0xf];
+            value >>= 4;
+        } while (value != 0);
+        while (count > 0) buffer[used++] = part[--count];
+    }
+    buffer[used] = '\0';
+    if (used + 1 > size) {
+        errno = ENOSPC;
+        return NULL;
+    }
+    memcpy(dst, buffer, used + 1);
+    return dst;
 }

@@ -99,7 +99,9 @@ POSIX-дескрипторами (TCP — короткие чтения/запи
 kernel endpoint к логическому fd. `AF_INET6` + `sockaddr_in6` проходят TCP и UDP loopback `::1`:
 TCP `bind`/`connect`/`listen`/`accept`/`read`/`write`/`poll`/`select`,
 UDP `bind`/`connect`/`sendto`/`recvfrom`/`poll`/`select`.
-Non-loopback IPv6, NDP и IPv6 sockopt пока не выставлены в ABI.
+IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
+`SO_ACCEPTCONN`, буферы и таймауты) и `inet_pton`/`inet_ntop` для
+`AF_INET6` поддержаны. Non-loopback IPv6 и NDP пока не выставлены в ABI.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,

@@ -1317,7 +1317,12 @@ TCP с адресом даёт `EISCONN`, на неподключённом UDP 
 destination конвертируются в 18-байтовый kernel-endpoint (16 адрес +
 big-endian порт). IPv6-дескрипторы живут в `ORB_SOCKET6_FD_BASE`.
 Поддержан только loopback (`::1`); non-loopback IPv6, NDP и IPv6
-socket options пока не выставлены.
+multicast пока не выставлены. IPv6-сокеты принимают
+`SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
+`SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`.
+`inet_pton`/`inet_ntop` работают для `AF_INET` и `AF_INET6`
+(включая `::`-сжатие и `ENOSPC` при коротком буфере; IPv4-mapped
+форма `::ffff:a.b.c.d` пока не разбирается).
 
 | Уровень | Параметры | Поведение |
 |---|---|---|

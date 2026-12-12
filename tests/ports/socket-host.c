@@ -477,10 +477,73 @@ int main(void)
     assert(orb_socket6_close(accepted6) == 0);
     assert(orb_socket6_close(client6) == 0);
     assert(orb_socket6_close(listener6) == 0);
+    unsigned char address_bytes[16] = {0};
+    assert(inet_pton(AF_INET, "127.0.0.1", address_bytes) == 1
+           && address_bytes[0] == 127 && address_bytes[3] == 1);
+    char text[64];
+    assert(inet_ntop(AF_INET, address_bytes, text, sizeof text) != NULL
+           && !strcmp(text, "127.0.0.1"));
+    assert(inet_pton(AF_INET6, "::1", address_bytes) == 1
+           && address_bytes[15] == 1);
+    assert(inet_ntop(AF_INET6, address_bytes, text, sizeof text) != NULL
+           && !strcmp(text, "::1"));
+    assert(inet_pton(AF_INET6, "2001:db8::1", address_bytes) == 1);
+    assert(inet_ntop(AF_INET6, address_bytes, text, sizeof text) != NULL
+           && !strcmp(text, "2001:db8::1"));
+    assert(inet_pton(AF_INET6, "1:2:3:4:5:6:7:8", address_bytes) == 1);
+    assert(inet_ntop(AF_INET6, address_bytes, text, sizeof text) != NULL
+           && !strcmp(text, "1:2:3:4:5:6:7:8"));
+    assert(inet_pton(AF_INET6, ":::", address_bytes) == 0);
+    assert(inet_ntop(AF_INET6, address_bytes, text, 2) == NULL
+           && error_slot == ENOSPC);
+
+    int option_socket6 = socket(AF_INET6, SOCK_STREAM, 0);
+    assert(option_socket6 >= 0);
+    assert(bind(option_socket6, (const struct sockaddr *)&address6,
+                sizeof address6) == 0);
+    assert(listen(option_socket6, 1) == 0);
+    int reuse6 = 1;
+    assert(setsockopt(option_socket6, SOL_SOCKET, SO_REUSEADDR, &reuse6,
+                      sizeof reuse6) == 0);
+    int option6 = 0;
+    socklen_t option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_DOMAIN, &option6,
+                      &option6_length) == 0 && option6 == AF_INET6);
+    option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_TYPE, &option6,
+                      &option6_length) == 0 && option6 == SOCK_STREAM);
+    option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_PROTOCOL, &option6,
+                      &option6_length) == 0 && option6 == IPPROTO_TCP);
+    option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_ACCEPTCONN, &option6,
+                      &option6_length) == 0 && option6 == 1);
+    option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_REUSEADDR, &option6,
+                      &option6_length) == 0 && option6 == 1);
+    option6_length = sizeof option6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_ERROR, &option6,
+                      &option6_length) == 0 && option6 == 0);
+    struct timeval timeout6 = {1, 500000};
+    assert(setsockopt(option_socket6, SOL_SOCKET, SO_RCVTIMEO, &timeout6,
+                      sizeof timeout6) == 0);
+    struct timeval read_timeout6;
+    socklen_t timeout6_length = sizeof read_timeout6;
+    assert(getsockopt(option_socket6, SOL_SOCKET, SO_RCVTIMEO, &read_timeout6,
+                      &timeout6_length) == 0
+           && read_timeout6.tv_sec == 1 && read_timeout6.tv_usec == 500000);
+    assert(orb_socket6_close(option_socket6) == 0);
+
     int datagram6 = socket(AF_INET6, SOCK_DGRAM, 0);
     assert(datagram6 >= 0);
     assert(bind(datagram6, (const struct sockaddr *)&address6,
                 sizeof address6) == 0);
+    option6_length = sizeof option6;
+    assert(getsockopt(datagram6, SOL_SOCKET, SO_TYPE, &option6,
+                      &option6_length) == 0 && option6 == SOCK_DGRAM);
+    option6_length = sizeof option6;
+    assert(getsockopt(datagram6, SOL_SOCKET, SO_PROTOCOL, &option6,
+                      &option6_length) == 0 && option6 == IPPROTO_UDP);
     assert(sendto(datagram6, "u", 1, 0, (const struct sockaddr *)&address6,
                   sizeof address6) == 1);
     struct sockaddr_in6 source6;

@@ -41,6 +41,7 @@ extern "C" {
 #define EDOM 33
 #define ERANGE 34
 #define ENOSYS 38
+#define ENOSPC 28
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSUP 95

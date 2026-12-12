@@ -94,6 +94,10 @@ int orb_socket6_accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int orb_socket6_getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int orb_socket6_getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int orb_socket6_shutdown(int sockfd, int how);
+int orb_socket6_setsockopt(int sockfd, int level, int optname,
+                           const void *optval, socklen_t optlen);
+int orb_socket6_getsockopt(int sockfd, int level, int optname,
+                           void *optval, socklen_t *optlen);
 ssize_t orb_socket6_send(int sockfd, const void *buf, size_t len, int flags);
 ssize_t orb_socket6_recv(int sockfd, void *buf, size_t len, int flags);
 ssize_t orb_socket6_sendto(int sockfd, const void *buf, size_t len, int flags,

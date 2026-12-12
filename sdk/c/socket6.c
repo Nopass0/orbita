@@ -3,11 +3,15 @@
  * Logical fds live in ORB_SOCKET6_FD_BASE and map to raw kernel endpoint
  * ids. UDP6, non-loopback IPv6 and IPv6 socket options are not exposed yet. */
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <string.h>
 #include "orbita.h"
+
+extern uint64_t orb_std_millis(void);
 
 struct posix_socket6 {
     int used;
@@ -17,6 +21,10 @@ struct posix_socket6 {
     unsigned char local[18];
     int peer_set;
     unsigned char peer[18];
+    int reuseaddr;
+    int listening;
+    struct timeval recv_timeout;
+    struct timeval send_timeout;
 };
 
 static struct posix_socket6 sockets6[ORB_SOCKET6_SLOTS];
@@ -29,6 +37,9 @@ static int is_udp6(uint64_t id) {
 static int64_t poll_id6(uint64_t id) {
     return is_udp6(id) ? orb_socket6_udp_poll_id(id) : orb_socket6_poll_id(id);
 }
+
+static int wait6(uint64_t id, int sockfd, int write_side,
+                 const struct timeval *timeout);
 
 static int slot_for_fd(int fd) {
     if (fd < (int)ORB_SOCKET6_FD_BASE
@@ -169,6 +180,7 @@ int orb_socket6_listen(int sockfd, int backlog) {
         return -1;
     }
     sockets6[slot].id = (uint64_t)id;
+    sockets6[slot].listening = 1;
     return 0;
 }
 
@@ -234,14 +246,16 @@ int orb_socket6_accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
         errno = EINVAL;
         return -1;
     }
-    const int64_t child = orb_socket6_accept_id(sockets6[slot].id);
-    if (child == 0) {
-        errno = EAGAIN;
-        return -1;
-    }
-    if (child < 0) {
-        errno = error_status(child);
-        return -1;
+    int64_t child;
+    for (;;) {
+        child = orb_socket6_accept_id(sockets6[slot].id);
+        if (child > 0) break;
+        if (child < 0) {
+            errno = error_status(child);
+            return -1;
+        }
+        if (wait6(sockets6[slot].id, sockfd, 0,
+                  &sockets6[slot].recv_timeout) != 0) return -1;
     }
     int child_slot = -1;
     for (int i = 0; i < ORB_SOCKET6_SLOTS; ++i) {
@@ -338,8 +352,15 @@ int orb_socket6_shutdown(int sockfd, int how) {
     return -1;
 }
 
-static int wait6(uint64_t id, int sockfd, int write_side) {
+static int wait6(uint64_t id, int sockfd, int write_side,
+                 const struct timeval *timeout) {
     const int mask = write_side ? 2 : 1;
+    int has_deadline = timeout != NULL
+        && (timeout->tv_sec != 0 || timeout->tv_usec != 0);
+    uint64_t deadline = 0;
+    if (has_deadline)
+        deadline = orb_std_millis() + (uint64_t)timeout->tv_sec * 1000u
+            + (uint64_t)timeout->tv_usec / 1000u;
     for (;;) {
         const int64_t readiness = poll_id6(id);
         if (readiness < 0) {
@@ -348,6 +369,10 @@ static int wait6(uint64_t id, int sockfd, int write_side) {
         }
         if ((readiness & mask) != 0) return 0;
         if (orb_posix_nonblocking((uint64_t)sockfd)) {
+            errno = EAGAIN;
+            return -1;
+        }
+        if (has_deadline && orb_std_millis() >= deadline) {
             errno = EAGAIN;
             return -1;
         }
@@ -366,7 +391,8 @@ int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek) {
     const int slot = slot_for_fd(fd);
     if (slot < 0 || !sockets6[slot].used || sockets6[slot].id == 0)
         return -ORB_FS_BAD_DESCRIPTOR;
-    if (wait6(sockets6[slot].id, fd, 0) != 0) return -1;
+    if (wait6(sockets6[slot].id, fd, 0, &sockets6[slot].recv_timeout) != 0)
+        return -1;
     int64_t result;
     if (sockets6[slot].type == SOCK_DGRAM) {
         result = peek
@@ -396,12 +422,125 @@ int64_t orb_socket6_write(int fd, const void *buffer, size_t count) {
         errno = error_status(result);
         return -1;
     }
-    if (wait6(sockets6[slot].id, fd, 1) != 0) return -1;
+    if (wait6(sockets6[slot].id, fd, 1, &sockets6[slot].send_timeout) != 0)
+        return -1;
     const int64_t result =
         orb_socket6_send_id(sockets6[slot].id, buffer, count);
     if (result >= 0) return result;
     errno = error_status(result);
     return -1;
+}
+
+static int int_option(const void *optval, socklen_t optlen, int *value) {
+    if (optval == NULL || optlen < sizeof(int)) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(value, optval, sizeof *value);
+    return 0;
+}
+
+static int timeval_option(const void *optval, socklen_t optlen,
+                          struct timeval *value) {
+    if (optval == NULL || optlen < sizeof(struct timeval)) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(value, optval, sizeof *value);
+    if (value->tv_sec < 0 || value->tv_usec < 0
+        || value->tv_usec >= 1000000) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+int orb_socket6_setsockopt(int sockfd, int level, int optname,
+                           const void *optval, socklen_t optlen) {
+    const int slot = slot_for_fd(sockfd);
+    if (slot < 0 || !sockets6[slot].used) {
+        errno = EBADF;
+        return -1;
+    }
+    if (level != SOL_SOCKET) {
+        errno = ENOPROTOOPT;
+        return -1;
+    }
+    int value;
+    switch (optname) {
+        case SO_REUSEADDR:
+            if (int_option(optval, optlen, &value) != 0) return -1;
+            sockets6[slot].reuseaddr = value != 0;
+            return 0;
+        case SO_KEEPALIVE:
+        case SO_OOBINLINE:
+            if (int_option(optval, optlen, &value) != 0) return -1;
+            return 0;
+        case SO_SNDBUF:
+        case SO_RCVBUF:
+            if (int_option(optval, optlen, &value) != 0) return -1;
+            if (value < 1 || value > 65535) {
+                errno = EINVAL;
+                return -1;
+            }
+            return 0;
+        case SO_RCVTIMEO:
+            return timeval_option(optval, optlen, &sockets6[slot].recv_timeout);
+        case SO_SNDTIMEO:
+            return timeval_option(optval, optlen, &sockets6[slot].send_timeout);
+        default:
+            errno = ENOPROTOOPT;
+            return -1;
+    }
+}
+
+int orb_socket6_getsockopt(int sockfd, int level, int optname,
+                           void *optval, socklen_t *optlen) {
+    const int slot = slot_for_fd(sockfd);
+    if (slot < 0 || !sockets6[slot].used) {
+        errno = EBADF;
+        return -1;
+    }
+    if (level != SOL_SOCKET || optval == NULL || optlen == NULL) {
+        errno = level == SOL_SOCKET ? EINVAL : ENOPROTOOPT;
+        return -1;
+    }
+    int value = 0;
+    if (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO) {
+        if (*optlen < sizeof(struct timeval)) {
+            errno = EINVAL;
+            return -1;
+        }
+        const struct timeval *timeout = optname == SO_RCVTIMEO
+            ? &sockets6[slot].recv_timeout : &sockets6[slot].send_timeout;
+        memcpy(optval, timeout, sizeof *timeout);
+        *optlen = sizeof *timeout;
+        return 0;
+    }
+    if (*optlen < sizeof(int)) {
+        errno = EINVAL;
+        return -1;
+    }
+    switch (optname) {
+        case SO_REUSEADDR: value = sockets6[slot].reuseaddr; break;
+        case SO_ERROR: value = 0; break;
+        case SO_TYPE: value = sockets6[slot].type; break;
+        case SO_PROTOCOL:
+            value = sockets6[slot].type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
+            break;
+        case SO_DOMAIN: value = AF_INET6; break;
+        case SO_ACCEPTCONN: value = sockets6[slot].listening; break;
+        case SO_SNDBUF:
+        case SO_RCVBUF: value = 8192; break;
+        case SO_KEEPALIVE:
+        case SO_OOBINLINE: value = 0; break;
+        default:
+            errno = ENOPROTOOPT;
+            return -1;
+    }
+    memcpy(optval, &value, sizeof value);
+    *optlen = sizeof value;
+    return 0;
 }
 
 ssize_t orb_socket6_sendto(int sockfd, const void *buf, size_t len, int flags,
@@ -458,7 +597,8 @@ ssize_t orb_socket6_recvfrom(int sockfd, void *buf, size_t len, int flags,
         return (ssize_t)orb_socket6_read(sockfd, buf, len,
                                         (flags & MSG_PEEK) ? 1 : 0);
     }
-    if (wait6(sockets6[slot].id, sockfd, 0) != 0) return -1;
+    if (wait6(sockets6[slot].id, sockfd, 0,
+              &sockets6[slot].recv_timeout) != 0) return -1;
     unsigned char endpoint[18];
     const int64_t result = (flags & MSG_PEEK)
         ? orb_socket6_peek_id(sockets6[slot].id, buf, len, endpoint)

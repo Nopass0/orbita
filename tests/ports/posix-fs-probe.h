@@ -506,11 +506,41 @@ static int posix_fs_probe(void) {
     int listener6 = socket(AF_INET6, SOCK_STREAM, 0);
     if (listener6 < 0) return 110;
     struct in6_addr loopback6 = IN6ADDR_LOOPBACK_INIT;
+    unsigned char parsed6[16];
+    char text6[64];
+    if (inet_pton(AF_INET6, "::1", parsed6) != 1
+        || memcmp(parsed6, loopback6.s6_addr, 16) != 0) return 125;
+    if (inet_ntop(AF_INET6, parsed6, text6, sizeof text6) == NULL
+        || strcmp(text6, "::1") != 0) return 125;
     struct sockaddr_in6 address6;
     memset(&address6, 0, sizeof address6);
     address6.sin6_family = AF_INET6;
     address6.sin6_port = htons(48004);
-    address6.sin6_addr = loopback6;
+    memcpy(address6.sin6_addr.s6_addr, parsed6, 16);
+    int reuse6 = 1;
+    if (setsockopt(listener6, SOL_SOCKET, SO_REUSEADDR, &reuse6,
+                   sizeof reuse6) != 0) return 126;
+    int option6 = 0;
+    socklen_t option6_length = sizeof option6;
+    if (getsockopt(listener6, SOL_SOCKET, SO_DOMAIN, &option6,
+                   &option6_length) != 0 || option6 != AF_INET6) return 126;
+    option6_length = sizeof option6;
+    if (getsockopt(listener6, SOL_SOCKET, SO_TYPE, &option6,
+                   &option6_length) != 0 || option6 != SOCK_STREAM) return 126;
+    option6_length = sizeof option6;
+    if (getsockopt(listener6, SOL_SOCKET, SO_PROTOCOL, &option6,
+                   &option6_length) != 0 || option6 != IPPROTO_TCP) return 126;
+    option6_length = sizeof option6;
+    if (getsockopt(listener6, SOL_SOCKET, SO_REUSEADDR, &option6,
+                   &option6_length) != 0 || option6 != 1) return 126;
+    struct timeval recv6 = {1, 250000};
+    if (setsockopt(listener6, SOL_SOCKET, SO_RCVTIMEO, &recv6,
+                   sizeof recv6) != 0) return 126;
+    struct timeval read6;
+    socklen_t read6_length = sizeof read6;
+    if (getsockopt(listener6, SOL_SOCKET, SO_RCVTIMEO, &read6,
+                   &read6_length) != 0
+        || read6.tv_sec != 1 || read6.tv_usec != 250000) return 126;
     if (bind(listener6, (struct sockaddr *)&address6, sizeof address6) != 0
         || listen(listener6, 4) != 0) return 111;
     struct sockaddr_in6 local6;

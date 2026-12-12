@@ -36,6 +36,11 @@ static inline uint32_t ntohl(uint32_t value)
 in_addr_t inet_addr(const char *text);
 int inet_aton(const char *text, struct in_addr *address);
 char *inet_ntoa(struct in_addr address);
+/* AF_INET and AF_INET6 text/binary conversion. inet_pton returns 1, 0 for an
+ * invalid string, or -1 with errno. inet_ntop returns dst or NULL with errno
+ * ENOSPC/EAFNOSUPPORT. */
+int inet_pton(int af, const char *src, void *dst);
+const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
 
 #ifdef __cplusplus
 }

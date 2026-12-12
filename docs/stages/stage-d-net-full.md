@@ -286,3 +286,22 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
 - ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
 - 🔄 Остаётся: non-loopback IPv6, NDP, `inet_pton`/`inet_ntop` для
   IPv6, IPv6 sockopt и Rust std `AF_INET6`.
+
+## 2026-12-12 — IPv6 sockopt и inet_pton/inet_ntop
+
+- `socket.c`: `inet_pton`/`inet_ntop` для `AF_INET` и `AF_INET6`
+  (`::`-сжатие, полная и компрессированная форма, `ENOSPC`/`EAFNOSUPPORT`).
+- `socket6.c`: `orb_socket6_setsockopt`/`getsockopt` —
+  `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
+  `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`;
+  таймауты применяются в `accept`/`read`/`recvfrom`/`write`.
+- `SOCK_DGRAM`-сокеты принимают `IPPROTO_UDP`; `accept` ждёт соединения
+  вместо мгновенного `EAGAIN`.
+- ✅ Host: `socket-host` проверяет inet_pton/ntop (IPv4 и IPv6, сжатие,
+  ошибки) и sockopt для TCP/UDP; все C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `inet_pton`/`inet_ntop` `::1`, sockopt
+  `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`/`SO_REUSEADDR`/`SO_RCVTIMEO`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: non-loopback IPv6, NDP, IPv4-mapped `::ffff:a.b.c.d`
+  в `inet_pton`, IPv6 multicast sockopt и Rust std `AF_INET6`.
