@@ -32,10 +32,10 @@ int64_t orb_std_chmod(const void *path, size_t length, uint32_t mode) {
 int main(void) {
     struct stat result;
     errno = EDOM;
-    source = (struct orb_stat){34, 0, 0640};
+    source = (struct orb_stat){.size = 34, .kind = 0, .mode = 0640};
     REQUIRE(stat("/object", &result) == 0 && S_ISREG(result.st_mode));
     REQUIRE(result.st_size == 34 && (result.st_mode & 07777U) == 0640U && errno == EDOM);
-    source = (struct orb_stat){0, 1, 01755};
+    source = (struct orb_stat){.size = 0, .kind = 1, .mode = 01755};
     REQUIRE(stat("/object", &result) == 0 && S_ISDIR(result.st_mode));
     REQUIRE(result.st_size == 0 && (result.st_mode & 07777U) == 01755U);
     REQUIRE(chmod("/object", S_IRUSR | S_IWUSR) == 0 && last_mode == 0600U && errno == EDOM);
@@ -55,9 +55,9 @@ int main(void) {
         REQUIRE(chmod("/object", 0600) == -1 && errno == failures[i].expected);
     }
     status = 0;
-    source = (struct orb_stat){0, 3, 0};
+    source = (struct orb_stat){.size = 0, .kind = 3, .mode = 0};
     REQUIRE(stat("/object", &result) == -1 && errno == EIO);
-    source = (struct orb_stat){UINT64_MAX, 0, 0};
+    source = (struct orb_stat){.size = UINT64_MAX, .kind = 0, .mode = 0};
     REQUIRE(stat("/object", &result) == -1 && errno == EOVERFLOW);
     REQUIRE(memcmp(&result, &before, sizeof result) == 0);
     const unsigned checked_calls = calls;
