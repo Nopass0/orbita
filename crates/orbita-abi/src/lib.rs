@@ -486,6 +486,10 @@ pub mod nr {
     /// Replace file capabilities: `a1`/`a2` = path ptr/len, `a3` = 8-byte
     /// little-endian bitmask. Root only.
     pub const CAP_SET: u64 = 118;
+    /// Read the current process capability bitmask into an 8-byte buffer.
+    pub const CAP_GET_PROC: u64 = 119;
+    /// Replace the current process capability bitmask. Root only.
+    pub const CAP_SET_PROC: u64 = 120;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

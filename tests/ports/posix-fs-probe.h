@@ -884,6 +884,35 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 152;
     unlink("/home/cap-file");
 
+    unlink("/home/cap-dac");
+    descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 153;
+    if (fchownat(AT_FDCWD, "/home/cap-dac", 0, 0, 0) != 0
+        || fchmodat(AT_FDCWD, "/home/cap-dac", 0600, 0) != 0) return 153;
+    cap_t process_caps = cap_get_proc();
+    if (process_caps == NULL) return 153;
+    const cap_value_t dac_cap[] = {CAP_DAC_OVERRIDE};
+    if (cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
+        || cap_set_proc(process_caps) != 0) return 153;
+    cap_free(process_caps);
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 154;
+    descriptor = open("/home/cap-dac", O_RDWR);
+    if (descriptor <= 0) return 154;
+    close(descriptor);
+    if (seteuid(0) != 0 || setegid(0) != 0) return 155;
+    process_caps = cap_get_proc();
+    if (process_caps == NULL || cap_clear(process_caps) != 0
+        || cap_set_proc(process_caps) != 0) return 155;
+    cap_free(process_caps);
+    process_caps = cap_get_proc();
+    cap_free(process_caps);
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 155;
+    errno = 0;
+    if (open("/home/cap-dac", O_RDONLY) != -1 || errno != EACCES)
+        return 156;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 156;
+    unlink("/home/cap-dac");
+
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;
     if (link6[0] != 0xfe || (link6[1] & 0xc0) != 0x80) return 141;

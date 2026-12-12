@@ -1295,3 +1295,25 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: применение file capabilities при exec, process
   capabilities, полная saved-id модель.
+
+## 2026-12-13 — process capabilities и CAP_DAC_OVERRIDE
+
+- `Startup` получил `capabilities`; autorun копирует битмаск
+  исполняемого файла в процесс перед `exec_native`.
+- ABI `CAP_GET_PROC`/`CAP_SET_PROC` (119/120); C `cap_get_proc`/
+  `cap_set_proc`.
+- VFS: `check_access_path_with_caps` обходит DAC/ACL при
+  `CAP_DAC_OVERRIDE`; `check_owner_path_with_caps` обходит владельца при
+  `CAP_FOWNER`. ABI `authorize_path`/`authorize_parent`/
+  `authorize_create` и owner-checks используют process caps.
+- ✅ Host: `cargo test -p orbita-fs` — 49+2 с
+  `capability_bypasses_dac_and_owner_checks`; `check-c-sdk-cap.sh` — 0
+  (file + process set/get/clear); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит process `CAP_DAC_OVERRIDE` и
+  читает root-owned 0600 файл под uid 1234; после очистки тот же
+  `open` даёт `EACCES`. `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: раздельные effective/permitted/inheritable наборы,
+  наследование при обычном `exec`, CAP_SETPCAP-проверки для
+  не-root, полная saved-id модель.

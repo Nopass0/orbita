@@ -6,7 +6,7 @@ out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 cc="${CC:-cc}"
 rename=()
-for name in cap_get_file cap_set_file cap_get_flag cap_set_flag cap_clear cap_free; do
+for name in cap_get_file cap_set_file cap_get_proc cap_set_proc cap_get_flag cap_set_flag cap_clear cap_free; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \

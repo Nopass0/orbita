@@ -71,6 +71,8 @@ pub struct Startup {
     pub saved_uid: u32,
     /// Saved set-group-id.
     pub saved_gid: u32,
+    /// Effective capability bitmask inherited at exec.
+    pub capabilities: u64,
     /// Initial absolute working directory independent of the environment.
     pub cwd: Vec<u8>,
     /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
@@ -123,6 +125,7 @@ impl Startup {
             gid: 0,
             saved_uid: 0,
             saved_gid: 0,
+            capabilities: 0,
             cwd: cwd.as_bytes().to_vec(),
             arguments,
             environment,

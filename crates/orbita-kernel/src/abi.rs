@@ -24,6 +24,7 @@ use spin::Mutex;
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
 use orbita_fs::{
     AccessRequest, AclEntry, FsError, MemoryVolume, ProcessFiles, ReadDescriptorError,
+    CAP_DAC_OVERRIDE,
 };
 use orbita_process::native_lifetime::ExecutionGate;
 use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
@@ -865,6 +866,10 @@ fn current_identity() -> (u32, u32) {
     STARTUP.lock().as_ref().map_or((0, 0), |start| (start.uid, start.gid))
 }
 
+fn current_capabilities() -> u64 {
+    STARTUP.lock().as_ref().map_or(0, |start| start.capabilities)
+}
+
 fn access_failure(result: Result<(), FsError>) -> Option<u64> {
     result.err().map(|error| (-(filesystem_status(error) as i64)) as u64)
 }
@@ -872,16 +877,24 @@ fn access_failure(result: Result<(), FsError>) -> Option<u64> {
 fn authorize_path(
     fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
 ) -> Option<u64> {
-    access_failure(fs.check_access_path(path, uid, gid, request))
+    access_failure(fs.check_access_path_with_caps(
+        path, uid, gid, request, current_capabilities(),
+    ))
 }
 
 fn authorize_parent(
     fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
 ) -> Option<u64> {
+    if current_capabilities() & CAP_DAC_OVERRIDE != 0 {
+        return None;
+    }
     access_failure(fs.check_access_parent(path, uid, gid, request))
 }
 
 fn authorize_create(fs: &MemoryVolume, path: &str, uid: u32, gid: u32) -> Option<u64> {
+    if current_capabilities() & CAP_DAC_OVERRIDE != 0 {
+        return None;
+    }
     access_failure(fs.check_create_path(path, uid, gid))
 }
 
@@ -1108,9 +1121,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
             let (uid, gid) = current_identity();
-            if let Err(FsError::PermissionDenied) =
-                volume.check_access_path(path, uid, gid, AccessRequest::NONE)
-            {
+            if let Err(FsError::PermissionDenied) = volume.check_access_path_with_caps(
+                path, uid, gid, AccessRequest::NONE, current_capabilities(),
+            ) {
                 return count_error(AbiStatus::PermissionDenied);
             }
             volume.try_exists(path).map_or_else(
@@ -1317,7 +1330,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             };
             let (uid, _) = current_identity();
-            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
                 return error;
             }
             match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
@@ -2478,7 +2491,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             let (uid, _) = current_identity();
-            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
                 return error;
             }
             if req.a4 == 0 {
@@ -2553,7 +2566,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             let (uid, _) = current_identity();
-            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
                 return error;
             }
             if req.a4 == 0 {
@@ -2593,7 +2606,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             let (uid, _) = current_identity();
-            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
                 return error;
             }
             let bits = match fs.capabilities_path(path) {
@@ -2628,6 +2641,37 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
+        }
+        op::CAP_GET_PROC => {
+            if req.a2 < 8 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 8)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 8) };
+            out.copy_from_slice(&current_capabilities().to_le_bytes());
+            8
+        }
+        op::CAP_SET_PROC => {
+            if req.a2 != 8 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 8)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            // SAFETY: the 8-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, 8) };
+            let bits = u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            if let Some(startup) = STARTUP.lock().as_mut() {
+                startup.capabilities = bits;
+            }
+            0
         }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0

@@ -1411,11 +1411,14 @@ other. `ACL_TYPE_DEFAULT` хранится у каталога и наследу
 получает default ACL). `acl_set_file` требует owner/root; ACL_GET/SET
 идут через ABI-операции 112/113, default-варианты — 115/116.
 `<sys/capability.h>` и `cap.c` дают минимальный libcap-подобный API:
-`cap_get_file`/`cap_set_file`, `cap_get_flag`/`cap_set_flag`,
-`cap_clear`, `cap_free`. Битмаск хранится в inode; чтение разрешено
-owner/root, запись — только root. ABI-операции `CAP_GET` (117) и
-`CAP_SET` (118). Применение файловых capabilities при exec пока не
-реализовано.
+`cap_get_file`/`cap_set_file`, `cap_get_proc`/`cap_set_proc`,
+`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`. Битмаск
+хранится в inode; чтение разрешено owner/root, запись — только root.
+ABI-операции `CAP_GET`/`CAP_SET` (117/118) и `CAP_GET_PROC`/
+`CAP_SET_PROC` (119/120). При autorun capabilities исполняемого файла
+копируются в процесс; `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки,
+`CAP_FOWNER` — проверку владельца. Флаги effective/permitted пока
+делят один битмаск.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,

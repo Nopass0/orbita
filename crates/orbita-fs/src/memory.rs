@@ -104,8 +104,11 @@ impl MemoryNode {
     }
 }
 
-/// Permission bits requested by a VFS access check.
-#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+/// Linux-compatible capability bit positions used by the VFS path checks.
+pub const CAP_DAC_OVERRIDE: u64 = 1 << 1;
+pub const CAP_FOWNER: u64 = 1 << 3;
+
+/// Permission bits requested by a VFS access check.#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
 pub struct AccessRequest {
     pub read: bool,
     pub write: bool,
@@ -721,6 +724,27 @@ impl MemoryVolume {
             return Ok(());
         }
         self.check_access_path_inner(path, uid, gid, request, 0)
+    }
+
+    /// As [`Self::check_access_path`], but `CAP_DAC_OVERRIDE` bypasses the
+    /// owner/group/other and ACL checks.
+    pub fn check_access_path_with_caps(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest, caps: u64,
+    ) -> Result<(), FsError> {
+        if caps & CAP_DAC_OVERRIDE != 0 || uid == 0 {
+            return Ok(());
+        }
+        self.check_access_path(path, uid, gid, request)
+    }
+
+    /// As [`Self::check_owner_path`], but `CAP_FOWNER` bypasses ownership.
+    pub fn check_owner_path_with_caps(
+        &self, path: &str, uid: u32, caps: u64,
+    ) -> Result<(), FsError> {
+        if caps & CAP_FOWNER != 0 {
+            return Ok(());
+        }
+        self.check_owner_path(path, uid)
     }
 
     fn check_access_path_inner(
@@ -1959,6 +1983,26 @@ mod replacement_tests {
         assert_eq!(fs.default_acl_path("/default").unwrap(), None);
         fs.create_file_path("/default/plain", b"z").unwrap();
         assert_eq!(fs.acl_path("/default/plain").unwrap(), None);
+    }
+
+    #[test]
+    fn capability_bypasses_dac_and_owner_checks() {
+        use crate::{CAP_DAC_OVERRIDE, CAP_FOWNER};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-target", b"x").unwrap();
+        fs.set_owner_path("/cap-target", 1000, 1000).unwrap();
+        fs.set_permissions_path("/cap-target", InodePermissions(0o600)).unwrap();
+        assert_eq!(fs.check_access_path("/cap-target", 1234, 1234,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path_with_caps("/cap-target", 1234, 1234,
+                                               AccessRequest::READ_WRITE,
+                                               CAP_DAC_OVERRIDE).is_ok());
+        assert_eq!(fs.check_owner_path("/cap-target", 1234),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_owner_path_with_caps("/cap-target", 1234,
+                                              CAP_FOWNER).is_ok());
     }
 
     #[test]

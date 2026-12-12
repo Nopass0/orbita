@@ -44,6 +44,8 @@ typedef struct orb_cap *cap_t;
 
 cap_t cap_get_file(const char *path);
 int cap_set_file(const char *path, cap_t capabilities);
+cap_t cap_get_proc(void);
+int cap_set_proc(cap_t capabilities);
 int cap_get_flag(cap_t capabilities, cap_value_t capability,
                  cap_flag_t flag, cap_flag_value_t *value);
 int cap_set_flag(cap_t capabilities, cap_flag_t flag, int count,

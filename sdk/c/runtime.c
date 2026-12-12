@@ -899,6 +899,15 @@ int64_t orb_cap_set(const char *path, uint64_t bits) {
                              (uintptr_t)&bits, 0);
 }
 
+int64_t orb_cap_get_proc(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(119, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_set_proc(uint64_t bits) {
+    return (int64_t)orb_call(120, (uintptr_t)&bits, 8, 0, 0);
+}
+
 int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);

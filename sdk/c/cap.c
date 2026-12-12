@@ -49,6 +49,37 @@ int cap_set_file(const char *path, cap_t capabilities) {
     return 0;
 }
 
+cap_t cap_get_proc(void) {
+    cap_t capabilities = (cap_t)calloc(1, sizeof(struct orb_cap));
+    if (capabilities == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    uint64_t bits = 0;
+    const int64_t result = orb_cap_get_proc(&bits);
+    if (result < 0) {
+        const int saved = status_errno(result);
+        free(capabilities);
+        errno = saved;
+        return NULL;
+    }
+    capabilities->bits = bits;
+    return capabilities;
+}
+
+int cap_set_proc(cap_t capabilities) {
+    if (capabilities == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    const int64_t result = orb_cap_set_proc(capabilities->bits);
+    if (result < 0) {
+        errno = status_errno(result);
+        return -1;
+    }
+    return 0;
+}
+
 int cap_get_flag(cap_t capabilities, cap_value_t capability,
                  cap_flag_t flag, cap_flag_value_t *value) {
     if (capabilities == NULL || value == NULL || capability < 0 || capability > 63
