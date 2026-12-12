@@ -1,4 +1,5 @@
 runtime.c
+socket.c
 startup.c
 string.c
 string_alloc.c

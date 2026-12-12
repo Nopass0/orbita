@@ -1,0 +1,462 @@
+/* POSIX socket facade over the encoded Orbita socket descriptors.
+ *
+ * socket(2) allocates a logical fd. bind/connect/listen create the kernel
+ * endpoint and attach its encoded token; accept(2) allocates a new logical
+ * fd for the accepted child. poll/select/read/write/close resolve logical
+ * fds through orb_socket_fd_info. */
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <string.h>
+#include "orbita.h"
+
+struct posix_socket {
+    int used;
+    int type;
+    int bound;
+    uint32_t address;
+    uint16_t port;
+    uint64_t token;
+    int peer_set;
+    uint32_t peer_address;
+    uint16_t peer_port;
+};
+
+static struct posix_socket sockets[ORB_POSIX_SOCKET_SLOTS];
+static uint16_t next_ephemeral = 49152;
+
+static int status_errno(int64_t status)
+{
+    switch (status) {
+        case -ORB_FS_NOT_FOUND: return ENOTCONN;
+        case -ORB_FS_UNSUPPORTED: return ENOTSUP;
+        case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
+        case -ORB_FS_BUSY: return EAGAIN;
+        default: return EIO;
+    }
+}
+
+static int logical_slot(int descriptor)
+{
+    if (descriptor < (int)ORB_POSIX_SOCKET_FD_BASE
+        || descriptor >= (int)(ORB_POSIX_SOCKET_FD_BASE + ORB_POSIX_SOCKET_SLOTS))
+        return -1;
+    return descriptor - (int)ORB_POSIX_SOCKET_FD_BASE;
+}
+
+static int fd_for_slot(int slot)
+{
+    return (int)ORB_POSIX_SOCKET_FD_BASE + slot;
+}
+
+static uint16_t ephemeral_port(void)
+{
+    const uint16_t port = next_ephemeral++;
+    if (next_ephemeral < 49152) next_ephemeral = 49152;
+    return port;
+}
+
+static int parse_sockaddr(const struct sockaddr *addr, socklen_t length,
+                          uint32_t *address, uint16_t *port)
+{
+    if (addr == NULL || length < sizeof(struct sockaddr_in)
+        || addr->sa_family != AF_INET) {
+        errno = EINVAL;
+        return -1;
+    }
+    const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
+    const unsigned char *bytes = (const unsigned char *)&in->sin_addr.s_addr;
+    *address = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16)
+        | ((uint32_t)bytes[2] << 8) | bytes[3];
+    *port = ntohs(in->sin_port);
+    return 0;
+}
+
+static int fill_sockaddr(uint32_t address, uint16_t port,
+                         struct sockaddr *addr, socklen_t *length)
+{
+    if (addr == NULL) return 0;
+    if (length == NULL || *length < sizeof(struct sockaddr_in)) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct sockaddr_in *in = (struct sockaddr_in *)addr;
+    memset(in, 0, sizeof *in);
+    in->sin_family = AF_INET;
+    in->sin_port = htons(port);
+    in->sin_addr.s_addr = htonl(address);
+    *length = sizeof *in;
+    return 0;
+}
+
+static void raw6_endpoint(const unsigned char raw[6], uint32_t *address,
+                          uint16_t *port)
+{
+    *address = ((uint32_t)raw[0] << 24) | ((uint32_t)raw[1] << 16)
+        | ((uint32_t)raw[2] << 8) | raw[3];
+    *port = (uint16_t)(((uint16_t)raw[4] << 8) | raw[5]);
+}
+
+int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp)
+{
+    const int slot = logical_slot((int)fd);
+    if (slot >= 0) {
+        if (!sockets[slot].used) return 3;
+        *udp = sockets[slot].type == SOCK_DGRAM;
+        *token = sockets[slot].token;
+        return sockets[slot].token != 0 ? 1 : 2;
+    }
+    if (fd >= ORB_SOCKET_FD_BASE && fd <= 0xffffffffu) {
+        *token = fd;
+        *udp = (fd & ORB_SOCKET_FD_UDP) != 0;
+        return 1;
+    }
+    return 0;
+}
+
+int orb_posix_socket_close_fd(int descriptor)
+{
+    const int slot = logical_slot(descriptor);
+    if (slot >= 0) {
+        if (!sockets[slot].used) return -ORB_FS_BAD_DESCRIPTOR;
+        const uint64_t token = sockets[slot].token;
+        memset(&sockets[slot], 0, sizeof sockets[slot]);
+        if (token != 0) return orb_socket_close_fd(token);
+        return 0;
+    }
+    return orb_socket_close_fd((uint64_t)descriptor);
+}
+
+int socket(int domain, int type, int protocol)
+{
+    if (domain != AF_INET || (type != SOCK_STREAM && type != SOCK_DGRAM)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (protocol != 0
+        && !((type == SOCK_STREAM && protocol == IPPROTO_TCP)
+             || (type == SOCK_DGRAM && protocol == IPPROTO_UDP))) {
+        errno = EPROTONOSUPPORT;
+        return -1;
+    }
+    for (int slot = 0; slot < ORB_POSIX_SOCKET_SLOTS; ++slot) {
+        if (!sockets[slot].used) {
+            memset(&sockets[slot], 0, sizeof sockets[slot]);
+            sockets[slot].used = 1;
+            sockets[slot].type = type;
+            return fd_for_slot(slot);
+        }
+    }
+    errno = EMFILE;
+    return -1;
+}
+
+int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
+{
+    const int slot = logical_slot(sockfd);
+    if (slot < 0 || !sockets[slot].used) {
+        errno = EBADF;
+        return -1;
+    }
+    uint32_t address;
+    uint16_t port;
+    if (parse_sockaddr(addr, addrlen, &address, &port) != 0) return -1;
+    if (sockets[slot].bound || sockets[slot].token != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (port == 0) port = ephemeral_port();
+    if (sockets[slot].type == SOCK_DGRAM) {
+        const int64_t token = orb_socket_udp_bind(address, port);
+        if (token <= 0) {
+            errno = status_errno(token);
+            return -1;
+        }
+        sockets[slot].token = (uint64_t)token;
+    }
+    sockets[slot].bound = 1;
+    sockets[slot].address = address;
+    sockets[slot].port = port;
+    return 0;
+}
+
+int listen(int sockfd, int backlog)
+{
+    (void)backlog;
+    const int slot = logical_slot(sockfd);
+    if (slot < 0 || !sockets[slot].used || sockets[slot].type != SOCK_STREAM) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (sockets[slot].token != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!sockets[slot].bound) {
+        sockets[slot].address = INADDR_ANY;
+        sockets[slot].port = ephemeral_port();
+        sockets[slot].bound = 1;
+    }
+    const int64_t token = orb_socket_listen(sockets[slot].address,
+                                            sockets[slot].port);
+    if (token <= 0) {
+        errno = status_errno(token);
+        return -1;
+    }
+    sockets[slot].token = (uint64_t)token;
+    return 0;
+}
+
+int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen)
+{
+    const int slot = logical_slot(sockfd);
+    if (slot < 0 || !sockets[slot].used) {
+        errno = EBADF;
+        return -1;
+    }
+    uint32_t address;
+    uint16_t port;
+    if (parse_sockaddr(addr, addrlen, &address, &port) != 0) return -1;
+    if (sockets[slot].peer_set) {
+        errno = EISCONN;
+        return -1;
+    }
+    if (sockets[slot].type == SOCK_STREAM) {
+        if (sockets[slot].token != 0) {
+            errno = EISCONN;
+            return -1;
+        }
+        const int64_t token = orb_socket_connect(address, port);
+        if (token <= 0) {
+            errno = status_errno(token);
+            return -1;
+        }
+        sockets[slot].token = (uint64_t)token;
+    } else {
+        if (sockets[slot].token == 0) {
+            const uint16_t local_port = ephemeral_port();
+            int64_t token = orb_socket_udp_bind(address, local_port);
+            if (token <= 0) {
+                sockets[slot].address = INADDR_ANY;
+                token = orb_socket_udp_bind(INADDR_ANY, local_port);
+            } else {
+                sockets[slot].address = address;
+            }
+            if (token <= 0) {
+                errno = status_errno(token);
+                return -1;
+            }
+            sockets[slot].token = (uint64_t)token;
+            sockets[slot].bound = 1;
+            sockets[slot].port = local_port;
+        }
+        if (orb_socket_udp_connect(sockets[slot].token, address, port) != 0) {
+            errno = ENOTCONN;
+            return -1;
+        }
+    }
+    sockets[slot].peer_set = 1;
+    sockets[slot].peer_address = address;
+    sockets[slot].peer_port = port;
+    return 0;
+}
+
+int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
+{
+    const int slot = logical_slot(sockfd);
+    if (slot < 0 || !sockets[slot].used || sockets[slot].type != SOCK_STREAM
+        || sockets[slot].token == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    const int64_t child = orb_socket_accept(sockets[slot].token);
+    if (child == 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (child < 0) {
+        errno = status_errno(child);
+        return -1;
+    }
+    int child_slot = -1;
+    for (int i = 0; i < ORB_POSIX_SOCKET_SLOTS; ++i) {
+        if (!sockets[i].used) {
+            child_slot = i;
+            break;
+        }
+    }
+    if (child_slot < 0) {
+        (void)orb_socket_close_fd((uint64_t)child);
+        errno = EMFILE;
+        return -1;
+    }
+    memset(&sockets[child_slot], 0, sizeof sockets[child_slot]);
+    sockets[child_slot].used = 1;
+    sockets[child_slot].type = SOCK_STREAM;
+    sockets[child_slot].token = (uint64_t)child;
+
+    unsigned char raw[6];
+    if (orb_socket_peer((uint64_t)child, raw, sizeof raw) == 6) {
+        raw6_endpoint(raw, &sockets[child_slot].peer_address,
+                      &sockets[child_slot].peer_port);
+        sockets[child_slot].peer_set = 1;
+    }
+    if (addr != NULL) {
+        const uint32_t peer_address = sockets[child_slot].peer_set
+            ? sockets[child_slot].peer_address : INADDR_ANY;
+        const uint16_t peer_port = sockets[child_slot].peer_set
+            ? sockets[child_slot].peer_port : 0;
+        if (fill_sockaddr(peer_address, peer_port, addr, addrlen) != 0) {
+            (void)orb_posix_socket_close_fd(fd_for_slot(child_slot));
+            return -1;
+        }
+    }
+    return fd_for_slot(child_slot);
+}
+
+int getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
+{
+    const int slot = logical_slot(sockfd);
+    uint32_t address = INADDR_ANY;
+    uint16_t port = 0;
+    if (slot >= 0) {
+        if (!sockets[slot].used) {
+            errno = EBADF;
+            return -1;
+        }
+        if (sockets[slot].bound) {
+            address = sockets[slot].address;
+            port = sockets[slot].port;
+        } else if (sockets[slot].token != 0) {
+            unsigned char raw[6];
+            if (orb_socket_local(sockets[slot].token, raw, sizeof raw) == 6)
+                raw6_endpoint(raw, &address, &port);
+        }
+    } else {
+        unsigned char raw[6];
+        if (orb_socket_local((uint64_t)sockfd, raw, sizeof raw) != 6) {
+            errno = EBADF;
+            return -1;
+        }
+        raw6_endpoint(raw, &address, &port);
+    }
+    return fill_sockaddr(address, port, addr, addrlen);
+}
+
+int getpeername(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
+{
+    const int slot = logical_slot(sockfd);
+    uint32_t address = 0;
+    uint16_t port = 0;
+    if (slot >= 0) {
+        if (!sockets[slot].used) {
+            errno = EBADF;
+            return -1;
+        }
+        if (!sockets[slot].peer_set) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        address = sockets[slot].peer_address;
+        port = sockets[slot].peer_port;
+    } else {
+        unsigned char raw[6];
+        if (orb_socket_peer((uint64_t)sockfd, raw, sizeof raw) != 6) {
+            errno = EBADF;
+            return -1;
+        }
+        raw6_endpoint(raw, &address, &port);
+    }
+    return fill_sockaddr(address, port, addr, addrlen);
+}
+
+int shutdown(int sockfd, int how)
+{
+    const int slot = logical_slot(sockfd);
+    uint64_t token;
+    int udp;
+    if (slot >= 0) {
+        if (!sockets[slot].used) {
+            errno = EBADF;
+            return -1;
+        }
+        token = sockets[slot].token;
+        udp = sockets[slot].type == SOCK_DGRAM;
+    } else {
+        if (orb_socket_fd_info((uint64_t)sockfd, &token, &udp) != 1) {
+            errno = EBADF;
+            return -1;
+        }
+    }
+    if (token == 0) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (udp) return 0;
+    const uint32_t directions = how == SHUT_RD ? 1 : (how == SHUT_WR ? 2 : 3);
+    const int64_t result = orb_socket_shutdown(token, directions);
+    if (result == 0) return 0;
+    errno = status_errno(result);
+    return -1;
+}
+
+in_addr_t inet_addr(const char *text)
+{
+    struct in_addr address;
+    if (!inet_aton(text, &address)) return (in_addr_t)-1;
+    return address.s_addr;
+}
+
+int inet_aton(const char *text, struct in_addr *address)
+{
+    if (text == NULL || address == NULL) return 0;
+    uint32_t parts[4];
+    int count = 0;
+    const char *cursor = text;
+    while (count < 4) {
+        uint32_t value = 0;
+        int digits = 0;
+        while (*cursor >= '0' && *cursor <= '9') {
+            value = value * 10 + (uint32_t)(*cursor - '0');
+            if (value > 255) return 0;
+            ++cursor;
+            ++digits;
+        }
+        if (digits == 0) return 0;
+        parts[count++] = value;
+        if (*cursor == '.') {
+            if (count == 4) return 0;
+            ++cursor;
+        } else {
+            break;
+        }
+    }
+    if (count != 4 || *cursor != '\0') return 0;
+    const uint32_t host = (parts[0] << 24) | (parts[1] << 16)
+        | (parts[2] << 8) | parts[3];
+    address->s_addr = htonl(host);
+    return 1;
+}
+
+char *inet_ntoa(struct in_addr address)
+{
+    static char buffer[16];
+    const uint32_t host = ntohl(address.s_addr);
+    unsigned char *out = (unsigned char *)buffer;
+    for (int part = 3; part >= 0; --part) {
+        uint32_t value = (host >> (part * 8)) & 0xffu;
+        if (value >= 100) *out++ = (unsigned char)('0' + value / 100);
+        if (value >= 10) *out++ = (unsigned char)('0' + (value / 10) % 10);
+        *out++ = (unsigned char)('0' + value % 10);
+        if (part != 0) *out++ = '.';
+    }
+    *out = '\0';
+    return buffer;
+}

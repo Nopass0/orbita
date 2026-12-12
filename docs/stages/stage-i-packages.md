@@ -940,5 +940,34 @@ Unicode, выбор локали и остальные функции POSIX не
   `boots=1`.
 - ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
   `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
-- 🔄 Остаётся: `accept(2)`/`sockaddr`, блокирующий режим, `select` с
-  большим `FD_SETSIZE` и битовой картой.
+- 🔄 Остаётся: блокирующий режим, `select` с большим `FD_SETSIZE` и
+  битовой картой.
+
+## 2026-12-12 — POSIX socket/bind/connect/listen/accept и sockaddr_in
+
+- Новые `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`:
+  `sockaddr_in`, `htons`/`htonl`/`ntohs`/`ntohl`, `inet_addr`/
+  `inet_aton`/`inet_ntoa`, `socket`/`bind`/`connect`/`listen`/`accept`,
+  `getsockname`/`getpeername`, `shutdown`.
+- `socket.c`: логическая таблица на 16 слотов
+  (`ORB_POSIX_SOCKET_FD_BASE`). `socket()` выдаёт fd до bind/connect;
+  UDP-bind, TCP-listen и TCP/UDP-connect создают kernel endpoint и
+  привязывают encoded token; `accept` заводит новый логический fd.
+  `orb_socket_fd_info` разрешает логические и прямые encoded fd, поэтому
+  `poll`/`select`/`read`/`write`/`close` работают единообразно.
+- Ограничения: `backlog` игнорируется, `accept` неблокирующий (`EAGAIN`),
+  TCP bind клиента до connect не переносится в kernel, `sendto`/
+  `recvfrom`/sockopt отсутствуют, `inet_ntoa` не реентерабельна.
+- ✅ Host: `scripts/check-c-sdk-socket.sh` проверяет
+  `socket/bind/listen/connect/accept`, `getsockname`/`getpeername`,
+  `shutdown`, UDP bind/connect, `inet_addr`/`inet_ntoa`, ошибки;
+  `check-c-sdk-open|cwd|unistd` и `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX TCP loopback
+  socket→bind→listen→connect→poll→accept→write→read→shutdown→close и
+  POSIX UDP bind→connect→write→read→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `sendto`/`recvfrom`, sockopt, неблокирующий/блокирующий
+  режим через `fcntl`, `SO_REUSEADDR`, IPv6.

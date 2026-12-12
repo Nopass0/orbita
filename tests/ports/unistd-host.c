@@ -64,10 +64,26 @@ static int64_t socket_send_result;
 static int64_t socket_poll_bits;
 static int64_t socket_udp_recv_result;
 static int64_t socket_udp_send_result;
-int orb_socket_is_fd(uint64_t token) {
-    return token != 0
-        && (token == socket_close_token || token == socket_read_token
-            || token == socket_udp_token);
+int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp) {
+    if (fd != 0 && fd == socket_close_token) {
+        *token = fd;
+        *udp = 0;
+        return 1;
+    }
+    if (fd != 0 && fd == socket_read_token) {
+        *token = fd;
+        *udp = 0;
+        return 1;
+    }
+    if (fd != 0 && fd == socket_udp_token) {
+        *token = fd;
+        *udp = 1;
+        return 1;
+    }
+    return 0;
+}
+int orb_posix_socket_close_fd(int descriptor) {
+    return (uint64_t)descriptor == socket_close_token ? 0 : -ORB_FS_BAD_DESCRIPTOR;
 }
 int orb_socket_close_fd(uint64_t token) {
     return token == socket_close_token ? 0 : -ORB_FS_BAD_DESCRIPTOR;

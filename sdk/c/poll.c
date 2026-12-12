@@ -27,27 +27,34 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
                 if (pending < 0) entry->revents = POLLERR;
                 else if (pending > 0)
                     entry->revents = (short)(entry->events & (POLLIN | POLLRDNORM));
-            } else if (orb_socket_is_fd((uint64_t)entry->fd)) {
-                const int64_t readiness = orb_socket_poll((uint64_t)entry->fd);
-                if (readiness < 0) {
-                    entry->revents = POLLNVAL;
-                } else {
-                    short bits = 0;
-                    if ((readiness & 1) != 0)
-                        bits = (short)(bits | (entry->events & (POLLIN | POLLRDNORM)));
-                    if ((readiness & 2) != 0)
-                        bits = (short)(bits | (entry->events & (POLLOUT | POLLWRNORM)));
-                    if ((readiness & 4) != 0) bits = (short)(bits | POLLHUP);
-                    entry->revents = bits;
-                }
             } else {
-                struct orb_stat info;
-                const int64_t result = orb_fd_stat((uint64_t)entry->fd, &info);
-                if (result == 0) {
-                    entry->revents = (short)(entry->events
-                        & (POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM));
-                } else {
+                uint64_t token = 0;
+                int udp = 0;
+                const int kind = orb_socket_fd_info((uint64_t)entry->fd, &token, &udp);
+                if (kind == 1) {
+                    const int64_t readiness = orb_socket_poll(token);
+                    if (readiness < 0) {
+                        entry->revents = POLLNVAL;
+                    } else {
+                        short bits = 0;
+                        if ((readiness & 1) != 0)
+                            bits = (short)(bits | (entry->events & (POLLIN | POLLRDNORM)));
+                        if ((readiness & 2) != 0)
+                            bits = (short)(bits | (entry->events & (POLLOUT | POLLWRNORM)));
+                        if ((readiness & 4) != 0) bits = (short)(bits | POLLHUP);
+                        entry->revents = bits;
+                    }
+                } else if (kind == 3) {
                     entry->revents = POLLNVAL;
+                } else if (kind == 0) {
+                    struct orb_stat info;
+                    const int64_t result = orb_fd_stat((uint64_t)entry->fd, &info);
+                    if (result == 0) {
+                        entry->revents = (short)(entry->events
+                            & (POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM));
+                    } else {
+                        entry->revents = POLLNVAL;
+                    }
                 }
             }
             if (entry->revents != 0) ++ready;

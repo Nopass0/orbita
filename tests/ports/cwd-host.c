@@ -24,7 +24,14 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t capacity) {
     (void)token; (void)data; (void)capacity; return 0;
 }
 int orb_fd_close(uint64_t token) { (void)token; return 0; }
-int orb_socket_is_fd(uint64_t token) { (void)token; return 0; }
+int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp) {
+    (void)fd; (void)token; (void)udp;
+    return 0;
+}
+int orb_posix_socket_close_fd(int descriptor) {
+    (void)descriptor;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
 int orb_socket_close_fd(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_socket_poll(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
 int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {

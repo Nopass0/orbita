@@ -48,9 +48,12 @@ ssize_t read(int descriptor, void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
-    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
-        const uint64_t token = (uint64_t)descriptor;
-        if ((token & ORB_SOCKET_FD_UDP) != 0) {
+    uint64_t token = 0;
+    int udp = 0;
+    const int socket_kind = descriptor > 0
+        ? orb_socket_fd_info((uint64_t)descriptor, &token, &udp) : 0;
+    if (socket_kind == 1) {
+        if (udp) {
             const int64_t readiness = orb_socket_poll(token);
             if (readiness < 0) {
                 errno = socket_errno(readiness);
@@ -70,6 +73,14 @@ ssize_t read(int descriptor, void *buffer, size_t count)
         errno = socket_errno(result);
         return -1;
     }
+    if (socket_kind == 2) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (socket_kind == 3) {
+        errno = EBADF;
+        return -1;
+    }
     const int64_t result = orb_fd_read((uint64_t)descriptor, buffer, count);
     if (result >= 0) return (ssize_t)result;
     errno = descriptor_errno(result);
@@ -82,9 +93,12 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
-    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
-        const uint64_t token = (uint64_t)descriptor;
-        if ((token & ORB_SOCKET_FD_UDP) != 0) {
+    uint64_t token = 0;
+    int udp = 0;
+    const int socket_kind = descriptor > 0
+        ? orb_socket_fd_info((uint64_t)descriptor, &token, &udp) : 0;
+    if (socket_kind == 1) {
+        if (udp) {
             if (count > 1472) {
                 errno = EMSGSIZE;
                 return -1;
@@ -104,6 +118,14 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
         errno = socket_errno(result);
         return -1;
     }
+    if (socket_kind == 2) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (socket_kind == 3) {
+        errno = EBADF;
+        return -1;
+    }
     const int64_t result = orb_fd_write((uint64_t)descriptor, buffer, count);
     if (result >= 0) return (ssize_t)result;
     errno = descriptor_errno(result);
@@ -112,11 +134,20 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 
 int close(int descriptor)
 {
-    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
-        const int result = orb_socket_close_fd((uint64_t)descriptor);
-        if (result == 0) return 0;
-        errno = descriptor_errno(result);
-        return -1;
+    if (descriptor > 0) {
+        uint64_t token = 0;
+        int udp = 0;
+        const int kind = orb_socket_fd_info((uint64_t)descriptor, &token, &udp);
+        if (kind == 1 || kind == 2) {
+            const int result = orb_posix_socket_close_fd(descriptor);
+            if (result == 0) return 0;
+            errno = socket_errno(result);
+            return -1;
+        }
+        if (kind == 3) {
+            errno = EBADF;
+            return -1;
+        }
     }
     const int result = orb_fd_close((uint64_t)descriptor);
     if (result == 0) {

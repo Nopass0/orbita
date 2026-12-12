@@ -177,7 +177,17 @@ int64_t orb_fd_chmod(uint64_t token, uint32_t mode);
 #define ORB_SOCKET_FD_BASE 0x40000000u
 #define ORB_SOCKET_FD_UDP 0x20000000u
 #define ORB_SOCKET_FD_ID_MASK 0x1fffffffu
+/* Logical fds created by the POSIX socket(2) facade. They map to a kernel
+ * token after bind/connect/listen and are resolved by orb_socket_fd_info. */
+#define ORB_POSIX_SOCKET_FD_BASE 0x50000000u
+#define ORB_POSIX_SOCKET_SLOTS 16
 int orb_socket_is_fd(uint64_t token);
+/* Resolve a socket-shaped fd. Returns 0 for a non-socket, 1 for a configured
+ * kernel token, 2 for a created-but-unconfigured POSIX socket, 3 for a stale
+ * logical fd. Fills token (kernel token) and udp (nonzero for datagrams). */
+int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp);
+/* Close a configured or unconfigured POSIX socket fd or a direct token. */
+int orb_posix_socket_close_fd(int fd);
 /* Readiness bits for a socket descriptor: 1 readable, 2 writable,
  * 4 hangup; negative for an unknown or closed socket. */
 int64_t orb_socket_poll(uint64_t token);

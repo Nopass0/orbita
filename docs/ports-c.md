@@ -1246,6 +1246,17 @@ read/write-токен с общим курсором. Дескриптор — �
 имеет миллисекундную точность; нулевой `timeval` опрашивает один раз,
 `NULL` ждёт бесконечно. Готовые наборы переписываются, невалидный fd
 даёт `EBADF`.
+`<sys/socket.h>`, `<netinet/in.h>` и `<arpa/inet.h>` дают POSIX-фасад
+`socket`/`bind`/`connect`/`listen`/`accept`, `getsockname`/`getpeername`,
+`shutdown`, `struct sockaddr_in`, `htons`/`htonl`/`ntohs`/`ntohl` и
+`inet_addr`/`inet_aton`/`inet_ntoa`. `socket()` возвращает логический fd
+из диапазона `ORB_POSIX_SOCKET_FD_BASE` (16 слотов); `bind`/`connect`/
+`listen` создают kernel endpoint и привязывают его токен, `accept`
+выделяет новый логический fd. `poll`/`select`/`read`/`write`/`close`
+разрешают такой fd через `orb_socket_fd_info`. Ограничения: `backlog`
+игнорируется, `accept` неблокирующий (`EAGAIN`), `SO_REUSEADDR`/
+`SO_ERROR` и `sendto`/`recvfrom` не реализованы, `bind` TCP-клиента до
+`connect` не переносится в kernel.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
 меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
@@ -1253,10 +1264,11 @@ read/write-токен с общим курсором. Дескриптор — �
 `AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`. Права по владельцу пока не
 проверяются. Это не Linux-таблица дескрипторов и не полный POSIX.
 Host-тесты
-`scripts/check-c-sdk-cwd.sh` и `scripts/check-c-sdk-open.sh` проверяют
-нормализацию, смену каталога, `getcwd`, цели symlink/truncate/fsync,
-`*at`, `open`/`fcntl`/`poll`; гостевой `posix_fs_probe` проверяет те же
-вызовы в ring 3.
+`scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
+`scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
+`getcwd`, цели symlink/truncate/fsync, `*at`, `open`/`fcntl`/`poll`/
+`select`, `socket`/`bind`/`connect`/`listen`/`accept` и `sockaddr_in`;
+гостевой `posix_fs_probe` проверяет те же вызовы в ring 3.
 
 ### Окружение, метаданные и каталоги
 

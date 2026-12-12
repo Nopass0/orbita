@@ -89,8 +89,13 @@ uint64_t orb_std_millis(void) { return 0; }
 
 static int socket_is_fd;
 static int64_t socket_readiness;
-int orb_socket_is_fd(uint64_t token) {
-    return socket_is_fd && token == (uint64_t)0x40000005u;
+int orb_socket_fd_info(uint64_t fd, uint64_t *token, int *udp) {
+    if (socket_is_fd && fd == (uint64_t)0x40000005u) {
+        *token = fd;
+        *udp = 0;
+        return 1;
+    }
+    return 0;
 }
 int64_t orb_socket_poll(uint64_t token) {
     return token == (uint64_t)0x40000005u ? socket_readiness : -ORB_FS_BAD_DESCRIPTOR;

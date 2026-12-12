@@ -4,6 +4,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -230,6 +233,83 @@ static int posix_fs_probe(void) {
     if (close((int)client) != 0) return 55;
     if (close((int)child) != 0) return 56;
     if (close((int)listener) != 0) return 57;
+
+    /* POSIX socket facade: socket/bind/connect/listen/accept + sockaddr_in. */
+    int posix_listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (posix_listener < 0) return 59;
+    struct sockaddr_in posix_address;
+    memset(&posix_address, 0, sizeof posix_address);
+    posix_address.sin_family = AF_INET;
+    posix_address.sin_port = htons(48003);
+    posix_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (bind(posix_listener, (struct sockaddr *)&posix_address,
+             sizeof posix_address) != 0) return 59;
+    if (listen(posix_listener, 4) != 0) return 59;
+    struct sockaddr_in local_name;
+    socklen_t local_length = sizeof local_name;
+    if (getsockname(posix_listener, (struct sockaddr *)&local_name,
+                    &local_length) != 0
+        || local_name.sin_family != AF_INET
+        || ntohs(local_name.sin_port) != 48003) return 59;
+    int posix_client = socket(AF_INET, SOCK_STREAM, 0);
+    if (posix_client < 0) return 60;
+    if (connect(posix_client, (struct sockaddr *)&posix_address,
+                sizeof posix_address) != 0) return 60;
+    int posix_child = -1;
+    for (int attempt = 0; attempt < 64 && posix_child < 0; ++attempt) {
+        struct pollfd listener_ready = {.fd = posix_listener, .events = POLLIN,
+                                        .revents = 0};
+        if (poll(&listener_ready, 1, 0) == 1
+            && (listener_ready.revents & POLLIN) != 0) {
+            struct sockaddr_in peer_name;
+            socklen_t peer_length = sizeof peer_name;
+            posix_child = accept(posix_listener, (struct sockaddr *)&peer_name,
+                                 &peer_length);
+            if (posix_child >= 0
+                && (peer_name.sin_family != AF_INET
+                    || ntohs(peer_name.sin_port) == 0)) return 61;
+        }
+    }
+    if (posix_child < 0) return 61;
+    if (write(posix_client, "Q", 1) != 1) return 62;
+    int posix_ready = 0;
+    for (int attempt = 0; attempt < 64 && !posix_ready; ++attempt) {
+        struct pollfd child_ready = {.fd = posix_child, .events = POLLIN,
+                                     .revents = 0};
+        if (poll(&child_ready, 1, 0) == 1
+            && (child_ready.revents & POLLIN) != 0) posix_ready = 1;
+    }
+    if (!posix_ready) return 63;
+    char posix_byte = 0;
+    if (read(posix_child, &posix_byte, 1) != 1 || posix_byte != 'Q')
+        return 64;
+    if (shutdown(posix_client, SHUT_WR) != 0) return 65;
+    if (close(posix_child) != 0 || close(posix_client) != 0
+        || close(posix_listener) != 0) return 66;
+
+    int posix_udp = socket(AF_INET, SOCK_DGRAM, 0);
+    if (posix_udp < 0) return 67;
+    struct sockaddr_in posix_udp_address;
+    memset(&posix_udp_address, 0, sizeof posix_udp_address);
+    posix_udp_address.sin_family = AF_INET;
+    posix_udp_address.sin_port = htons(48002);
+    posix_udp_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (bind(posix_udp, (struct sockaddr *)&posix_udp_address,
+             sizeof posix_udp_address) != 0) return 67;
+    if (connect(posix_udp, (struct sockaddr *)&posix_udp_address,
+                sizeof posix_udp_address) != 0) return 67;
+    if (write(posix_udp, "R", 1) != 1) return 67;
+    int posix_udp_ready = 0;
+    for (int attempt = 0; attempt < 64 && !posix_udp_ready; ++attempt) {
+        struct pollfd udp_ready = {.fd = posix_udp, .events = POLLIN,
+                                   .revents = 0};
+        if (poll(&udp_ready, 1, 0) == 1
+            && (udp_ready.revents & POLLIN) != 0) posix_udp_ready = 1;
+    }
+    if (!posix_udp_ready) return 68;
+    char udp_byte = 0;
+    if (read(posix_udp, &udp_byte, 1) != 1 || udp_byte != 'R') return 68;
+    if (close(posix_udp) != 0) return 69;
     return 0;
 }
 #endif
