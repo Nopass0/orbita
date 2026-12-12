@@ -51,6 +51,7 @@ static int status_errno(int64_t status)
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
         case -ORB_SOCKET_RESET: return ECONNRESET;
         case -ORB_SOCKET_TIMEOUT: return ETIMEDOUT;

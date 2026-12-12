@@ -1094,3 +1094,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: `money`/`time`/`messages` facets, `locale("")` из
   системной базы, полный `<algorithm>`, полная libstdc++-совместимость.
+
+## 2026-12-12 — uid/gid и проверка прав VFS
+
+- `Startup` получил `uid`/`gid` и saved id; ABI `PROCESS_UID` (100),
+  `PROCESS_GID` (101), `PROCESS_SET_IDENTITY` (102). Root может менять
+  effective identity, non-root — возвращаться к saved id.
+- C SDK: `getuid`/`geteuid`/`getgid`/`getegid`, `setuid`/`seteuid`/
+  `setgid`/`setegid`; `EACCES` и `ORB_FS_PERMISSION_DENIED`.
+- `orbita-fs::AccessRequest` и `MemoryVolume::check_access_path`/
+  `check_access_parent`/`check_create_path`/`check_owner_path`:
+  r/w/x по owner/group/other, execute на каждом компоненте, root bypass.
+- ABI проверяет права для open/read/write/execute, list, stat/exists,
+  create/append/truncate, mkdir, rename, symlink/link, unlink/rmdir;
+  `chmod` — owner/root, `chown` — root. Нарушение → `EACCES`.
+- ✅ Host: `orbita-fs` 44+2 теста, включая owner/group/traversal/create;
+  C-скрипты и `check-c-adapters.py` — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: root создаёт файлы/каталоги, `setegid(1234)`+
+  `seteuid(1234)`, проверяет разрешённые owner/group/read и запреты
+  write/traversal/create/unlink/chmod/chown, затем возвращает root;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG (root): `std-demo exit=0`, `std-libraries exit=0`,
+  `std-exit exit=37`.
+- 🔄 Остаётся: перепроверка компонентов цели symlink, ACL, capabilities,
+  полная POSIX saved-id/real-id модель.

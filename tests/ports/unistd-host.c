@@ -10,6 +10,13 @@
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
 
+uint32_t orb_process_uid(void) { return 0; }
+uint32_t orb_process_gid(void) { return 0; }
+int64_t orb_process_set_identity(uint32_t uid, uint32_t gid) {
+    (void)uid; (void)gid;
+    return 0;
+}
+
 /* The adapter test uses absolute names; only pass-through is required. */
 int orb_path_absolute(const char *path, char *out, size_t capacity) {
     size_t length = strlen(path);

@@ -60,6 +60,16 @@ int fdatasync(int descriptor);
 int fchown(int descriptor, uid_t owner, gid_t group);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
+/* Effective identity. Root may change it with seteuid/setegid; a non-root
+ * process may only repeat its current identity. */
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+int setuid(uid_t uid);
+int seteuid(uid_t uid);
+int setgid(gid_t gid);
+int setegid(gid_t gid);
 /* No terminal device exists in the ABI; always reports false. */
 int isatty(int descriptor);
 /* Terminate without flushing (stdio is unbuffered). */

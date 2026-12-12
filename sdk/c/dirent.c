@@ -19,6 +19,7 @@ static int listing_errno(int64_t status)
         case -ORB_FS_NOT_FOUND: return ENOENT;
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
         default: return EIO;
     }

@@ -10,6 +10,7 @@ extern "C" {
 #define ENOENT 2
 #define EIO 5
 #define EBADF 9
+#define EACCES 13
 #define EAGAIN 11
 #define EWOULDBLOCK EAGAIN
 #define ENOTCONN 107

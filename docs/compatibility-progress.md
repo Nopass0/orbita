@@ -102,11 +102,15 @@ kernel endpoint к логическому fd. По умолчанию `accept` �
 keepalive и [другие параметры сокетов](ports-c.md). `SO_REUSEADDR`
 хранится в логическом слоте. Ядро игнорирует `backlog`. Ожидание C на Q35
 использует RX IRQ и LAPIC. Включены Nagle, TCP_NODELAY, SO_LINGER,
-SO_RCVBUF и управление окном IPv4 TCP. Символические ссылки хранятся как
-спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
-висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
-принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для
-chown отсутствуют.
+SO_RCVBUF и управление окном IPv4 TCP. VFS хранит uid/gid и проверяет
+r/w/x-биты вдоль пути для open/read/write/execute, создания, удаления и
+переименования; `chmod` разрешён owner/root, `chown` — только root,
+нарушение даёт `EACCES`. `getuid`/`getgid`/`seteuid`/`setegid` работают
+с effective и saved identity, root обходит проверки. Символические
+ссылки хранятся как спец-inode и разрешаются при пути; `unlink`/`rmdir`
+не следуют за висячей ссылкой. Это не Linux-таблица дескрипторов и не
+полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown и проверка компонентов
+цели symlink отдельно не реализованы.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил

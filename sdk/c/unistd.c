@@ -24,6 +24,7 @@ static int descriptor_errno(int64_t status)
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
         case -ORB_FS_BUSY: return EBUSY;
         default: return EIO;
@@ -41,6 +42,7 @@ static int socket_errno(int64_t status)
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         default: return EIO;
     }
 }
@@ -277,6 +279,54 @@ int access(const char *path, int mode)
 pid_t getpid(void)
 {
     return (pid_t)orb_process_id();
+}
+
+uid_t getuid(void)
+{
+    return (uid_t)orb_process_uid();
+}
+
+uid_t geteuid(void)
+{
+    return getuid();
+}
+
+gid_t getgid(void)
+{
+    return (gid_t)orb_process_gid();
+}
+
+gid_t getegid(void)
+{
+    return getgid();
+}
+
+static int set_identity(uid_t uid, gid_t gid)
+{
+    const int64_t result = orb_process_set_identity(uid, gid);
+    if (result == 0) return 0;
+    errno = descriptor_errno(result);
+    return -1;
+}
+
+int setuid(uid_t uid)
+{
+    return set_identity(uid, UINT32_MAX);
+}
+
+int seteuid(uid_t uid)
+{
+    return setuid(uid);
+}
+
+int setgid(gid_t gid)
+{
+    return set_identity(UINT32_MAX, gid);
+}
+
+int setegid(gid_t gid)
+{
+    return setgid(gid);
 }
 
 int isatty(int descriptor)

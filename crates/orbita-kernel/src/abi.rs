@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
-use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
+use orbita_fs::{AccessRequest, FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
 use orbita_process::native_lifetime::ExecutionGate;
 use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
 use orbita_std::format;
@@ -826,10 +826,35 @@ fn filesystem_status(error: FsError) -> AbiStatus {
     match error {
         FsError::NotFound => AbiStatus::NotFound,
         FsError::Unsupported => AbiStatus::Unsupported,
+        FsError::PermissionDenied => AbiStatus::PermissionDenied,
         FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
         | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
         _ => AbiStatus::IoError,
     }
+}
+
+fn current_identity() -> (u32, u32) {
+    STARTUP.lock().as_ref().map_or((0, 0), |start| (start.uid, start.gid))
+}
+
+fn access_failure(result: Result<(), FsError>) -> Option<u64> {
+    result.err().map(|error| (-(filesystem_status(error) as i64)) as u64)
+}
+
+fn authorize_path(
+    fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
+) -> Option<u64> {
+    access_failure(fs.check_access_path(path, uid, gid, request))
+}
+
+fn authorize_parent(
+    fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
+) -> Option<u64> {
+    access_failure(fs.check_access_parent(path, uid, gid, request))
+}
+
+fn authorize_create(fs: &MemoryVolume, path: &str, uid: u32, gid: u32) -> Option<u64> {
+    access_failure(fs.check_create_path(path, uid, gid))
 }
 
 /// Map descriptor failures onto the additive signed syscall status space.
@@ -896,6 +921,38 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             orbita_arch_x86_64::user_timer::take_resume_pc()
         }
         op::PROCESS_ID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.pid)),
+        op::PROCESS_UID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.uid)),
+        op::PROCESS_GID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.gid)),
+        op::PROCESS_SET_IDENTITY => {
+            if req.a3 != 0 || req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let target_uid = (req.a1 != u32::MAX as u64).then_some(req.a1 as u32);
+            let target_gid = (req.a2 != u32::MAX as u64).then_some(req.a2 as u32);
+            if start.uid != 0 {
+                if let Some(uid) = target_uid {
+                    if uid != start.uid && uid != start.saved_uid {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+                if let Some(gid) = target_gid {
+                    if gid != start.gid && gid != start.saved_gid {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if let Some(uid) = target_uid {
+                start.uid = uid;
+            }
+            if let Some(gid) = target_gid {
+                start.gid = gid;
+            }
+            0
+        }
         op::PROCESS_START => {
             let guard = STARTUP.lock();
             let Some(start) = guard.as_ref() else { return u64::MAX };
@@ -1022,6 +1079,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             };
             let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, gid) = current_identity();
+            if let Err(FsError::PermissionDenied) =
+                volume.check_access_path(path, uid, gid, AccessRequest::NONE)
+            {
+                return count_error(AbiStatus::PermissionDenied);
+            }
             volume.try_exists(path).map_or_else(
                 |error| count_error(read_descriptor_status(ReadDescriptorError::Filesystem(error))),
                 u64::from,
@@ -1037,6 +1100,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
             match fs.stat_path(path) {
                 Ok(metadata) => {
                     let directory = metadata.is_directory();
@@ -1061,6 +1128,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 unsafe { user_text(req.a3, req.a4) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             match fs.create_symlink_path(path, target) {
                 Ok(()) => 0,
                 Err(error) => {
@@ -1078,6 +1149,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 unsafe { user_text(req.a3, req.a4) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, old, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
+            if let Some(error) = authorize_parent(fs, new_path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             match fs.create_hard_link_path(old, new_path) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1089,6 +1167,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::EXECUTE) {
+                return error;
+            }
             let target = match fs.read_link_path(path) {
                 Ok(target) => target,
                 Err(error) => return count_error(filesystem_status(error)),
@@ -1117,6 +1199,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::WRITE) {
+                return error;
+            }
             match fs.truncate_path(path, req.a3) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1178,6 +1264,16 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                let metadata = match READ_DESCRIPTORS.lock().stat(fs, req.a1) {
+                    Ok(metadata) => metadata,
+                    Err(error) => return count_error(read_descriptor_status(error)),
+                };
+                if metadata.uid != uid {
+                    return count_error(AbiStatus::PermissionDenied);
+                }
+            }
             READ_DESCRIPTORS.lock().chmod(fs, req.a1, req.a2 as u32).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |()| 0,
@@ -1192,6 +1288,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+                return error;
+            }
             match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1200,6 +1300,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_CHOWN => {
             if req.a3 > u32::MAX as u64 || req.a4 > u32::MAX as u64 {
                 return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
             }
             let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
             // SAFETY: the guest is stopped and the kernel checks the path bytes.
@@ -1214,6 +1318,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_FD_CHOWN => {
             if req.a2 > u32::MAX as u64 || req.a3 > u32::MAX as u64 || req.a4 != 0 {
                 return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
             }
             let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
             READ_DESCRIPTORS.lock().chown(fs, req.a1, req.a2 as u32, req.a3 as u32)
@@ -1232,6 +1340,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(pid) = STARTUP.lock().as_ref().map(|start| start.pid) else {
                 return count_error(AbiStatus::Unsupported);
             };
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
             let mut locks = FILE_LOCKS.lock();
             match req.a3 {
                 0 => {
@@ -1252,6 +1365,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_create(fs, path, uid, gid) {
+                return error;
+            }
             match fs.create_dir_all(path) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1264,6 +1381,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 unsafe { user_text(req.a3, req.a4) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, old, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
+            if let Some(error) = authorize_parent(fs, new, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             match fs.rename_path(old, new) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1317,6 +1441,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                     return count_error(AbiStatus::InvalidArgument);
                 };
+                let (uid, gid) = current_identity();
+                let failure = if nr == op::FS_FD_APPEND {
+                    authorize_path(volume, path, uid, gid, AccessRequest::WRITE)
+                } else {
+                    authorize_create(volume, path, uid, gid)
+                };
+                if let Some(error) = failure {
+                    return error;
+                }
                 let mut table = READ_DESCRIPTORS.lock();
                 let result = match nr {
                     op::FS_FD_CREATE => table.create(volume, path),
@@ -1352,6 +1485,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::WRITE) {
+                return error;
+            }
             READ_DESCRIPTORS.lock().open_write(fs, path).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |token| token,
@@ -1369,6 +1506,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::READ_WRITE) {
+                return error;
+            }
             READ_DESCRIPTORS.lock().open_readwrite(fs, path).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |token| token,
@@ -1415,6 +1556,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                     return count_error(AbiStatus::InvalidArgument);
                 };
+                let (uid, gid) = current_identity();
+                if let Some(error) = authorize_path(volume, path, uid, gid, AccessRequest::READ) {
+                    return error;
+                }
                 return READ_DESCRIPTORS.lock().open(volume, path)
                     .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
             }
@@ -1441,6 +1586,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            let request = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
+                AccessRequest::READ
+            } else {
+                AccessRequest::LIST
+            };
+            if let Some(error) = authorize_path(fs, path, uid, gid, request) {
+                return error;
+            }
             let result = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
                 fs.read_file_path(path)
             } else {
@@ -1465,6 +1619,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                         FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
                         | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
                         FsError::Unsupported => AbiStatus::Unsupported,
+                        FsError::PermissionDenied => AbiStatus::PermissionDenied,
                         _ => AbiStatus::IoError,
                     };
                     return count_error(status);
@@ -1494,6 +1649,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return AbiStatus::InvalidArgument as i64 as u64;
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_create(fs, path, uid, gid) {
+                return error;
+            }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
             match fs.replace_file_path(path, data) {
@@ -1509,6 +1668,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return AbiStatus::InvalidArgument as i64 as u64;
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),

@@ -118,7 +118,7 @@ int64_t orb_fd_open_read(const char *path, size_t path_len) {
     if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
     if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(ORB_FD_OPEN, (uintptr_t)path, path_len, 0, 0);
-    if (result > 0 || (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT)) return result;
+    if (result > 0 || (result < 0 && result >= -ORB_FS_PERMISSION_DENIED)) return result;
     return -ORB_FS_IO_ERROR;
 }
 
@@ -126,7 +126,7 @@ int64_t orb_fd_open_write(const char *path, size_t path_len) {
     if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(87, (uintptr_t)path, path_len, 0, 0);
     if (result > 0) return result;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -138,7 +138,7 @@ int64_t orb_fd_open_rw(const char *path, size_t path_len) {
     if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(89, (uintptr_t)path, path_len, 0, 0);
     if (result > 0) return result;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -149,7 +149,7 @@ int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
     if (token == 0 || minimum > (uint64_t)INT64_MAX) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(90, token, minimum, 0, 0);
     if (result > 0) return result;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -160,7 +160,7 @@ int64_t orb_std_link(const void *old_path, size_t old_len,
     const int64_t result = (int64_t)orb_call(88, (uintptr_t)old_path, old_len,
                                              (uintptr_t)new_path, new_len);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -169,14 +169,14 @@ int64_t orb_fd_read(uint64_t token, void *out, size_t capacity) {
     if ((out == NULL && capacity != 0) || capacity > 65536) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t count = (int64_t)orb_call(ORB_FD_READ, token, (uintptr_t)out, capacity, 0);
     if ((count >= 0 && (uint64_t)count <= capacity) ||
-        (count < 0 && count >= -ORB_FS_DESCRIPTOR_LIMIT)) return count;
+        (count < 0 && count >= -ORB_FS_PERMISSION_DENIED)) return count;
     return -ORB_FS_IO_ERROR;
 }
 
 int orb_fd_close(uint64_t token) {
     if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
     const int64_t status = (int64_t)orb_call(ORB_FD_CLOSE, token, 0, 0, 0);
-    return status <= 0 && status >= -ORB_FS_DESCRIPTOR_LIMIT ? (int)status : -ORB_FS_IO_ERROR;
+    return status <= 0 && status >= -ORB_FS_PERMISSION_DENIED ? (int)status : -ORB_FS_IO_ERROR;
 }
 
 #ifdef ORBITA_C_START_ATEXIT
@@ -284,7 +284,7 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     const int64_t result = (int64_t)orb_call(41, (uintptr_t)path, len,
                                              (uintptr_t)out, sizeof *out);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     /* An older kernel reports a positive Unsupported status for nr 41. */
     return -ORB_FS_UNSUPPORTED;
 }
@@ -300,7 +300,7 @@ int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t gro
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(91, (uintptr_t)path, len, owner, group);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -308,7 +308,7 @@ int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
     if (token == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(92, token, owner, group, 0);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -323,7 +323,7 @@ int64_t orb_std_mkdir(const void *path, size_t len) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(42, (uintptr_t)path, len, 0, 0);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -335,7 +335,7 @@ int64_t orb_std_rename(const void *old_path, size_t old_len,
     const int64_t result = (int64_t)orb_call(43, (uintptr_t)old_path, old_len,
                                              (uintptr_t)new_path, new_len);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -355,7 +355,7 @@ int64_t orb_std_readlink(const void *path, size_t len, void *out, size_t capacit
     const int64_t result = (int64_t)orb_call(79, (uintptr_t)path, len,
                                              (uintptr_t)out, capacity);
     if (result >= 0) return result;
-    if (result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -363,7 +363,7 @@ int64_t orb_std_truncate(const void *path, size_t len, uint64_t size) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(80, (uintptr_t)path, len, size, 0);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -371,7 +371,7 @@ int64_t orb_std_fsync(const void *path, size_t len) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(81, (uintptr_t)path, len, 0, 0);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -388,7 +388,7 @@ int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
     const int64_t result = (int64_t)orb_call(84, token, (uintptr_t)out,
                                              sizeof *out, 0);
     if (result == 0) return 0;
-    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
 }
 
@@ -687,6 +687,18 @@ uint32_t orb_process_id(void) {
     return (uint32_t)orb_call(71, 0, 0, 0, 0);
 }
 
+uint32_t orb_process_uid(void) {
+    return (uint32_t)orb_call(100, 0, 0, 0, 0);
+}
+
+uint32_t orb_process_gid(void) {
+    return (uint32_t)orb_call(101, 0, 0, 0, 0);
+}
+
+int64_t orb_process_set_identity(uint32_t uid, uint32_t gid) {
+    return (int64_t)orb_call(102, uid, gid, 0, 0);
+}
+
 int64_t orb_process_spawn_ex(const void *path, size_t path_len,
                              const void *packet, size_t size) {
     if (!path || !path_len || path_len > 4096 || !packet || size < 12 || size > 69644)
@@ -709,7 +721,7 @@ int64_t orb_fd_create(const char *path, size_t len) {
     if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
     if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t token = (int64_t)orb_call(ORB_FD_CREATE, (uintptr_t)path, len, 0, 0);
-    if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
+    if (token > 0 || (token < 0 && token >= -ORB_FS_PERMISSION_DENIED)) return token;
     return -ORB_FS_IO_ERROR;
 }
 
@@ -718,7 +730,7 @@ int64_t orb_std_fd_append(const void *path, size_t len) {
     if (orb_call(ORB_FD_APPEND_CAPS, 0, 0, 0, 0) != ORB_FD_APPEND_V1) return -ORB_FS_UNSUPPORTED;
     if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t token = (int64_t)orb_call(ORB_FD_APPEND, (uintptr_t)path, len, 0, 0);
-    if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
+    if (token > 0 || (token < 0 && token >= -ORB_FS_PERMISSION_DENIED)) return token;
     return -ORB_FS_IO_ERROR;
 }
 
@@ -730,14 +742,14 @@ int64_t orb_fd_append_create(const char *path, size_t len) {
     if (!orb_fd_append_create_available()) return -ORB_FS_UNSUPPORTED;
     if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t token = (int64_t)orb_call(ORB_FD_APPEND_CREATE, (uintptr_t)path, len, 0, 0);
-    if (token > 0 || (token < 0 && token >= -ORB_FS_DESCRIPTOR_LIMIT)) return token;
+    if (token > 0 || (token < 0 && token >= -ORB_FS_PERMISSION_DENIED)) return token;
     return -ORB_FS_IO_ERROR;
 }
 
 int64_t orb_fd_write_position(uint64_t token) {
     if (!orb_fd_append_create_available()) return -ORB_FS_UNSUPPORTED;
     const int64_t result = (int64_t)orb_call(ORB_FD_WRITE_POSITION, token, 0, 0, 0);
-    return result >= -ORB_FS_DESCRIPTOR_LIMIT ? result : -ORB_FS_IO_ERROR;
+    return result >= -ORB_FS_PERMISSION_DENIED ? result : -ORB_FS_IO_ERROR;
 }
 
 int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
@@ -745,7 +757,7 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
     if ((data == NULL && len != 0) || len > 65536) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t count = (int64_t)orb_call(ORB_FD_WRITE, token, (uintptr_t)data, len, 0);
     if ((count >= 0 && (uint64_t)count <= len) ||
-        (count < 0 && count >= -ORB_FS_DESCRIPTOR_LIMIT)) return count;
+        (count < 0 && count >= -ORB_FS_PERMISSION_DENIED)) return count;
     return -ORB_FS_IO_ERROR;
 }
 

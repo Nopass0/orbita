@@ -47,7 +47,7 @@ pub use layout::{
     SpaceReservation,
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
-pub use memory::MemoryVolume;
+pub use memory::{AccessRequest, MemoryVolume};
 pub use process_files::{ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};

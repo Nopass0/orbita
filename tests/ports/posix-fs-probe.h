@@ -501,6 +501,92 @@ static int posix_fs_probe(void) {
     if (close(irq_fd)) return 94;
     static const char marker[] = "posix sockets: blocking read, EAGAIN, MSG_OOB and MSG_WAITALL+PEEK passed";
     if (orb_stdout_ascii(marker, sizeof marker - 1) != 0) return 79;
+
+    /* Permission bits and effective identity. The autorun fixture is root. */
+    if (getuid() != 0 || getgid() != 0) return 95;
+    unlink("/home/perm-own");
+    unlink("/home/perm-root");
+    unlink("/home/perm-group");
+    unlink("/home/perm-private/file");
+    rmdir("/home/perm-private");
+    unlink("/home/perm-home/file");
+    rmdir("/home/perm-home");
+    unlink("/home/perm-rootdir/file");
+    unlink("/home/perm-rootdir/new");
+    rmdir("/home/perm-rootdir");
+
+    descriptor = open("/home/perm-own", O_WRONLY | O_CREAT | O_TRUNC, 0400);
+    if (descriptor <= 0 || close(descriptor) != 0) return 95;
+    if (fchownat(AT_FDCWD, "/home/perm-own", 1234, 1234, 0) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-own", 0400, 0) != 0) return 95;
+    descriptor = open("/home/perm-root", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 95;
+    if (fchmodat(AT_FDCWD, "/home/perm-root", 0600, 0) != 0) return 95;
+    descriptor = open("/home/perm-group", O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    if (descriptor <= 0 || close(descriptor) != 0) return 95;
+    if (fchownat(AT_FDCWD, "/home/perm-group", 0, 1234, 0) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-group", 0640, 0) != 0) return 95;
+    if (mkdir("/home/perm-private", 0700) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-private", 0700, 0) != 0) return 96;
+    descriptor = open("/home/perm-private/file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || close(descriptor) != 0) return 96;
+    if (mkdir("/home/perm-home", 0700) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-home", 0700, 0) != 0) return 96;
+    if (fchownat(AT_FDCWD, "/home/perm-home", 1234, 1234, 0) != 0) return 96;
+    descriptor = open("/home/perm-home/file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || close(descriptor) != 0) return 96;
+    if (fchownat(AT_FDCWD, "/home/perm-home/file", 1234, 1234, 0) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-home/file", 0644, 0) != 0) return 96;
+    if (mkdir("/home/perm-rootdir", 0755) != 0
+        || fchmodat(AT_FDCWD, "/home/perm-rootdir", 0755, 0) != 0) return 97;
+    descriptor = open("/home/perm-rootdir/file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0 || close(descriptor) != 0) return 97;
+
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 98;
+    if (getuid() != 1234 || getgid() != 1234) return 98;
+    descriptor = open("/home/perm-own", O_RDONLY);
+    if (descriptor <= 0) return 99;
+    close(descriptor);
+    errno = 0;
+    if (open("/home/perm-own", O_WRONLY) != -1 || errno != EACCES) return 100;
+    errno = 0;
+    if (open("/home/perm-root", O_RDONLY) != -1 || errno != EACCES) return 101;
+    errno = 0;
+    if (open("/home/perm-private/file", O_RDONLY) != -1
+        || errno != EACCES) return 102;
+    descriptor = open("/home/perm-home/file", O_RDONLY);
+    if (descriptor <= 0) return 103;
+    close(descriptor);
+    descriptor = open("/home/perm-group", O_RDONLY);
+    if (descriptor <= 0) return 104;
+    close(descriptor);
+    errno = 0;
+    if (open("/home/perm-group", O_WRONLY) != -1 || errno != EACCES) return 104;
+    errno = 0;
+    if (open("/home/perm-rootdir/new", O_WRONLY | O_CREAT | O_TRUNC, 0644) != -1
+        || errno != EACCES) return 105;
+    errno = 0;
+    if (mkdir("/home/perm-rootdir/sub", 0700) != -1 || errno != EACCES)
+        return 105;
+    errno = 0;
+    if (unlink("/home/perm-rootdir/file") != -1 || errno != EACCES) return 106;
+    errno = 0;
+    if (chmod("/home/perm-root", 0777) != -1 || errno != EACCES) return 107;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/perm-root", 0, 0, 0) != -1
+        || errno != EACCES) return 108;
+
+    if (seteuid(0) != 0 || setegid(0) != 0) return 109;
+    if (getuid() != 0 || getgid() != 0) return 109;
+    unlink("/home/perm-own");
+    unlink("/home/perm-root");
+    unlink("/home/perm-group");
+    unlink("/home/perm-private/file");
+    rmdir("/home/perm-private");
+    unlink("/home/perm-home/file");
+    rmdir("/home/perm-home");
+    unlink("/home/perm-rootdir/file");
+    rmdir("/home/perm-rootdir");
     return 0;
 }
 #endif

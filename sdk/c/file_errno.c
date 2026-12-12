@@ -9,6 +9,7 @@ static int fs_errno(int status) {
         case ORB_FS_NOT_FOUND: return ENOENT;
         case ORB_FS_UNSUPPORTED: return ENOTSUP;
         case ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case ORB_FS_PERMISSION_DENIED: return EACCES;
         default: return EIO;
     }
 }
@@ -17,7 +18,7 @@ int64_t orb_read_file(const char *path, size_t path_len, void *out, size_t capac
     const int64_t result = orb_fs_read_into(path, path_len, out, capacity);
     if (result >= 0) return result;
     /* Normalize errors before negation: even an unexpected INT64_MIN is safe. */
-    errno = result >= -ORB_FS_INVALID_ARGUMENT ? fs_errno((int)-result) : EIO;
+    errno = result >= -ORB_FS_PERMISSION_DENIED ? fs_errno((int)-result) : EIO;
     return -1;
 }
 

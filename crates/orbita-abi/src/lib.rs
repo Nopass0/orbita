@@ -74,6 +74,8 @@ pub enum AbiStatus {
     TimedOut = 10,
     /// Peer sent TCP RST.
     ConnectionReset = 11,
+    /// Permission bits or identity forbid the operation.
+    PermissionDenied = 12,
 }
 
 /// The Orbita application ABI table.
@@ -427,6 +429,15 @@ pub mod nr {
     /// a1 stream, a2 1 NODELAY, 2 receive limit, 3 reset, 4 query outstanding,
     /// a3 value. Query returns 0 or 1, setters return 0 or negative status.
     pub const SOCKET_TCP_CONTROL: u64 = 99;
+    /// Effective user id of the current launch (no arguments).
+    pub const PROCESS_UID: u64 = 100;
+    /// Effective group id of the current launch (no arguments).
+    pub const PROCESS_GID: u64 = 101;
+    /// Replace the effective identity: `a1` = uid, `a2` = gid, `a3`/`a4`
+    /// zero. `u32::MAX` leaves a field unchanged. Root may change either
+    /// field; non-root may switch to its current or saved id. Returns zero or
+    /// a negated status.
+    pub const PROCESS_SET_IDENTITY: u64 = 102;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

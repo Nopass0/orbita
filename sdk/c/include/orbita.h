@@ -32,7 +32,8 @@ enum orb_fs_status {
     ORB_FS_DESCRIPTOR_LIMIT = 7,
     ORB_FS_BUSY = 8,
     ORB_SOCKET_TIMEOUT = 10,
-    ORB_SOCKET_RESET = 11
+    ORB_SOCKET_RESET = 11,
+    ORB_FS_PERMISSION_DENIED = 12
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -293,6 +294,12 @@ int64_t orb_process_spawn(const void *path, size_t path_len,
 
 /* Current native launch ID. */
 uint32_t orb_process_id(void);
+/* Effective identity of the current launch. */
+uint32_t orb_process_uid(void);
+uint32_t orb_process_gid(void);
+/* Replace the effective identity. Only root may change it. Returns zero or
+ * a negative orb_fs_status. */
+int64_t orb_process_set_identity(uint32_t uid, uint32_t gid);
 /* Packet: two little-endian uint32 lengths for argv and env, then four bytes
  * (stdout and stderr: 0 inherit, 1 capture, 2 discard; stdin: 1 EOF; reserved 0).
  * Append packed argv and env, then the absolute cwd without a terminal NUL.

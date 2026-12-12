@@ -67,6 +67,12 @@ int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     (void)token; (void)offset; (void)origin; return 0;
 }
 uint32_t orb_process_id(void) { return 1; }
+uint32_t orb_process_uid(void) { return 0; }
+uint32_t orb_process_gid(void) { return 0; }
+int64_t orb_process_set_identity(uint32_t uid, uint32_t gid) {
+    (void)uid; (void)gid;
+    return 0;
+}
 uint64_t orb_std_millis(void) { return 0; }
 
 static const char start_directory[] = "/home/user";

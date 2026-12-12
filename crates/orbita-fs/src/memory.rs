@@ -92,6 +92,24 @@ impl MemoryNode {
     }
 }
 
+/// Permission bits requested by a VFS access check.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct AccessRequest {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl AccessRequest {
+    pub const NONE: Self = Self { read: false, write: false, execute: false };
+    pub const EXECUTE: Self = Self { read: false, write: false, execute: true };
+    pub const READ: Self = Self { read: true, write: false, execute: false };
+    pub const WRITE: Self = Self { read: false, write: true, execute: false };
+    pub const READ_WRITE: Self = Self { read: true, write: true, execute: false };
+    pub const CREATE: Self = Self { read: false, write: true, execute: true };
+    pub const LIST: Self = Self { read: true, write: false, execute: true };
+}
+
 /// In-memory filesystem backend used for the early shell and UI bring-up path.
 ///
 /// This backend is intentionally simple: it provides a real mutable namespace
@@ -606,6 +624,107 @@ impl MemoryVolume {
     pub fn set_owner_path(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         self.set_owner_inode(inode, uid, gid)
+    }
+
+    /// Check permission bits along a path for one effective identity.
+    ///
+    /// Every parent must grant execute (traverse), the final inode must grant
+    /// the requested read/write/execute bits, and uid 0 bypasses the check.
+    /// Symbolic links are followed; their target path components are resolved
+    /// by the shared resolver but not independently re-authorized.
+    pub fn check_access_path(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let components = normalize_components(path)?;
+        let mut current = InodeId(self.superblock.root_inode);
+        if components.is_empty() {
+            return self.require_access(current, uid, gid, request);
+        }
+        for (index, component) in components.iter().enumerate() {
+            self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            current = self.lookup_child_following(current, component, 0)?
+                .ok_or(FsError::NotFound)?;
+            if index + 1 < components.len() {
+                self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            }
+        }
+        self.require_access(current, uid, gid, request)
+    }
+
+    /// Require write+execute on the parent directory of `path`.
+    pub fn check_access_parent(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let (parent, _) = self.resolve_parent_path(path)?;
+        self.require_access(parent, uid, gid, request)
+    }
+
+    /// Require write on an existing path, or create rights on its parent.
+    pub fn check_create_path(&self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let components = normalize_components(path)?;
+        let mut current = InodeId(self.superblock.root_inode);
+        for (index, component) in components.iter().enumerate() {
+            self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            match self.lookup_child(current, component)? {
+                Some(child) => {
+                    current = child;
+                    if index + 1 == components.len() {
+                        self.require_access(current, uid, gid, AccessRequest::WRITE)?;
+                    }
+                }
+                None => {
+                    return self.require_access(current, uid, gid, AccessRequest::CREATE);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// True when the identity owns the inode a path resolves to, or is root.
+    pub fn check_owner_path(&self, path: &str, uid: u32) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let inode = self.resolve_path(path)?;
+        if self.node(inode)?.metadata.uid == uid {
+            Ok(())
+        } else {
+            Err(FsError::PermissionDenied)
+        }
+    }
+
+    fn require_access(
+        &self, inode: InodeId, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let metadata = self.node(inode)?.metadata;
+        let shift = if metadata.uid == uid {
+            6
+        } else if metadata.gid == gid {
+            3
+        } else {
+            0
+        };
+        let bits = ((metadata.permissions.0 as u32) >> shift) & 7;
+        let allowed = (!request.read || bits & 4 != 0)
+            && (!request.write || bits & 2 != 0)
+            && (!request.execute || bits & 1 != 0);
+        if allowed {
+            Ok(())
+        } else {
+            Err(FsError::PermissionDenied)
+        }
     }
 
     /// Check whether a path resolves to a file or directory without opening it.
@@ -1410,5 +1529,59 @@ mod replacement_tests {
         assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"important");
         fs.replace_file_path("/work/notes", b"x").unwrap();
         assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"x");
+    }
+
+    #[test]
+    fn permission_bits_guard_files_traversal_and_create_rights() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/user").unwrap();
+        fs.replace_file_path("/home/user/file", b"x").unwrap();
+        fs.set_owner_path("/home/user", 1000, 1000).unwrap();
+        fs.set_permissions_path("/home/user", InodePermissions(0o700)).unwrap();
+        fs.set_owner_path("/home/user/file", 1000, 1000).unwrap();
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o600)).unwrap();
+
+        assert!(fs.check_access_path("/home/user/file", 1000, 1000,
+                                     AccessRequest::READ).is_ok());
+        assert!(fs.check_access_path("/home/user/file", 1000, 1000,
+                                     AccessRequest::WRITE).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+
+        fs.set_permissions_path("/home/user", InodePermissions(0o755)).unwrap();
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o644)).unwrap();
+        assert!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/home/user/file", 0, 0,
+                                     AccessRequest::READ_WRITE).is_ok());
+
+        fs.set_owner_path("/home/user/file", 1000, 100).unwrap();
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o640)).unwrap();
+        assert!(fs.check_access_path("/home/user/file", 2000, 100,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 100,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+
+        assert_eq!(fs.check_access_parent("/home/user/new", 2000, 2000,
+                                          AccessRequest::CREATE),
+                   Err(FsError::PermissionDenied));
+        fs.set_permissions_path("/home/user", InodePermissions(0o757)).unwrap();
+        assert!(fs.check_access_parent("/home/user/new", 2000, 2000,
+                                       AccessRequest::CREATE).is_ok());
+        assert!(fs.check_create_path("/home/user/new/nested", 2000, 2000).is_ok());
+
+        assert!(fs.check_owner_path("/home/user/file", 1000).is_ok());
+        assert_eq!(fs.check_owner_path("/home/user/file", 2000),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_owner_path("/home/user/file", 0).is_ok());
     }
 }

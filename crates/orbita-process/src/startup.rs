@@ -63,6 +63,14 @@ impl ChildIo {
 pub struct Startup {
     /// Nonzero native process identity, stable across child execution.
     pub pid: u32,
+    /// Effective user id (0 is root).
+    pub uid: u32,
+    /// Effective group id (0 is root).
+    pub gid: u32,
+    /// Saved set-user-id, used to restore root after a temporary drop.
+    pub saved_uid: u32,
+    /// Saved set-group-id.
+    pub saved_gid: u32,
     /// Initial absolute working directory independent of the environment.
     pub cwd: Vec<u8>,
     /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
@@ -111,10 +119,23 @@ impl Startup {
             .map_err(|_| "process id space exhausted")?;
         Ok(Self {
             pid,
+            uid: 0,
+            gid: 0,
+            saved_uid: 0,
+            saved_gid: 0,
             cwd: cwd.as_bytes().to_vec(),
             arguments,
             environment,
         })
+    }
+
+    /// Attach an effective user/group identity to this launch.
+    pub fn with_identity(mut self, uid: u32, gid: u32) -> Self {
+        self.uid = uid;
+        self.gid = gid;
+        self.saved_uid = uid;
+        self.saved_gid = gid;
+        self
     }
 
     /// Decode PROCESS_SPAWN_EX. The fixed header holds little-endian argv/env

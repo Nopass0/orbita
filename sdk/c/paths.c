@@ -12,6 +12,8 @@ static int status_errno(int64_t result) {
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_BUSY: return EBUSY;
+        case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         case -ORB_FS_BUFFER_TOO_SMALL: return ERANGE;
         default: return EIO;
     }

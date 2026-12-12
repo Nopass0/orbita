@@ -1365,8 +1365,17 @@ python scripts/qemu-std-whpx.py --mixed
 меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
 изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
-`AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`. Права по владельцу пока не
-проверяются. Это не Linux-таблица дескрипторов и не полный POSIX.
+`AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`.
+`getuid`/`geteuid`/`getgid`/`getegid` возвращают effective identity;
+root может временно сменить её через `seteuid`/`setegid`, saved id
+позволяет вернуться. VFS проверяет r/w/x-биты вдоль пути: чтение,
+запись, execute, создание/удаление/переименование в родительском
+каталоге, listing требует `r+x`, `chmod` — owner или root, `chown` —
+root. Нарушение даёт `EACCES`. Проверка выполняется при открытии или
+path-операции; уже открытый дескриптор использует режим открытия.
+Символические ссылки разрешаются, но компоненты цели отдельно не
+перепроверяются. Root (uid 0) обходит проверки. Это не Linux-таблица
+дескрипторов и не полный POSIX.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
