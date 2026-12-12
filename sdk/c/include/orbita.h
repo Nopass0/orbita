@@ -213,6 +213,8 @@ int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
 int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port);
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination);
+/* A null destination sends to the peer selected by udp_connect; this is the
+ * path POSIX write(2) uses for a connected datagram socket. */
 int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
 /* Like recv, without removing the datagram. */
 int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length, void *source);

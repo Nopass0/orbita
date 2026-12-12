@@ -520,7 +520,7 @@ int64_t orb_socket_udp_connect(uint64_t token, uint32_t address, uint16_t port) 
 int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
                             const void *destination) {
     uint64_t id;
-    if ((data == NULL && length != 0) || destination == NULL || length > 1472)
+    if ((data == NULL && length != 0) || length > 1472)
         return -ORB_FS_INVALID_ARGUMENT;
     if (socket_decode(token, 1, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
     return (int64_t)orb_call(54, id, (uintptr_t)data, length, (uintptr_t)destination);

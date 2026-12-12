@@ -29,10 +29,45 @@ static int descriptor_errno(int64_t status)
     }
 }
 
+/* Socket reads are nonblocking at the ABI: no queued data maps to EAGAIN. */
+static int socket_errno(int64_t status)
+{
+    switch (status) {
+        case -ORB_FS_BUSY: return EAGAIN;
+        case -ORB_FS_NOT_FOUND: return ENOTCONN;
+        case -ORB_FS_UNSUPPORTED: return ENOTSUP;
+        case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
+        case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        default: return EIO;
+    }
+}
+
 ssize_t read(int descriptor, void *buffer, size_t count)
 {
     if (buffer == NULL && count != 0) {
         errno = EINVAL;
+        return -1;
+    }
+    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
+        const uint64_t token = (uint64_t)descriptor;
+        if ((token & ORB_SOCKET_FD_UDP) != 0) {
+            const int64_t readiness = orb_socket_poll(token);
+            if (readiness < 0) {
+                errno = socket_errno(readiness);
+                return -1;
+            }
+            if ((readiness & 1) == 0) {
+                errno = EAGAIN;
+                return -1;
+            }
+            const int64_t result = orb_socket_udp_recv(token, buffer, count, NULL);
+            if (result >= 0) return (ssize_t)result;
+            errno = socket_errno(result);
+            return -1;
+        }
+        const int64_t result = orb_socket_read(token, buffer, count, 0);
+        if (result >= 0) return (ssize_t)result;
+        errno = socket_errno(result);
         return -1;
     }
     const int64_t result = orb_fd_read((uint64_t)descriptor, buffer, count);
@@ -45,6 +80,28 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 {
     if (buffer == NULL && count != 0) {
         errno = EINVAL;
+        return -1;
+    }
+    if (descriptor > 0 && orb_socket_is_fd((uint64_t)descriptor)) {
+        const uint64_t token = (uint64_t)descriptor;
+        if ((token & ORB_SOCKET_FD_UDP) != 0) {
+            if (count > 1472) {
+                errno = EMSGSIZE;
+                return -1;
+            }
+            const int64_t result = orb_socket_udp_send(token, buffer, count, NULL);
+            if (result >= 0) return (ssize_t)result;
+            errno = socket_errno(result);
+            return -1;
+        }
+        if (count == 0) return 0;
+        const int64_t result = orb_socket_send(token, buffer, count);
+        if (result > 0) return (ssize_t)result;
+        if (result == 0) {
+            errno = EIO;
+            return -1;
+        }
+        errno = socket_errno(result);
         return -1;
     }
     const int64_t result = orb_fd_write((uint64_t)descriptor, buffer, count);

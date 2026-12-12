@@ -1374,6 +1374,11 @@ impl NetworkStack {
         true
     }
 
+    /// Connected peer of a live UDP endpoint, if `udp_connect` was called.
+    pub fn udp_peer(&self, id: usize) -> Option<(Ipv4Address, u16)> {
+        self.udp.get(id).filter(|endpoint| endpoint.open).and_then(|endpoint| endpoint.peer)
+    }
+
     /// Releases a UDP endpoint and its queued datagrams.
     pub fn udp_close(&mut self, id: usize) -> bool {
         match self.udp.get_mut(id) {
@@ -1797,6 +1802,9 @@ mod tests {
         ready = stack.udp_readiness(server).unwrap();
         assert!(ready.readable && ready.writable && !ready.hangup);
         assert_eq!(ready.bits(), 3);
+        assert!(stack.udp_connect(client, Ipv4Address::LOCALHOST, 47700));
+        assert_eq!(stack.udp_peer(client), Some((Ipv4Address::LOCALHOST, 47700)));
+        assert_eq!(stack.udp_peer(9999), None);
         assert!(stack.udp_close(server));
         assert!(stack.udp_readiness(server).is_none());
         assert!(stack.udp_readiness(9999).is_none());

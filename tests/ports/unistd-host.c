@@ -57,11 +57,44 @@ int orb_fd_close(uint64_t token) {
     return (int)close_result;
 }
 static uint64_t socket_close_token;
+static uint64_t socket_read_token;
+static uint64_t socket_udp_token;
+static int64_t socket_read_result;
+static int64_t socket_send_result;
+static int64_t socket_poll_bits;
+static int64_t socket_udp_recv_result;
+static int64_t socket_udp_send_result;
 int orb_socket_is_fd(uint64_t token) {
-    return socket_close_token != 0 && token == socket_close_token;
+    return token != 0
+        && (token == socket_close_token || token == socket_read_token
+            || token == socket_udp_token);
 }
 int orb_socket_close_fd(uint64_t token) {
     return token == socket_close_token ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_poll(uint64_t token) {
+    return token == socket_udp_token ? socket_poll_bits : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
+    (void)data; (void)length; (void)peek;
+    return token == socket_read_token ? socket_read_result : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
+    (void)data; (void)length;
+    return token == socket_read_token ? socket_send_result : -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    (void)source;
+    if (token != socket_udp_token) return -ORB_FS_BAD_DESCRIPTOR;
+    if (data != NULL && length != 0) *(char *)data = 'U';
+    return socket_udp_recv_result;
+}
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    (void)data; (void)length;
+    if (token != socket_udp_token || destination != NULL)
+        return -ORB_FS_BAD_DESCRIPTOR;
+    return socket_udp_send_result;
 }
 
 int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
@@ -145,6 +178,41 @@ int main(void) {
     assert(orb_test_close((int)socket_close_token) == 0
            && close_calls == close_before_socket);
     socket_close_token = 0;
+
+    socket_read_token = (uint64_t)0x40000005u;
+    socket_read_result = 3;
+    const unsigned read_before_socket = read_calls;
+    assert(orb_test_read((int)socket_read_token, buffer, sizeof buffer) == 3
+           && read_calls == read_before_socket);
+    socket_read_result = -ORB_FS_BUSY;
+    error_slot = 0;
+    assert(orb_test_read((int)socket_read_token, buffer, 1) == -1
+           && error_slot == EAGAIN);
+    socket_send_result = 5;
+    assert(orb_test_write((int)socket_read_token, "hello", 5) == 5);
+    socket_send_result = 0;
+    error_slot = 0;
+    assert(orb_test_write((int)socket_read_token, "x", 1) == -1
+           && error_slot == EIO);
+
+    socket_udp_token = (uint64_t)0x60000007u;
+    socket_poll_bits = 3;
+    socket_udp_recv_result = 1;
+    buffer[0] = 0;
+    assert(orb_test_read((int)socket_udp_token, buffer, 1) == 1
+           && buffer[0] == 'U');
+    socket_poll_bits = 2;
+    error_slot = 0;
+    assert(orb_test_read((int)socket_udp_token, buffer, 1) == -1
+           && error_slot == EAGAIN);
+    socket_udp_send_result = 1;
+    assert(orb_test_write((int)socket_udp_token, "u", 1) == 1);
+    char large[1473] = {0};
+    error_slot = 0;
+    assert(orb_test_write((int)socket_udp_token, large, sizeof large) == -1
+           && error_slot == EMSGSIZE);
+    socket_read_token = 0;
+    socket_udp_token = 0;
 
     seek_result = 17;
     assert(orb_test_lseek(24, -3, SEEK_END) == 17);

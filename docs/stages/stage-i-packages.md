@@ -894,6 +894,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `boots=1`.
 - ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
   маркеры прошли, `autorun3 std-demo exit=0 ring3`.
-- 🔄 Остаётся: POSIX `read`/`write` по сокетному fd (сейчас payload —
-  через `orb_socket_read`/`orb_socket_send`), `select`, `accept(2)`,
-  sockaddr-обёртки.
+- 🔄 Остаётся: `select`, `accept(2)`, sockaddr-обёртки.
+
+## 2026-12-12 — POSIX read/write по сокетным fd
+
+- `unistd.c`: `read`/`write` распознают `ORB_SOCKET_FD_*`. TCP идёт через
+  `orb_socket_read`/`orb_socket_send` (короткие операции до 512 байт);
+  UDP — через `orb_socket_udp_recv`/`orb_socket_udp_send`.
+- UDP-read сначала проверяет `orb_socket_poll`: пустая очередь даёт
+  `EAGAIN`, нулевая датаграмма остаётся валидным `read == 0`.
+- `SOCKET_UDP_SEND` с нулевым `a4` использует peer, заданный
+  `udp_connect`; C-обёртка `orb_socket_udp_send(..., NULL)` — тот же путь
+  для POSIX `write` на подключённом сокете. Датаграмма >1472 байт даёт
+  `EMSGSIZE`, неподключённый UDP — `EBADF`.
+- `errno.h`: добавлены `EAGAIN`/`EWOULDBLOCK`, `ENOTCONN`, `EMSGSIZE`.
+- ✅ Host: `cargo test -p orbita-net` — 84; `check-c-sdk-open|cwd|unistd`
+  и `check-c-adapters.py` — 0. `unistd-host` проверяет TCP/UDP моки
+  read/write, `EAGAIN`, `EIO`, `EMSGSIZE`; `cwd-host` дополнен
+  заглушками сокетных адаптеров.
+- ✅ Гость C/C++ QEMU TCG: UDP bind→connect→`write`→poll→`read`→`close`;
+  TCP loopback listen→connect→poll→accept→`write`→poll→`read`→close.
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
+  маркеры, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: блокирующий режим (сейчас `EAGAIN`), `select`,
+  `accept(2)`, `sockaddr`-обёртки.

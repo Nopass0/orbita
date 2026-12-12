@@ -26,6 +26,24 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t capacity) {
 int orb_fd_close(uint64_t token) { (void)token; return 0; }
 int orb_socket_is_fd(uint64_t token) { (void)token; return 0; }
 int orb_socket_close_fd(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
+int64_t orb_socket_poll(uint64_t token) { (void)token; return -ORB_FS_BAD_DESCRIPTOR; }
+int64_t orb_socket_read(uint64_t token, void *data, size_t length, uint32_t peek) {
+    (void)token; (void)data; (void)length; (void)peek;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_send(uint64_t token, const void *data, size_t length) {
+    (void)token; (void)data; (void)length;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    (void)token; (void)data; (void)length; (void)source;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    (void)token; (void)data; (void)length; (void)destination;
+    return -ORB_FS_BAD_DESCRIPTOR;
+}
 int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     (void)token; (void)offset; (void)origin; return 0;
 }

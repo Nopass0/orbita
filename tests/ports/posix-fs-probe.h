@@ -154,16 +154,15 @@ static int posix_fs_probe(void) {
     if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
         || errno != ENOTSUP) return 41;
 
-    /* Socket descriptors use the high fd range, so poll/close work through
-     * the same POSIX calls as regular files. */
-    unsigned char destination[6] = {127, 0, 0, 1, (unsigned char)(48000 >> 8),
-                                    (unsigned char)(48000 & 0xff)};
+    /* Socket descriptors use the high fd range, so poll/close/read/write work
+     * through the same POSIX calls as regular files. */
     const int64_t udp = orb_socket_udp_bind(0x7f000001u, 48000);
     if (udp <= 0) return 43;
+    if (orb_socket_udp_connect(udp, 0x7f000001u, 48000) != 0) return 43;
     struct pollfd socket_ready = {.fd = (int)udp, .events = POLLOUT, .revents = 0};
     if (poll(&socket_ready, 1, 0) != 1 || (socket_ready.revents & POLLOUT) == 0)
         return 43;
-    if (orb_socket_udp_send(udp, "P", 1, destination) != 1) return 43;
+    if (write((int)udp, "P", 1) != 1) return 43;
     int readable = 0;
     for (int attempt = 0; attempt < 64 && !readable; ++attempt) {
         socket_ready.events = POLLIN;
@@ -173,7 +172,7 @@ static int posix_fs_probe(void) {
     }
     if (!readable) return 45;
     char received = 0;
-    if (orb_socket_udp_recv(udp, &received, 1, NULL) != 1) return 46;
+    if (read((int)udp, &received, 1) != 1) return 46;
     if (received != 'P') return 47;
     if (close((int)udp) != 0) return 48;
     socket_ready.fd = (int)udp;
@@ -181,6 +180,32 @@ static int posix_fs_probe(void) {
     socket_ready.revents = 0;
     if (poll(&socket_ready, 1, 0) != 1 || socket_ready.revents != POLLNVAL)
         return 49;
+
+    const int64_t listener = orb_socket_listen(0x7f000001u, 48001);
+    if (listener <= 0) return 50;
+    const int64_t client = orb_socket_connect(0x7f000001u, 48001);
+    if (client <= 0) return 50;
+    int64_t child = 0;
+    for (int attempt = 0; attempt < 64 && child <= 0; ++attempt) {
+        struct pollfd listener_ready = {.fd = (int)listener, .events = POLLIN,
+                                        .revents = 0};
+        if (poll(&listener_ready, 1, 0) == 1 && (listener_ready.revents & POLLIN) != 0)
+            child = orb_socket_accept(listener);
+    }
+    if (child <= 0) return 51;
+    if (write((int)client, "T", 1) != 1) return 52;
+    int tcp_readable = 0;
+    for (int attempt = 0; attempt < 64 && !tcp_readable; ++attempt) {
+        struct pollfd child_ready = {.fd = (int)child, .events = POLLIN, .revents = 0};
+        if (poll(&child_ready, 1, 0) == 1 && (child_ready.revents & POLLIN) != 0)
+            tcp_readable = 1;
+    }
+    if (!tcp_readable) return 53;
+    char tcp_byte = 0;
+    if (read((int)child, &tcp_byte, 1) != 1 || tcp_byte != 'T') return 54;
+    if (close((int)client) != 0) return 55;
+    if (close((int)child) != 0) return 56;
+    if (close((int)listener) != 0) return 57;
     return 0;
 }
 #endif

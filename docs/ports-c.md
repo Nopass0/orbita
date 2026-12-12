@@ -1230,8 +1230,13 @@ read/write-токен с общим курсором. Дескриптор — �
 Готовность сокета приходит из `SOCKET_TCP_POLL`/`SOCKET_UDP_POLL`
 (биты readable/writable/hangup), закрытый или неизвестный сокет даёт
 `POLLNVAL`. `close(2)` распознаёт сокетный fd и закрывает TCP/UDP
-эндпоинт. `read`/`write` по-прежнему работают с файловыми токенами;
-для сокетного payload используются `orb_socket_read`/`orb_socket_send`.
+эндпоинт. `read`/`write` работают и с сокетными fd: TCP — через
+`SOCKET_READ`/`SOCKET_SEND` (не более 512 байт за вызов, короткое
+чтение/запись допустимы), UDP — через `SOCKET_UDP_RECV`/`SOCKET_UDP_SEND`.
+Для UDP `read` сначала проверяет готовность и возвращает `EAGAIN`, если
+очередь пуста; `write` шлёт подключённому peer'у (`udp_connect`), а
+датаграмма больше 1472 байт даёт `EMSGSIZE`. Неподключённый UDP-write
+возвращает `EBADF`. Эти вызовы неблокирующие: ожидание — через `poll`.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
 меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без

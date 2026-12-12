@@ -1755,22 +1755,39 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             if req.a3 > 1472
                 || (req.a3 != 0 && !user_range_ok(req.a2, req.a3))
-                || !user_range_ok(req.a4, 6)
+                || (req.a4 != 0 && !user_range_ok(req.a4, 6))
             {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
-            // SAFETY: both ranges were validated as user memory.
-            let (payload, destination) = unsafe {
+            // SAFETY: the nonempty payload range was validated above.
+            let payload = unsafe {
+                if req.a3 == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
+                }
+            };
+            // A zero destination means "use the connected UDP peer", which is
+            // what POSIX write(2) needs for a connected datagram socket.
+            let (address, port) = if req.a4 == 0 {
+                match stack.udp_peer(req.a1 as usize) {
+                    Some(peer) => peer,
+                    None => return (-(AbiStatus::BadDescriptor as i64)) as u64,
+                }
+            } else {
+                // SAFETY: a4 was validated as a six-byte user range.
+                let destination =
+                    unsafe { core::slice::from_raw_parts(req.a4 as *const u8, 6) };
                 (
-                    if req.a3 == 0 { &[] } else {
-                        core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
-                    },
-                    core::slice::from_raw_parts(req.a4 as *const u8, 6),
+                    orbita_net::Ipv4Address::new([
+                        destination[0],
+                        destination[1],
+                        destination[2],
+                        destination[3],
+                    ]),
+                    u16::from_be_bytes([destination[4], destination[5]]),
                 )
             };
-            let address =
-                orbita_net::Ipv4Address::new([destination[0], destination[1], destination[2], destination[3]]);
-            let port = u16::from_be_bytes([destination[4], destination[5]]);
             if stack.udp_send_to(req.a1 as usize, address, port, payload) {
                 tcp_progress(stack);
                 req.a3

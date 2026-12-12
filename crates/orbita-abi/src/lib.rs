@@ -289,7 +289,8 @@ pub mod nr {
     /// address), `a2` = port, `a3`/`a4` zero. `ret` = endpoint id or negative.
     pub const SOCKET_UDP_BIND: u64 = 53;
     /// UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472), `a4` = ptr to
-    /// 6 bytes of destination (IPv4 then big-endian port). `ret` = sent length.
+    /// 6 bytes of destination (IPv4 then big-endian port), or zero to use the
+    /// peer set by [`SOCKET_UDP_CONNECT`]. `ret` = sent length.
     pub const SOCKET_UDP_SEND: u64 = 54;
     /// UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap, `a4` = optional ptr
     /// for the 6-byte source. `ret` = datagram length (0 is valid), `u64::MAX`
