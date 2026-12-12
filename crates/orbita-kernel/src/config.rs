@@ -11,7 +11,7 @@ use crate::console::*;
 pub(crate) const ORBITA_CONF: &str = "/etc/orbita.conf";
 
 pub(crate) fn orbita_conf_default() -> &'static str {
-    "hostname=orbita\nmodules=full\nboot_splash=on\npaging_dry_run=on\npaging_cr3=on\nring3_test=on\napps_ring3=on\n"
+    "hostname=orbita\nmodules=full\nboot_splash=on\npaging_dry_run=on\npaging_cr3=on\nring3_test=on\napps_ring3=on\nsmp=on\n"
 }
 
 /// Parses "key=value" lines.
@@ -37,14 +37,13 @@ pub(crate) fn apply_orbita_conf(text: &str, console: &mut BootConsole, ram_fs: &
         }
     }
     // Record boolean flags for kernel-side gating (smp=on, …).
-    let mut bits = 0u64;
+    let mut bits = 1u64; // Start APs unless configuration explicitly disables SMP.
     for (key, value) in parse_conf(text) {
-        if value == "on" || value == "true" || value == "1" {
-            match key.as_str() {
-                "smp" => bits |= 1,
-                "hot_reload" => bits |= 2,
-                _ => {}
-            }
+        let enabled = matches!(value.as_str(), "on" | "true" | "1");
+        match key.as_str() {
+            "smp" => bits = (bits & !1) | u64::from(enabled),
+            "hot_reload" if enabled => bits |= 2,
+            _ => {}
         }
     }
     CONF_FLAGS.store(bits, core::sync::atomic::Ordering::SeqCst);

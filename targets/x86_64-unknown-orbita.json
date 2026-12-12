@@ -16,6 +16,5 @@
   },
   "target-pointer-width": 64,
   "os": "orbita",
-  "vendor": "unknown",
-  "singlethread": true
+  "vendor": "unknown"
 }

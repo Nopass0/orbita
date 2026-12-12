@@ -77,6 +77,36 @@ pub(crate) fn verify() -> io::Result<()> {
 
     fs::remove_file(second)?;
     fs::remove_file(copied)?;
+
+    let permission_path = "/home/dir-probe-perm.txt";
+    fs::write(permission_path, b"x")?;
+    let permissions = fs::metadata(permission_path)?.permissions();
+    assert!(!permissions.readonly());
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(permission_path, readonly)?;
+    assert!(fs::metadata(permission_path)?.permissions().readonly());
+    let handle = fs::File::open(permission_path)?;
+    handle.set_permissions(permissions)?;
+    assert!(!fs::metadata(permission_path)?.permissions().readonly());
+    fs::remove_file(permission_path)?;
     println!("upstream std: directory listing, metadata, copy and removal passed");
+
+    let lock_path = "/home/dir-probe-lock.txt";
+    fs::write(lock_path, b"x")?;
+    let first = fs::File::open(lock_path)?;
+    let second = fs::File::open(lock_path)?;
+    first.lock()?;
+    assert!(second.try_lock().is_err());
+    first.unlock()?;
+    second.try_lock()?;
+    second.unlock()?;
+    first.lock_shared()?;
+    second.lock_shared()?;
+    assert!(first.try_lock().is_err());
+    first.unlock()?;
+    second.unlock()?;
+    fs::remove_file(lock_path)?;
+    println!("upstream std: advisory file locks passed");
     Ok(())
 }

@@ -39,7 +39,7 @@ void *orb_test_tss_get(tss_t);
 int orb_test_tss_set(tss_t, void *);
 void orb_test_tss_delete(tss_t);
 
-enum clock_mode { NORMAL_CLOCK, STOPPED_CLOCK, STEPPED_CLOCK, REVERSED_CLOCK };
+enum clock_mode { NORMAL_CLOCK, STOPPED_CLOCK, STEPPED_CLOCK, REVERSED_CLOCK, WRAPPING_CLOCK };
 static enum clock_mode sleep_clock;
 static unsigned clock_reads;
 
@@ -47,6 +47,7 @@ uint64_t orb_std_millis(void) {
     if (sleep_clock == STOPPED_CLOCK) return 7;
     if (sleep_clock == STEPPED_CLOCK) return 7 + clock_reads++;
     if (sleep_clock == REVERSED_CLOCK) return clock_reads++ == 0 ? 7 : 6;
+    if (sleep_clock == WRAPPING_CLOCK) return clock_reads++ == 0 ? UINT64_MAX : 0;
     return (uint64_t)clock() * 1000 / CLOCKS_PER_SEC;
 }
 
@@ -55,6 +56,7 @@ static void check_sleep_clock(void) {
     const struct timespec sub_ms = {0, 999999};
     const struct timespec zero = {0, 0};
     const struct timespec too_long = {INT64_MAX, 0};
+    const struct timespec bad_nanos = {0, 1000000000};
     struct timespec remaining = {38, 742};
 
     sleep_clock = STOPPED_CLOCK;
@@ -70,11 +72,22 @@ static void check_sleep_clock(void) {
     clock_reads = 0;
     assert(orb_test_thrd_sleep(&too_long, NULL) < 0);
     assert(clock_reads == 0);
+    remaining = (struct timespec){38, 742};
+    assert(orb_test_thrd_sleep(&bad_nanos, &remaining) == -2);
+    assert(orb_test_thrd_sleep(NULL, &remaining) == -2);
+    assert(remaining.tv_sec == 38 && remaining.tv_nsec == 742);
+    assert(clock_reads == 0);
 
     sleep_clock = REVERSED_CLOCK;
     clock_reads = 0;
     assert(orb_test_thrd_sleep(&delay, NULL) < 0);
     assert(clock_reads == 2);
+
+    sleep_clock = WRAPPING_CLOCK;
+    clock_reads = 0;
+    assert(orb_test_thrd_sleep(&delay, &remaining) == -2);
+    assert(clock_reads == 2);
+    assert(remaining.tv_sec == 38 && remaining.tv_nsec == 742);
     sleep_clock = NORMAL_CLOCK;
 }
 

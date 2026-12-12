@@ -25,6 +25,8 @@ pub struct TcpEndpoint {
     pub rx: Vec<u8>,
     /// Listener that spawned this endpoint (accepted children).
     pub parent: Option<usize>,
+    /// IPv4 time-to-live for outgoing segments.
+    pub ttl: u8,
 }
 
 impl TcpEndpoint {
@@ -38,6 +40,7 @@ impl TcpEndpoint {
             cb: TcpControlBlock::listen(),
             rx: Vec::new(),
             parent: None,
+            ttl: 64,
         }
     }
 }

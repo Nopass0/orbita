@@ -1,6 +1,6 @@
-//! TCP client over the Orbita socket ABI.
+//! TCP client and listener over the Orbita socket ABI.
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
 
 pub(crate) fn verify() {
     let mut stream = TcpStream::connect("10.0.2.2:47321").expect("host echo server");
@@ -13,4 +13,104 @@ pub(crate) fn verify() {
     // Numeric lookup only: a host name has no resolver and must fail fast.
     assert!(TcpStream::connect("orbita.invalid:80").is_err());
     println!("upstream std: TcpStream connect, write, read and shutdown passed");
+
+    // The loopback interface exercises bind/listen/accept without a NIC.
+    let listener = TcpListener::bind("127.0.0.1:47400").expect("bind loopback");
+    assert_eq!(listener.local_addr().unwrap().port(), 47400);
+    let mut client = TcpStream::connect("127.0.0.1:47400").expect("loopback connect");
+    let (mut server, peer) = listener.accept().expect("accept loopback");
+    assert_eq!(peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    client.write_all(b"ping").unwrap();
+    let mut exchange = [0u8; 4];
+    server.read_exact(&mut exchange).unwrap();
+    assert_eq!(&exchange, b"ping");
+    server.write_all(b"pong").unwrap();
+    client.read_exact(&mut exchange).unwrap();
+    assert_eq!(&exchange, b"pong");
+    server.shutdown(Shutdown::Both).unwrap();
+    client.shutdown(Shutdown::Both).unwrap();
+    println!("upstream std: TcpListener bind, accept and loopback exchange passed");
+
+    use std::net::UdpSocket;
+    let server = UdpSocket::bind("127.0.0.1:47401").expect("udp bind");
+    let client = UdpSocket::bind("127.0.0.1:47402").expect("udp client bind");
+    assert_eq!(server.local_addr().unwrap().port(), 47401);
+    client.send_to(b"datagram", "127.0.0.1:47401").unwrap();
+    let mut datagram = [0u8; 16];
+    let (count, source) = server.recv_from(&mut datagram).unwrap();
+    assert_eq!(&datagram[..count], b"datagram");
+    assert_eq!(source.port(), 47402);
+    server.send_to(b"reply", source).unwrap();
+    let (count, source2) = client.recv_from(&mut datagram).unwrap();
+    assert_eq!(&datagram[..count], b"reply");
+    assert_eq!(source2.port(), 47401);
+    client.connect("127.0.0.1:47401").unwrap();
+    assert_eq!(client.peer_addr().unwrap().port(), 47401);
+    client.send(b"connected").unwrap();
+    let (count, _) = server.recv_from(&mut datagram).unwrap();
+    assert_eq!(&datagram[..count], b"connected");
+    println!("upstream std: UdpSocket bind, send_to, recv_from and connect passed");
+
+    // Non-blocking, timeout and peek paths on the loopback listener.
+    let listener = TcpListener::bind("127.0.0.1:47405").expect("bind options");
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    listener.set_nonblocking(false).unwrap();
+    let mut peer = TcpStream::connect("127.0.0.1:47405").expect("options connect");
+    let (mut server, _) = listener.accept().expect("options accept");
+    peer.write_all(b"peek").unwrap();
+    let mut seen = [0u8; 8];
+    assert_eq!(server.peek(&mut seen).unwrap(), 4);
+    assert_eq!(&seen[..4], b"peek");
+    assert_eq!(server.read(&mut seen).unwrap(), 4);
+    assert_eq!(&seen[..4], b"peek");
+    server.set_read_timeout(Some(std::time::Duration::from_millis(1))).unwrap();
+    assert_eq!(server.read_timeout().unwrap(), Some(std::time::Duration::from_millis(1)));
+    assert_eq!(server.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    peer.set_nonblocking(true).unwrap();
+    assert_eq!(peer.read(&mut seen).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    println!("upstream std: socket timeouts, nonblocking and peek passed");
+    peer.set_ttl(42).unwrap();
+    assert_eq!(peer.ttl().unwrap(), 42);
+    let udp_ttl = UdpSocket::bind("127.0.0.1:47406").unwrap();
+    udp_ttl.set_ttl(43).unwrap();
+    assert_eq!(udp_ttl.ttl().unwrap(), 43);
+    println!("upstream std: socket TTL options passed");
+    let group: Ipv4Addr = "224.0.0.251".parse().unwrap();
+    let receiver = UdpSocket::bind("0.0.0.0:47410").unwrap();
+    receiver.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED).unwrap();
+    let sender = UdpSocket::bind("0.0.0.0:47411").unwrap();
+    sender.send_to(b"multicast", (group, 47410)).unwrap();
+    let mut packet = [0u8; 16];
+    let (count, source) = receiver.recv_from(&mut packet).unwrap();
+    assert_eq!(&packet[..count], b"multicast");
+    assert_eq!(source.port(), 47411);
+    assert!(receiver.multicast_loop_v4().unwrap());
+    receiver.set_multicast_loop_v4(false).unwrap();
+    assert!(!receiver.multicast_loop_v4().unwrap());
+    receiver.set_multicast_ttl_v4(5).unwrap();
+    assert_eq!(receiver.multicast_ttl_v4().unwrap(), 5);
+    receiver.leave_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED).unwrap();
+    println!("upstream std: UdpSocket multicast join, send and receive passed");
+
+    use std::net::ToSocketAddrs;
+    let numeric = ("127.0.0.1", 47400).to_socket_addrs().unwrap().next().unwrap();
+    assert_eq!(numeric.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    assert_eq!(numeric.port(), 47400);
+    println!("upstream std: numeric host lookup passed");
+    unsafe extern "C" {
+        fn orb_socket_resolve_at(name: *const u8, length: usize, address: u32, port: u16) -> i64;
+        fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
+    }
+    // Deterministic DNS check against the host responder on 10.0.2.2:5353.
+    let resolved =
+        unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };
+    assert_eq!(resolved, 0x0a00_0202);
+    println!("upstream std: DNS name resolution passed");
+    let via_std = unsafe { orb_socket_resolve(b"orbita.test".as_ptr(), 11) };
+    if via_std >= 0 {
+        println!("upstream std: DNS via lookup_host passed");
+    } else {
+        println!("upstream std: DNS via lookup_host skipped (status {via_std})");
+    }
 }

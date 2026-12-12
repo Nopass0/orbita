@@ -87,6 +87,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk time: calendar week boundaries",
                "[app] c-sdk time: fixed C locale formats",
                "[app] c-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] c-sdk atomics: load, exchange, CAS, fetch and flag",
                "[app] c-sdk inttypes: greatest-width conversion and arithmetic",
                "[app] c-sdk stdio: bounded integer and byte formatting",
                "[app] c-sdk stdio: sequential binary output and truncation",
@@ -131,6 +132,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk time: calendar week boundaries",
                "[app] cpp-sdk time: fixed C locale formats",
                "[app] cpp-sdk stdlib: signed integer magnitude and quotient/remainder",
+               "[app] cpp-sdk atomics: load, exchange, CAS, fetch and flag",
                "[app] cpp-sdk inttypes: greatest-width conversion and arithmetic",
                "[app] cpp-sdk stdio: bounded integer and byte formatting",
                "[app] cpp-sdk stdio: sequential binary output and truncation",
@@ -159,6 +161,7 @@ print("Verified C and C++ in-place tokenization and restart in ring 3")
 print("Verified greatest-width C and C++ conversions and arithmetic in ring 3")
 print("Verified integer quotient/remainder and live read-only stdio (including lines and pushback) in native C and C++ ring 3")
 print("Verified C and C++ bounded integer and byte formatting in native ring 3")
+print("Verified atomics explicitly in both native ring-3 packages")
 print("Verified sequential C and C++ ring 3, exact bytes, append cursors, EOF and restored descriptor budget")
 if argv[2] == "1":
     for package in ("calculator", "hello", "serde-smoke", "sysinfo", "c-hello", "cpp-hello"):

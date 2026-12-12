@@ -33,10 +33,13 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../fenv-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
 #include "../complex-probe.h"
 #include "../threads-probe.h"
+#include "../atomic-probe.h"
+#include "../uchar-probe.h"
 #include "../scanf-probe.h"
 #include "../wchar-io-probe.h"
 #include "../wchar-format-probe.h"
@@ -199,7 +202,7 @@ int orb_app_main(void) {
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
 
     static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
-    if (math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+    if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
 
     static const char math_transcendental_ok[] = "c-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
@@ -221,6 +224,12 @@ int orb_app_main(void) {
     } else if (orb_stdout_ascii(sleep_unavailable, sizeof sleep_unavailable - 1) != 0) {
         return 129;
     }
+
+    static const char atomics_ok[] = "c-sdk atomics: load, exchange, CAS, fetch and flag";
+    if (!atomic_probe() || orb_stdout_ascii(atomics_ok, sizeof atomics_ok - 1) != 0) return 130;
+
+    static const char uchar_ok[] = "c-sdk uchar: UTF-16 and UTF-32 ASCII conversions";
+    if (!uchar_probe() || orb_stdout_ascii(uchar_ok, sizeof uchar_ok - 1) != 0) return 131;
 
     static const char scanf_ok[] = "c-sdk scanf: integers, scansets, %n and file stream";
     if (scanf_probe() != 0 || orb_stdout_ascii(scanf_ok, sizeof scanf_ok - 1) != 0) return 121;
@@ -268,9 +277,12 @@ int orb_app_main(void) {
     struct orb_stat info;
     static const char home[] = "/home";
     if (orb_std_stat(path, sizeof path - 1, &info) != 0 || info.kind != 0
-        || info.size != sizeof sample || info.reserved != 0) return 117;
+        || info.size != sizeof sample || (info.mode & 0777) != 0644) return 117;
     if (orb_std_stat(home, sizeof home - 1, &info) != 0 || info.kind != 1
         || info.size != 0) return 118;
+    if (orb_std_chmod(path, sizeof path - 1, 0400) != 0
+        || orb_std_stat(path, sizeof path - 1, &info) != 0 || (info.mode & 0777) != 0400
+        || orb_std_chmod(path, sizeof path - 1, 0644) != 0) return 119;
     if (orb_std_stat(path, sizeof path - 1, NULL) != -ORB_FS_INVALID_ARGUMENT
         || orb_std_stat(missing, sizeof missing - 1, &info) != -ORB_FS_NOT_FOUND) return 119;
     static const char stat_ok[] = "c-sdk fs stat: exact size, directory kind and errors";

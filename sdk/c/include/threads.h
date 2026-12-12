@@ -36,6 +36,8 @@ enum {
 #define TSS_DTOR_ITERATIONS 4
 
 int thrd_create(thrd_t *thread, thrd_start_t start, void *argument);
+/* Orbita extension used by Rust thread::Builder to request a stack size. */
+int orb_thrd_create_stack(thrd_t *thread, thrd_start_t start, void *argument, size_t size);
 int thrd_join(thrd_t thread, int *result);
 int thrd_detach(thrd_t thread);
 int thrd_equal(thrd_t left, thrd_t right);

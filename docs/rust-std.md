@@ -113,9 +113,10 @@ ABI; на Live USB записи по-прежнему недоступны. Эт
 | Память | System использует одну C-кучу размером 256 КиБ с выравниванием и повторным использованием блоков. Лимит ELF до начала кучи — 512 КиБ. |
 | Коллекции и зависимости | Vec, String, HashMap и serde_json проверены в госте. Для ключей HashMap используется upstream fallback однониточных платформ. Криптографический источник энтропии отсутствует. |
 | Консоль | println! и eprintln! направляют UTF-8 в существующий текстовый вывод приложения. stdin получает EOF. |
-| Файлы | fs::write атомарно заменяет содержимое файла в RAM VFS; File::create и Write поддерживают последовательную запись, append без create открывает существующий файл; append с create также создаёт отсутствующий. File::open и Read используют дескриптор гостя, освобождаемый через Drop. Проверены read_exact, read_to_end, read_to_string, EOF и NotFound. Seek поддерживает смещения от начала, текущей позиции и конца файла, stream_position и rewind. Ошибка позиционирования сохраняет курсор. Гостевой `BufReader<File>` проверяет логический курсор внутри и вне буфера, CRLF, UTF-8 через границу буфера и EOF. Доступ по абсолютным путям. read_dir, metadata (точный размер через FS_STAT и тип записи), copy, remove_file, remove_dir(_all), create_dir(_all), rename и canonicalize работают через ABI; время, права и ссылки не объявлены. |
-| Синхронизация | Mutex, Once, RwLock и уведомления Condvar используют однониточные реализации `std`; ожидание Condvar в этом профиле не поддерживается. Потоки ОС и TLS-изоляция не заявлены. |
-| Сеть | TCP-клиент `TcpStream`: connect по числовому IPv4, read/write, `shutdown(Shutdown::Both)` и `peer_addr`. Нет listener, UDP, DNS, таймаутов и half-close. |
+| Окружение и пути | argv/env приходят из PROCESS_START; set_var/remove_var меняют процесс-локальную таблицу поверх стартового окружения; current_dir/set_current_dir хранят cwd процесса, и относительные пути ФС разрешаются от него. |
+| Файлы | fs::write атомарно заменяет содержимое файла в RAM VFS; File::create и Write поддерживают последовательную запись, append без create открывает существующий файл; append с create также создаёт отсутствующий. File::open и Read используют дескриптор гостя, освобождаемый через Drop. Проверены read_exact, read_to_end, read_to_string, EOF и NotFound. Seek поддерживает смещения от начала, текущей позиции и конца файла, stream_position и rewind. Ошибка позиционирования сохраняет курсор. Гостевой `BufReader<File>` проверяет логический курсор внутри и вне буфера, CRLF, UTF-8 через границу буфера и EOF. Доступ по абсолютным путям. read_dir, metadata (точный размер, тип и mode через FS_STAT), copy, remove_file, remove_dir(_all), create_dir(_all), rename, canonicalize, set_permissions (FS_CHMOD, session-local) и advisory-блокировки (FS_LOCK) работают через ABI; время и symlink не объявлены. |
+| Синхронизация | Mutex, Once, RwLock, Condvar и парковка используют реализации libstd для futex. Ожидающий поток уступает CPU и проверяет условие при следующем запуске. `thread_local!` использует ключи C11 с деструкторами. |
+| Сеть | TCP-клиент `TcpStream` (connect по числовому IPv4, read/write, `shutdown(Shutdown::Both)`, `peer_addr`, nonblocking, таймауты чтения/записи, `peek`, TTL), `TcpListener` поверх bind/listen/accept (включая nonblocking accept) и `UdpSocket` (bind, send_to, recv_from, connect/send, nonblocking, таймауты) с loopback-обменом. DNS-клиент разрешает имена через шлюз (порт 53) и умеет явный сервер через ABI; multicast v4 (join/leave/loop) поддержан; нет half-close. |
 
 Математические методы Rust `std` (`f64::sin`, `exp`, `powf`, `acosh` и
 другие) линкуются с C-функциями SDK, а те на x87-инструкциях. Гостевая
@@ -127,14 +128,16 @@ f32-варианты). `f64::sqrt` LLVM понижает до аппаратно
 TCP-клиент использует ABI сокетов ядра. `TcpStream::connect` принимает
 числовой `ip:port` (резолвера нет), ждёт установления соединения,
 `Read`/`Write` идут через операции send/recv, `shutdown(Shutdown::Both)`
-закрывает сокет, `peer_addr` возвращает сохранённый адрес. `TcpListener`,
-`UdpSocket`, DNS, таймауты и half-close остаются неподдержанными.
-Гостевая проверка соединяется с echo-сервером на хосте через QEMU user
-networking, пишет и читает ровно те же байты.
+закрывает сокет, `peer_addr` возвращает сохранённый адрес. `TcpListener`
+и `UdpSocket` используют те же ABI-операции, DNS-клиент разрешает
+нечисловые имена через шлюз, поддержаны nonblocking, таймауты, `peek`,
+TTL и multicast v4 (join/leave/loop). Half-close и multicast v6 остаются
+неподдержанными. Гостевая проверка обменивается данными через loopback и
+с echo-сервером на хосте через QEMU user networking.
 
 
-| Время | Instant читает миллисекунды загрузочного таймера Orbita. SystemTime берёт секунды Unix из часов CMOS RTC через ABI-операцию `TIME_UNIX`; разрешение — одна секунда. Разрешение Instant зависит от работы таймера. |
-| Исполнение | Один поток на процесс. Возврат из main и std::process::exit завершают приложение через Orbita ABI. |
+| Время | Instant читает миллисекунды TSC, откалиброванного по PIT при загрузке. SystemTime берёт секунды Unix из часов CMOS RTC через ABI-операцию `TIME_UNIX`; разрешение — одна секунда. |
+| Исполнение | Потоки `std::thread` одного процесса делят BSP. Доступны spawn, join, yield, sleep и Builder с выбором размера стека. C SDK выделяет стеки из общей кучи 256 КиБ, по умолчанию по 32 КиБ. Исчерпание памяти при Builder::spawn возвращает ошибку. Возврат из main и std::process::exit завершают приложение через Orbita ABI. |
 
 Перенос касается платформенного слоя. Копия rust-src с патчем находится в
 `target/orbita-std/`. Глобальный sysroot rustup остаётся доступен другим целям.

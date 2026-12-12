@@ -326,9 +326,13 @@ pub(crate) fn unix_time() -> Option<u64> {
 static TSC_HZ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Монотонное время в секундах по откалиброванному TSC.
-fn now_s() -> f64 {
+pub(crate) fn now_s() -> f64 {
     let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     if hz > 0.0 { rdtsc() as f64 / hz } else { 0.0 }
+}
+
+pub(crate) fn init_clock() {
+    TSC_HZ.store(calibrate_tsc().to_bits(), core::sync::atomic::Ordering::Relaxed);
 }
 
 fn rdtsc() -> u64 {
@@ -629,8 +633,7 @@ pub(crate) fn run(
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
     let _ = quantum_hz;
-    let tsc_hz = calibrate_tsc();
-    TSC_HZ.store(tsc_hz.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    let tsc_hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     println!("Orbita OS: tsc {} MHz", (tsc_hz / 1.0e6) as u64);
     let now = || rdtsc() as f64 / tsc_hz;
 

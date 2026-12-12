@@ -1,6 +1,8 @@
 #ifndef ORBITA_THREADS_PROBE_H
 #define ORBITA_THREADS_PROBE_H
 #include <stdint.h>
+#include <errno.h>
+#include <fenv.h>
 #include <threads.h>
 #include <time.h>
 
@@ -16,9 +18,13 @@ extern uint64_t orb_std_millis(void);
 
 static int thread_body(void *argument) {
     int *counter = argument;
+    if (errno || fegetround() != FE_DOWNWARD || !fetestexcept(FE_INEXACT)) return -1;
+    errno = ERANGE;
+    if (fesetround(FE_UPWARD) || feclearexcept(FE_ALL_EXCEPT)) return -1;
     for (int i = 0; i < 3; ++i) {
         *counter += 1;
         thrd_yield();
+        if (errno != ERANGE || fegetround() != FE_UPWARD || fetestexcept(FE_ALL_EXCEPT)) return -1;
     }
     return *counter;
 }
@@ -49,8 +55,15 @@ static void once_body(void) {
 static int threads_probe(void) {
     thrd_t thread;
     int counter = 0;
+    fenv_t original;
+    fegetenv(&original);
+    fesetround(FE_DOWNWARD);
+    feraiseexcept(FE_INEXACT);
+    errno = EDOM;
     if (thrd_create(&thread, thread_body, &counter) != thrd_success) return 0;
     if (thrd_join(thread, &thread_result) != thrd_success) return 0;
+    if (errno != EDOM || fegetround() != FE_DOWNWARD || !fetestexcept(FE_INEXACT)) return 0;
+    fesetenv(&original);
     if (thread_result != 3 || counter != 3) return 0;
     if (thrd_equal(thrd_current(), thrd_current()) == 0) return 0;
 

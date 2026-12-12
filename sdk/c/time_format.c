@@ -1,9 +1,11 @@
 /* Bounded C-locale calendar formatting. No clock, locale, or heap calls. */
 #include <errno.h>
 #include <time.h>
+#include <wchar.h>
 
 struct writer {
     char *out;
+    wchar_t *wide;
     size_t len;
     size_t limit;
 };
@@ -12,6 +14,9 @@ static int append(struct writer *w, const char *bytes, size_t count) {
     if (count > w->limit - w->len) return ERANGE;
     if (w->out) {
         for (size_t i = 0; i < count; ++i) w->out[w->len + i] = bytes[i];
+    }
+    if (w->wide) {
+        for (size_t i = 0; i < count; ++i) w->wide[w->len + i] = (unsigned char)bytes[i];
     }
     w->len += count;
     return 0;
@@ -77,6 +82,8 @@ static int directive(struct writer *w, char ch, const struct tm *d) {
         "November", "December"};
 
     switch (ch) {
+    case 'z': return d->tm_isdst < 0 ? 0 : append(w, "+0000", 5);
+    case 'Z': return d->tm_isdst < 0 ? 0 : append(w, "UTC", 3);
     case '%': return append(w, "%", 1);
     case 'n': return append(w, "\n", 1);
     case 't': return append(w, "\t", 1);
@@ -121,20 +128,43 @@ static int directive(struct writer *w, char ch, const struct tm *d) {
     }
 }
 
-static int format_date(struct writer *w, const char *format, const struct tm *date) {
-    while (*format) {
-        int status;
-        if (*format == '%') {
-            ++format;
-            if (!*format) return EINVAL;
-            status = directive(w, *format, date);
-        } else {
-            status = append(w, format, 1);
-        }
-        if (status) return status;
-        ++format;
-    }
+/* C locale alternate date representations are identical to the base forms. */
+static int modifier_ok(unsigned modifier, unsigned kind) {
+    const char *allowed = modifier == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+    while (*allowed) if ((unsigned char)*allowed++ == kind) return 1;
     return 0;
+}
+
+static int format_units(struct writer *w, const char *bytes, const wchar_t *wide,
+                        const struct tm *date) {
+    size_t i = 0;
+    for (;;) {
+        unsigned c = wide ? (unsigned)wide[i] : (unsigned char)bytes[i];
+        if (!c) return 0;
+        ++i;
+        if (c == '%') {
+            unsigned kind = wide ? (unsigned)wide[i] : (unsigned char)bytes[i];
+            if (kind == 'E' || kind == 'O') {
+                ++i;
+                unsigned next = wide ? (unsigned)wide[i] : (unsigned char)bytes[i];
+                if (!modifier_ok(kind, next)) return EINVAL;
+                kind = next;
+            }
+            if (!kind || kind > 127) return EINVAL;
+            int error = directive(w, (char)kind, date);
+            if (error) return error;
+            ++i;
+        } else {
+            if (w->len == w->limit) return ERANGE;
+            if (w->out) w->out[w->len] = (char)c;
+            if (w->wide) w->wide[w->len] = (wchar_t)c;
+            ++w->len;
+        }
+    }
+}
+
+static int format_date(struct writer *w, const char *format, const struct tm *date) {
+    return format_units(w, format, NULL, date);
 }
 
 size_t strftime(char *out, size_t size, const char *format, const struct tm *date) {
@@ -145,7 +175,7 @@ size_t strftime(char *out, size_t size, const char *format, const struct tm *dat
     }
     /* Count/validate first, so a later failed directive cannot leave a partial
        output. The caller provides nonoverlapping inputs and destination. */
-    struct writer w = {0, 0, size - 1};
+    struct writer w = {.limit = size - 1};
     const int status = format_date(&w, format, date);
     if (status) {
         errno = status;
@@ -155,5 +185,18 @@ size_t strftime(char *out, size_t size, const char *format, const struct tm *dat
     w.len = 0;
     (void)format_date(&w, format, date);
     out[w.len] = '\0';
+    return w.len;
+}
+
+size_t wcsftime(wchar_t *out, size_t size, const wchar_t *format, const struct tm *date) {
+    if (!size) return 0;
+    if (!out || !format || !date) { errno = EINVAL; return 0; }
+    struct writer w = {.limit = size - 1};
+    int error = format_units(&w, NULL, format, date);
+    if (error) { errno = error; return 0; }
+    w.wide = out;
+    w.len = 0;
+    format_units(&w, NULL, format, date);
+    out[w.len] = 0;
     return w.len;
 }

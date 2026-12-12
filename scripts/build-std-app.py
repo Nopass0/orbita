@@ -108,8 +108,8 @@ def build(manifest, name, output):
         objects = []
         sdk = ROOT / "sdk/c"
         units = [sdk / source for source in (sdk / "sources.txt").read_text().splitlines()]
-        for unit in [*units, PORT / "crt.c"]:
-            obj = work / (unit.stem + ".o")
+        for unit in [*units, sdk / "exit_handlers.c", PORT / "crt.c"]:
+            obj = work / (unit.stem + ".orbita-sdk.o")
             start_tool(subprocess.run, [*cc, unit, "-o", obj],
                        stage=f"compile C unit {unit.name}", check=True)
             objects.append("-Clink-arg=" + str(obj))
