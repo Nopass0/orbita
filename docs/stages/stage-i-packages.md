@@ -243,3 +243,393 @@ Unicode, выбор локали и остальные функции POSIX не
 сравнивает точный вывод и защитные байты. Две нативные фикстуры проверяют
 переход 2020→2021 и отказ без частичной записи. Это не поддержка часовых
 поясов или произвольных локалей.
+
+## 2026-12-11 — Rust std: каталоги, метаданные, копирование и удаление
+
+- Платформенный слой Orbita получил `read_dir`, `metadata`/`symlink_metadata`,
+  `copy`, `remove_file`, `remove_dir`, `remove_dir_all` и `canonicalize`
+  поверх существующих ABI-операций списка и удаления. Размер и время файла
+  не объявляются; `mkdir`, `rename`, ссылки и блокировки остаются Unsupported.
+- Гостевая проверка `std-demo` сравнивает листинг `/` и `/home`, тип записи,
+  точные скопированные байты, повторное удаление с `NotFound` и каталог с
+  `IsADirectory`. `scripts/check-upstream-std.py` проверяет новый маркер.
+
+## 2026-12-11 — C SDK: консольный вывод, локальное время и quick_exit
+
+- Добавлены `printf`/`fprintf`/`sprintf` с `stdout`/`stderr`/`stdin`,
+  `fflush`, `puts`, `putchar`, `getchar`, `perror`; `localtime`, `mktime`,
+  `ctime`, `time`; `at_quick_exit`, `quick_exit` и `abort`.
+- Хостовый тест адаптеров сравнивает точные байты консоли, буфера и длинного
+  результата, сохраняя `errno`. Гостевой C11-пакет в QEMU завершился ring 3
+  с кодом 23; маркеры вывода, `perror`, `localtime` и `ctime` вошли в
+  `scripts/check-c-port-smoke.py`.
+- `c_port` на Windows снимает префикс `\\?\` с канонического пути, иначе
+  clang не разрешает относительные `#include`; добавлен host-тест.
+
+## 2026-12-11 — ядро `<math.h>` в C SDK
+
+- Добавлены IEEE-754 округление (`floor`, `ceil`, `trunc`, `round`),
+  `fabs`, `copysign`, `sqrt` на `sqrtsd`/`sqrtss`, точный `fmod` и
+  `fmin`/`fmax` с float-вариантами, а также классификационные макросы и
+  константы без линковки libm.
+- Новый `scripts/check-c-sdk-math.sh` побитно сверяет 282 300 результатов
+  с системной libc, включая субнормали, границы, NaN/бесконечности и
+  20 000 случайных битовых шаблонов. Гостевые C11 и C++17 пакеты в QEMU
+  проверили точные значения, домен `sqrt`/`fmod` и классы IEEE.
+- Трансцендентные функции, `long double`-варианты и полный `libm`
+  остаются вне среза; [справочник C SDK](../ports-c.md) описывает границы.
+
+## 2026-12-11 — метаданные пути и синхронизация Rust std
+
+- ABI получил `FS_STAT` (nr 41): путь и выходной `FileStat` с точным размером
+  и типом. Ядро отвечает через новый `MemoryVolume::stat_path`, не открывая
+  дескриптор и не читая данные; неверный диапазон отклоняется, старый
+  выпуск ядра сообщает Unsupported.
+- `sdk/c` предоставляет `orb_std_stat`, а платформенный слой Rust std теперь
+  отдаёт `metadata`/`DirEntry::metadata`/`File::metadata` реальные размер и
+  тип. Гостевой `std-demo` проверил размер 5 у файла, нулевой размер каталога
+  и `NotFound`.
+- Синхронизация: `Mutex`, `Once`, `RwLock` и уведомления `Condvar` уже
+  выбираются однониточными реализациями upstream std; добавлена гостевая
+  проверка всех четырёх. Ожидание `Condvar`, потоки и TLS не поддерживаются.
+- Проверки: `cargo test --workspace --exclude orbita-kernel` зелёный,
+  C и Rust std гостевые сценарии завершились ring 3 с кодом 0/23.
+
+## 2026-12-11 — ввод по формату и широкий ввод-вывод C SDK
+
+- `<stdio.h>` получил `scanf`/`vscanf`, `fscanf`/`vfscanf`,
+  `sscanf`/`vsscanf`: целые со всеми суффиксами длин, `%c`, `%s`,
+  наборы `%[...]`, ширина, подавление `*` и `%n`; `%lc`/`%ls`/`%l[`
+  пишут `wchar_t`. Дробные числа и `%p` честно отклоняются с `ENOTSUP`.
+- `<wchar.h>` получил широкий символьный ввод-вывод поверх байтовых
+  потоков: `fgetwc`, `fputwc`, `ungetwc`, `fgetws`, `fputws`, `getwc`,
+  `putwc`, `getwchar`, `putwchar`, `fwide`.
+- Тесты: новый `scripts/check-c-sdk-scanf.sh` выполнил 567 точных сверок
+  с libc хоста; новый `scripts/check-c-sdk-wchar-io.sh` проверяет потоки,
+  pushback, завершение и ошибки кодирования на mock-границе. Гостевые
+  пакеты C11 и C++17 в QEMU прошли `scanf` из строки и файла и широкий
+  ввод-вывод, завершившись ring 3 с кодом 23.
+- Форматированный широкий вывод `wprintf` и дробные преобразования
+  остаются вне среза.
+
+## 2026-12-11 — создание каталогов и переименование в Rust std
+- ABI получил `FS_MKDIR` (nr 42) и `FS_RENAME` (nr 43): создание каталога с
+  родителями и переименование пути через уже существующие операции
+  `MemoryVolume`. `sdk/c` предоставляет `orb_std_mkdir` и `orb_std_rename`.
+- Rust std PAL реализует `DirBuilder::mkdir` (с проверкой существования и
+  родителя) и `rename`; `create_dir`, `create_dir_all` и `fs::rename`
+  проверены в гостевом `std-demo` вместе с удалением дерева.
+- Ошибки: неверный диапазон и пути отклоняются ядром; старый выпуск ядра
+  сообщает Unsupported. `rename_noreplace`, ссылки и права остаются
+  неподдержанными.
+
+## 2026-12-11 — форматированный широкий вывод в C SDK
+
+- `<wchar.h>` получил `swprintf`/`vswprintf`, `wprintf`/`vwprintf` и
+  `fwprintf`/`vfwprintf`: целые со всеми суффиксами длин, широкие
+  `%c`/`%s`, флаги, ширина, точность, `%%` и `%n`. Длинный результат
+  собирается в растущем буфере кучи; `swprintf` сообщает усечение
+  кодом -1.
+- Потоковые варианты кодируют результат через фиксированную локаль C
+  и выполняют одну запись, поэтому строка не рассыпается на отдельные
+  вызовы консоли.
+- Тесты: новый `scripts/check-c-sdk-wchar-format.sh` сравнил 162
+  результата с libc хоста; гостевые пакеты C11 и C++17 в QEMU проверили
+  буфер, усечение, `%n`, отказ `%f` с `ENOTSUP`, файловый `fwprintf` и
+  консольный `wprintf`, завершившись ring 3 с кодом 23.
+
+## 2026-12-11 — setjmp и таблица сигналов в C SDK
+
+- `<setjmp.h>`: `jmp_buf` с callee-saved регистрами, `setjmp`/`longjmp` на
+  x86-64 SysV; `longjmp` со значением 0 возвращает 1. Деструкторы и
+  обработчики завершения не выполняются.
+- `<signal.h>`: шесть номеров сигналов, `SIG_DFL`/`SIG_IGN`/`SIG_ERR`,
+  `signal` и `raise` с ограниченной таблицей на 8 слотов и синхронным
+  вызовом обработчика; действие по умолчанию завершает процесс.
+- Тесты: `scripts/check-c-sdk-setjmp.sh` проверяет переходы, вложенные
+  прыжки, volatile-локальные, восстановление регистров из глубокого кадра,
+  обработчик/игнорирование/неверные сигналы; C11-проба в QEMU прошла в
+  ring 3. ASan+UBSan на хосте зелёные.
+
+## 2026-12-11 — дробные преобразования строк в C SDK
+
+- `strtod`, `strtof`, `strtold` и `atof` разбирают десятичную и
+  шестнадцатеричную запись в C-локали. Цифры собираются в широкое целое и
+  округляются один раз (к ближайшему, чётная мантия), поэтому binary32 и
+  binary64 совпадают с корректно округлённой libc; для x87 результат
+  собирается из точных битовых полей.
+- Контракт: `end` на первый непрочитанный байт, `±HUGE_VAL` с `ERANGE`
+  при переполнении, `ERANGE` для ненулевого результата, ушедшего в
+  субнормаль/ноль, сохранение `errno` при успехе, безопасный `NULL`-вход.
+- Тесты: новый `scripts/check-c-sdk-strtod.sh` выполнил 433 сверки
+  значения, `end` и `errno` с libc хоста; UBSan и отдельная binary80
+  сверка с точным эталоном на Python также прошли. Гостевые C11/C++17
+  пробы добавлены в проверочный сценарий QEMU.
+
+## 2026-12-11 — дробные преобразования `printf`/`scanf` в C SDK
+
+- `%f`/`%F`, `%e`/`%E`, `%g`/`%G` используют точное десятичное
+  представление конечного `double` (`m·5^-e` с явной точкой) и одно
+  округление к ближайшему с чётной цифрой. Поддержаны флаги, ширина,
+  точность `*`, `inf`/`nan`; `%a` остаётся неподдержанным.
+- `scanf` с `%f/%e/%g/%a` пишет `float` без `l` и `double` с `l`.
+- Тесты: хостовый дифференциальный прогон дал 66 840 точных строк
+  (все размеры буфера 0…23) против libc; `scanf`-набор остался на 567
+  сверках. Гостевые C11/C++17 пакеты в QEMU завершились ring 3 с кодом 23.
+
+## 2026-12-11 — трансцендентное ядро `<math.h>`
+
+- Новый `sdk/c/math_transcendental.c`: `exp`, `exp2`, `log`, `log2`,
+  `log10`, `pow`, `sin`, `cos`, `tan`, `atan`, `atan2`, `asin`, `acos`,
+  `sinh`, `cosh`, `tanh` и float-варианты на double-double арифметике
+  (две суммы/произведения Деккера), без libm и x87.
+- Тригонометрия сводится по π/2, записанной парой double; аргумент
+  ограничен `|x| ≤ 2^30` с честным `NAN`/`EDOM` за границей. `pow`
+  использует `exp(y·log(x))` с обработкой знака и особых значений.
+  Малые аргументы гиперболических функций считаются рядами, чтобы
+  избежать сокращения `exp(x)−exp(−x)`.
+- Тесты: новый `scripts/check-c-sdk-math-transcendental.sh` прогнал
+  20 027 входов против libc хоста с худшей ошибкой **3 ulp** (порог 4).
+  Гостевые C11/C++17 пробы проверили тождества, известные значения,
+  домены и маркеры в QEMU; C, C++ и Rust std сценарии завершились
+  ring 3 с кодом 23/0.
+
+## 2026-12-11 — нативные x87-трансцендентные функции
+
+- По запросу пользователя трансцендентное ядро переведено с программной
+  double-double арифметики на инструкции процессора x87: `fsin`, `fcos`,
+  `fptan`, `fpatan`, `f2xm1`, `fyl2x`, `fscale`. Управляющее слово на время
+  вызова переводится в расширенную точность и восстанавливается.
+- Исправлены направление `fsub` (GAS кодирует регистровую форму как
+  `fsubr`) и порядок стека `fptan` (1.0 лежит над результатом).
+- Хостовый дифференциальный тест: худшая ошибка **2 ulp** на 20 027
+  входах. Гостевые C/C++ пробы и Rust std сценарий прошли в QEMU ring 3,
+  подтвердив доступность x87 приложениям Orbita.
+
+## 2026-12-11 — long double math в C SDK
+
+- Добавлены `fabsl`, `floorl`, `ceill`, `truncl`, `roundl`, `sqrtl`,
+  `fmodl`, `expl`, `exp2l`, `logl`, `log2l`, `log10l`, `powl`, `sinl`,
+  `cosl`, `tanl`, `atanl`, `atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`,
+  `tanhl` на 80-битном x87-стеке (`fsqrt`, `fprem`, `fyl2x`, `f2xm1`,
+  `fscale`, `fsin`/`fcos`/`fptan`/`fpatan`).
+- `floorl`/`truncl`/`ceill`/`roundl` работают с полями 80-битного формата
+  на ELF-цели; на Windows-хосте, где `long double` равен `double`,
+  используется двойной путь.
+- Тесты: новый `scripts/check-c-sdk-math-long-double.sh` сравнил 23
+  функции на 5 025 входах с libc хоста (не более 2 ulp). Гостевая проба
+  подтвердила 80-битную мантиссу (`1.0L/3.0L` отличается от `double`),
+  точные значения и домены; C, C++ и Rust std сценарии в QEMU прошли
+  ring 3.
+
+## 2026-12-11 — комплексная арифметика в C SDK
+
+- Новый `<complex.h>` и `sdk/c/complex.c`: `creal`, `cimag`, `conj`,
+  `cabs`, `carg`, `cadd`/`csub`/`cmul`/`cdiv` (Смит), `cexp`, `clog`,
+  `csqrt` и `cpow` на `double _Complex`. `cmul` записан явно, чтобы
+  фристендинг-линковка не требовала `__muldc3` из compiler-rt.
+- `csqrt` выбирает ветвь без сокращения точности и симметричен для чисто
+  мнимого входа. Заголовок C-only: в C++ стандарт использует `<complex>`.
+- Тесты: новый `scripts/check-c-sdk-complex.sh` выполнил 98 598
+  компонентных сравнений с независимыми формулами; гостевая C11-проба
+  в QEMU проверила точные значения, тождества и трансцендентные функции,
+  пакет завершился ring 3 с кодом 23.
+
+## 2026-12-11 — кооперативные потоки C11
+
+- Новый `<threads.h>` и `sdk/c/threads.c`: `thrd_*`, `mtx_*`, `cnd_*`,
+  `call_once`, `tss_*` на кооперативном планировщике в одном потоке ядра.
+  Переключение сохраняет callee-saved регистры SysV на стеке потока;
+  стеки по 32 КиБ, предел 16 потоков, мьютекс и condvar прокручивают
+  другие потоки.
+- `fsub`-подобная ошибка планировщика (переключение потока на самого
+  себя восстанавливало начальный контекст) исправлена; `thrd_sleep`
+  имеет ограниченный откат, если монотонные миллисекунды не растут.
+- Тесты: новый `scripts/check-c-sdk-threads.sh` (host, Linux SysV) и
+  гостевая C11-проба в QEMU: create/join, mutex, condvar, once, sleep;
+  C, C++ и Rust std пакеты завершились ring 3 с кодом 23/0.
+
+## 2026-12-11 — нативная математика Rust std
+
+- Проверено, что `f64::sin`/`exp`/`powf`/`acos`/`acosh` и f32-методы
+  Rust std линкуются с C-функциями SDK, а те используют x87-инструкции.
+  Гостевая проба сравнивает биты `f64::sin()` с прямым `extern "C" sin()`
+  и проверяет `acosh`, `atanh`, `exp_m1`, `ln_1p`, `cbrt` и f32-варианты.
+- В C SDK добавлены недостающие символы `cmath`: `acosh`, `asinh`,
+  `atanh`, `expm1`, `log1p`, `cbrt` и float-варианты, чтобы Rust-методы
+  не упирались в неопределённые символы.
+
+## 2026-12-12 — запуск процессов из приложения: аудит
+
+- `std::process::Command` остаётся Unsupported. Аудит показал, что
+  вложенное ring-3 исполнение упирается не в одну функцию, а в три
+  архитектурных ограничения:
+  1. состояние возврата из ring 3 хранится в статиках
+     (`orbita_ring3_saved_krsp`, сохранённые GPR/XMM, `orbita_syscall_user_rsp`),
+     поэтому дочерний запуск затирает контекст родителя;
+  2. syscall-шлюз всегда переключается на единственный 16 КиБ стек ядра,
+     поэтому syscall ребёнка затирает кадры родителя;
+  3. регион приложения один, и загрузка дочернего ELF затирает код/данные
+     родителя.
+- План реализации: per-depth сохранение контекста в asm, переменный
+  указатель стека ядра со стеком ребёнка, снимок/восстановление app-региона
+  и ABI-глобалов, новая операция `PROCESS_SPAWN` с argv, затем std PAL и
+  гостевая проба. Это отдельный крупный этап; `PROCESS_START` (argv/env)
+  уже работает.
+
+
+## 2026-12-12 — TCP-клиент Rust std в QEMU
+
+- Rust std PAL получил `TcpStream` поверх ABI сокетов: connect по
+  числовому IPv4, read/write, `shutdown(Shutdown::Both)` и `peer_addr`;
+  `TcpListener`, `UdpSocket`, DNS и таймауты остаются неподдержанными.
+  `lookup_host` разбирает только числовые адреса.
+- Найдены и исправлены три ошибки сетевого стека: контрольная сумма TCP
+  складывала октеты адресов не как 16-битные слова (на loopback ошибка
+  сокращалась); `Ipv4Header::payload` включал Ethernet-паддинг в TCP-длину;
+  `SOCKET_SEND`/`SOCKET_CONNECT` возвращали статус в неправильном знаке.
+  Добавлено ожидание ARP с очередью пакетов, а также передача и приём
+  кадров NIC во время syscall (раньше очередь TX не выгружалась, пока
+  приложение не завершится).
+- Тесты: `cargo test -p orbita-net` (64 теста, включая захваченный
+  SYN+ACK и проверку псевдо-заголовка контрольной суммы). Гостевой
+  `std-demo` с QEMU user networking и echo-сервером на хосте:
+  `TcpStream connect, write, read and shutdown passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — TcpListener и захват вывода ребёнка
+
+- ABI: `SOCKET_LISTEN` (50), `SOCKET_ACCEPT` (51) и `SOCKET_PEER` (52)
+  поверх существующих listener/accept-очередей стека;
+  `PROCESS_CHILD_OUTPUT` (49) отдаёт захваченный текст последнего
+  дочернего процесса.
+- `orbita-net`: `tcp_listen_at` проверяет адрес интерфейса (нулевой адрес
+  выбирает Ethernet), `tcp_peer` возвращает адрес и порт. Два новых
+  host-теста: loopback handshake/обмен и отказ для чужого адреса.
+- Rust std PAL: реальный `TcpListener` (bind/accept/socket_addr, peer
+  через ABI) и `Command::output()` с захватом stdout; stderr пока
+  сливается с stdout.
+- Гостевой `std-demo` в QEMU: `TcpListener bind, accept and loopback
+  exchange passed`, `TcpStream connect, write, read and shutdown passed`,
+  `PROCESS_SPAWN child exit code and parent restore passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — UDP в Rust std
+
+- `orbita-net`: UDP-эндпоинты (`udp_bind`, `udp_send_to`, `udp_recv`,
+  `udp_close`) с доставкой по адресу/порту, loopback-путём и ARP-очередью
+  для внешних адресов. Новый host-тест проверяет loopback-датаграммы,
+  источник, дубли портов, чужой адрес и закрытие.
+- ABI: `SOCKET_UDP_BIND` (53), `SOCKET_UDP_SEND` (54), `SOCKET_UDP_RECV`
+  (55), `SOCKET_UDP_CLOSE` (56); C SDK-адаптеры и документация.
+- Rust std PAL: настоящий `UdpSocket` (bind, send_to, recv_from, connect,
+  send, local_addr/peer_addr); опции, multicast и таймауты Unsupported.
+- Гостевой `std-demo`: `UdpSocket bind, send_to, recv_from and connect
+  passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
+  (67 тестов) и полный workspace-набор зелёные.
+
+## 2026-12-12 — DNS-клиент
+
+- Новый `orbita-net::dns`: сборка A-запроса и разбор ответа (сжатые имена,
+  проверка id/QR/rcode, первый A/IN-ответ), с host-тестами на кодирование,
+  сжатие и усечённые/ошибочные ответы.
+- `NetworkStack::dns_send`/`dns_take` поверх UDP-эндпоинтов; host-тест
+  прогоняет полный запрос-ответ через loopback.
+- ABI `SOCKET_RESOLVE` (57): числовое имя возвращается сразу, иначе запрос
+  идёт на шлюз:53; `a3`/`a4` позволяют явно задать DNS-сервер и порт.
+  std PAL `lookup_host` использует это для нечисловых имён.
+- Гостевой `std-demo` с ответчиком на хосте: `DNS name resolution passed`;
+  путь `lookup_host` через шлюз:53 помечается `skipped`, если slirp
+  перехватывает порт 53. `cargo test -p orbita-net` (72 теста) и workspace
+  зелёные.
+
+
+
+
+## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
+
+- `<stdatomic.h>` реализован через встроенные операции компилятора
+  (`__c11_atomic_*` в clang, `__atomic_*` в GCC): все стандартные
+  `atomic_*`-типы, load/store/exchange/CAS/fetch, fences, `atomic_flag`,
+  `atomic_is_lock_free`. На x86-64 это обычные загрузки или инструкции с
+  префиксом `lock`, без `libatomic`.
+- `<uchar.h>` добавляет `mbrtoc16`/`mbrtoc32`/`c16rtomb`/`c32rtomb` в
+  фиксированной ASCII-локали; `char16_t`/`char32_t` определены для C и
+  не переопределяют встроенные типы C++.
+- Тесты: `scripts/check-c-sdk-atomics.sh` проверяет операции, CAS,
+  fetch-операции, флаг и fences; `scripts/check-c-sdk-uchar.sh` проверяет
+  преобразования и ошибки с реальным `mbascii`. Гостевые C11/C++17 пробы
+  прошли в QEMU ring 3, C/C++ пакеты завершились с кодом 23.
+## 2026-12-12 - env overrides и cwd процесса в Rust std
+
+- `sys::env::orbita` хранит процесс-локальную таблицу переопределений поверх
+  неизменяемого стартового окружения: `set_var`/`remove_var` теперь
+  работают (включая tombstone для удалённого имени), `vars`/`var` видят
+  изменения. Дочерние процессы наследуют стартовое окружение ядра, не эту
+  таблицу.
+- `sys::paths::orbita` реализует `current_dir`/`set_current_dir` с
+  проверкой каталога, `current_exe`, `temp_dir`, `home_dir` и
+  разбор/сборку path-list через `:`. Файловый PAL разрешает относительные
+  пути от процессного cwd (пустой путь остаётся пустым по контракту).
+- Гостевая проба проверяет set/remove/read, удаление унаследованного `PWD` и
+  восстановление, смену cwd с записью/чтением относительного файла и отказ для
+  отсутствующего каталога. `Upstream std passed in Orbita ring 3`.
+## 2026-12-12 - socket options: nonblocking, timeouts и peek
+
+- ABI `SOCKET_PEEK` (58) копирует данные из rx-очереди без потребления;
+  `orbita-net::tcp_peek` покрыт host-тестом в сценарии listener.
+- std PAL `TcpStream`/`UdpSocket`: `set_nonblocking`, таймауты
+  чтения/записи (опрос с миллисекундным дедлайном и ограничением итераций,
+  потому что часы гостя могут стоять), `peek`; `TcpListener` получил
+  nonblocking `accept`. Multicast и опции, которых нет в стеке
+  (Nagle/keepalive/linger), остаются неподдержанными честно.
+- Гостевая проба проверяет `WouldBlock` для accept/read, peek без
+  потребления и сохранение таймаутов; `Upstream std passed in Orbita ring
+  3` и workspace-тесты зелёные.
+## 2026-12-12 - права файлов: FS_STAT mode и FS_CHMOD
+
+- ABI `FileStat.reserved` заменён на `mode` (биты прав); `FS_CHMOD`
+  (59) меняет права пути. `MemoryVolume::set_permissions_path` обновляет
+  метаданные в текущей сессии ( persistence не заявлена).
+- std PAL: `FilePermissions` хранит mode, `readonly`/`set_readonly`
+  работают, `metadata().permissions()`, `fs::set_permissions` и
+  `File::set_permissions` идут через ABI.
+- Тесты: `orbita-fs` host-тест stat/chmod; C-фикстура проверяет mode 0644
+  и chmod 0400/0644; гостевая std-проба проверяет readonly до и после смены,
+  в том числе через `File`. C и Rust std QEMU-смоуки и workspace зелёные.
+## 2026-12-12 - advisory-блокировки файлов
+
+- ABI `FS_LOCK` (60): исключительная/общая пробная блокировка и разблокировка по пути; таблица блокировок очищается при старте и завершении приложения, поэтому она не переживает процесс.
+- std PAL `File::lock`/`lock_shared`/`try_lock`/`try_lock_shared`/`unlock` работают через ABI; блокирующие варианты уступают другим потокам, пока замок занят.
+- Гостевая проба открывает два дескриптора одного файла: эксклюзивный замок, отказ второму, разблокировка, общий замок обоими и отказ эксклюзивному. `Upstream std passed in Orbita ring 3`; workspace-тесты зелёные.
+## 2026-12-12 - IPv4 TTL для сокетов
+
+- `orbita-net`: у TCP-эндпоинтов и UDP-эндпоинтов появилось поле TTL (по умолчанию 64), которое `tcp_emit`/`udp_emit` пишут в IPv4-заголовок; API `tcp_ttl`/`set_tcp_ttl`/`udp_ttl`/`set_udp_ttl`. Host-тест проверяет, что установленный TTL реально попадает в байт заголовка.
+- ABI: `SOCKET_SET_TTL` (61), `SOCKET_GET_TTL` (62), `SOCKET_UDP_SET_TTL` (63), `SOCKET_UDP_GET_TTL` (64); C SDK-адаптеры.
+- std PAL: `set_ttl`/`ttl` для `TcpStream`, `TcpListener` и `UdpSocket`. Гостевая проба ставит и читает TTL 42/43. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (73 теста) и workspace зелёные.
+## 2026-12-12 - multicast v4 в Rust std
+
+- `orbita-net`: UDP-эндпоинт хранит список групп и флаг local loop; multicast-датаграммы доставляются joined-эндпоинтам, отправляются на multicast MAC (01:00:5e/23 бита) и при loop дублируются в локальную очередь. API `join_multicast`/`leave_multicast`/`multicast_loop`/`set_multicast_loop`; host-тест проверяет доставку, отключение loop и выход из группы.
+- ABI: `SOCKET_JOIN_MULTICAST` (65), `SOCKET_LEAVE_MULTICAST` (66), `SOCKET_SET_MULTICAST_LOOP` (67), `SOCKET_GET_MULTICAST_LOOP` (68); C SDK-адаптеры.
+- std PAL: `join_multicast_v4`/`leave_multicast_v4`/`multicast_loop_v4`/`set_multicast_loop_v4` и `multicast_ttl_v4` (общий TTL сокета). IPv6-варианты остаются Unsupported.
+- Гостевая проба: приём multicast на joined-сокет, проверка source, loop и TTL. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (74 теста) и workspace зелёные.
+## 2026-12-12 - консольный ввод: STDIN_READ
+
+- ABI `STDIN_READ` (69): ядро вычерпывает PS/2 Set-1 скан-коды, декодирует ASCII (shift/caps, Enter как `\n`, backspace 0x08) в кольцевой буфер и копирует его в приложение. Очередь и состояние очищаются на старте каждого приложения.
+- C SDK: `orb_stdin_read`. Rust std PAL: `Stdin::read` блокирующе опрашивает ABI (между опросами приложение остаётся в ring 3, где приходят IRQ клавиатуры).
+- Проверка: гостевая проба читает ввод ограниченным циклом; с инъекцией клавиш через QEMU monitor (`sendkey`) получено `upstream std: console input received` и `autorun3 std-demo exit=0 ring3`. Без инъекции маркер честно печатает `unavailable`. Workspace-тесты зелёные.
+## 2026-12-12 - `<unistd.h>` в C SDK
+
+- Новые `unistd.h`/`unistd.c`: `read`/`write`/`close`/`lseek` над дескрипторными токенами ABI, `access` (только существование), `getpid`, `isatty`, `_exit`, `sleep`.
+- Добавлен `EBUSY` в `errno.h`/`strerror`.
+- Тесты: `scripts/check-c-sdk-unistd.sh` с моделью дескрипторов проверяет успешные вызовы, каждый статус ошибки, сохранение `errno` и `NULL`-аргументы; гостевая C11-фикстура читает/позиционирует/закрывает реальный дескриптор и проверяет `access`/`getpid`/`isatty`/`sleep`. C-смоук завершился ring 3 с кодом 23.
+## 2026-12-12 - расширенное подмножество тестов std
+
+- Новая гостевая проба `conformance_probe`: `mpsc::channel` между потоками, `sync_channel` (blocking/try), `OnceLock`, `LazyLock`, `Barrier` на два потока, `Arc`/`Weak`, `BTreeMap`/`HashMap`/`VecDeque`, `fmt::Write`, `Path`, `ffi` OsStr/OsString, биты `f64`, `from_str_radix`, checked-арифметика, `NonZero`, `Mutex::try_lock`, `RwLock` и `Condvar::wait_timeout`.
+- Отравление `Mutex` не тестируется: на Orbita паника = abort, поэтому проверяется конкуренция через `try_lock` вместо восстановления после паники.
+- `Upstream std passed in Orbita ring 3`; маркер `collections, channels, sync and formatting conformance passed` добавлен в проверочный сценарий.
+## 2026-12-12 - `<dirent.h>` в C SDK
+
+- Новые `dirent.h`/`dirent.c`: `opendir`/`readdir`/`closedir`/`rewinddir`/`telldir`/`seekdir` поверх ABI списка каталогов, `struct dirent` с `d_type` (DT_REG/DT_DIR) и `d_name` (усечение до 255), пропуск `.`/`..`.
+- Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
+

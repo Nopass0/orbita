@@ -94,6 +94,36 @@ pub enum StackEvent {
     FrameDropped { reason: &'static str },
 }
 
+/// One received UDP datagram.
+#[derive(Debug, Clone)]
+pub struct UdpReceived {
+    pub source_ip: Ipv4Address,
+    pub source_port: u16,
+    pub payload: Vec<u8>,
+}
+
+/// A bound UDP endpoint owned by the socket layer.
+#[derive(Debug)]
+pub struct UdpEndpoint {
+    pub local_ip: Ipv4Address,
+    pub local_port: u16,
+    pub rx: Vec<UdpReceived>,
+    pub open: bool,
+    pub ttl: u8,
+    /// Multicast groups joined through the socket ABI.
+    pub multicast: Vec<Ipv4Address>,
+    /// Deliver sent multicast datagrams locally (IP_MULTICAST_LOOP).
+    pub multicast_loop: bool,
+}
+
+/// An IPv4 packet waiting for the next hop's MAC address.
+#[derive(Debug)]
+struct PendingArp {
+    next_hop: Ipv4Address,
+    source_mac: MacAddress,
+    packet: Vec<u8>,
+}
+
 /// The kernel network stack.
 #[derive(Debug)]
 pub struct NetworkStack {
@@ -102,8 +132,12 @@ pub struct NetworkStack {
     /// Echo replies awaiting transmission (destination MAC is resolved via
     /// the ARP cache by the driver).
     pub pending_tx: Vec<Vec<u8>>,
+    /// IPv4 packets held until their next hop answers ARP.
+    pending_arp: Vec<PendingArp>,
     /// TCP endpoints (connections + listeners), stage D.2.
     pub tcp: Vec<TcpEndpoint>,
+    /// Bound UDP endpoints.
+    pub udp: Vec<UdpEndpoint>,
     /// DHCP client (stage D.1): Some once `dhcp_start` ran.
     pub dhcp: Option<crate::dhcp::DhcpClient>,
     /// True after the DHCP lease configured an interface (marker).
@@ -126,7 +160,9 @@ impl NetworkStack {
             interfaces: Vec::new(),
             arp: ArpCache::new(),
             pending_tx: Vec::new(),
+            pending_arp: Vec::new(),
             tcp: Vec::new(),
+            udp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
             isolated_link: false,
@@ -225,6 +261,7 @@ impl NetworkStack {
             ip: Ipv4Address::new(packet.sender_ip),
             mac: packet.sender_mac,
         });
+        self.flush_pending_arp(packet.sender_ip);
 
         let target = Ipv4Address::new(packet.target_ip);
         let for_us = self.interfaces.iter().any(|i| i.address == target);
@@ -304,6 +341,27 @@ impl NetworkStack {
                         destination_port: datagram.destination_port,
                         payload_length: datagram.payload.len(),
                     });
+                    // Deliver to a bound endpoint (exact address, broadcast,
+                    // or a joined multicast group).
+                    for endpoint in self.udp.iter_mut() {
+                        if !endpoint.open || endpoint.local_port != datagram.destination_port {
+                            continue;
+                        }
+                        let direct = endpoint.local_ip == header.destination
+                            || header.destination.is_broadcast();
+                        let group = header.destination.is_multicast()
+                            && (endpoint.multicast.contains(&header.destination)
+                                || endpoint.local_ip == header.destination);
+                        if !(direct || group) {
+                            continue;
+                        }
+                        endpoint.rx.push(UdpReceived {
+                            source_ip: header.source,
+                            source_port: datagram.source_port,
+                            payload: datagram.payload.to_vec(),
+                        });
+                        break;
+                    }
                     // DHCP client (stage D.1): server → client port 68.
                     if datagram.source_port == crate::dhcp::SERVER_PORT
                         && datagram.destination_port == crate::dhcp::CLIENT_PORT
@@ -377,6 +435,30 @@ impl NetworkStack {
             source: request_header.destination,
             sequence: seq,
         })
+    }
+
+    /// Requeue held IPv4 packets once `resolved` has a MAC address.
+    fn flush_pending_arp(&mut self, resolved: [u8; 4]) {
+        let Some(mac) = self.arp.lookup(resolved) else { return };
+        let mut index = 0;
+        while index < self.pending_arp.len() {
+            if self.pending_arp[index].next_hop.0 != resolved {
+                index += 1;
+                continue;
+            }
+            let pending = self.pending_arp.remove(index);
+            let mut frame_buf = Vec::new();
+            frame_buf.resize(14 + pending.packet.len(), 0);
+            if let Some(total) = EthernetFrame::build(
+                mac,
+                pending.source_mac,
+                EtherType::Ipv4,
+                &pending.packet,
+                &mut frame_buf,
+            ) {
+                self.pending_tx.push(frame_buf[..total].to_vec());
+            }
+        }
     }
 
     /// Queue an ARP request for `target` on the interface routing to it.
@@ -498,6 +580,7 @@ impl NetworkStack {
                 cb: crate::tcp_state::TcpControlBlock::listen(),
                 rx: Vec::new(),
                 parent: Some(index),
+                ttl: 64,
             };
             child.cb.snd_isn = isn;
             index = self.tcp.len();
@@ -525,10 +608,11 @@ impl NetworkStack {
         let local_port = endpoint.local_port;
         let remote_ip = endpoint.remote_ip;
         let remote_port = endpoint.remote_port;
+        let ttl = endpoint.ttl;
 
         match action {
             TcpAction::Send(plan) => {
-                self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[]);
+                self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[], ttl);
             }
             TcpAction::Opened => {
                 if let Some(parent) = self.tcp[index].parent {
@@ -550,6 +634,7 @@ impl NetworkStack {
         dst_port: u16,
         plan: SendPlan,
         payload: &[u8],
+        ttl: u8,
     ) -> bool {
         const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + 512;
         let mut frame_buf = [0u8; MTU];
@@ -574,7 +659,7 @@ impl NetworkStack {
             protocol::TCP,
             crate::tcp::HEADER_LEN + payload.len(),
             self.next_ip_id,
-            64,
+            ttl,
             &mut frame_buf[14..],
         ) {
             Some(len) => len,
@@ -594,8 +679,20 @@ impl NetworkStack {
                 .interface_for(src_ip)
                 .map(|i| i.mac)
                 .unwrap_or(MacAddress::ZERO);
-            let dst = self.arp.lookup(dst_ip.0).unwrap_or(MacAddress::BROADCAST);
-            (dst, src)
+            let next_hop = self.route(dst_ip).map(|(_, hop)| hop).unwrap_or(dst_ip);
+            match self.arp.lookup(next_hop.0) {
+                Some(mac) => (mac, src),
+                None => {
+                    // Hold the packet until ARP answers instead of sending it
+                    // to the broadcast MAC (which a router discards).
+                    let end = 14 + ip_len + tcp_len;
+                    let packet = frame_buf[14..end].to_vec();
+                    if self.pending_arp.len() >= 8 { self.pending_arp.remove(0); }
+                    self.pending_arp.push(PendingArp { next_hop, source_mac: src, packet });
+                    self.send_arp_request(next_hop);
+                    return true;
+                }
+            }
         };
         let end = 14 + ip_len + tcp_len;
         let packet = frame_buf[14..end].to_vec();
@@ -733,6 +830,118 @@ impl NetworkStack {
         true
     }
 
+    /// Queues (or loops back) a unicast UDP datagram from a bound endpoint.
+    fn udp_emit(
+        &mut self,
+        source_ip: Ipv4Address,
+        source_port: u16,
+        destination_ip: Ipv4Address,
+        destination_port: u16,
+        payload: &[u8],
+        ttl: u8,
+        multicast_loop: bool,
+    ) -> bool {
+        const FRAME_MAX: usize = 14 + 20 + 8 + 1472;
+        if payload.len() > 1472 {
+            return false;
+        }
+        let mut frame_buf = [0u8; FRAME_MAX];
+        let Some(udp_len) = UdpDatagram::build(
+            source_ip,
+            source_port,
+            destination_ip,
+            destination_port,
+            payload,
+            &mut frame_buf[14 + 20..],
+        ) else {
+            return false;
+        };
+        let Some(ip_len) = Ipv4Header::build(
+            source_ip,
+            destination_ip,
+            protocol::UDP,
+            udp_len,
+            self.next_ip_id,
+            ttl,
+            &mut frame_buf[14..],
+        ) else {
+            return false;
+        };
+        self.next_ip_id = self.next_ip_id.wrapping_add(1);
+        let end = 14 + ip_len + udp_len;
+        let packet = frame_buf[14..end].to_vec();
+        if destination_ip.is_multicast() {
+            let multicast_mac = MacAddress::new([
+                0x01,
+                0x00,
+                0x5e,
+                destination_ip.0[1] & 0x7f,
+                destination_ip.0[2],
+                destination_ip.0[3],
+            ]);
+            let source_mac = self
+                .interface_for(source_ip)
+                .map(|i| i.mac)
+                .unwrap_or(MacAddress::ZERO);
+            let Some(total) = EthernetFrame::build(
+                multicast_mac,
+                source_mac,
+                EtherType::Ipv4,
+                &packet,
+                &mut frame_buf,
+            ) else {
+                return false;
+            };
+            let frame = frame_buf[..total].to_vec();
+            if multicast_loop {
+                self.loopback_rx.push(frame.clone());
+            }
+            self.pending_tx.push(frame);
+            return true;
+        }
+        let loopback = self.interfaces.iter().any(|i| i.address == destination_ip);
+        if loopback {
+            let mac = self
+                .interface_for(destination_ip)
+                .map(|i| i.mac)
+                .unwrap_or(MacAddress::ZERO);
+            let Some(total) =
+                EthernetFrame::build(mac, mac, EtherType::Ipv4, &packet, &mut frame_buf)
+            else {
+                return false;
+            };
+            self.loopback_rx.push(frame_buf[..total].to_vec());
+            return true;
+        }
+        let source_mac = self
+            .interface_for(source_ip)
+            .map(|i| i.mac)
+            .unwrap_or(MacAddress::ZERO);
+        let next_hop = self.route(destination_ip).map(|(_, hop)| hop).unwrap_or(destination_ip);
+        match self.arp.lookup(next_hop.0) {
+            Some(mac) => {
+                let Some(total) =
+                    EthernetFrame::build(mac, source_mac, EtherType::Ipv4, &packet, &mut frame_buf)
+                else {
+                    return false;
+                };
+                self.pending_tx.push(frame_buf[..total].to_vec());
+            }
+            None => {
+                if self.pending_arp.len() >= 8 {
+                    self.pending_arp.remove(0);
+                }
+                self.pending_arp.push(PendingArp {
+                    next_hop,
+                    source_mac,
+                    packet,
+                });
+                self.send_arp_request(next_hop);
+            }
+        }
+        true
+    }
+
     /// Drains the software-loopback queue: every queued frame re-enters
     /// [`NetworkStack::receive`], which may queue more (bounded by the
     /// protocol's frame count, not by data size).
@@ -758,6 +967,118 @@ impl NetworkStack {
         self.tcp.len() - 1
     }
 
+    /// Opens a listening slot bound to one of our addresses (or the first
+    /// Ethernet address for the unspecified address). Returns its id.
+    pub fn tcp_listen_at(&mut self, address: Ipv4Address, port: u16) -> Option<usize> {
+        if port == 0 {
+            return None;
+        }
+        let local = if address == Ipv4Address::ZERO {
+            self.interfaces
+                .iter()
+                .find(|i| i.kind == InterfaceKind::Ethernet)
+                .or_else(|| self.interfaces.first())?
+                .address
+        } else if self.interfaces.iter().any(|i| i.address == address) {
+            address
+        } else {
+            return None;
+        };
+        self.tcp.push(TcpEndpoint::listener(local, port));
+        Some(self.tcp.len() - 1)
+    }
+
+    /// Peer address of an established connection.
+    pub fn tcp_peer(&self, id: usize) -> Option<(Ipv4Address, u16)> {
+        self.tcp.get(id).map(|endpoint| (endpoint.remote_ip, endpoint.remote_port))
+    }
+
+    /// IPv4 TTL of a TCP endpoint.
+    pub fn tcp_ttl(&self, id: usize) -> Option<u8> {
+        self.tcp.get(id).map(|endpoint| endpoint.ttl)
+    }
+
+    /// Sets a TCP endpoint's TTL; zero and unknown ids are rejected.
+    pub fn set_tcp_ttl(&mut self, id: usize, ttl: u8) -> bool {
+        if ttl == 0 {
+            return false;
+        }
+        match self.tcp.get_mut(id) {
+            Some(endpoint) => {
+                endpoint.ttl = ttl;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// IPv4 TTL of a bound UDP endpoint.
+    pub fn udp_ttl(&self, id: usize) -> Option<u8> {
+        self.udp.get(id).filter(|endpoint| endpoint.open).map(|endpoint| endpoint.ttl)
+    }
+
+    /// Sets a UDP endpoint's TTL; zero and unknown ids are rejected.
+    pub fn set_udp_ttl(&mut self, id: usize, ttl: u8) -> bool {
+        if ttl == 0 {
+            return false;
+        }
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                endpoint.ttl = ttl;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Joins a multicast group on a bound UDP endpoint.
+    pub fn join_multicast(&mut self, id: usize, group: Ipv4Address) -> bool {
+        if !group.is_multicast() {
+            return false;
+        }
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                if !endpoint.multicast.contains(&group) {
+                    endpoint.multicast.push(group);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Leaves a multicast group.
+    pub fn leave_multicast(&mut self, id: usize, group: Ipv4Address) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                if let Some(position) = endpoint.multicast.iter().position(|entry| *entry == group) {
+                    endpoint.multicast.remove(position);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether sent multicast datagrams are delivered locally.
+    pub fn multicast_loop(&self, id: usize) -> Option<bool> {
+        self.udp
+            .get(id)
+            .filter(|endpoint| endpoint.open)
+            .map(|endpoint| endpoint.multicast_loop)
+    }
+
+    /// Sets local multicast delivery for a UDP endpoint.
+    pub fn set_multicast_loop(&mut self, id: usize, enabled: bool) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                endpoint.multicast_loop = enabled;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Active open to `(remote, remote_port)` from the interface routing
     /// there; returns the endpoint id after queueing the SYN.
     pub fn tcp_connect(&mut self, remote: Ipv4Address, remote_port: u16) -> Option<usize> {
@@ -776,10 +1097,11 @@ impl NetworkStack {
             cb,
             rx: Vec::new(),
             parent: None,
+            ttl: 64,
         });
         let id = self.tcp.len() - 1;
         if let TcpAction::Send(plan) = action {
-            self.tcp_emit(local_ip, local_port, remote, remote_port, plan, &[]);
+            self.tcp_emit(local_ip, local_port, remote, remote_port, plan, &[], 64);
         }
         Some(id)
     }
@@ -798,13 +1120,14 @@ impl NetworkStack {
         }
         let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
         let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
+        let ttl = endpoint.ttl;
         let (sequence, acknowledgment) = endpoint.cb.send_header();
         let plan = SendPlan {
             flags: TcpFlags::default().set(TcpFlags::ACK).set(TcpFlags::PSH),
             sequence,
             acknowledgment,
         };
-        let ok = self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, data);
+        let ok = self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, data, ttl);
         if ok {
             if let Some(endpoint) = self.tcp.get_mut(id) {
                 endpoint.cb.data_sent(data.len());
@@ -837,6 +1160,14 @@ impl NetworkStack {
         n
     }
 
+    /// Copies at most `buf.len()` queued bytes without consuming them.
+    pub fn tcp_peek(&self, id: usize, buf: &mut [u8]) -> usize {
+        let Some(endpoint) = self.tcp.get(id) else { return 0 };
+        let count = endpoint.rx.len().min(buf.len());
+        buf[..count].copy_from_slice(&endpoint.rx[..count]);
+        count
+    }
+
     /// Takes one accepted connection from a listener.
     pub fn tcp_accept(&mut self, listener: usize) -> Option<usize> {
         let position = self.tcp_accepted.iter().position(|(l, _)| *l == listener)?;
@@ -850,10 +1181,120 @@ impl NetworkStack {
         let action = endpoint.cb.close();
         let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
         let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
+        let ttl = endpoint.ttl;
         if let TcpAction::Send(plan) = action {
-            self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[])
+            self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[], ttl)
         } else {
             false
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // UDP socket layer
+    // -----------------------------------------------------------------------
+
+    /// Binds a UDP endpoint to one of our addresses (zero = first Ethernet)
+    /// and a nonzero port. Returns its id.
+    pub fn udp_bind(&mut self, address: Ipv4Address, port: u16) -> Option<usize> {
+        if port == 0 {
+            return None;
+        }
+        let local = if address == Ipv4Address::ZERO {
+            self.interfaces
+                .iter()
+                .find(|i| i.kind == InterfaceKind::Ethernet)
+                .or_else(|| self.interfaces.first())?
+                .address
+        } else if self.interfaces.iter().any(|i| i.address == address) {
+            address
+        } else {
+            return None;
+        };
+        if self.udp.iter().any(|endpoint| endpoint.open && endpoint.local_port == port) {
+            return None;
+        }
+        self.udp.push(UdpEndpoint {
+            local_ip: local,
+            local_port: port,
+            rx: Vec::new(),
+            open: true,
+            ttl: 64,
+            multicast: Vec::new(),
+            multicast_loop: true,
+        });
+        Some(self.udp.len() - 1)
+    }
+
+    /// Releases a UDP endpoint and its queued datagrams.
+    pub fn udp_close(&mut self, id: usize) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) => {
+                endpoint.open = false;
+                endpoint.rx.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Sends one datagram from a bound endpoint.
+    pub fn udp_send_to(
+        &mut self,
+        id: usize,
+        destination: Ipv4Address,
+        port: u16,
+        payload: &[u8],
+    ) -> bool {
+        let Some(endpoint) = self.udp.get(id) else { return false };
+        if !endpoint.open {
+            return false;
+        }
+        let (source_ip, source_port) = (endpoint.local_ip, endpoint.local_port);
+        self.udp_emit(source_ip, source_port, destination, port, payload, endpoint.ttl, endpoint.multicast_loop)
+    }
+
+    /// Takes the oldest datagram: (copied length, source address, source
+    /// port). A short buffer truncates the datagram as UDP allows.
+    pub fn udp_recv(
+        &mut self,
+        id: usize,
+        buffer: &mut [u8],
+    ) -> Option<(usize, Ipv4Address, u16)> {
+        let endpoint = self.udp.get_mut(id)?;
+        if !endpoint.open || endpoint.rx.is_empty() {
+            return None;
+        }
+        let packet = endpoint.rx.remove(0);
+        let count = packet.payload.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&packet.payload[..count]);
+        Some((count, packet.source_ip, packet.source_port))
+    }
+
+    /// Sends one DNS A query from a bound UDP endpoint.
+    pub fn dns_send(
+        &mut self,
+        endpoint: usize,
+        server: Ipv4Address,
+        server_port: u16,
+        id: u16,
+        host: &str,
+    ) -> bool {
+        let mut packet = [0u8; 512];
+        let Some(length) = crate::dns::build_query(id, host, &mut packet) else {
+            return false;
+        };
+        self.udp_send_to(endpoint, server, server_port, &packet[..length])
+    }
+
+    /// Takes a matching DNS response from the endpoint; unrelated datagrams
+    /// are discarded.
+    pub fn dns_take(&mut self, endpoint: usize, id: u16) -> Option<Ipv4Address> {
+        loop {
+            let mut packet = [0u8; 512];
+            let (length, _, _) = self.udp_recv(endpoint, &mut packet)?;
+            if let Some(address) = crate::dns::parse_response(id, &packet[..length]) {
+                return Some(address);
+            }
         }
     }
 
@@ -969,6 +1410,258 @@ mod tests {
         assert_eq!(reply.operation, ArpOperation::Reply);
         assert_eq!(reply.target_ip, [10, 0, 2, 2]);
         assert_eq!(reply.sender_mac.0, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn listener_accepts_a_loopback_client_and_reports_the_peer() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen_at(Ipv4Address::LOCALHOST, 47400).unwrap();
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47400).unwrap();
+        let mut server = None;
+        for _ in 0..16 {
+            stack.tcp_pump();
+            if server.is_none() {
+                server = stack.tcp_accept(listener);
+            }
+        }
+        let server = server.expect("accepted connection");
+        assert_eq!(stack.tcp_state(client), crate::tcp_state::TcpState::Established);
+        assert_eq!(stack.tcp_state(server), crate::tcp_state::TcpState::Established);
+        let (peer_ip, _peer_port) = stack.tcp_peer(server).unwrap();
+        assert_eq!(peer_ip, Ipv4Address::LOCALHOST);
+
+        assert!(stack.tcp_send(client, b"ping"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        assert_eq!(stack.tcp_peek(server, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"ping");
+        assert_eq!(stack.tcp_read(server, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"ping");
+        assert!(stack.tcp_send(server, b"pong"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_read(client, &mut buffer), 4);
+        assert_eq!(&buffer[..4], b"pong");
+    }
+
+    #[test]
+    fn static_vm_roles_exchange_exact_tcp_bytes_over_ethernet() {
+        fn role_stack(role: VmLinkRole, mac_suffix: u8) -> NetworkStack {
+            let mut link_nic = nic();
+            link_nic.mac = MacAddress::new([0x52, 0x54, 0, 0x77, 0, mac_suffix]);
+            let mut stack = NetworkStack::new();
+            stack.add_interface(NetworkInterface::from_nic(
+                &link_nic,
+                Ipv4Address::new([10, 0, 2, 15]),
+                None,
+                24,
+            ));
+            assert!(stack.configure_vm_link(role));
+            stack
+        }
+
+        fn transfer(a: &mut NetworkStack, b: &mut NetworkStack) {
+            for _ in 0..32 {
+                let mut moved = false;
+                if let Some(frame) = a.take_tx_frame() {
+                    assert!(EthernetFrame::parse(&frame).is_some());
+                    b.receive(&frame);
+                    moved = true;
+                }
+                if let Some(frame) = b.take_tx_frame() {
+                    assert!(EthernetFrame::parse(&frame).is_some());
+                    a.receive(&frame);
+                    moved = true;
+                }
+                if !moved {
+                    return;
+                }
+            }
+            panic!("static pair did not settle within the frame budget");
+        }
+
+        fn exchange(
+            from: &mut NetworkStack,
+            to: &mut NetworkStack,
+            outbound: usize,
+            inbound: usize,
+            payload: &[u8],
+        ) {
+            let mut buffer = [0u8; 32];
+            assert_eq!(to.tcp_read(inbound, &mut buffer), 0);
+            assert!(from.tcp_send(outbound, payload));
+            transfer(from, to);
+            assert_eq!(to.tcp_read(inbound, &mut buffer), payload.len());
+            assert_eq!(&buffer[..payload.len()], payload);
+            assert_eq!(to.tcp_read(inbound, &mut buffer), 0);
+        }
+
+        let mut server = role_stack(VmLinkRole::Server, 1);
+        let mut client = role_stack(VmLinkRole::Client, 2);
+        let address = VmLinkRole::Server.address();
+        let port = 47411;
+        assert!(client.tcp_listen_at(address, port).is_none());
+        let listener = server.tcp_listen_at(address, port).unwrap();
+        assert!(server.tcp_accept(listener).is_none());
+        let outgoing = client.tcp_connect(address, port).unwrap();
+        assert_eq!(client.tcp_state(outgoing), TcpState::SynSent);
+        transfer(&mut client, &mut server);
+        let incoming = server.tcp_accept(listener).expect("remote Ethernet client");
+        assert!(server.tcp_accept(listener).is_none());
+        assert_eq!(server.tcp_state(incoming), TcpState::Established);
+        assert_eq!(client.tcp_state(outgoing), TcpState::Established);
+        let peer = server.tcp_peer(incoming).unwrap();
+        assert_eq!(peer.0, VmLinkRole::Client.address());
+        assert_eq!(client.tcp_peer(outgoing), Some((address, port)));
+        exchange(&mut client, &mut server, outgoing, incoming, b"orbita-vm\0request");
+        exchange(&mut server, &mut client, incoming, outgoing, b"orbita-vm\0reply");
+
+        assert!(client.tcp_close(outgoing));
+        transfer(&mut client, &mut server);
+        assert_eq!(client.tcp_state(outgoing), TcpState::FinWait2);
+        assert_eq!(server.tcp_state(incoming), TcpState::CloseWait);
+        assert!(server.tcp_close(incoming));
+        transfer(&mut client, &mut server);
+        assert_eq!(client.tcp_state(outgoing), TcpState::TimeWait);
+        assert_eq!(server.tcp_state(incoming), TcpState::Closed);
+        assert!(server.tcp_accept(listener).is_none());
+
+        // Reuse the listening socket while the first client connection is
+        // still in TIME-WAIT. A new stream must not inherit its old bytes.
+        let next_outgoing = client.tcp_connect(address, port).unwrap();
+        assert_ne!(next_outgoing, outgoing);
+        transfer(&mut client, &mut server);
+        let next_incoming = server.tcp_accept(listener).expect("second remote connection");
+        let next_peer = server.tcp_peer(next_incoming).unwrap();
+        assert_eq!(next_peer.0, peer.0);
+        assert_ne!(next_peer.1, peer.1);
+        assert_eq!(client.tcp_state(outgoing), TcpState::TimeWait);
+        assert_eq!(client.tcp_state(next_outgoing), TcpState::Established);
+        assert_eq!(server.tcp_state(next_incoming), TcpState::Established);
+        assert!(server.tcp_accept(listener).is_none());
+        exchange(&mut client, &mut server, next_outgoing, next_incoming, b"second\0stream");
+    }
+
+    #[test]
+    fn listener_rejects_foreign_addresses_and_zero_ports() {
+        let mut stack = NetworkStack::new();
+        assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());
+        assert!(stack.tcp_listen_at(Ipv4Address::LOCALHOST, 0).is_none());
+        assert!(stack.tcp_listen_at(Ipv4Address::ZERO, 80).is_some());
+    }
+
+    #[test]
+    fn udp_loopback_delivers_datagrams_and_reports_the_source() {
+        let mut stack = NetworkStack::new();
+        let server = stack.udp_bind(Ipv4Address::LOCALHOST, 47500).unwrap();
+        let client = stack.udp_bind(Ipv4Address::LOCALHOST, 47501).unwrap();
+        assert!(stack.udp_bind(Ipv4Address::LOCALHOST, 47500).is_none());
+        assert!(stack.udp_bind(Ipv4Address::new([192, 0, 2, 1]), 47502).is_none());
+        assert!(stack.udp_send_to(client, Ipv4Address::LOCALHOST, 47500, b"hello"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        let (count, source, port) = stack.udp_recv(server, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"hello");
+        assert_eq!(source, Ipv4Address::LOCALHOST);
+        assert_eq!(port, 47501);
+        assert!(stack.udp_recv(server, &mut buffer).is_none());
+        assert!(stack.udp_close(server));
+        assert!(!stack.udp_send_to(server, Ipv4Address::LOCALHOST, 47501, b"gone"));
+    }
+
+    #[test]
+    fn dns_query_roundtrips_through_loopback() {
+        let mut stack = NetworkStack::new();
+        let client = stack.udp_bind(Ipv4Address::LOCALHOST, 47600).unwrap();
+        let server = stack.udp_bind(Ipv4Address::LOCALHOST, 47601).unwrap();
+        assert!(stack.dns_send(client, Ipv4Address::LOCALHOST, 47601, 0x4242, "orbita.test"));
+        stack.tcp_pump();
+        let mut query = [0u8; 512];
+        let (length, source, port) = stack.udp_recv(server, &mut query).unwrap();
+        assert_eq!(port, 47600);
+        assert_eq!(u16::from_be_bytes([query[0], query[1]]), 0x4242);
+
+        let mut response = [0u8; 512];
+        response[..length].copy_from_slice(&query[..length]);
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response[6] = 0;
+        response[7] = 1; // one answer
+        let tail = length;
+        response[tail..tail + 2].copy_from_slice(&[0xC0, 0x0C]);
+        response[tail + 2..tail + 4].copy_from_slice(&1u16.to_be_bytes());
+        response[tail + 4..tail + 6].copy_from_slice(&1u16.to_be_bytes());
+        response[tail + 6..tail + 10].copy_from_slice(&60u32.to_be_bytes());
+        response[tail + 10..tail + 12].copy_from_slice(&4u16.to_be_bytes());
+        response[tail + 12..tail + 16].copy_from_slice(&[192, 0, 2, 9]);
+        assert!(stack.udp_send_to(server, source, port, &response[..tail + 16]));
+        stack.tcp_pump();
+        assert_eq!(stack.dns_take(client, 0x4242), Some(Ipv4Address::new([192, 0, 2, 9])));
+    }
+
+    #[test]
+    fn ttl_is_stored_and_written_to_the_ip_header() {
+        let mut stack = stack_with_nic();
+        let udp = stack.udp_bind(Ipv4Address::new([10, 0, 2, 15]), 47700).unwrap();
+        stack.arp.insert([10, 0, 2, 2], MacAddress::new([0x52, 0x55, 0x0a, 0x00, 0x02, 0x02]));
+        assert_eq!(stack.udp_ttl(udp), Some(64));
+        assert!(stack.set_udp_ttl(udp, 7));
+        assert!(!stack.set_udp_ttl(udp, 0));
+        assert!(stack.udp_send_to(udp, Ipv4Address::new([10, 0, 2, 2]), 53, b"ttl"));
+        let frame = stack.take_tx_frame().unwrap();
+        let parsed = EthernetFrame::parse(&frame).unwrap();
+        assert_eq!(parsed.payload[8], 7, "IPv4 TTL byte");
+
+        let tcp = stack.tcp_connect(Ipv4Address::LOCALHOST, 80).unwrap();
+        assert_eq!(stack.tcp_ttl(tcp), Some(64));
+        assert!(stack.set_tcp_ttl(tcp, 9));
+        assert_eq!(stack.tcp_ttl(tcp), Some(9));
+        assert!(!stack.set_tcp_ttl(usize::MAX, 9));
+    }
+
+    #[test]
+    fn udp_multicast_reaches_joined_endpoints_and_honors_loop() {
+        let mut stack = NetworkStack::new();
+        let receiver = stack.udp_bind(Ipv4Address::ZERO, 47800).unwrap();
+        let sender = stack.udp_bind(Ipv4Address::ZERO, 47801).unwrap();
+        let group = Ipv4Address::new([224, 0, 0, 251]);
+        assert!(stack.join_multicast(receiver, group));
+        assert!(!stack.join_multicast(receiver, Ipv4Address::LOCALHOST));
+        assert!(stack.udp_send_to(sender, group, 47800, b"group"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        let (count, source, port) = stack.udp_recv(receiver, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"group");
+        assert_eq!(source, Ipv4Address::LOCALHOST);
+        assert_eq!(port, 47801);
+        assert!(stack.set_multicast_loop(sender, false));
+        assert!(!stack.multicast_loop(sender).unwrap());
+        assert!(stack.udp_send_to(sender, group, 47800, b"quiet"));
+        stack.tcp_pump();
+        assert!(stack.udp_recv(receiver, &mut buffer).is_none());
+        assert!(stack.leave_multicast(receiver, group));
+        assert!(stack.set_multicast_loop(sender, true));
+        assert!(stack.udp_send_to(sender, group, 47800, b"left"));
+        stack.tcp_pump();
+        assert!(stack.udp_recv(receiver, &mut buffer).is_none());
+    }
+
+    #[test]
+    fn tcp_syn_waits_for_arp_then_transmits() {
+        let mut stack = stack_with_nic();
+        let id = stack.tcp_connect(Ipv4Address::new([10, 0, 2, 2]), 80).unwrap();
+        assert_eq!(stack.tcp_state(id), crate::tcp_state::TcpState::SynSent);
+        // The SYN is held and an ARP request for the gateway is queued.
+        assert_eq!(stack.pending_tx.len(), 1);
+        let request = EthernetFrame::parse(&stack.pending_tx[0]).unwrap();
+        assert_eq!(request.ether_type, EtherType::Arp);
+        let gateway_mac = MacAddress::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+        stack.arp.insert([10, 0, 2, 2], gateway_mac);
+        assert!(stack.take_tx_frame().is_some());
+        stack.flush_pending_arp([10, 0, 2, 2]);
+        assert_eq!(stack.pending_tx.len(), 1);
+        let syn = EthernetFrame::parse(&stack.pending_tx[0]).unwrap();
+        assert_eq!(syn.ether_type, EtherType::Ipv4);
+        assert_eq!(syn.destination, gateway_mac);
     }
 
     #[test]

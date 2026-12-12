@@ -11,6 +11,12 @@ extern "C" {
 
 /* Orbita C SDK subset: regular binary I/O, ring 3, one thread. */
 typedef struct orb_c_file FILE;
+/* Standard streams. stdout and stderr write to the kernel console; stdin
+ * reaches EOF because the application ABI has no console input. Closing a
+ * standard stream with fclose makes that pointer unusable, as in C. */
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
 /* Opaque-to-callers binary stream position; copy or pass it, do not edit it. */
 typedef struct { int64_t orbita_offset; } fpos_t;
 #define EOF (-1)
@@ -28,6 +34,39 @@ typedef struct { int64_t orbita_offset; } fpos_t;
  * As in C, argument types must match the format and storage must not overlap. */
 int snprintf(char *buffer, size_t size, const char *format, ...);
 int vsnprintf(char *buffer, size_t size, const char *format, va_list args);
+
+/* Console and buffer output using the same bounded format subset.
+ * printf/vprintf write to stdout, fprintf/vfprintf to a writable stream,
+ * and sprintf/vsprintf write a terminated string to an unbounded buffer.
+ * They return the byte count excluding NUL, or -1 with errno on a format,
+ * argument or write error. puts appends a newline; putchar writes one byte.
+ * perror reports the saved errno text. getchar returns EOF while the ABI has
+ * no console input. fflush validates an unbuffered stream (NULL flushes all). */
+int printf(const char *format, ...);
+int vprintf(const char *format, va_list args);
+int fprintf(FILE *stream, const char *format, ...);
+int vfprintf(FILE *stream, const char *format, va_list args);
+int sprintf(char *buffer, const char *format, ...);
+int vsprintf(char *buffer, const char *format, va_list args);
+int puts(const char *text);
+int putchar(int byte);
+int getchar(void);
+void perror(const char *prefix);
+int fflush(FILE *stream);
+
+/* Input formatting for integers (d/i/u/o/x/X with hh/h/l/ll/j/z/t),
+ * characters, strings and scansets, with width and * suppression.
+ * sscanf reads a terminated string; fscanf reads a stream; scanf reads stdin.
+ * White space in the format consumes any input white space. %n stores the
+ * consumed count without counting as an assignment. Floats, %p and positional
+ * arguments are not supported (ENOTSUP). Returns the assignments, zero on an
+ * early matching failure, or EOF on input failure before any assignment. */
+int scanf(const char *format, ...);
+int vscanf(const char *format, va_list args);
+int fscanf(FILE *stream, const char *format, ...);
+int vfscanf(FILE *stream, const char *format, va_list args);
+int sscanf(const char *input, const char *format, ...);
+int vsscanf(const char *input, const char *format, va_list args);
 
 /* Open a NUL-terminated UTF-8 path (up to 4096 bytes). "r"/"rb" read;
  * "w"/"wb" create or truncate a regular file if writable descriptors

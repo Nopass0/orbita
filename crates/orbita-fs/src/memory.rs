@@ -415,9 +415,25 @@ impl MemoryVolume {
         )
     }
 
+    /// Metadata for a path without opening a descriptor or reading file data.
+    pub fn stat_path(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let inode = self.resolve_path(path)?;
+        Ok(self.node(inode)?.metadata)
+    }
+
+    /// Replaces the permission bits of a path (session-local metadata).
+    pub fn set_permissions_path(
+        &mut self,
+        path: &str,
+        permissions: InodePermissions,
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.metadata.permissions = permissions;
+        Ok(())
+    }
+
     /// Check whether a path resolves to a file or directory without opening it.
-    pub fn try_exists(&self, path: &str) -> Result<bool, FsError> {
-        if path.is_empty() {
+    pub fn try_exists(&self, path: &str) -> Result<bool, FsError> {        if path.is_empty() {
             return Ok(false);
         }
         match self.resolve_path(path) {
@@ -1019,6 +1035,30 @@ mod replacement_tests {
         fs.replace_file_path("/work/renamed", b"other").unwrap();
         assert_eq!(fs.regular_file_range(inode, 0, 4), Err(FsError::NotFound));
         assert_ne!(fs.resolve_regular_file("/work/renamed"), Ok(inode));
+    }
+
+    #[test]
+    fn stat_reports_type_and_size_without_reading() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work/nested").unwrap();
+        fs.replace_file_path("/work/nested/notes", b"important").unwrap();
+        let file = fs.stat_path("/work/nested/notes").unwrap();
+        assert!(file.is_file() && !file.is_directory());
+        assert_eq!(file.size_bytes, 9);
+        let dir = fs.stat_path("/work/nested").unwrap();
+        assert!(dir.is_directory() && !dir.is_file());
+        assert_eq!(dir.size_bytes, 0);
+        let root = fs.stat_path("/").unwrap();
+        assert!(root.is_directory());
+        assert_eq!(fs.stat_path("/work/missing"), Err(FsError::NotFound));
+        assert_eq!(fs.stat_path("/work/nested/notes/child"), Err(FsError::NotDirectory));
+        fs.replace_file_path("/work/nested/notes", b"").unwrap();
+        assert_eq!(fs.stat_path("/work/nested/notes").unwrap().size_bytes, 0);
+        assert_eq!(fs.stat_path("/work/nested/notes").unwrap().permissions, InodePermissions(0o644));
+        fs.set_permissions_path("/work/nested/notes", InodePermissions(0o400)).unwrap();
+        assert_eq!(fs.stat_path("/work/nested/notes").unwrap().permissions, InodePermissions(0o400));
+        assert_eq!(fs.set_permissions_path("/missing", InodePermissions(0o400)), Err(FsError::NotFound));
     }
 
     #[test]

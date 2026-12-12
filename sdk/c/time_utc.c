@@ -90,6 +90,20 @@ struct tm *gmtime(const time_t *timestamp) {
     return gmtime_r(timestamp, &result);
 }
 
+time_t time(time_t *out) {
+    errno = ENOSYS;
+    if (out) *out = (time_t)-1;
+    return (time_t)-1;
+}
+
+struct tm *localtime_r(const time_t *timestamp, struct tm *out) {
+    return gmtime_r(timestamp, out);
+}
+
+struct tm *localtime(const time_t *timestamp) {
+    return gmtime(timestamp);
+}
+
 time_t timegm(struct tm *value) {
     if (!value) {
         errno = EINVAL;
@@ -111,6 +125,11 @@ time_t timegm(struct tm *value) {
     /* This also checks the final encoded tm_year (after every carry),
        and leaves all input fields alone if the result is out of range. */
     return gmtime_r(&stamp, value) ? stamp : (time_t)-1;
+}
+
+/* Local time has no time zone in the fixed C locale, so this is timegm. */
+time_t mktime(struct tm *value) {
+    return timegm(value);
 }
 
 
@@ -156,4 +175,19 @@ char *asctime_r(const struct tm *value, char *out) {
 char *asctime(const struct tm *value) {
     static char out[26];
     return asctime_r(value, out);
+}
+
+char *ctime_r(const time_t *timestamp, char *out) {
+    struct tm value;
+    if (!timestamp || !out) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (!gmtime_r(timestamp, &value)) return NULL;
+    return asctime_r(&value, out);
+}
+
+char *ctime(const time_t *timestamp) {
+    static char out[26];
+    return ctime_r(timestamp, out);
 }

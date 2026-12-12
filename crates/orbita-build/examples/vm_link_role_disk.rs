@@ -26,13 +26,15 @@ impl SectorDevice for Image {
 fn main() {
     let mut args = env::args_os().skip(1);
     let path = args.next().expect("new image pathname");
-    let arg = args.next().expect("server, server-package, client, invalid or default");
+    let arg = args.next().expect("server, server-package, client, client-package, invalid or default");
     assert!(args.next().is_none(), "unexpected argument");
     let config: &[u8] = match arg.to_str() {
         Some("server") => b"vm-net-role=server\n",
         Some("server-package") =>
             b"vm-net-role=server\npaging_cr3=on\nring3_test=on\napps_ring3=on\n",
         Some("client") => b"vm-net-role=client\n",
+        Some("client-package") =>
+            b"vm-net-role=client\npaging_cr3=on\nring3_test=on\napps_ring3=on\n",
         Some("invalid") => b"vm-net-role=server\nvm-net-role=client\n",
         Some("default") => b"hostname=orbita\n",
         _ => panic!("unknown role"),

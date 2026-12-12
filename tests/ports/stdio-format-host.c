@@ -63,12 +63,50 @@ int main(void) {
         compare(n, "%ld|%lld|%ju|%zu", LONG_MIN, LLONG_MAX, UINTMAX_MAX, (size_t)5432);
         compare(n, "%zd|%#llX|%#.0o|%#.0x", (ptrdiff_t)-123, ULLONG_MAX, 0u, 0u);
         compare(n, "%.3s", (const char[3]){'a','b','c'}); /* No NUL within the bound. */
+        static const double floating[] = {
+            0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, 2.5, -2.5, 0.1,
+            123.456, 1e-7, 1e20, 1e300, 5e-324, 1.7976931348623157e308,
+            0.000123456789, 999999.9999995, 9.999999999999999e-5, 1.0 / 3.0,
+        };
+        for (size_t i = 0; i < sizeof floating / sizeof *floating; ++i) {
+            const double d = floating[i];
+            compare(n, "%f", d);
+            compare(n, "%e", d);
+            compare(n, "%g", d);
+            compare(n, "%.0f", d);
+            compare(n, "%.3f", d);
+            compare(n, "%.10e", d);
+            compare(n, "%.3g", d);
+            if (d == 999999.9999995) {
+                /* The carry selects the e form and # retains all six
+                 * significant digits (C11 7.21.6.1); some host CRTs
+                 * suppress the zeros when the exponent first rolls over. */
+                const char text[] = "1.00000e+06";
+                char actual[24], expected[24];
+                memset(actual, 0x59, sizeof actual);
+                memset(expected, 0x59, sizeof expected);
+                if (n != 0) {
+                    const size_t copied = n <= sizeof text ? n - 1 : sizeof text - 1;
+                    memcpy(expected, text, copied);
+                    expected[copied] = '\0';
+                }
+                orb_error = EDOM;
+                assert(orb_test_snprintf(n ? actual : NULL, n, "%#g", d) == (int)sizeof text - 1);
+                assert(orb_error == EDOM && !memcmp(expected, actual, sizeof expected));
+                ++count;
+            } else {
+                compare(n, "%#g", d);
+            }
+            compare(n, "%+010.2f", d);
+            compare(n, "%-12.4e", d);
+            compare(n, "%.17g", d);
+        }
     }
     char buf[5];
     int sentinel = 92;
     assert(orb_test_snprintf(buf, sizeof buf, "pre%n", &sentinel) == -1 &&
            sentinel == 92 && !buf[0] && orb_error == ENOTSUP);
-    assert(orb_test_snprintf(buf, sizeof buf, "%f", 1.0) == -1 && orb_error == ENOTSUP);
+    assert(orb_test_snprintf(buf, sizeof buf, "%p", (void *)0) == -1 && orb_error == ENOTSUP);
     assert(orb_test_snprintf(buf, sizeof buf, "bad%") == -1 && orb_error == EINVAL);
     assert(orb_test_snprintf(buf, sizeof buf, "%2147483648d", 0) == -1 && orb_error == ERANGE);
     assert(orb_test_snprintf(buf, sizeof buf, "%*d", INT_MIN, 1) == -1 && orb_error == ERANGE);

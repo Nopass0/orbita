@@ -9,6 +9,7 @@
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
+//! - `orbita-build pack-vm-tcp <server|client> <new-image>` — isolated VM fixture
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
 //! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
@@ -22,7 +23,7 @@ mod c_port;
 mod port_manifest;
 mod python_host;
 
-use std::fs;
+use std::{fs, io::Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,6 +36,12 @@ const ORBEXEC_API_VERSION: u32 = 1;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("pack-vm-tcp") if args.len() == 3 => {
+            if let Err(error) = pack_vm_tcp(&args[1], Path::new(&args[2])) {
+                eprintln!("pack-vm-tcp: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("pack-std") if args.len() == 3 => {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
@@ -58,7 +65,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke]>");
+            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke] | pack-vm-tcp <server|client> <new-image>>");
             std::process::exit(2);
         }
     }
@@ -339,6 +346,28 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
     fs::remove_file(elf).expect("remove intermediate ELF");
 }
 
+/// Build one explicitly selected test app (never the normal delivery image).
+/// The destination must be new, so an existing image or device is untouched.
+fn pack_vm_tcp(role: &str, output: &Path) -> std::io::Result<()> {
+    let name = match role {
+        "server" => "vm-tcp-server",
+        "client" => "vm-tcp-client",
+        _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected server or client")),
+    };
+    match fs::symlink_metadata(output) {
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "output already exists")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut bundles = Vec::new();
+    pack_std(&workspace_root().join("tests/ports/vm-tcp-pair"), name, true, None, &mut bundles);
+    let entries: Vec<_> = bundles.iter().map(|(name, data)| {
+        orbita_fs::fat_writer::PkgFile { name, data }
+    }).collect();
+    let image = orbita_fs::fat_writer::build_pkg_image(&entries);
+    fs::OpenOptions::new().write(true).create_new(true).open(output)?.write_all(&image)
+}
+
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
 enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
@@ -382,8 +411,10 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::RustStd) => {
-            pack_std(&root.join("tests/ports/rust-std"), "std-demo", true, Some("orbita-pkg"), &mut packed_files);
-            packed += 1;
+            for name in ["std-demo", "std-abort", "std-exit"] {
+                pack_std(&root.join("tests/ports/rust-std"), name, true, Some("orbita-pkg"), &mut packed_files);
+                packed += 1;
+            }
             "orbita-std-smoke-pkg.img"
         }
         Some(Smoke::ExitHandlers) => {

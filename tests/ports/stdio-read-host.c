@@ -71,6 +71,13 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
 
 int *orb_errno_location(void) { return &error_slot; }
 
+/* Console streams are not exercised here; the SDK write adapter needs a sink. */
+int64_t orb_console_write(const void *bytes, size_t len) {
+    (void)bytes;
+    (void)len;
+    return -1;
+}
+
 int64_t orb_fd_open_read(const char *name, size_t len) {
     if (fd_open || len != 4 || name[0] != '/') return -ORB_FS_NOT_FOUND;
     fd_open = 1;

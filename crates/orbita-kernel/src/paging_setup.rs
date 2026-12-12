@@ -354,6 +354,11 @@ static KERNEL_PML4: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 /// App load region geometry (matches the loader reservation).
 const APP_BASE: u64 = crate::abi::APP_LOAD_BASE; // 0x1000_0000, 1 MiB
 const APP_REGION_PAGES: usize = 256; // 256 * 4 KiB
+
+/// Base of the ring-3 application region (identity mapped in both spaces).
+pub(crate) const APP_REGION_BASE: u64 = APP_BASE;
+/// Byte size of the ring-3 application region.
+pub(crate) const APP_REGION_SIZE: usize = APP_REGION_PAGES * orbita_mm::PAGE_SIZE;
 /// PD index of the app region inside the first 1 GiB (0x1000_0000 / 2 MiB).
 const APP_PD_INDEX: usize = 0x80;
 
