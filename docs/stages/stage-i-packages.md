@@ -1347,3 +1347,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: random shuffle/sample, execution policy, полный набор
   comparator-перегрузок для остальных алгоритмов.
+
+## 2026-12-13 — C++ shuffle и sample
+
+- `<algorithm>`: `shuffle` (Fisher-Yates over a caller-provided URBG) и
+  `sample` (reservoir sampling, random-access output). Генератор задаётся
+  пользователем; `std::random`-движки SDK пока не поставляет.
+- ✅ Host: `check-cxx-stl.sh` — 0 (детерминированный LCG, permutation
+  после shuffle, уникальные sampled-элементы, `n == size`); 
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random algorithms: shuffle and sample`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<random>` engines/distributions, execution policy,
+  comparator-перегрузки для остальных алгоритмов.

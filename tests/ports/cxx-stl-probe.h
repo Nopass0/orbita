@@ -640,6 +640,45 @@ static int cxx_stl_probe(bool file_streams = true) {
         || min_heap.front() != 1) return 49;
     std::cout << "cpp-sdk algorithm extended: partition, search, merge and sets\n";
     std::cout << "cpp-sdk heap algorithm: make, push, pop and sort\n";
+
+    struct Lcg {
+        unsigned state;
+        unsigned operator()() {
+            state = state * 1664525u + 1013904223u;
+            return state;
+        }
+    };
+    std::vector<int> shuffled{1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<int> shuffled_again(shuffled);
+    Lcg first_generator{12345};
+    Lcg second_generator{12345};
+    std::shuffle(shuffled.begin(), shuffled.end(), first_generator);
+    std::shuffle(shuffled_again.begin(), shuffled_again.end(), second_generator);
+    if (shuffled != shuffled_again) return 50;
+    std::vector<int> sorted_shuffle(shuffled);
+    std::sort(sorted_shuffle.begin(), sorted_shuffle.end());
+    for (int i = 0; i < 8; ++i)
+        if (sorted_shuffle[(std::size_t)i] != i + 1) return 50;
+
+    std::vector<int> pool{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    std::vector<int> picked(4, 0);
+    Lcg sample_generator{777};
+    auto sample_end = std::sample(pool.begin(), pool.end(), picked.begin(), 4,
+                                  sample_generator);
+    if (sample_end != picked.begin() + 4) return 50;
+    std::vector<int> sorted_picked(picked);
+    std::sort(sorted_picked.begin(), sorted_picked.end());
+    for (int i = 0; i < 4; ++i)
+        if (sorted_picked[(std::size_t)i] < 1
+            || sorted_picked[(std::size_t)i] > 10
+            || (i > 0 && sorted_picked[(std::size_t)i]
+                == sorted_picked[(std::size_t)(i - 1)])) return 50;
+    std::vector<int> all_picked(pool.size(), 0);
+    auto all_end = std::sample(pool.begin(), pool.end(), all_picked.begin(),
+                               (decltype(pool.size()))pool.size(), sample_generator);
+    if (all_end != all_picked.begin() + (decltype(pool.size()))pool.size())
+        return 50;
+    std::cout << "cpp-sdk random algorithms: shuffle and sample\n";
     return 0;
 }
 

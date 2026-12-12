@@ -805,6 +805,38 @@ bool is_heap(Iterator first, Iterator last) {
     return is_heap_until(first, last) == last;
 }
 
+template <class Iterator, class Generator>
+void shuffle(Iterator first, Iterator last, Generator &&generator) {
+    auto length = last - first;
+    for (auto index = length; index > 1; --index) {
+        const auto chosen = generator() % static_cast<decltype(generator())>(index);
+        swap(*(first + chosen), *(first + (index - 1)));
+    }
+}
+
+template <class Population, class Sample, class Distance, class Generator>
+Sample sample(Population first, Population last, Sample out, Distance count,
+              Generator &&generator) {
+    const auto total = last - first;
+    if (count <= 0) return out;
+    if (static_cast<decltype(total)>(count) >= total) {
+        for (; first != last; ++first, ++out) *out = *first;
+        return out;
+    }
+    auto output = out;
+    auto input = first;
+    for (Distance index = 0; index < count; ++index, ++input, ++output)
+        *output = *input;
+    Distance consumed = count;
+    for (; input != last; ++input, ++consumed) {
+        const auto selected =
+            generator() % static_cast<decltype(generator())>(consumed + 1);
+        if (selected < static_cast<decltype(generator())>(count))
+            *(out + static_cast<Distance>(selected)) = *input;
+    }
+    return out + count;
+}
+
 } // namespace std
 
 #endif
