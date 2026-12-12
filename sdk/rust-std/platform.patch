@@ -76,6 +76,146 @@ index 0000000..c1e00c8
 +pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
 +    unsafe { super::realloc_fallback(ptr, layout, new_size) }
 +}
+diff --git a/std/src/sys/args/mod.rs b/std/src/sys/args/mod.rs
+index c8011a6..90cfd7b 100644
+--- a/std/src/sys/args/mod.rs
++++ b/std/src/sys/args/mod.rs
+@@ -44,6 +44,10 @@ cfg_select! {
+         mod uefi;
+         pub use uefi::*;
+     }
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     all(target_os = "wasi", target_env = "p1") => {
+         mod wasip1;
+         pub use wasip1::*;
+diff --git a/std/src/sys/args/orbita.rs b/std/src/sys/args/orbita.rs
+new file mode 100644
+index 0000000..a314e2b
+--- /dev/null
++++ b/std/src/sys/args/orbita.rs
+@@ -0,0 +1,47 @@
++//! Process arguments from the PROCESS_START ABI section.
++use crate::ffi::OsString;
++use crate::fmt;
++
++pub struct Args {
++    inner: crate::vec::IntoIter<OsString>,
++}
++
++pub fn args() -> Args {
++    let bytes = crate::sys::process_start(0);
++    let mut values = crate::vec::Vec::new();
++    for field in bytes.split(|byte| *byte == 0) {
++        if field.is_empty() {
++            continue;
++        }
++        values.push(OsString::from(String::from_utf8_lossy(field).into_owned()));
++    }
++    Args { inner: values.into_iter() }
++}
++
++impl fmt::Debug for Args {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_list().entries(self.inner.as_slice()).finish()
++    }
++}
++
++impl Iterator for Args {
++    type Item = OsString;
++    fn next(&mut self) -> Option<OsString> {
++        self.inner.next()
++    }
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        self.inner.size_hint()
++    }
++}
++
++impl DoubleEndedIterator for Args {
++    fn next_back(&mut self) -> Option<OsString> {
++        self.inner.next_back()
++    }
++}
++
++impl ExactSizeIterator for Args {
++    fn len(&self) -> usize {
++        self.inner.len()
++    }
++}
+diff --git a/std/src/sys/env/mod.rs b/std/src/sys/env/mod.rs
+index 8985651..e7df9ec 100644
+--- a/std/src/sys/env/mod.rs
++++ b/std/src/sys/env/mod.rs
+@@ -9,6 +9,7 @@
+     all(target_vendor = "fortanix", target_env = "sgx"),
+     target_os = "solid_asp3",
+     target_os = "uefi",
++    target_os = "orbita",
+     target_os = "wasi",
+     target_os = "xous",
+ ))]
+@@ -47,6 +48,10 @@ cfg_select! {
+         mod wasi;
+         pub use wasi::*;
+     }
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     target_os = "xous" => {
+         mod xous;
+         pub use xous::*;
+diff --git a/std/src/sys/env/orbita.rs b/std/src/sys/env/orbita.rs
+new file mode 100644
+index 0000000..1d6a502
+--- /dev/null
++++ b/std/src/sys/env/orbita.rs
+@@ -0,0 +1,43 @@
++//! Environment variables from the read-only PROCESS_START ABI section.
++pub use super::common::Env;
++use crate::ffi::{OsStr, OsString};
++use crate::{io, vec};
++
++fn entries() -> vec::Vec<(OsString, OsString)> {
++    let bytes = crate::sys::process_start(1);
++    let mut result = vec::Vec::new();
++    for field in bytes.split(|byte| *byte == 0) {
++        if field.is_empty() {
++            continue;
++        }
++        // A name is nonempty and ends at the first '=' after its first byte.
++        if let Some(position) = field.iter().skip(1).position(|byte| *byte == b'=') {
++            let split = position + 1;
++            result.push((
++                OsString::from(String::from_utf8_lossy(&field[..split]).into_owned()),
++                OsString::from(String::from_utf8_lossy(&field[split + 1..]).into_owned()),
++            ));
++        }
++    }
++    result
++}
++
++pub fn env() -> Env {
++    Env::new(entries())
++}
++
++pub fn getenv(key: &OsStr) -> Option<OsString> {
++    let key = key.as_encoded_bytes();
++    entries()
++        .into_iter()
++        .find(|(name, _)| name.as_encoded_bytes() == key)
++        .map(|(_, value)| value)
++}
++
++pub unsafe fn setenv(_: &OsStr, _: &OsStr) -> io::Result<()> {
++    Err(io::const_error!(io::ErrorKind::Unsupported, "cannot set env vars on this platform"))
++}
++
++pub unsafe fn unsetenv(_: &OsStr) -> io::Result<()> {
++    Err(io::const_error!(io::ErrorKind::Unsupported, "cannot unset env vars on this platform"))
++}
 diff --git a/std/src/sys/exit.rs b/std/src/sys/exit.rs
 index 51f8f22..a9ed8c7 100644
 --- a/std/src/sys/exit.rs
@@ -433,6 +573,37 @@ index a56030f..84f74fe 100644
          mod generic;
          pub use generic::*;
      }
+diff --git a/std/src/sys/mod.rs b/std/src/sys/mod.rs
+index 58c8dc4..165024c 100644
+--- a/std/src/sys/mod.rs
++++ b/std/src/sys/mod.rs
+@@ -29,6 +29,26 @@ pub mod thread;
+ pub mod thread_local;
+ pub mod time;
+ 
++/// Reads one `PROCESS_START` section (0 = argv, 1 = environment) as packed
++/// NUL-terminated UTF-8. Returns an empty vector when the kernel has no
++/// startup data for this address space.
++pub(crate) fn process_start(section: u64) -> crate::vec::Vec<u8> {
++    unsafe extern "C" {
++        fn orb_process_start(section: u64, buffer: *mut u8, capacity: u64) -> u64;
++    }
++    let length = unsafe { orb_process_start(section, core::ptr::null_mut(), 0) };
++    if length == 0 || length == u64::MAX {
++        return crate::vec::Vec::new();
++    }
++    let mut bytes = crate::vec::Vec::new();
++    bytes.resize(length as usize, 0);
++    let copied = unsafe { orb_process_start(section, bytes.as_mut_ptr(), length) };
++    if copied != length {
++        bytes.clear();
++    }
++    bytes
++}
++
+ // FIXME(117276): remove this, move feature implementations into individual
+ //                submodules.
+ pub use pal::*;
 diff --git a/std/src/sys/net/connection/mod.rs b/std/src/sys/net/connection/mod.rs
 index 49a0f47..fccb79d 100644
 --- a/std/src/sys/net/connection/mod.rs
@@ -451,10 +622,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..709c833
+index 0000000..bad77cb
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,394 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -465,7 +636,143 @@ index 0000000..709c833
 +use crate::time::Duration;
 +use crate::vec::Vec;
 +
-+pub use super::unsupported::UdpSocket;
++fn encode_address(address: SocketAddr) -> io::Result<[u8; 6]> {
++    let SocketAddr::V4(peer) = address else { return unsupported() };
++    let octets = peer.ip().octets();
++    let port = peer.port().to_be_bytes();
++    Ok([octets[0], octets[1], octets[2], octets[3], port[0], port[1]])
++}
++
++fn decode_address(raw: [u8; 6]) -> SocketAddr {
++    SocketAddr::from((
++        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++        u16::from_be_bytes([raw[4], raw[5]]),
++    ))
++}
++
++pub struct UdpSocket {
++    token: u64,
++    local: SocketAddr,
++    peer: Cell<Option<SocketAddr>>,
++}
++
++impl UdpSocket {
++    pub fn bind<A: ToSocketAddrs>(addresses: A) -> io::Result<UdpSocket> {
++        crate::sys::net::connection::each_addr(addresses, |address| Self::bind_addr(*address))
++    }
++
++    fn bind_addr(address: SocketAddr) -> io::Result<UdpSocket> {
++        let SocketAddr::V4(peer) = address else { return unsupported() };
++        let token = unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) };
++        if token < 0 {
++            return Err(status(token));
++        }
++        Ok(UdpSocket { token: token as u64, local: address, peer: Cell::new(None) })
++    }
++
++    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        self.peer
++            .get()
++            .ok_or_else(|| io::const_error!(io::ErrorKind::NotConnected, "not connected"))
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        Ok(self.local)
++    }
++
++    pub fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        loop {
++            let mut source = [0u8; 6];
++            let count = unsafe {
++                orb_socket_udp_recv(self.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++            };
++            if count == -1 {
++                // Nothing queued yet; the kernel progresses the stack here.
++                core::hint::spin_loop();
++                continue;
++            }
++            if count < 0 {
++                return Err(status(count));
++            }
++            return Ok((count as usize, decode_address(source)));
++        }
++    }
++
++    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        unsupported()
++    }
++
++    pub fn send_to(&self, buffer: &[u8], address: &SocketAddr) -> io::Result<usize> {
++        let destination = encode_address(*address)?;
++        let count = unsafe {
++            orb_socket_udp_send(self.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
++        };
++        if count < 0 { Err(status(count)) } else { Ok(count as usize) }
++    }
++
++    pub fn duplicate(&self) -> io::Result<UdpSocket> {
++        unsupported()
++    }
++
++    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn set_broadcast(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn broadcast(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn multicast_loop_v4(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_multicast_ttl_v4(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn multicast_ttl_v4(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_multicast_loop_v6(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn multicast_loop_v6(&self) -> io::Result<bool> { unsupported() }
++    pub fn join_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        self.recv_from(buffer).map(|(count, _)| count)
++    }
++    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> { unsupported() }
++    pub fn send(&self, buffer: &[u8]) -> io::Result<usize> {
++        let peer = self.peer_addr()?;
++        self.send_to(buffer, &peer)
++    }
++    pub fn connect<A: ToSocketAddrs>(&self, addresses: A) -> io::Result<()> {
++        let mut last = None;
++        let mut connected = None;
++        for address in addresses.to_socket_addrs()? {
++            match address {
++                SocketAddr::V4(_) => { connected = Some(address); break; }
++                SocketAddr::V6(_) => last = Some(io::const_error!(io::ErrorKind::Unsupported, "IPv6 is not supported")),
++            }
++        }
++        match connected {
++            Some(address) => { self.peer.set(Some(address)); Ok(()) }
++            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
++        }
++    }
++}
++
++impl Drop for UdpSocket {
++    fn drop(&mut self) {
++        unsafe { orb_socket_udp_close(self.token) };
++    }
++}
++
++impl fmt::Debug for UdpSocket {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("UdpSocket").field("local", &self.local).finish()
++    }
++}
 +
 +unsafe extern "C" {
 +    fn orb_socket_connect(address: u32, port: u16) -> i64;
@@ -473,6 +780,13 @@ index 0000000..709c833
 +    fn orb_socket_recv(token: u64, data: *mut u8, length: usize) -> i64;
 +    fn orb_socket_close(token: u64) -> i64;
 +    fn orb_socket_state(token: u64) -> i64;
++    fn orb_socket_listen(address: u32, port: u16) -> i64;
++    fn orb_socket_accept(listener: u64) -> i64;
++    fn orb_socket_peer(token: u64, address: *mut u8, capacity: usize) -> i64;
++    fn orb_socket_udp_bind(address: u32, port: u16) -> i64;
++    fn orb_socket_udp_send(token: u64, data: *const u8, length: usize, destination: *const u8) -> i64;
++    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
++    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +
@@ -523,6 +837,11 @@ index 0000000..709c833
 +
 +    pub fn connect_timeout(address: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
 +        Self::connect_addr(*address)
++    }
++
++    /// Wraps a socket id accepted by a listener.
++    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
++        TcpStream { token, peer, closed: Cell::new(false) }
 +    }
 +
 +    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
@@ -618,26 +937,68 @@ index 0000000..709c833
 +    }
 +}
 +
-+/* The ABI has no bind/listen/accept, so the listener surface stays inert. */
-+pub struct TcpListener(!);
++/* Bind/listen/accept exist in the ABI; options and duplication do not. */
++pub struct TcpListener {
++    token: u64,
++    address: SocketAddr,
++}
 +
 +impl TcpListener {
-+    pub fn bind<A: ToSocketAddrs>(_: A) -> io::Result<TcpListener> { unsupported() }
-+    pub fn socket_addr(&self) -> io::Result<SocketAddr> { self.0 }
-+    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { self.0 }
-+    pub fn duplicate(&self) -> io::Result<TcpListener> { self.0 }
-+    pub fn set_ttl(&self, _: u32) -> io::Result<()> { self.0 }
-+    pub fn ttl(&self) -> io::Result<u32> { self.0 }
-+    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { self.0 }
-+    pub fn hop_limit_v6(&self) -> io::Result<u8> { self.0 }
-+    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { self.0 }
-+    pub fn only_v6(&self) -> io::Result<bool> { self.0 }
-+    pub fn take_error(&self) -> io::Result<Option<io::Error>> { self.0 }
-+    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { self.0 }
++    pub fn bind<A: ToSocketAddrs>(addresses: A) -> io::Result<TcpListener> {
++        crate::sys::net::connection::each_addr(addresses, |address| Self::bind_addr(*address))
++    }
++
++    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
++        let SocketAddr::V4(peer) = address else { return unsupported() };
++        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
++        if token <= 0 { return Err(status(token)); }
++        Ok(TcpListener { token: token as u64, address })
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
++
++    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
++        loop {
++            let child = unsafe { orb_socket_accept(self.token) };
++            if child > 0 {
++                let token = child as u64;
++                let mut raw = [0u8; 6];
++                let peer = if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
++                    SocketAddr::from((
++                        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++                        u16::from_be_bytes([raw[4], raw[5]]),
++                    ))
++                } else {
++                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                };
++                return Ok((TcpStream::from_parts(token, peer), peer));
++            }
++            if child < 0 { return Err(status(child)); }
++            core::hint::spin_loop();
++        }
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpListener> { unsupported() }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn set_only_v6(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn only_v6(&self) -> io::Result<bool> { unsupported() }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++}
++
++impl Drop for TcpListener {
++    fn drop(&mut self) {
++        unsafe { orb_socket_close(self.token) };
++    }
 +}
 +
 +impl fmt::Debug for TcpListener {
-+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { self.0 }
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("TcpListener").field("address", &self.address).finish()
++    }
 +}
 +
 +pub struct LookupHost {
@@ -658,6 +1019,397 @@ index 0000000..709c833
 +        return Err(io::ErrorKind::Unsupported.into());
 +    }
 +    Ok(LookupHost { entries: entries.into_iter() })
++}
+diff --git a/std/src/sys/pal/unsupported/common.rs b/std/src/sys/pal/unsupported/common.rs
+index 8e53c32..15fc592 100644
+--- a/std/src/sys/pal/unsupported/common.rs
++++ b/std/src/sys/pal/unsupported/common.rs
+@@ -17,5 +17,11 @@ pub fn unsupported_err() -> std_io::Error {
+ }
+ 
+ pub fn abort_internal() -> ! {
++    #[cfg(target_os = "orbita")]
++    {
++        unsafe extern "C" { fn orb_std_exit(code: i32) -> !; }
++        unsafe { orb_std_exit(134) }
++    }
++    #[cfg(not(target_os = "orbita"))]
+     core::intrinsics::abort_immediate();
+ }
+diff --git a/std/src/sys/process/mod.rs b/std/src/sys/process/mod.rs
+index 777aa04..4b4b545 100644
+--- a/std/src/sys/process/mod.rs
++++ b/std/src/sys/process/mod.rs
+@@ -11,6 +11,11 @@ cfg_select! {
+         mod uefi;
+         use uefi as imp;
+     }
++    target_os = "orbita" => {
++        #[allow(dead_code)] mod unsupported;
++        mod orbita;
++        use orbita as imp;
++    }
+     target_os = "motor" => {
+         mod motor;
+         use motor as imp;
+diff --git a/std/src/sys/process/orbita.rs b/std/src/sys/process/orbita.rs
+new file mode 100644
+index 0000000..d3e03fd
+--- /dev/null
++++ b/std/src/sys/process/orbita.rs
+@@ -0,0 +1,353 @@
++//! Synchronous process spawning over the PROCESS_SPAWN ABI.
++//!
++//! The child runs to completion inside `spawn`; `Process::wait` therefore
++//! returns the already-known exit status. Pipes, signals, working-directory
++//! changes and environment overrides are not part of this ABI version.
++use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
++pub use crate::ffi::OsString as EnvKey;
++use crate::ffi::{OsStr, OsString};
++use crate::num::NonZero;
++use crate::path::Path;
++use crate::process::StdioPipes;
++use crate::sys::unsupported;
++use crate::{fmt, io};
++
++pub use super::unsupported::{ChildPipe, ExitCode, Stdio, getpid, read_output};
++
++unsafe extern "C" {
++    fn orb_process_spawn(
++        path: *const u8,
++        path_len: usize,
++        arguments: *const u8,
++        arguments_len: usize,
++    ) -> i64;
++}
++
++fn status_error(code: i64) -> io::Error {
++    use io::ErrorKind::*;
++    match -code {
++        2 => NotFound,
++        4 => Unsupported,
++        5 | 6 => InvalidInput,
++        _ => Other,
++    }
++    .into()
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// Command
++////////////////////////////////////////////////////////////////////////////////
++
++pub struct Command {
++    program: OsString,
++    args: Vec<OsString>,
++    env: CommandEnv,
++
++    cwd: Option<OsString>,
++    stdin: Option<Stdio>,
++    stdout: Option<Stdio>,
++    stderr: Option<Stdio>,
++}
++
++impl Command {
++    pub fn new(program: &OsStr) -> Command {
++        Command {
++            program: program.to_owned(),
++            args: vec![program.to_owned()],
++            env: Default::default(),
++            cwd: None,
++            stdin: None,
++            stdout: None,
++            stderr: None,
++        }
++    }
++
++    pub fn arg(&mut self, arg: &OsStr) {
++        self.args.push(arg.to_owned());
++    }
++
++    pub fn env_mut(&mut self) -> &mut CommandEnv {
++        &mut self.env
++    }
++
++    pub fn cwd(&mut self, dir: &OsStr) {
++        self.cwd = Some(dir.to_owned());
++    }
++
++    pub fn stdin(&mut self, stdin: Stdio) {
++        self.stdin = Some(stdin);
++    }
++
++    pub fn stdout(&mut self, stdout: Stdio) {
++        self.stdout = Some(stdout);
++    }
++
++    pub fn stderr(&mut self, stderr: Stdio) {
++        self.stderr = Some(stderr);
++    }
++
++    pub fn get_program(&self) -> &OsStr {
++        &self.program
++    }
++
++    pub fn get_args(&self) -> CommandArgs<'_> {
++        let mut iter = self.args.iter();
++        iter.next();
++        CommandArgs { iter }
++    }
++
++    pub fn get_envs(&self) -> CommandEnvs<'_> {
++        self.env.iter()
++    }
++
++    pub fn get_env_clear(&self) -> bool {
++        self.env.does_clear()
++    }
++
++    pub fn get_resolved_envs(&self) -> CommandResolvedEnvs {
++        CommandResolvedEnvs::new(self.env.capture())
++    }
++
++    pub fn get_current_dir(&self) -> Option<&Path> {
++        self.cwd.as_ref().map(|cwd| Path::new(cwd))
++    }
++
++    /// Runs the child synchronously. Only inherited stdio, the current
++    /// directory and the inherited environment are supported.
++    pub fn spawn(
++        &mut self,
++        _default: Stdio,
++        _needs_stdin: bool,
++    ) -> io::Result<(Process, StdioPipes)> {
++        if self.cwd.is_some() || !self.env.is_unchanged() {
++            return Err(io::const_error!(
++                io::ErrorKind::Unsupported,
++                "cwd and environment overrides are not supported"
++            ));
++        }
++        for stream in [&self.stdin, &self.stdout, &self.stderr] {
++            if matches!(stream, Some(Stdio::MakePipe) | Some(Stdio::Null) | Some(Stdio::InheritFile(_))) {
++                return Err(io::const_error!(
++                    io::ErrorKind::Unsupported,
++                    "stdio redirection is not supported"
++                ));
++            }
++        }
++        let program = self.program.to_string_lossy();
++        let path = if program.starts_with('/') {
++            program.into_owned()
++        } else {
++            format!("/pkg/{program}.orbpkg")
++        };
++        let mut arguments = Vec::new();
++        for argument in &self.args {
++            arguments.extend_from_slice(argument.as_encoded_bytes());
++            arguments.push(0);
++        }
++        let code = unsafe {
++            orb_process_spawn(
++                path.as_ptr(),
++                path.len(),
++                arguments.as_ptr(),
++                arguments.len(),
++            )
++        };
++        if code < 0 {
++            return Err(status_error(code));
++        }
++        Ok((
++            Process { status: Some(ExitStatus(code as i32)) },
++            StdioPipes { stdin: None, stdout: None, stderr: None },
++        ))
++    }
++}
++
++pub fn output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
++    // The ABI captures the child's text; requested pipes are not needed.
++    command.stdin = None;
++    command.stdout = None;
++    command.stderr = None;
++    let (mut process, _) = command.spawn(Stdio::Inherit, false)?;
++    let status = process.wait()?;
++    Ok((status, child_output(0)?, child_output(1)?))
++}
++
++unsafe extern "C" {
++    fn orb_process_child_output(section: u64, buffer: *mut u8, capacity: u64) -> u64;
++}
++
++fn child_output(section: u64) -> io::Result<Vec<u8>> {
++    let length = unsafe { orb_process_child_output(section, core::ptr::null_mut(), 0) };
++    if length == u64::MAX || length == 0 {
++        return Ok(Vec::new());
++    }
++    let mut bytes = Vec::new();
++    bytes.resize(length as usize, 0);
++    let copied = unsafe { orb_process_child_output(section, bytes.as_mut_ptr(), length) };
++    if copied != length {
++        bytes.clear();
++    }
++    Ok(bytes)
++}
++
++impl fmt::Debug for Command {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        if f.alternate() {
++            let mut debug_command = f.debug_struct("Command");
++            debug_command.field("program", &self.program).field("args", &self.args);
++            if !self.env.is_unchanged() {
++                debug_command.field("env", &self.env);
++            }
++            if self.cwd.is_some() {
++                debug_command.field("cwd", &self.cwd);
++            }
++            if self.stdin.is_some() {
++                debug_command.field("stdin", &self.stdin);
++            }
++            if self.stdout.is_some() {
++                debug_command.field("stdout", &self.stdout);
++            }
++            if self.stderr.is_some() {
++                debug_command.field("stderr", &self.stderr);
++            }
++            debug_command.finish()
++        } else {
++            if let Some(ref cwd) = self.cwd {
++                write!(f, "cd {cwd:?} && ")?;
++            }
++            if self.env.does_clear() {
++                write!(f, "env -i ")?;
++            } else {
++                let mut any_removed = false;
++                for (key, value_opt) in self.get_envs() {
++                    if value_opt.is_none() {
++                        if !any_removed {
++                            write!(f, "env ")?;
++                            any_removed = true;
++                        }
++                        write!(f, "-u {} ", key.to_string_lossy())?;
++                    }
++                }
++            }
++            for (key, value_opt) in self.get_envs() {
++                if let Some(value) = value_opt {
++                    write!(f, "{}={value:?} ", key.to_string_lossy())?;
++                }
++            }
++            if self.program != self.args[0] {
++                write!(f, "[{:?}] ", self.program)?;
++            }
++            write!(f, "{:?}", self.args[0])?;
++            for arg in &self.args[1..] {
++                write!(f, " {:?}", arg)?;
++            }
++            Ok(())
++        }
++    }
++}
++
++pub struct CommandArgs<'a> {
++    iter: crate::slice::Iter<'a, OsString>,
++}
++
++impl<'a> Iterator for CommandArgs<'a> {
++    type Item = &'a OsStr;
++    fn next(&mut self) -> Option<&'a OsStr> {
++        self.iter.next().map(|os| &**os)
++    }
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        self.iter.size_hint()
++    }
++}
++
++impl<'a> ExactSizeIterator for CommandArgs<'a> {
++    fn len(&self) -> usize {
++        self.iter.len()
++    }
++    fn is_empty(&self) -> bool {
++        self.iter.is_empty()
++    }
++}
++
++impl<'a> fmt::Debug for CommandArgs<'a> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_list().entries(self.iter.clone()).finish()
++    }
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// Exit status and process
++////////////////////////////////////////////////////////////////////////////////
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitStatus(i32);
++
++impl ExitStatus {
++    pub fn exit_ok(&self) -> Result<(), ExitStatusError> {
++        if self.0 == 0 { Ok(()) } else { Err(ExitStatusError(self.0)) }
++    }
++
++    pub fn code(&self) -> Option<i32> {
++        Some(self.0)
++    }
++}
++
++impl Default for ExitStatus {
++    fn default() -> Self {
++        ExitStatus(0)
++    }
++}
++
++impl fmt::Display for ExitStatus {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "exit code: {}", self.0)
++    }
++}
++
++#[derive(PartialEq, Eq, Clone, Copy, Debug)]
++pub struct ExitStatusError(i32);
++
++impl fmt::Display for ExitStatusError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "exit code: {}", self.0)
++    }
++}
++
++impl Into<ExitStatus> for ExitStatusError {
++    fn into(self) -> ExitStatus {
++        ExitStatus(self.0)
++    }
++}
++
++impl ExitStatusError {
++    pub fn code(self) -> Option<NonZero<i32>> {
++        NonZero::new(self.0)
++    }
++}
++
++/// A child that already ran to completion inside `spawn`.
++pub struct Process {
++    status: Option<ExitStatus>,
++}
++
++impl Process {
++    /// The ABI has no process ids; this is always zero.
++    pub fn id(&self) -> u32 {
++        0
++    }
++
++    pub fn kill(&mut self) -> io::Result<()> {
++        Err(io::const_error!(
++            io::ErrorKind::Unsupported,
++            "a synchronous child cannot be signalled"
++        ))
++    }
++
++    pub fn wait(&mut self) -> io::Result<ExitStatus> {
++        Ok(self.status.take().unwrap_or_default())
++    }
++
++    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
++        Ok(self.status.take())
++    }
 +}
 diff --git a/std/src/sys/random/mod.rs b/std/src/sys/random/mod.rs
 index 23f6ce8..f58d4d0 100644
@@ -722,6 +1474,223 @@ index 0000000..3f144c8
 +}
 +pub fn is_ebadf(_: &io::Error) -> bool { false }
 +pub fn panic_output() -> Option<Stderr> { Some(Stdout) }
+diff --git a/std/src/sys/sync/condvar/mod.rs b/std/src/sys/sync/condvar/mod.rs
+index 615781e..2803a11 100644
+--- a/std/src/sys/sync/condvar/mod.rs
++++ b/std/src/sys/sync/condvar/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/futex/mod.rs b/std/src/sys/sync/futex/mod.rs
+index 0edb46c..8267e99 100644
+--- a/std/src/sys/sync/futex/mod.rs
++++ b/std/src/sys/sync/futex/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     any(
+         target_os = "linux",
+         target_os = "android",
+diff --git a/std/src/sys/sync/futex/orbita.rs b/std/src/sys/sync/futex/orbita.rs
+new file mode 100644
+index 0000000..b70134f
+--- /dev/null
++++ b/std/src/sys/sync/futex/orbita.rs
+@@ -0,0 +1,22 @@
++use crate::sync::atomic::{AtomicU32, Ordering};
++use crate::time::{Duration, Instant};
++
++pub type Futex = AtomicU32;
++pub type Primitive = u32;
++pub type SmallFutex = AtomicU32;
++pub type SmallPrimitive = u32;
++
++// Cooperative waiters remain runnable. Each turn rechecks the predicate.
++pub fn futex_wait(word: &Futex, expected: u32, timeout: Option<Duration>) -> bool {
++    let start = timeout.map(|_| Instant::now());
++    while word.load(Ordering::Relaxed) == expected {
++        if start.zip(timeout).is_some_and(|(start, limit)| start.elapsed() >= limit) {
++            return false;
++        }
++        crate::sys::thread::yield_now();
++    }
++    true
++}
++
++pub fn futex_wake(_: &Futex) -> bool { false }
++pub fn futex_wake_all(_: &Futex) {}
+diff --git a/std/src/sys/sync/mutex/mod.rs b/std/src/sys/sync/mutex/mod.rs
+index 895ab9c..972c158 100644
+--- a/std/src/sys/sync/mutex/mod.rs
++++ b/std/src/sys/sync/mutex/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/once/mod.rs b/std/src/sys/sync/once/mod.rs
+index eee7edf..1580143 100644
+--- a/std/src/sys/sync/once/mod.rs
++++ b/std/src/sys/sync/once/mod.rs
+@@ -10,6 +10,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/sync/rwlock/mod.rs b/std/src/sys/sync/rwlock/mod.rs
+index 9991f29..970e148 100644
+--- a/std/src/sys/sync/rwlock/mod.rs
++++ b/std/src/sys/sync/rwlock/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+diff --git a/std/src/sys/sync/thread_parking/mod.rs b/std/src/sys/sync/thread_parking/mod.rs
+index dffa0ad..c7373c9 100644
+--- a/std/src/sys/sync/thread_parking/mod.rs
++++ b/std/src/sys/sync/thread_parking/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "orbita",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+diff --git a/std/src/sys/thread/mod.rs b/std/src/sys/thread/mod.rs
+index dfbfc2b..a58f4cc 100644
+--- a/std/src/sys/thread/mod.rs
++++ b/std/src/sys/thread/mod.rs
+@@ -1,4 +1,8 @@
+ cfg_select! {
++    target_os = "orbita" => {
++        mod orbita;
++        pub use orbita::*;
++    }
+     target_os = "hermit" => {
+         mod hermit;
+         pub use hermit::{DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, sleep, yield_now};
+diff --git a/std/src/sys/thread/orbita.rs b/std/src/sys/thread/orbita.rs
+new file mode 100644
+index 0000000..695341f
+--- /dev/null
++++ b/std/src/sys/thread/orbita.rs
+@@ -0,0 +1,55 @@
++use crate::ffi::CStr;
++use crate::io;
++use crate::num::NonZeroUsize;
++use crate::thread::ThreadInit;
++use crate::time::{Duration, Instant};
++
++unsafe extern "C" {
++    fn orb_thrd_create_stack(id: *mut usize, start: extern "C" fn(*mut u8) -> i32,
++                             arg: *mut u8, size: usize) -> i32;
++    fn thrd_join(id: usize, result: *mut i32) -> i32;
++    fn thrd_detach(id: usize) -> i32;
++    fn thrd_current() -> usize;
++    fn thrd_yield();
++}
++
++pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
++pub struct Thread(usize);
++
++impl Thread {
++    pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Self> {
++        extern "C" fn start(arg: *mut u8) -> i32 {
++            let init = unsafe { Box::from_raw(arg.cast::<ThreadInit>()) };
++            init.init()();
++            0
++        }
++
++        let arg = Box::into_raw(init);
++        let mut id = 0;
++        if unsafe { orb_thrd_create_stack(&mut id, start, arg.cast(), stack) } != 0 {
++            drop(unsafe { Box::from_raw(arg) });
++            return Err(io::ErrorKind::OutOfMemory.into());
++        }
++        Ok(Self(id))
++    }
++
++    pub fn join(self) {
++        assert_eq!(unsafe { thrd_join(self.0, core::ptr::null_mut()) }, 0);
++        core::mem::forget(self);
++    }
++}
++
++impl Drop for Thread {
++    fn drop(&mut self) {
++        assert_eq!(unsafe { thrd_detach(self.0) }, 0);
++    }
++}
++
++pub fn available_parallelism() -> io::Result<NonZeroUsize> { Ok(NonZeroUsize::MIN) }
++pub fn current_os_id() -> Option<u64> { Some(unsafe { thrd_current() } as u64) }
++pub fn yield_now() { unsafe { thrd_yield() } }
++pub fn set_name(_: &CStr) {}
++pub fn sleep(duration: Duration) {
++    let start = Instant::now();
++    while start.elapsed() < duration { yield_now(); }
++}
+diff --git a/std/src/sys/thread_local/key/orbita.rs b/std/src/sys/thread_local/key/orbita.rs
+new file mode 100644
+index 0000000..a2f6216
+--- /dev/null
++++ b/std/src/sys/thread_local/key/orbita.rs
+@@ -0,0 +1,18 @@
++pub type Key = u32;
++unsafe extern "C" {
++    fn tss_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut u8)>) -> i32;
++    fn tss_get(key: Key) -> *mut u8;
++    fn tss_set(key: Key, value: *mut u8) -> i32;
++    fn tss_delete(key: Key);
++}
++
++pub fn create(dtor: Option<unsafe extern "C" fn(*mut u8)>) -> Key {
++    let mut key = 0;
++    if unsafe { tss_create(&mut key, dtor) } != 0 { rtabort!("out of TLS keys"); }
++    key
++}
++pub unsafe fn get(key: Key) -> *mut u8 { unsafe { tss_get(key) } }
++pub unsafe fn set(key: Key, value: *mut u8) {
++    if unsafe { tss_set(key, value) } != 0 { rtabort!("invalid TLS key"); }
++}
++pub unsafe fn destroy(key: Key) { unsafe { tss_delete(key) } }
+diff --git a/std/src/sys/thread_local/mod.rs b/std/src/sys/thread_local/mod.rs
+index 1c137e5..e9269ca 100644
+--- a/std/src/sys/thread_local/mod.rs
++++ b/std/src/sys/thread_local/mod.rs
+@@ -164,6 +164,13 @@ pub(crate) mod guard {
+ /// with a pointer which we can get and set to store our data.
+ pub(crate) mod key {
+     cfg_select! {
++        target_os = "orbita" => {
++            mod racy;
++            mod orbita;
++            pub(super) use racy::LazyKey;
++            pub(super) use orbita::{Key, get, set};
++            use orbita::{create, destroy};
++        }
+         any(
+             all(not(target_vendor = "apple"), not(target_family = "wasm"), target_family = "unix"),
+             all(not(target_thread_local), target_vendor = "apple"),
 diff --git a/std/src/sys/time/mod.rs b/std/src/sys/time/mod.rs
 index 6ac5807..0b685e9 100644
 --- a/std/src/sys/time/mod.rs
@@ -784,224 +1753,3 @@ index 0000000..b38e73a
 +        Some(SystemTime(self.0.checked_sub(*other)?))
 +    }
 +}
-diff --git a/std/src/sys/thread/mod.rs b/std/src/sys/thread/mod.rs
---- a/std/src/sys/thread/mod.rs
-+++ b/std/src/sys/thread/mod.rs
-@@ -1,4 +1,8 @@
- cfg_select! {
-+    target_os = "orbita" => {
-+        mod orbita;
-+        pub use orbita::*;
-+    }
-     target_os = "hermit" => {
-         mod hermit;
-         pub use hermit::{DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, sleep, yield_now};
-diff --git a/std/src/sys/thread/orbita.rs b/std/src/sys/thread/orbita.rs
-new file mode 100644
---- /dev/null
-+++ b/std/src/sys/thread/orbita.rs
-@@ -0,0 +1,55 @@
-+use crate::ffi::CStr;
-+use crate::io;
-+use crate::num::NonZeroUsize;
-+use crate::thread::ThreadInit;
-+use crate::time::{Duration, Instant};
-+
-+unsafe extern "C" {
-+    fn orb_thrd_create_stack(id: *mut usize, start: extern "C" fn(*mut u8) -> i32,
-+                             arg: *mut u8, size: usize) -> i32;
-+    fn thrd_join(id: usize, result: *mut i32) -> i32;
-+    fn thrd_detach(id: usize) -> i32;
-+    fn thrd_current() -> usize;
-+    fn thrd_yield();
-+}
-+
-+pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
-+pub struct Thread(usize);
-+
-+impl Thread {
-+    pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Self> {
-+        extern "C" fn start(arg: *mut u8) -> i32 {
-+            let init = unsafe { Box::from_raw(arg.cast::<ThreadInit>()) };
-+            init.init()();
-+            0
-+        }
-+
-+        let arg = Box::into_raw(init);
-+        let mut id = 0;
-+        if unsafe { orb_thrd_create_stack(&mut id, start, arg.cast(), stack) } != 0 {
-+            drop(unsafe { Box::from_raw(arg) });
-+            return Err(io::ErrorKind::OutOfMemory.into());
-+        }
-+        Ok(Self(id))
-+    }
-+
-+    pub fn join(self) {
-+        assert_eq!(unsafe { thrd_join(self.0, core::ptr::null_mut()) }, 0);
-+        core::mem::forget(self);
-+    }
-+}
-+
-+impl Drop for Thread {
-+    fn drop(&mut self) {
-+        assert_eq!(unsafe { thrd_detach(self.0) }, 0);
-+    }
-+}
-+
-+pub fn available_parallelism() -> io::Result<NonZeroUsize> { Ok(NonZeroUsize::MIN) }
-+pub fn current_os_id() -> Option<u64> { Some(unsafe { thrd_current() } as u64) }
-+pub fn yield_now() { unsafe { thrd_yield() } }
-+pub fn set_name(_: &CStr) {}
-+pub fn sleep(duration: Duration) {
-+    let start = Instant::now();
-+    while start.elapsed() < duration { yield_now(); }
-+}
-diff --git a/std/src/sys/thread_local/mod.rs b/std/src/sys/thread_local/mod.rs
---- a/std/src/sys/thread_local/mod.rs
-+++ b/std/src/sys/thread_local/mod.rs
-@@ -164,6 +164,13 @@
- /// with a pointer which we can get and set to store our data.
- pub(crate) mod key {
-     cfg_select! {
-+        target_os = "orbita" => {
-+            mod racy;
-+            mod orbita;
-+            pub(super) use racy::LazyKey;
-+            pub(super) use orbita::{Key, get, set};
-+            use orbita::{create, destroy};
-+        }
-         any(
-             all(not(target_vendor = "apple"), not(target_family = "wasm"), target_family = "unix"),
-             all(not(target_thread_local), target_vendor = "apple"),
-diff --git a/std/src/sys/thread_local/key/orbita.rs b/std/src/sys/thread_local/key/orbita.rs
-new file mode 100644
---- /dev/null
-+++ b/std/src/sys/thread_local/key/orbita.rs
-@@ -0,0 +1,18 @@
-+pub type Key = u32;
-+unsafe extern "C" {
-+    fn tss_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut u8)>) -> i32;
-+    fn tss_get(key: Key) -> *mut u8;
-+    fn tss_set(key: Key, value: *mut u8) -> i32;
-+    fn tss_delete(key: Key);
-+}
-+
-+pub fn create(dtor: Option<unsafe extern "C" fn(*mut u8)>) -> Key {
-+    let mut key = 0;
-+    if unsafe { tss_create(&mut key, dtor) } != 0 { rtabort!("out of TLS keys"); }
-+    key
-+}
-+pub unsafe fn get(key: Key) -> *mut u8 { unsafe { tss_get(key) } }
-+pub unsafe fn set(key: Key, value: *mut u8) {
-+    if unsafe { tss_set(key, value) } != 0 { rtabort!("invalid TLS key"); }
-+}
-+pub unsafe fn destroy(key: Key) { unsafe { tss_delete(key) } }
-diff --git a/std/src/sys/sync/once/mod.rs b/std/src/sys/sync/once/mod.rs
---- a/std/src/sys/sync/once/mod.rs
-+++ b/std/src/sys/sync/once/mod.rs
-@@ -10,6 +10,7 @@
- cfg_select! {
-     any(
-         all(target_os = "windows", not(target_vendor = "win7")),
-+        target_os = "orbita",
-         target_os = "linux",
-         target_os = "android",
-         all(target_family = "wasm", target_feature = "atomics"),
-diff --git a/std/src/sys/sync/rwlock/mod.rs b/std/src/sys/sync/rwlock/mod.rs
---- a/std/src/sys/sync/rwlock/mod.rs
-+++ b/std/src/sys/sync/rwlock/mod.rs
-@@ -1,6 +1,7 @@
- cfg_select! {
-     any(
-         all(target_os = "windows", not(target_vendor = "win7")),
-+        target_os = "orbita",
-         target_os = "linux",
-         target_os = "android",
-         target_os = "freebsd",
-diff --git a/std/src/sys/sync/mutex/mod.rs b/std/src/sys/sync/mutex/mod.rs
---- a/std/src/sys/sync/mutex/mod.rs
-+++ b/std/src/sys/sync/mutex/mod.rs
-@@ -1,6 +1,7 @@
- cfg_select! {
-     any(
-         all(target_os = "windows", not(target_vendor = "win7")),
-+        target_os = "orbita",
-         target_os = "linux",
-         target_os = "android",
-         target_os = "freebsd",
-diff --git a/std/src/sys/sync/condvar/mod.rs b/std/src/sys/sync/condvar/mod.rs
---- a/std/src/sys/sync/condvar/mod.rs
-+++ b/std/src/sys/sync/condvar/mod.rs
-@@ -1,6 +1,7 @@
- cfg_select! {
-     any(
-         all(target_os = "windows", not(target_vendor = "win7")),
-+        target_os = "orbita",
-         target_os = "linux",
-         target_os = "android",
-         target_os = "freebsd",
-diff --git a/std/src/sys/sync/thread_parking/mod.rs b/std/src/sys/sync/thread_parking/mod.rs
---- a/std/src/sys/sync/thread_parking/mod.rs
-+++ b/std/src/sys/sync/thread_parking/mod.rs
-@@ -1,6 +1,7 @@
- cfg_select! {
-     any(
-         all(target_os = "windows", not(target_vendor = "win7")),
-+        target_os = "orbita",
-         target_os = "linux",
-         target_os = "android",
-         all(target_family = "wasm", target_feature = "atomics"),
-diff --git a/std/src/sys/sync/futex/mod.rs b/std/src/sys/sync/futex/mod.rs
---- a/std/src/sys/sync/futex/mod.rs
-+++ b/std/src/sys/sync/futex/mod.rs
-@@ -1,4 +1,8 @@
- cfg_select! {
-+    target_os = "orbita" => {
-+        mod orbita;
-+        pub use orbita::*;
-+    }
-     any(
-         target_os = "linux",
-         target_os = "android",
-diff --git a/std/src/sys/sync/futex/orbita.rs b/std/src/sys/sync/futex/orbita.rs
-new file mode 100644
---- /dev/null
-+++ b/std/src/sys/sync/futex/orbita.rs
-@@ -0,0 +1,22 @@
-+use crate::sync::atomic::{AtomicU32, Ordering};
-+use crate::time::{Duration, Instant};
-+
-+pub type Futex = AtomicU32;
-+pub type Primitive = u32;
-+pub type SmallFutex = AtomicU32;
-+pub type SmallPrimitive = u32;
-+
-+// Cooperative waiters remain runnable. Each turn rechecks the predicate.
-+pub fn futex_wait(word: &Futex, expected: u32, timeout: Option<Duration>) -> bool {
-+    let start = timeout.map(|_| Instant::now());
-+    while word.load(Ordering::Relaxed) == expected {
-+        if start.zip(timeout).is_some_and(|(start, limit)| start.elapsed() >= limit) {
-+            return false;
-+        }
-+        crate::sys::thread::yield_now();
-+    }
-+    true
-+}
-+
-+pub fn futex_wake(_: &Futex) -> bool { false }
-+pub fn futex_wake_all(_: &Futex) {}
-diff --git a/std/src/sys/pal/unsupported/common.rs b/std/src/sys/pal/unsupported/common.rs
---- a/std/src/sys/pal/unsupported/common.rs
-+++ b/std/src/sys/pal/unsupported/common.rs
-@@ -17,5 +17,11 @@
- }
- 
- pub fn abort_internal() -> ! {
-+    #[cfg(target_os = "orbita")]
-+    {
-+        unsafe extern "C" { fn orb_std_exit(code: i32) -> !; }
-+        unsafe { orb_std_exit(134) }
-+    }
-+    #[cfg(not(target_os = "orbita"))]
-     core::intrinsics::abort_immediate();
- }

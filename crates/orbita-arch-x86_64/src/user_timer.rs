@@ -70,6 +70,46 @@ pub fn stop() {
     RESUME.store(0, Ordering::Relaxed);
 }
 
+/// Timer registration saved across a nested child execution.
+pub struct Registration {
+    pub begin: u64,
+    pub end: u64,
+    pub handler: u64,
+}
+
+/// Stop delivery and return the parent's registration for [`resume`].
+/// A nested child must not receive the parent's handler addresses.
+pub fn suspend() -> Option<Registration> {
+    let end = END.swap(0, Ordering::AcqRel);
+    let base = LAPIC.load(Ordering::Relaxed);
+    if end != 0 && base != 0 {
+        write_register(base, 0x320, (1 << 16) | VECTOR.load(Ordering::Relaxed) as u32);
+        write_register(base, 0x380, 0);
+    }
+    RESUME.store(0, Ordering::Relaxed);
+    if end == 0 {
+        return None;
+    }
+    Some(Registration {
+        begin: BEGIN.load(Ordering::Relaxed),
+        end,
+        handler: HANDLER.load(Ordering::Relaxed),
+    })
+}
+
+/// Re-arm a registration returned by [`suspend`] after the child returned.
+pub fn resume(registration: Registration) {
+    let base = LAPIC.load(Ordering::Relaxed);
+    if base == 0 {
+        return;
+    }
+    BEGIN.store(registration.begin, Ordering::Relaxed);
+    HANDLER.store(registration.handler, Ordering::Relaxed);
+    END.store(registration.end, Ordering::Release);
+    write_register(base, 0x320, (1 << 17) | VECTOR.load(Ordering::Relaxed) as u32);
+    write_register(base, 0x380, 1_000_000);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -459,6 +459,25 @@ Unicode, выбор локали и остальные функции POSIX не
   `atanh`, `expm1`, `log1p`, `cbrt` и float-варианты, чтобы Rust-методы
   не упирались в неопределённые символы.
 
+## 2026-12-12 — запуск процессов из приложения: аудит
+
+- `std::process::Command` остаётся Unsupported. Аудит показал, что
+  вложенное ring-3 исполнение упирается не в одну функцию, а в три
+  архитектурных ограничения:
+  1. состояние возврата из ring 3 хранится в статиках
+     (`orbita_ring3_saved_krsp`, сохранённые GPR/XMM, `orbita_syscall_user_rsp`),
+     поэтому дочерний запуск затирает контекст родителя;
+  2. syscall-шлюз всегда переключается на единственный 16 КиБ стек ядра,
+     поэтому syscall ребёнка затирает кадры родителя;
+  3. регион приложения один, и загрузка дочернего ELF затирает код/данные
+     родителя.
+- План реализации: per-depth сохранение контекста в asm, переменный
+  указатель стека ядра со стеком ребёнка, снимок/восстановление app-региона
+  и ABI-глобалов, новая операция `PROCESS_SPAWN` с argv, затем std PAL и
+  гостевая проба. Это отдельный крупный этап; `PROCESS_START` (argv/env)
+  уже работает.
+
+
 ## 2026-12-12 — TCP-клиент Rust std в QEMU
 
 - Rust std PAL получил `TcpStream` поверх ABI сокетов: connect по
@@ -477,6 +496,39 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo` с QEMU user networking и echo-сервером на хосте:
   `TcpStream connect, write, read and shutdown passed`,
   `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — TcpListener и захват вывода ребёнка
+
+- ABI: `SOCKET_LISTEN` (50), `SOCKET_ACCEPT` (51) и `SOCKET_PEER` (52)
+  поверх существующих listener/accept-очередей стека;
+  `PROCESS_CHILD_OUTPUT` (49) отдаёт захваченный текст последнего
+  дочернего процесса.
+- `orbita-net`: `tcp_listen_at` проверяет адрес интерфейса (нулевой адрес
+  выбирает Ethernet), `tcp_peer` возвращает адрес и порт. Два новых
+  host-теста: loopback handshake/обмен и отказ для чужого адреса.
+- Rust std PAL: реальный `TcpListener` (bind/accept/socket_addr, peer
+  через ABI) и `Command::output()` с захватом stdout; stderr пока
+  сливается с stdout.
+- Гостевой `std-demo` в QEMU: `TcpListener bind, accept and loopback
+  exchange passed`, `TcpStream connect, write, read and shutdown passed`,
+  `PROCESS_SPAWN child exit code and parent restore passed`,
+  `autorun3 std-demo exit=0 ring3`.
+
+## 2026-12-12 — UDP в Rust std
+
+- `orbita-net`: UDP-эндпоинты (`udp_bind`, `udp_send_to`, `udp_recv`,
+  `udp_close`) с доставкой по адресу/порту, loopback-путём и ARP-очередью
+  для внешних адресов. Новый host-тест проверяет loopback-датаграммы,
+  источник, дубли портов, чужой адрес и закрытие.
+- ABI: `SOCKET_UDP_BIND` (53), `SOCKET_UDP_SEND` (54), `SOCKET_UDP_RECV`
+  (55), `SOCKET_UDP_CLOSE` (56); C SDK-адаптеры и документация.
+- Rust std PAL: настоящий `UdpSocket` (bind, send_to, recv_from, connect,
+  send, local_addr/peer_addr); опции, multicast и таймауты Unsupported.
+- Гостевой `std-demo`: `UdpSocket bind, send_to, recv_from and connect
+  passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
+  (67 тестов) и полный workspace-набор зелёные.
+
+
 
 ## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
 

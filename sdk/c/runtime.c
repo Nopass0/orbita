@@ -271,6 +271,62 @@ int64_t orb_socket_state(uint64_t token) {
     return (int64_t)orb_call(24, token, 0, 0, 0);
 }
 
+int64_t orb_socket_listen(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(50, address, port, 0, 0);
+}
+
+int64_t orb_socket_accept(uint64_t listener) {
+    return (int64_t)orb_call(51, listener, 0, 0, 0);
+}
+
+/* Writes six bytes: IPv4 address then big-endian port. */
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
+    if (address == NULL || capacity < 6) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(52, token, (uintptr_t)address, capacity, 0);
+}
+
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(53, address, port, 0, 0);
+}
+
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    if ((data == NULL && length != 0) || destination == NULL || length > 1472)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(54, token, (uintptr_t)data, length, (uintptr_t)destination);
+}
+
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(55, token, (uintptr_t)data, length, (uintptr_t)source);
+}
+
+int64_t orb_socket_udp_close(uint64_t token) {
+    return (int64_t)orb_call(56, token, 0, 0, 0);
+}
+
+/* Packed argv/environment for the current process; see PROCESS_START. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(47, section, (uintptr_t)buffer, capacity, 0);
+}
+
+/* Run a child package synchronously and return its exit code or a negative
+ * status. arguments is packed NUL-terminated argv with argv[0] first. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len) {
+    if (path == NULL || path_len == 0 || path_len > 4096
+        || (arguments == NULL && arguments_len != 0)) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(48, (uintptr_t)path, path_len,
+                             (uintptr_t)arguments, arguments_len);
+}
+
+/* Captured output of the most recent child; see PROCESS_CHILD_OUTPUT. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity) {
+    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    return orb_call(49, section, (uintptr_t)buffer, capacity, 0);
+}
+
 
 int orb_fd_write_available(void) {
     return orb_call(ORB_FD_WRITE_CAPS, 0, 0, 0, 0) == ORB_FD_WRITE_V1;

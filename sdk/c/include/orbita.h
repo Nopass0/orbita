@@ -135,6 +135,41 @@ int64_t orb_socket_send(uint64_t token, const void *data, size_t length);
 int64_t orb_socket_recv(uint64_t token, void *data, size_t length);
 int64_t orb_socket_close(uint64_t token);
 int64_t orb_socket_state(uint64_t token);
+/* Listener/client helpers: address is IPv4 in host order, zero means the
+ * first Ethernet address. listen returns an id or a negative status; accept
+ * returns a socket id, zero when none is pending, or a negative status.
+ * peer writes 6 bytes (IPv4 then big-endian port) and returns 6. */
+int64_t orb_socket_listen(uint32_t address, uint16_t port);
+int64_t orb_socket_accept(uint64_t listener);
+int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity);
+/* UDP: bind returns an id or negative status; send takes a 6-byte destination
+ * and returns the sent length; recv returns the length, UINT64_MAX when
+ * nothing is queued, and optionally writes the 6-byte source; close frees it. */
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination);
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
+int64_t orb_socket_udp_close(uint64_t token);
+
+/* Packed process startup data. section 0 is argv, 1 is the environment;
+ * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity
+ * it returns the byte length. Otherwise it copies into capacity bytes and
+ * returns the length, or UINT64_MAX when the buffer is too small or the
+ * kernel has no startup data. */
+uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
+
+/* Run a child package synchronously. path/path_len name an entry in the guest
+ * volume; arguments is packed NUL-terminated argv (argv[0] first) or NULL.
+ * Returns the child exit code (>= 0) or a negative orb_fs_status. The parent
+ * keeps its files, heap and arguments across the call. */
+int64_t orb_process_spawn(const void *path, size_t path_len,
+                          const void *arguments, size_t arguments_len);
+
+/* Captured output of the most recent spawned child. section 0 is stdout,
+ * 1 is stderr (empty while both share the same channel). With a null buffer
+ * and zero capacity it returns the byte length; otherwise it copies into
+ * capacity bytes and returns the length, or UINT64_MAX. */
+uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity);
 
 #ifdef __cplusplus
 }

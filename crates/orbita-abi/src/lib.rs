@@ -246,6 +246,16 @@ pub mod nr {
     pub const THREAD_RESUME_PC: u64 = 46;
     /// Query or copy packed argv (section 0) or environment (section 1).
     pub const PROCESS_START: u64 = 47;
+    /// Run a child package synchronously: `a1`/`a2` = package path in the
+    /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, `argv[0]` first;
+    /// zero/zero means no arguments). The parent is suspended and resumed
+    /// afterwards. Returns the child exit code, or a negated status.
+    pub const PROCESS_SPAWN: u64 = 48;
+    /// Query or copy the most recent child's captured output: `a1` = section
+    /// (0 stdout, 1 stderr), `a2`/`a3` = buffer ptr/cap (zero/zero probes the
+    /// length). Returns the byte length or `u64::MAX`. Orbita routes stderr to
+    /// the same text channel as stdout, so section 1 is currently empty.
+    pub const PROCESS_CHILD_OUTPUT: u64 = 49;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
     /// Network interface summary: `a1` = buf, `a2` = cap.
@@ -265,6 +275,27 @@ pub mod nr {
     pub const SOCKET_CLOSE: u64 = 23;
     /// Socket state: `a1` = id. `ret` = 1 when ESTABLISHED/CLOSE-WAIT.
     pub const SOCKET_STATE: u64 = 24;
+    /// TCP listen: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = listener id or negative.
+    pub const SOCKET_LISTEN: u64 = 50;
+    /// Accept on listener `a1` (`a2`/`a3`/`a4` zero). `ret` = socket id, zero
+    /// when nothing is pending yet, or a negative status.
+    pub const SOCKET_ACCEPT: u64 = 51;
+    /// Peer of socket `a1` into `a2` (6 bytes: IPv4 then big-endian port),
+    /// `a3` >= 6, `a4` zero. `ret` = 6 or a negative status.
+    pub const SOCKET_PEER: u64 = 52;
+    /// UDP bind: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = endpoint id or negative.
+    pub const SOCKET_UDP_BIND: u64 = 53;
+    /// UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472), `a4` = ptr to
+    /// 6 bytes of destination (IPv4 then big-endian port). `ret` = sent length.
+    pub const SOCKET_UDP_SEND: u64 = 54;
+    /// UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap, `a4` = optional ptr
+    /// for the 6-byte source. `ret` = datagram length (0 is valid), `u64::MAX`
+    /// when nothing is queued, or a negative status.
+    pub const SOCKET_UDP_RECV: u64 = 55;
+    /// Release a UDP endpoint: `a1` = id, other arguments zero.
+    pub const SOCKET_UDP_CLOSE: u64 = 56;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

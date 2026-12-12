@@ -36,6 +36,38 @@ impl Startup {
         }
         Ok(Self { arguments, environment })
     }
+
+    /// Builds startup data, inheriting an already packed environment.
+    ///
+    /// The environment is a NUL-terminated sequence of `NAME=value` entries
+    /// (the PROCESS_START section format); an empty slice means no variables.
+    pub fn with_packed_environment<'a>(
+        name: &str,
+        args: impl IntoIterator<Item = &'a str>,
+        environment: &[u8],
+    ) -> Result<Self, &'static str> {
+        let mut startup = Self::new(name, args, [])?;
+        if environment.is_empty() {
+            return Ok(startup);
+        }
+        if environment.last() != Some(&0) {
+            return Err("unterminated environment");
+        }
+        for entry in environment.split(|byte| *byte == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            match entry.iter().position(|byte| *byte == b'=') {
+                Some(0) | None => return Err("invalid environment entry"),
+                Some(_) => {}
+            }
+            if core::str::from_utf8(entry).is_err() {
+                return Err("non-UTF-8 environment entry");
+            }
+        }
+        startup.environment = environment.to_vec();
+        Ok(startup)
+    }
 }
 
 #[cfg(test)]
@@ -53,5 +85,15 @@ mod tests {
         assert!(Startup::new("app", [], [("", "x")]).is_err());
         assert!(Startup::new("app", [], [("a=b", "x")]).is_err());
         assert!(Startup::new(&"x".repeat(32768), [], []).is_err());
+    }
+    #[test]
+    fn packed_environment_is_inherited_and_validated() {
+        let inherited = Startup::with_packed_environment("child", ["a"], b"PWD=/\0X=y\0").unwrap();
+        assert_eq!(inherited.arguments, b"child\0a\0");
+        assert_eq!(inherited.environment, b"PWD=/\0X=y\0");
+        assert!(Startup::with_packed_environment("child", [], b"").unwrap().environment.is_empty());
+        assert!(Startup::with_packed_environment("child", [], b"PWD=/").is_err());
+        assert!(Startup::with_packed_environment("child", [], b"=bad\0").is_err());
+        assert!(Startup::with_packed_environment("child", [], b"name\0").is_err());
     }
 }
