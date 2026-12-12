@@ -117,7 +117,10 @@ r/w/x-биты вдоль пути для open/read/write/execute, создан�
 ссылки хранятся как спец-inode и разрешаются при пути; `unlink`/`rmdir`
 не следуют за висячей ссылкой. Компоненты цели symlink проходят
 повторную проверку прав: абсолютная цель — от корня, относительная — от
-каталога ссылки, вложенные ссылки рекурсивны. Это не Linux-таблица
+каталога ссылки, вложенные ссылки рекурсивны. Access-ACL
+(`<sys/acl.h>`, `acl_get_file`/`acl_set_file`) хранится в inode и при
+наличии заменяет mode-биты для owner, named user, group class с mask и
+other; изменение ACL разрешено owner/root. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)

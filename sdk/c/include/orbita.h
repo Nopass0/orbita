@@ -219,6 +219,8 @@ int64_t orb_socket6_peek_id(uint64_t id, void *data, size_t length,
 int64_t orb_socket6_udp_poll_id(uint64_t id);
 int64_t orb_socket6_udp_close_id(uint64_t id);
 int64_t orb_socket6_poll(int fd);
+int64_t orb_acl_get(const char *path, void *buffer, size_t capacity);
+int64_t orb_acl_set(const char *path, const void *entries, size_t count);
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
 int64_t orb_socket6_write(int fd, const void *buffer, size_t count);
 int orb_socket6_close(int fd);

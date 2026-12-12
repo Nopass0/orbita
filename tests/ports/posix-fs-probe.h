@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/acl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -727,6 +728,75 @@ static int posix_fs_probe(void) {
     unlink("/home/perm-link-rel");
     unlink("/home/perm-link-dir");
     unlink("/home/perm-link-home");
+
+    unlink("/home/acl-file");
+    descriptor = open("/home/acl-file", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 133;
+    acl_t acl = acl_init(5);
+    acl_entry_t entry;
+    if (acl == NULL) return 133;
+    if (acl_create_entry(&acl, &entry) != 0
+        || acl_set_tag_type(entry, ACL_USER_OBJ) != 0) return 134;
+    acl_permset_t permset;
+    if (acl_get_permset(entry, &permset) != 0
+        || acl_add_perm(permset, ACL_READ) != 0
+        || acl_add_perm(permset, ACL_WRITE) != 0) return 134;
+    if (acl_create_entry(&acl, &entry) != 0
+        || acl_set_tag_type(entry, ACL_USER) != 0) return 134;
+    const uint32_t named_uid = 1234;
+    if (acl_set_qualifier(entry, &named_uid) != 0
+        || acl_get_permset(entry, &permset) != 0
+        || acl_add_perm(permset, ACL_READ) != 0) return 134;
+    if (acl_create_entry(&acl, &entry) != 0
+        || acl_set_tag_type(entry, ACL_GROUP_OBJ) != 0) return 134;
+    if (acl_create_entry(&acl, &entry) != 0
+        || acl_set_tag_type(entry, ACL_MASK) != 0
+        || acl_get_permset(entry, &permset) != 0
+        || acl_add_perm(permset, ACL_READ) != 0) return 134;
+    if (acl_create_entry(&acl, &entry) != 0
+        || acl_set_tag_type(entry, ACL_OTHER) != 0) return 134;
+    if (acl_set_file("/home/acl-file", ACL_TYPE_ACCESS, acl) != 0)
+        return 135;
+    acl_free(acl);
+    acl = acl_get_file("/home/acl-file", ACL_TYPE_ACCESS);
+    if (acl == NULL) return 135;
+    int acl_entries = 0;
+    while (acl_get_entry(acl, acl_entries == 0 ? ACL_FIRST_ENTRY
+                                               : ACL_NEXT_ENTRY, &entry) == 1)
+        ++acl_entries;
+    if (acl_entries != 5) return 135;
+    acl_free(acl);
+
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 136;
+    descriptor = open("/home/acl-file", O_RDONLY);
+    if (descriptor <= 0) return 137;
+    close(descriptor);
+    errno = 0;
+    if (open("/home/acl-file", O_WRONLY) != -1 || errno != EACCES)
+        return 137;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 138;
+    acl_t empty = acl_init(3);
+    if (empty == NULL) return 139;
+    acl_entry_t base_entry;
+    acl_permset_t base_perms;
+    if (acl_create_entry(&empty, &base_entry) != 0
+        || acl_set_tag_type(base_entry, ACL_USER_OBJ) != 0
+        || acl_get_permset(base_entry, &base_perms) != 0
+        || acl_add_perm(base_perms, ACL_READ) != 0
+        || acl_add_perm(base_perms, ACL_WRITE) != 0) return 139;
+    if (acl_create_entry(&empty, &base_entry) != 0
+        || acl_set_tag_type(base_entry, ACL_GROUP_OBJ) != 0) return 139;
+    if (acl_create_entry(&empty, &base_entry) != 0
+        || acl_set_tag_type(base_entry, ACL_OTHER) != 0) return 139;
+    if (acl_set_file("/home/acl-file", ACL_TYPE_ACCESS, empty) != 0)
+        return 139;
+    acl_free(empty);
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 140;
+    errno = 0;
+    if (open("/home/acl-file", O_RDONLY) != -1 || errno != EACCES)
+        return 140;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 140;
+    unlink("/home/acl-file");
     return 0;
 }
 #endif

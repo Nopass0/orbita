@@ -28,6 +28,28 @@ pub enum InodeKind {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct InodePermissions(pub u16);
 
+/// POSIX ACL tag values used by [`AclEntry`].
+pub const ACL_USER_OBJ: u16 = 0x01;
+pub const ACL_USER: u16 = 0x02;
+pub const ACL_GROUP_OBJ: u16 = 0x04;
+pub const ACL_GROUP: u16 = 0x08;
+pub const ACL_MASK: u16 = 0x10;
+pub const ACL_OTHER: u16 = 0x20;
+
+/// One access-ACL entry. `id` is meaningful only for `ACL_USER`/`ACL_GROUP`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct AclEntry {
+    pub tag: u16,
+    pub id: u32,
+    pub permissions: u8,
+}
+
+impl AclEntry {
+    pub const fn new(tag: u16, id: u32, permissions: u8) -> Self {
+        Self { tag, id, permissions: permissions & 7 }
+    }
+}
+
 /// File mode metadata.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct FileMode(pub u32);

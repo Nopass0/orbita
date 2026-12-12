@@ -1,6 +1,7 @@
 #include "orbita.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #if !defined(__x86_64__) || !defined(__ELF__)
 #error "Orbita C SDK requires an x86-64 ELF toolchain"
@@ -856,4 +857,18 @@ int64_t orb_std_fd_create(const void *path, size_t len) {
 
 int64_t orb_std_fd_write(uint64_t token, const void *data, size_t len) {
     return orb_fd_write(token, data, len);
+}
+
+int64_t orb_acl_get(const char *path, void *buffer, size_t capacity) {
+    if (path == NULL || (buffer == NULL && capacity != 0))
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(112, (uintptr_t)path, strlen(path),
+                             (uintptr_t)buffer, capacity);
+}
+
+int64_t orb_acl_set(const char *path, const void *entries, size_t count) {
+    if (path == NULL || (entries == NULL && count != 0) || count > 64)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(113, (uintptr_t)path, strlen(path),
+                             (uintptr_t)entries, count);
 }

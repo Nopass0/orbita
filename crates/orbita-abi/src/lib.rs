@@ -465,6 +465,14 @@ pub mod nr {
     pub const SOCKET6_RECV: u64 = 110;
     /// IPv6 UDP peek with the same arguments as [`SOCKET6_RECV`].
     pub const SOCKET6_PEEK: u64 = 111;
+    /// Read an access ACL: `a1`/`a2` = path ptr/len, `a3` = 8-byte entry
+    /// buffer, `a4` = buffer capacity. Entries are `{tag u16, perms u8,
+    /// pad u8, id u32}` little-endian. With `a3 == 0`/`a4 == 0` it returns
+    /// the entry count (0 when no ACL is stored).
+    pub const ACL_GET: u64 = 112;
+    /// Replace an access ACL: `a1`/`a2` = path ptr/len, `a3` = entries,
+    /// `a4` = count. A zero count removes the extended ACL.
+    pub const ACL_SET: u64 = 113;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

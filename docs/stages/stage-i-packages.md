@@ -1217,7 +1217,28 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - ✅ Rust std QEMU TCG (root): `std-demo exit=0`, `std-libraries exit=0`,
   `std-exit exit=37`.
-- 🔄 Остаётся: ACL, capabilities, полная POSIX saved-id/real-id модель.
+- 🔄 Остаётся: capabilities, полная POSIX saved-id/real-id модель.
+
+## 2026-12-13 — POSIX access ACL
+
+- `orbita-fs`: `AclEntry` и теги USER_OBJ/USER/GROUP_OBJ/GROUP/MASK/
+  OTHER; `MemoryNode` хранит `Option<Vec<AclEntry>>`. `acl_path`/
+  `set_acl_path`/`clear_acl_path`; `require_access` при наличии ACL
+  выбирает owner, named user, group class с mask или other вместо
+  mode-битов.
+- ABI: `ACL_GET` (112) — запрос числа и упакованных 8-байтовых записей;
+  `ACL_SET` (113) — замена/очистка, owner/root.
+- C SDK: `<sys/acl.h>` и `acl.c` (`acl_init`, `acl_create_entry`,
+  `acl_get_entry`, tag/qualifier/permset, `acl_get_file`/`acl_set_file`).
+- ✅ Host: `check-c-sdk-acl.sh` — 0 (mock orb_acl_get/set, запись и
+  чтение ACL, named user, очистка); `cargo test -p orbita-fs` — 46+2 с
+  тестом `acl_entries_extend_and_replace_mode_checks`;
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root создаёт ACL с named user 1234 read на
+  0600-файл; под 1234 чтение разрешено, запись даёт `EACCES`; после
+  замены ACL на базовый чтение снова запрещено. `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities, default ACL, полная saved-id модель.
 
 ## 2026-12-13 — повторная авторизация цели symlink
 

@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{
-    BlockDeviceGeometry, BlockSize, DirectoryCreateOptions, DirectoryCursor, DirectoryHandle,
+    AclEntry, BlockDeviceGeometry, BlockSize, DirectoryCreateOptions, DirectoryCursor, DirectoryHandle,
     DirectoryListing, DirectoryListingEntry, DirectoryOpenOptions, DirectoryRecord, FileCreateOptions,
     FileHandle, FileMode, FileOpenOptions, FileType, FilesystemVolume, FsCapabilities, FsChecksumPolicy,
     FsCompressionPolicy, FsError, FsLayout, FsObjectHandle, FsPartition, InodeId, InodeKind,
@@ -25,6 +25,7 @@ struct MemoryNode {
     metadata: InodeMetadata,
     parent: Option<InodeId>,
     data: MemoryNodeData,
+    acl: Option<Vec<AclEntry>>,
 }
 
 impl MemoryNode {
@@ -44,6 +45,7 @@ impl MemoryNode {
             },
             parent: Some(parent),
             data: MemoryNodeData::File(Vec::new()),
+            acl: None,
         }
     }
 
@@ -64,6 +66,7 @@ impl MemoryNode {
             },
             parent: Some(parent),
             data: MemoryNodeData::Symlink(target),
+            acl: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl MemoryNode {
             },
             parent,
             data: MemoryNodeData::Directory(BTreeMap::new()),
+            acl: None,
         }
     }
 }
@@ -626,6 +630,28 @@ impl MemoryVolume {
         self.set_owner_inode(inode, uid, gid)
     }
 
+    /// Return the stored access ACL for `path`, or `None` for a mode-only inode.
+    pub fn acl_path(&self, path: &str) -> Result<Option<Vec<AclEntry>>, FsError> {
+        let inode = self.resolve_path(path)?;
+        Ok(self.node(inode)?.acl.clone())
+    }
+
+    /// Replace the access ACL for `path`. The three base entries are required;
+    /// named user/group entries require an ACL_MASK entry.
+    pub fn set_acl_path(&mut self, path: &str, entries: &[AclEntry]) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        validate_acl(entries)?;
+        self.node_mut(inode)?.acl = Some(entries.to_vec());
+        Ok(())
+    }
+
+    /// Remove an extended access ACL, returning the inode to mode-bit checks.
+    pub fn clear_acl_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.acl = None;
+        Ok(())
+    }
+
     /// Check permission bits along a path for one effective identity.
     ///
     /// Every parent must grant execute (traverse), the final inode must grant
@@ -742,15 +768,21 @@ impl MemoryVolume {
         if uid == 0 {
             return Ok(());
         }
-        let metadata = self.node(inode)?.metadata;
-        let shift = if metadata.uid == uid {
-            6
-        } else if metadata.gid == gid {
-            3
+        let node = self.node(inode)?;
+        let metadata = node.metadata;
+        let bits = if let Some(entries) = node.acl.as_deref() {
+            acl_permissions(entries, metadata.uid, metadata.gid, uid, gid)
         } else {
-            0
+            let shift = if metadata.uid == uid {
+                6
+            } else if metadata.gid == gid {
+                3
+            } else {
+                0
+            };
+            (((metadata.permissions.0 as u32) >> shift) & 7) as u8
         };
-        let bits = ((metadata.permissions.0 as u32) >> shift) & 7;
+        let bits = bits as u32;
         let allowed = (!request.read || bits & 4 != 0)
             && (!request.write || bits & 2 != 0)
             && (!request.execute || bits & 1 != 0);
@@ -1388,6 +1420,100 @@ fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
     Ok(components)
 }
 
+fn validate_acl(entries: &[AclEntry]) -> Result<(), FsError> {
+    let mut user_obj = None;
+    let mut group_obj = None;
+    let mut other = None;
+    let mut mask = None;
+    let mut named = false;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.permissions > 7 {
+            return Err(FsError::InvalidPath);
+        }
+        match entry.tag {
+            crate::ACL_USER_OBJ | crate::ACL_GROUP_OBJ | crate::ACL_OTHER
+            | crate::ACL_MASK => {
+                if entry.id != 0 {
+                    return Err(FsError::InvalidPath);
+                }
+                let slot = match entry.tag {
+                    crate::ACL_USER_OBJ => &mut user_obj,
+                    crate::ACL_GROUP_OBJ => &mut group_obj,
+                    crate::ACL_OTHER => &mut other,
+                    _ => &mut mask,
+                };
+                if slot.is_some() {
+                    return Err(FsError::InvalidPath);
+                }
+                *slot = Some(index);
+            }
+            crate::ACL_USER | crate::ACL_GROUP => {
+                named = true;
+                if entries[..index].iter().any(|other_entry| {
+                    other_entry.tag == entry.tag && other_entry.id == entry.id
+                }) {
+                    return Err(FsError::InvalidPath);
+                }
+            }
+            _ => return Err(FsError::InvalidPath),
+        }
+    }
+    if user_obj.is_none() || group_obj.is_none() || other.is_none() {
+        return Err(FsError::InvalidPath);
+    }
+    if named && mask.is_none() {
+        return Err(FsError::InvalidPath);
+    }
+    Ok(())
+}
+
+fn acl_permissions(
+    entries: &[AclEntry], owner: u32, group: u32, uid: u32, gid: u32,
+) -> u8 {
+    if uid == owner {
+        for entry in entries {
+            if entry.tag == crate::ACL_USER_OBJ {
+                return entry.permissions;
+            }
+        }
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_USER && entry.id == uid {
+            return entry.permissions;
+        }
+    }
+    let mut matched = false;
+    let mut permissions = 0u8;
+    if gid == group {
+        for entry in entries {
+            if entry.tag == crate::ACL_GROUP_OBJ {
+                permissions |= entry.permissions;
+                matched = true;
+            }
+        }
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_GROUP && entry.id == gid {
+            permissions |= entry.permissions;
+            matched = true;
+        }
+    }
+    if matched {
+        for entry in entries {
+            if entry.tag == crate::ACL_MASK {
+                return permissions & entry.permissions;
+            }
+        }
+        return permissions;
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_OTHER {
+            return entry.permissions;
+        }
+    }
+    0
+}
+
 fn validate_name(name: &str) -> Result<(), FsError> {
     if name.is_empty() {
         return Err(FsError::InvalidName);
@@ -1660,5 +1786,50 @@ mod replacement_tests {
         fs.set_permissions_path("/public/closed", InodePermissions(0o644)).unwrap();
         assert!(fs.check_access_path("/public/closed_link", 2000, 2000,
                                      AccessRequest::READ).is_ok());
+    }
+
+    #[test]
+    fn acl_entries_extend_and_replace_mode_checks() {
+        use crate::{AclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/acl-file", b"x").unwrap();
+        fs.set_owner_path("/acl-file", 1000, 1000).unwrap();
+        fs.set_permissions_path("/acl-file", InodePermissions(0o600)).unwrap();
+
+        let entries = [
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_USER, 1234, 4),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_MASK, 0, 4),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        fs.set_acl_path("/acl-file", &entries).unwrap();
+        assert_eq!(fs.acl_path("/acl-file").unwrap(), Some(entries.to_vec()));
+        assert!(fs.check_access_path("/acl-file", 1234, 1234,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/acl-file", 1234, 1234,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+        assert_eq!(fs.check_access_path("/acl-file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/acl-file", 1000, 1000,
+                                     AccessRequest::READ).is_ok());
+
+        let missing_mask = [
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_USER, 1234, 4),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        assert_eq!(fs.set_acl_path("/acl-file", &missing_mask),
+                   Err(FsError::InvalidPath));
+
+        fs.clear_acl_path("/acl-file").unwrap();
+        assert_eq!(fs.acl_path("/acl-file").unwrap(), None);
+        assert_eq!(fs.check_access_path("/acl-file", 1234, 1234,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
     }
 }

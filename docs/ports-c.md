@@ -1399,6 +1399,12 @@ path-операции; уже открытый дескриптор исполь
 от каталога ссылки, вложенные ссылки рекурсивно с тем же лимитом
 глубины. Root (uid 0) обходит проверки. Это не Linux-таблица
 дескрипторов и не полный POSIX.
+`<sys/acl.h>` и `acl.c` предоставляют access-ACL:
+`acl_init`, `acl_create_entry`, `acl_get_entry`, теги/qualifier/permset,
+`acl_get_file`/`acl_set_file`. Расширенный ACL хранится в inode и при
+наличии заменяет mode-биты: owner, named user, group class с mask,
+other. `acl_set_file` требует owner/root; ACL_GET/SET идут через новые
+ABI-операции 112/113.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
