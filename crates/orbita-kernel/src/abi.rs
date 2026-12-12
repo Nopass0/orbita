@@ -64,6 +64,105 @@ static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
 /// Advisory path locks for the running application (cleared per run).
 static FILE_LOCKS: Mutex<alloc::collections::BTreeMap<String, (bool, u32)>> =
     Mutex::new(alloc::collections::BTreeMap::new());
+
+/// Decoded console input for the running application.
+struct ConsoleInput {
+    shift: bool,
+    caps: bool,
+    extended: bool,
+    bytes: [u8; 128],
+    head: usize,
+    tail: usize,
+}
+
+impl ConsoleInput {
+    const fn new() -> Self {
+        Self { shift: false, caps: false, extended: false, bytes: [0; 128], head: 0, tail: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.shift = false;
+        self.caps = false;
+        self.extended = false;
+        self.head = 0;
+        self.tail = 0;
+    }
+
+    fn push(&mut self, byte: u8) {
+        let next = (self.tail + 1) % self.bytes.len();
+        if next == self.head {
+            self.head = (self.head + 1) % self.bytes.len();
+        }
+        self.bytes[self.tail] = byte;
+        self.tail = next;
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        if self.head == self.tail {
+            return None;
+        }
+        let byte = self.bytes[self.head];
+        self.head = (self.head + 1) % self.bytes.len();
+        Some(byte)
+    }
+
+    /// One Set-1 scancode: shift/caps state, then the ASCII byte.
+    fn feed(&mut self, scancode: u8) {
+        if scancode == 0xE0 {
+            self.extended = true;
+            return;
+        }
+        if self.extended {
+            self.extended = false;
+            return;
+        }
+        let released = scancode & 0x80 != 0;
+        let code = scancode & 0x7F;
+        match code {
+            0x2A | 0x36 => {
+                self.shift = !released;
+                return;
+            }
+            0x3A if !released => {
+                self.caps = !self.caps;
+                return;
+            }
+            _ => {}
+        }
+        if released {
+            return;
+        }
+        match code {
+            0x1C => self.push(b'\n'),
+            0x0E => self.push(0x08),
+            0x39 => self.push(b' '),
+            _ => {
+                if let Some(mut character) = crate::console::map_scancode_set1(code, self.shift) {
+                    if self.caps && character.is_ascii_alphabetic() {
+                        character = character.to_ascii_lowercase();
+                        if self.shift {
+                            character = character.to_ascii_uppercase();
+                        }
+                    }
+                    if character.is_ascii() {
+                        self.push(character as u8);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static CONSOLE_INPUT: Mutex<ConsoleInput> = Mutex::new(ConsoleInput::new());
+
+/// Moves pending PS/2 scancodes into the application input queue.
+fn drain_console_input() {
+    let mut state = CONSOLE_INPUT.lock();
+    for _ in 0..64 {
+        let Some(scancode) = orbita_hw::poll_ps2_data() else { break };
+        state.feed(scancode);
+    }
+}
 struct StartupGuard;
 impl Drop for StartupGuard {
     fn drop(&mut self) { STARTUP.lock().take(); }
@@ -379,6 +478,7 @@ fn run_nested_child(
     let saved_descriptors = core::mem::replace(&mut *READ_DESCRIPTORS.lock(), ProcessFiles::new());
     *CHILD_OUTPUT.lock() = None;
     FILE_LOCKS.lock().clear();
+    CONSOLE_INPUT.lock().clear();
 
     const CHILD_STACK: usize = 64 * 1024;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
@@ -449,6 +549,7 @@ pub(crate) fn exec_native(
     startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
     FILE_LOCKS.lock().clear();
+    CONSOLE_INPUT.lock().clear();
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
@@ -1499,6 +1600,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::SOCKET_GET_MULTICAST_LOOP => {
             let Some(stack) = net_stack() else { return 0 };
             stack.multicast_loop(req.a1 as usize).map_or(0, u64::from)
+        }
+        op::STDIN_READ => {
+            if req.a3 != 0 || req.a4 != 0 || (req.a2 != 0 && !user_range_ok(req.a1, req.a2)) {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            drain_console_input();
+            let mut state = CONSOLE_INPUT.lock();
+            let mut copied = 0usize;
+            while copied < req.a2 as usize {
+                let Some(byte) = state.pop() else { break };
+                // SAFETY: the destination range was checked above.
+                unsafe { ptr::write((req.a1 as *mut u8).add(copied), byte) };
+                copied += 1;
+            }
+            copied as u64
         }
         op::SOCKET_RESOLVE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {

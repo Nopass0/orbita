@@ -22,6 +22,7 @@ char *strerror(int error) {
         case EIO: return "Input/output error";
         case EBADF: return "Bad file descriptor";
         case EMFILE: return "Too many open files";
+        case EBUSY: return "Device or resource busy";
         case ENOENT: return "File not found";
         case EINVAL: return "Invalid argument";
         case ESPIPE: return "Illegal seek";
