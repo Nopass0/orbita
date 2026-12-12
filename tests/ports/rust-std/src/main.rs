@@ -69,6 +69,7 @@ fn main() -> io::Result<()> {
     sync_probe::verify();
     math_probe::verify();
     env_probe::verify();
+    env_probe::verify_canonicalize()?;
     input_probe::verify();
     net_probe::verify();
     process_probe::verify();
