@@ -169,14 +169,25 @@ index 8985651..e7df9ec 100644
          pub use xous::*;
 diff --git a/std/src/sys/env/orbita.rs b/std/src/sys/env/orbita.rs
 new file mode 100644
-index 0000000..1d6a502
+index 0000000..1039045
 --- /dev/null
 +++ b/std/src/sys/env/orbita.rs
-@@ -0,0 +1,43 @@
-+//! Environment variables from the read-only PROCESS_START ABI section.
+@@ -0,0 +1,82 @@
++//! Environment variables from PROCESS_START plus process-local overrides.
 +pub use super::common::Env;
++use crate::collections::BTreeMap;
 +use crate::ffi::{OsStr, OsString};
++use crate::sync::Mutex;
 +use crate::{io, vec};
++
++/// Values changed after startup. `None` is a tombstone for a removed name.
++/// Child processes inherit the kernel startup environment, not this table.
++static OVERRIDES: Mutex<BTreeMap<OsString, Option<OsString>>> = Mutex::new(BTreeMap::new());
++
++fn with_overrides<R>(function: impl FnOnce(&mut BTreeMap<OsString, Option<OsString>>) -> R) -> R {
++    let mut guard = OVERRIDES.lock().unwrap_or_else(|error| error.into_inner());
++    function(&mut guard)
++}
 +
 +fn entries() -> vec::Vec<(OsString, OsString)> {
 +    let bytes = crate::sys::process_start(1);
@@ -198,23 +209,51 @@ index 0000000..1d6a502
 +}
 +
 +pub fn env() -> Env {
-+    Env::new(entries())
++    let mut result = entries();
++    with_overrides(|overrides| {
++        for (key, value) in overrides.iter() {
++            result.retain(|(name, _)| name != key);
++            if let Some(value) = value {
++                result.push((key.clone(), value.clone()));
++            }
++        }
++    });
++    Env::new(result)
 +}
 +
 +pub fn getenv(key: &OsStr) -> Option<OsString> {
-+    let key = key.as_encoded_bytes();
++    if let Some(value) = with_overrides(|overrides| overrides.get(key).cloned()) {
++        return value;
++    }
 +    entries()
 +        .into_iter()
-+        .find(|(name, _)| name.as_encoded_bytes() == key)
++        .find(|(name, _)| name.as_encoded_bytes() == key.as_encoded_bytes())
 +        .map(|(_, value)| value)
 +}
 +
-+pub unsafe fn setenv(_: &OsStr, _: &OsStr) -> io::Result<()> {
-+    Err(io::const_error!(io::ErrorKind::Unsupported, "cannot set env vars on this platform"))
++pub unsafe fn setenv(key: &OsStr, value: &OsStr) -> io::Result<()> {
++    let name = key.as_encoded_bytes();
++    if name.is_empty()
++        || name.contains(&b'=')
++        || name.contains(&0)
++        || value.as_encoded_bytes().contains(&0)
++    {
++        return Err(io::const_error!(io::ErrorKind::InvalidInput, "invalid environment entry"));
++    }
++    with_overrides(|overrides| {
++        overrides.insert(key.to_owned(), Some(value.to_owned()));
++    });
++    Ok(())
 +}
 +
-+pub unsafe fn unsetenv(_: &OsStr) -> io::Result<()> {
-+    Err(io::const_error!(io::ErrorKind::Unsupported, "cannot unset env vars on this platform"))
++pub unsafe fn unsetenv(key: &OsStr) -> io::Result<()> {
++    if key.as_encoded_bytes().contains(&0) {
++        return Err(io::const_error!(io::ErrorKind::InvalidInput, "invalid environment name"));
++    }
++    with_overrides(|overrides| {
++        overrides.insert(key.to_owned(), None);
++    });
++    Ok(())
 +}
 diff --git a/std/src/sys/exit.rs b/std/src/sys/exit.rs
 index 51f8f22..a9ed8c7 100644
@@ -250,10 +289,10 @@ index 4f8dcce..b5573e7 100644
          use motor as imp;
 diff --git a/std/src/sys/fs/orbita.rs b/std/src/sys/fs/orbita.rs
 new file mode 100644
-index 0000000..483a952
+index 0000000..2c7e341
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,314 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -307,9 +346,17 @@ index 0000000..483a952
 +    }
 +    .into()
 +}
-+fn encoded(path: &Path) -> io::Result<&[u8]> {
-+    let name = path.as_os_str().as_encoded_bytes();
-+    if name.contains(&0) { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(name) }
++fn encoded(path: &Path) -> io::Result<crate::vec::Vec<u8>> {
++    // The kernel resolves absolute paths; relative ones use the process cwd.
++    // An empty path stays empty (exists("") is false by contract).
++    let path = if path.is_absolute() || path.as_os_str().is_empty() {
++        path.to_owned()
++    } else {
++        crate::sys::paths::getcwd()?.join(path)
++    };
++    let name = path.into_os_string();
++    let bytes = name.as_encoded_bytes();
++    if bytes.contains(&0) { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(bytes.to_vec()) }
 +}
 +pub fn exists(path: &Path) -> io::Result<bool> {
 +    let name = encoded(path)?;
@@ -1041,6 +1088,175 @@ index 8e53c32..15fc592 100644
 +    #[cfg(not(target_os = "orbita"))]
      core::intrinsics::abort_immediate();
  }
+diff --git a/std/src/sys/paths/mod.rs b/std/src/sys/paths/mod.rs
+index 865d06a..62a6efe 100644
+--- a/std/src/sys/paths/mod.rs
++++ b/std/src/sys/paths/mod.rs
+@@ -58,6 +58,10 @@ cfg_select! {
+         mod windows;
+         use windows as imp;
+     }
++    target_os = "orbita" => {
++        mod orbita;
++        use orbita as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
+diff --git a/std/src/sys/paths/orbita.rs b/std/src/sys/paths/orbita.rs
+new file mode 100644
+index 0000000..d7498fa
+--- /dev/null
++++ b/std/src/sys/paths/orbita.rs
+@@ -0,0 +1,148 @@
++//! Process-local working directory and path-list helpers.
++//!
++//! The kernel resolves absolute paths only, so the current directory lives in
++//! this process and the filesystem PAL prefixes relative paths with it.
++use crate::ffi::{OsStr, OsString};
++use crate::io;
++use crate::path::{self, Path, PathBuf};
++use crate::sync::RwLock;
++
++static CURRENT: RwLock<Option<PathBuf>> = RwLock::new(None);
++
++fn startup_dir() -> PathBuf {
++    match crate::sys::env::getenv(OsStr::new("PWD")) {
++        Some(value) if Path::new(&value).is_absolute() => PathBuf::from(value),
++        _ => PathBuf::from("/"),
++    }
++}
++
++pub fn getcwd() -> io::Result<PathBuf> {
++    {
++        let guard = CURRENT.read().unwrap_or_else(|error| error.into_inner());
++        if let Some(path) = guard.as_ref() {
++            return Ok(path.clone());
++        }
++    }
++    let path = startup_dir();
++    let mut guard = CURRENT.write().unwrap_or_else(|error| error.into_inner());
++    *guard = Some(path.clone());
++    Ok(path)
++}
++
++pub fn chdir(path: &path::Path) -> io::Result<()> {
++    let absolute = if path.is_absolute() {
++        path.to_owned()
++    } else {
++        getcwd()?.join(path)
++    };
++    let metadata = crate::fs::metadata(&absolute)?;
++    if !metadata.is_dir() {
++        return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
++    }
++    let mut guard = CURRENT.write().unwrap_or_else(|error| error.into_inner());
++    *guard = Some(absolute);
++    Ok(())
++}
++
++pub struct SplitPaths<'a> {
++    rest: Option<&'a OsStr>,
++}
++
++pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
++    SplitPaths { rest: Some(unparsed) }
++}
++
++impl<'a> Iterator for SplitPaths<'a> {
++    type Item = PathBuf;
++    fn next(&mut self) -> Option<PathBuf> {
++        let rest = self.rest?;
++        let bytes = rest.as_encoded_bytes();
++        match bytes.iter().position(|byte| *byte == b':') {
++            Some(at) => {
++                // SAFETY: a subslice cut at an ASCII ':' stays valid OsStr bytes.
++                self.rest = Some(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[at + 1..]) });
++                Some(PathBuf::from(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..at]) }))
++            }
++            None => {
++                self.rest = None;
++                Some(PathBuf::from(rest))
++            }
++        }
++    }
++}
++
++pub struct SplitPathsRef<'a> {
++    rest: Option<&'a OsStr>,
++}
++
++pub fn split_paths_ref<'a>(unparsed: &'a OsStr) -> Option<SplitPathsRef<'a>> {
++    Some(SplitPathsRef { rest: Some(unparsed) })
++}
++
++impl<'a> Iterator for SplitPathsRef<'a> {
++    type Item = &'a Path;
++    fn next(&mut self) -> Option<&'a Path> {
++        let rest = self.rest?;
++        let bytes = rest.as_encoded_bytes();
++        match bytes.iter().position(|byte| *byte == b':') {
++            Some(at) => {
++                // SAFETY: a subslice cut at an ASCII ':' stays valid OsStr bytes.
++                self.rest = Some(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[at + 1..]) });
++                Some(Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[..at]) }))
++            }
++            None => {
++                self.rest = None;
++                Some(Path::new(rest))
++            }
++        }
++    }
++}
++
++#[derive(Debug)]
++pub struct JoinPathsError;
++
++pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
++where
++    I: Iterator<Item = T>,
++    T: AsRef<OsStr>,
++{
++    let mut joined = OsString::new();
++    let mut first = true;
++    for path in paths {
++        if !first {
++            joined.push(":");
++        }
++        first = false;
++        joined.push(path);
++    }
++    Ok(joined)
++}
++
++impl crate::fmt::Display for JoinPathsError {
++    fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
++        f.write_str("a path in the list is not valid")
++    }
++}
++
++impl crate::error::Error for JoinPathsError {}
++
++pub fn current_exe() -> io::Result<PathBuf> {
++    let first = crate::env::args_os().next().unwrap_or_default();
++    let path = Path::new(&first);
++    if path.is_absolute() {
++        return Ok(path.to_owned());
++    }
++    Ok(PathBuf::from("/pkg").join(path).with_extension("orbpkg"))
++}
++
++pub fn temp_dir() -> PathBuf {
++    if crate::fs::exists("/tmp").unwrap_or(false) {
++        PathBuf::from("/tmp")
++    } else {
++        PathBuf::from("/home")
++    }
++}
++
++pub fn home_dir() -> Option<PathBuf> {
++    Some(PathBuf::from("/home"))
++}
 diff --git a/std/src/sys/process/mod.rs b/std/src/sys/process/mod.rs
 index 777aa04..4b4b545 100644
 --- a/std/src/sys/process/mod.rs
