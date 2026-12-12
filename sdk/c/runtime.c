@@ -912,3 +912,12 @@ int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);
 }
+
+int64_t orb_ipv6_global(void *address) {
+    if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(121, (uintptr_t)address, 16, 0, 0);
+}
+
+int64_t orb_ipv6_router_solicit(void) {
+    return (int64_t)orb_call(122, 0, 0, 0, 0);
+}

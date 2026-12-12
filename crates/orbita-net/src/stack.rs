@@ -57,6 +57,11 @@ pub struct NetworkInterface {
     pub prefix: u8,
     pub up: bool,
     pub link_local: Option<Ipv6Addr>,
+    /// Global address learned from a router advertisement and its prefix length.
+    pub ipv6_global: Option<(Ipv6Addr, u8)>,
+    /// Default IPv6 router and its lifetime in seconds.
+    pub ipv6_router: Option<Ipv6Addr>,
+    pub ipv6_router_lifetime: u16,
 }
 
 impl NetworkInterface {
@@ -70,6 +75,9 @@ impl NetworkInterface {
             prefix: 8,
             up: true,
             link_local: None,
+            ipv6_global: None,
+            ipv6_router: None,
+            ipv6_router_lifetime: 0,
         }
     }
 
@@ -88,6 +96,9 @@ impl NetworkInterface {
             prefix,
             up: nic.status.is_up(),
             link_local: link_local_from_mac(nic.mac),
+            ipv6_global: None,
+            ipv6_router: None,
+            ipv6_router_lifetime: 0,
         }
     }
 

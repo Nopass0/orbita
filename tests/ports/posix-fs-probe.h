@@ -931,6 +931,27 @@ static int posix_fs_probe(void) {
     if (sendto(udp6, "N", 1, 0, (struct sockaddr *)&neighbor_sock,
                sizeof neighbor_sock) != 1) return 143;
     if (close(udp6) != 0) return 143;
+    if (orb_ipv6_router_solicit() != 1) return 157;
+    unsigned char global6[16];
+    const int64_t global_result = orb_ipv6_global(global6);
+    if (global_result < 0 || global_result > 1) return 158;
+    int wan6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (wan6 < 0) return 158;
+    link_sock.sin6_port = htons(49012);
+    if (bind(wan6, (struct sockaddr *)&link_sock, sizeof link_sock) != 0)
+        return 158;
+    struct sockaddr_in6 wan_destination;
+    memset(&wan_destination, 0, sizeof wan_destination);
+    wan_destination.sin6_family = AF_INET6;
+    wan_destination.sin6_port = htons(49013);
+    wan_destination.sin6_addr.s6_addr[0] = 0x20;
+    wan_destination.sin6_addr.s6_addr[1] = 0x01;
+    wan_destination.sin6_addr.s6_addr[2] = 0x0d;
+    wan_destination.sin6_addr.s6_addr[3] = 0xb8;
+    wan_destination.sin6_addr.s6_addr[15] = 0x42;
+    if (sendto(wan6, "G", 1, 0, (struct sockaddr *)&wan_destination,
+               sizeof wan_destination) != 1) return 159;
+    if (close(wan6) != 0) return 159;
     return 0;
 }
 #endif

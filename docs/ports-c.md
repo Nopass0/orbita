@@ -1325,7 +1325,10 @@ big-endian порт). IPv6-дескрипторы живут в `ORB_SOCKET6_FD_
 Интерфейс получает link-local `fe80::/64` из MAC (modified EUI-64);
 `orb_ipv6_link_local` возвращает его, а исходящие пакеты на
 link-local/on-link адрес разрешаются через NDP (NS/NA, соседский
-кеш и очередь до ответа). Loopback `::1` работает без NDP.
+кеш и очередь до ответа). `orb_ipv6_router_solicit` посылает RS;
+полученный RA даёт global-адрес из prefix information, default router
+и его MAC, после чего non-link-local пакеты уходят через router (или
+on-link, если префикс совпал). Loopback `::1` работает без NDP.
 IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
 `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`.

@@ -177,6 +177,54 @@ fn multicast_mac(destination: &Ipv6Addr) -> MacAddress {
     MacAddress([0x33, 0x33, octets[12], octets[13], octets[14], octets[15]])
 }
 
+fn prefix_matches(address: &Ipv6Addr, prefix: &Ipv6Addr, length: u8) -> bool {
+    let left = address.octets();
+    let right = prefix.octets();
+    let full = usize::from(length / 8);
+    let bits = length % 8;
+    if left[..full] != right[..full] {
+        return false;
+    }
+    if bits == 0 {
+        return true;
+    }
+    let mask = 0xffu8 << (8 - bits);
+    (left[full] & mask) == (right[full] & mask)
+}
+
+fn send_router_solicitation(stack: &mut super::NetworkStack, index: usize) -> bool {
+    let interface = &stack.interfaces[index];
+    let Some(source) = interface.link_local else { return false };
+    let mac = interface.mac;
+    let all_routers = Ipv6Addr::from([
+        0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    ]);
+    let mut message = [0u8; 16];
+    message[0] = 133;
+    message[8] = 1;
+    message[9] = 1;
+    message[10..16].copy_from_slice(&mac.0);
+    let checksum = checksum6(&source, &all_routers, 58, &message);
+    message[2..4].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+    let mut ip = [0u8; HEADER_LEN + 16];
+    let Some(ip_len) = build_ipv6(source, all_routers, 58, message.len(), 255, &mut ip) else {
+        return false;
+    };
+    ip[HEADER_LEN..ip_len].copy_from_slice(&message);
+    let mut frame = [0u8; 14 + HEADER_LEN + 16];
+    let Some(total) = EthernetFrame::build(
+        multicast_mac(&all_routers),
+        mac,
+        EtherType::Ipv6,
+        &ip[..ip_len],
+        &mut frame,
+    ) else {
+        return false;
+    };
+    stack.pending_tx.push(frame[..total].to_vec());
+    true
+}
+
 impl super::NetworkStack {
     /// Link-local address of the first Ethernet interface.
     pub fn ipv6_link_local(&self) -> Option<Ipv6Addr> {
@@ -184,6 +232,32 @@ impl super::NetworkStack {
             .iter()
             .find(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
             .and_then(|interface| interface.link_local)
+    }
+
+    /// Global IPv6 address learned from a router advertisement.
+    pub fn ipv6_global(&self) -> Option<Ipv6Addr> {
+        self.interfaces
+            .iter()
+            .find(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
+            .and_then(|interface| interface.ipv6_global.map(|(address, _)| address))
+    }
+
+    /// Current IPv6 default router.
+    pub fn ipv6_router(&self) -> Option<Ipv6Addr> {
+        self.interfaces
+            .iter()
+            .find(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
+            .and_then(|interface| interface.ipv6_router)
+    }
+
+    /// Send one router solicitation on the first Ethernet interface.
+    pub fn router_solicit(&mut self) -> bool {
+        let Some(index) = self.interfaces.iter().position(|interface| {
+            interface.kind == super::InterfaceKind::Ethernet && interface.up
+        }) else {
+            return false;
+        };
+        send_router_solicitation(self, index)
     }
 
     /// Resolved neighbour MAC for tests and diagnostics.
@@ -218,25 +292,42 @@ fn emit_ipv6(
     let Some(index) = stack
         .interfaces
         .iter()
-        .position(|interface| {
-            interface.kind == super::InterfaceKind::Ethernet
-                && interface.up
-                && (interface.link_local == Some(source)
-                    || source.is_unspecified()
-                    || !link_local(&source))
-        })
+        .position(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
     else {
         return false;
     };
-    let interface = &stack.interfaces[index];
     let source = if source.is_unspecified() {
-        let Some(link) = interface.link_local else { return false };
-        link
+        let interface = &stack.interfaces[index];
+        if link_local(&destination) {
+            let Some(link) = interface.link_local else { return false };
+            link
+        } else {
+            interface
+                .ipv6_global
+                .map(|(address, _)| address)
+                .or(interface.link_local)
+                .unwrap_or_else(|| Ipv6Addr::UNSPECIFIED)
+        }
     } else {
         source
     };
+    if source.is_unspecified() {
+        return false;
+    }
+    let interface = &stack.interfaces[index];
     let source_mac = interface.mac;
     let own_link = interface.link_local;
+    let next_hop = if destination.is_multicast() || link_local(&destination) {
+        destination
+    } else if let Some((prefix, length)) = interface.ipv6_global {
+        if prefix_matches(&destination, &prefix, length) {
+            destination
+        } else {
+            interface.ipv6_router.unwrap_or(destination)
+        }
+    } else {
+        interface.ipv6_router.unwrap_or(destination)
+    };
     let destination_mac = if destination.is_multicast() {
         multicast_mac(&destination)
     } else if own_link == Some(destination) {
@@ -246,19 +337,19 @@ fn emit_ipv6(
             .v6
             .neighbors
             .iter()
-            .find(|neighbor| neighbor.address == destination)
+            .find(|neighbor| neighbor.address == next_hop)
         {
             Some(neighbor) => neighbor.mac,
             None => {
                 stack.v6.pending.push(Pending6 {
-                    next_hop: destination,
+                    next_hop,
                     source,
                     destination,
                     next,
                     hop_limit,
                     upper: upper.to_vec(),
                 });
-                send_neighbor_solicitation(stack, index, destination);
+                send_neighbor_solicitation(stack, index, next_hop);
                 return true;
             }
         }
@@ -651,6 +742,56 @@ impl super::NetworkStack {
                 }
                 true
             }
+            133 => true,
+            134 => {
+                if body.len() < 16 || !link_local(&source) {
+                    return false;
+                }
+                let lifetime = u16::from_be_bytes([body[6], body[7]]);
+                let Some(index) = self.interfaces.iter().position(|interface| {
+                    interface.kind == super::InterfaceKind::Ethernet && interface.up
+                }) else {
+                    return false;
+                };
+                let mut router_mac = None;
+                let mut global = None;
+                let mut position = 16;
+                while position + 2 <= body.len() {
+                    let kind = body[position];
+                    let length = usize::from(body[position + 1]) * 8;
+                    if length == 0 || position + length > body.len() {
+                        return false;
+                    }
+                    if kind == 1 && length >= 8 {
+                        let mut mac = [0u8; 6];
+                        mac.copy_from_slice(&body[position + 2..position + 8]);
+                        router_mac = Some(MacAddress(mac));
+                    } else if kind == 3 && length >= 32 && body[position + 2] == 64 {
+                        let interface = &self.interfaces[index];
+                        let mut address = [0u8; 16];
+                        address[..8].copy_from_slice(&body[position + 16..position + 24]);
+                        if let Some(link) = interface.link_local {
+                            address[8..].copy_from_slice(&link.octets()[8..]);
+                        }
+                        global = Some((Ipv6Addr::from(address), 64));
+                    }
+                    position += length;
+                }
+                if let Some(mac) = router_mac {
+                    self.learn_neighbor(source, mac);
+                }
+                if lifetime > 0 {
+                    self.interfaces[index].ipv6_router = Some(source);
+                    self.interfaces[index].ipv6_router_lifetime = lifetime;
+                } else {
+                    self.interfaces[index].ipv6_router = None;
+                    self.interfaces[index].ipv6_router_lifetime = 0;
+                }
+                if let Some((address, length)) = global {
+                    self.interfaces[index].ipv6_global = Some((address, length));
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -901,6 +1042,94 @@ mod tests {
         assert_eq!(next, 58);
         assert_eq!(body[0], 136);
         assert_eq!(checksum6(&source, &destination, 58, body), 0);
+    }
+
+    #[test]
+    fn router_solicitation_and_advertisement_configure_routing() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:05.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x11, 0x22, 0x33]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 17]),
+            None,
+            24,
+        ));
+        let link = stack.ipv6_link_local().unwrap();
+        assert!(stack.router_solicit());
+        let solicitation = stack.pending_tx.last().unwrap().clone();
+        let frame = EthernetFrame::parse(&solicitation).unwrap();
+        let (source, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
+        assert_eq!(source, link);
+        assert_eq!(next, 58);
+        assert_eq!(hop, 255);
+        assert_eq!(body[0], 133);
+        let all_routers = Ipv6Addr::from([
+            0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        ]);
+        assert_eq!(destination, all_routers);
+        assert_eq!(checksum6(&source, &destination, 58, body), 0);
+
+        let router = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        let router_mac = MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        let mut advertisement = [0u8; 56];
+        advertisement[0] = 134;
+        advertisement[4] = 64;
+        advertisement[6..8].copy_from_slice(&1800u16.to_be_bytes());
+        advertisement[16] = 1;
+        advertisement[17] = 1;
+        advertisement[18..24].copy_from_slice(&router_mac.0);
+        advertisement[24] = 3;
+        advertisement[25] = 4;
+        advertisement[26] = 64;
+        advertisement[27] = 0xc0;
+        advertisement[40..48].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 0]);
+        let all_nodes = Ipv6Addr::from([
+            0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        let checksum = checksum6(&router, &all_nodes, 58, &advertisement);
+        advertisement[2..4]
+            .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+        let mut ip = [0u8; HEADER_LEN + 56];
+        let ip_len = build_ipv6(router, all_nodes, 58, 56, 255, &mut ip).unwrap();
+        ip[HEADER_LEN..ip_len].copy_from_slice(&advertisement);
+        let mut wire = [0u8; 14 + HEADER_LEN + 56];
+        let total = EthernetFrame::build(
+            multicast_mac(&all_nodes),
+            router_mac,
+            EtherType::Ipv6,
+            &ip[..ip_len],
+            &mut wire,
+        )
+        .unwrap();
+        stack.receive(&wire[..total]);
+        let mut global_octets = [0u8; 16];
+        global_octets[..8].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 0]);
+        global_octets[8..].copy_from_slice(&link.octets()[8..]);
+        assert_eq!(stack.ipv6_global(), Some(Ipv6Addr::from(global_octets)));
+        assert_eq!(stack.ipv6_router(), Some(router));
+        assert_eq!(stack.neighbor6_mac(router), Some(router_mac));
+
+        let id = stack.udp6_bind(link, 50001).unwrap();
+        let remote = Ipv6Addr::from([
+            0x20, 0x01, 0x0d, 0xb8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
+        ]);
+        assert!(stack.udp6_send_to(id, remote, 50001, b"wan"));
+        let routed = stack.pending_tx.last().unwrap().clone();
+        let routed_frame = EthernetFrame::parse(&routed).unwrap();
+        assert_eq!(routed_frame.destination, router_mac);
+        let (_, destination, next, _, udp) = parse_ipv6(routed_frame.payload).unwrap();
+        assert_eq!(destination, remote);
+        assert_eq!(next, 17);
+        assert_eq!(&udp[8..11], b"wan");
     }
 
     #[test]

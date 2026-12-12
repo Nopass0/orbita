@@ -490,6 +490,10 @@ pub mod nr {
     pub const CAP_GET_PROC: u64 = 119;
     /// Replace the current process capability bitmask. Root only.
     pub const CAP_SET_PROC: u64 = 120;
+    /// Read the global IPv6 address learned from RA into a 16-byte buffer.
+    pub const NET_IPV6_GLOBAL: u64 = 121;
+    /// Send one IPv6 router solicitation; returns 1 when queued.
+    pub const NET_IPV6_ROUTER_SOLICIT: u64 = 122;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

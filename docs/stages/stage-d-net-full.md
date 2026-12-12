@@ -327,3 +327,26 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: реальный NDP-обмен с QEMU-соседом/роутером, router
   discovery, non-link-local routing, IPv6 multicast и extension headers.
+
+## 2026-12-13 — IPv6 router discovery и non-link-local routing
+
+- `NetworkInterface` хранит `ipv6_global`, `ipv6_router` и
+  `ipv6_router_lifetime`.
+- ICMPv6 RS (133) отправляется `router_solicit` на `ff02::2`; RA (134)
+  разбирает source link-layer и prefix information, строит global-адрес
+  из prefix + EUI-64 IID, запоминает router lifetime/MAC.
+- `emit_ipv6` выбирает global source (или link-local fallback), для
+  non-link-local destination берёт router как next hop, иначе on-link
+  destination; NDP-очередь теперь хранит next hop отдельно от IPv6
+  destination.
+- ABI: `NET_IPV6_GLOBAL` (121), `NET_IPV6_ROUTER_SOLICIT` (122);
+  C SDK `orb_ipv6_global`/`orb_ipv6_router_solicit`.
+- ✅ Host: `cargo test -p orbita-net` — 101 (RS build/checksum, RA
+  prefix/router learning, routed frame через router MAC);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: probe получает link-local, шлёт RS, читает
+  optional global, отправляет UDP6 на non-link-local `2001:db8::42`
+  (пакет уходит через NDP/router path); `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: проверка реального RA от QEMU/роутера, router
+  preference, DHCPv6, multicast и extension headers.

@@ -104,9 +104,12 @@ IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 `SO_ACCEPTCONN`, буферы и таймауты) и `inet_pton`/`inet_ntop` для
 `AF_INET6` поддержаны. Ethernet-интерфейс получает link-local
 `fe80::/64` из MAC; исходящие link-local/on-link пакеты проходят NDP
-(NS/NA, кеш соседей, очередь до разрешения), а `orb_ipv6_link_local`
-отдаёт адрес в ABI. Router discovery и non-link-local routing пока
-не реализованы.
+(NS/NA, кеш соседей, очередь до разрешения). Router solicitation и
+router advertisement обрабатываются: RA prefix information даёт
+global-адрес, lifetime — default router, non-link-local трафик идёт
+через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
+`orb_ipv6_router_solicit` отдают состояние в ABI. Router preference,
+DHCPv6 и extension headers пока не реализованы.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,

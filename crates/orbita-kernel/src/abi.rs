@@ -2690,6 +2690,30 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             out.copy_from_slice(&address.octets());
             1
         }
+        op::NET_IPV6_GLOBAL => {
+            if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, req.a2)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let Some(address) = stack.ipv6_global() else { return 0 };
+            // SAFETY: the caller destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 16) };
+            out.copy_from_slice(&address.octets());
+            1
+        }
+        op::NET_IPV6_ROUTER_SOLICIT => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            if stack.router_solicit() { 1 } else { 0 }
+        }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
             REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
