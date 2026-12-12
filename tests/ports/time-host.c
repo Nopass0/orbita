@@ -148,6 +148,16 @@ static int compare_strftime(void) {
     if (orb_host_strftime(out, 0, "%Y", &invalid) || errno != EDOM || out[0] != '@') return 0;
     if (orb_host_strftime(out, sizeof out, "", &invalid) || errno != EDOM ||
         out[0] != '\0' || out[1] != '@') return 0;
+    for (int isdst = -1; isdst <= 1; ++isdst) {
+        const struct orb_c_tm date = {.tm_isdst = isdst};
+        const char *expected = isdst < 0 ? "[]" : "[+0000/UTC]";
+        const size_t n = strlen(expected);
+        memset(out, '@', sizeof out);
+        errno = EDOM;
+        if (orb_host_strftime(out + 1, n + 1, isdst < 0 ? "[%z%Z]" : "[%z/%Z]", &date) != n
+            || errno != EDOM || strcmp(out + 1, expected) || out[0] != '@' || out[n + 2] != '@')
+            return 0;
+    }
     printf("C strftime subset: %d exact host comparisons with buffer guards\n", count);
     return count > 30000;
 }

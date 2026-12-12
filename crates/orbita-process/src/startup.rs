@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 /// Immutable launch data for a single native address space.
 pub struct Startup {
-    /// UTF-8 strings separated and terminated by NUL, including argv[0].
+    /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
     pub arguments: Vec<u8>,
     /// UTF-8 NAME=value entries separated and terminated by NUL.
     pub environment: Vec<u8>,

@@ -249,7 +249,7 @@ pub mod nr {
     /// Query or copy packed argv (section 0) or environment (section 1).
     pub const PROCESS_START: u64 = 47;
     /// Run a child package synchronously: `a1`/`a2` = package path in the
-    /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, argv[0] first;
+    /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, `argv[0]` first;
     /// zero/zero means no arguments). The parent is suspended and resumed
     /// afterwards. Returns the child exit code, or a negated status.
     pub const PROCESS_SPAWN: u64 = 48;

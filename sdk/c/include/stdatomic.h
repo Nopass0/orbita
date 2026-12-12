@@ -21,45 +21,49 @@ typedef enum {
 } memory_order;
 
 #ifdef __cplusplus
+/* The SDK's C++17 compatibility layer uses __atomic operations on
+ * naturally aligned scalar storage. Do not access that storage directly. */
 #define ORB_ATOMIC_BOOL bool
+#define ORB_ATOMIC_TYPE(type) type
 #else
 #define ORB_ATOMIC_BOOL _Bool
+#define ORB_ATOMIC_TYPE(type) _Atomic(type)
 #endif
-typedef _Atomic ORB_ATOMIC_BOOL atomic_bool;
-typedef _Atomic char atomic_char;
-typedef _Atomic signed char atomic_schar;
-typedef _Atomic unsigned char atomic_uchar;
-typedef _Atomic short atomic_short;
-typedef _Atomic unsigned short atomic_ushort;
-typedef _Atomic int atomic_int;
-typedef _Atomic unsigned int atomic_uint;
-typedef _Atomic long atomic_long;
-typedef _Atomic unsigned long atomic_ulong;
-typedef _Atomic long long atomic_llong;
-typedef _Atomic unsigned long long atomic_ullong;
-typedef _Atomic wchar_t atomic_wchar_t;
-typedef _Atomic int_least8_t atomic_int_least8_t;
-typedef _Atomic uint_least8_t atomic_uint_least8_t;
-typedef _Atomic int_least16_t atomic_int_least16_t;
-typedef _Atomic uint_least16_t atomic_uint_least16_t;
-typedef _Atomic int_least32_t atomic_int_least32_t;
-typedef _Atomic uint_least32_t atomic_uint_least32_t;
-typedef _Atomic int_least64_t atomic_int_least64_t;
-typedef _Atomic uint_least64_t atomic_uint_least64_t;
-typedef _Atomic int_fast8_t atomic_int_fast8_t;
-typedef _Atomic uint_fast8_t atomic_uint_fast8_t;
-typedef _Atomic int_fast16_t atomic_int_fast16_t;
-typedef _Atomic uint_fast16_t atomic_uint_fast16_t;
-typedef _Atomic int_fast32_t atomic_int_fast32_t;
-typedef _Atomic uint_fast32_t atomic_uint_fast32_t;
-typedef _Atomic int_fast64_t atomic_int_fast64_t;
-typedef _Atomic uint_fast64_t atomic_uint_fast64_t;
-typedef _Atomic intptr_t atomic_intptr_t;
-typedef _Atomic uintptr_t atomic_uintptr_t;
-typedef _Atomic size_t atomic_size_t;
-typedef _Atomic ptrdiff_t atomic_ptrdiff_t;
-typedef _Atomic intmax_t atomic_intmax_t;
-typedef _Atomic uintmax_t atomic_uintmax_t;
+typedef ORB_ATOMIC_TYPE(ORB_ATOMIC_BOOL) atomic_bool;
+typedef ORB_ATOMIC_TYPE(char) atomic_char;
+typedef ORB_ATOMIC_TYPE(signed char) atomic_schar;
+typedef ORB_ATOMIC_TYPE(unsigned char) atomic_uchar;
+typedef ORB_ATOMIC_TYPE(short) atomic_short;
+typedef ORB_ATOMIC_TYPE(unsigned short) atomic_ushort;
+typedef ORB_ATOMIC_TYPE(int) atomic_int;
+typedef ORB_ATOMIC_TYPE(unsigned int) atomic_uint;
+typedef ORB_ATOMIC_TYPE(long) atomic_long;
+typedef ORB_ATOMIC_TYPE(unsigned long) atomic_ulong;
+typedef ORB_ATOMIC_TYPE(long long) atomic_llong;
+typedef ORB_ATOMIC_TYPE(unsigned long long) atomic_ullong;
+typedef ORB_ATOMIC_TYPE(wchar_t) atomic_wchar_t;
+typedef ORB_ATOMIC_TYPE(int_least8_t) atomic_int_least8_t;
+typedef ORB_ATOMIC_TYPE(uint_least8_t) atomic_uint_least8_t;
+typedef ORB_ATOMIC_TYPE(int_least16_t) atomic_int_least16_t;
+typedef ORB_ATOMIC_TYPE(uint_least16_t) atomic_uint_least16_t;
+typedef ORB_ATOMIC_TYPE(int_least32_t) atomic_int_least32_t;
+typedef ORB_ATOMIC_TYPE(uint_least32_t) atomic_uint_least32_t;
+typedef ORB_ATOMIC_TYPE(int_least64_t) atomic_int_least64_t;
+typedef ORB_ATOMIC_TYPE(uint_least64_t) atomic_uint_least64_t;
+typedef ORB_ATOMIC_TYPE(int_fast8_t) atomic_int_fast8_t;
+typedef ORB_ATOMIC_TYPE(uint_fast8_t) atomic_uint_fast8_t;
+typedef ORB_ATOMIC_TYPE(int_fast16_t) atomic_int_fast16_t;
+typedef ORB_ATOMIC_TYPE(uint_fast16_t) atomic_uint_fast16_t;
+typedef ORB_ATOMIC_TYPE(int_fast32_t) atomic_int_fast32_t;
+typedef ORB_ATOMIC_TYPE(uint_fast32_t) atomic_uint_fast32_t;
+typedef ORB_ATOMIC_TYPE(int_fast64_t) atomic_int_fast64_t;
+typedef ORB_ATOMIC_TYPE(uint_fast64_t) atomic_uint_fast64_t;
+typedef ORB_ATOMIC_TYPE(intptr_t) atomic_intptr_t;
+typedef ORB_ATOMIC_TYPE(uintptr_t) atomic_uintptr_t;
+typedef ORB_ATOMIC_TYPE(size_t) atomic_size_t;
+typedef ORB_ATOMIC_TYPE(ptrdiff_t) atomic_ptrdiff_t;
+typedef ORB_ATOMIC_TYPE(intmax_t) atomic_intmax_t;
+typedef ORB_ATOMIC_TYPE(uintmax_t) atomic_uintmax_t;
 
 #define ATOMIC_BOOL_LOCK_FREE 2
 #define ATOMIC_CHAR_LOCK_FREE 2
@@ -75,9 +79,9 @@ typedef _Atomic uintmax_t atomic_uintmax_t;
 #define ATOMIC_VAR_INIT(value) (value)
 #define kill_dependency(value) (value)
 
-/* Clang exposes the C11-specific builtins for _Atomic objects; GCC's
- * __atomic builtins accept the qualified pointers directly. */
-#if defined(__clang__)
+/* Clang C uses the C11 builtins on _Atomic storage. GCC C accepts
+ * qualified pointers in __atomic; both compilers use __atomic in C++. */
+#if defined(__clang__) && !defined(__cplusplus)
 #define ORB_ATOMIC_LOAD(object, order) __c11_atomic_load((object), (order))
 #define ORB_ATOMIC_STORE(object, desired, order) __c11_atomic_store((object), (desired), (order))
 #define ORB_ATOMIC_EXCHANGE(object, desired, order) __c11_atomic_exchange((object), (desired), (order))
@@ -141,7 +145,7 @@ typedef _Atomic uintmax_t atomic_uintmax_t;
 #define atomic_fetch_and_explicit(object, operand, order) ORB_ATOMIC_FETCH((object), (operand), (order), and)
 
 /* A one-bit flag with its own operations (no atomics on the struct itself). */
-typedef struct { _Atomic ORB_ATOMIC_BOOL value; } atomic_flag;
+typedef struct { ORB_ATOMIC_TYPE(ORB_ATOMIC_BOOL) value; } atomic_flag;
 #ifdef __cplusplus
 #define ATOMIC_FLAG_INIT { false }
 #else
