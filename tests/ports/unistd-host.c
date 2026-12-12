@@ -4,6 +4,7 @@
 #include <string.h>
 #include "errno.h"
 #include "orbita.h"
+#include "sys/stat.h"
 #include "unistd.h"
 
 static int error_slot;
@@ -80,6 +81,14 @@ int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
 int64_t orb_fd_fsync(uint64_t token) {
     return token == 25 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
 }
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
+    if (token != 25 || out == NULL) return -ORB_FS_BAD_DESCRIPTOR;
+    *out = (struct orb_stat){.size = 4, .kind = 0, .mode = 0644};
+    return 0;
+}
+int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
+    return token == 25 && mode == 0600 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int main(void) {
     unsigned char buffer[8];
@@ -139,6 +148,12 @@ int main(void) {
     assert(orb_test_fsync(26) == -1 && error_slot == EBADF);
     error_slot = 0;
     assert(orb_test_ftruncate(25, -1) == -1 && error_slot == EINVAL);
+    struct stat info;
+    assert(orb_test_fstat(25, &info) == 0 && S_ISREG(info.st_mode)
+           && info.st_size == 4 && (info.st_mode & 0777) == 0644);
+    assert(orb_test_fchmod(25, 0600) == 0);
+    error_slot = 0;
+    assert(orb_test_fstat(26, &info) == -1 && error_slot == EBADF);
 
     assert(orb_test_getpid() == 173);
     assert(orb_test_isatty(0) == 0);

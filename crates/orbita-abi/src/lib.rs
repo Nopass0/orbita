@@ -372,6 +372,12 @@ pub mod nr {
     pub const FS_FD_TRUNCATE: u64 = 82;
     /// Flush a descriptor's regular file: `a1` = token, `a2`/`a3`/`a4` zero.
     pub const FS_FD_FSYNC: u64 = 83;
+    /// Metadata of a descriptor's file: `a1` = token, `a2` = writable
+    /// [`crate::FileStat`] pointer, `a3` = its byte size, `a4` zero.
+    pub const FS_FD_STAT: u64 = 84;
+    /// Change a descriptor's file permissions: `a1` = token, `a2` = mode
+    /// (0o7777 mask), `a3`/`a4` zero.
+    pub const FS_FD_CHMOD: u64 = 85;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

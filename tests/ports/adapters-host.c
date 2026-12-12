@@ -63,6 +63,14 @@ int64_t orb_std_truncate(const void *p, size_t n, uint64_t size) {
     (void)size;
     return 0;
 }
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
+    if (token == 0 || out == NULL) return -ORB_FS_BAD_DESCRIPTOR;
+    *out = (struct orb_stat){9, 0, 0644};
+    return 0;
+}
+int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
+    return token != 0 && mode == 0600 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int main(void) {
     assert(!strcmp(getenv("KEY"), "initial"));

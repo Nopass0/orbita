@@ -97,6 +97,14 @@ int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
     return 0;
 }
 int64_t orb_fd_fsync(uint64_t token) { return token == last_fd_truncate ? 0 : -ORB_FS_BAD_DESCRIPTOR; }
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
+    if (token != last_fd_truncate || out == NULL) return -ORB_FS_BAD_DESCRIPTOR;
+    *out = (struct orb_stat){.size = 2, .kind = 0, .mode = 0644};
+    return 0;
+}
+int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
+    return token == last_fd_truncate && mode == 0600 ? 0 : -ORB_FS_BAD_DESCRIPTOR;
+}
 
 int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     const int kind = path_kind(path, length);
@@ -220,6 +228,10 @@ int main(void) {
            && !strcmp(last_path, "/home/user/file.txt"));
     assert(ftruncate(9, 2) == 0 && last_fd_truncate == 9);
     assert(fsync(9) == 0 && fdatasync(9) == 0);
+    struct stat token_info;
+    assert(fstat(9, &token_info) == 0 && S_ISREG(token_info.st_mode)
+           && token_info.st_size == 2 && (token_info.st_mode & 0777) == 0644);
+    assert(fchmod(9, 0600) == 0);
 
     struct stat at_info;
     assert(fstatat(AT_FDCWD, "file.txt", &at_info, 0) == 0 && S_ISREG(at_info.st_mode));

@@ -1,6 +1,6 @@
 //! Bounded, session-scoped regular-file cursors over the live in-memory volume.
 
-use crate::{FsError, InodeId, MemoryVolume};
+use crate::{FsError, InodeId, InodeMetadata, InodePermissions, MemoryVolume};
 
 /// Shared number of open descriptors in one execution session.
 /// The existing name preserves the C/Rust read descriptor limit.
@@ -223,6 +223,29 @@ impl ProcessFiles {
             .map(|entry| entry.inode)
             .ok_or(ReadDescriptorError::BadDescriptor)?;
         volume.flush_inode(inode).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Metadata of the file behind any live descriptor.
+    pub fn stat(
+        &self, volume: &MemoryVolume, token: u64,
+    ) -> Result<InodeMetadata, ReadDescriptorError> {
+        let inode = self.entries.iter().flatten()
+            .find(|entry| entry.token == token)
+            .map(|entry| entry.inode)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.stat_inode(inode).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Change permissions through any live descriptor.
+    pub fn chmod(
+        &mut self, volume: &mut MemoryVolume, token: u64, mode: u32,
+    ) -> Result<(), ReadDescriptorError> {
+        let inode = self.entries.iter().flatten()
+            .find(|entry| entry.token == token)
+            .map(|entry| entry.inode)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.set_permissions_inode(inode, InodePermissions(mode as u16))
+            .map_err(ReadDescriptorError::Filesystem)
     }
 
     /// Close an open token and release its slot; repeated close is an error.

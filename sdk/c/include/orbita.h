@@ -146,6 +146,9 @@ int64_t orb_std_truncate(const void *path, size_t len, uint64_t size);
 int64_t orb_std_fsync(const void *path, size_t len);
 int64_t orb_fd_truncate(uint64_t token, uint64_t size);
 int64_t orb_fd_fsync(uint64_t token);
+/* Descriptor metadata and permissions, without following a path. */
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out);
+int64_t orb_fd_chmod(uint64_t token, uint32_t mode);
 
 /* TCP client transport for the Rust std net PAL: IPv4 address as a host-order
  * u32, port, and a session-local socket token. Returns a token or a negative

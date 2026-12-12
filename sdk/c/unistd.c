@@ -4,7 +4,9 @@
 #include "errno.h"
 #include "stdlib.h"
 #include "path_internal.h"
+#include <limits.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* Shared mapping of the finite SDK status space onto errno. */
 static int descriptor_errno(int64_t status)
@@ -59,6 +61,43 @@ int ftruncate(int descriptor, off_t size)
         return -1;
     }
     const int64_t result = orb_fd_truncate((uint64_t)descriptor, (uint64_t)size);
+    if (result == 0) return 0;
+    errno = descriptor_errno(result);
+    return -1;
+}
+
+int fstat(int descriptor, struct stat *out)
+{
+    if (descriptor <= 0 || out == NULL) {
+        errno = descriptor <= 0 ? EBADF : EINVAL;
+        return -1;
+    }
+    struct orb_stat info;
+    const int64_t result = orb_fd_stat((uint64_t)descriptor, &info);
+    if (result != 0) {
+        errno = descriptor_errno(result);
+        return -1;
+    }
+    if (info.size > INT64_MAX) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (info.kind > 1) {
+        errno = EIO;
+        return -1;
+    }
+    out->st_mode = (info.kind ? S_IFDIR : S_IFREG) | (info.mode & 07777);
+    out->st_size = (off_t)info.size;
+    return 0;
+}
+
+int fchmod(int descriptor, mode_t mode)
+{
+    if (descriptor <= 0) {
+        errno = EBADF;
+        return -1;
+    }
+    const int64_t result = orb_fd_chmod((uint64_t)descriptor, mode & 07777);
     if (result == 0) return 0;
     errno = descriptor_errno(result);
     return -1;

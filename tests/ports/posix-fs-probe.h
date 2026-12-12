@@ -41,6 +41,10 @@ static int posix_fs_probe(void) {
     if (write_token <= 0) return 11;
     if (ftruncate((int)write_token, 2) != 0) return 12;
     if (fsync((int)write_token) != 0 || fdatasync((int)write_token) != 0) return 13;
+    struct stat token_info;
+    if (fstat((int)write_token, &token_info) != 0 || token_info.st_size != 2
+        || !S_ISREG(token_info.st_mode)) return 13;
+    if (fchmod((int)write_token, 0600) != 0) return 13;
     if (close((int)write_token) != 0) return 14;
     const int64_t read_token = orb_fd_open_read(target, sizeof target - 1);
     if (read_token <= 0) return 15;

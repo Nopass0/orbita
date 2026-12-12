@@ -528,6 +528,19 @@ impl MemoryVolume {
         self.flush_file(handle)
     }
 
+    /// Metadata for an inode already resolved by a session descriptor.
+    pub fn stat_inode(&self, inode: InodeId) -> Result<InodeMetadata, FsError> {
+        Ok(self.node(inode)?.metadata)
+    }
+
+    /// Change permissions of an inode already resolved by a descriptor.
+    pub fn set_permissions_inode(
+        &mut self, inode: InodeId, permissions: InodePermissions,
+    ) -> Result<(), FsError> {
+        self.node_mut(inode)?.metadata.permissions = permissions;
+        Ok(())
+    }
+
     /// Metadata for a path without opening a descriptor or reading file data.
     pub fn stat_path(&self, path: &str) -> Result<InodeMetadata, FsError> {
         let inode = self.resolve_path(path)?;

@@ -860,7 +860,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let signed_result = signed_fs_count
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
-            | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC);
+            | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
+            | op::FS_FD_STAT | op::FS_FD_CHMOD);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1125,6 +1126,36 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 READ_DESCRIPTORS.lock().flush(fs, req.a1)
             };
             result.map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |()| 0,
+            )
+        }
+        op::FS_FD_STAT => {
+            if req.a4 != 0 || req.a2 == 0 || req.a3 != orbita_abi::FILE_STAT_SIZE
+                || !user_range_ok(req.a2, req.a3) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let metadata = match READ_DESCRIPTORS.lock().stat(fs, req.a1) {
+                Ok(metadata) => metadata,
+                Err(error) => return count_error(read_descriptor_status(error)),
+            };
+            let directory = metadata.is_directory();
+            let stat = orbita_abi::FileStat {
+                size: if directory { 0 } else { metadata.size_bytes },
+                kind: u32::from(directory),
+                mode: metadata.permissions.0 as u32,
+            };
+            // SAFETY: a2/a3 are a checked user range of exactly this type.
+            unsafe { ptr::write_unaligned(req.a2 as *mut orbita_abi::FileStat, stat) };
+            0
+        }
+        op::FS_FD_CHMOD => {
+            if req.a3 != 0 || req.a4 != 0 || req.a2 > 0o7777 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            READ_DESCRIPTORS.lock().chmod(fs, req.a1, req.a2 as u32).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |()| 0,
             )

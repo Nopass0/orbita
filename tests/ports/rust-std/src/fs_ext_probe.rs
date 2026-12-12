@@ -20,6 +20,12 @@ pub fn verify() -> io::Result<()> {
     assert_eq!(fs::read(PATH)?, b"abc\0\0\0");
     file.sync_all()?;
     file.sync_data()?;
+    let descriptor_metadata = file.metadata()?;
+    assert_eq!(descriptor_metadata.len(), 6);
+    let mut read_only_permissions = descriptor_metadata.permissions();
+    read_only_permissions.set_readonly(true);
+    file.set_permissions(read_only_permissions)?;
+    assert!(fs::metadata(PATH)?.permissions().readonly());
     let read_only = File::open(PATH)?;
     assert!(read_only.set_len(1).is_err());
 

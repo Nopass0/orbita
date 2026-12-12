@@ -29,6 +29,9 @@ int stat(const char *path, struct stat *out);
 /* Create a directory (the ABI also creates missing parents). The mode is
  * applied as permission bits when the volume stores them. */
 int mkdir(const char *path, mode_t mode);
+/* Descriptor metadata and permission changes without resolving a path. */
+int fstat(int descriptor, struct stat *out);
+int fchmod(int descriptor, mode_t mode);
 /* Stored metadata only. The VFS does not enforce access checks yet. */
 int chmod(const char *path, mode_t mode);
 #ifdef __cplusplus

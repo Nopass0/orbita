@@ -777,9 +777,11 @@ Unicode, выбор локали и остальные функции POSIX не
   `symlinkat`/`readlinkat` (`AT_FDCWD`; иные dirfd → `EBADF`);
   `unlink`/`rmdir` корректно работают с висячими ссылками.
 - Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
-  → `FS_FD_FSYNC`, `fs::read_link` и переход по ссылке при open/write,
-  `File::open(...).write(true)` использует write-токен. Обновлён
-  `fs_ext_probe` (`set_len`, sync, symlink read/follow).
+  → `FS_FD_FSYNC`, `File::metadata`/`set_permissions` →
+  `FS_FD_STAT`/`FS_FD_CHMOD`, `fs::read_link` и переход по ссылке при
+  open/write, `File::open(...).write(true)` использует write-токен.
+  Обновлён `fs_ext_probe` (`set_len`, sync, descriptor metadata/permissions,
+  symlink read/follow).
 - ✅ Host: `cargo test -p orbita-fs` — 40 + 2 теста; `cargo test
   --workspace --exclude orbita-kernel` — 0 failed; `scripts/check-c-sdk-cwd.sh` — 0.
 - ✅ Гость C/C++ QEMU TCG: `[app] c-sdk posix: symlink, readlink, truncate,

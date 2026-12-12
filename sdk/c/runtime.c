@@ -313,6 +313,20 @@ int64_t orb_fd_fsync(uint64_t token) {
     return (int64_t)orb_call(83, token, 0, 0, 0);
 }
 
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(84, token, (uintptr_t)out,
+                                             sizeof *out, 0);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
+    if (mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(85, token, mode, 0, 0);
+}
+
 /* TCP client adapters used by the Rust std net PAL. The kernel owns the
  * socket table; these are thin transports, not a POSIX socket API. */
 int64_t orb_socket_connect(uint32_t address, uint16_t port) {

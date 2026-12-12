@@ -1206,7 +1206,8 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 Добавлены `symlink`/`readlink` (цель хранится в спец-inode, переход по
 ссылке выполняется при разрешении пути), `truncate`/`ftruncate`
 (`FS_TRUNCATE`/`FS_FD_TRUNCATE`), `fsync`/`fdatasync`
-(`FS_FSYNC`/`FS_FD_FSYNC`). `readlink` обрезает результат до размера
+(`FS_FSYNC`/`FS_FD_FSYNC`), `fstat` (`FS_FD_STAT`) и `fchmod`
+(`FS_FD_CHMOD`) по токену без повторного разрешения пути. `readlink` обрезает результат до размера
 буфера по POSIX. `<fcntl.h>` предоставляет `mkdirat`, `unlinkat`,
 `renameat`, `fstatat`, `faccessat`, `symlinkat`, `readlinkat` с
 `AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` —
