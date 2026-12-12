@@ -32,6 +32,7 @@ def verify(log):
         "upstream std: UdpSocket bind, send_to, recv_from and connect passed",
         "upstream std: socket timeouts, nonblocking and peek passed",
         "upstream std: socket TTL options passed",
+        "upstream std: UdpSocket multicast join, send and receive passed",
         "upstream std: numeric host lookup passed",
         "upstream std: DNS name resolution passed",
         "upstream std: DNS via lookup_host",

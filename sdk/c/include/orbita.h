@@ -172,6 +172,13 @@ int64_t orb_socket_set_ttl(uint64_t token, uint32_t ttl);
 int64_t orb_socket_get_ttl(uint64_t token);
 int64_t orb_socket_udp_set_ttl(uint64_t token, uint32_t ttl);
 int64_t orb_socket_udp_get_ttl(uint64_t token);
+/* Multicast group membership and local delivery for UDP endpoints. The
+ * interface address may be zero for any. Returns zero or a negative status;
+ * get returns 0/1. */
+int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
+int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
+int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled);
+int64_t orb_socket_get_multicast_loop(uint64_t token);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

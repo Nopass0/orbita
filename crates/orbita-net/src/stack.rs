@@ -110,6 +110,10 @@ pub struct UdpEndpoint {
     pub rx: Vec<UdpReceived>,
     pub open: bool,
     pub ttl: u8,
+    /// Multicast groups joined through the socket ABI.
+    pub multicast: Vec<Ipv4Address>,
+    /// Deliver sent multicast datagrams locally (IP_MULTICAST_LOOP).
+    pub multicast_loop: bool,
 }
 
 /// An IPv4 packet waiting for the next hop's MAC address.
@@ -337,13 +341,18 @@ impl NetworkStack {
                         destination_port: datagram.destination_port,
                         payload_length: datagram.payload.len(),
                     });
-                    // Deliver to a bound endpoint (exact address, wildcard or broadcast).
+                    // Deliver to a bound endpoint (exact address, broadcast,
+                    // or a joined multicast group).
                     for endpoint in self.udp.iter_mut() {
-                        if !endpoint.open
-                            || endpoint.local_port != datagram.destination_port
-                            || !(endpoint.local_ip == header.destination
-                                || header.destination.is_broadcast())
-                        {
+                        if !endpoint.open || endpoint.local_port != datagram.destination_port {
+                            continue;
+                        }
+                        let direct = endpoint.local_ip == header.destination
+                            || header.destination.is_broadcast();
+                        let group = header.destination.is_multicast()
+                            && (endpoint.multicast.contains(&header.destination)
+                                || endpoint.local_ip == header.destination);
+                        if !(direct || group) {
                             continue;
                         }
                         endpoint.rx.push(UdpReceived {
@@ -830,6 +839,7 @@ impl NetworkStack {
         destination_port: u16,
         payload: &[u8],
         ttl: u8,
+        multicast_loop: bool,
     ) -> bool {
         const FRAME_MAX: usize = 14 + 20 + 8 + 1472;
         if payload.len() > 1472 {
@@ -860,6 +870,35 @@ impl NetworkStack {
         self.next_ip_id = self.next_ip_id.wrapping_add(1);
         let end = 14 + ip_len + udp_len;
         let packet = frame_buf[14..end].to_vec();
+        if destination_ip.is_multicast() {
+            let multicast_mac = MacAddress::new([
+                0x01,
+                0x00,
+                0x5e,
+                destination_ip.0[1] & 0x7f,
+                destination_ip.0[2],
+                destination_ip.0[3],
+            ]);
+            let source_mac = self
+                .interface_for(source_ip)
+                .map(|i| i.mac)
+                .unwrap_or(MacAddress::ZERO);
+            let Some(total) = EthernetFrame::build(
+                multicast_mac,
+                source_mac,
+                EtherType::Ipv4,
+                &packet,
+                &mut frame_buf,
+            ) else {
+                return false;
+            };
+            let frame = frame_buf[..total].to_vec();
+            if multicast_loop {
+                self.loopback_rx.push(frame.clone());
+            }
+            self.pending_tx.push(frame);
+            return true;
+        }
         let loopback = self.interfaces.iter().any(|i| i.address == destination_ip);
         if loopback {
             let mac = self
@@ -986,6 +1025,54 @@ impl NetworkStack {
         match self.udp.get_mut(id) {
             Some(endpoint) if endpoint.open => {
                 endpoint.ttl = ttl;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Joins a multicast group on a bound UDP endpoint.
+    pub fn join_multicast(&mut self, id: usize, group: Ipv4Address) -> bool {
+        if !group.is_multicast() {
+            return false;
+        }
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                if !endpoint.multicast.contains(&group) {
+                    endpoint.multicast.push(group);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Leaves a multicast group.
+    pub fn leave_multicast(&mut self, id: usize, group: Ipv4Address) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                if let Some(position) = endpoint.multicast.iter().position(|entry| *entry == group) {
+                    endpoint.multicast.remove(position);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether sent multicast datagrams are delivered locally.
+    pub fn multicast_loop(&self, id: usize) -> Option<bool> {
+        self.udp
+            .get(id)
+            .filter(|endpoint| endpoint.open)
+            .map(|endpoint| endpoint.multicast_loop)
+    }
+
+    /// Sets local multicast delivery for a UDP endpoint.
+    pub fn set_multicast_loop(&mut self, id: usize, enabled: bool) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) if endpoint.open => {
+                endpoint.multicast_loop = enabled;
                 true
             }
             _ => false,
@@ -1132,6 +1219,8 @@ impl NetworkStack {
             rx: Vec::new(),
             open: true,
             ttl: 64,
+            multicast: Vec::new(),
+            multicast_loop: true,
         });
         Some(self.udp.len() - 1)
     }
@@ -1161,7 +1250,7 @@ impl NetworkStack {
             return false;
         }
         let (source_ip, source_port) = (endpoint.local_ip, endpoint.local_port);
-        self.udp_emit(source_ip, source_port, destination, port, payload, endpoint.ttl)
+        self.udp_emit(source_ip, source_port, destination, port, payload, endpoint.ttl, endpoint.multicast_loop)
     }
 
     /// Takes the oldest datagram: (copied length, source address, source
@@ -1429,6 +1518,33 @@ mod tests {
         assert!(stack.set_tcp_ttl(tcp, 9));
         assert_eq!(stack.tcp_ttl(tcp), Some(9));
         assert!(!stack.set_tcp_ttl(usize::MAX, 9));
+    }
+
+    #[test]
+    fn udp_multicast_reaches_joined_endpoints_and_honors_loop() {
+        let mut stack = NetworkStack::new();
+        let receiver = stack.udp_bind(Ipv4Address::ZERO, 47800).unwrap();
+        let sender = stack.udp_bind(Ipv4Address::ZERO, 47801).unwrap();
+        let group = Ipv4Address::new([224, 0, 0, 251]);
+        assert!(stack.join_multicast(receiver, group));
+        assert!(!stack.join_multicast(receiver, Ipv4Address::LOCALHOST));
+        assert!(stack.udp_send_to(sender, group, 47800, b"group"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        let (count, source, port) = stack.udp_recv(receiver, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"group");
+        assert_eq!(source, Ipv4Address::LOCALHOST);
+        assert_eq!(port, 47801);
+        assert!(stack.set_multicast_loop(sender, false));
+        assert!(!stack.multicast_loop(sender).unwrap());
+        assert!(stack.udp_send_to(sender, group, 47800, b"quiet"));
+        stack.tcp_pump();
+        assert!(stack.udp_recv(receiver, &mut buffer).is_none());
+        assert!(stack.leave_multicast(receiver, group));
+        assert!(stack.set_multicast_loop(sender, true));
+        assert!(stack.udp_send_to(sender, group, 47800, b"left"));
+        stack.tcp_pump();
+        assert!(stack.udp_recv(receiver, &mut buffer).is_none());
     }
 
     #[test]

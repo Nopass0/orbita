@@ -352,6 +352,22 @@ int64_t orb_socket_udp_get_ttl(uint64_t token) {
     return (int64_t)orb_call(64, token, 0, 0, 0);
 }
 
+int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
+    return (int64_t)orb_call(65, token, group, interface_address, 0);
+}
+
+int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address) {
+    return (int64_t)orb_call(66, token, group, interface_address, 0);
+}
+
+int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled) {
+    return (int64_t)orb_call(67, token, enabled, 0, 0);
+}
+
+int64_t orb_socket_get_multicast_loop(uint64_t token) {
+    return (int64_t)orb_call(68, token, 0, 0, 0);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;

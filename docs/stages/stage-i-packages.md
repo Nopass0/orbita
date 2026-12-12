@@ -607,3 +607,9 @@ Unicode, выбор локали и остальные функции POSIX не
 - `orbita-net`: у TCP-эндпоинтов и UDP-эндпоинтов появилось поле TTL (по умолчанию 64), которое `tcp_emit`/`udp_emit` пишут в IPv4-заголовок; API `tcp_ttl`/`set_tcp_ttl`/`udp_ttl`/`set_udp_ttl`. Host-тест проверяет, что установленный TTL реально попадает в байт заголовка.
 - ABI: `SOCKET_SET_TTL` (61), `SOCKET_GET_TTL` (62), `SOCKET_UDP_SET_TTL` (63), `SOCKET_UDP_GET_TTL` (64); C SDK-адаптеры.
 - std PAL: `set_ttl`/`ttl` для `TcpStream`, `TcpListener` и `UdpSocket`. Гостевая проба ставит и читает TTL 42/43. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (73 теста) и workspace зелёные.
+## 2026-12-12 - multicast v4 в Rust std
+
+- `orbita-net`: UDP-эндпоинт хранит список групп и флаг local loop; multicast-датаграммы доставляются joined-эндпоинтам, отправляются на multicast MAC (01:00:5e/23 бита) и при loop дублируются в локальную очередь. API `join_multicast`/`leave_multicast`/`multicast_loop`/`set_multicast_loop`; host-тест проверяет доставку, отключение loop и выход из группы.
+- ABI: `SOCKET_JOIN_MULTICAST` (65), `SOCKET_LEAVE_MULTICAST` (66), `SOCKET_SET_MULTICAST_LOOP` (67), `SOCKET_GET_MULTICAST_LOOP` (68); C SDK-адаптеры.
+- std PAL: `join_multicast_v4`/`leave_multicast_v4`/`multicast_loop_v4`/`set_multicast_loop_v4` и `multicast_ttl_v4` (общий TTL сокета). IPv6-варианты остаются Unsupported.
+- Гостевая проба: приём multicast на joined-сокет, проверка source, loop и TTL. `Upstream std passed in Orbita ring 3`; `cargo test -p orbita-net` (74 теста) и workspace зелёные.
