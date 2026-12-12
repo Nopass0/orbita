@@ -35,3 +35,5 @@ setjmp.c
 signal.c
 unistd.c
 dirent.c
+stat.c
+path_stdio.c
