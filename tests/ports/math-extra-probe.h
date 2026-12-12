@@ -1,6 +1,7 @@
 #ifndef ORBITA_MATH_EXTRA_PROBE_H
 #define ORBITA_MATH_EXTRA_PROBE_H
 #include <math.h>
+#include <float.h>
 #include <string.h>
 
 /* Verify the decomposition, rounding, Gamma and error-function additions in
@@ -69,6 +70,12 @@ static int math_extra_probe(void) {
         || extended_whole != 3.0L) return 11;
     if (fabs((double)erfl(0.5) - 0.5204998778130465) > 1e-15) return 11;
     if (fabs((double)tgammal(5.0L) - 24.0) > 1e-12) return 11;
+#if LDBL_MANT_DIG == 64
+    if (nextafterl(0.0L, 1.0L) != LDBL_TRUE_MIN
+        || nextafterl(-1.0L, 0.0L) != -0xf.fffffffffffffffp-4L
+        || nextafterl(LDBL_MIN, 0.0L) != LDBL_MIN - LDBL_TRUE_MIN
+        || nextafterl(INFINITY, 0.0L) != LDBL_MAX) return 12;
+#endif
     return 0;
 }
 #endif

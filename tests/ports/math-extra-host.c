@@ -409,6 +409,20 @@ int main(void) {
         }
     }
 
+    /* Both directions at the long-double binade and encoding boundaries. */
+    const long double adjacent[] = {
+        -INFINITY, -LDBL_MAX, -2.0L, -1.0L, -LDBL_MIN, -LDBL_TRUE_MIN,
+        -0.0L, 0.0L, LDBL_TRUE_MIN, LDBL_MIN, 1.0L, 2.0L, LDBL_MAX, INFINITY,
+    };
+    for (size_t i = 0; i < sizeof adjacent / sizeof adjacent[0]; ++i) {
+        for (size_t j = 0; j < sizeof adjacent / sizeof adjacent[0]; ++j) {
+            const long double got = orb_test_nextafterl(adjacent[i], adjacent[j]);
+            const long double want = nextafterl(adjacent[i], adjacent[j]);
+            assert(got == want && !!signbit(got) == !!signbit(want));
+            ++comparisons;
+        }
+    }
+
     printf("C math extra: %u differential comparisons plus domain checks\n", comparisons);
     return 0;
 }
