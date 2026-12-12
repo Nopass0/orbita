@@ -43,6 +43,8 @@
 #include "../wchar-format-probe.h"
 #include "../setjmp-probe.h"
 #include "../strtod-probe.h"
+#include "../stat-probe.h"
+#include "../path-stdio-probe.h"
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 
@@ -190,6 +192,11 @@ extern "C" int orb_app_main(void) {
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
     static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
     if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
+    constexpr char realtime_ok[] = "cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME";
+    if (!realtime_probe() || orb_stdout_ascii(realtime_ok, sizeof realtime_ok - 1) != 0) return 146;
+    static const char clock_resolution_ok[] = "cpp-sdk time: clock_getres verified";
+    if (!clock_resolution_probe() ||
+        orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
@@ -319,6 +326,12 @@ extern "C" int orb_app_main(void) {
         if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_isolation(path, sizeof path - 1, byte);
         if (fd_check != 0) return fd_check;
+        const int stat_check = stat_probe("/home/cpp-stat-proof.bin",
+            "cpp-sdk stat: exact size, types and permission metadata");
+        if (stat_check != 0) return stat_check;
+        const int path_check = path_stdio_probe("/home/cpp-path-source.bin",
+            "/home/cpp-path-destination.bin", "cpp-sdk stdio paths: rename and remove exact bytes");
+        if (path_check != 0) return path_check;
     }
     constexpr char errno_ok[] = "cpp-sdk file errno: missing, short buffer and exact bytes";
     return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&

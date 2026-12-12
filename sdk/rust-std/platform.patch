@@ -292,7 +292,7 @@ new file mode 100644
 index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,424 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -359,14 +359,16 @@ index 0000000..8a985fb
 +    }
 +    .into()
 +}
-+fn encoded(path: &Path) -> io::Result<crate::vec::Vec<u8>> {
-+    // The kernel resolves absolute paths; relative ones use the process cwd.
++fn absolute_path(path: &Path) -> io::Result<PathBuf> {
 +    // An empty path stays empty (exists("") is false by contract).
-+    let path = if path.is_absolute() || path.as_os_str().is_empty() {
-+        path.to_owned()
++    if path.is_absolute() || path.as_os_str().is_empty() {
++        Ok(path.to_owned())
 +    } else {
-+        crate::sys::paths::getcwd()?.join(path)
-+    };
++        Ok(crate::sys::paths::getcwd()?.join(path))
++    }
++}
++fn encoded(path: &Path) -> io::Result<crate::vec::Vec<u8>> {
++    let path = absolute_path(path)?;
 +    let name = path.into_os_string();
 +    let bytes = name.as_encoded_bytes();
 +    if bytes.contains(&0) { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(bytes.to_vec()) }
@@ -618,7 +620,14 @@ index 0000000..8a985fb
 +}
 +pub fn lstat(path: &Path) -> io::Result<FileAttr> { stat(path) }
 +pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
-+    if exists(path)? { Ok(path.to_owned()) } else { Err(io::ErrorKind::NotFound.into()) }
++    let absolute = absolute_path(path)?;
++    if exists(&absolute)? {
++        // This volume has no symlinks. Only simplify separators and '.' after
++        // checking the original path; unsupported parent traversal stays an error.
++        Ok(absolute.components().collect())
++    } else {
++        Err(io::ErrorKind::NotFound.into())
++    }
 +}
 +fn delete(path: &Path) -> io::Result<()> {
 +    let name = encoded(path)?;
@@ -2273,3 +2282,11 @@ index 0000000..b38e73a
 +        Some(SystemTime(self.0.checked_sub(*other)?))
 +    }
 +}
+diff --git a/std/src/sys/path/unix_like.rs b/std/src/sys/path/unix_like.rs
+--- a/std/src/sys/path/unix_like.rs
++++ b/std/src/sys/path/unix_like.rs
+@@ -86,3 +86,3 @@
+ pub(crate) fn is_absolute(path: &Path) -> bool {
+-    if cfg!(any(unix, target_os = "hermit", target_os = "wasi", target_os = "motor")) {
++    if cfg!(any(unix, target_os = "orbita", target_os = "hermit", target_os = "wasi", target_os = "motor")) {
+         path.has_root()

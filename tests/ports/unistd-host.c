@@ -1,6 +1,7 @@
 /* Exercise <unistd.h> against a counted descriptor model. */
 #include <assert.h>
 #include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include "errno.h"
 #include "orbita.h"
@@ -168,8 +169,64 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     return stat_result;
 }
 
+static const uint64_t *clock_samples;
+static size_t clock_len, clock_index;
+static unsigned clock_calls;
+
+static void set_clock(const uint64_t *samples, size_t count)
+{
+    clock_samples = samples;
+    clock_len = count;
+    clock_index = 0;
+    clock_calls = 0;
+}
+
+uint64_t orb_std_millis(void)
+{
+    ++clock_calls;
+    assert(clock_len != 0);
+    const uint64_t value = clock_samples[clock_index];
+    if (clock_index + 1 < clock_len) ++clock_index;
+    return value;
+}
+
+static void check_sleep(void)
+{
+    static const uint64_t backwards[] = {41, 40};
+    static const uint64_t step_then_back[] = {50, 2051, 2050};
+    static const uint64_t wrap[] = {UINT64_MAX, 0};
+    static const uint64_t frozen[] = {0};
+    static const uint64_t partial[] = {100, 1100, 1101};
+    static const uint64_t edge[] = {2400, 3400};
+    static const uint64_t elapsed[] = {2400, 3400, 3401};
+    static const uint64_t max_elapsed[] = {0, (uint64_t)UINT_MAX * 1000 + 1};
+
+    set_clock(NULL, 0);
+    error_slot = EDOM;
+    assert(orb_test_sleep(0) == 0 && clock_calls == 0 && error_slot == EDOM);
+
+    set_clock(backwards, 2);
+    assert(orb_test_sleep(3) == 3 && clock_calls == 2);
+    set_clock(step_then_back, 3);
+    assert(orb_test_sleep(3) == 3 && clock_calls == 3);
+    set_clock(wrap, 2);
+    assert(orb_test_sleep(2) == 2 && clock_calls == 2);
+    set_clock(frozen, 1);
+    assert(orb_test_sleep(1) == 1 && clock_calls > 1 && clock_calls < 1000000);
+
+    set_clock(partial, 3);
+    assert(orb_test_sleep(2) == 1);
+    set_clock(edge, 2);
+    assert(orb_test_sleep(1) == 1);
+    set_clock(elapsed, 3);
+    assert(orb_test_sleep(1) == 0 && clock_calls == 3);
+    set_clock(max_elapsed, 2);
+    assert(orb_test_sleep(UINT_MAX) == 0 && clock_calls == 2);
+    set_clock(frozen, 1);
+    assert(orb_test_sleep(UINT_MAX) == UINT_MAX && error_slot == EDOM);
+}
+
 uint32_t orb_process_id(void) { return 173; }
-uint64_t orb_std_millis(void) { return 0; }
 int64_t orb_fd_truncate(uint64_t token, uint64_t size) {
     if (token != 25) return -ORB_FS_BAD_DESCRIPTOR;
     assert(size == 4);
@@ -329,6 +386,6 @@ int main(void) {
 
     assert(orb_test_getpid() == 173);
     assert(orb_test_isatty(0) == 0);
-    assert(orb_test_sleep(0) == 0);
+    check_sleep();
     return 0;
 }

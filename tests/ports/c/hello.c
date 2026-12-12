@@ -51,6 +51,8 @@
 #include "../wchar-format-probe.h"
 #include "../setjmp-probe.h"
 #include "../strtod-probe.h"
+#include "../stat-probe.h"
+#include "../path-stdio-probe.h"
 
 /* Leave open tokens on purpose so the next ring-3 app can verify cleanup. */
 static int check_descriptor_lifecycle(void) {
@@ -196,6 +198,20 @@ int orb_app_main(void) {
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
     static const char local_calendar_ok[] = "c-sdk time: local calendar, mktime and ctime";
     if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
+    static const char realtime_ok[] = "c-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME";
+    if (!realtime_probe() || orb_stdout_ascii(realtime_ok, sizeof realtime_ok - 1) != 0) return 146;
+    static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
+    if (!clock_resolution_probe() ||
+        orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char unistd_sleep_ok[] = "c-sdk unistd: sleep confirmed by monotonic ticks";
+    struct timespec sleep_before, sleep_after;
+    errno = EDOM;
+    if (clock_gettime(CLOCK_MONOTONIC, &sleep_before) != 0 ||
+        sleep(0) != 0 || sleep(1) != 0 || errno != EDOM ||
+        clock_gettime(CLOCK_MONOTONIC, &sleep_after) != 0 ||
+        sleep_after.tv_sec - sleep_before.tv_sec <
+            (sleep_after.tv_nsec < sleep_before.tv_nsec ? 2 : 1) ||
+        orb_stdout_ascii(unistd_sleep_ok, sizeof unistd_sleep_ok - 1) != 0) return 152;
     static const char calendar_text_ok[] = "c-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "c-sdk time: bounded strftime subset";
@@ -456,6 +472,12 @@ int orb_app_main(void) {
         if (position_check != 0) return position_check;
         const int fd_check = check_descriptor_lifecycle();
         if (fd_check != 0) return fd_check;
+        const int stat_check = stat_probe("/home/c-stat-proof.bin",
+            "c-sdk stat: exact size, types and permission metadata");
+        if (stat_check != 0) return stat_check;
+        const int path_check = path_stdio_probe("/home/c-path-source.bin",
+            "/home/c-path-destination.bin", "c-sdk stdio paths: rename and remove exact bytes");
+        if (path_check != 0) return path_check;
     }
     static const char errno_ok[] = "c-sdk file errno: missing, short buffer and exact bytes";
     unsigned char *heap = calloc(23, 41);

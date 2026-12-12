@@ -42,6 +42,10 @@ int stat(const char *path, struct stat *out) {
 
 int chmod(const char *path, mode_t mode) {
     if (!path) return checked(-ORB_FS_INVALID_ARGUMENT);
+    if ((mode & ~07777U) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
     char absolute[ORB_PATH_MAX];
     if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
     return checked(orb_std_chmod(absolute, strlen(absolute), mode & 07777));

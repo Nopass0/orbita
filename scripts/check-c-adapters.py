@@ -19,7 +19,7 @@ cases = [
      "ftruncate fsync fdatasync fstat fchmod fchown"),
     ("stdio-read", ["stdio_read"], "stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc "
      "fgets ungetc ftell fseek fgetpos fsetpos rewind feof ferror clearerr fflush"),
-    ("time-monotonic", ["time_monotonic"], "clock_gettime time timespec_get"),
+    ("time-monotonic", ["time_monotonic", "time_realtime"], "clock_gettime time timespec_get clock_getres"),
     ("dirent", ["dirent"], "orb_std_list opendir readdir closedir rewinddir telldir seekdir scandir alphasort"),
     ("adapters", ["paths", "startup", "string_alloc", "wchar"],
      "stat chmod remove rename setenv unsetenv getenv reallocarray strdup strndup wcsdup "

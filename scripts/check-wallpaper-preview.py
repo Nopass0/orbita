@@ -27,7 +27,7 @@ def thumbnail_score(frame, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture_dir", type=Path, help="output of qemu-wallpaper-first-click.py")
-    parser.add_argument("--preset", choices=("alpine", "cloud-castle"), default="alpine")
+    parser.add_argument("--preset", choices=("alpine", "cloud-castle", "glacier-arc"), default="alpine")
     args = parser.parse_args()
     asset = Path(__file__).resolve().parent.parent / f"assets/wallpapers/previews/{args.preset}.png"
     source = Image.open(asset).convert("RGB")

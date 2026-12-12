@@ -634,6 +634,7 @@ Unicode, выбор локали и остальные функции POSIX не
 - Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
 
 
+
 ## 2026-12-12 — C SDK и проверки портов 🔄
 
 - В `sdk/c` реализованы `time`, `CLOCK_REALTIME`, `timespec_get`, `setenv/unsetenv`,
@@ -1378,3 +1379,7 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: Mersenne Twister, seed_seq, distributions
   normal/bernoulli/discrete, `random_device`, execution policy.
+
+
+- 2026-12-12: C SDK `time()` и `timespec_get(TIME_UTC)` над проверяемым `TIME_UNIX`; это не `CLOCK_REALTIME` и не полный POSIX. Контракт и тесты: [C SDK](../ports-c.md#локальное-время-и-ctime).
+

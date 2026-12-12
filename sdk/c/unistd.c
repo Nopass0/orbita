@@ -356,19 +356,29 @@ extern uint64_t orb_std_millis(void);
 
 unsigned sleep(unsigned seconds)
 {
-    const uint64_t delay = (uint64_t)seconds * 1000;
+    if (seconds == 0) return 0;
+
+    /* A tick can arrive immediately after sampling; allow one extra tick
+     * rather than confirming an interval rounded down at its start. */
+    const uint64_t delay = (uint64_t)seconds * 1000 + 1;
     const uint64_t start = orb_std_millis();
     uint64_t last = start;
-    uint64_t spins = 0;
-    while (last - start < delay) {
+    unsigned stalled = 0;
+
+    for (;;) {
         const uint64_t now = orb_std_millis();
-        if (now != last) {
+        if (now < last) return seconds;
+        const uint64_t elapsed = now - start;
+        if (elapsed >= delay) return 0;
+        if (now > last) {
             last = now;
-            spins = 0;
-        } else if (++spins > 200000000ULL) {
-            break; /* the guest clock may be frozen */
+            stalled = 0;
+        } else if (++stalled > 100000) {
+            const uint64_t pending_ms = delay - elapsed;
+            /* Rounding the guarded interval can exceed the original request. */
+            const uint64_t pending_sec = (pending_ms + 999) / 1000;
+            return pending_sec < seconds ? (unsigned)pending_sec : seconds;
         }
         __asm__ volatile("pause");
     }
-    return 0;
 }

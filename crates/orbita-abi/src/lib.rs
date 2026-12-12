@@ -243,11 +243,14 @@ pub mod nr {
     /// Wall-clock Unix time: `ret` = whole seconds since
     /// 1970-01-01T00:00:00 UTC read from the CMOS RTC, or a negated
     /// [`crate::AbiStatus::IoError`] when the RTC reports impossible
-    /// calendar fields. All four request arguments must be zero.
+    /// calendar fields. All four request arguments are zero for a read.
+    /// A version probe uses `a1 = TIME_UNIX_V1` and the other arguments zero.
     ///
     /// QEMU's default RTC base is UTC; `-rtc base=localtime` (used by the
     /// desktop runner) makes the value follow local time instead.
     pub const TIME_UNIX: u64 = 44;
+    /// Exact read-only capability response for the wall-clock ABI.
+    pub const TIME_UNIX_V1: u64 = 0x4f52_4254_5500_0001;
     /// Register a user instruction range and a user-mode timer upcall.
     pub const THREAD_QUANTUM: u64 = 45;
     /// Consume the user instruction pointer saved for the current upcall.

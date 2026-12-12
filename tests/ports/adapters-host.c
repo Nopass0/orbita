@@ -93,7 +93,7 @@ int main(void) {
     assert(!stat("b", &st) && S_ISDIR(st.st_mode));
     metadata.size = UINT64_MAX;
     assert(stat("c", &st) == -1 && errno == EOVERFLOW && st.st_size == 9);
-    assert(chmod("f", S_IFREG | 0600) == -1 && errno == ENOTSUP);
+    assert(chmod("f", S_IFREG | 0600) == -1 && errno == EINVAL);
     assert(remove("a") == -1 && errno == ENOENT);
     assert(rename("a", "bc") == -1 && errno == EBUSY);
     wchar_t buf[4] = {1,2,3,4};

@@ -43,6 +43,7 @@ GUEST_MARKERS = (
     "c-sdk time: calendar week boundaries",
     "c-sdk time: fixed C locale formats",
     "c-sdk time: local calendar, mktime and ctime",
+    "c-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
     "c-sdk stdio: printf, puts, perror and stream output",
     "c-sdk printf: 42 console 0x2a",
     "c-sdk puts: line",
@@ -68,6 +69,8 @@ GUEST_MARKERS = (
     "c-sdk file errno: missing, short buffer and exact bytes",
     "c-sdk fs stat: exact size, directory kind and errors",
     "autorun c-hello exit=23",
+    "c-sdk stat: exact size, types and permission metadata",
+    "c-sdk stdio paths: rename and remove exact bytes",
     "autorun3 c-hello exit=23 ring3",
     "gui first frame (software)",
 )
@@ -105,6 +108,7 @@ CPP_MARKERS = (
     "cpp-sdk time: calendar week boundaries",
     "cpp-sdk time: fixed C locale formats",
     "cpp-sdk time: local calendar, mktime and ctime",
+    "cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
     "cpp-sdk inttypes: greatest-width conversion and arithmetic",
     "cpp-sdk math: rounding, remainder, root and classes",
     "cpp-sdk math transcendental: exp, log, pow and trig",
@@ -120,6 +124,8 @@ CPP_MARKERS = (
     "cpp-sdk file errno: missing, short buffer and exact bytes",
     "cpp-sdk fstream: file input, output and append",
     "autorun cpp-hello exit=27",
+    "cpp-sdk stat: exact size, types and permission metadata",
+    "cpp-sdk stdio paths: rename and remove exact bytes",
     "autorun3 cpp-hello exit=27 ring3",
     "gui first frame (software)",
 )

@@ -1717,6 +1717,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::TIME_MS => abi_time_ms(),
         op::TIME_UNIX => {
+            if req.a1 == op::TIME_UNIX_V1 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 {
+                return op::TIME_UNIX_V1;
+            }
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
                 return AbiStatus::InvalidArgument as u64;
             }

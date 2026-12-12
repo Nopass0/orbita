@@ -189,10 +189,10 @@ diff -u "$out/date-header-directives" "$out/date-source-directives"
 
 # Check the C SDK adapter, not the host libc's clock_gettime symbol.
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
-  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime \
+  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime -Dtimespec_get=orb_test_timespec_get \
   -c "$root/sdk/c/time_monotonic.c" -o "$out/time-monotonic.o"
 "$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
-  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime \
+  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime -Dtimespec_get=orb_test_timespec_get \
   "$root/tests/ports/time-monotonic-host.c" "$out/time-monotonic.o" -o "$out/check-time-monotonic"
 "$out/check-time-monotonic"
 

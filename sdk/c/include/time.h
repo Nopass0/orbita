@@ -18,15 +18,20 @@ struct timespec {
     long tv_nsec;
 };
 
-/* RTC resolution is one second. Monotonic time has millisecond resolution.
- * Failure leaves the output unchanged (EINVAL for invalid arguments, EIO
- * for RTC failure). timespec_get returns zero for unsupported bases. */
-#define CLOCK_REALTIME 0
-#define TIME_UTC 1
-int timespec_get(struct timespec *out, int base);
+/* Orbita C SDK subset: CLOCK_MONOTONIC uses whole TIME_MS milliseconds;
+ * CLOCK_REALTIME reads whole epoch seconds from the RTC configured for UTC.
+ * Equal readings are allowed; only the monotonic clock cannot go backward.
+ * Return -1 on failure without changing out: EINVAL for bad ID or null out,
+ * ENOSYS for an unavailable RTC ABI, EIO for an invalid RTC reading. */
 typedef int clockid_t;
+#define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 int clock_gettime(clockid_t clock, struct timespec *out);
+
+/* Source granularity, not a health/accuracy check: 1 ms for monotonic, 1 s
+ * for realtime. Null out is allowed. Failure returns -1 with EINVAL for
+ * an unknown clock or ENOSYS for an unavailable RTC ABI, leaving out alone. */
+int clock_getres(clockid_t clock, struct timespec *out);
 
 struct tm {
     int tm_sec;   /* 0–59; leap seconds are not represented. */
@@ -44,8 +49,15 @@ struct tm {
  * precision of double. Subtraction never overflows the signed type. */
 double difftime(time_t later, time_t earlier);
 
-/* Read Unix seconds, or -1 with EIO. Store the result if out is non-NULL. */
+/* Read epoch seconds from the RTC configured for UTC. The clock has
+ * one-second resolution and is not monotonic. On failure, return -1 and
+ * write -1 to non-null out; errno is ENOSYS (ABI unavailable) or EIO. */
 time_t time(time_t *out);
+
+#define TIME_UTC 1
+/* C11 UTC wall clock. Success returns TIME_UTC and stores tv_nsec=0.
+ * Otherwise returns 0, with EINVAL, ENOSYS or EIO; an existing out is unchanged. */
+int timespec_get(struct timespec *out, int base);
 
 /* Convert *timestamp to UTC into caller-owned *out. Returns out on
  * success, or null with EINVAL for a null pointer or EOVERFLOW for
