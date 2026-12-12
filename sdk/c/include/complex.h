@@ -1,8 +1,8 @@
 #ifndef ORBITA_FREESTANDING_COMPLEX_H
 #define ORBITA_FREESTANDING_COMPLEX_H
 
-/* ISO C complex subset for x86-64 Orbita. C++ uses its own <complex>, which
- * this freestanding SDK does not ship, so the C complex macros stay C-only. */
+/* ISO C complex subset for x86-64 Orbita. C++ applications use the
+ * header-only std::complex in sdk/cxx/include/complex. */
 #ifndef __cplusplus
 #define complex _Complex
 #define _Complex_I (__builtin_complex(0.0F, 1.0F))
@@ -61,6 +61,63 @@ double _Complex casinh(double _Complex value);
 double _Complex cacosh(double _Complex value);
 double _Complex catanh(double _Complex value);
 double _Complex cproj(double _Complex value);
+
+/* float and long double variants of the full set. The long double versions
+ * use 80-bit x87 math on ELF; the float versions round through the double
+ * core. */
+float crealf(float _Complex value);
+float cimagf(float _Complex value);
+float _Complex conjf(float _Complex value);
+float cabsf(float _Complex value);
+float cargf(float _Complex value);
+float _Complex caddf(float _Complex left, float _Complex right);
+float _Complex csubf(float _Complex left, float _Complex right);
+float _Complex cmulf(float _Complex left, float _Complex right);
+float _Complex cdivf(float _Complex left, float _Complex right);
+float _Complex cexpf(float _Complex value);
+float _Complex clogf(float _Complex value);
+float _Complex csqrtf(float _Complex value);
+float _Complex cpowf(float _Complex base, float _Complex power);
+float _Complex csinf(float _Complex value);
+float _Complex ccosf(float _Complex value);
+float _Complex ctanf(float _Complex value);
+float _Complex csinhf(float _Complex value);
+float _Complex ccoshf(float _Complex value);
+float _Complex ctanhf(float _Complex value);
+float _Complex casinf(float _Complex value);
+float _Complex cacosf(float _Complex value);
+float _Complex catanf(float _Complex value);
+float _Complex casinhf(float _Complex value);
+float _Complex cacoshf(float _Complex value);
+float _Complex catanhf(float _Complex value);
+float _Complex cprojf(float _Complex value);
+
+long double creall(long double _Complex value);
+long double cimagl(long double _Complex value);
+long double _Complex conjl(long double _Complex value);
+long double cabsl(long double _Complex value);
+long double cargl(long double _Complex value);
+long double _Complex caddl(long double _Complex left, long double _Complex right);
+long double _Complex csubl(long double _Complex left, long double _Complex right);
+long double _Complex cmull(long double _Complex left, long double _Complex right);
+long double _Complex cdivl(long double _Complex left, long double _Complex right);
+long double _Complex cexpl(long double _Complex value);
+long double _Complex clogl(long double _Complex value);
+long double _Complex csqrtl(long double _Complex value);
+long double _Complex cpowl(long double _Complex base, long double _Complex power);
+long double _Complex csinl(long double _Complex value);
+long double _Complex ccosl(long double _Complex value);
+long double _Complex ctanl(long double _Complex value);
+long double _Complex csinhl(long double _Complex value);
+long double _Complex ccoshl(long double _Complex value);
+long double _Complex ctanhl(long double _Complex value);
+long double _Complex casinl(long double _Complex value);
+long double _Complex cacosl(long double _Complex value);
+long double _Complex catanl(long double _Complex value);
+long double _Complex casinhl(long double _Complex value);
+long double _Complex cacoshl(long double _Complex value);
+long double _Complex catanhl(long double _Complex value);
+long double _Complex cprojl(long double _Complex value);
 
 #ifdef __cplusplus
 }

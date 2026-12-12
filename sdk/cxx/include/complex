@@ -1,0 +1,374 @@
+#ifndef ORBITA_CXX_COMPLEX
+#define ORBITA_CXX_COMPLEX
+
+/* Header-only std::complex for the freestanding Orbita C++ SDK. The
+ * implementation uses component arithmetic and the real C math subset, so
+ * no compiler-rt complex helpers (__muldc3/__mulxc3) are required. */
+
+#include <math.h>
+
+namespace std {
+
+namespace __orbita_complex_detail {
+
+inline float c_abs(float value) { return (float)fabs((double)value); }
+inline double c_abs(double value) { return fabs(value); }
+inline long double c_abs(long double value) { return fabsl(value); }
+
+inline float c_sqrt(float value) { return sqrtf(value); }
+inline double c_sqrt(double value) { return sqrt(value); }
+inline long double c_sqrt(long double value) { return sqrtl(value); }
+
+inline float c_exp(float value) { return expf(value); }
+inline double c_exp(double value) { return exp(value); }
+inline long double c_exp(long double value) { return expl(value); }
+
+inline float c_log(float value) { return logf(value); }
+inline double c_log(double value) { return log(value); }
+inline long double c_log(long double value) { return logl(value); }
+
+inline float c_sin(float value) { return sinf(value); }
+inline double c_sin(double value) { return sin(value); }
+inline long double c_sin(long double value) { return sinl(value); }
+
+inline float c_cos(float value) { return cosf(value); }
+inline double c_cos(double value) { return cos(value); }
+inline long double c_cos(long double value) { return cosl(value); }
+
+inline float c_sinh(float value) { return sinhf(value); }
+inline double c_sinh(double value) { return sinh(value); }
+inline long double c_sinh(long double value) { return sinhl(value); }
+
+inline float c_cosh(float value) { return coshf(value); }
+inline double c_cosh(double value) { return cosh(value); }
+inline long double c_cosh(long double value) { return coshl(value); }
+
+inline float c_atan2(float y, float x) { return atan2f(y, x); }
+inline double c_atan2(double y, double x) { return atan2(y, x); }
+inline long double c_atan2(long double y, long double x) {
+    return atan2l(y, x);
+}
+
+inline float c_copysign(float magnitude, float sign) {
+    return copysignf(magnitude, sign);
+}
+inline double c_copysign(double magnitude, double sign) {
+    return copysign(magnitude, sign);
+}
+inline long double c_copysign(long double magnitude, long double sign) {
+    return signbit(sign) ? -fabsl(magnitude) : fabsl(magnitude);
+}
+
+} // namespace __orbita_complex_detail
+
+template <class Type>
+class complex {
+public:
+    typedef Type value_type;
+
+    complex() noexcept : real_(Type()), imag_(Type()) {}
+    complex(Type real, Type imag = Type()) noexcept
+        : real_(real), imag_(imag) {}
+    template <class Other>
+    complex(const complex<Other> &other)
+        : real_((Type)other.real()), imag_((Type)other.imag()) {}
+
+    Type real() const noexcept { return real_; }
+    Type imag() const noexcept { return imag_; }
+    void real(Type value) noexcept { real_ = value; }
+    void imag(Type value) noexcept { imag_ = value; }
+
+    complex &operator=(Type value) noexcept {
+        real_ = value;
+        imag_ = Type();
+        return *this;
+    }
+    complex &operator+=(const complex &other) noexcept {
+        real_ += other.real_;
+        imag_ += other.imag_;
+        return *this;
+    }
+    complex &operator-=(const complex &other) noexcept {
+        real_ -= other.real_;
+        imag_ -= other.imag_;
+        return *this;
+    }
+    complex &operator*=(const complex &other) noexcept {
+        const Type real = real_ * other.real_ - imag_ * other.imag_;
+        const Type imag = real_ * other.imag_ + imag_ * other.real_;
+        real_ = real;
+        imag_ = imag;
+        return *this;
+    }
+    complex &operator/=(const complex &other) noexcept {
+        const Type real = real_;
+        const Type imag = imag_;
+        if (__orbita_complex_detail::c_abs(other.real_)
+            >= __orbita_complex_detail::c_abs(other.imag_)) {
+            const Type ratio = other.imag_ / other.real_;
+            const Type denominator = other.real_ + other.imag_ * ratio;
+            real_ = (real + imag * ratio) / denominator;
+            imag_ = (imag - real * ratio) / denominator;
+        } else {
+            const Type ratio = other.real_ / other.imag_;
+            const Type denominator = other.imag_ + other.real_ * ratio;
+            real_ = (real * ratio + imag) / denominator;
+            imag_ = (imag * ratio - real) / denominator;
+        }
+        return *this;
+    }
+    complex &operator+=(Type value) noexcept { real_ += value; return *this; }
+    complex &operator-=(Type value) noexcept { real_ -= value; return *this; }
+    complex &operator*=(Type value) noexcept { real_ *= value; imag_ *= value; return *this; }
+    complex &operator/=(Type value) noexcept { real_ /= value; imag_ /= value; return *this; }
+
+private:
+    Type real_;
+    Type imag_;
+};
+
+template <class Type>
+inline complex<Type> operator+(const complex<Type> &value) { return value; }
+
+template <class Type>
+inline complex<Type> operator-(const complex<Type> &value) {
+    return complex<Type>(-value.real(), -value.imag());
+}
+
+template <class Type>
+inline complex<Type> operator+(const complex<Type> &left,
+                               const complex<Type> &right) {
+    return complex<Type>(left.real() + right.real(),
+                         left.imag() + right.imag());
+}
+
+template <class Type>
+inline complex<Type> operator-(const complex<Type> &left,
+                               const complex<Type> &right) {
+    return complex<Type>(left.real() - right.real(),
+                         left.imag() - right.imag());
+}
+
+template <class Type>
+inline complex<Type> operator*(const complex<Type> &left,
+                               const complex<Type> &right) {
+    return complex<Type>(left.real() * right.real()
+                             - left.imag() * right.imag(),
+                         left.real() * right.imag()
+                             + left.imag() * right.real());
+}
+
+template <class Type>
+inline complex<Type> operator/(const complex<Type> &left,
+                               const complex<Type> &right) {
+    complex<Type> result(left);
+    result /= right;
+    return result;
+}
+
+template <class Type>
+inline bool operator==(const complex<Type> &left,
+                       const complex<Type> &right) {
+    return left.real() == right.real() && left.imag() == right.imag();
+}
+
+template <class Type>
+inline bool operator!=(const complex<Type> &left,
+                       const complex<Type> &right) {
+    return !(left == right);
+}
+
+template <class Type>
+inline complex<Type> operator+(const complex<Type> &left, Type right) {
+    return complex<Type>(left.real() + right, left.imag());
+}
+template <class Type>
+inline complex<Type> operator+(Type left, const complex<Type> &right) {
+    return complex<Type>(left + right.real(), right.imag());
+}
+template <class Type>
+inline complex<Type> operator-(const complex<Type> &left, Type right) {
+    return complex<Type>(left.real() - right, left.imag());
+}
+template <class Type>
+inline complex<Type> operator-(Type left, const complex<Type> &right) {
+    return complex<Type>(left - right.real(), -right.imag());
+}
+template <class Type>
+inline complex<Type> operator*(const complex<Type> &left, Type right) {
+    return complex<Type>(left.real() * right, left.imag() * right);
+}
+template <class Type>
+inline complex<Type> operator*(Type left, const complex<Type> &right) {
+    return complex<Type>(left * right.real(), left * right.imag());
+}
+template <class Type>
+inline complex<Type> operator/(const complex<Type> &left, Type right) {
+    return complex<Type>(left.real() / right, left.imag() / right);
+}
+
+template <class Type>
+inline Type real(const complex<Type> &value) { return value.real(); }
+template <class Type>
+inline Type imag(const complex<Type> &value) { return value.imag(); }
+template <class Type>
+inline Type norm(const complex<Type> &value) {
+    return value.real() * value.real() + value.imag() * value.imag();
+}
+template <class Type>
+inline complex<Type> conj(const complex<Type> &value) {
+    return complex<Type>(value.real(), -value.imag());
+}
+template <class Type>
+inline Type arg(const complex<Type> &value) {
+    return __orbita_complex_detail::c_atan2(value.imag(), value.real());
+}
+template <class Type>
+inline Type abs(const complex<Type> &value) {
+    Type real = __orbita_complex_detail::c_abs(value.real());
+    Type imag = __orbita_complex_detail::c_abs(value.imag());
+    if (isinf(real) || isinf(imag)) return (Type)INFINITY;
+    if (real < imag) {
+        const Type swap = real;
+        real = imag;
+        imag = swap;
+    }
+    if (real == Type()) return Type();
+    const Type ratio = imag / real;
+    return real * __orbita_complex_detail::c_sqrt(Type() + 1 + ratio * ratio);
+}
+template <class Type>
+inline complex<Type> polar(Type magnitude, Type angle) {
+    return complex<Type>(magnitude * __orbita_complex_detail::c_cos(angle),
+                         magnitude * __orbita_complex_detail::c_sin(angle));
+}
+template <class Type>
+inline complex<Type> exp(const complex<Type> &value) {
+    const Type magnitude = __orbita_complex_detail::c_exp(value.real());
+    return complex<Type>(magnitude * __orbita_complex_detail::c_cos(value.imag()),
+                         magnitude * __orbita_complex_detail::c_sin(value.imag()));
+}
+template <class Type>
+inline complex<Type> log(const complex<Type> &value) {
+    return complex<Type>(__orbita_complex_detail::c_log(abs(value)),
+                         arg(value));
+}
+template <class Type>
+inline complex<Type> sqrt(const complex<Type> &value) {
+    const Type real = value.real(), imag = value.imag();
+    if (real == Type() && imag == Type())
+        return complex<Type>(Type(), imag);
+    if (real == Type()) {
+        const Type symmetric =
+            __orbita_complex_detail::c_sqrt(__orbita_complex_detail::c_abs(imag)
+                                            / (Type() + 2));
+        return complex<Type>(symmetric,
+                             __orbita_complex_detail::c_copysign(symmetric, imag));
+    }
+    const Type radius = abs(value);
+    if (real > Type()) {
+        const Type root = __orbita_complex_detail::c_sqrt((radius + real)
+                                                         / (Type() + 2));
+        return complex<Type>(root, imag / ((Type() + 2) * root));
+    }
+    const Type root = __orbita_complex_detail::c_sqrt((radius - real)
+                                                     / (Type() + 2));
+    return complex<Type>(__orbita_complex_detail::c_abs(imag)
+                             / ((Type() + 2) * root),
+                         __orbita_complex_detail::c_copysign(root, imag));
+}
+template <class Type>
+inline complex<Type> pow(const complex<Type> &base,
+                         const complex<Type> &power) {
+    return exp(power * log(base));
+}
+template <class Type>
+inline complex<Type> sin(const complex<Type> &value) {
+    return complex<Type>(
+        __orbita_complex_detail::c_sin(value.real())
+            * __orbita_complex_detail::c_cosh(value.imag()),
+        __orbita_complex_detail::c_cos(value.real())
+            * __orbita_complex_detail::c_sinh(value.imag()));
+}
+template <class Type>
+inline complex<Type> cos(const complex<Type> &value) {
+    return complex<Type>(
+        __orbita_complex_detail::c_cos(value.real())
+            * __orbita_complex_detail::c_cosh(value.imag()),
+        -__orbita_complex_detail::c_sin(value.real())
+            * __orbita_complex_detail::c_sinh(value.imag()));
+}
+template <class Type>
+inline complex<Type> tan(const complex<Type> &value) {
+    return sin(value) / cos(value);
+}
+template <class Type>
+inline complex<Type> sinh(const complex<Type> &value) {
+    return complex<Type>(
+        __orbita_complex_detail::c_sinh(value.real())
+            * __orbita_complex_detail::c_cos(value.imag()),
+        __orbita_complex_detail::c_cosh(value.real())
+            * __orbita_complex_detail::c_sin(value.imag()));
+}
+template <class Type>
+inline complex<Type> cosh(const complex<Type> &value) {
+    return complex<Type>(
+        __orbita_complex_detail::c_cosh(value.real())
+            * __orbita_complex_detail::c_cos(value.imag()),
+        __orbita_complex_detail::c_sinh(value.real())
+            * __orbita_complex_detail::c_sin(value.imag()));
+}
+template <class Type>
+inline complex<Type> tanh(const complex<Type> &value) {
+    return sinh(value) / cosh(value);
+}
+template <class Type>
+inline complex<Type> asin(const complex<Type> &value) {
+    const complex<Type> one(Type() + 1, Type());
+    const complex<Type> imaginary(-value.imag(), value.real());
+    const complex<Type> logarithm = log(imaginary
+                                        + sqrt(one - value * value));
+    return complex<Type>(logarithm.imag(), -logarithm.real());
+}
+template <class Type>
+inline complex<Type> acos(const complex<Type> &value) {
+    const Type half_pi = (Type)1.5707963267948966192313216916397514L;
+    return complex<Type>(half_pi, Type()) - asin(value);
+}
+template <class Type>
+inline complex<Type> atan(const complex<Type> &value) {
+    const complex<Type> imaginary(Type(), Type() + 1);
+    const complex<Type> logarithm = log((imaginary + value)
+                                        / (imaginary - value));
+    return complex<Type>(-logarithm.imag() / (Type() + 2),
+                         logarithm.real() / (Type() + 2));
+}
+template <class Type>
+inline complex<Type> asinh(const complex<Type> &value) {
+    const complex<Type> one(Type() + 1, Type());
+    return log(value + sqrt(value * value + one));
+}
+template <class Type>
+inline complex<Type> acosh(const complex<Type> &value) {
+    const complex<Type> one(Type() + 1, Type());
+    return log(value + sqrt(value + one) * sqrt(value - one));
+}
+template <class Type>
+inline complex<Type> atanh(const complex<Type> &value) {
+    const complex<Type> one(Type() + 1, Type());
+    const complex<Type> logarithm = log((one + value) / (one - value));
+    return complex<Type>(logarithm.real() / (Type() + 2),
+                         logarithm.imag() / (Type() + 2));
+}
+template <class Type>
+inline complex<Type> proj(const complex<Type> &value) {
+    if (isinf(value.real()) || isinf(value.imag()))
+        return complex<Type>((Type)INFINITY,
+                             __orbita_complex_detail::c_copysign(Type(),
+                                                                 value.imag()));
+    return value;
+}
+
+} // namespace std
+
+#endif

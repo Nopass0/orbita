@@ -33,6 +33,50 @@ double _Complex orb_test_casinh(double _Complex);
 double _Complex orb_test_cacosh(double _Complex);
 double _Complex orb_test_catanh(double _Complex);
 double _Complex orb_test_cproj(double _Complex);
+float orb_test_crealf(float _Complex);
+float orb_test_cimagf(float _Complex);
+float _Complex orb_test_conjf(float _Complex);
+float orb_test_cabsf(float _Complex);
+float orb_test_cargf(float _Complex);
+float _Complex orb_test_cexpf(float _Complex);
+float _Complex orb_test_clogf(float _Complex);
+float _Complex orb_test_csqrtf(float _Complex);
+float _Complex orb_test_cpowf(float _Complex, float _Complex);
+float _Complex orb_test_csinf(float _Complex);
+float _Complex orb_test_ccosf(float _Complex);
+float _Complex orb_test_ctanf(float _Complex);
+float _Complex orb_test_csinhf(float _Complex);
+float _Complex orb_test_ccoshf(float _Complex);
+float _Complex orb_test_ctanhf(float _Complex);
+float _Complex orb_test_casinf(float _Complex);
+float _Complex orb_test_cacosf(float _Complex);
+float _Complex orb_test_catanf(float _Complex);
+float _Complex orb_test_casinhf(float _Complex);
+float _Complex orb_test_cacoshf(float _Complex);
+float _Complex orb_test_catanhf(float _Complex);
+float _Complex orb_test_cprojf(float _Complex);
+long double orb_test_creall(long double _Complex);
+long double orb_test_cimagl(long double _Complex);
+long double _Complex orb_test_conjl(long double _Complex);
+long double orb_test_cabsl(long double _Complex);
+long double orb_test_cargl(long double _Complex);
+long double _Complex orb_test_cexpl(long double _Complex);
+long double _Complex orb_test_clogl(long double _Complex);
+long double _Complex orb_test_csqrtl(long double _Complex);
+long double _Complex orb_test_cpowl(long double _Complex, long double _Complex);
+long double _Complex orb_test_csinl(long double _Complex);
+long double _Complex orb_test_ccosl(long double _Complex);
+long double _Complex orb_test_ctanl(long double _Complex);
+long double _Complex orb_test_csinhl(long double _Complex);
+long double _Complex orb_test_ccoshl(long double _Complex);
+long double _Complex orb_test_ctanhl(long double _Complex);
+long double _Complex orb_test_casinl(long double _Complex);
+long double _Complex orb_test_cacosl(long double _Complex);
+long double _Complex orb_test_catanl(long double _Complex);
+long double _Complex orb_test_casinhl(long double _Complex);
+long double _Complex orb_test_cacoshl(long double _Complex);
+long double _Complex orb_test_catanhl(long double _Complex);
+long double _Complex orb_test_cprojl(long double _Complex);
 
 static double real_part(double _Complex value) { return __real__ value; }
 static double imag_part(double _Complex value) { return __imag__ value; }
@@ -165,6 +209,165 @@ static void check(double x, double y) {
     }
 }
 
+static void component_float(float got, double want, double magnitude,
+                            const char *what) {
+    if (isnan(want)) {
+        assert(isnan(got));
+        ++checks;
+        return;
+    }
+    if (isinf(want)) {
+        assert(isinf(got) && signbit(got) == signbit(want));
+        ++checks;
+        return;
+    }
+    if (isnan(got)) {
+        fprintf(stderr, "%sf: got nan want %a\n", what, want);
+        assert(!isnan(got));
+    }
+    const double allowed = 64.0 * FLT_EPSILON * (1.0 + fabs(want) + magnitude);
+    const double difference = fabs((double)got - want);
+    if (difference > allowed) {
+        fprintf(stderr, "%sf: got %a want %a (%.1f allowed)\n", what,
+                (double)got, want, difference / allowed);
+        assert(0);
+    }
+    ++checks;
+}
+
+static void pair_float(float _Complex got, float _Complex want,
+                       double magnitude, const char *what) {
+    component_float(__real__ got, (double)__real__ want, magnitude, what);
+    component_float(__imag__ got, (double)__imag__ want, magnitude, what);
+}
+
+static void component_long_double(long double got, long double want,
+                                  long double magnitude, const char *what) {
+    if (isnan(want)) {
+        assert(isnan(got));
+        ++checks;
+        return;
+    }
+    if (isinf(want)) {
+        assert(isinf(got) && signbit(got) == signbit(want));
+        ++checks;
+        return;
+    }
+    if (isnan(got)) {
+        fprintf(stderr, "%sl: got nan want %La\n", what, want);
+        assert(!isnan(got));
+    }
+    const long double allowed =
+        128.0L * LDBL_EPSILON * (1.0L + fabsl(want) + magnitude);
+    const long double difference = fabsl(got - want);
+    if (difference > allowed) {
+        fprintf(stderr, "%sl: got %La want %La (%.1Lf allowed)\n", what,
+                got, want, difference / allowed);
+        assert(0);
+    }
+    ++checks;
+}
+
+static void pair_long_double(long double _Complex got,
+                             long double _Complex want,
+                             long double magnitude, const char *what) {
+    component_long_double(__real__ got, __real__ want, magnitude, what);
+    component_long_double(__imag__ got, __imag__ want, magnitude, what);
+}
+
+static double next_limited(void) {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return (double)(state % 16001) / 1000.0 - 8.0;
+}
+
+static void check_float(double xd, double yd) {
+    const float x = (float)xd, y = (float)yd;
+    if (!isfinite(x) || !isfinite(y)) return;
+    const float _Complex z = MAKE(x, y);
+    const double magnitude = (double)fabsf(x) + fabsf(y);
+    assert(__real__ orb_test_conjf(z) == x && __imag__ orb_test_conjf(z) == -y);
+    component_float(orb_test_cabsf(z), hypotf(x, y), 1.0, "cabs");
+    component_float(orb_test_cargf(z), atan2f(y, x), 1.0, "carg");
+    const float sin_x = sinf(x), cos_x = cosf(x);
+    const float sinh_y = sinhf(y), cosh_y = coshf(y);
+    pair_float(orb_test_csinf(z), MAKE(sin_x * cosh_y, cos_x * sinh_y),
+               magnitude, "csin");
+    pair_float(orb_test_ccosf(z), MAKE(cos_x * cosh_y, -sin_x * sinh_y),
+               magnitude, "ccos");
+    pair_float(orb_test_csinhf(z), MAKE(sinhf(x) * cosf(y), coshf(x) * sinf(y)),
+               magnitude, "csinh");
+    pair_float(orb_test_ccoshf(z), MAKE(coshf(x) * cosf(y), sinhf(x) * sinf(y)),
+               magnitude, "ccosh");
+    const float tangent_denominator = cosf(2.0f * x) + coshf(2.0f * y);
+    if (isfinite(tangent_denominator) && fabsf(tangent_denominator) > 1e-30f) {
+        pair_float(orb_test_ctanf(z),
+                   MAKE(sinf(2.0f * x) / tangent_denominator,
+                        sinhf(2.0f * y) / tangent_denominator),
+                   (1.0 + magnitude) / fabsf(tangent_denominator), "ctan");
+    }
+    if (fabsf(x) <= 5.0f && fabsf(y) <= 5.0f && fabsf(y) >= 1e-3f
+        && hypotf(x, y - 1.0f) > 0.05f && hypotf(x, y + 1.0f) > 0.05f
+        && hypotf(x - 1.0f, y) > 0.05f && hypotf(x + 1.0f, y) > 0.05f) {
+        const double inverse_scale = 64.0 * (1.0 + magnitude);
+        pair_float(orb_test_csinf(orb_test_casinf(z)), z, inverse_scale,
+                   "casin roundtrip");
+        pair_float(orb_test_ccosf(orb_test_cacosf(z)), z, inverse_scale,
+                   "cacos roundtrip");
+        pair_float(orb_test_csinhf(orb_test_casinhf(z)), z, inverse_scale,
+                   "casinh roundtrip");
+        pair_float(orb_test_ccoshf(orb_test_cacoshf(z)), z, inverse_scale,
+                   "cacosh roundtrip");
+    }
+    if (x != 0.0f || y != 0.0f)
+        pair_float(orb_test_cexpf(orb_test_clogf(z)), z, 64.0, "cexpf/clogf");
+}
+
+static long double hypotl_local(long double x, long double y);
+
+static void check_long_double(double xd, double yd) {
+    const long double x = (long double)xd, y = (long double)yd;
+    if (!isfinite(x) || !isfinite(y)) return;
+    const long double _Complex z = MAKE(x, y);
+    const long double magnitude = fabsl(x) + fabsl(y);
+    assert(__real__ orb_test_conjl(z) == x && __imag__ orb_test_conjl(z) == -y);
+    component_long_double(orb_test_cabsl(z),
+                          sqrtl(x * x + y * y), 1.0L, "cabs");
+    component_long_double(orb_test_cargl(z), atan2l(y, x), 1.0L, "carg");
+    pair_long_double(orb_test_csinl(z),
+                     MAKE(sinl(x) * coshl(y), cosl(x) * sinhl(y)),
+                     magnitude, "csin");
+    pair_long_double(orb_test_ccosl(z),
+                     MAKE(cosl(x) * coshl(y), -sinl(x) * sinhl(y)),
+                     magnitude, "ccos");
+    pair_long_double(orb_test_csinhl(z),
+                     MAKE(sinhl(x) * cosl(y), coshl(x) * sinl(y)),
+                     magnitude, "csinh");
+    pair_long_double(orb_test_ccoshl(z),
+                     MAKE(coshl(x) * cosl(y), sinhl(x) * sinl(y)),
+                     magnitude, "ccosh");
+    if (fabsl(x) <= 5.0L && fabsl(y) <= 5.0L && fabsl(y) >= 1e-3L
+        && hypotl_local(x, y - 1.0L) > 0.05L
+        && hypotl_local(x, y + 1.0L) > 0.05L
+        && hypotl_local(x - 1.0L, y) > 0.05L
+        && hypotl_local(x + 1.0L, y) > 0.05L) {
+        const long double inverse_scale = 256.0L * (1.0L + magnitude);
+        pair_long_double(orb_test_csinl(orb_test_casinl(z)), z, inverse_scale,
+                         "casin roundtrip");
+        pair_long_double(orb_test_ccosl(orb_test_cacosl(z)), z, inverse_scale,
+                         "cacos roundtrip");
+        pair_long_double(orb_test_csinhl(orb_test_casinhl(z)), z, inverse_scale,
+                         "casinh roundtrip");
+        pair_long_double(orb_test_ccoshl(orb_test_cacoshl(z)), z, inverse_scale,
+                         "cacosh roundtrip");
+    }
+}
+
+static long double hypotl_local(long double x, long double y) {
+    return orb_test_cabsl(MAKE(x, y));
+}
+
 int main(void) {
     static const double interesting[] = {
         0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, 4.0, -3.0, -4.0,
@@ -177,6 +380,21 @@ int main(void) {
         }
     }
     for (unsigned n = 0; n < 5000; ++n) check(next_random(), next_random());
+
+    for (size_t i = 0; i < sizeof interesting / sizeof *interesting; ++i) {
+        if (fabs(interesting[i]) > 8.0) continue;
+        for (size_t k = 0; k < sizeof interesting / sizeof *interesting; ++k) {
+            if (fabs(interesting[k]) > 8.0) continue;
+            check_float(interesting[i], interesting[k]);
+            check_long_double(interesting[i], interesting[k]);
+        }
+    }
+    for (unsigned n = 0; n < 1500; ++n) {
+        const double x = next_limited();
+        const double y = next_limited();
+        check_float(x, y);
+        check_long_double(x, y);
+    }
 
     const double _Complex z = MAKE(3.0, 4.0);
     assert(orb_test_creal(z) == 3.0 && orb_test_cimag(z) == 4.0);

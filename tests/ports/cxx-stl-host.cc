@@ -19,6 +19,8 @@ extern "C" int64_t orb_stdin_read(void *buffer, size_t capacity) {
     (void)capacity;
     return -1;
 }
+static int host_errno_slot;
+extern "C" int *orb_errno_location(void) { return &host_errno_slot; }
 
 int main() {
     /* The exit code is the first failing probe group, zero on success. */

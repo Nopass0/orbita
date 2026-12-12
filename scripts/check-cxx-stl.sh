@@ -5,11 +5,16 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 cxx="${CXX:-c++}"
+cc="${CC:-cc}"
 flags=()
 if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
+"$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -c "$root/sdk/c/math_long_double.c" \
+  -o "$out/math_long_double.o"
 "$cxx" "${flags[@]}" -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/cxx/include" -I "$root/sdk/c/include" \
-  "$root/sdk/cxx/src/new.cc" "$root/tests/ports/cxx-stl-host.cc" -o "$out/check"
+  "$root/sdk/cxx/src/new.cc" "$root/tests/ports/cxx-stl-host.cc" \
+  "$out/math_long_double.o" -o "$out/check"
 "$out/check"

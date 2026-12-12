@@ -966,6 +966,30 @@ Unicode, выбор локали и остальные функции POSIX не
   `casin`/`catan`/`casinh`/`cacosh`/`catanh` и `cproj`.
 - 🔄 Остаётся: float/long double комплексные варианты и C++
   `<complex>` (сейчас только C11 `double`).
+
+## 2026-12-13 — float/long double C complex и C++ `<complex>`
+
+- `complex.c`/`<complex.h>`: добавлены `float`- и `long double`-варианты
+  всех функций (`csinf`/`csinl`, `cacosf`/`cacosl`, `cprojf`/`cprojl`,
+  `caddf`/`caddl`, …). Float-версии округляются через double-ядро;
+  long double реализован на 80-битных x87-функциях с собственными
+  `ld_abs`/`ld_copysign`, чтобы не требовать compiler-rt и `hypotl`.
+- Новый `sdk/cxx/include/complex`: header-only `std::complex<T>` для
+  `float`/`double`/`long double` — арифметика и составные присваивания,
+  `real`/`imag`/`norm`/`abs`/`arg`/`conj`/`polar`,
+  `exp`/`log`/`sqrt`/`pow`, тригонометрические, гиперболические,
+  обратные функции и `proj`. Операции записаны по компонентам, поэтому
+  `__muldc3`/`__mulxc3` не нужны.
+- ✅ Host: `check-c-sdk-complex.sh` — 208 608 компонентных сравнений
+  (double/float/long double, прямые формулы и round-trip);
+  `check-cxx-stl.sh` — 0; `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 55 ok.
+- ✅ Гость C/C++ QEMU TCG: C-проба проверяет `csinf`/`ctanf`/`casinf`/
+  `cprojf`, `csinl`/`ccosl`/`casinl`/`casinhl`/`cprojl`; C++-проба —
+  `std::complex` для трёх типов. Маркеры `c-sdk complex` и
+  `cpp-sdk complex`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: `operator<<`/`operator>>` для `std::complex` и смешанные
+  `complex<T>`/`complex<U>` операции.
 - ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
   write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.

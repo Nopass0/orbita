@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <complex>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -364,6 +365,45 @@ static int cxx_stl_probe(bool file_streams = true) {
     std::cout << "cpp-sdk unordered_set: insert, lookup and erase\n";
     std::cout << "cpp-sdk locale: grouping and decimal point\n";
     std::cout << "cpp-sdk algorithm: predicates, transform and ranges\n";
+
+    const std::complex<double> z(3.0, 4.0);
+    if (std::abs(z) != 5.0) return 41;
+    if (std::real(z) != 3.0 || std::imag(z) != 4.0) return 41;
+    if (std::norm(z) != 25.0) return 41;
+    if (std::conj(z) != std::complex<double>(3.0, -4.0)) return 41;
+    if (std::abs(std::exp(std::complex<double>(0.0, 0.0))
+                 - std::complex<double>(1.0, 0.0)) > 1e-15) return 41;
+    const std::complex<double> complex_sine =
+        std::sin(std::complex<double>(0.5, 0.25));
+    const std::complex<double> expected_sine(
+        sin(0.5) * cosh(0.25), cos(0.5) * sinh(0.25));
+    if (std::abs(complex_sine - expected_sine) > 1e-15) return 41;
+    const std::complex<double> complex_arc =
+        std::asin(std::complex<double>(0.5, 0.0));
+    if (std::abs(complex_arc - std::complex<double>(0.5235987755982989, 0.0))
+        > 1e-15) return 41;
+    if (std::abs(std::sqrt(std::complex<double>(-1.0, 0.0))
+                 - std::complex<double>(0.0, 1.0)) > 1e-15) return 41;
+    if (std::abs(std::pow(std::complex<double>(2.0, 0.0),
+                          std::complex<double>(10.0, 0.0))
+                 - std::complex<double>(1024.0, 0.0)) > 1e-9) return 41;
+    const std::complex<double> projected =
+        std::proj(std::complex<double>((double)INFINITY, -2.0));
+    if (!isinf(projected.real()) || projected.imag() != 0.0) return 41;
+
+    const std::complex<float> float_z(3.0f, 4.0f);
+    if (std::abs(float_z) != 5.0f) return 42;
+    if (std::abs(std::exp(float_z * 0.0f)
+                 - std::complex<float>(1.0f, 0.0f)) > 1e-6f) return 42;
+    const std::complex<long double> long_z(3.0L, 4.0L);
+    if (std::abs(long_z) != 5.0L) return 42;
+    const std::complex<long double> long_sine =
+        std::sin(std::complex<long double>(0.5L, 0.25L));
+    const std::complex<long double> expected_long_sine(
+        sinl(0.5L) * coshl(0.25L), cosl(0.5L) * sinhl(0.25L));
+    if (std::abs(long_sine - expected_long_sine) > 1e-17L) return 42;
+
+    std::cout << "cpp-sdk complex: arithmetic, transcendentals and proj\n";
     return 0;
 }
 
