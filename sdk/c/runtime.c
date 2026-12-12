@@ -368,6 +368,12 @@ int64_t orb_socket_get_multicast_loop(uint64_t token) {
     return (int64_t)orb_call(68, token, 0, 0, 0);
 }
 
+/* Console input: drains the PS/2 controller and copies pending ASCII. */
+int64_t orb_stdin_read(void *buffer, size_t capacity) {
+    if (buffer == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(69, (uintptr_t)buffer, capacity, 0, 0);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
