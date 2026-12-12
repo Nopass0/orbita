@@ -38,4 +38,6 @@ unistd.c
 paths.c
 cwd.c
 at_paths.c
+open.c
+poll.c
 dirent.c

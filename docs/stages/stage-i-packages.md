@@ -773,8 +773,10 @@ Unicode, выбор локали и остальные функции POSIX не
   передавал inode id в `inode_for_handle`, где он мог совпасть с handle id;
   добавлен `list_inode` и регрессионный host-тест.
 - C SDK: `symlink`/`readlink`, `truncate`/`ftruncate`, `fsync`/`fdatasync`,
-  `<fcntl.h>` с `mkdirat`/`unlinkat`/`renameat`/`fstatat`/`faccessat`/
-  `symlinkat`/`readlinkat` (`AT_FDCWD`; иные dirfd → `EBADF`);
+  `fstat`/`fchmod`, `<fcntl.h>` с `open`/`openat`, `fcntl`
+  (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), `mkdirat`/`unlinkat`/
+  `renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat` (`AT_FDCWD`;
+  иные dirfd → `EBADF`), `<poll.h>` для файлов и stdin;
   `unlink`/`rmdir` корректно работают с висячими ссылками.
 - Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
   → `FS_FD_FSYNC`, `File::metadata`/`set_permissions` →
@@ -783,7 +785,8 @@ Unicode, выбор локали и остальные функции POSIX не
   Обновлён `fs_ext_probe` (`set_len`, sync, descriptor metadata/permissions,
   symlink read/follow).
 - ✅ Host: `cargo test -p orbita-fs` — 40 + 2 теста; `cargo test
-  --workspace --exclude orbita-kernel` — 0 failed; `scripts/check-c-sdk-cwd.sh` — 0.
+  --workspace --exclude orbita-kernel` — 0 failed; `scripts/check-c-sdk-cwd.sh`
+  и `scripts/check-c-sdk-open.sh` — 0.
 - ✅ Гость C/C++ QEMU TCG: `[app] c-sdk posix: symlink, readlink, truncate,
   fsync and at paths`, `autorun3 c-hello exit=23 ring3`,
   `cpp-hello exit=27 ring3`, `boots=1`.

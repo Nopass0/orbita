@@ -60,6 +60,8 @@ int orb_fd_available(void);
  * Returns a positive opaque token at offset 0 or a negative orb_fs_status.
  * Tokens are limited to the originating process and may not be transferred. */
 int64_t orb_fd_open_read(const char *path, size_t path_len);
+/* Open an existing regular file for sequential writing at offset zero. */
+int64_t orb_fd_open_write(const char *path, size_t path_len);
 
 /* Read up to capacity (at most 64 KiB) into a writable output buffer.
  * Returns a byte count, zero at EOF, or a negative orb_fs_status.
@@ -83,6 +85,9 @@ int orb_fd_close(uint64_t token);
  * file with an empty one or creates it under an existing directory. */
 int orb_fd_write_available(void);
 int64_t orb_fd_create(const char *path, size_t len);
+/* Internal write-token adapters used by open(2); they do not create. */
+int64_t orb_std_fd_create(const void *path, size_t len);
+int64_t orb_std_fd_append(const void *path, size_t len);
 /* Write up to 64 KiB at the sequential cursor. Returns committed bytes
  * or a negative orb_fs_status. Close with orb_fd_close. Not POSIX and
  * does not imply a durable disk flush. */
@@ -208,6 +213,8 @@ int64_t orb_socket_get_multicast_loop(uint64_t token);
 /* Console input: drains pending PS/2 keys into buffer (ASCII, Enter is \n,
  * backspace is 0x08) and returns the byte count, zero when pending, -9 on EOF. */
 int64_t orb_stdin_read(void *buffer, size_t capacity);
+/* Pending console byte count without consuming input. */
+int64_t orb_stdin_pending(void);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. Section 2 is the raw UTF-8 cwd. With a null buffer and zero capacity

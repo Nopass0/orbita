@@ -95,6 +95,10 @@ impl ConsoleInput {
         self.tail = 0;
     }
 
+    fn len(&self) -> usize {
+        (self.tail + self.bytes.len() - self.head) % self.bytes.len()
+    }
+
     fn push(&mut self, byte: u8) {
         let next = (self.tail + 1) % self.bytes.len();
         if next == self.head {
@@ -861,7 +865,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
-            | op::FS_FD_STAT | op::FS_FD_CHMOD);
+            | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1290,6 +1294,23 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             READ_DESCRIPTORS.lock().write(volume, req.a1, bytes).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |written| written as u64,
+            )
+        }
+        op::FS_FD_OPEN_WRITE => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 != 0 || req.a4 != 0 || !(1..=4096).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the synchronous guest cannot mutate its checked path.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            READ_DESCRIPTORS.lock().open_write(fs, path).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |token| token,
             )
         }
         op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK => {
@@ -1811,6 +1832,16 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 copied += 1;
             }
             copied as u64
+        }
+        op::STDIN_PENDING => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
+                return 0;
+            }
+            drain_console_input();
+            CONSOLE_INPUT.lock().len() as u64
         }
         op::SOCKET_RESOLVE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {

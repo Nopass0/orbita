@@ -75,6 +75,16 @@ impl ProcessFiles {
         Ok(self.install(slot, inode, Access::Write))
     }
 
+    /// Open an existing regular file for sequential writing at offset zero.
+    /// Does not create or truncate it and does not use append semantics.
+    pub fn open_write(
+        &mut self, volume: &MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
+        let slot = self.free_slot()?;
+        Ok(self.install(slot, inode, Access::Write))
+    }
+
     /// Open an existing regular file for writing at its current end.
     ///
     /// Resolves the path once without creating or truncating it.

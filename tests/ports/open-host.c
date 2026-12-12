@@ -1,0 +1,127 @@
+/* Exercise open/openat/fcntl and poll against a counted token model. */
+#include <assert.h>
+#undef assert
+#define assert(condition) do { if (!(condition)) return __LINE__; } while (0)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "orbita.h"
+#include "path_internal.h"
+
+static int error_slot;
+int *orb_errno_location(void) { return &error_slot; }
+
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { error_slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
+int orb_path_errno(int64_t status) { return status == 0 ? 0 : EIO; }
+
+static int exists_read = 1;
+static int exists_write = 1;
+int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
+    assert(path && length);
+    if (!strcmp(path, "/read")) {
+        if (!exists_read) return -ORB_FS_NOT_FOUND;
+    } else if (!strcmp(path, "/write")) {
+        if (!exists_write) return -ORB_FS_NOT_FOUND;
+    } else if (!strcmp(path, "/new")) {
+        if (!exists_write) return -ORB_FS_NOT_FOUND;
+    }
+    *out = (struct orb_stat){.size = 3, .kind = 0, .mode = 0644};
+    return 0;
+}
+
+static uint64_t next_token = 21;
+static uint64_t last_opened;
+static uint64_t last_closed;
+int64_t orb_fd_open_read(const char *path, size_t length) {
+    assert(!strcmp(path, "/read")); (void)length;
+    last_opened = next_token; return (int64_t)next_token++;
+}
+int64_t orb_std_fd_create(const void *path, size_t length) {
+    (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
+}
+int64_t orb_fd_append_create(const char *path, size_t length) {
+    (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
+}
+int64_t orb_std_fd_append(const void *path, size_t length) {
+    (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
+}
+int64_t orb_fd_open_write(const char *path, size_t length) {
+    (void)path; (void)length; last_opened = next_token; return (int64_t)next_token++;
+}
+int orb_fd_close(uint64_t token) { last_closed = token; return 0; }
+void orb_posix_forget(uint64_t token);
+int close(int descriptor) {
+    const int result = orb_fd_close((uint64_t)descriptor);
+    if (result == 0) orb_posix_forget((uint64_t)descriptor);
+    return result;
+}
+int64_t orb_fd_stat(uint64_t token, struct orb_stat *out) {
+    if (token < 21 || token > 25 || token == last_closed)
+        return -ORB_FS_BAD_DESCRIPTOR;
+    *out = (struct orb_stat){.size = 3, .kind = 0, .mode = 0644};
+    return 0;
+}
+static int64_t stdin_pending;
+int64_t orb_stdin_pending(void) { return stdin_pending; }
+uint64_t orb_std_millis(void) { return 0; }
+
+int main(void) {
+    const int read_fd = open("/read", O_RDONLY);
+    assert(read_fd == 21 && last_opened == 21);
+    assert(fcntl(read_fd, F_GETFL) == O_RDONLY);
+    assert(fcntl(read_fd, F_GETFD) == 0);
+    assert(fcntl(read_fd, F_SETFD, FD_CLOEXEC) == 0);
+    assert(fcntl(read_fd, F_GETFD) == FD_CLOEXEC);
+    assert(fcntl(read_fd, F_SETFL, O_NONBLOCK) == 0);
+    assert(fcntl(read_fd, F_GETFL) == O_NONBLOCK);
+    error_slot = 0;
+    assert(fcntl(read_fd, F_DUPFD, 3) == -1 && error_slot == ENOSYS);
+    error_slot = 0;
+    assert(fcntl(read_fd, 99) == -1 && error_slot == EINVAL);
+    assert(close(read_fd) == 0 && last_closed == 21);
+    error_slot = 0;
+    assert(fcntl(read_fd, F_GETFD) == -1 && error_slot == EBADF);
+
+    const int write_fd = open("/write", O_WRONLY | O_CREAT | O_TRUNC);
+    assert(write_fd == 22);
+    assert(open("/write", O_WRONLY | O_APPEND | O_CREAT) == 23);
+    assert(open("/write", O_WRONLY) == 24);
+    assert(openat(AT_FDCWD, "/read", O_RDONLY) == 25);
+    error_slot = 0;
+    assert(openat(4, "/read", O_RDONLY) == -1 && error_slot == EBADF);
+    error_slot = 0;
+    assert(open("/read", O_RDWR) == -1 && error_slot == ENOTSUP);
+    error_slot = 0;
+    assert(open("/read", O_WRONLY | O_CREAT | O_EXCL) == -1 && error_slot == EEXIST);
+    error_slot = 0;
+    assert(open("/read", O_RDONLY | O_TRUNC) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(open("/write", O_WRONLY | 0x80000000) == -1 && error_slot == EINVAL);
+
+    struct pollfd fds[3] = {
+        {.fd = write_fd, .events = POLLIN | POLLOUT},
+        {.fd = 26, .events = POLLIN},
+        {.fd = -1, .events = POLLIN},
+    };
+    assert(poll(fds, 3, 0) == 2);
+    assert((fds[0].revents & (POLLIN | POLLOUT)) == (POLLIN | POLLOUT));
+    assert(fds[1].revents == POLLNVAL);
+    assert(fds[2].revents == 0);
+
+    stdin_pending = 0;
+    struct pollfd input = {.fd = 0, .events = POLLIN};
+    assert(poll(&input, 1, 0) == 0 && input.revents == 0);
+    stdin_pending = 1;
+    assert(poll(&input, 1, 0) == 1 && input.revents == POLLIN);
+    return 0;
+}

@@ -378,6 +378,11 @@ pub mod nr {
     /// Change a descriptor's file permissions: `a1` = token, `a2` = mode
     /// (0o7777 mask), `a3`/`a4` zero.
     pub const FS_FD_CHMOD: u64 = 85;
+    /// Number of pending console bytes (no arguments). Does not consume them.
+    pub const STDIN_PENDING: u64 = 86;
+    /// Open an existing regular file for sequential writing at offset zero:
+    /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
+    pub const FS_FD_OPEN_WRITE: u64 = 87;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

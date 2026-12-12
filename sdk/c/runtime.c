@@ -122,6 +122,18 @@ int64_t orb_fd_open_read(const char *path, size_t path_len) {
     return -ORB_FS_IO_ERROR;
 }
 
+int64_t orb_fd_open_write(const char *path, size_t path_len) {
+    if (path == NULL || path_len == 0 || path_len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(87, (uintptr_t)path, path_len, 0, 0);
+    if (result > 0) return result;
+    if (result < 0 && result >= -ORB_FS_DESCRIPTOR_LIMIT) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+int64_t orb_stdin_pending(void) {
+    return (int64_t)orb_call(86, 0, 0, 0, 0);
+}
+
 int64_t orb_fd_read(uint64_t token, void *out, size_t capacity) {
     if (!orb_fd_available()) return -ORB_FS_UNSUPPORTED;
     if ((out == NULL && capacity != 0) || capacity > 65536) return -ORB_FS_INVALID_ARGUMENT;

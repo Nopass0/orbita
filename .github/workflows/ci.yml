@@ -90,6 +90,8 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
       - name: Test process cwd and POSIX directory helpers
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-cwd.sh
+      - name: Test POSIX open, fcntl and poll
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-open.sh
       - name: Test the freestanding C++ STL subset
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-cxx-stl.sh
       - name: Test directory streams

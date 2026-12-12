@@ -1211,11 +1211,19 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 буфера по POSIX. `<fcntl.h>` предоставляет `mkdirat`, `unlinkat`,
 `renameat`, `fstatat`, `faccessat`, `symlinkat`, `readlinkat` с
 `AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` —
-`ENOTSUP`. Это не Linux-таблица дескрипторов и не полный POSIX: `openat`,
-`fchmodat`, `fchownat`, `linkat` и `link` не входят. Host-тест
-`scripts/check-c-sdk-cwd.sh` проверяет нормализацию, смену каталога,
-`getcwd`, типы целей, symlink/truncate/fsync и `*at` на in-memory дереве;
-гостевой `posix_fs_probe` проверяет те же вызовы в ring 3.
+`ENOTSUP`. `open`/`openat` принимают `O_RDONLY`, `O_WRONLY`, `O_CREAT`,
+`O_TRUNC`, `O_APPEND`, `O_EXCL`, `O_CLOEXEC`; `O_RDWR` и `O_DIRECTORY`
+дают `ENOTSUP`, неизвестные биты — `EINVAL`. Дескриптор — это токен ABI;
+`fcntl` хранит `FD_CLOEXEC` и флаги `O_APPEND`/`O_NONBLOCK`
+(`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`), а `F_DUPFD`/`F_SETLK` дают
+`ENOSYS`. `poll` сообщает готовность обычных файлов и stdin через
+`STDIN_PENDING`; токены сокетов не являются POSIX-fd и дают `POLLNVAL`.
+Это не Linux-таблица дескрипторов и не полный POSIX: `fchmodat`,
+`fchownat`, `linkat` и `link` не входят. Host-тесты
+`scripts/check-c-sdk-cwd.sh` и `scripts/check-c-sdk-open.sh` проверяют
+нормализацию, смену каталога, `getcwd`, цели symlink/truncate/fsync,
+`*at`, `open`/`fcntl`/`poll`; гостевой `posix_fs_probe` проверяет те же
+вызовы в ring 3.
 
 ### Окружение, метаданные и каталоги
 

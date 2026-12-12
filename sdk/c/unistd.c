@@ -49,7 +49,11 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 int close(int descriptor)
 {
     const int result = orb_fd_close((uint64_t)descriptor);
-    if (result == 0) return 0;
+    if (result == 0) {
+        extern void orb_posix_forget(uint64_t token);
+        orb_posix_forget((uint64_t)descriptor);
+        return 0;
+    }
     errno = descriptor_errno(result);
     return -1;
 }

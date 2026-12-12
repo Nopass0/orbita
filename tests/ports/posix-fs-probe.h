@@ -2,6 +2,7 @@
 #define ORBITA_POSIX_FS_PROBE_H
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -66,6 +67,24 @@ static int posix_fs_probe(void) {
     if (symlinkat("posix-renamed.bin", AT_FDCWD, link) != 0) return 24;
     if (readlinkat(AT_FDCWD, link, readback, sizeof readback) != 17) return 25;
     if (unlink(link) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+
+    static const char opened_path[] = "/home/posix-open.bin";
+    int descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor <= 0) return 27;
+    if (write(descriptor, "xy", 2) != 2) return 27;
+    if ((fcntl(descriptor, F_GETFL) & O_ACCMODE) != O_WRONLY) return 28;
+    if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0
+        || fcntl(descriptor, F_GETFD) != FD_CLOEXEC) return 28;
+    struct pollfd ready = {.fd = descriptor, .events = POLLIN | POLLOUT, .revents = 0};
+    if (poll(&ready, 1, 0) != 1
+        || (ready.revents & (POLLIN | POLLOUT)) != (POLLIN | POLLOUT)) return 29;
+    if (close(descriptor) != 0) return 29;
+    descriptor = openat(AT_FDCWD, opened_path, O_RDONLY);
+    if (descriptor <= 0) return 30;
+    char first[2] = {0};
+    if (read(descriptor, first, sizeof first) != 2 || memcmp(first, "xy", 2) != 0)
+        return 30;
+    if (close(descriptor) != 0 || unlink(opened_path) != 0) return 30;
     return 0;
 }
 #endif

@@ -83,11 +83,13 @@
 Частичный прогресс, не повышающий оценку сверх **2/10**: `errno` без TLS,
 `strerror`, чтение/запись целого файла через собственный SDK, process-local
 `getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
-`truncate`/`ftruncate`, `fsync`/`fdatasync` и `*at` с `AT_FDCWD`.
-Символические ссылки хранятся как спец-inode и разрешаются при пути;
-`unlink`/`rmdir` не следуют за висячей ссылкой. Это не Linux-таблица
-дескрипторов и не полный POSIX: `openat`, `linkat`, `fchmodat`, `fcntl`
-и `poll` отсутствуют.
+`truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
+`open`/`openat` (read/write/create/truncate/append), `fcntl`
+(`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`) и `poll` для файлов/stdin,
+а также `*at` с `AT_FDCWD`. Символические ссылки хранятся как спец-inode
+и разрешаются при пути; `unlink`/`rmdir` не следуют за висячей ссылкой.
+Это не Linux-таблица дескрипторов и не полный POSIX: `O_RDWR`,
+`F_DUPFD`, `poll` для сокетов, `linkat` и `fchmodat` отсутствуют.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил
