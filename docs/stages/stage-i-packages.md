@@ -618,3 +618,8 @@ Unicode, выбор локали и остальные функции POSIX не
 - ABI `STDIN_READ` (69): ядро вычерпывает PS/2 Set-1 скан-коды, декодирует ASCII (shift/caps, Enter как `\n`, backspace 0x08) в кольцевой буфер и копирует его в приложение. Очередь и состояние очищаются на старте каждого приложения.
 - C SDK: `orb_stdin_read`. Rust std PAL: `Stdin::read` блокирующе опрашивает ABI (между опросами приложение остаётся в ring 3, где приходят IRQ клавиатуры).
 - Проверка: гостевая проба читает ввод ограниченным циклом; с инъекцией клавиш через QEMU monitor (`sendkey`) получено `upstream std: console input received` и `autorun3 std-demo exit=0 ring3`. Без инъекции маркер честно печатает `unavailable`. Workspace-тесты зелёные.
+## 2026-12-12 - `<unistd.h>` в C SDK
+
+- Новые `unistd.h`/`unistd.c`: `read`/`write`/`close`/`lseek` над дескрипторными токенами ABI, `access` (только существование), `getpid`, `isatty`, `_exit`, `sleep`.
+- Добавлен `EBUSY` в `errno.h`/`strerror`.
+- Тесты: `scripts/check-c-sdk-unistd.sh` с моделью дескрипторов проверяет успешные вызовы, каждый статус ошибки, сохранение `errno` и `NULL`-аргументы; гостевая C11-фикстура читает/позиционирует/закрывает реальный дескриптор и проверяет `access`/`getpid`/`isatty`/`sleep`. C-смоук завершился ring 3 с кодом 23.

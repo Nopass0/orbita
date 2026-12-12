@@ -53,6 +53,7 @@ GUEST_MARKERS = (
     "c-sdk math long double: x87 extended rounding and functions",
     "c-sdk complex: arithmetic, magnitude and transcendental core",
     "c-sdk threads: cooperative create, join, mutex, condvar and once",
+    "c-sdk unistd: descriptor read, seek, close and access",
     "c-sdk atomics: load, exchange, CAS, fetch and flag",
     "c-sdk uchar: UTF-16 and UTF-32 ASCII conversions",
     "c-sdk scanf: integers, scansets, %n and file stream",
