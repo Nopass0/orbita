@@ -129,7 +129,7 @@ int64_t orb_std_lock(const void *path, size_t len, uint32_t operation);
 /* Create a directory and missing parents. Returns zero or a negative
  * orb_fs_status (-ORB_FS_UNSUPPORTED on an older kernel). */
 int64_t orb_std_mkdir(const void *path, size_t len);
-/* Rename a path, replacing an existing destination. Both paths are UTF-8
+/* Rename to a vacant destination. Both paths are UTF-8
  * pointer/length pairs; returns zero or a negative orb_fs_status. */
 int64_t orb_std_rename(const void *old_path, size_t old_len,
                        const void *new_path, size_t new_len);
