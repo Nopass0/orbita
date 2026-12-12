@@ -7,6 +7,7 @@
 #include "../sort-probe.h"
 #include "../rand-probe.h"
 #include "../time-probe.h"
+#include "../time-monotonic-probe.h"
 #include "../int-arithmetic-probe.h"
 #include "../intmax-probe.h"
 #include "../ato-probe.h"
@@ -179,6 +180,9 @@ extern "C" int orb_app_main(void) {
     static const char owned_ok[] = "cpp-sdk string: owned duplication, ENOMEM and heap recovery";
     if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;
 
+    static const char monotonic_ok[] = "cpp-sdk time: monotonic milliseconds advanced";
+    if (!time_monotonic_probe() ||
+        orb_stdout_ascii(monotonic_ok, sizeof monotonic_ok - 1) != 0) return 132;
     static const char utc_ok[] = "cpp-sdk time: UTC calendar and wide difference";
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
     static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
