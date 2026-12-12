@@ -21,6 +21,7 @@ struct posix_socket {
     int peer_set;
     uint32_t peer_address;
     uint16_t peer_port;
+    int reuseaddr;
 };
 
 static struct posix_socket sockets[ORB_POSIX_SOCKET_SLOTS];
@@ -405,6 +406,81 @@ int shutdown(int sockfd, int how)
     if (result == 0) return 0;
     errno = status_errno(result);
     return -1;
+}
+
+int setsockopt(int sockfd, int level, int optname, const void *optval,
+               socklen_t optlen)
+{
+    if (level != SOL_SOCKET || optname != SO_REUSEADDR) {
+        errno = ENOPROTOOPT;
+        return -1;
+    }
+    if (optval == NULL || optlen < sizeof(int)) {
+        errno = EINVAL;
+        return -1;
+    }
+    const int value = *(const int *)optval;
+    const int slot = logical_slot(sockfd);
+    if (slot >= 0) {
+        if (!sockets[slot].used) {
+            errno = EBADF;
+            return -1;
+        }
+        sockets[slot].reuseaddr = value != 0;
+        return 0;
+    }
+    uint64_t token = 0;
+    int udp = 0;
+    const int kind = orb_socket_fd_info((uint64_t)sockfd, &token, &udp);
+    if (kind == 0) {
+        errno = ENOTSOCK;
+        return -1;
+    }
+    if (kind == 3) {
+        errno = EBADF;
+        return -1;
+    }
+    /* Direct encoded tokens have no logical table slot; accept the option
+     * as a no-op instead of pretending to store it. */
+    return 0;
+}
+
+int getsockopt(int sockfd, int level, int optname, void *optval,
+               socklen_t *optlen)
+{
+    if (level != SOL_SOCKET
+        || (optname != SO_REUSEADDR && optname != SO_ERROR)) {
+        errno = ENOPROTOOPT;
+        return -1;
+    }
+    if (optval == NULL || optlen == NULL || *optlen < sizeof(int)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int value = 0;
+    const int slot = logical_slot(sockfd);
+    if (slot >= 0) {
+        if (!sockets[slot].used) {
+            errno = EBADF;
+            return -1;
+        }
+        if (optname == SO_REUSEADDR) value = sockets[slot].reuseaddr;
+    } else {
+        uint64_t token = 0;
+        int udp = 0;
+        const int kind = orb_socket_fd_info((uint64_t)sockfd, &token, &udp);
+        if (kind == 0) {
+            errno = ENOTSOCK;
+            return -1;
+        }
+        if (kind == 3) {
+            errno = EBADF;
+            return -1;
+        }
+    }
+    *(int *)optval = value;
+    *optlen = sizeof(int);
+    return 0;
 }
 
 static void endpoint_raw6(uint32_t address, uint16_t port, unsigned char raw[6])

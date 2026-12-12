@@ -992,5 +992,23 @@ Unicode, выбор локали и остальные функции POSIX не
   `boots=1`.
 - ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
   `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
-- 🔄 Остаётся: `MSG_OOB`/`MSG_WAITALL`, sockopt, блокирующий режим,
-  IPv6.
+- 🔄 Остаётся: `MSG_OOB`/`MSG_WAITALL`, блокирующий режим, IPv6.
+
+## 2026-12-12 — setsockopt/getsockopt
+
+- `<sys/socket.h>`: `setsockopt`/`getsockopt`.
+- `socket.c`: `SOL_SOCKET` + `SO_REUSEADDR` хранится в логическом слоте
+  (kernel не использует; для прямых encoded fd — no-op); `SO_ERROR`
+  всегда 0, без асинхронных ошибок. Неизвестный уровень/опция →
+  `ENOPROTOOPT`, короткий буфер → `EINVAL`, не-сокет → `ENOTSOCK`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет установку/чтение
+  `SO_REUSEADDR`, `SO_ERROR`, ошибки `ENOPROTOOPT`/`EINVAL`/`ENOTSOCK`;
+  `check-c-sdk-open|cwd|unistd` и `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX listener `setsockopt(SO_REUSEADDR)` →
+  `getsockopt` (значение 1) → `getsockopt(SO_ERROR)` (0);
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `SO_REUSEADDR` в kernel-стеке, `SO_RCVBUF`/`SO_SNDBUF`,
+  `MSG_OOB`/`MSG_WAITALL`, блокирующий режим, IPv6.

@@ -16,6 +16,7 @@ extern "C" {
 #define EMSGSIZE 90
 #define ENOTSOCK 88
 #define EDESTADDRREQ 89
+#define ENOPROTOOPT 92
 #define EPROTONOSUPPORT 93
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98

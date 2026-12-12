@@ -1259,10 +1259,14 @@ read/write-токен с общим курсором. Дескриптор — �
 обратно в `sockaddr_in`; `MSG_PEEK` использует peek-операции,
 `MSG_DONTWAIT` допустим, но сокеты и так неблокирующие. `sendto` на
 TCP с адресом даёт `EISCONN`, на неподключённом UDP без адреса —
-`EDESTADDRREQ`, датаграмма >1472 байт — `EMSGSIZE`. Ограничения:
+`EDESTADDRREQ`, датаграмма >1472 байт — `EMSGSIZE`.
+`setsockopt`/`getsockopt` поддерживают `SOL_SOCKET` + `SO_REUSEADDR`
+(значение хранится в логическом слоте; kernel его не использует) и
+`SO_ERROR` (всегда 0, без асинхронных ошибок). Неизвестный уровень или
+опция даёт `ENOPROTOOPT`, короткий буфер — `EINVAL`. Ограничения:
 `backlog` игнорируется, `accept` неблокирующий (`EAGAIN`),
-`SO_REUSEADDR`/`SO_ERROR` и `MSG_OOB`/`MSG_WAITALL` не реализованы,
-`bind` TCP-клиента до `connect` не переносится в kernel.
+`MSG_OOB`/`MSG_WAITALL` не реализованы, `bind` TCP-клиента до
+`connect` не переносится в kernel.
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
 меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без

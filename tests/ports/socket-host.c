@@ -146,8 +146,39 @@ int main(void)
     assert(local_length == sizeof local);
     assert(!strcmp(inet_ntoa(local.sin_addr), "127.0.0.1"));
 
+    int reuse = 1;
+    assert(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse,
+                      sizeof reuse) == 0);
+    int got_reuse = 0;
+    socklen_t option_length = sizeof got_reuse;
+    assert(getsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &got_reuse,
+                      &option_length) == 0);
+    assert(got_reuse == 1 && option_length == sizeof got_reuse);
+    int so_error = -1;
+    option_length = sizeof so_error;
+    assert(getsockopt(listener, SOL_SOCKET, SO_ERROR, &so_error,
+                      &option_length) == 0);
+    assert(so_error == 0 && option_length == sizeof so_error);
+
     int client = socket(AF_INET, SOCK_STREAM, 0);
     assert(client >= 0);
+    got_reuse = 1;
+    option_length = sizeof got_reuse;
+    assert(getsockopt(client, SOL_SOCKET, SO_REUSEADDR, &got_reuse,
+                      &option_length) == 0 && got_reuse == 0);
+    error_slot = 0;
+    assert(setsockopt(listener, 99, SO_REUSEADDR, &reuse, sizeof reuse) == -1
+           && error_slot == ENOPROTOOPT);
+    error_slot = 0;
+    assert(setsockopt(listener, SOL_SOCKET, SO_ERROR, &reuse, sizeof reuse) == -1
+           && error_slot == ENOPROTOOPT);
+    error_slot = 0;
+    assert(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, NULL, 0) == -1
+           && error_slot == EINVAL);
+    error_slot = 0;
+    option_length = sizeof got_reuse;
+    assert(getsockopt(9999, SOL_SOCKET, SO_REUSEADDR, &got_reuse,
+                      &option_length) == -1 && error_slot == ENOTSOCK);
     assert(connect(client, (const struct sockaddr *)&address, sizeof address) == 0);
     assert(last_connect_address == 0x7f000001u && last_connect_port == 12345);
 

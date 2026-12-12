@@ -96,9 +96,10 @@ POSIX-дескрипторами (TCP — короткие чтения/запи
 `socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in`,
 `inet_addr` и `sendto`/`recvfrom`/`send`/`recv` (UDP-адреса
 конвертируются туда и обратно, `MSG_PEEK` поддержан); он привязывает
-kernel endpoint к логическому fd. `backlog` игнорируется, `accept`
-неблокирующий, sockopt и `MSG_OOB`/`MSG_WAITALL` пока отсутствуют.
-Символические ссылки хранятся как
+kernel endpoint к логическому fd. `setsockopt`/`getsockopt` понимают
+`SO_REUSEADDR` (хранится в логическом слоте) и `SO_ERROR` (0).
+`backlog` игнорируется, `accept` неблокирующий, `MSG_OOB`/`MSG_WAITALL`
+пока отсутствуют. Символические ссылки хранятся как
 спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
 висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
 принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для

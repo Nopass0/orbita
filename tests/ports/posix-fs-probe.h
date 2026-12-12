@@ -237,6 +237,21 @@ static int posix_fs_probe(void) {
     /* POSIX socket facade: socket/bind/connect/listen/accept + sockaddr_in. */
     int posix_listener = socket(AF_INET, SOCK_STREAM, 0);
     if (posix_listener < 0) return 59;
+    int reuse_address = 1;
+    if (setsockopt(posix_listener, SOL_SOCKET, SO_REUSEADDR, &reuse_address,
+                   sizeof reuse_address) != 0) return 59;
+    int reuse_readback = 0;
+    socklen_t option_length = sizeof reuse_readback;
+    if (getsockopt(posix_listener, SOL_SOCKET, SO_REUSEADDR, &reuse_readback,
+                   &option_length) != 0
+        || reuse_readback != 1 || option_length != sizeof reuse_readback)
+        return 59;
+    int socket_error = -1;
+    option_length = sizeof socket_error;
+    if (getsockopt(posix_listener, SOL_SOCKET, SO_ERROR, &socket_error,
+                   &option_length) != 0
+        || socket_error != 0 || option_length != sizeof socket_error)
+        return 59;
     struct sockaddr_in posix_address;
     memset(&posix_address, 0, sizeof posix_address);
     posix_address.sin_family = AF_INET;
