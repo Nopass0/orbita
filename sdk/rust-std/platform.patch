@@ -622,10 +622,10 @@ index 49a0f47..fccb79d 100644
          pub use unsupported::*;
 diff --git a/std/src/sys/net/connection/orbita.rs b/std/src/sys/net/connection/orbita.rs
 new file mode 100644
-index 0000000..8205917
+index 0000000..bad77cb
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,394 @@
 +// TCP client over Orbita's socket ABI. The kernel exposes connect, send,
 +// receive, state and close, so listener and UDP operations stay unsupported.
 +use crate::cell::Cell;
@@ -636,7 +636,143 @@ index 0000000..8205917
 +use crate::time::Duration;
 +use crate::vec::Vec;
 +
-+pub use super::unsupported::UdpSocket;
++fn encode_address(address: SocketAddr) -> io::Result<[u8; 6]> {
++    let SocketAddr::V4(peer) = address else { return unsupported() };
++    let octets = peer.ip().octets();
++    let port = peer.port().to_be_bytes();
++    Ok([octets[0], octets[1], octets[2], octets[3], port[0], port[1]])
++}
++
++fn decode_address(raw: [u8; 6]) -> SocketAddr {
++    SocketAddr::from((
++        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++        u16::from_be_bytes([raw[4], raw[5]]),
++    ))
++}
++
++pub struct UdpSocket {
++    token: u64,
++    local: SocketAddr,
++    peer: Cell<Option<SocketAddr>>,
++}
++
++impl UdpSocket {
++    pub fn bind<A: ToSocketAddrs>(addresses: A) -> io::Result<UdpSocket> {
++        crate::sys::net::connection::each_addr(addresses, |address| Self::bind_addr(*address))
++    }
++
++    fn bind_addr(address: SocketAddr) -> io::Result<UdpSocket> {
++        let SocketAddr::V4(peer) = address else { return unsupported() };
++        let token = unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) };
++        if token < 0 {
++            return Err(status(token));
++        }
++        Ok(UdpSocket { token: token as u64, local: address, peer: Cell::new(None) })
++    }
++
++    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        self.peer
++            .get()
++            .ok_or_else(|| io::const_error!(io::ErrorKind::NotConnected, "not connected"))
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        Ok(self.local)
++    }
++
++    pub fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        loop {
++            let mut source = [0u8; 6];
++            let count = unsafe {
++                orb_socket_udp_recv(self.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++            };
++            if count == -1 {
++                // Nothing queued yet; the kernel progresses the stack here.
++                core::hint::spin_loop();
++                continue;
++            }
++            if count < 0 {
++                return Err(status(count));
++            }
++            return Ok((count as usize, decode_address(source)));
++        }
++    }
++
++    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        unsupported()
++    }
++
++    pub fn send_to(&self, buffer: &[u8], address: &SocketAddr) -> io::Result<usize> {
++        let destination = encode_address(*address)?;
++        let count = unsafe {
++            orb_socket_udp_send(self.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
++        };
++        if count < 0 { Err(status(count)) } else { Ok(count as usize) }
++    }
++
++    pub fn duplicate(&self) -> io::Result<UdpSocket> {
++        unsupported()
++    }
++
++    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> { unsupported() }
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> { unsupported() }
++    pub fn set_broadcast(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn broadcast(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn multicast_loop_v4(&self) -> io::Result<bool> { unsupported() }
++    pub fn set_multicast_ttl_v4(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn multicast_ttl_v4(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_multicast_loop_v6(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn multicast_loop_v6(&self) -> io::Result<bool> { unsupported() }
++    pub fn join_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> { unsupported() }
++    pub fn ttl(&self) -> io::Result<u32> { unsupported() }
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> { unsupported() }
++    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> { unsupported() }
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> { Ok(None) }
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> { unsupported() }
++    pub fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
++        self.recv_from(buffer).map(|(count, _)| count)
++    }
++    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> { unsupported() }
++    pub fn send(&self, buffer: &[u8]) -> io::Result<usize> {
++        let peer = self.peer_addr()?;
++        self.send_to(buffer, &peer)
++    }
++    pub fn connect<A: ToSocketAddrs>(&self, addresses: A) -> io::Result<()> {
++        let mut last = None;
++        let mut connected = None;
++        for address in addresses.to_socket_addrs()? {
++            match address {
++                SocketAddr::V4(_) => { connected = Some(address); break; }
++                SocketAddr::V6(_) => last = Some(io::const_error!(io::ErrorKind::Unsupported, "IPv6 is not supported")),
++            }
++        }
++        match connected {
++            Some(address) => { self.peer.set(Some(address)); Ok(()) }
++            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
++        }
++    }
++}
++
++impl Drop for UdpSocket {
++    fn drop(&mut self) {
++        unsafe { orb_socket_udp_close(self.token) };
++    }
++}
++
++impl fmt::Debug for UdpSocket {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("UdpSocket").field("local", &self.local).finish()
++    }
++}
 +
 +unsafe extern "C" {
 +    fn orb_socket_connect(address: u32, port: u16) -> i64;
@@ -647,6 +783,10 @@ index 0000000..8205917
 +    fn orb_socket_listen(address: u32, port: u16) -> i64;
 +    fn orb_socket_accept(listener: u64) -> i64;
 +    fn orb_socket_peer(token: u64, address: *mut u8, capacity: usize) -> i64;
++    fn orb_socket_udp_bind(address: u32, port: u16) -> i64;
++    fn orb_socket_udp_send(token: u64, data: *const u8, length: usize, destination: *const u8) -> i64;
++    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
++    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_std_millis() -> u64;
 +}
 +

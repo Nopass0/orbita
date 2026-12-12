@@ -285,6 +285,26 @@ int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity) {
     return (int64_t)orb_call(52, token, (uintptr_t)address, capacity, 0);
 }
 
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port) {
+    return (int64_t)orb_call(53, address, port, 0, 0);
+}
+
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination) {
+    if ((data == NULL && length != 0) || destination == NULL || length > 1472)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(54, token, (uintptr_t)data, length, (uintptr_t)destination);
+}
+
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(55, token, (uintptr_t)data, length, (uintptr_t)source);
+}
+
+int64_t orb_socket_udp_close(uint64_t token) {
+    return (int64_t)orb_call(56, token, 0, 0, 0);
+}
+
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
     if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;

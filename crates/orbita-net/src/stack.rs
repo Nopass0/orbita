@@ -94,6 +94,23 @@ pub enum StackEvent {
     FrameDropped { reason: &'static str },
 }
 
+/// One received UDP datagram.
+#[derive(Debug, Clone)]
+pub struct UdpReceived {
+    pub source_ip: Ipv4Address,
+    pub source_port: u16,
+    pub payload: Vec<u8>,
+}
+
+/// A bound UDP endpoint owned by the socket layer.
+#[derive(Debug)]
+pub struct UdpEndpoint {
+    pub local_ip: Ipv4Address,
+    pub local_port: u16,
+    pub rx: Vec<UdpReceived>,
+    pub open: bool,
+}
+
 /// An IPv4 packet waiting for the next hop's MAC address.
 #[derive(Debug)]
 struct PendingArp {
@@ -114,6 +131,8 @@ pub struct NetworkStack {
     pending_arp: Vec<PendingArp>,
     /// TCP endpoints (connections + listeners), stage D.2.
     pub tcp: Vec<TcpEndpoint>,
+    /// Bound UDP endpoints.
+    pub udp: Vec<UdpEndpoint>,
     /// DHCP client (stage D.1): Some once `dhcp_start` ran.
     pub dhcp: Option<crate::dhcp::DhcpClient>,
     /// True after the DHCP lease configured an interface (marker).
@@ -138,6 +157,7 @@ impl NetworkStack {
             pending_tx: Vec::new(),
             pending_arp: Vec::new(),
             tcp: Vec::new(),
+            udp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
             isolated_link: false,
@@ -316,6 +336,22 @@ impl NetworkStack {
                         destination_port: datagram.destination_port,
                         payload_length: datagram.payload.len(),
                     });
+                    // Deliver to a bound endpoint (exact address, wildcard or broadcast).
+                    for endpoint in self.udp.iter_mut() {
+                        if !endpoint.open
+                            || endpoint.local_port != datagram.destination_port
+                            || !(endpoint.local_ip == header.destination
+                                || header.destination.is_broadcast())
+                        {
+                            continue;
+                        }
+                        endpoint.rx.push(UdpReceived {
+                            source_ip: header.source,
+                            source_port: datagram.source_port,
+                            payload: datagram.payload.to_vec(),
+                        });
+                        break;
+                    }
                     // DHCP client (stage D.1): server → client port 68.
                     if datagram.source_port == crate::dhcp::SERVER_PORT
                         && datagram.destination_port == crate::dhcp::CLIENT_PORT
@@ -781,6 +817,87 @@ impl NetworkStack {
         true
     }
 
+    /// Queues (or loops back) a unicast UDP datagram from a bound endpoint.
+    fn udp_emit(
+        &mut self,
+        source_ip: Ipv4Address,
+        source_port: u16,
+        destination_ip: Ipv4Address,
+        destination_port: u16,
+        payload: &[u8],
+    ) -> bool {
+        const FRAME_MAX: usize = 14 + 20 + 8 + 1472;
+        if payload.len() > 1472 {
+            return false;
+        }
+        let mut frame_buf = [0u8; FRAME_MAX];
+        let Some(udp_len) = UdpDatagram::build(
+            source_ip,
+            source_port,
+            destination_ip,
+            destination_port,
+            payload,
+            &mut frame_buf[14 + 20..],
+        ) else {
+            return false;
+        };
+        let Some(ip_len) = Ipv4Header::build(
+            source_ip,
+            destination_ip,
+            protocol::UDP,
+            udp_len,
+            self.next_ip_id,
+            64,
+            &mut frame_buf[14..],
+        ) else {
+            return false;
+        };
+        self.next_ip_id = self.next_ip_id.wrapping_add(1);
+        let end = 14 + ip_len + udp_len;
+        let packet = frame_buf[14..end].to_vec();
+        let loopback = self.interfaces.iter().any(|i| i.address == destination_ip);
+        if loopback {
+            let mac = self
+                .interface_for(destination_ip)
+                .map(|i| i.mac)
+                .unwrap_or(MacAddress::ZERO);
+            let Some(total) =
+                EthernetFrame::build(mac, mac, EtherType::Ipv4, &packet, &mut frame_buf)
+            else {
+                return false;
+            };
+            self.loopback_rx.push(frame_buf[..total].to_vec());
+            return true;
+        }
+        let source_mac = self
+            .interface_for(source_ip)
+            .map(|i| i.mac)
+            .unwrap_or(MacAddress::ZERO);
+        let next_hop = self.route(destination_ip).map(|(_, hop)| hop).unwrap_or(destination_ip);
+        match self.arp.lookup(next_hop.0) {
+            Some(mac) => {
+                let Some(total) =
+                    EthernetFrame::build(mac, source_mac, EtherType::Ipv4, &packet, &mut frame_buf)
+                else {
+                    return false;
+                };
+                self.pending_tx.push(frame_buf[..total].to_vec());
+            }
+            None => {
+                if self.pending_arp.len() >= 8 {
+                    self.pending_arp.remove(0);
+                }
+                self.pending_arp.push(PendingArp {
+                    next_hop,
+                    source_mac,
+                    packet,
+                });
+                self.send_arp_request(next_hop);
+            }
+        }
+        true
+    }
+
     /// Drains the software-loopback queue: every queued frame re-enters
     /// [`NetworkStack::receive`], which may queue more (bounded by the
     /// protocol's frame count, not by data size).
@@ -929,6 +1046,84 @@ impl NetworkStack {
         } else {
             false
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // UDP socket layer
+    // -----------------------------------------------------------------------
+
+    /// Binds a UDP endpoint to one of our addresses (zero = first Ethernet)
+    /// and a nonzero port. Returns its id.
+    pub fn udp_bind(&mut self, address: Ipv4Address, port: u16) -> Option<usize> {
+        if port == 0 {
+            return None;
+        }
+        let local = if address == Ipv4Address::ZERO {
+            self.interfaces
+                .iter()
+                .find(|i| i.kind == InterfaceKind::Ethernet)
+                .or_else(|| self.interfaces.first())?
+                .address
+        } else if self.interfaces.iter().any(|i| i.address == address) {
+            address
+        } else {
+            return None;
+        };
+        if self.udp.iter().any(|endpoint| endpoint.open && endpoint.local_port == port) {
+            return None;
+        }
+        self.udp.push(UdpEndpoint {
+            local_ip: local,
+            local_port: port,
+            rx: Vec::new(),
+            open: true,
+        });
+        Some(self.udp.len() - 1)
+    }
+
+    /// Releases a UDP endpoint and its queued datagrams.
+    pub fn udp_close(&mut self, id: usize) -> bool {
+        match self.udp.get_mut(id) {
+            Some(endpoint) => {
+                endpoint.open = false;
+                endpoint.rx.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Sends one datagram from a bound endpoint.
+    pub fn udp_send_to(
+        &mut self,
+        id: usize,
+        destination: Ipv4Address,
+        port: u16,
+        payload: &[u8],
+    ) -> bool {
+        let Some(endpoint) = self.udp.get(id) else { return false };
+        if !endpoint.open {
+            return false;
+        }
+        let (source_ip, source_port) = (endpoint.local_ip, endpoint.local_port);
+        self.udp_emit(source_ip, source_port, destination, port, payload)
+    }
+
+    /// Takes the oldest datagram: (copied length, source address, source
+    /// port). A short buffer truncates the datagram as UDP allows.
+    pub fn udp_recv(
+        &mut self,
+        id: usize,
+        buffer: &mut [u8],
+    ) -> Option<(usize, Ipv4Address, u16)> {
+        let endpoint = self.udp.get_mut(id)?;
+        if !endpoint.open || endpoint.rx.is_empty() {
+            return None;
+        }
+        let packet = endpoint.rx.remove(0);
+        let count = packet.payload.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&packet.payload[..count]);
+        Some((count, packet.source_ip, packet.source_port))
     }
 
     /// Boot summary for the kernel log.
@@ -1080,6 +1275,25 @@ mod tests {
         assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::LOCALHOST, 0).is_none());
         assert!(stack.tcp_listen_at(Ipv4Address::ZERO, 80).is_some());
+    }
+
+    #[test]
+    fn udp_loopback_delivers_datagrams_and_reports_the_source() {
+        let mut stack = NetworkStack::new();
+        let server = stack.udp_bind(Ipv4Address::LOCALHOST, 47500).unwrap();
+        let client = stack.udp_bind(Ipv4Address::LOCALHOST, 47501).unwrap();
+        assert!(stack.udp_bind(Ipv4Address::LOCALHOST, 47500).is_none());
+        assert!(stack.udp_bind(Ipv4Address::new([192, 0, 2, 1]), 47502).is_none());
+        assert!(stack.udp_send_to(client, Ipv4Address::LOCALHOST, 47500, b"hello"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        let (count, source, port) = stack.udp_recv(server, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"hello");
+        assert_eq!(source, Ipv4Address::LOCALHOST);
+        assert_eq!(port, 47501);
+        assert!(stack.udp_recv(server, &mut buffer).is_none());
+        assert!(stack.udp_close(server));
+        assert!(!stack.udp_send_to(server, Ipv4Address::LOCALHOST, 47501, b"gone"));
     }
 
     #[test]

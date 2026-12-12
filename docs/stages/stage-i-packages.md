@@ -514,6 +514,21 @@ Unicode, выбор локали и остальные функции POSIX не
   `PROCESS_SPAWN child exit code and parent restore passed`,
   `autorun3 std-demo exit=0 ring3`.
 
+## 2026-12-12 — UDP в Rust std
+
+- `orbita-net`: UDP-эндпоинты (`udp_bind`, `udp_send_to`, `udp_recv`,
+  `udp_close`) с доставкой по адресу/порту, loopback-путём и ARP-очередью
+  для внешних адресов. Новый host-тест проверяет loopback-датаграммы,
+  источник, дубли портов, чужой адрес и закрытие.
+- ABI: `SOCKET_UDP_BIND` (53), `SOCKET_UDP_SEND` (54), `SOCKET_UDP_RECV`
+  (55), `SOCKET_UDP_CLOSE` (56); C SDK-адаптеры и документация.
+- Rust std PAL: настоящий `UdpSocket` (bind, send_to, recv_from, connect,
+  send, local_addr/peer_addr); опции, multicast и таймауты Unsupported.
+- Гостевой `std-demo`: `UdpSocket bind, send_to, recv_from and connect
+  passed`, `autorun3 std-demo exit=0 ring3`; `cargo test -p orbita-net`
+  (67 тестов) и полный workspace-набор зелёные.
+
+
 
 ## 2026-12-12 — `<stdatomic.h>` и `<uchar.h>` в C SDK
 

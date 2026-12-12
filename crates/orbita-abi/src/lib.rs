@@ -284,6 +284,18 @@ pub mod nr {
     /// Peer of socket `a1` into `a2` (6 bytes: IPv4 then big-endian port),
     /// `a3` >= 6, `a4` zero. `ret` = 6 or a negative status.
     pub const SOCKET_PEER: u64 = 52;
+    /// UDP bind: `a1` = IPv4 (big-endian u32; zero uses the first Ethernet
+    /// address), `a2` = port, `a3`/`a4` zero. `ret` = endpoint id or negative.
+    pub const SOCKET_UDP_BIND: u64 = 53;
+    /// UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472), `a4` = ptr to
+    /// 6 bytes of destination (IPv4 then big-endian port). `ret` = sent length.
+    pub const SOCKET_UDP_SEND: u64 = 54;
+    /// UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap, `a4` = optional ptr
+    /// for the 6-byte source. `ret` = datagram length (0 is valid), `u64::MAX`
+    /// when nothing is queued, or a negative status.
+    pub const SOCKET_UDP_RECV: u64 = 55;
+    /// Release a UDP endpoint: `a1` = id, other arguments zero.
+    pub const SOCKET_UDP_CLOSE: u64 = 56;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

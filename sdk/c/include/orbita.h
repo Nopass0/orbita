@@ -142,6 +142,14 @@ int64_t orb_socket_state(uint64_t token);
 int64_t orb_socket_listen(uint32_t address, uint16_t port);
 int64_t orb_socket_accept(uint64_t listener);
 int64_t orb_socket_peer(uint64_t token, void *address, size_t capacity);
+/* UDP: bind returns an id or negative status; send takes a 6-byte destination
+ * and returns the sent length; recv returns the length, UINT64_MAX when
+ * nothing is queued, and optionally writes the 6-byte source; close frees it. */
+int64_t orb_socket_udp_bind(uint32_t address, uint16_t port);
+int64_t orb_socket_udp_send(uint64_t token, const void *data, size_t length,
+                            const void *destination);
+int64_t orb_socket_udp_recv(uint64_t token, void *data, size_t length, void *source);
+int64_t orb_socket_udp_close(uint64_t token);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
  * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity

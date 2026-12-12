@@ -1278,6 +1278,94 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, 6) };
             6
         }
+        op::SOCKET_UDP_BIND => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let address = orbita_net::Ipv4Address::new([
+                (req.a1 >> 24) as u8,
+                (req.a1 >> 16) as u8,
+                (req.a1 >> 8) as u8,
+                req.a1 as u8,
+            ]);
+            match stack.udp_bind(address, req.a2 as u16) {
+                Some(id) => id as u64,
+                None => (-(AbiStatus::InvalidArgument as i64)) as u64,
+            }
+        }
+        op::SOCKET_UDP_SEND => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a3 > 1472
+                || !user_range_ok(req.a2, req.a3)
+                || !user_range_ok(req.a4, 6)
+            {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            // SAFETY: both ranges were validated as user memory.
+            let (payload, destination) = unsafe {
+                (
+                    core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize),
+                    core::slice::from_raw_parts(req.a4 as *const u8, 6),
+                )
+            };
+            let address =
+                orbita_net::Ipv4Address::new([destination[0], destination[1], destination[2], destination[3]]);
+            let port = u16::from_be_bytes([destination[4], destination[5]]);
+            if stack.udp_send_to(req.a1 as usize, address, port, payload) {
+                req.a3
+            } else {
+                (-(AbiStatus::IoError as i64)) as u64
+            }
+        }
+        op::SOCKET_UDP_RECV => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if (req.a3 != 0 && !user_range_ok(req.a2, req.a3))
+                || (req.a4 != 0 && !user_range_ok(req.a4, 6))
+            {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            tcp_progress(stack);
+            // SAFETY: an empty buffer uses an empty slice; a nonempty one was checked.
+            let buffer = if req.a3 == 0 {
+                &mut [][..]
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
+            };
+            match stack.udp_recv(req.a1 as usize, buffer) {
+                Some((count, source, port)) => {
+                    if req.a4 != 0 {
+                        let bytes = [
+                            source.0[0], source.0[1], source.0[2], source.0[3],
+                            (port >> 8) as u8, port as u8,
+                        ];
+                        // SAFETY: a4 is a checked six-byte user range.
+                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a4 as *mut u8, 6) };
+                    }
+                    count as u64
+                }
+                None => u64::MAX,
+            }
+        }
+        op::SOCKET_UDP_CLOSE => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            if stack.udp_close(req.a1 as usize) {
+                0
+            } else {
+                (-(AbiStatus::InvalidArgument as i64)) as u64
+            }
+        }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
             REPORTED_EXIT.store(code, Ordering::Relaxed);
