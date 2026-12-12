@@ -2,6 +2,7 @@ runtime.c
 socket.c
 socket6.c
 acl.c
+cap.c
 startup.c
 string.c
 string_alloc.c

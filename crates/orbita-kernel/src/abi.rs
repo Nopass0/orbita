@@ -2582,6 +2582,53 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
+        op::CAP_GET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 8 || !user_range_ok(req.a3, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path(path, uid)) {
+                return error;
+            }
+            let bits = match fs.capabilities_path(path) {
+                Ok(bits) => bits,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 8) };
+            out.copy_from_slice(&bits.to_le_bytes());
+            8
+        }
+        op::CAP_SET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 != 0 || !user_range_ok(req.a3, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 8-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, 8) };
+            let bits = u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            match fs.set_capabilities_path(path, bits) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
                 || !user_range_ok(req.a1, req.a2)

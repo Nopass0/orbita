@@ -6,6 +6,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/acl.h>
+#include <sys/capability.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -853,6 +854,35 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 148;
     unlink("/home/acl-dir/inherited");
     rmdir("/home/acl-dir");
+
+    unlink("/home/cap-file");
+    descriptor = open("/home/cap-file", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 149;
+    cap_t capabilities = cap_get_file("/home/cap-file");
+    if (capabilities == NULL) return 149;
+    cap_flag_value_t cap_value = CAP_SET;
+    if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
+                     &cap_value) != 0 || cap_value != CAP_CLEAR) return 150;
+    const cap_value_t added_caps[] = {CAP_NET_RAW, CAP_DAC_OVERRIDE};
+    if (cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+        || cap_set_file("/home/cap-file", capabilities) != 0) return 150;
+    cap_free(capabilities);
+    capabilities = cap_get_file("/home/cap-file");
+    if (capabilities == NULL) return 150;
+    if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_PERMITTED,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_CLEAR) != 0
+        || cap_clear(capabilities) != 0
+        || cap_set_file("/home/cap-file", capabilities) != 0) return 151;
+    cap_free(capabilities);
+    capabilities = cap_get_file("/home/cap-file");
+    if (capabilities == NULL || capabilities->bits != 0) return 151;
+    cap_free(capabilities);
+    if (setegid(1234) != 0 || seteuid(1234) != 0) return 152;
+    errno = 0;
+    if (cap_get_file("/home/cap-file") != NULL || errno != EACCES) return 152;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 152;
+    unlink("/home/cap-file");
 
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;

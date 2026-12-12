@@ -1278,3 +1278,20 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: capabilities, полная saved-id модель, наследование
   default ACL для symlink/специальных файлов.
+
+## 2026-12-13 — файловые capabilities
+
+- `MemoryNode` хранит битмаск `capabilities`; `capabilities_path`/
+  `set_capabilities_path` в VFS. ABI `CAP_GET` (117) и `CAP_SET` (118),
+  чтение owner/root, запись только root.
+- C SDK: `<sys/capability.h>` и `cap.c` — `cap_get_file`/`cap_set_file`,
+  `cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`; флаги
+  EFFECTIVE/PERMITTED/INHERITABLE пока делят один битмаск.
+- ✅ Host: `check-c-sdk-cap.sh` — 0 (set/get/clear, флаги, EACCES);
+  `cargo test -p orbita-fs` — 48+2 с `file_capabilities_round_trip`;
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит `CAP_NET_RAW`/`CAP_DAC_OVERRIDE`,
+  читает их обратно, очищает; под uid 1234 `cap_get_file` даёт `EACCES`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: применение file capabilities при exec, process
+  capabilities, полная saved-id модель.

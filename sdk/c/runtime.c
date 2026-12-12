@@ -887,6 +887,18 @@ int64_t orb_acl_set_default(const char *path, const void *entries, size_t count)
                              (uintptr_t)entries, count);
 }
 
+int64_t orb_cap_get(const char *path, uint64_t *bits) {
+    if (path == NULL || bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(117, (uintptr_t)path, strlen(path),
+                             (uintptr_t)bits, 8);
+}
+
+int64_t orb_cap_set(const char *path, uint64_t bits) {
+    if (path == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(118, (uintptr_t)path, strlen(path),
+                             (uintptr_t)&bits, 0);
+}
+
 int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);

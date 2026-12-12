@@ -27,6 +27,7 @@ struct MemoryNode {
     data: MemoryNodeData,
     acl: Option<Vec<AclEntry>>,
     default_acl: Option<Vec<AclEntry>>,
+    capabilities: u64,
 }
 
 impl MemoryNode {
@@ -48,6 +49,7 @@ impl MemoryNode {
             data: MemoryNodeData::File(Vec::new()),
             acl: None,
             default_acl: None,
+            capabilities: 0,
         }
     }
 
@@ -70,6 +72,7 @@ impl MemoryNode {
             data: MemoryNodeData::Symlink(target),
             acl: None,
             default_acl: None,
+            capabilities: 0,
         }
     }
 
@@ -96,6 +99,7 @@ impl MemoryNode {
             data: MemoryNodeData::Directory(BTreeMap::new()),
             acl: None,
             default_acl: None,
+            capabilities: 0,
         }
     }
 }
@@ -686,6 +690,19 @@ impl MemoryVolume {
             return Err(FsError::NotDirectory);
         }
         self.node_mut(inode)?.default_acl = None;
+        Ok(())
+    }
+
+    /// Stored file-capability bitmask for `path`.
+    pub fn capabilities_path(&self, path: &str) -> Result<u64, FsError> {
+        let inode = self.resolve_path(path)?;
+        Ok(self.node(inode)?.capabilities)
+    }
+
+    /// Replace the stored file-capability bitmask.
+    pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.capabilities = bits;
         Ok(())
     }
 
@@ -1942,5 +1959,18 @@ mod replacement_tests {
         assert_eq!(fs.default_acl_path("/default").unwrap(), None);
         fs.create_file_path("/default/plain", b"z").unwrap();
         assert_eq!(fs.acl_path("/default/plain").unwrap(), None);
+    }
+
+    #[test]
+    fn file_capabilities_round_trip() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-file", b"x").unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), 0);
+        let bits = (1u64 << 1) | (1u64 << 13);
+        fs.set_capabilities_path("/cap-file", bits).unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), bits);
+        fs.set_capabilities_path("/cap-file", 0).unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), 0);
     }
 }

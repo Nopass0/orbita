@@ -223,6 +223,8 @@ int64_t orb_acl_get(const char *path, void *buffer, size_t capacity);
 int64_t orb_acl_set(const char *path, const void *entries, size_t count);
 int64_t orb_acl_get_default(const char *path, void *buffer, size_t capacity);
 int64_t orb_acl_set_default(const char *path, const void *entries, size_t count);
+int64_t orb_cap_get(const char *path, uint64_t *bits);
+int64_t orb_cap_set(const char *path, uint64_t bits);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
 int64_t orb_socket6_write(int fd, const void *buffer, size_t count);

@@ -125,7 +125,10 @@ r/w/x-биты вдоль пути для open/read/write/execute, создан�
 (`<sys/acl.h>`, `acl_get_file`/`acl_set_file`) хранится в inode и при
 наличии заменяет mode-биты для owner, named user, group class с mask и
 других; изменение ACL разрешено owner/root. Default ACL каталога
-наследуется новыми файлами и подкаталогами. Это не Linux-таблица
+наследуется новыми файлами и подкаталогами. Файловые capabilities
+(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранятся как
+битмаск inode: чтение owner/root, запись root; применение при exec
+пока не реализовано. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)

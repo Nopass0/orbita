@@ -480,6 +480,12 @@ pub mod nr {
     pub const ACL_GET_DEFAULT: u64 = 115;
     /// Replace a directory default ACL; arguments match [`ACL_SET`].
     pub const ACL_SET_DEFAULT: u64 = 116;
+    /// Read file capabilities: `a1`/`a2` = path ptr/len, `a3` = 8-byte
+    /// output. Returns the number of bytes written (8).
+    pub const CAP_GET: u64 = 117;
+    /// Replace file capabilities: `a1`/`a2` = path ptr/len, `a3` = 8-byte
+    /// little-endian bitmask. Root only.
+    pub const CAP_SET: u64 = 118;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
