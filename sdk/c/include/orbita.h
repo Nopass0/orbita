@@ -31,7 +31,8 @@ enum orb_fs_status {
     ORB_FS_BAD_DESCRIPTOR = 6,
     ORB_FS_DESCRIPTOR_LIMIT = 7,
     ORB_FS_BUSY = 8,
-    ORB_SOCKET_TIMEOUT = 10
+    ORB_SOCKET_TIMEOUT = 10,
+    ORB_SOCKET_RESET = 11
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -194,6 +195,8 @@ int orb_posix_nonblocking(uint64_t token);
 /* Readiness bits for a socket descriptor: 1 readable, 2 writable,
  * 4 hangup, 8 urgent; negative for an unknown or closed socket. */
 int64_t orb_socket_poll(uint64_t token);
+/* Park the calling C thread until network activity or an absolute deadline (ms). */
+int64_t orb_park_network(uint64_t deadline);
 /* Close a socket descriptor, returning zero or a negative orb_fs_status. */
 int orb_socket_close_fd(uint64_t token);
 
@@ -211,6 +214,9 @@ int64_t orb_socket_connect_ttl(uint32_t address, uint16_t port, uint32_t ttl);
 int64_t orb_socket_ttl(uint64_t token, uint32_t ttl);
 /* Set idle seconds (0 disables), probe interval in seconds and probe count. */
 int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, uint32_t count);
+/* TCP control operations: NODELAY, receive window, abort, pending close. */
+enum { ORB_TCP_NODELAY = 1, ORB_TCP_RCVBUF, ORB_TCP_ABORT, ORB_TCP_PENDING };
+int64_t orb_socket_control(uint64_t token, uint32_t operation, uint32_t value);
 /* Bound TCP bytes awaiting acknowledgment. */
 int64_t orb_socket_sndbuf(uint64_t token, uint32_t length);
 /* Mark the final byte as urgent. */

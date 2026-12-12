@@ -26,6 +26,7 @@ pub struct TcpEndpoint {
     /// Local read shutdown discards subsequent payload while still ACKing it.
     pub read_shutdown: bool,
     pub(crate) urgent: Urgent,
+    pub(crate) flow: crate::tcp_flow::Flow,
     pub(crate) send_limit: usize,
     pub(crate) timers: crate::tcp_timers::Timers,
     /// Listener that spawned this endpoint (accepted children).
@@ -65,6 +66,19 @@ impl Urgent {
 }
 
 impl TcpEndpoint {
+    pub(crate) fn window(&self) -> u16 {
+        if self.read_shutdown { return u16::MAX; }
+        (self.flow.receive_limit as usize).saturating_sub(self.rx.len()) as u16
+    }
+
+    pub(crate) fn ack_plan(&self) -> crate::tcp_state::SendPlan {
+        crate::tcp_state::SendPlan {
+            sequence: self.cb.snd_nxt,
+            acknowledgment: self.cb.rcv_nxt,
+            flags: crate::tcp::TcpFlags(crate::tcp::TcpFlags::ACK),
+        }
+    }
+
     pub(crate) fn normal(&self) -> &[u8] {
         let start = self.urgent.skip().min(self.rx.len());
         let end = match self.urgent.mark {
@@ -109,6 +123,7 @@ impl TcpEndpoint {
             rx: Vec::new(),
             read_shutdown: false,
             urgent: Urgent::default(),
+            flow: Default::default(),
             send_limit: u16::MAX as usize,
             timers: Default::default(),
             parent: None,

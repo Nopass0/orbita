@@ -21,7 +21,7 @@ static int descriptor_ready(int descriptor, int write_side, int *valid)
     const int kind = orb_socket_fd_info((uint64_t)descriptor, &token, &udp);
     if (kind == 1) {
         const int64_t readiness = orb_socket_poll(token);
-        if (readiness == -ORB_SOCKET_TIMEOUT) return write_side != 2;
+        if ((readiness == -ORB_SOCKET_TIMEOUT || readiness == -ORB_SOCKET_RESET)) return write_side != 2;
         if (readiness < 0) {
             *valid = 0;
             return 0;
@@ -123,6 +123,13 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
             if (exceptfds != NULL) FD_ZERO(exceptfds);
             return 0;
         }
-        __asm__ volatile("pause");
+        if ((!readfds || !FD_ISSET(0, readfds))
+            && ((readfds && readfds->count) || (writefds && writefds->count)
+                || (exceptfds && exceptfds->count))) {
+            if (orb_park_network(has_timeout ? start + timeout_ms : 0) < 0) {
+                errno = ENOTSUP;
+                return -1;
+            }
+        } else __asm__ volatile("pause");
     }
 }

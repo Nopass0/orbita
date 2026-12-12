@@ -29,6 +29,9 @@ struct posix_socket {
     int peer_set;
     uint32_t peer_address;
     uint16_t peer_port;
+    struct linger linger;
+    int nodelay;
+    int rcvbuf;
     int sndbuf;
     int ttl;
     int reuseaddr;
@@ -49,6 +52,7 @@ static int status_errno(int64_t status)
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
+        case -ORB_SOCKET_RESET: return ECONNRESET;
         case -ORB_SOCKET_TIMEOUT: return ETIMEDOUT;
         case -ORB_FS_BUSY: return EAGAIN;
         default: return EIO;
@@ -176,7 +180,21 @@ int orb_posix_socket_close_fd(int descriptor)
     if (slot >= 0) {
         if (!sockets[slot].used) return -ORB_FS_BAD_DESCRIPTOR;
         const uint64_t token = sockets[slot].token;
+        const struct linger linger = sockets[slot].linger;
+        const int connected = sockets[slot].peer_set && sockets[slot].type == SOCK_STREAM;
         memset(&sockets[slot], 0, sizeof sockets[slot]);
+        if (token && connected && linger.l_onoff) {
+            if (!linger.l_linger) return (int)orb_socket_control(token, ORB_TCP_ABORT, 0);
+            const uint64_t end = orb_std_millis() + (uint64_t)linger.l_linger * 1000;
+            int rc = orb_socket_close_fd(token);
+            if (rc) return rc;
+            while (orb_socket_control(token, ORB_TCP_PENDING, 0) > 0) {
+                if (orb_std_millis() >= end) return (int)orb_socket_control(token, ORB_TCP_ABORT, 0);
+                int64_t status = orb_park_network(end);
+                if (status < 0) return (int)status;
+            }
+            return 0;
+        }
         if (token != 0) return orb_socket_close_fd(token);
         return 0;
     }
@@ -250,6 +268,12 @@ static int keepalive_option(int fd, int name, const void *input, void *output, s
 
 static int attach_endpoint(int slot, uint64_t token)
 {
+    if ((sockets[slot].nodelay && orb_socket_control(token, ORB_TCP_NODELAY, 1) < 0)
+        || (sockets[slot].rcvbuf && orb_socket_control(token, ORB_TCP_RCVBUF, sockets[slot].rcvbuf) < 0)) {
+        (void)orb_socket_close_fd(token);
+        errno = EINVAL;
+        return -1;
+    }
     if (sockets[slot].keep.enabled && apply_keepalive(token, &sockets[slot].keep)) {
         (void)orb_socket_close_fd(token);
         return -1;
@@ -462,6 +486,9 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen)
     memset(&sockets[child_slot], 0, sizeof sockets[child_slot]);
     sockets[child_slot].used = 1;
     sockets[child_slot].type = SOCK_STREAM;
+    sockets[child_slot].linger = sockets[slot].linger;
+    sockets[child_slot].nodelay = sockets[slot].nodelay;
+    sockets[child_slot].rcvbuf = sockets[slot].rcvbuf;
     sockets[child_slot].keep = sockets[slot].keep;
     for (int i = 0; i < 2; ++i)
         sockets[child_slot].timeout_ms[i] = sockets[slot].timeout_ms[i];
@@ -579,9 +606,53 @@ int shutdown(int sockfd, int how)
     return -1;
 }
 
+static int is_stream_option(int level, int name)
+{
+    return (level == SOL_SOCKET && (name == SO_RCVBUF || name == SO_LINGER))
+        || (level == IPPROTO_TCP && name == TCP_NODELAY);
+}
+
+static int stream_option(int fd, int name, const void *in, void *out, socklen_t *size)
+{
+    int slot = logical_slot(fd);
+    if (slot < 0 || !sockets[slot].used) { errno = EBADF; return -1; }
+    struct posix_socket *s = &sockets[slot];
+    if (s->type != SOCK_STREAM) { errno = ENOPROTOOPT; return -1; }
+    socklen_t needed = name == SO_LINGER ? sizeof(struct linger) : sizeof(int);
+    if ((!in && !out) || !size || *size < needed) { errno = EINVAL; return -1; }
+    if (name == SO_LINGER) {
+        if (in) {
+            struct linger value;
+            memcpy(&value, in, sizeof value);
+            if (value.l_linger < 0) { errno = EINVAL; return -1; }
+            value.l_onoff = !!value.l_onoff;
+            s->linger = value;
+        } else memcpy(out, &s->linger, needed);
+    } else if (in) {
+        int value;
+        memcpy(&value, in, sizeof value);
+        if (name == TCP_NODELAY) value = !!value;
+        else if (value <= 0 || value > 65535) { errno = EINVAL; return -1; }
+        uint32_t op = name == TCP_NODELAY ? ORB_TCP_NODELAY : ORB_TCP_RCVBUF;
+        if (s->token && orb_socket_control(s->token, op, value) < 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (name == TCP_NODELAY) s->nodelay = value;
+        else s->rcvbuf = value;
+    } else {
+        int value = name == TCP_NODELAY ? s->nodelay : (s->rcvbuf ? s->rcvbuf : 8192);
+        memcpy(out, &value, needed);
+    }
+    *size = needed;
+    return 0;
+}
+
 int setsockopt(int sockfd, int level, int optname, const void *optval,
                socklen_t optlen)
 {
+    if (is_stream_option(level, optname))
+        return stream_option(sockfd, optname, optval, NULL, &optlen);
     if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
         || (level == IPPROTO_TCP && optname >= TCP_KEEPIDLE && optname <= TCP_KEEPCNT))
         return keepalive_option(sockfd, optname, optval, NULL, &optlen);
@@ -653,6 +724,8 @@ int setsockopt(int sockfd, int level, int optname, const void *optval,
 int getsockopt(int sockfd, int level, int optname, void *optval,
                socklen_t *optlen)
 {
+    if (is_stream_option(level, optname))
+        return stream_option(sockfd, optname, NULL, optval, optlen);
     if ((level == SOL_SOCKET && optname == SO_KEEPALIVE)
         || (level == IPPROTO_TCP && optname >= TCP_KEEPIDLE && optname <= TCP_KEEPCNT))
         return keepalive_option(sockfd, optname, NULL, optval, optlen);

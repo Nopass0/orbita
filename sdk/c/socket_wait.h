@@ -16,7 +16,7 @@ static inline int socket_expired(uint64_t deadline)
 int64_t orb_posix_tcp_prepare(int fd, int dontwait);
 
 /* Called after a nonblocking ABI operation reports a pending result.
- * Poll only when needed. A hangup also lets the operation report EOF/error. */
+ * Recheck readiness only on a network change, IRQ or timer wake. */
 static inline int64_t socket_wait(int fd, uint64_t token, int mask, int dontwait, uint64_t deadline)
 {
     if (dontwait || orb_posix_nonblocking((uint64_t)fd)) return -ORB_FS_BUSY;
@@ -25,7 +25,8 @@ static inline int64_t socket_wait(int fd, uint64_t token, int mask, int dontwait
         const int64_t ready = orb_socket_poll(token);
         if (ready < 0) return ready;
         if (ready & (mask | 4)) return 0;
-        thrd_yield();
+        const int64_t status = orb_park_network(deadline);
+        if (status < 0) return status;
     }
 }
 
@@ -40,7 +41,8 @@ static inline int64_t socket_tcp_read(int fd, uint64_t token, void *buf,
         if (result != -ORB_FS_BUSY) return result;
         if (peek == 2) {
             if (socket_expired(deadline)) return orb_socket_read(token, buf, len, 5);
-            thrd_yield();
+            const int64_t status = orb_park_network(deadline);
+            if (status < 0) return status;
             continue;
         }
         const int64_t status = socket_wait(fd, token, 1, dontwait, deadline);

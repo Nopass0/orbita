@@ -36,6 +36,12 @@ def stop(process):
 
 
 def verify_mixed(text):
+    if not any("e1000 irq gsi=" in line and "ready=true" in line for line in text.splitlines()):
+        raise ValueError("missing e1000 IRQ and received ARP reply")
+    if text.count("posix sockets: delayed UDP reply received") != 2:
+        raise ValueError("missing delayed UDP reply in C/C++")
+    if "socket wait: e1000 RX IRQ" not in text:
+        raise ValueError("no blocked syscall woke on RX interrupt")
     checks = runpy.run_path(str(HERE / "check-c-port-smoke.py"))
     for suite in ("GUEST_MARKERS", "CPP_MARKERS"):
         checks["check_serial"](text, checks[suite])
@@ -76,6 +82,9 @@ def run(mixed=False):
     log = work / "serial.log"
     ready = work / "dns.ready"
     with ExitStack() as cleanup:
+        if mixed:
+            udp = cleanup.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            udp.bind(("127.0.0.1", 47322))
         if not mixed:
             server = cleanup.enter_context(socket.socket())
             server.bind(("127.0.0.1", 47321))
@@ -97,6 +106,11 @@ def run(mixed=False):
         while time.monotonic() < deadline:
             if guest.poll() is not None:
                 raise RuntimeError(f"WHPX guest stopped, code {guest.returncode}")
+            if mixed and select.select([udp], [], [], 0)[0]:
+                data, peer = udp.recvfrom(64)
+                if data == b"orbita-rx":
+                    time.sleep(.15)
+                    udp.sendto(b"irq-awake", peer)
             if not mixed and not echoed and select.select([server], [], [], 0)[0]:
                 echo(server)
                 echoed = True

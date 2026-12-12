@@ -34,6 +34,7 @@ static int descriptor_errno(int64_t status)
 static int socket_errno(int64_t status)
 {
     switch (status) {
+        case -ORB_SOCKET_RESET: return ECONNRESET;
         case -ORB_SOCKET_TIMEOUT: return ETIMEDOUT;
         case -ORB_FS_BUSY: return EAGAIN;
         case -ORB_FS_NOT_FOUND: return ENOTCONN;

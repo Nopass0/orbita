@@ -100,8 +100,9 @@ kernel endpoint к логическому fd. По умолчанию `accept` �
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
 keepalive и [другие параметры сокетов](ports-c.md). `SO_REUSEADDR`
-хранится в логическом слоте. Ядро игнорирует `backlog`. Ожидание
-использует опрос, стек работает с IPv4. Символические ссылки хранятся как
+хранится в логическом слоте. Ядро игнорирует `backlog`. Ожидание C на Q35
+использует RX IRQ и LAPIC. Включены Nagle, TCP_NODELAY, SO_LINGER,
+SO_RCVBUF и управление окном IPv4 TCP. Символические ссылки хранятся как
 спец-inode и разрешаются при пути; `unlink`/`rmdir` не следуют за
 висячей ссылкой. Это не Linux-таблица дескрипторов и не полный POSIX:
 принудительная проверка прав по владельцу и `AT_SYMLINK_NOFOLLOW` для

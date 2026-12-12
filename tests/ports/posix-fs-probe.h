@@ -339,6 +339,20 @@ static int posix_fs_probe(void) {
     /* Cross two probe deadlines without introducing application data. */
     struct pollfd idle_stream = { posix_client, POLLIN, 0 };
     if (poll(&idle_stream, 1, 2100) != 0) return 91;
+    int window = 3;
+    if (setsockopt(posix_client, IPPROTO_TCP, TCP_NODELAY, &probe_setting, sizeof(int))
+        || getsockopt(posix_client, IPPROTO_TCP, TCP_NODELAY, &option_value, &option_size)
+        || option_value != 1
+        || setsockopt(posix_child, SOL_SOCKET, SO_RCVBUF, &window, sizeof window)
+        || send(posix_client, "more", 4, 0) != 3
+        || send(posix_client, "e", 1, MSG_DONTWAIT) != -1 || errno != EAGAIN
+        || recv(posix_child, snapshot, 3, MSG_WAITALL) != 3 || memcmp(snapshot, "mor", 3)
+        || send(posix_client, "e", 1, 0) != 1
+        || recv(posix_child, snapshot, 1, 0) != 1 || snapshot[0] != 'e') return 95;
+    window = 8192;
+    if (setsockopt(posix_child, SOL_SOCKET, SO_RCVBUF, &window, sizeof window)) return 96;
+    struct linger graceful = { 1, 1 };
+    if (setsockopt(posix_child, SOL_SOCKET, SO_LINGER, &graceful, sizeof graceful)) return 97;
     int send_limit = 2;
     if (setsockopt(posix_client, SOL_SOCKET, SO_SNDBUF, &send_limit, sizeof send_limit)
         || send(posix_client, "buf", 3, 0) != 2
@@ -392,6 +406,15 @@ static int posix_fs_probe(void) {
         || memcmp(tail, "RST", 3) != 0) return 83;
     if (recv(posix_child, tail, sizeof tail, MSG_WAITALL) != 3
         || memcmp(tail, "RST", 3) != 0) return 77;
+    int abort_client = socket(AF_INET, SOCK_STREAM, 0);
+    if (abort_client < 0 || connect(abort_client, (struct sockaddr *)&posix_address, sizeof posix_address))
+        return 98;
+    int abort_peer = accept(posix_listener, NULL, NULL);
+    struct linger immediate_reset = { 1, 0 };
+    if (abort_peer < 0
+        || setsockopt(abort_client, SOL_SOCKET, SO_LINGER, &immediate_reset, sizeof immediate_reset)
+        || close(abort_client) || recv(abort_peer, snapshot, 1, MSG_DONTWAIT) != -1
+        || errno != ECONNRESET || close(abort_peer)) return 99;
     if (fcntl(posix_listener, F_SETFL, O_NONBLOCK) != 0) return 78;
     if (close(posix_child) != 0 || close(posix_client) != 0
         || close(posix_listener) != 0) return 66;
@@ -458,6 +481,24 @@ static int posix_fs_probe(void) {
     if (!posix_udp_ready) return 68;
     if (recv(posix_udp, &udp_byte, 1, 0) != 1 || udp_byte != 'R') return 68;
     if (close(posix_udp) != 0) return 69;
+    /* The WHPX runner supplies a delayed UDP peer. Other profiles may
+     * omit the peer and consequently do not emit this additional marker. */
+    int irq_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in local_irq = posix_udp_address;
+    local_irq.sin_addr.s_addr = INADDR_ANY;
+    local_irq.sin_port = htons(48003);
+    struct sockaddr_in remote_irq = local_irq;
+    remote_irq.sin_addr.s_addr = inet_addr("10.0.2.2");
+    remote_irq.sin_port = htons(47322);
+    struct timeval irq_timeout = { 2, 0 };
+    if (irq_fd < 0 || bind(irq_fd, (struct sockaddr *)&local_irq, sizeof local_irq)
+        || setsockopt(irq_fd, SOL_SOCKET, SO_RCVTIMEO, &irq_timeout, sizeof irq_timeout)) return 92;
+    if (sendto(irq_fd, "orbita-rx", 9, 0, (struct sockaddr *)&remote_irq, sizeof remote_irq) == 9
+        && recv(irq_fd, snapshot, 16, 0) == 9 && !memcmp(snapshot, "irq-awake", 9)) {
+        static const char woke[] = "posix sockets: delayed UDP reply received";
+        if (orb_stdout_ascii(woke, sizeof woke - 1)) return 93;
+    }
+    if (close(irq_fd)) return 94;
     static const char marker[] = "posix sockets: blocking read, EAGAIN, MSG_OOB and MSG_WAITALL+PEEK passed";
     if (orb_stdout_ascii(marker, sizeof marker - 1) != 0) return 79;
     return 0;

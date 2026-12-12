@@ -18,11 +18,13 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
     const uint64_t start = orb_std_millis();
     for (;;) {
         int ready = 0;
+        int sockets = 0, input = 0;
         for (nfds_t i = 0; i < count; ++i) {
             struct pollfd *entry = &fds[i];
             entry->revents = 0;
             if (entry->fd < 0) continue;
             if (entry->fd == 0) {
+                input = 1;
                 const int64_t pending = orb_stdin_pending();
                 if (pending < 0) entry->revents = POLLERR;
                 else if (pending > 0)
@@ -32,9 +34,10 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
                 int udp = 0;
                 const int kind = orb_socket_fd_info((uint64_t)entry->fd, &token, &udp);
                 if (kind == 1) {
+                    sockets = 1;
                     const int64_t readiness = orb_socket_poll(token);
                     if (readiness < 0) {
-                        entry->revents = readiness == -ORB_SOCKET_TIMEOUT ? POLLERR : POLLNVAL;
+                        entry->revents = (readiness == -ORB_SOCKET_TIMEOUT || readiness == -ORB_SOCKET_RESET) ? POLLERR : POLLNVAL;
                     } else {
                         short bits = 0;
                         if ((readiness & 1) != 0)
@@ -63,6 +66,9 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
         if (ready != 0 || timeout_ms == 0) return ready;
         if (timeout_ms > 0 && orb_std_millis() - start >= (uint64_t)timeout_ms)
             return 0;
-        __asm__ volatile("pause");
+        if (sockets && !input) {
+            uint64_t end = timeout_ms < 0 ? 0 : start + (uint64_t)timeout_ms;
+            if (orb_park_network(end) < 0) { errno = ENOTSUP; return -1; }
+        } else __asm__ volatile("pause");
     }
 }

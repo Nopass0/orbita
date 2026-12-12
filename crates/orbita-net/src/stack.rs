@@ -175,6 +175,7 @@ pub struct NetworkStack {
     next_ephemeral: u16,
     tcp_isn: u32,
     tcp_now: u64,
+    network_changed: bool,
 }
 
 impl NetworkStack {
@@ -195,6 +196,7 @@ impl NetworkStack {
             next_ephemeral: 49152,
             tcp_isn: 0x1D00_0000,
             tcp_now: 0,
+            network_changed: false,
         };
         stack.interfaces.push(NetworkInterface::loopback());
         stack
@@ -253,6 +255,7 @@ impl NetworkStack {
     /// Feeds one received Ethernet frame in; returns generated events and
     /// queues any replies in `pending_tx`.
     pub fn receive(&mut self, frame_data: &[u8]) -> Vec<StackEvent> {
+        self.network_changed = true;
         let mut events = Vec::new();
         let frame = match EthernetFrame::parse(frame_data) {
             Some(frame) => frame,
@@ -608,6 +611,7 @@ impl NetworkStack {
                 rx: Vec::new(),
                 read_shutdown: false,
                 urgent: Default::default(),
+                flow: self.tcp[index].flow.clone(),
                 send_limit: self.tcp[index].send_limit,
                 timers: self.tcp[index].timers.clone(),
                 parent: Some(index),
@@ -626,6 +630,13 @@ impl NetworkStack {
             TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2
         );
         let in_order = segment.sequence == endpoint.cb.rcv_nxt;
+        if (receiving || previous == TcpState::SynReceived) && in_order
+            && !segment.flags.has(TcpFlags::RST) && segment.payload.len() > endpoint.window() as usize {
+            // Do not advance RCV.NXT past data we cannot retain.
+            let plan = endpoint.ack_plan();
+            self.emit_endpoint(index, plan, &[]);
+            return;
+        }
         let mut action = endpoint.cb.on_segment(
             segment.sequence,
             segment.acknowledgment,
@@ -639,16 +650,29 @@ impl NetworkStack {
                 segment.sequence, segment.acknowledgment, segment.flags, segment.payload.len(),
             );
         }
+        if segment.flags.has(TcpFlags::RST) && endpoint.cb.state == TcpState::Closed {
+            endpoint.flow.reset = true;
+            endpoint.flow.pending.clear();
+        }
+        if previous == TcpState::Listen && segment.flags.has(TcpFlags::SYN) {
+            endpoint.flow.update_window(segment.window, self.tcp_now);
+        }
         let delivers_data = (receiving || opened) && in_order
             && !endpoint.read_shutdown
             && !segment.flags.has(TcpFlags::RST)
             && !segment.payload.is_empty();
         if segment.flags.has(TcpFlags::ACK) && in_order && (receiving || opened
             || matches!(previous, TcpState::CloseWait | TcpState::Closing | TcpState::LastAck)) {
-            endpoint.timers.heard_peer(self.tcp_now);
-            endpoint.timers.ack(segment.acknowledgment, self.tcp_now);
+            let flight = endpoint.timers.flight();
+            if endpoint.cb.snd_nxt.wrapping_sub(segment.acknowledgment) as usize <= flight {
+                endpoint.flow.update_window(segment.window, self.tcp_now);
+                endpoint.timers.heard_peer(self.tcp_now);
+                endpoint.timers.ack(segment.acknowledgment, self.tcp_now);
+                if !opened { endpoint.flow.acknowledged(flight - endpoint.timers.flight()); }
+            }
         }
         if previous == TcpState::SynSent && endpoint.cb.state == TcpState::Established {
+            endpoint.flow.update_window(segment.window, self.tcp_now);
             endpoint.timers.heard_peer(self.tcp_now);
             endpoint.timers.ack(segment.acknowledgment, self.tcp_now);
         }
@@ -663,12 +687,6 @@ impl NetworkStack {
         if delivers_data {
             endpoint.rx.extend_from_slice(segment.payload);
         }
-        let local_ip = endpoint.local_ip;
-        let local_port = endpoint.local_port;
-        let remote_ip = endpoint.remote_ip;
-        let remote_port = endpoint.remote_port;
-        let ttl = endpoint.ttl;
-
         if opened {
             if let Some(parent) = endpoint.parent {
                 self.tcp_accepted.push((parent, index));
@@ -676,12 +694,23 @@ impl NetworkStack {
         }
         match action {
             TcpAction::Send(plan) => {
-                if self.tcp_emit(local_ip, local_port, remote_ip, remote_port, plan, &[], ttl) {
+                if self.emit_endpoint(index, plan, &[]) {
                     self.tcp[index].timers.track(plan, &[], self.tcp_now);
                 }
             }
             TcpAction::Opened | TcpAction::Closed | TcpAction::Drop => {}
         }
+        if !self.tcp[index].flow.pending.is_empty() && self.tcp[index].timers.flight() == 0 {
+            if self.flush_nagle(index) && self.tcp[index].flow.closing {
+                self.tcp_close(index);
+            }
+        }
+    }
+
+    fn emit_endpoint(&mut self, id: usize, plan: SendPlan, data: &[u8]) -> bool {
+        let ep = &self.tcp[id];
+        self.tcp_emit(ep.local_ip, ep.local_port, ep.remote_ip, ep.remote_port,
+                      plan, data, ep.ttl, ep.window())
     }
 
     /// Builds one TCP segment (+IP +Ethernet) and dispatches it: frames to
@@ -696,6 +725,7 @@ impl NetworkStack {
         plan: SendPlan,
         payload: &[u8],
         ttl: u8,
+        window: u16,
     ) -> bool {
         const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + 512;
         let mut frame_buf = [0u8; MTU];
@@ -707,7 +737,7 @@ impl NetworkStack {
             plan.sequence,
             plan.acknowledgment,
             plan.flags,
-            8192,
+            window,
             payload,
             &mut frame_buf[14 + 20..],
         ) {
@@ -1174,6 +1204,7 @@ impl NetworkStack {
             rx: Vec::new(),
             read_shutdown: false,
             urgent: Default::default(),
+            flow: Default::default(),
             send_limit: u16::MAX as usize,
             timers: Default::default(),
             parent: None,
@@ -1181,7 +1212,7 @@ impl NetworkStack {
         });
         let id = self.tcp.len() - 1;
         if let TcpAction::Send(plan) = action {
-            if !self.tcp_emit(local_ip, local_port, remote, remote_port, plan, &[], ttl) {
+            if !self.emit_endpoint(id, plan, &[]) {
                 self.tcp.pop();
                 return None;
             }
@@ -1211,26 +1242,70 @@ impl NetworkStack {
 
     /// Space for stream data before the peer must acknowledge more bytes.
     pub fn tcp_send_space(&self, id: usize) -> usize {
-        self.tcp.get(id).map_or(0, |ep| ep.timers.available(ep.send_limit))
+        self.tcp.get(id).map_or(0, |ep| {
+            if ep.flow.closing { return 0; }
+            ep.timers.available(ep.flow.allowance(ep.send_limit)).saturating_sub(ep.flow.pending.len())
+        })
+    }
+
+    /// Enable immediate transmission of small writes and flush buffered bytes.
+    pub fn tcp_nodelay(&mut self, id: usize, enabled: bool) -> bool {
+        let Some(ep) = self.tcp.get_mut(id) else { return false };
+        ep.flow.nodelay = enabled;
+        if enabled { self.flush_nagle(id); }
+        true
+    }
+
+    /// Set the unscaled receive limit and report changes to the peer.
+    pub fn tcp_receive_limit(&mut self, id: usize, limit: u16) -> bool {
+        let Some(ep) = self.tcp.get_mut(id) else { return false };
+        if limit == 0 { return false; }
+        ep.flow.receive_limit = limit;
+        if ep.cb.state.can_send_data() {
+            let plan = ep.ack_plan();
+            self.emit_endpoint(id, plan, &[]);
+        }
+        true
+    }
+
+    fn flush_nagle(&mut self, id: usize) -> bool {
+        let ep = &self.tcp[id];
+        if ep.flow.pending.is_empty() { return true; }
+        if !ep.cb.state.can_send_data() { return false; }
+        let allowed = ep.timers.available(ep.flow.allowance(ep.send_limit));
+        let n = ep.flow.pending.len().min(allowed);
+        if n == 0 { return false; }
+        let mut queued = core::mem::take(&mut self.tcp[id].flow.pending);
+        if self.send_now(id, &queued[..n], false) { queued.drain(..n); }
+        self.tcp[id].flow.pending = queued;
+        self.tcp[id].flow.pending.is_empty()
     }
 
     /// Send an in-order payload, optionally marking its last byte urgent.
     pub fn tcp_send_flags(&mut self, id: usize, data: &[u8], urgent: bool) -> bool {
         let Some(endpoint) = self.tcp.get(id) else { return false };
-        if !endpoint.cb.state.can_send_data() || data.is_empty() || data.len() > 512
+        if endpoint.flow.closing || !endpoint.cb.state.can_send_data() || data.is_empty() || data.len() > 512
             || data.len() > self.tcp_send_space(id) {
             return false;
         }
-        let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
-        let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
-        let ttl = endpoint.ttl;
+        if !urgent && !endpoint.flow.nodelay && endpoint.timers.flight() != 0
+            && endpoint.flow.pending.len() + data.len() < crate::tcp_flow::MSS {
+            self.tcp[id].flow.pending.extend_from_slice(data);
+            return true;
+        }
+        if !self.flush_nagle(id) { return false; }
+        self.send_now(id, data, urgent)
+    }
+
+    fn send_now(&mut self, id: usize, data: &[u8], urgent: bool) -> bool {
+        let endpoint = &self.tcp[id];
         let (sequence, acknowledgment) = endpoint.cb.send_header();
         let plan = SendPlan {
             flags: TcpFlags(TcpFlags::ACK | TcpFlags::PSH | if urgent { TcpFlags::URG } else { 0 }),
             sequence,
             acknowledgment,
         };
-        let ok = self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, data, ttl);
+        let ok = self.emit_endpoint(id, plan, data);
         if ok {
             if let Some(endpoint) = self.tcp.get_mut(id) {
                 endpoint.cb.data_sent(data.len());
@@ -1250,6 +1325,7 @@ impl NetworkStack {
             } else {
                 endpoint.urgent.consume(endpoint.rx.len());
                 core::mem::swap(&mut out, &mut endpoint.rx);
+                if !out.is_empty() { self.update_receive_window(id); }
             }
         }
         out
@@ -1268,8 +1344,16 @@ impl NetworkStack {
             let consumed = n + endpoint.urgent.skip();
             endpoint.urgent.consume(consumed);
             drop(endpoint.rx.drain(..consumed));
+            self.update_receive_window(id);
         }
         n
+    }
+
+    fn update_receive_window(&mut self, id: usize) {
+        let ep = &self.tcp[id];
+        if matches!(ep.cb.state, TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2) {
+            self.emit_endpoint(id, ep.ack_plan(), &[]);
+        }
     }
 
     /// Copies at most `buf.len()` queued bytes without consuming them.
@@ -1283,7 +1367,7 @@ impl NetworkStack {
     /// A single snapshot for MSG_PEEK | MSG_WAITALL, including short EOF.
     pub fn tcp_peek_ready(&self, id: usize, requested: usize) -> Option<bool> {
         let endpoint = self.tcp.get(id)?;
-        Some(endpoint.normal().len() >= requested || endpoint.at_boundary())
+        Some(endpoint.normal().len() >= requested || endpoint.at_boundary() || endpoint.window() == 0)
     }
 
     /// Return the latest marked byte without advancing the regular stream.
@@ -1298,12 +1382,56 @@ impl NetworkStack {
         true
     }
 
+    /// Abort a connected stream without sending buffered data or FIN.
+    pub fn tcp_abort(&mut self, id: usize) -> bool {
+        let Some(ep) = self.tcp.get(id) else { return false };
+        if matches!(ep.cb.state, TcpState::Listen | TcpState::SynSent | TcpState::Closed) {
+            return self.tcp_release(id);
+        }
+        if ep.cb.state != TcpState::TimeWait {
+            let mut reset = ep.ack_plan();
+            reset.flags = reset.flags.set(TcpFlags::RST);
+            self.emit_endpoint(id, reset, &[]);
+        }
+        let ep = &mut self.tcp[id];
+        ep.cb.state = TcpState::Closed;
+        ep.rx.clear();
+        ep.flow.pending.clear();
+        ep.timers = Default::default();
+        self.network_changed = true;
+        true
+    }
+
+    /// Whether a graceful close still has queued data or an unacknowledged FIN.
+    pub fn tcp_lingering(&self, id: usize) -> bool {
+        self.tcp.get(id).is_some_and(|ep| ep.cb.state != TcpState::Closed
+            && (!ep.flow.pending.is_empty() || ep.timers.flight() != 0))
+    }
+
+    /// Report a peer reset separately from an orderly end of stream.
+    pub fn tcp_reset(&self, id: usize) -> bool {
+        self.tcp.get(id).is_some_and(|ep| ep.flow.reset)
+    }
+
     /// Configure idle probing in seconds. Zero idle disables probes.
     pub fn tcp_keepalive(&mut self, id: usize, idle: u32, interval: u32, count: u8) -> bool {
         let Some(ep) = self.tcp.get_mut(id) else { return false };
         if idle != 0 && (interval == 0 || count == 0) { return false; }
         ep.timers.set_keepalive(self.tcp_now, idle, interval, count);
         true
+    }
+
+    /// Earliest absolute network timer, in the same clock domain as tcp_tick.
+    pub fn network_deadline(&self) -> Option<u64> {
+        self.tcp.iter().filter(|ep| ep.cb.state != TcpState::Closed).flat_map(|ep| {
+            ep.timers.next_deadline(ep.cb.state).into_iter()
+                .chain(ep.flow.persist.filter(|_| ep.cb.state == TcpState::Established))
+        }).min()
+    }
+
+    /// Consume the activity latch when entering a blocking network wait.
+    pub fn take_network_change(&mut self) -> bool {
+        core::mem::take(&mut self.network_changed) || !self.loopback_rx.is_empty()
     }
 
     /// Advance the oldest outstanding segment and TIME_WAIT from the hardware clock.
@@ -1314,10 +1442,21 @@ impl NetworkStack {
             let ep = &mut self.tcp[id];
             if ep.cb.state == TcpState::Closed { continue; }
             let mut due = ep.timers.due(self.tcp_now);
+            if matches!(due, Due::Retry(_, _)) {
+                ep.flow.loss(ep.timers.flight());
+            }
+            if matches!(due, Due::None) && ep.cb.state == TcpState::Established
+                && ep.flow.persist.is_some_and(|t| self.tcp_now >= t) {
+                ep.flow.persist = Some(self.tcp_now.saturating_add(5000));
+                let mut probe = ep.ack_plan();
+                probe.sequence = probe.sequence.wrapping_sub(1);
+                due = Due::Retry(probe, Vec::new());
+            }
             if matches!(due, Due::None) && ep.cb.state == TcpState::Established {
                 let (seq, ack) = ep.cb.send_header();
                 due = ep.timers.probe(self.tcp_now, seq, ack);
             }
+            if !matches!(due, Due::None) { self.network_changed = true; }
             match due {
                 Due::None => {}
                 Due::Close => {
@@ -1328,10 +1467,7 @@ impl NetworkStack {
                     if plan.flags.has(TcpFlags::ACK) {
                         plan.acknowledgment = ep.cb.rcv_nxt;
                     }
-                    let src = (ep.local_ip, ep.local_port);
-                    let dst = (ep.remote_ip, ep.remote_port);
-                    let ttl = ep.ttl;
-                    self.tcp_emit(src.0, src.1, dst.0, dst.1, plan, &data, ttl);
+                    self.emit_endpoint(id, plan, &data);
                 }
             }
         }
@@ -1435,6 +1571,11 @@ impl NetworkStack {
 
     /// Active close (FIN) or release a listener and its unaccepted children.
     pub fn tcp_close(&mut self, id: usize) -> bool {
+        if id >= self.tcp.len() { return false; }
+        if !self.flush_nagle(id) {
+            self.tcp[id].flow.closing = true;
+            return true;
+        }
         let Some(endpoint) = self.tcp.get_mut(id) else { return false };
         if endpoint.cb.state == TcpState::Listen {
             endpoint.cb.state = TcpState::Closed;
@@ -1450,11 +1591,8 @@ impl NetworkStack {
         }
         let previous = endpoint.cb;
         let action = endpoint.cb.close();
-        let (src_ip, src_port) = (endpoint.local_ip, endpoint.local_port);
-        let (dst_ip, dst_port) = (endpoint.remote_ip, endpoint.remote_port);
-        let ttl = endpoint.ttl;
         if let TcpAction::Send(plan) = action {
-            if self.tcp_emit(src_ip, src_port, dst_ip, dst_port, plan, &[], ttl) {
+            if self.emit_endpoint(id, plan, &[]) {
                 self.tcp[id].timers.track(plan, &[], self.tcp_now);
                 true
             } else {
@@ -1762,7 +1900,8 @@ mod tests {
         assert_eq!(stack.tcp_eof(server), Some(true));
         assert!(stack.tcp_send(server, b"reply"));
         stack.tcp_pump();
-        assert_eq!(stack.tcp_send_space(server), 65535);
+        assert_eq!(stack.tcp[server].timers.flight(), 0);
+        assert_eq!(stack.tcp_send_space(server), 4 * crate::tcp_flow::MSS + 5);
         assert!(stack.tcp_shutdown(server, false, true));
         stack.tcp_pump();
         let mut buf = [0; 2];
@@ -1948,6 +2087,72 @@ mod tests {
         assert!(stack.udp_close(server));
         assert!(stack.udp_readiness(server).is_none());
         assert!(stack.udp_readiness(9999).is_none());
+    }
+
+    #[test]
+    fn nagle_defers_second_write_until_ack_or_nodelay() {
+        for nodelay in [false, true] {
+            let mut stack = NetworkStack::new();
+            let listener = stack.tcp_listen(47789);
+            let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+            stack.tcp_pump();
+            let peer = stack.tcp_accept(listener).unwrap();
+            assert!(stack.tcp_send(client, b"a"));
+            assert!(stack.tcp_send(client, b"b"));
+            assert_eq!(stack.loopback_rx.len(), 1);
+            assert!(stack.tcp_nodelay(client, nodelay));
+            assert_eq!(stack.loopback_rx.len(), if nodelay { 2 } else { 1 });
+            stack.tcp_pump();
+            assert_eq!(stack.tcp_take_rx(peer), b"ab");
+        }
+    }
+
+    #[test]
+    fn zero_window_blocks_until_window_update_and_linger_tracks_fin() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(47789);
+        assert!(stack.tcp_receive_limit(listener, 2));
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+        stack.tcp_pump();
+        let peer = stack.tcp_accept(listener).unwrap();
+        assert_eq!(stack.tcp_send_space(client), 2);
+        assert!(stack.tcp_send(client, b"ab"));
+        stack.tcp_pump();
+        assert!(!stack.tcp_readiness(client).unwrap().writable);
+        assert!(!stack.tcp_send(client, b"c"));
+        assert_eq!(stack.tcp_take_rx(peer), b"ab");
+        stack.loopback_rx.clear(); // Lost window update.
+        stack.tcp_tick(1000);
+        stack.tcp_pump();
+        assert_eq!(stack.tcp_send_space(client), 2);
+        assert!(stack.tcp_release(client));
+        assert!(stack.tcp_lingering(client));
+        stack.tcp_pump();
+        assert!(!stack.tcp_lingering(client));
+        assert!(stack.tcp_abort(peer));
+        stack.tcp_pump();
+        assert!(stack.tcp_reset(client));
+    }
+
+    #[test]
+    fn network_wait_tracks_ack_probe_and_expiry() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(47789);
+        assert_eq!(stack.network_deadline(), None);
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+        assert_eq!(stack.network_deadline(), Some(1000));
+        stack.tcp_pump();
+        assert!(stack.take_network_change());
+        assert!(!stack.take_network_change());
+        let server = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_keepalive(client, 2, 1, 2));
+        assert_eq!(stack.network_deadline(), Some(2000));
+        assert!(stack.tcp_send(server, b"data"));
+        assert_eq!(stack.network_deadline(), Some(1000));
+        stack.tcp_pump();
+        assert_eq!(stack.network_deadline(), Some(2000));
+        stack.tcp_tick(2000);
+        assert_eq!(stack.network_deadline(), Some(3000));
     }
 
     #[test]

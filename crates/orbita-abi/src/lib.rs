@@ -72,6 +72,8 @@ pub enum AbiStatus {
     Busy = 8,
     /// The TCP retry budget was exhausted.
     TimedOut = 10,
+    /// Peer sent TCP RST.
+    ConnectionReset = 11,
 }
 
 /// The Orbita application ABI table.
@@ -419,6 +421,12 @@ pub mod nr {
     pub const SOCKET_TCP_SNDBUF: u64 = 96;
     /// a1 TCP endpoint, a2 idle seconds (0 disables), a3 interval seconds, a4 count.
     pub const SOCKET_TCP_KEEPALIVE: u64 = 97;
+    /// Wait for NIC, local traffic or a timer. a1 absolute ms (0 unlimited),
+    /// a2 check-only for a runnable sibling. Returns 1 on wake, 0 if idle.
+    pub const SOCKET_WAIT: u64 = 98;
+    /// a1 stream, a2 1 NODELAY, 2 receive limit, 3 reset, 4 query outstanding,
+    /// a3 value. Query returns 0 or 1, setters return 0 or negative status.
+    pub const SOCKET_TCP_CONTROL: u64 = 99;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

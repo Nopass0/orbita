@@ -106,6 +106,9 @@ int orb_posix_nonblocking(uint64_t token) {
     (void)token;
     return socket_nonblocking;
 }
+int64_t orb_park_network(uint64_t deadline) {
+    (void)deadline; thrd_yield(); return 0;
+}
 int64_t orb_socket_poll(uint64_t token) {
     return (token == socket_udp_token || token == socket_read_token)
         ? socket_poll_bits : -ORB_FS_BAD_DESCRIPTOR;

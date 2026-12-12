@@ -76,17 +76,31 @@ impl Timers {
         }, Vec::new())
     }
 
+    pub fn next_deadline(&self, state: TcpState) -> Option<u64> {
+        if state == TcpState::Closed {
+            None
+        } else if !self.unacked.is_empty() {
+            Some(self.deadline)
+        } else if state == TcpState::Established {
+            self.keepalive.as_ref().map(|k| k.next)
+        } else {
+            self.expires
+        }
+    }
+
+    pub fn flight(&self) -> usize {
+        match (self.unacked.front(), self.unacked.back()) {
+            (Some(first), Some(last)) => last.end.wrapping_sub(first.plan.sequence) as usize,
+            _ => 0,
+        }
+    }
+
     pub fn available(&self, limit: usize) -> usize {
         // Bound descriptor memory even for a stream of single-byte writes.
         if self.unacked.len() >= 256 {
             return 0;
         }
-        match (self.unacked.front(), self.unacked.back()) {
-            (Some(first), Some(last)) => {
-                limit.saturating_sub(last.end.wrapping_sub(first.plan.sequence) as usize)
-            }
-            _ => limit,
-        }
+        limit.saturating_sub(self.flight())
     }
 
     fn restart(&mut self, now: u64) {

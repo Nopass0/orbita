@@ -132,6 +132,9 @@ int64_t orb_socket_udp_peek(uint64_t token, void *data, size_t length,
     ++udp_peek_calls;
     return orb_socket_udp_recv(token, data, length, source);
 }
+int64_t orb_park_network(uint64_t deadline) {
+    (void)deadline; thrd_yield(); return 0;
+}
 int64_t orb_socket_poll(uint64_t token) {
     (void)token;
     return socket_poll_bits;
@@ -146,6 +149,12 @@ int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, u
     assert(token && idle <= 32767 && interval && count);
     return 0;
 }
+int64_t orb_socket_control(uint64_t token, uint32_t op, uint32_t value) {
+    assert(token && op >= ORB_TCP_NODELAY && op <= ORB_TCP_PENDING);
+    (void)value;
+    return 0;
+}
+
 int64_t orb_socket_sndbuf(uint64_t token, uint32_t size) {
     assert(token && size && size <= 65535);
     return 0;
@@ -237,6 +246,9 @@ int main(void)
     assert(peer_length == sizeof peer);
     assert(getpeername(accepted, (struct sockaddr *)&peer, &peer_length) == 0);
     assert(ntohs(peer.sin_port) == 12345);
+    struct linger bad_linger = {1, -1};
+    assert(setsockopt(accepted, SOL_SOCKET, SO_LINGER, &bad_linger, sizeof bad_linger) == -1);
+    assert(error_slot == EINVAL);
     int excessive = 128;
     assert(setsockopt(accepted, IPPROTO_TCP, TCP_KEEPCNT, &excessive, sizeof excessive) == -1);
     assert(error_slot == EINVAL);

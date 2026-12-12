@@ -416,6 +416,10 @@ int orb_socket_is_fd(uint64_t token) {
     return token >= ORB_SOCKET_FD_BASE && token <= 0xffffffffu;
 }
 
+int64_t orb_net_sleep(uint64_t deadline, int check_only) {
+    return (int64_t)orb_call(98, deadline, check_only != 0, 0, 0);
+}
+
 int64_t orb_socket_poll(uint64_t token) {
     if (!orb_socket_is_fd(token)) return -ORB_FS_BAD_DESCRIPTOR;
     const int udp = (token & ORB_SOCKET_FD_UDP) != 0;
@@ -475,6 +479,12 @@ int64_t orb_socket_keepalive(uint64_t token, uint32_t idle, uint32_t interval, u
     uint64_t id;
     if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
     return (int64_t)orb_call(97, id, idle, interval, count);
+}
+
+int64_t orb_socket_control(uint64_t token, uint32_t operation, uint32_t value) {
+    uint64_t id;
+    if (socket_decode(token, 0, &id) != 0) return -ORB_FS_BAD_DESCRIPTOR;
+    return (int64_t)orb_call(99, id, operation, value, 0);
 }
 
 int64_t orb_socket_sndbuf(uint64_t token, uint32_t length) {

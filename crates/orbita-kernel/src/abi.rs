@@ -863,7 +863,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
     let signed_result = signed_fs_count
-        || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
+        || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_CONTROL | op::SOCKET_WAIT | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
@@ -1567,6 +1567,30 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             tcp_progress(stack);
             if ok { 0 } else { count_error(AbiStatus::BadDescriptor) }
         }
+        op::SOCKET_TCP_CONTROL => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let id = req.a1 as usize;
+            if req.a4 != 0 { return count_error(AbiStatus::InvalidArgument); }
+            let ok = match req.a2 {
+                1 if req.a3 <= 1 => stack.tcp_nodelay(id, req.a3 != 0),
+                2 if (1..=65535).contains(&req.a3) => stack.tcp_receive_limit(id, req.a3 as u16),
+                3 if req.a3 == 0 => stack.tcp_abort(id),
+                4 if req.a3 == 0 => return stack.tcp_lingering(id) as u64,
+                _ => return count_error(AbiStatus::InvalidArgument),
+            };
+            if !ok { return count_error(AbiStatus::BadDescriptor); }
+            tcp_progress(stack);
+            0
+        }
+        op::SOCKET_WAIT => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 1 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let event = crate::net_irq::wait(stack, req.a1, req.a2 != 0);
+            if event > 0 { tcp_progress(stack); }
+            event as u64
+        }
         op::SOCKET_TCP_KEEPALIVE => {
             let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
             if req.a2 > 32767 || !(1..=32767).contains(&req.a3) || !(1..=127).contains(&req.a4) {
@@ -1608,6 +1632,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             tcp_progress(stack);
             // SAFETY: the checked nonempty destination belongs to this caller.
             let buf = unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, cap as usize) };
+            if stack.tcp_reset(id) { return count_error(AbiStatus::ConnectionReset); }
             if stack.tcp_timed_out(id) { return (-(AbiStatus::TimedOut as i64)) as u64; }
             if req.a4 == 3 || req.a4 == 4 {
                 return match stack.tcp_urgent(id, req.a4 == 4) {
@@ -1631,6 +1656,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             tcp_progress(stack);
+            if stack.tcp_reset(req.a1 as usize) { return (-(AbiStatus::ConnectionReset as i64)) as u64; }
             if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
             if !stack.tcp_state(req.a1 as usize).can_send_data() {
                 return count_error(AbiStatus::BadDescriptor);
@@ -1708,7 +1734,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             tcp_progress(stack);
             let ready = if nr == op::SOCKET_TCP_POLL {
-                if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
+                if stack.tcp_reset(req.a1 as usize) { return (-(AbiStatus::ConnectionReset as i64)) as u64; }
+            if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
                 stack.tcp_readiness(req.a1 as usize)
             } else {
                 stack.udp_readiness(req.a1 as usize)

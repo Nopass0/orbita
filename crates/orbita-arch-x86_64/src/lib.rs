@@ -15,6 +15,7 @@ pub mod cpu {
         r#"
         .global orbita_x86_64_halt_forever
         .global orbita_x86_64_irq_stub
+        .global orbita_x86_64_net_irq_stub
         .global orbita_x86_64_timer_irq_stub
         .global orbita_x86_64_spurious_irq_stub
         .global orbita_x86_64_double_fault_stub
@@ -27,6 +28,22 @@ pub mod cpu {
         jmp 2b
 
     orbita_x86_64_irq_stub:
+        iretq
+
+    orbita_x86_64_net_irq_stub:
+        push rax
+        mov rax, [rip + {cause}]
+        test rax, rax
+        jz 4f
+        mov eax, [rax]
+        or dword ptr [rip + {events}], eax
+    4:
+        mov rax, [rip + {lapic}]
+        test rax, rax
+        jz 5f
+        mov dword ptr [rax + 0xb0], 0
+    5:
+        pop rax
         iretq
 
     orbita_x86_64_timer_irq_stub:
@@ -83,6 +100,8 @@ pub mod cpu {
         add rsp, 32
         iretq
     "#,
+        cause = sym NET_CAUSE,
+        events = sym NET_EVENTS,
         lapic = sym crate::user_timer::LAPIC,
         begin = sym crate::user_timer::BEGIN,
         end = sym crate::user_timer::END,
@@ -90,9 +109,34 @@ pub mod cpu {
         handler = sym crate::user_timer::HANDLER,
     );
 
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+    static NET_CAUSE: AtomicU64 = AtomicU64::new(0);
+    static NET_EVENTS: AtomicU32 = AtomicU32::new(0);
+
+    /// Address of the BSP PCI interrupt entry, which reads a clear-on-read register.
+    pub fn net_irq_stub_addr() -> u64 {
+        orbita_x86_64_net_irq_stub as *const () as usize as u64
+    }
+
+    /// Install the clear-on-read PCI interrupt cause register.
+    ///
+    /// # Safety
+    /// The register must stay mapped for the lifetime of the route. The route
+    /// must target this BSP alone and be masked during installation.
+    pub unsafe fn set_net_cause(address: u64) {
+        NET_CAUSE.store(address, Ordering::Release);
+    }
+
+    /// Take pending causes with interrupts masked on the BSP.
+    pub fn take_net_events() -> u32 {
+        NET_EVENTS.swap(0, Ordering::AcqRel)
+    }
+
     unsafe extern "C" {
         fn orbita_x86_64_halt_forever() -> !;
         fn orbita_x86_64_irq_stub() -> !;
+        fn orbita_x86_64_net_irq_stub() -> !;
         fn orbita_x86_64_timer_irq_stub() -> !;
         fn orbita_x86_64_spurious_irq_stub() -> !;
         fn orbita_x86_64_double_fault_stub() -> !;

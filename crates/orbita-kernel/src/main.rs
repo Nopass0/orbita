@@ -40,6 +40,7 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod net_irq;
 mod appearance;
 mod boot;
 mod console;
@@ -466,6 +467,12 @@ fn kernel_main(
     if lapic_timer.configured {
         // SAFETY: the xAPIC MMIO page is identity-mapped by the kernel and user CR3.
         unsafe { orbita_arch_x86_64::user_timer::configure(local_apic.physical_base, TIMER_VECTOR) };
+    }
+    if lapic_timer.configured {
+        if let Some(nic) = live_nic.as_mut() {
+            net_irq::init(&pci_inventory, interrupt_bootstrap.io_apic, smp.initial_apic_id,
+                          nic, &mut net_stack);
+        }
     }
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
