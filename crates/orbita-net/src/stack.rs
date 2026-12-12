@@ -1444,6 +1444,104 @@ mod tests {
     }
 
     #[test]
+    fn static_vm_roles_exchange_exact_tcp_bytes_over_ethernet() {
+        fn role_stack(role: VmLinkRole, mac_suffix: u8) -> NetworkStack {
+            let mut link_nic = nic();
+            link_nic.mac = MacAddress::new([0x52, 0x54, 0, 0x77, 0, mac_suffix]);
+            let mut stack = NetworkStack::new();
+            stack.add_interface(NetworkInterface::from_nic(
+                &link_nic,
+                Ipv4Address::new([10, 0, 2, 15]),
+                None,
+                24,
+            ));
+            assert!(stack.configure_vm_link(role));
+            stack
+        }
+
+        fn transfer(a: &mut NetworkStack, b: &mut NetworkStack) {
+            for _ in 0..32 {
+                let mut moved = false;
+                if let Some(frame) = a.take_tx_frame() {
+                    assert!(EthernetFrame::parse(&frame).is_some());
+                    b.receive(&frame);
+                    moved = true;
+                }
+                if let Some(frame) = b.take_tx_frame() {
+                    assert!(EthernetFrame::parse(&frame).is_some());
+                    a.receive(&frame);
+                    moved = true;
+                }
+                if !moved {
+                    return;
+                }
+            }
+            panic!("static pair did not settle within the frame budget");
+        }
+
+        fn exchange(
+            from: &mut NetworkStack,
+            to: &mut NetworkStack,
+            outbound: usize,
+            inbound: usize,
+            payload: &[u8],
+        ) {
+            let mut buffer = [0u8; 32];
+            assert_eq!(to.tcp_read(inbound, &mut buffer), 0);
+            assert!(from.tcp_send(outbound, payload));
+            transfer(from, to);
+            assert_eq!(to.tcp_read(inbound, &mut buffer), payload.len());
+            assert_eq!(&buffer[..payload.len()], payload);
+            assert_eq!(to.tcp_read(inbound, &mut buffer), 0);
+        }
+
+        let mut server = role_stack(VmLinkRole::Server, 1);
+        let mut client = role_stack(VmLinkRole::Client, 2);
+        let address = VmLinkRole::Server.address();
+        let port = 47411;
+        assert!(client.tcp_listen_at(address, port).is_none());
+        let listener = server.tcp_listen_at(address, port).unwrap();
+        assert!(server.tcp_accept(listener).is_none());
+        let outgoing = client.tcp_connect(address, port).unwrap();
+        assert_eq!(client.tcp_state(outgoing), TcpState::SynSent);
+        transfer(&mut client, &mut server);
+        let incoming = server.tcp_accept(listener).expect("remote Ethernet client");
+        assert!(server.tcp_accept(listener).is_none());
+        assert_eq!(server.tcp_state(incoming), TcpState::Established);
+        assert_eq!(client.tcp_state(outgoing), TcpState::Established);
+        let peer = server.tcp_peer(incoming).unwrap();
+        assert_eq!(peer.0, VmLinkRole::Client.address());
+        assert_eq!(client.tcp_peer(outgoing), Some((address, port)));
+        exchange(&mut client, &mut server, outgoing, incoming, b"orbita-vm\0request");
+        exchange(&mut server, &mut client, incoming, outgoing, b"orbita-vm\0reply");
+
+        assert!(client.tcp_close(outgoing));
+        transfer(&mut client, &mut server);
+        assert_eq!(client.tcp_state(outgoing), TcpState::FinWait2);
+        assert_eq!(server.tcp_state(incoming), TcpState::CloseWait);
+        assert!(server.tcp_close(incoming));
+        transfer(&mut client, &mut server);
+        assert_eq!(client.tcp_state(outgoing), TcpState::TimeWait);
+        assert_eq!(server.tcp_state(incoming), TcpState::Closed);
+        assert!(server.tcp_accept(listener).is_none());
+
+        // Reuse the listening socket while the first client connection is
+        // still in TIME-WAIT. A new stream must not inherit its old bytes.
+        let next_outgoing = client.tcp_connect(address, port).unwrap();
+        assert_ne!(next_outgoing, outgoing);
+        transfer(&mut client, &mut server);
+        let next_incoming = server.tcp_accept(listener).expect("second remote connection");
+        let next_peer = server.tcp_peer(next_incoming).unwrap();
+        assert_eq!(next_peer.0, peer.0);
+        assert_ne!(next_peer.1, peer.1);
+        assert_eq!(client.tcp_state(outgoing), TcpState::TimeWait);
+        assert_eq!(client.tcp_state(next_outgoing), TcpState::Established);
+        assert_eq!(server.tcp_state(next_incoming), TcpState::Established);
+        assert!(server.tcp_accept(listener).is_none());
+        exchange(&mut client, &mut server, next_outgoing, next_incoming, b"second\0stream");
+    }
+
+    #[test]
     fn listener_rejects_foreign_addresses_and_zero_ports() {
         let mut stack = NetworkStack::new();
         assert!(stack.tcp_listen_at(Ipv4Address::new([192, 0, 2, 1]), 80).is_none());

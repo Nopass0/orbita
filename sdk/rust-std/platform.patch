@@ -1183,7 +1183,7 @@ index 0000000..898791b
 +    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
 +        let SocketAddr::V4(peer) = address else { return unsupported() };
 +        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
-+        if token <= 0 { return Err(status(token)); }
++        if token < 0 { return Err(status(token)); }
 +        Ok(TcpListener { token: token as u64, address, nonblocking: Cell::new(false) })
 +    }
 +
