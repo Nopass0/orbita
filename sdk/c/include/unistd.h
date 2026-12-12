@@ -39,7 +39,7 @@ off_t lseek(int descriptor, off_t offset, int whence);
 /* Only F_OK is enforced: the ABI has no permission checks, so W_OK/R_OK/X_OK
  * are accepted and succeed when the path exists. Returns 0 or -1 with errno. */
 int access(const char *path, int mode);
-/* The current single application has the fixed id 1. */
+/* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
 /* No terminal device exists in the ABI; always reports false. */
 int isatty(int descriptor);

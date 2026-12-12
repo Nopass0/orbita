@@ -195,7 +195,9 @@ static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
         const size_t left = total - done;
         const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
         if (f->token == CONSOLE_TOKEN) {
-            const int64_t wrote = orb_console_write(bytes + done, chunk);
+            const int64_t wrote = f == &console_error
+                ? orb_stderr_write(bytes + done, chunk)
+                : orb_console_write(bytes + done, chunk);
             if (wrote <= 0 || (uint64_t)wrote > chunk) {
                 f->error = 1;
                 errno = EIO;

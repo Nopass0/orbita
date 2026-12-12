@@ -17,6 +17,8 @@ int orb_stdout_ascii(const char *bytes, size_t len);
  * Returns the byte count written or -1 if any kernel write fails. The kernel
  * still validates that the text is UTF-8; this is not a binary channel. */
 int64_t orb_console_write(const void *bytes, size_t len);
+/* Write to the independent error channel. */
+int64_t orb_stderr_write(const void *bytes, size_t len);
 
 /* Basic kernel filesystem status values. The read function negates errors. */
 enum orb_fs_status {
@@ -182,11 +184,11 @@ int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t inte
 int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled);
 int64_t orb_socket_get_multicast_loop(uint64_t token);
 /* Console input: drains pending PS/2 keys into buffer (ASCII, Enter is \n,
- * backspace is 0x08) and returns the byte count, zero when nothing is queued. */
+ * backspace is 0x08) and returns the byte count, zero when pending, -9 on EOF. */
 int64_t orb_stdin_read(void *buffer, size_t capacity);
 
 /* Packed process startup data. section 0 is argv, 1 is the environment;
- * both are NUL-terminated UTF-8 strings. With a null buffer and zero capacity
+ * both are NUL-terminated UTF-8 strings. Section 2 is the raw UTF-8 cwd. With a null buffer and zero capacity
  * it returns the byte length. Otherwise it copies into capacity bytes and
  * returns the length, or UINT64_MAX when the buffer is too small or the
  * kernel has no startup data. */
@@ -199,8 +201,17 @@ uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity);
 int64_t orb_process_spawn(const void *path, size_t path_len,
                           const void *arguments, size_t arguments_len);
 
+/* Current native launch ID. */
+uint32_t orb_process_id(void);
+/* Packet: two little-endian uint32 lengths for argv and env, then four bytes
+ * (stdout and stderr: 0 inherit, 1 capture, 2 discard; stdin: 1 EOF; reserved 0).
+ * Append packed argv and env, then the absolute cwd without a terminal NUL.
+ * Returns pid in bits 32..62 and exit code in bits 0..31, or a negative status. */
+int64_t orb_process_spawn_ex(const void *path, size_t path_len,
+                             const void *packet, size_t size);
+
 /* Captured output of the most recent spawned child. section 0 is stdout,
- * 1 is stderr (empty while both share the same channel). With a null buffer
+ * 1 is stderr. With a null buffer
  * and zero capacity it returns the byte length; otherwise it copies into
  * capacity bytes and returns the length, or UINT64_MAX. */
 uint64_t orb_process_child_output(uint64_t section, void *buffer, uint64_t capacity);

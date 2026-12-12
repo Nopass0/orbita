@@ -3,6 +3,7 @@
 #include "stdio.h"
 #include "errno.h"
 #include <limits.h>
+#include <assert.h>
 
 enum { INPUT_SIZE = 70001 };
 
@@ -71,7 +72,12 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
 
 int *orb_errno_location(void) { return &error_slot; }
 
-/* Console streams are not exercised here; the SDK write adapter needs a sink. */
+static size_t stderr_bytes;
+int64_t orb_stderr_write(const void *bytes, size_t len) {
+    assert(bytes && len == 1 && *(const char *)bytes == '!');
+    stderr_bytes += len;
+    return (int64_t)len;
+}
 int64_t orb_console_write(const void *bytes, size_t len) {
     (void)bytes;
     (void)len;
@@ -201,6 +207,7 @@ static int append_checks(void) {
 }
 
 int main(void) {
+    assert(fputc('!', stderr) == '!' && stderr_bytes == 1);
     errno = EDOM;
     FILE *f = fopen("/abc", "rb");
     if (!f || errno != EDOM || feof(f) || ferror(f)) return 1;
@@ -275,9 +282,12 @@ int main(void) {
     next_fault = 1;
     if (fgetc(f) != EOF || !ferror(f) || fseek(f, 1, SEEK_SET) != 0 ||
         !ferror(f) || fgetc(f) != 1) return 28;
-    if (fseek(f, LONG_MAX, SEEK_SET) != 0 || ftell(f) != LONG_MAX ||
-        fseek(f, 1, SEEK_CUR) != -1 || errno != EINVAL ||
-        ftell(f) != LONG_MAX || !ferror(f) || fclose(f) != 0 ||
+    if (fseek(f, LONG_MAX, SEEK_SET) != 0 || ftell(f) != LONG_MAX) return 29;
+    /* LLP64 hosts have a 32-bit long but the descriptor cursor is 64-bit. */
+    const fpos_t maximum = {INT64_MAX};
+    fpos_t after = {0};
+    if (fsetpos(f, &maximum) != 0 || fseek(f, 1, SEEK_CUR) != -1 || errno != EINVAL ||
+        fgetpos(f, &after) != 0 || after.orbita_offset != INT64_MAX || !ferror(f) || fclose(f) != 0 ||
         fseek(NULL, 0, SEEK_SET) != -1 || errno != EBADF ||
         ftell(NULL) != -1L || errno != EBADF) return 29;
     f = fopen("/abc", "rb");

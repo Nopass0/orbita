@@ -7,6 +7,7 @@ mod env_probe;
 mod input_probe;
 mod math_probe;
 mod net_probe;
+mod child_contract;
 mod process_probe;
 mod postcard_probe;
 mod replace_probe;
@@ -67,6 +68,7 @@ fn main() -> io::Result<()> {
     write_probe::verify()?;
     copy_probe::verify()?;
     dir_probe::verify()?;
+    child_contract::verify(std::path::Path::new("std-exit"), std::path::Path::new("/home"));
     thread_probe::verify();
     sync_probe::verify();
     math_probe::verify();

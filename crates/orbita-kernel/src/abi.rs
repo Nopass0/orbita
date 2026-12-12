@@ -14,7 +14,7 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU16, Ordering};
 use core::time::Duration;
 
 use alloc::string::String;
@@ -24,6 +24,7 @@ use spin::Mutex;
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
 use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
 use orbita_process::native_lifetime::ExecutionGate;
+use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
 use orbita_std::format;
 
 /// Disable the firmware's NX policy: UEFI maps loader-data pages (where
@@ -63,13 +64,13 @@ pub(crate) fn set_os_summary(summary: String) {
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
 static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
-/// True while a synchronously spawned child owns the application image.
-static NESTED_CHILD: AtomicBool = AtomicBool::new(false);
-/// Captured stdout/stderr of the most recent child (stderr shares stdout).
+/// Output policies of currently nested synchronous launches, outermost first.
+static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
+/// Captured stdout/stderr of the most recent child.
 static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
-/// Advisory path locks for the running application (cleared per run).
-static FILE_LOCKS: Mutex<alloc::collections::BTreeMap<String, (bool, u32)>> =
-    Mutex::new(alloc::collections::BTreeMap::new());
+/// Locks remain visible while a parent is suspended inside spawn.
+static FILE_LOCKS: Mutex<orbita_process::locks::PathLocks> =
+    Mutex::new(orbita_process::locks::PathLocks::new());
 
 /// Decoded console input for the running application.
 struct ConsoleInput {
@@ -171,7 +172,11 @@ fn drain_console_input() {
 }
 struct StartupGuard;
 impl Drop for StartupGuard {
-    fn drop(&mut self) { STARTUP.lock().take(); }
+    fn drop(&mut self) {
+        if let Some(startup) = STARTUP.lock().take() {
+            FILE_LOCKS.lock().release_all(startup.pid);
+        }
+    }
 }
 static STDOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OS_INFO: Mutex<String> = Mutex::new(String::new());
@@ -479,7 +484,8 @@ pub(crate) struct NativeRun {
 fn run_nested_child(
     fs: &mut MemoryVolume,
     payload: &[u8],
-    startup: orbita_process::startup::Startup,
+    startup: Startup,
+    io: ChildIo,
 ) -> Result<i32, String> {
     let _ = fs;
     // SAFETY: the region is mapped for the running address space.
@@ -490,14 +496,13 @@ fn run_nested_child(
         )
     }
     .to_vec();
+    let child_pid = startup.pid;
     let saved_startup = STARTUP.lock().take();
-    let saved_stdout = core::mem::take(&mut *STDOUT.lock());
     let saved_exit = REPORTED_EXIT.load(Ordering::Relaxed);
     let saved_user_rsp = orbita_arch_x86_64::syscall::syscall_user_rsp();
     let saved_descriptors = core::mem::replace(&mut *READ_DESCRIPTORS.lock(), ProcessFiles::new());
     *CHILD_OUTPUT.lock() = None;
-    FILE_LOCKS.lock().clear();
-    CONSOLE_INPUT.lock().clear();
+    CHILD_IO.lock().push(io);
 
     const CHILD_STACK: usize = 64 * 1024;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
@@ -511,28 +516,25 @@ fn run_nested_child(
             let entry = load_elf(payload)
                 .map_err(|err| format!("spawn: elf loader rejected image ({err:?})"))?;
             *STARTUP.lock() = Some(startup);
-            STDOUT.lock().clear();
-            REPORTED_EXIT.store(i32::MIN, Ordering::Relaxed);
+            REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
             // The parent's timer handler points into the image the child
             // replaces, so delivery must pause for the nested run.
             let timer = orbita_arch_x86_64::user_timer::suspend();
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
-            NESTED_CHILD.store(true, Ordering::Relaxed);
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
             let _code = unsafe {
                 orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
             };
-            NESTED_CHILD.store(false, Ordering::Relaxed);
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
             if let Some(registration) = timer {
                 orbita_arch_x86_64::user_timer::resume(registration);
             }
             let code = REPORTED_EXIT.load(Ordering::Relaxed);
-            if code == i32::MIN {
+            if code == NO_EXIT {
                 return Err(String::from("spawn: child did not report an exit code"));
             }
-            Ok(code)
+            Ok(code as i32)
         })();
         // SAFETY: the parent image was saved above and restored below.
         unsafe {
@@ -542,18 +544,14 @@ fn run_nested_child(
                 image.len(),
             );
         }
-        // Keep the child's text for the parent before restoring its buffer.
-        let mut captured = Vec::new();
-        for line in STDOUT.lock().iter() {
-            captured.extend_from_slice(line.as_bytes());
-        }
-        *CHILD_OUTPUT.lock() = Some((captured, Vec::new()));
         // SAFETY: paired with the allocation above.
         unsafe { alloc::alloc::dealloc(child_stack, layout) };
         result
     };
+    FILE_LOCKS.lock().release_all(child_pid);
     *STARTUP.lock() = saved_startup;
-    *STDOUT.lock() = saved_stdout;
+    let [stdout, stderr] = CHILD_IO.lock().pop().expect("paired child launch").buffers;
+    *CHILD_OUTPUT.lock() = Some((stdout, stderr));
     REPORTED_EXIT.store(saved_exit, Ordering::Relaxed);
     orbita_arch_x86_64::syscall::set_syscall_user_rsp(saved_user_rsp);
     *READ_DESCRIPTORS.lock() = saved_descriptors;
@@ -567,10 +565,10 @@ pub(crate) fn exec_native(
     ring3: bool,
     startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
-    FILE_LOCKS.lock().clear();
-    CONSOLE_INPUT.lock().clear();
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
+    CONSOLE_INPUT.lock().clear();
+    *CHILD_OUTPUT.lock() = None;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
     *STARTUP.lock() = Some(startup);
@@ -578,7 +576,7 @@ pub(crate) fn exec_native(
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
     *NET_INFO.lock() = net_info;
     STDOUT.lock().clear();
-    REPORTED_EXIT.store(i32::MIN, Ordering::Relaxed);
+    REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
 
     if ring3 {
         if !crate::paging_setup::app_region_is_user() {
@@ -613,15 +611,14 @@ pub(crate) fn exec_native(
             // "killed by signal 11" exit code, the kernel continues.
             REPORTED_EXIT.store(139, Ordering::Relaxed);
         }
-        let raw = code as u32 as i32;
-        if raw == u32::MAX as i32 && REPORTED_EXIT.load(Ordering::Relaxed) == i32::MIN {
+        if REPORTED_EXIT.load(Ordering::Relaxed) == NO_EXIT {
             ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
             return Err(String::from("run: ring3 process did not exit cleanly"));
         }
         let code = REPORTED_EXIT.load(Ordering::Relaxed);
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
         let lines = STDOUT.lock().drain(..).collect();
-        return Ok(NativeRun { code, stdout: lines });
+        return Ok(NativeRun { code: code as i32, stdout: lines });
     }
 
     // Ring-0 path: applications run on a dedicated kernel-heap stack (the
@@ -646,7 +643,7 @@ pub(crate) fn exec_native(
     let _rax_code: i32 = unsafe { call_with_stack(entry, &ABI_TABLE, stack_top as u64) };
     orbita_arch_x86_64::syscall::set_ring0_syscalls(false);
     let code = REPORTED_EXIT.load(Ordering::Relaxed);
-    if code == i32::MIN {
+    if code == NO_EXIT {
         unsafe { alloc::alloc::dealloc(stack, stack_layout) };
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
         return Err(String::from("run: application did not report an exit code"));
@@ -657,7 +654,7 @@ pub(crate) fn exec_native(
 
     ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
     let lines = STDOUT.lock().drain(..).collect();
-    Ok(NativeRun { code, stdout: lines })
+    Ok(NativeRun { code: code as i32, stdout: lines })
 }
 
 /// Calls `entry(arg)` on a fresh stack, restoring the original RSP after.
@@ -691,10 +688,12 @@ unsafe extern "C" fn call_with_stack(entry: u64, arg: *const OrbAbi, stack_top: 
     )
 }
 
-static REPORTED_EXIT: AtomicI32 = AtomicI32::new(i32::MIN);
+// All i32 values, including i32::MIN, are valid process exit codes.
+const NO_EXIT: i64 = i64::MIN;
+static REPORTED_EXIT: AtomicI64 = AtomicI64::new(NO_EXIT);
 
 extern "sysv64" fn abi_report_exit(code: i32) {
-    REPORTED_EXIT.store(code, Ordering::Relaxed);
+    REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -885,10 +884,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {
             orbita_arch_x86_64::user_timer::take_resume_pc()
         }
+        op::PROCESS_ID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.pid)),
         op::PROCESS_START => {
             let guard = STARTUP.lock();
             let Some(start) = guard.as_ref() else { return u64::MAX };
-            let bytes = match req.a1 { 0 => &start.arguments, 1 => &start.environment, _ => return u64::MAX };
+            let bytes = match req.a1 { 0 => &start.arguments, 1 => &start.environment, 2 => &start.cwd, _ => return u64::MAX };
             if req.a2 == 0 && req.a3 == 0 { return bytes.len() as u64; }
             if req.a3 < bytes.len() as u64 || !user_range_ok(req.a2, bytes.len() as u64) {
                 return u64::MAX;
@@ -896,48 +896,61 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
             bytes.len() as u64
         }
-        op::PROCESS_SPAWN => {
+        op::PROCESS_SPAWN | op::PROCESS_SPAWN_EX => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             }
             let Some(fs) = abi_fs() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
-            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
-            };
-            let arguments = if req.a3 == 0 && req.a4 == 0 {
-                ""
-            } else {
-                match unsafe { user_text(req.a3, req.a4) } {
-                    Some(text) => text,
-                    None => return (-(AbiStatus::InvalidArgument as i64)) as u64,
-                }
-            };
+            let invalid = (-(AbiStatus::InvalidArgument as i64)) as u64;
+            let extended = nr == op::PROCESS_SPAWN_EX;
+            if req.a2 == 0 || req.a2 > 4096 || req.a4 > LAUNCH_MAX as u64 {
+                return invalid;
+            }
+            // SAFETY: the parent is stopped until the synchronous call returns.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else { return invalid };
             let package = match fs.read_file_path(path) {
                 Ok(bytes) => bytes,
                 Err(_) => return (-(AbiStatus::NotFound as i64)) as u64,
             };
             let Ok(executable) = orbita_process::format::OrbExec::parse(&package) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+                return invalid;
             };
-            // Copy argv out of the user image before the child replaces it.
-            let mut fields = arguments.split('\0').filter(|field| !field.is_empty());
-            let _program = fields.next();
-            let args: Vec<&str> = fields.collect();
-            let environment = STARTUP
-                .lock()
-                .as_ref()
-                .map(|startup| startup.environment.clone())
-                .unwrap_or_default();
-            let Ok(startup) = orbita_process::startup::Startup::with_packed_environment(
-                executable.name(),
-                args.iter().copied(),
-                &environment,
-            ) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            // All data must be owned before the child replaces the parent's image.
+            let (startup, io) = if extended {
+                if !user_range_ok(req.a3, req.a4) { return invalid; }
+                // SAFETY: bounded, checked user range in the suspended parent.
+                let packet = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
+                let Ok(launch) = Startup::decode_launch(packet) else { return invalid };
+                let Ok(cwd) = core::str::from_utf8(&launch.0.cwd) else { return invalid };
+                match fs.stat_path(cwd) {
+                    Ok(metadata) if metadata.is_directory() => {}
+                    Ok(_) => return invalid,
+                    Err(err) => return (-(filesystem_status(err) as i64)) as u64,
+                }
+                launch
+            } else {
+                if req.a4 > SECTION_MAX as u64 { return invalid; }
+                let arguments = if req.a4 == 0 {
+                    ""
+                } else {
+                    // SAFETY: the same stopped parent owns this argument list.
+                    let Some(args) = (unsafe { user_text(req.a3, req.a4) }) else { return invalid };
+                    args
+                };
+                let fields = arguments.split_terminator('\0').skip(1);
+                let guard = STARTUP.lock();
+                let Some(parent) = guard.as_ref() else { return invalid };
+                let Ok(mut start) = Startup::with_packed_environment(
+                    executable.name(), fields, &parent.environment,
+                ) else { return invalid };
+                start.cwd.clone_from(&parent.cwd);
+                (start, ChildIo::legacy())
             };
-            match run_nested_child(fs, executable.payload(), startup) {
+            let pid = u64::from(startup.pid);
+            match run_nested_child(fs, executable.payload(), startup, io) {
+                Ok(code) if extended => (pid << 32) | u64::from(code as u32),
                 Ok(code) => code as u64,
                 Err(_) => (-(AbiStatus::IoError as i64)) as u64,
             }
@@ -965,15 +978,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             }
             crate::appearance::wire()
         }
-        op::STDOUT_WRITE => {
-            // SAFETY: the syscall keeps the current app stopped until return.
-            let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {
-                return AbiStatus::InvalidArgument as i64 as u64;
-            };
-            // A synchronously spawned child has no console of its own.
-            if !NESTED_CHILD.load(Ordering::Relaxed) {
-                orbita_platform::log_line_fmt(format_args!("[app] {text}"));
+        op::STDOUT_WRITE | op::STDERR_WRITE => {
+            if !user_range_ok(req.a1, req.a2) {
+                return AbiStatus::InvalidArgument as u64;
             }
+            // SAFETY: checked immutable guest bytes for this call only.
+            let bytes = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, req.a2 as usize) };
+            match ChildIo::route(&mut CHILD_IO.lock(), nr == op::STDERR_WRITE, bytes) {
+                Ok(false) => return 0,
+                Err(_) => return AbiStatus::IoError as u64,
+                Ok(true) => {}
+            }
+            let Ok(text) = core::str::from_utf8(bytes) else {
+                return AbiStatus::InvalidArgument as u64;
+            };
+            orbita_platform::log_line_fmt(format_args!("[app] {text}"));
             STDOUT.lock().push(String::from(text));
             0
         }
@@ -1043,36 +1062,17 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let Some(pid) = STARTUP.lock().as_ref().map(|start| start.pid) else {
+                return count_error(AbiStatus::Unsupported);
+            };
             let mut locks = FILE_LOCKS.lock();
             match req.a3 {
                 0 => {
-                    if let Some(entry) = locks.get_mut(path) {
-                        if entry.0 {
-                            entry.0 = false;
-                        } else if entry.1 > 0 {
-                            entry.1 -= 1;
-                        }
-                    }
+                    locks.unlock(pid, path);
                     0
                 }
-                1 => {
-                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
-                    if entry.0 || entry.1 > 0 {
-                        count_error(AbiStatus::Busy)
-                    } else {
-                        entry.0 = true;
-                        0
-                    }
-                }
-                2 => {
-                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
-                    if entry.0 {
-                        count_error(AbiStatus::Busy)
-                    } else {
-                        entry.1 += 1;
-                        0
-                    }
-                }
+                1 | 2 if locks.acquire(pid, path, req.a3 == 2) => 0,
+                1 | 2 => count_error(AbiStatus::Busy),
                 _ => count_error(AbiStatus::InvalidArgument),
             }
         }
@@ -1628,6 +1628,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if req.a3 != 0 || req.a4 != 0 || (req.a2 != 0 && !user_range_ok(req.a1, req.a2)) {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
+            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
+                return (-9i64) as u64;
+            }
             drain_console_input();
             let mut state = CONSOLE_INPUT.lock();
             let mut copied = 0usize;
@@ -1720,7 +1723,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
-            REPORTED_EXIT.store(code, Ordering::Relaxed);
+            REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
             if RING3_EXEC.load(Ordering::Relaxed) {
                 orbita_platform::log_line_fmt(format_args!("[app] exit ring3 code={code}"));
                 orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);

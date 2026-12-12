@@ -1,5 +1,44 @@
 //! Exercise the guest allocator, including a recoverable allocation failure.
+#[cfg(not(target_os = "orbita"))]
+#[path = "../child_contract.rs"]
+mod child_contract;
+
 fn main() {
+    use std::{
+        env,
+        io::{self, Read, Write},
+    };
+    match env::args().nth(1).as_deref() {
+        #[cfg(not(target_os = "orbita"))]
+        Some("--parent-test") => {
+            let program = env::current_exe().unwrap();
+            return child_contract::verify(&program, program.parent().unwrap());
+        }
+        Some("--min-exit") => std::process::exit(i32::MIN),
+        Some("--probe") => std::process::exit(37),
+        Some("--inspect") => {
+            assert_eq!(env::args().skip(2).collect::<Vec<_>>(), ["", "a b", ""]);
+            assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+            let value = env::var("ORBITA_CHILD_TEST").unwrap_or_else(|_| {
+                if env::var("CHECK_CLEAR").is_ok() {
+                    "cleared"
+                } else {
+                    "absent"
+                }
+                .into()
+            });
+            print!("{}|{value}", env::current_dir().unwrap().display());
+            io::stdout().flush().unwrap();
+            return;
+        }
+        Some("--emit") => {
+            io::stdout().write_all(b"out\0\xff").unwrap();
+            io::stdout().flush().unwrap();
+            io::stderr().write_all(b"err\0\xfe").unwrap();
+            return;
+        }
+        _ => {}
+    }
     for _ in 0..32 {
         let mut bytes = vec![0x5a_u8; 16384];
         bytes.extend_from_within(..);

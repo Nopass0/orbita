@@ -246,7 +246,7 @@ pub mod nr {
     pub const THREAD_QUANTUM: u64 = 45;
     /// Consume the user instruction pointer saved for the current upcall.
     pub const THREAD_RESUME_PC: u64 = 46;
-    /// Query or copy packed argv (section 0) or environment (section 1).
+    /// Query or copy packed argv (0), environment (1), or raw UTF-8 cwd (2).
     pub const PROCESS_START: u64 = 47;
     /// Run a child package synchronously: `a1`/`a2` = package path in the
     /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, `argv[0]` first;
@@ -255,8 +255,7 @@ pub mod nr {
     pub const PROCESS_SPAWN: u64 = 48;
     /// Query or copy the most recent child's captured output: `a1` = section
     /// (0 stdout, 1 stderr), `a2`/`a3` = buffer ptr/cap (zero/zero probes the
-    /// length). Returns the byte length or `u64::MAX`. Orbita routes stderr to
-    /// the same text channel as stdout, so section 1 is currently empty.
+    /// length). Returns the byte length or `u64::MAX`. Both channels are binary.
     pub const PROCESS_CHILD_OUTPUT: u64 = 49;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
@@ -335,10 +334,18 @@ pub mod nr {
     pub const SOCKET_GET_MULTICAST_LOOP: u64 = 68;
     /// Console input: `a1`/`a2` = buffer ptr/cap, `a3`/`a4` zero. Drains the
     /// PS/2 controller and copies pending ASCII bytes (Enter is `\n`,
-    /// backspace is 0x08). Returns the count (zero when no key is pending).
+    /// backspace is 0x08). Zero means pending, -9 means closed input (EOF).
     pub const STDIN_READ: u64 = 69;
     /// Same arguments and result as SOCKET_UDP_RECV, preserving the datagram.
     pub const SOCKET_UDP_PEEK: u64 = 70;
+    /// Native process identity for the current launch (no arguments).
+    pub const PROCESS_ID: u64 = 71;
+    /// Run a child with explicit parameters. a1/a2 name the package, a3/a4
+    /// hold the address and length of a launch packet (see orbita-process).
+    /// Returns PID in bits 32..62 and exit status in bits 0..31, or a negative error.
+    pub const PROCESS_SPAWN_EX: u64 = 72;
+    /// Write stderr bytes with the same pointer and length as STDOUT_WRITE.
+    pub const STDERR_WRITE: u64 = 73;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

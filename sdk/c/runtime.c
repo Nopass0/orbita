@@ -165,6 +165,12 @@ uintptr_t orb_std_interrupted_pc(void) {
     return orb_call(46, 0, 0, 0, 0);
 }
 
+int64_t orb_stderr_write(const void *bytes, size_t len) {
+    if (len == 0) return 0;
+    if (!bytes || len > INT64_MAX) return -1;
+    return orb_call(73, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
+}
+
 int64_t orb_std_write(const void *bytes, size_t len) {
     if (len == 0) return 0;
     return orb_call(ORB_STDOUT_WRITE, (uintptr_t)bytes, len, 0, 0) == 0 ? (int64_t)len : -1;
@@ -385,7 +391,7 @@ int64_t orb_stdin_read(void *buffer, size_t capacity) {
 
 /* Packed argv/environment for the current process; see PROCESS_START. */
 uint64_t orb_process_start(uint64_t section, void *buffer, uint64_t capacity) {
-    if (section > 1 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
+    if (section > 2 || (buffer == NULL && capacity != 0)) return UINT64_MAX;
     return orb_call(47, section, (uintptr_t)buffer, capacity, 0);
 }
 
@@ -397,6 +403,17 @@ int64_t orb_process_spawn(const void *path, size_t path_len,
         || (arguments == NULL && arguments_len != 0)) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(48, (uintptr_t)path, path_len,
                              (uintptr_t)arguments, arguments_len);
+}
+
+uint32_t orb_process_id(void) {
+    return (uint32_t)orb_call(71, 0, 0, 0, 0);
+}
+
+int64_t orb_process_spawn_ex(const void *path, size_t path_len,
+                             const void *packet, size_t size) {
+    if (!path || !path_len || path_len > 4096 || !packet || size < 12 || size > 69644)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(72, (uintptr_t)path, path_len, (uintptr_t)packet, size);
 }
 
 /* Captured output of the most recent child; see PROCESS_CHILD_OUTPUT. */

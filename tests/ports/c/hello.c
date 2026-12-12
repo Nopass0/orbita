@@ -238,7 +238,7 @@ int orb_app_main(void) {
         if (read(descriptor, bytes, sizeof bytes) != 2 || bytes[0] != 4 || bytes[1] != 5) return 136;
         if (close(descriptor) != 0 || close(descriptor) != -1) return 137;
         if (access(unistd_path, F_OK) != 0 || access("/home/missing-unistd", F_OK) != -1) return 138;
-        if (getpid() != 1 || isatty(0) != 0 || sleep(0) != 0) return 139;
+        if (getpid() <= 0 || isatty(0) != 0 || sleep(0) != 0) return 139;
         struct stat st;
         const char *dest = "/home/c-sdk-renamed.bin";
         if (rename(unistd_path, dest) || chmod(dest, 0600) || stat(dest, &st)

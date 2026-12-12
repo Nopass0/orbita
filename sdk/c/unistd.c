@@ -84,7 +84,7 @@ int access(const char *path, int mode)
 
 pid_t getpid(void)
 {
-    return 1;
+    return (pid_t)orb_process_id();
 }
 
 int isatty(int descriptor)

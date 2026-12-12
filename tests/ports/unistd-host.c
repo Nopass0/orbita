@@ -62,6 +62,7 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     return stat_result;
 }
 
+uint32_t orb_process_id(void) { return 173; }
 uint64_t orb_std_millis(void) { return 0; }
 
 int main(void) {
@@ -113,7 +114,7 @@ int main(void) {
     assert(orb_test_access(NULL, F_OK) == -1 && error_slot == EINVAL);
     assert(orb_test_access("/home", 64) == -1 && error_slot == EINVAL);
 
-    assert(orb_test_getpid() == 1);
+    assert(orb_test_getpid() == 173);
     assert(orb_test_isatty(0) == 0);
     assert(orb_test_sleep(0) == 0);
     return 0;

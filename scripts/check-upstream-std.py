@@ -22,6 +22,7 @@ def verify(log):
         "upstream std: write_vectored preserved order, exact bytes and cursor",
         "upstream std: directory listing, metadata, copy and removal passed",
         "upstream std: advisory file locks passed",
+        "upstream std: child pid, cwd, environment and separate output passed",
         "upstream std: thread preemption, TLS, condvar and join passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
