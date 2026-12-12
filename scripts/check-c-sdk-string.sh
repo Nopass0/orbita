@@ -187,6 +187,15 @@ diff -u "$out/date-header-directives" "$out/date-source-directives"
   "$root/tests/ports/time-host.c" "$out/time-utc.o" "$out/time-format.o" -o "$out/check-time"
 "$out/check-time"
 
+# Check the C SDK adapter, not the host libc's clock_gettime symbol.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime \
+  -c "$root/sdk/c/time_monotonic.c" -o "$out/time-monotonic.o"
+"$cc" "${string_flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dclock_gettime=orb_test_clock_gettime \
+  "$root/tests/ports/time-monotonic-host.c" "$out/time-monotonic.o" -o "$out/check-time-monotonic"
+"$out/check-time-monotonic"
+
 # Compare owned C strings without interposing on the host allocator.
 "$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dstrdup=orb_host_strdup -Dstrndup=orb_host_strndup \
