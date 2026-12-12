@@ -180,11 +180,12 @@ Freestanding C++17, шаблоны и вызовы C SDK не засчитыва
 (`<new>`, `<type_traits>`, `<utility>`, `<initializer_list>`, `<vector>`,
 `<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
 `<unordered_map>`, `<tuple>`, `<functional>`, `<chrono>`, `<iostream>`,
-`<sstream>`, `<iomanip>`, `<algorithm>`). Хостовый probe и живой
-QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
-ring3`, маркеры `cpp-sdk stl` и `cpp-sdk iostream`. Это всё ещё не
-выбранная libstdc++/libc++; нет исключений, RTTI, потоков, локалей,
-`fstream` и полного набора алгоритмов, поэтому шкала остаётся **0/8**.
+`<sstream>`, `<fstream>`, `<iomanip>`, `<algorithm>`). Хостовый probe и
+живой QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello
+exit=27 ring3`, маркеры `cpp-sdk stl`, `cpp-sdk iostream` и
+`cpp-sdk fstream`. Это всё ещё не выбранная libstdc++/libc++; нет
+исключений, RTTI, потоков, локалей и полного набора алгоритмов, поэтому
+шкала остаётся **0/8**.
 Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
@@ -210,6 +211,44 @@ static int cxx_stl_probe(void) {
     std::string line;
     std::getline(lines, line);
     if (line != "first") return 38;
+
+    const char stream_path[] = "fstream-probe.tmp";
+    {
+        std::ofstream out(stream_path);
+        if (!out.is_open()) return 39;
+        out << "hello " << 42;
+        out.close();
+        if (out.is_open()) return 39;
+    }
+    {
+        std::ifstream in(stream_path);
+        std::string file_word;
+        int file_number = 0;
+        in >> file_word >> file_number;
+        if (!in.is_open() || file_word != "hello" || file_number != 42) return 39;
+        in.close();
+    }
+    {
+        std::ofstream app(stream_path, std::ios::out | std::ios::app);
+        if (!app.is_open()) return 39;
+        app << '!';
+        app.flush();
+        app.close();
+    }
+    {
+        std::ifstream in(stream_path);
+        std::string whole;
+        std::getline(in, whole);
+        if (whole != "hello 42!") return 39;
+        if (!in.seekg(6, std::ios::beg)) return 39;
+        const int marker = in.get();
+        if (marker != '4') return 39;
+    }
+    std::ifstream missing("fstream-probe-absent.tmp");
+    if (missing.is_open()) return 40;
+    ::remove(stream_path);
+
+    std::cout << "cpp-sdk fstream: file input, output and append\n";
     std::cout << "cpp-sdk iostream: ostream and stringstream\n";
     return 0;
 }

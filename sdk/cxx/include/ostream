@@ -20,7 +20,7 @@ public:
         if (data != nullptr && length != 0) emit(data, length);
         return *this;
     }
-    ostream &flush() { return *this; }
+    virtual ostream &flush() { return *this; }
 
     template <class Type>
     typename enable_if<is_integral<Type>::value

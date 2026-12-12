@@ -738,13 +738,15 @@ Unicode, выбор локали и остальные функции POSIX не
   `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
   том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
   `<unordered_map>`, `<tuple>`, `<functional>` (включая `function`),
-  `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`, `<iomanip>`,
-  `<algorithm>`, `<cstddef>`, `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
+  `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`, `<fstream>`,
+  `<iomanip>`, `<algorithm>`, `<cstddef>`, `<cstdint>`;
+  заменяемые `operator new`/`delete` вынесены в
   `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
   объект `new.cc` в C++-пакет.
 - Ограничения записаны честно: нет исключений/RTTI, потоков, локалей,
-  `fstream`, `unordered_set`; `iostream` — базовые целые/строки/`double`,
-  `function` требует копируемый callable, `map` — сортированный
+  `unordered_set`; `iostream` — базовые целые/строки/`double`, `fstream`
+  поверх C `FILE *` (`rb`/`wb`/`ab`, без `in|out` в госте), `function`
+  требует копируемый callable, `map` — сортированный
   вектор (итераторы инвалидируются вставкой), `unordered_map` не
   копируется, `sort` — вставками, `at` вызывает `abort`.
 - ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,
@@ -851,3 +853,22 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Остаётся: проверка прав по uid/gid (сейчас владение только
   хранится), `fchmodat`/`fchownat` с `AT_SYMLINK_NOFOLLOW`, `poll` для
   сокетов.
+
+## 2026-12-12 — C++ fstream
+
+- `sdk/cxx/include/fstream`: `ifstream`/`ofstream`/`fstream` поверх C
+  `FILE *`; `open`/`close`/`is_open`, `seekg`/`seekp`, `tellg`/`tellp`,
+  режимы `in/out/app/trunc/binary` из `ios_base::openmode`.
+- `ostream::flush` стал виртуальным; файловые потоки вызывают `fflush`.
+  Чтение идёт через `istream::underflow`, запись — через `ostream::emit`.
+- Ограничение: гостевой C SDK открывает `rb`/`wb`/`ab`, поэтому
+  комбинированный `in|out` (`r+b`) в госте не открывается; `out` без
+  `app` усекает файл.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe пишет/читает/дописывает
+  временный файл, проверяет `seekg`, `getline`, `is_open` и отсутствие
+  файла.
+- ✅ Гость C/C++ QEMU TCG: новый маркер
+  `[app] cpp-sdk fstream: file input, output and append`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `basic_filebuf`/локали, `in|out` в госте, `unordered_set`,
+  полный набор алгоритмов.
