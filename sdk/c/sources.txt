@@ -56,3 +56,4 @@ realpath.c
 strptime.c
 glob.c
 pthread.c
+langinfo.c

@@ -37,6 +37,7 @@ cases = [
     ("strptime", ["strptime", "ctype"], ""),
     ("glob", ["glob", "fnmatch", "string"],
      "orb_std_list orb_std_stat strnlen"),
+    ("langinfo", ["langinfo", "string"], "strnlen"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

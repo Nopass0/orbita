@@ -1772,3 +1772,17 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: проверка на CPU с RDRAND (WHPX) и CSPRNG для
  криптографии.
 
+## 2026-12-14 — nl_langinfo
+
+- `sdk/c/langinfo.c` и `<langinfo.h>`: CODESET (ASCII), D_T_FMT/D_FMT/T_FMT/
+  T_FMT_AMPM, AM/PM, полные и краткие дни/месяцы, RADIXCHAR, THOUSEP,
+  YESEXPR/NOEXPR/YESSTR/NOSTR; неизвестный элемент — пустая строка.
+- Host: `tests/ports/langinfo-host.c` проверяет всю таблицу; case в
+  `check-c-adapters.py` (17 групп).
+- Гостевая C/C++-проба проверяет CODESET, D_T_FMT, DAY_1, ABMON_2,
+  RADIXCHAR/THOUSEP, код 177.
+- ✅ Host: `check-c-adapters.py` — 17 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: другие локали/кодировки, локализованные ERA/ALT_DIGITS.

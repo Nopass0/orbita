@@ -16,6 +16,7 @@
 #include <fnmatch.h>
 #include <glob.h>
 #include <inttypes.h>
+#include <langinfo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1170,6 +1171,13 @@ static int posix_fs_probe(void) {
             || pthread_getspecific(key) != &counter) return 176;
         pthread_key_delete(key);
     }
+
+    if (strcmp(nl_langinfo(CODESET), "ANSI_X3.4-1968") != 0) return 177;
+    if (strcmp(nl_langinfo(D_T_FMT), "%a %b %e %H:%M:%S %Y") != 0) return 177;
+    if (strcmp(nl_langinfo(DAY_1), "Sunday") != 0) return 177;
+    if (strcmp(nl_langinfo(ABMON_2), "Feb") != 0) return 177;
+    if (nl_langinfo(RADIXCHAR)[0] == '\0' || nl_langinfo(THOUSEP)[0] != '\0')
+        return 177;
     return 0;
 }
 #endif
