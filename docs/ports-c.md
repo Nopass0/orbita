@@ -1620,21 +1620,39 @@ Host-проверки адаптеров запускаются через `pyth
 носитель или поддержка Linux ABI.
 
 
-### POSIX-потоки <pthread.h>`n
-`pthread_t` — это дескриптор C11-потока (`thrd_t`).`pthread_create`/`join`/`detach`/`exit`/`self`/`equal` используют
-рантайм `threads.c`; возвращаемое `void *` хранится в реестре из 32
-контекстов, потому что `thrd_join` отдаёт только `int`. Отсоединённые
-потоки оставляют контекст выделенным (небольшая постоянная утечка).
-`pthread_mutex_t`/`pthread_cond_t` оборачивают `mtx_t`/`cnd_t`,
-статический `PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс,
-`PTHREAD_COND_INITIALIZER` — пустое условие. `pthread_mutexattr` хранит
-тип (обычный/рекурсивный; error-check сводится к обычному),
+### POSIX-потоки `<pthread.h>`
+`pthread_t` — это дескриптор C11-потока (`thrd_t`). `pthread_create`/
+`join`/`detach`/`exit`/`self`/`equal` используют рантайм `threads.c`;
+возвращаемое `void *` хранится в реестре из 32 контекстов, потому что
+`thrd_join` отдаёт только `int`. Отсоединённые потоки оставляют контекст
+выделенным (небольшая постоянная утечка).
+
+`pthread_mutex_t` оборачивает `mtx_t`, статический
+`PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс; `pthread_mutexattr`
+хранит тип (обычный/рекурсивный; error-check сводится к обычному).
 `pthread_attr` — detach state и размер стека (минимум 32 КиБ),
 `pthread_once` — трёхфазный флаг с мьютексом, `pthread_key_*` —
-обёртка `tss_*`. `pthread_cancel`, `pthread_kill`, timedwait,
-атрибуты планирования, `fork` и сигналы не реализованы;
-`pthread_cond_timedwait` отсутствует. Ошибки возвращаются как номер
-`errno` (`EINVAL`/`EAGAIN`/`EBUSY`).
+обёртка `tss_*`.
+
+Условия реализованы через счётчик поколений: `pthread_cond_wait`,
+`pthread_cond_timedwait` и `signal`/`broadcast` не блокируются в
+`cnd_wait`, а ждут изменения generation с шагом 1 мс. Поэтому
+`pthread_cond_timedwait` поддерживает `CLOCK_REALTIME` и `CLOCK_MONOTONIC`
+(по `pthread_condattr_setclock`) и возвращает `ETIMEDOUT`; ожидание
+проверяет отмену и переполнение `tv_nsec`.
+
+Отмена: `pthread_cancel`, `pthread_setcancelstate`,
+`pthread_setcanceltype`, `pthread_testcancel`,
+`pthread_cleanup_push/pop`. Действует отложенная отмена — cleanup-
+обработчики выполняются в обратном порядке, затем поток завершается с
+`PTHREAD_CANCELED`; точками отмены служат `pthread_join`,
+`pthread_cond_wait/timedwait` и `pthread_testcancel`. Тип
+`PTHREAD_CANCEL_ASYNCHRONOUS` принимается, но фактически проверяется
+только в этих точках, а не прерывает произвольную инструкцию. При
+отмене внутри условного ожидания мьютекс сначала перезахватывается.
+`pthread_kill`, атрибуты планирования, `fork` и асинхронные сигналы в
+потоках не реализованы. Ошибки возвращаются как номер `errno`
+(`EINVAL`/`EAGAIN`/`EBUSY`/`ESRCH`).
 
 ### std::random_device в C++
 

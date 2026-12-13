@@ -16,18 +16,23 @@ extern "C" {
 typedef uintptr_t pthread_t;
 typedef int pthread_key_t;
 typedef struct { mtx_t mutex; } pthread_mutex_t;
-typedef struct { cnd_t condition; } pthread_cond_t;
+typedef struct { cnd_t condition; int clock; unsigned long generation; } pthread_cond_t;
 typedef struct { int state; } pthread_once_t;
 typedef struct { int type; } pthread_mutexattr_t;
 typedef struct { int clock; } pthread_condattr_t;
 typedef struct { int detachstate; size_t stacksize; } pthread_attr_t;
 
 #define PTHREAD_MUTEX_INITIALIZER { { 0, 0, 0 } }
-#define PTHREAD_COND_INITIALIZER { { 0 } }
+#define PTHREAD_COND_INITIALIZER { { 0 }, 0, 0 }
 #define PTHREAD_ONCE_INIT { 0 }
 
 #define PTHREAD_CREATE_JOINABLE 0
 #define PTHREAD_CREATE_DETACHED 1
+
+#define PTHREAD_CANCEL_ENABLE 0
+#define PTHREAD_CANCEL_DISABLE 1
+#define PTHREAD_CANCEL_DEFERRED 0
+#define PTHREAD_CANCEL_ASYNCHRONOUS 1
 
 #define PTHREAD_MUTEX_NORMAL 0
 #define PTHREAD_MUTEX_RECURSIVE 1
@@ -68,12 +73,41 @@ int pthread_mutexattr_gettype(const pthread_mutexattr_t *attribute, int *type);
 int pthread_cond_init(pthread_cond_t *condition, const pthread_condattr_t *attribute);
 int pthread_cond_destroy(pthread_cond_t *condition);
 int pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mutex);
+int pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
+                           const struct timespec *deadline);
 int pthread_cond_signal(pthread_cond_t *condition);
 int pthread_cond_broadcast(pthread_cond_t *condition);
 int pthread_condattr_init(pthread_condattr_t *attribute);
 int pthread_condattr_destroy(pthread_condattr_t *attribute);
 int pthread_condattr_setclock(pthread_condattr_t *attribute, clockid_t clock);
 int pthread_condattr_getclock(const pthread_condattr_t *attribute, clockid_t *clock);
+
+/* Cancellation: deferred cancellation runs cleanup handlers and exits with
+ * PTHREAD_CANCELED at the next cancellation point. Asynchronous type is
+ * accepted but still checked only at cancellation points. Points: pthread_join,
+ * pthread_cond_wait/timedwait and pthread_testcancel. */
+int pthread_cancel(pthread_t thread);
+int pthread_setcancelstate(int state, int *old_state);
+int pthread_setcanceltype(int type, int *old_type);
+void pthread_testcancel(void);
+
+struct pthread_cleanup_frame {
+    void (*routine)(void *);
+    void *argument;
+    struct pthread_cleanup_frame *previous;
+};
+void __pthread_cleanup_push(struct pthread_cleanup_frame *frame,
+                            void (*routine)(void *), void *argument);
+void __pthread_cleanup_pop(struct pthread_cleanup_frame *frame, int execute);
+
+#define pthread_cleanup_push(routine, argument)                               \
+    do {                                                                      \
+        struct pthread_cleanup_frame __pthread_cleanup_frame = {0, 0, 0};     \
+        __pthread_cleanup_push(&__pthread_cleanup_frame, (routine), (argument));
+
+#define pthread_cleanup_pop(execute)                                          \
+        __pthread_cleanup_pop(&__pthread_cleanup_frame, (execute));           \
+    } while (0)
 
 int pthread_once(pthread_once_t *once, void (*initializer)(void));
 

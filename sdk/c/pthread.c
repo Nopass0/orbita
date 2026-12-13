@@ -22,6 +22,80 @@ static struct pthread_context contexts[PTHREAD_CONTEXTS];
 static mtx_t registry_lock;
 static int registry_ready;
 
+struct pthread_cancel_slot {
+    pthread_t thread;
+    int used;
+    int state;
+    int type;
+    int pending;
+    struct pthread_cleanup_frame *cleanup;
+};
+
+#define PTHREAD_CANCEL_SLOTS 32
+static struct pthread_cancel_slot cancel_slots[PTHREAD_CANCEL_SLOTS];
+static mtx_t cancel_lock;
+static int cancel_ready;
+
+static void lock_cancel(void) {
+    if (!cancel_ready) {
+        mtx_init(&cancel_lock, mtx_plain);
+        cancel_ready = 1;
+    }
+    mtx_lock(&cancel_lock);
+}
+
+static struct pthread_cancel_slot *cancel_slot_for(pthread_t thread, int create) {
+    lock_cancel();
+    struct pthread_cancel_slot *empty = NULL;
+    for (int i = 0; i < PTHREAD_CANCEL_SLOTS; ++i) {
+        if (cancel_slots[i].used && cancel_slots[i].thread == thread) {
+            struct pthread_cancel_slot *slot = &cancel_slots[i];
+            mtx_unlock(&cancel_lock);
+            return slot;
+        }
+        if (!cancel_slots[i].used && empty == NULL) empty = &cancel_slots[i];
+    }
+    if (!create || empty == NULL) {
+        mtx_unlock(&cancel_lock);
+        return NULL;
+    }
+    empty->thread = thread;
+    empty->used = 1;
+    empty->state = PTHREAD_CANCEL_ENABLE;
+    empty->type = PTHREAD_CANCEL_DEFERRED;
+    empty->pending = 0;
+    empty->cleanup = NULL;
+    mtx_unlock(&cancel_lock);
+    return empty;
+}
+
+static void run_cleanup_handlers(void) {
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 0);
+    struct pthread_cleanup_frame *frame = NULL;
+    if (slot != NULL) {
+        lock_cancel();
+        frame = slot->cleanup;
+        slot->cleanup = NULL;
+        slot->pending = 0;
+        mtx_unlock(&cancel_lock);
+    }
+    while (frame != NULL) {
+        void (*routine)(void *) = frame->routine;
+        void *argument = frame->argument;
+        frame = frame->previous;
+        if (routine != NULL) routine(argument);
+    }
+}
+
+/* Runs cleanup handlers and terminates the thread when cancellation is both
+ * requested and enabled. */
+static void check_cancel(void) {
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 0);
+    if (slot == NULL || slot->state != PTHREAD_CANCEL_ENABLE || !slot->pending) return;
+    run_cleanup_handlers();
+    pthread_exit(PTHREAD_CANCELED);
+}
+
 static void lock_registry(void) {
     if (!registry_ready) {
         mtx_init(&registry_lock, mtx_plain);
@@ -126,6 +200,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attribute,
 }
 
 int pthread_join(pthread_t thread, void **result) {
+    check_cancel();
     lock_registry();
     struct pthread_context *context = find_context(thread);
     if (context == NULL || context->detached) {
@@ -229,9 +304,11 @@ int pthread_mutexattr_gettype(const pthread_mutexattr_t *attribute, int *type) {
 }
 
 int pthread_cond_init(pthread_cond_t *condition, const pthread_condattr_t *attribute) {
-    (void)attribute;
     if (condition == NULL) return EINVAL;
-    return cnd_init(&condition->condition) == thrd_success ? 0 : EINVAL;
+    if (cnd_init(&condition->condition) != thrd_success) return EINVAL;
+    condition->clock = attribute != NULL ? attribute->clock : CLOCK_REALTIME;
+    condition->generation = 0;
+    return 0;
 }
 
 int pthread_cond_destroy(pthread_cond_t *condition) {
@@ -240,18 +317,87 @@ int pthread_cond_destroy(pthread_cond_t *condition) {
     return 0;
 }
 
+static int sleep_one_millisecond(void) {
+    const struct timespec step = {0, 1000000};
+    return thrd_sleep(&step, NULL);
+}
+
 int pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mutex) {
     if (condition == NULL || mutex == NULL) return EINVAL;
-    return cnd_wait(&condition->condition, &mutex->mutex) == thrd_success ? 0 : EINVAL;
+    if (mtx_unlock(&mutex->mutex) != thrd_success) return EINVAL;
+    const unsigned long generation = condition->generation;
+    for (;;) {
+        struct pthread_cancel_slot *slot =
+            cancel_slot_for((pthread_t)thrd_current(), 0);
+        if (slot != NULL && slot->state == PTHREAD_CANCEL_ENABLE && slot->pending) {
+            mtx_lock(&mutex->mutex);
+            check_cancel();
+        }
+        if (condition->generation != generation) break;
+        sleep_one_millisecond();
+    }
+    mtx_lock(&mutex->mutex);
+    check_cancel();
+    return 0;
+}
+
+int pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
+                           const struct timespec *deadline) {
+    if (condition == NULL || mutex == NULL || deadline == NULL) return EINVAL;
+    if (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L) return EINVAL;
+    const clockid_t clock = condition->clock == CLOCK_MONOTONIC ? CLOCK_MONOTONIC
+                                                                : CLOCK_REALTIME;
+    if (mtx_unlock(&mutex->mutex) != thrd_success) return EINVAL;
+    const unsigned long generation = condition->generation;
+    int timed_out = 0;
+    for (;;) {
+        struct pthread_cancel_slot *slot =
+            cancel_slot_for((pthread_t)thrd_current(), 0);
+        if (slot != NULL && slot->state == PTHREAD_CANCEL_ENABLE && slot->pending) {
+            mtx_lock(&mutex->mutex);
+            check_cancel();
+        }
+        if (condition->generation != generation) break;
+        struct timespec now;
+        if (clock_gettime(clock, &now) != 0) {
+            timed_out = 1;
+            break;
+        }
+        if (now.tv_sec > deadline->tv_sec ||
+            (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec)) {
+            timed_out = 1;
+            break;
+        }
+        long long remaining = (long long)(deadline->tv_sec - now.tv_sec) * 1000000000LL
+                              + (deadline->tv_nsec - now.tv_nsec);
+        if (remaining <= 0) {
+            timed_out = 1;
+            break;
+        }
+        struct timespec step;
+        if (remaining > 1000000LL) {
+            step.tv_sec = 0;
+            step.tv_nsec = 1000000;
+        } else {
+            step.tv_sec = 0;
+            step.tv_nsec = remaining;
+        }
+        thrd_sleep(&step, NULL);
+    }
+    mtx_lock(&mutex->mutex);
+    check_cancel();
+    return timed_out ? ETIMEDOUT : 0;
 }
 
 int pthread_cond_signal(pthread_cond_t *condition) {
     if (condition == NULL) return EINVAL;
+    ++condition->generation;
     return cnd_signal(&condition->condition) == thrd_success ? 0 : EINVAL;
 }
 
 int pthread_cond_broadcast(pthread_cond_t *condition) {
     if (condition == NULL) return EINVAL;
+    ++condition->generation;
     return cnd_broadcast(&condition->condition) == thrd_success ? 0 : EINVAL;
 }
 
@@ -304,6 +450,68 @@ int pthread_once(pthread_once_t *once, void (*initializer)(void)) {
     }
     mtx_unlock(&once_lock);
     return 0;
+}
+
+int pthread_cancel(pthread_t thread) {
+    struct pthread_cancel_slot *slot = cancel_slot_for(thread, 1);
+    if (slot == NULL) return ESRCH;
+    lock_cancel();
+    slot->pending = 1;
+    mtx_unlock(&cancel_lock);
+    return 0;
+}
+
+int pthread_setcancelstate(int state, int *old_state) {
+    if (state != PTHREAD_CANCEL_ENABLE && state != PTHREAD_CANCEL_DISABLE)
+        return EINVAL;
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 1);
+    if (slot == NULL) return EAGAIN;
+    lock_cancel();
+    if (old_state != NULL) *old_state = slot->state;
+    slot->state = state;
+    mtx_unlock(&cancel_lock);
+    return 0;
+}
+
+int pthread_setcanceltype(int type, int *old_type) {
+    if (type != PTHREAD_CANCEL_DEFERRED && type != PTHREAD_CANCEL_ASYNCHRONOUS)
+        return EINVAL;
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 1);
+    if (slot == NULL) return EAGAIN;
+    lock_cancel();
+    if (old_type != NULL) *old_type = slot->type;
+    slot->type = type;
+    mtx_unlock(&cancel_lock);
+    return 0;
+}
+
+void pthread_testcancel(void) {
+    check_cancel();
+}
+
+void __pthread_cleanup_push(struct pthread_cleanup_frame *frame,
+                            void (*routine)(void *), void *argument) {
+    if (frame == NULL) return;
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 1);
+    frame->routine = routine;
+    frame->argument = argument;
+    frame->previous = NULL;
+    if (slot == NULL) return;
+    lock_cancel();
+    frame->previous = slot->cleanup;
+    slot->cleanup = frame;
+    mtx_unlock(&cancel_lock);
+}
+
+void __pthread_cleanup_pop(struct pthread_cleanup_frame *frame, int execute) {
+    if (frame == NULL) return;
+    struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 0);
+    if (slot != NULL) {
+        lock_cancel();
+        if (slot->cleanup == frame) slot->cleanup = frame->previous;
+        mtx_unlock(&cancel_lock);
+    }
+    if (execute && frame->routine != NULL) frame->routine(frame->argument);
 }
 
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {

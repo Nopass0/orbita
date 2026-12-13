@@ -1883,3 +1883,24 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: bounding set, ambient caps, `prctl`/`capset` syscall ABI,
   наследование через setuid-root, отдельные file permitted/inheritable
   права по POSIX capabilities (сейчас одна effective-бита модель).
+
+## 2026-12-14 — pthread_cancel и cond_timedwait
+
+- `sdk/c/pthread.c`: реестр cancel-состояний (state/type/pending/cleanup),
+  `pthread_cancel`, `pthread_setcancelstate/type`, `pthread_testcancel`,
+  cleanup-обработчики с обратным порядком; отмена в
+  `pthread_cond_wait/timedwait` перезахватывает мьютекс.
+- `pthread_cond_t` получил clock и generation; wait/timedwait ждут смены
+  поколения шагом 1 мс, timedwait поддерживает REALTIME/MONOTONIC и
+  возвращает `ETIMEDOUT`.
+- Host: `tests/ports/pthread-cancel-host.c` + `scripts/check-c-sdk-pthread.sh`
+  (Linux; на Windows пропускается из-за SysV-переключателя), добавлен в CI.
+  Проверены отмена в цикле, отключённая отмена, cleanup push/pop,
+  timedwait по сигналу и по таймауту, condattr clock.
+- Гостевая C/C++-проба: те же сценарии с реальным таймером, код 180.
+- ✅ Host (Docker gcc:13, Linux): обычный и ASan/UBSan прогон — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: настоящая асинхронная отмена, `pthread_kill`, прерывание
+  блокирующих вводов/выводов, `pthread_cond_wait` без 1-мс опроса,
+  атрибуты планирования.

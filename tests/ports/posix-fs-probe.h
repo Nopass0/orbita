@@ -47,6 +47,57 @@ static void pthread_probe_initializer(void) {
     ++pthread_probe_once_count;
 }
 
+static int pthread_cancel_started;
+static int pthread_cancel_cleanups;
+static int pthread_cancel_disabled_ready;
+static int pthread_cancel_release;
+static pthread_mutex_t pthread_cond_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pthread_cond_probe = PTHREAD_COND_INITIALIZER;
+static int pthread_cond_waiting;
+static int pthread_cond_result = -1;
+
+static void pthread_cleanup_counter(void *argument) {
+    ++*(int *)argument;
+}
+
+static void *pthread_cancel_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    ++pthread_cancel_started;
+    for (;;) {
+        pthread_testcancel();
+        thrd_yield();
+    }
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cancel_disabled_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    int old_state = 0;
+    if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state) != 0
+        || old_state != PTHREAD_CANCEL_ENABLE) return (void *)1;
+    ++pthread_cancel_disabled_ready;
+    while (!pthread_cancel_release) thrd_yield();
+    if (pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL) != 0) return (void *)2;
+    pthread_testcancel();
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cond_worker(void *argument) {
+    (void)argument;
+    pthread_mutex_lock(&pthread_cond_mutex);
+    pthread_cond_waiting = 1;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 5;
+    const int result = pthread_cond_timedwait(&pthread_cond_probe,
+                                              &pthread_cond_mutex, &deadline);
+    pthread_mutex_unlock(&pthread_cond_mutex);
+    pthread_cond_result = result;
+    return NULL;
+}
+
 static int signal_probe_counter;
 static int signal_probe_last;
 
@@ -1274,6 +1325,69 @@ static int posix_fs_probe(void) {
         if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
         if (raise(SIGCHLD) != 0) return 179;
         if (sigismember(&mask, SIGUSR2) != 1) return 179;
+    }
+
+    {
+        pthread_t victim;
+        void *result = NULL;
+        pthread_cancel_started = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_started) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int old_type = -1;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &old_type) != 0
+            || old_type != PTHREAD_CANCEL_DEFERRED) return 180;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL) != 0) return 180;
+
+        pthread_cancel_disabled_ready = 0;
+        pthread_cancel_release = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_disabled_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_disabled_ready) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        pthread_cancel_release = 1;
+        result = NULL;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int manual_cleanups = 0;
+        pthread_cleanup_push(pthread_cleanup_counter, &manual_cleanups);
+        pthread_cleanup_pop(1);
+        if (manual_cleanups != 1) return 180;
+
+        pthread_cond_waiting = 0;
+        pthread_cond_result = -1;
+        if (pthread_create(&victim, NULL, pthread_cond_worker, NULL) != 0)
+            return 180;
+        while (!pthread_cond_waiting) thrd_yield();
+        {
+            const struct timespec pause = {0, 2000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (pthread_cond_signal(&pthread_cond_probe) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || pthread_cond_result != 0)
+            return 180;
+
+        pthread_mutex_lock(&pthread_cond_mutex);
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_nsec += 5000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_nsec -= 1000000000L;
+            ++deadline.tv_sec;
+        }
+        const int timeout = pthread_cond_timedwait(&pthread_cond_probe,
+                                                   &pthread_cond_mutex, &deadline);
+        pthread_mutex_unlock(&pthread_cond_mutex);
+        if (timeout != ETIMEDOUT) return 180;
     }
     return 0;
 }
