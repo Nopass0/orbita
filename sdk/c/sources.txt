@@ -54,3 +54,5 @@ sysconf.c
 time_posix.c
 realpath.c
 strptime.c
+glob.c
+pthread.c
