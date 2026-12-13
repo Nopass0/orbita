@@ -149,6 +149,19 @@ impl Startup {
         self
     }
 
+    /// Apply set-user-ID/set-group-ID executable bits before launch.
+    /// Real ids stay unchanged; effective and saved ids take the file owner.
+    pub fn apply_setid(&mut self, owner_uid: u32, owner_gid: u32, mode: u32) {
+        if mode & 0o4000 != 0 {
+            self.uid = owner_uid;
+            self.saved_uid = owner_uid;
+        }
+        if mode & 0o2000 != 0 {
+            self.gid = owner_gid;
+            self.saved_gid = owner_gid;
+        }
+    }
+
     /// Decode PROCESS_SPAWN_EX. The fixed header holds little-endian argv/env
     /// lengths, stdout/stderr modes, closed-stdin flag and one reserved byte.
     /// The trailing absolute path is independent of PWD, even under env_clear.
@@ -233,6 +246,19 @@ impl Startup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setid_bits_change_effective_and_saved_ids() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_setid(1000, 2000, 0o6755);
+        assert_eq!((start.real_uid, start.uid, start.saved_uid), (0, 1000, 1000));
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        start.apply_setid(3000, 4000, 0o4755);
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        start.apply_setid(5000, 6000, 0o0755);
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        assert_eq!((start.gid, start.saved_gid), (2000, 2000));
+    }
     #[test]
     fn launch_preserves_empty_args_and_values() {
         let s = Startup::new("app", ["", "a b"], [("X", ""), ("Y", "a=b")]).unwrap();

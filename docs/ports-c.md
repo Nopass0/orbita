@@ -1437,7 +1437,9 @@ effective; `getresuid`/`getresgid` и `setresuid`/`setresgid` работают
 с real/effective/saved набором. Root может менять любой id; непривилегированный
 процесс — только на real/effective/saved, иначе `EPERM`. `setuid`/`setgid`
 для root меняют все три, для остальных — effective при совпадении с
-real/saved. VFS проверяет r/w/x-биты вдоль пути: чтение,
+real/saved. При запуске `.orbexec` биты `setuid`/`setgid` (04000/02000)
+меняют effective и saved id на владельца файла, real id сохраняется;
+manifest может задать владельца через `setuid=`/`setgid=`. VFS проверяет r/w/x-биты вдоль пути: чтение,
 запись, execute, создание/удаление/переименование в родительском
 каталоге, listing требует `r+x`, `chmod` — owner или root, `chown` —
 root. Нарушение даёт `EACCES`. Проверка выполняется при открытии или

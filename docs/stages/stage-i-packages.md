@@ -1473,3 +1473,19 @@ Unicode, выбор локали и остальные функции POSIX не
 - ✅ C/C++ mixed smoke: `pack-all --mixed-smoke` — 0, `c-hello exit=23`.
 - 🔄 Остаётся: полноценный SMP-планировщик пользовательских потоков,
   TLS destructor edge-cases, Rust std IPv6/resolver.
+
+## 2026-12-13 — setuid/setgid при exec
+
+- Manifest parser принимает необязательные `setuid=`/`setgid=`; kernel
+  при установке `.orbexec` выставляет владельца и биты 04000/02000.
+- `Startup::apply_setid` перед запуском меняет effective/saved uid/gid на
+  владельца файла, real id остаётся прежним.
+- Фикстура `setid-hello` проверяет real=0, effective/saved=1234.
+- ✅ Host: `cargo test -p orbita-process` — 12 ok (setid unit test);
+  `cargo test -p orbita-build` — 19 ok (manifest metadata);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: `setid exec: real=0 effective=1234 saved=1234`,
+  `autorun3 setid-hello exit=0`, `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: полная capability-семантика, setuid через обычный shell
+  `run` (сейчас основной путь — autorun/exec metadata).

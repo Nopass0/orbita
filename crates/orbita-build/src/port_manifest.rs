@@ -29,6 +29,8 @@ pub(super) struct PortManifest {
     pub name: String,
     pub source: PathBuf,
     pub language: Language,
+    pub setuid: Option<u32>,
+    pub setgid: Option<u32>,
 }
 
 /// An invalid manifest is a user input error, not a failed compiler job.
@@ -145,7 +147,21 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     File::open(path)?
         .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
-    let (name, declared, language) = parse(&text)?;
+    let mut required = String::new();
+    let mut setuid = None;
+    let mut setgid = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(value) = line.strip_prefix("setuid=") {
+            setuid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setuid"))?);
+        } else if let Some(value) = line.strip_prefix("setgid=") {
+            setgid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setgid"))?);
+        } else {
+            required.push_str(raw);
+            required.push('\n');
+        }
+    }
+    let (name, declared, language) = parse(&required)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -161,6 +177,8 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         name: name.into(),
         source,
         language,
+        setuid,
+        setgid,
     })
 }
 
@@ -168,6 +186,15 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
 mod tests {
     use super::*;
     const GOOD: &str = include_str!("../../../tests/ports/c/hello.orbport");
+
+    #[test]
+    fn reads_optional_setid_metadata() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/ports/c/setid.orbport");
+        let manifest = read(&path).unwrap();
+        assert_eq!(manifest.setuid, Some(1234));
+        assert_eq!(manifest.setgid, Some(1234));
+    }
 
     #[test]
     fn parses_trusted_fixture_and_windows_line_endings() {

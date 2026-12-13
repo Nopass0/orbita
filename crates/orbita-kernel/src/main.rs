@@ -661,12 +661,32 @@ fn kernel_main(
                             }
                             let target = alloc::format!("/apps/{}", entry.name);
                             let _ = shell_fs.create_file_path(&target, &bytes);
+                            let setuid = binary.manifest().get("setuid")
+                                .and_then(|value| value.parse::<u32>().ok());
+                            let setgid = binary.manifest().get("setgid")
+                                .and_then(|value| value.parse::<u32>().ok());
+                            if setuid.is_some() || setgid.is_some() {
+                                let _ = shell_fs.set_owner_path(
+                                    &target, setuid.unwrap_or(0), setgid.unwrap_or(0),
+                                );
+                                let mut mode = 0o755u16;
+                                if setuid.is_some() { mode |= 0o4000; }
+                                if setgid.is_some() { mode |= 0o2000; }
+                                let _ = shell_fs.set_permissions_path(
+                                    &target, orbita_fs::InodePermissions(mode),
+                                );
+                            }
                             if binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
                                 continue;
                             }
                             let net_info = net_stack.summary();
                             let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
                             startup.capabilities = shell_fs.capabilities_path(&target).unwrap_or(0);
+                            if let Ok(metadata) = shell_fs.stat_path(&target) {
+                                startup.apply_setid(
+                                    metadata.uid, metadata.gid, u32::from(metadata.permissions.0),
+                                );
+                            }
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
@@ -825,6 +845,9 @@ fn kernel_main(
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
                             startup.capabilities = shell_fs.capabilities_path(&path).unwrap_or(0);
+                        if let Ok(metadata) = shell_fs.stat_path(&path) {
+                            startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
+                        }
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
