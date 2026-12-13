@@ -15,7 +15,8 @@ fi
 # links against instead of interposing on the host C library.
 renames=(-Dsetjmp=orb_test_setjmp -Dlongjmp=orb_test_longjmp
          -Dsignal=orb_test_signal -Draise=orb_test_raise
-         -Dgetpid=orb_test_getpid -Dabort=orb_test_abort)
+         -Dgetpid=orb_test_getpid -Dabort=orb_test_abort
+         -Dthrd_sleep=orb_test_thrd_sleep)
 
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" "${renames[@]}" -c "$root/sdk/c/setjmp.c" -o "$out/setjmp.o"

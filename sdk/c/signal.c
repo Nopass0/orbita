@@ -9,11 +9,17 @@
 #include "stdlib.h"
 #include "unistd.h"
 
+extern uint64_t orb_std_millis(void);
+extern thrd_t thrd_current(void) __attribute__((weak));
+
+static uint64_t alarm_deadline_ms;
+
 static void (*handlers[NSIG])(int);
 static sigset_t handler_masks[NSIG];
 static int handler_flags[NSIG];
 static sigset_t blocked_mask;
 static sigset_t pending_mask;
+static unsigned delivery_count;
 
 static int catchable(int signo) {
     switch (signo) {
@@ -54,6 +60,7 @@ static void deliver(int signo) {
         handler_masks[signo] = 0;
         handler_flags[signo] = 0;
     }
+    ++delivery_count;
     handler(signo);
     blocked_mask = saved;
     drain_pending();
@@ -175,6 +182,122 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *old_set) {
         drain_pending();
     }
     return 0;
+}
+
+static int lowest_pending(sigset_t set) {
+    for (int signo = 1; signo < NSIG; ++signo) {
+        if ((set & bit_of(signo)) != 0) return signo;
+    }
+    return 0;
+}
+
+static void wait_tick(void) {
+    struct timespec step = {0, 1000000};
+    thrd_sleep(&step, NULL);
+}
+
+/* Fires SIGALRM once the wall-clock deadline passes. Called from signal wait
+ * points because Orbita has no asynchronous interrupt delivery. */
+void orb_signal_check_alarm(void) {
+    if (alarm_deadline_ms == 0) return;
+    if (orb_std_millis() < alarm_deadline_ms) return;
+    alarm_deadline_ms = 0;
+    queue_signal(SIGALRM);
+}
+
+/* Deliver one pending signal that is not blocked. Used by pthread wait points
+ * so signals sent with pthread_kill reach a running target thread. */
+void orb_signal_poll(void) {
+    orb_signal_check_alarm();
+    const int signo = lowest_pending(pending_mask & ~blocked_mask);
+    if (signo == 0) return;
+    pending_mask &= ~bit_of(signo);
+    deliver(signo);
+}
+
+int sigsuspend(const sigset_t *mask) {
+    if (mask == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    const sigset_t saved = blocked_mask;
+    blocked_mask = *mask & ~bit_of(SIGKILL) & ~bit_of(SIGSTOP);
+    const unsigned serial = delivery_count;
+    for (;;) {
+        orb_signal_check_alarm();
+        if (delivery_count != serial) break;
+        const int signo = lowest_pending(pending_mask & ~blocked_mask);
+        if (signo != 0) {
+            pending_mask &= ~bit_of(signo);
+            deliver(signo);
+            break;
+        }
+        wait_tick();
+    }
+    blocked_mask = saved;
+    errno = EINTR;
+    return -1;
+}
+
+int sigwait(const sigset_t *set, int *signo) {
+    if (set == NULL || signo == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (;;) {
+        orb_signal_check_alarm();
+        const int selected = lowest_pending(pending_mask & *set);
+        if (selected != 0) {
+            pending_mask &= ~bit_of(selected);
+            *signo = selected;
+            return 0;
+        }
+        wait_tick();
+    }
+}
+
+int sigwaitinfo(const sigset_t *set, siginfo_t *info) {
+    if (set == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    int signo = 0;
+    if (sigwait(set, &signo) != 0) return -1;
+    if (info != NULL) {
+        info->si_signo = signo;
+        info->si_errno = 0;
+        info->si_code = SI_USER;
+        info->si_pid = 0;
+        info->si_uid = 0;
+    }
+    return signo;
+}
+
+int pthread_kill(pthread_t thread, int signo) {
+    if (thread == 0) {
+        errno = ESRCH;
+        return -1;
+    }
+    if (signo == 0) return 0;
+    if (!catchable(signo)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (thrd_current != NULL && thread == (pthread_t)thrd_current()) {
+        return queue_signal(signo);
+    }
+    pending_mask |= bit_of(signo);
+    return 0;
+}
+
+unsigned int alarm(unsigned int seconds) {
+    const uint64_t now = orb_std_millis();
+    unsigned int remaining = 0;
+    if (alarm_deadline_ms > now) {
+        remaining = (unsigned int)((alarm_deadline_ms - now + 999) / 1000);
+    }
+    alarm_deadline_ms = seconds == 0 ? 0 : now + (uint64_t)seconds * 1000;
+    return remaining;
 }
 
 void (*signal(int signo, void (*handler)(int)))(int) {

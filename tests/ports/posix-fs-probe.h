@@ -47,8 +47,80 @@ static void pthread_probe_initializer(void) {
     ++pthread_probe_once_count;
 }
 
+static int pthread_cancel_started;
+static int pthread_cancel_cleanups;
+static int pthread_cancel_disabled_ready;
+static int pthread_cancel_release;
+static pthread_mutex_t pthread_cond_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pthread_cond_probe = PTHREAD_COND_INITIALIZER;
+static int pthread_cond_waiting;
+static int pthread_cond_result = -1;
+
+static void pthread_cleanup_counter(void *argument) {
+    ++*(int *)argument;
+}
+
+static void *pthread_cancel_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    ++pthread_cancel_started;
+    for (;;) {
+        pthread_testcancel();
+        thrd_yield();
+    }
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cancel_disabled_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    int old_state = 0;
+    if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state) != 0
+        || old_state != PTHREAD_CANCEL_ENABLE) return (void *)1;
+    ++pthread_cancel_disabled_ready;
+    while (!pthread_cancel_release) thrd_yield();
+    if (pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL) != 0) return (void *)2;
+    pthread_testcancel();
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cond_worker(void *argument) {
+    (void)argument;
+    pthread_mutex_lock(&pthread_cond_mutex);
+    pthread_cond_waiting = 1;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 5;
+    const int result = pthread_cond_timedwait(&pthread_cond_probe,
+                                              &pthread_cond_mutex, &deadline);
+    pthread_mutex_unlock(&pthread_cond_mutex);
+    pthread_cond_result = result;
+    return NULL;
+}
+
 static int signal_probe_counter;
 static int signal_probe_last;
+static int signal_probe_alarms;
+static int signal_probe_wait_ready;
+static int signal_probe_wait_signo;
+
+static void signal_probe_alarm_handler(int signo) {
+    (void)signo;
+    ++signal_probe_alarms;
+}
+
+static void *signal_probe_waiter(void *argument) {
+    (void)argument;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    ++signal_probe_wait_ready;
+    int signo = 0;
+    if (sigwait(&set, &signo) != 0) return (void *)1;
+    signal_probe_wait_signo = signo;
+    return NULL;
+}
 
 static void signal_probe_handler(int signo) {
     ++signal_probe_counter;
@@ -899,19 +971,27 @@ static int posix_fs_probe(void) {
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
                      &cap_value) != 0 || cap_value != CAP_CLEAR) return 150;
     const cap_value_t added_caps[] = {CAP_NET_RAW, CAP_DAC_OVERRIDE};
-    if (cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+    if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_INHERITABLE, 1, added_caps, CAP_SET) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 150;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
     if (capabilities == NULL) return 150;
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_PERMITTED,
                      &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_NET_RAW, CAP_INHERITABLE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
     if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_CLEAR) != 0
         || cap_clear(capabilities) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 151;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
-    if (capabilities == NULL || capabilities->bits != 0) return 151;
+    if (capabilities == NULL || capabilities->permitted != 0
+        || capabilities->effective != 0 || capabilities->inheritable != 0)
+        return 151;
     cap_free(capabilities);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 152;
     errno = 0;
@@ -1001,7 +1081,8 @@ static int posix_fs_probe(void) {
     cap_t process_caps = cap_get_proc();
     if (process_caps == NULL) return 153;
     const cap_value_t dac_cap[] = {CAP_DAC_OVERRIDE};
-    if (cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
+    if (cap_set_flag(process_caps, CAP_PERMITTED, 1, dac_cap, CAP_SET) != 0
+        || cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
         || cap_set_proc(process_caps) != 0) return 153;
     cap_free(process_caps);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 154;
@@ -1265,6 +1346,117 @@ static int posix_fs_probe(void) {
         if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
         if (raise(SIGCHLD) != 0) return 179;
         if (sigismember(&mask, SIGUSR2) != 1) return 179;
+    }
+
+    {
+        struct sigaction action;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 181;
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        if (sigprocmask(SIG_BLOCK, &set, NULL) != 0) return 181;
+        if (raise(SIGUSR1) != 0) return 181;
+        int signo = 0;
+        if (sigwait(&set, &signo) != 0 || signo != SIGUSR1) return 181;
+        siginfo_t info;
+        memset(&info, 0, sizeof info);
+        if (raise(SIGUSR1) != 0) return 181;
+        if (sigwaitinfo(&set, &info) != SIGUSR1
+            || info.si_signo != SIGUSR1) return 181;
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        signal_probe_wait_ready = 0;
+        signal_probe_wait_signo = 0;
+        pthread_t waiter;
+        if (pthread_create(&waiter, NULL, signal_probe_waiter, NULL) != 0)
+            return 181;
+        while (!signal_probe_wait_ready) thrd_yield();
+        if (pthread_kill(waiter, SIGUSR2) != 0) return 181;
+        void *wait_result = NULL;
+        if (pthread_join(waiter, &wait_result) != 0 || wait_result != NULL)
+            return 181;
+        if (signal_probe_wait_signo != SIGUSR2) return 181;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR2);
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        action.sa_handler = signal_probe_alarm_handler;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
+        signal_probe_alarms = 0;
+        if (alarm(1) != 0) return 181;
+        sigset_t empty;
+        sigemptyset(&empty);
+        errno = 0;
+        if (sigsuspend(&empty) != -1 || errno != EINTR) return 181;
+        if (signal_probe_alarms != 1) return 181;
+        if (alarm(0) != 0) return 181;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
+    }
+
+    {
+        pthread_t victim;
+        void *result = NULL;
+        pthread_cancel_started = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_started) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int old_type = -1;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &old_type) != 0
+            || old_type != PTHREAD_CANCEL_DEFERRED) return 180;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL) != 0) return 180;
+
+        pthread_cancel_disabled_ready = 0;
+        pthread_cancel_release = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_disabled_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_disabled_ready) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        pthread_cancel_release = 1;
+        result = NULL;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int manual_cleanups = 0;
+        pthread_cleanup_push(pthread_cleanup_counter, &manual_cleanups);
+        pthread_cleanup_pop(1);
+        if (manual_cleanups != 1) return 180;
+
+        pthread_cond_waiting = 0;
+        pthread_cond_result = -1;
+        if (pthread_create(&victim, NULL, pthread_cond_worker, NULL) != 0)
+            return 180;
+        while (!pthread_cond_waiting) thrd_yield();
+        {
+            const struct timespec pause = {0, 2000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (pthread_cond_signal(&pthread_cond_probe) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || pthread_cond_result != 0)
+            return 180;
+
+        pthread_mutex_lock(&pthread_cond_mutex);
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_nsec += 5000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_nsec -= 1000000000L;
+            ++deadline.tv_sec;
+        }
+        const int timeout = pthread_cond_timedwait(&pthread_cond_probe,
+                                                   &pthread_cond_mutex, &deadline);
+        pthread_mutex_unlock(&pthread_cond_mutex);
+        if (timeout != ETIMEDOUT) return 180;
     }
     return 0;
 }

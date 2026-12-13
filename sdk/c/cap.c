@@ -1,4 +1,4 @@
-/* Minimal file-capability facade over the Orbita VFS. */
+/* libcap-shaped file/process capability facade over the Orbita VFS. */
 #include <sys/capability.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -14,6 +14,12 @@ static int status_errno(int64_t result) {
     }
 }
 
+static void copy_sets(struct orb_cap *target, const struct orb_cap_sets *source) {
+    target->permitted = source->permitted;
+    target->effective = source->effective;
+    target->inheritable = source->inheritable;
+}
+
 cap_t cap_get_file(const char *path) {
     if (path == NULL) {
         errno = EINVAL;
@@ -24,15 +30,15 @@ cap_t cap_get_file(const char *path) {
         errno = ENOMEM;
         return NULL;
     }
-    uint64_t bits = 0;
-    const int64_t result = orb_cap_get(path, &bits);
+    struct orb_cap_sets sets;
+    const int64_t result = orb_cap_get_sets(path, &sets);
     if (result < 0) {
         const int saved = status_errno(result);
         free(capabilities);
         errno = saved;
         return NULL;
     }
-    capabilities->bits = bits;
+    copy_sets(capabilities, &sets);
     return capabilities;
 }
 
@@ -41,7 +47,12 @@ int cap_set_file(const char *path, cap_t capabilities) {
         errno = EINVAL;
         return -1;
     }
-    const int64_t result = orb_cap_set(path, capabilities->bits);
+    const struct orb_cap_sets sets = {
+        .permitted = capabilities->permitted,
+        .effective = capabilities->effective,
+        .inheritable = capabilities->inheritable,
+    };
+    const int64_t result = orb_cap_set_sets(path, &sets);
     if (result < 0) {
         errno = status_errno(result);
         return -1;
@@ -55,15 +66,15 @@ cap_t cap_get_proc(void) {
         errno = ENOMEM;
         return NULL;
     }
-    uint64_t bits = 0;
-    const int64_t result = orb_cap_get_proc(&bits);
+    struct orb_cap_sets sets;
+    const int64_t result = orb_cap_get_proc_sets(&sets);
     if (result < 0) {
         const int saved = status_errno(result);
         free(capabilities);
         errno = saved;
         return NULL;
     }
-    capabilities->bits = bits;
+    copy_sets(capabilities, &sets);
     return capabilities;
 }
 
@@ -72,7 +83,12 @@ int cap_set_proc(cap_t capabilities) {
         errno = EINVAL;
         return -1;
     }
-    const int64_t result = orb_cap_set_proc(capabilities->bits);
+    const struct orb_cap_sets sets = {
+        .permitted = capabilities->permitted,
+        .effective = capabilities->effective,
+        .inheritable = capabilities->inheritable,
+    };
+    const int64_t result = orb_cap_set_proc_sets(&sets);
     if (result < 0) {
         errno = status_errno(result);
         return -1;
@@ -80,15 +96,25 @@ int cap_set_proc(cap_t capabilities) {
     return 0;
 }
 
+static uint64_t *flag_bits(cap_t capabilities, cap_flag_t flag) {
+    if (flag == CAP_EFFECTIVE) return &capabilities->effective;
+    if (flag == CAP_PERMITTED) return &capabilities->permitted;
+    if (flag == CAP_INHERITABLE) return &capabilities->inheritable;
+    return NULL;
+}
+
 int cap_get_flag(cap_t capabilities, cap_value_t capability,
                  cap_flag_t flag, cap_flag_value_t *value) {
-    if (capabilities == NULL || value == NULL || capability < 0 || capability > 63
-        || (flag != CAP_EFFECTIVE && flag != CAP_PERMITTED
-            && flag != CAP_INHERITABLE)) {
+    if (capabilities == NULL || value == NULL || capability < 0 || capability > 63) {
         errno = EINVAL;
         return -1;
     }
-    *value = (capabilities->bits >> capability) & 1u ? CAP_SET : CAP_CLEAR;
+    const uint64_t *bits = flag_bits(capabilities, flag);
+    if (bits == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    *value = ((*bits >> capability) & 1u) ? CAP_SET : CAP_CLEAR;
     return 0;
 }
 
@@ -97,9 +123,12 @@ int cap_set_flag(cap_t capabilities, cap_flag_t flag, int count,
                  cap_flag_value_t value) {
     if (capabilities == NULL || count < 0
         || (count != 0 && capabilities_list == NULL)
-        || (flag != CAP_EFFECTIVE && flag != CAP_PERMITTED
-            && flag != CAP_INHERITABLE)
         || (value != CAP_SET && value != CAP_CLEAR)) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t *bits = flag_bits(capabilities, flag);
+    if (bits == NULL) {
         errno = EINVAL;
         return -1;
     }
@@ -109,8 +138,8 @@ int cap_set_flag(cap_t capabilities, cap_flag_t flag, int count,
             errno = EINVAL;
             return -1;
         }
-        if (value == CAP_SET) capabilities->bits |= UINT64_C(1) << capability;
-        else capabilities->bits &= ~(UINT64_C(1) << capability);
+        if (value == CAP_SET) *bits |= UINT64_C(1) << capability;
+        else *bits &= ~(UINT64_C(1) << capability);
     }
     return 0;
 }
@@ -120,7 +149,9 @@ int cap_clear(cap_t capabilities) {
         errno = EINVAL;
         return -1;
     }
-    capabilities->bits = 0;
+    capabilities->permitted = 0;
+    capabilities->effective = 0;
+    capabilities->inheritable = 0;
     return 0;
 }
 

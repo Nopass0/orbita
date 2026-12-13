@@ -28,6 +28,8 @@ struct MemoryNode {
     acl: Option<Vec<AclEntry>>,
     default_acl: Option<Vec<AclEntry>>,
     capabilities: u64,
+    inheritable_capabilities: u64,
+    capabilities_effective: bool,
 }
 
 impl MemoryNode {
@@ -50,6 +52,8 @@ impl MemoryNode {
             acl: None,
             default_acl: None,
             capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
         }
     }
 
@@ -73,6 +77,8 @@ impl MemoryNode {
             acl: None,
             default_acl: None,
             capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
         }
     }
 
@@ -100,6 +106,8 @@ impl MemoryNode {
             acl: None,
             default_acl: None,
             capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
         }
     }
 }
@@ -107,6 +115,18 @@ impl MemoryNode {
 /// Linux-compatible capability bit positions used by the VFS path checks.
 pub const CAP_DAC_OVERRIDE: u64 = 1 << 1;
 pub const CAP_FOWNER: u64 = 1 << 3;
+
+/// File capability sets stored on one inode.
+///
+/// `effective` is the file effective bit: when true, the permitted set also
+/// becomes effective after exec. The inheritable set participates in the
+/// exec-time intersection with the process inheritable set.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct FileCapabilitySets {
+    pub permitted: u64,
+    pub inheritable: u64,
+    pub effective: bool,
+}
 
 /// Permission bits requested by a VFS access check.#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
 pub struct AccessRequest {
@@ -698,14 +718,38 @@ impl MemoryVolume {
 
     /// Stored file-capability bitmask for `path`.
     pub fn capabilities_path(&self, path: &str) -> Result<u64, FsError> {
-        let inode = self.resolve_path(path)?;
-        Ok(self.node(inode)?.capabilities)
+        self.capability_sets_path(path).map(|sets| sets.permitted)
     }
 
     /// Replace the stored file-capability bitmask.
     pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
         self.node_mut(inode)?.capabilities = bits;
+        Ok(())
+    }
+
+    /// Full file capability sets: permitted, inheritable and the effective bit.
+    pub fn capability_sets_path(&self, path: &str) -> Result<FileCapabilitySets, FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node(inode)?;
+        Ok(FileCapabilitySets {
+            permitted: node.capabilities,
+            inheritable: node.inheritable_capabilities,
+            effective: node.capabilities_effective,
+        })
+    }
+
+    /// Replace the full file capability sets.
+    pub fn set_capability_sets_path(
+        &mut self,
+        path: &str,
+        sets: FileCapabilitySets,
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node_mut(inode)?;
+        node.capabilities = sets.permitted;
+        node.inheritable_capabilities = sets.inheritable;
+        node.capabilities_effective = sets.effective;
         Ok(())
     }
 
@@ -2016,5 +2060,30 @@ mod replacement_tests {
         assert_eq!(fs.capabilities_path("/cap-file").unwrap(), bits);
         fs.set_capabilities_path("/cap-file", 0).unwrap();
         assert_eq!(fs.capabilities_path("/cap-file").unwrap(), 0);
+    }
+
+    #[test]
+    fn file_capability_sets_round_trip() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-sets", b"x").unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
+                   FileCapabilitySets::default());
+        let sets = FileCapabilitySets {
+            permitted: (1 << 1) | (1 << 13),
+            inheritable: 1 << 3,
+            effective: true,
+        };
+        fs.set_capability_sets_path("/cap-sets", sets).unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(), sets);
+        assert_eq!(fs.capabilities_path("/cap-sets").unwrap(), sets.permitted);
+        fs.set_capabilities_path("/cap-sets", 1 << 1).unwrap();
+        let updated = fs.capability_sets_path("/cap-sets").unwrap();
+        assert_eq!(updated.permitted, 1 << 1);
+        assert_eq!(updated.inheritable, sets.inheritable);
+        assert!(updated.effective);
+        fs.set_capability_sets_path("/cap-sets", FileCapabilitySets::default()).unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
+                   FileCapabilitySets::default());
     }
 }

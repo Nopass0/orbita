@@ -920,6 +920,28 @@ int64_t orb_cap_set_proc(uint64_t bits) {
     return (int64_t)orb_call(120, (uintptr_t)&bits, 8, 0, 0);
 }
 
+int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets) {
+    if (path == NULL || sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(129, (uintptr_t)path, strlen(path),
+                             (uintptr_t)sets, sizeof *sets);
+}
+
+int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets) {
+    if (path == NULL || sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(130, (uintptr_t)path, strlen(path),
+                             (uintptr_t)sets, sizeof *sets);
+}
+
+int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets) {
+    if (sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(131, (uintptr_t)sets, sizeof *sets, 0, 0);
+}
+
+int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
+    if (sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
+}
+
 int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);

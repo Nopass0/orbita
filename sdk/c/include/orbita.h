@@ -227,6 +227,18 @@ int64_t orb_cap_get(const char *path, uint64_t *bits);
 int64_t orb_cap_set(const char *path, uint64_t bits);
 int64_t orb_cap_get_proc(uint64_t *bits);
 int64_t orb_cap_set_proc(uint64_t bits);
+
+/* Full capability sets. effective for a file is presented as the permitted
+ * mask when the file effective bit is set. */
+struct orb_cap_sets {
+    uint64_t permitted;
+    uint64_t effective;
+    uint64_t inheritable;
+};
+int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
+int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
+int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
+int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);

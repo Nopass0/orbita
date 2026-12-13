@@ -867,7 +867,10 @@ fn current_identity() -> (u32, u32) {
 }
 
 fn current_capabilities() -> u64 {
-    STARTUP.lock().as_ref().map_or(0, |start| start.capabilities)
+    STARTUP
+        .lock()
+        .as_ref()
+        .map_or(0, |start| start.effective_capabilities)
 }
 
 fn access_failure(result: Result<(), FsError>) -> Option<u64> {
@@ -931,6 +934,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let signed_result = signed_fs_count
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_CONTROL | op::SOCKET_WAIT | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::PROCESS_CREDENTIALS | op::PROCESS_SETRESUID | op::PROCESS_SETRESGID)
+        || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
+            | op::CAP_GET_SETS | op::CAP_SET_SETS
+            | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -2760,6 +2766,64 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
+        op::CAP_GET_SETS => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 24 || !user_range_ok(req.a3, 24) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
+            let sets = match fs.capability_sets_path(path) {
+                Ok(sets) => sets,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            let effective = if sets.effective { sets.permitted } else { 0 };
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 24) };
+            out[0..8].copy_from_slice(&sets.permitted.to_le_bytes());
+            out[8..16].copy_from_slice(&effective.to_le_bytes());
+            out[16..24].copy_from_slice(&sets.inheritable.to_le_bytes());
+            24
+        }
+        op::CAP_SET_SETS => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 24 || !user_range_ok(req.a3, 24) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 && current_capabilities() & (1 << 31) == 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 24-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, 24) };
+            let read = |at: usize| {
+                u64::from_le_bytes([
+                    raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                    raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+                ])
+            };
+            let sets = orbita_fs::FileCapabilitySets {
+                permitted: read(0),
+                inheritable: read(16),
+                effective: read(8) != 0,
+            };
+            match fs.set_capability_sets_path(path, sets) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
         op::CAP_GET_PROC => {
             if req.a2 < 8 || req.a3 != 0 || req.a4 != 0
                 || !user_range_ok(req.a1, 8)
@@ -2788,7 +2852,65 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             ]);
             if let Some(startup) = STARTUP.lock().as_mut() {
                 startup.capabilities = bits;
+                startup.effective_capabilities = bits;
             }
+            0
+        }
+        op::CAP_GET_PROC_SETS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (permitted, effective, inheritable) = STARTUP
+                .lock()
+                .as_ref()
+                .map_or((0, 0, 0), |start| {
+                    (start.capabilities, start.effective_capabilities,
+                     start.inheritable_capabilities)
+                });
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 24) };
+            out[0..8].copy_from_slice(&permitted.to_le_bytes());
+            out[8..16].copy_from_slice(&effective.to_le_bytes());
+            out[16..24].copy_from_slice(&inheritable.to_le_bytes());
+            24
+        }
+        op::CAP_SET_PROC_SETS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the 24-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, 24) };
+            let read = |at: usize| {
+                u64::from_le_bytes([
+                    raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                    raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+                ])
+            };
+            let permitted = read(0);
+            let effective = read(8);
+            let inheritable = read(16);
+            if effective & !permitted != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let (uid, _) = current_identity();
+            let mut startup = STARTUP.lock();
+            let Some(startup) = startup.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            if uid != 0 {
+                if permitted & !startup.capabilities != 0
+                    || inheritable & !(startup.inheritable_capabilities | permitted) != 0
+                {
+                    return count_error(AbiStatus::PermissionDenied);
+                }
+            }
+            startup.capabilities = permitted;
+            startup.effective_capabilities = effective;
+            startup.inheritable_capabilities = inheritable;
             0
         }
         op::NET_IPV6_LINK_LOCAL => {

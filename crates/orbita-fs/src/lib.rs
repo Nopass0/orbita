@@ -48,7 +48,7 @@ pub use layout::{
     SpaceReservation,
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
-pub use memory::{AccessRequest, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
+pub use memory::{AccessRequest, FileCapabilitySets, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
 pub use process_files::{ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};

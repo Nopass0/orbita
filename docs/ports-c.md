@@ -1025,8 +1025,19 @@ SysV: сохраняются callee-saved регистры, указатель �
 умолчанию завершает процесс через `abort()` (134), кроме `SIGCHLD` и
 `SIGWINCH`, которые игнорируются. `SIGKILL`/`SIGSTOP` нельзя перехватить:
 `sigaction`/`signal` возвращают ошибку, `kill` с ними — `EINVAL`.
-Остановки/продолжения процесса, доставки с другого потока и `sigwait` нет;
-это не полная POSIX-семантика.
+
+Асинхронные API: `sigsuspend` временно ставит маску, ждёт доставки
+сигнала, запускает обработчик и возвращает `-1`/`EINTR`;
+`sigwait`/`sigwaitinfo` забирают сигнал из pending без вызова
+обработчика; `pthread_kill` для текущего потока доставляет сразу, для
+другого — оставляет pending; `alarm(seconds)` взводит SIGALRM и
+возвращает остаток прошлого таймера. Доставка всё равно кооперативная:
+обработчик выполняется только в точках ожидания сигнала
+(`sigsuspend`/`sigwait`), `pthread_testcancel`, `pthread_cond_wait/
+timedwait` и при разблокировке маски. Настоящего асинхронного
+прерывания произвольного кода, прерывания блокирующих `read`/`write`,
+`sigwait`-очередей на поток и остановки процесса нет; `siginfo_t`
+содержит только signo/code и нулевого отправителя.
 
 
 ### Ядро `<math.h>`
@@ -1548,15 +1559,23 @@ other. `ACL_TYPE_DEFAULT` хранится у каталога и наследу
 файлами/каталогами (access-ACL с маскировкой по mode; подкаталог также
 получает default ACL). `acl_set_file` требует owner/root; ACL_GET/SET
 идут через ABI-операции 112/113, default-варианты — 115/116.
-`<sys/capability.h>` и `cap.c` дают минимальный libcap-подобный API:
+`<sys/capability.h>` и `cap.c` дают libcap-подобный API:
 `cap_get_file`/`cap_set_file`, `cap_get_proc`/`cap_set_proc`,
-`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`. Битмаск
-хранится в inode; чтение разрешено owner/root, запись — только root.
-ABI-операции `CAP_GET`/`CAP_SET` (117/118) и `CAP_GET_PROC`/
-`CAP_SET_PROC` (119/120). При autorun capabilities исполняемого файла
-копируются в процесс; `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки,
-`CAP_FOWNER` — проверку владельца. Флаги effective/permitted пока
-делят один битмаск.
+`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free` с отдельными
+наборами permitted, effective и inheritable. Inode хранит permitted,
+inheritable и один file-effective бит; чтение разрешено owner/root,
+запись — root или effective `CAP_SETFCAP`. ABI: `CAP_GET`/`CAP_SET`
+(117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
+24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
+`CAP_SET_PROC` (119/120, 8-байтовый effective) и
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
+Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
+`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
+set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
+permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
+владельца. File-effective представлен как маска permitted в
+`cap_get_file`, что совпадает с поведением libcap.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
@@ -1613,21 +1632,39 @@ Host-проверки адаптеров запускаются через `pyth
 носитель или поддержка Linux ABI.
 
 
-### POSIX-потоки <pthread.h>`n
-`pthread_t` — это дескриптор C11-потока (`thrd_t`).`pthread_create`/`join`/`detach`/`exit`/`self`/`equal` используют
-рантайм `threads.c`; возвращаемое `void *` хранится в реестре из 32
-контекстов, потому что `thrd_join` отдаёт только `int`. Отсоединённые
-потоки оставляют контекст выделенным (небольшая постоянная утечка).
-`pthread_mutex_t`/`pthread_cond_t` оборачивают `mtx_t`/`cnd_t`,
-статический `PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс,
-`PTHREAD_COND_INITIALIZER` — пустое условие. `pthread_mutexattr` хранит
-тип (обычный/рекурсивный; error-check сводится к обычному),
+### POSIX-потоки `<pthread.h>`
+`pthread_t` — это дескриптор C11-потока (`thrd_t`). `pthread_create`/
+`join`/`detach`/`exit`/`self`/`equal` используют рантайм `threads.c`;
+возвращаемое `void *` хранится в реестре из 32 контекстов, потому что
+`thrd_join` отдаёт только `int`. Отсоединённые потоки оставляют контекст
+выделенным (небольшая постоянная утечка).
+
+`pthread_mutex_t` оборачивает `mtx_t`, статический
+`PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс; `pthread_mutexattr`
+хранит тип (обычный/рекурсивный; error-check сводится к обычному).
 `pthread_attr` — detach state и размер стека (минимум 32 КиБ),
 `pthread_once` — трёхфазный флаг с мьютексом, `pthread_key_*` —
-обёртка `tss_*`. `pthread_cancel`, `pthread_kill`, timedwait,
-атрибуты планирования, `fork` и сигналы не реализованы;
-`pthread_cond_timedwait` отсутствует. Ошибки возвращаются как номер
-`errno` (`EINVAL`/`EAGAIN`/`EBUSY`).
+обёртка `tss_*`.
+
+Условия реализованы через счётчик поколений: `pthread_cond_wait`,
+`pthread_cond_timedwait` и `signal`/`broadcast` не блокируются в
+`cnd_wait`, а ждут изменения generation с шагом 1 мс. Поэтому
+`pthread_cond_timedwait` поддерживает `CLOCK_REALTIME` и `CLOCK_MONOTONIC`
+(по `pthread_condattr_setclock`) и возвращает `ETIMEDOUT`; ожидание
+проверяет отмену и переполнение `tv_nsec`.
+
+Отмена: `pthread_cancel`, `pthread_setcancelstate`,
+`pthread_setcanceltype`, `pthread_testcancel`,
+`pthread_cleanup_push/pop`. Действует отложенная отмена — cleanup-
+обработчики выполняются в обратном порядке, затем поток завершается с
+`PTHREAD_CANCELED`; точками отмены служат `pthread_join`,
+`pthread_cond_wait/timedwait` и `pthread_testcancel`. Тип
+`PTHREAD_CANCEL_ASYNCHRONOUS` принимается, но фактически проверяется
+только в этих точках, а не прерывает произвольную инструкцию. При
+отмене внутри условного ожидания мьютекс сначала перезахватывается.
+`pthread_kill`, атрибуты планирования, `fork` и асинхронные сигналы в
+потоках не реализованы. Ошибки возвращаются как номер `errno`
+(`EINVAL`/`EAGAIN`/`EBUSY`/`ESRCH`).
 
 ### std::random_device в C++
 

@@ -1850,3 +1850,78 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
   `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
   процесса, `SA_SIGINFO`.
+
+## 2026-12-14 — полные capability sets
+
+- `orbita-fs`: `FileCapabilitySets { permitted, inheritable, effective }`
+  в inode, `capability_sets_path`/`set_capability_sets_path`; старые
+  8-битные методы оставлены для совместимости. Host-тест
+  `file_capability_sets_round_trip`.
+- `orbita-process::Startup`: `effective_capabilities` и
+  `inheritable_capabilities`, `apply_file_capabilities` с формулой
+  `(I & F.inh) | F.perm` и effective только при file-бите; host-тест.
+- ABI: CAP_GET_SETS/SET_SETS (129/130) и CAP_GET_PROC_SETS/
+  CAP_SET_PROC_SETS (131/132), 24 байта; старые 117–120 сохранены
+  (8 байт permitted/effective). CAP-ошибки теперь signed.
+- Kernel: install читает `caps=<hex>`, `caps_inheritable=<hex>`,
+  `caps_effective=1` из manifest; autorun применяет файловые наборы
+  через `apply_file_capabilities`. Packer прокидывает эти ключи.
+- SDK: новый `struct orb_cap { permitted, effective, inheritable }`,
+  `orb_cap_*_sets`; `cap_get_flag`/`cap_set_flag` работают с каждым
+  набором; file-effective виден как permitted в effective-маске.
+- Гостевая проба: file permitted/effective/inheritable round-trip,
+  очистка, process permitted+effective для CAP_DAC_OVERRIDE.
+- Новый фикстур `cap-exec` (`caps=2`, `caps_effective=1`) печатает
+  `cap-exec: file capabilities inherited as permitted and effective` и
+  завершается с 0 в ring0 и ring3 autorun.
+- ✅ Host: `cargo test -p orbita-fs -p orbita-process` — 0 failed;
+  `check-c-sdk-cap.sh` — 0; `cargo test --workspace` — 0 failed; kernel
+  build — 0 ошибок.
+- ✅ Гость C/C++ QEMU TCG: `autorun cap-exec exit=0`,
+  `autorun3 cap-exec exit=0 ring3`, `c-hello exit=23`,
+  `cpp-hello exit=27`, `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: bounding set, ambient caps, `prctl`/`capset` syscall ABI,
+  наследование через setuid-root, отдельные file permitted/inheritable
+  права по POSIX capabilities (сейчас одна effective-бита модель).
+
+## 2026-12-14 — pthread_cancel и cond_timedwait
+
+- `sdk/c/pthread.c`: реестр cancel-состояний (state/type/pending/cleanup),
+  `pthread_cancel`, `pthread_setcancelstate/type`, `pthread_testcancel`,
+  cleanup-обработчики с обратным порядком; отмена в
+  `pthread_cond_wait/timedwait` перезахватывает мьютекс.
+- `pthread_cond_t` получил clock и generation; wait/timedwait ждут смены
+  поколения шагом 1 мс, timedwait поддерживает REALTIME/MONOTONIC и
+  возвращает `ETIMEDOUT`.
+- Host: `tests/ports/pthread-cancel-host.c` + `scripts/check-c-sdk-pthread.sh`
+  (Linux; на Windows пропускается из-за SysV-переключателя), добавлен в CI.
+  Проверены отмена в цикле, отключённая отмена, cleanup push/pop,
+  timedwait по сигналу и по таймауту, condattr clock.
+- Гостевая C/C++-проба: те же сценарии с реальным таймером, код 180.
+- ✅ Host (Docker gcc:13, Linux): обычный и ASan/UBSan прогон — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: настоящая асинхронная отмена, `pthread_kill`, прерывание
+  блокирующих вводов/выводов, `pthread_cond_wait` без 1-мс опроса,
+  атрибуты планирования.
+
+## 2026-12-14 — асинхронные POSIX-сигналы
+
+- `sdk/c/signal.c`: `sigwait`/`sigwaitinfo` (забирают pending без
+  обработчика), `sigsuspend` (временная маска, доставка, `EINTR`),
+  `pthread_kill` (self — сразу, другой поток — pending),
+  `alarm`/SIGALRM с проверкой дедлайна в точках ожидания,
+  `orb_signal_poll` для доставки pending из pthread cond/testcancel.
+- `signal.h`: `siginfo_t`, `SI_*`, прототипы; `errno.h`: `EINTR`.
+- Host: `tests/ports/signal-host.c` дополнен sigwait/sigwaitinfo/
+  sigsuspend/pthread_kill/alarm; `check-c-sdk-setjmp.sh` получил mock
+  millis и sleep. Guest probe: sigwait worker + pthread_kill, SIGALRM +
+  sigsuspend, код 181.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `check-c-sdk-pthread.sh` (Linux Docker) — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`; SIGALRM-блок добавляет ~1 с.
+- 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
+  блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
+  и продолжение процесса.
