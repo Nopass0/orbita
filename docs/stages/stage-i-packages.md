@@ -1663,3 +1663,23 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: `[.x.]`/`[=x=]`, Unicode/локаль, защита от
  катастрофического бэктрекинга на больших шаблонах.
 
+
+## 2026-12-14 — sysconf, pathconf и gettimeofday
+
+- `sdk/c/sysconf.c`: `sysconf` (страница 4096, 16 потоков, тик 1000,
+ 32768 аргументов, CPU count из ABI, POSIX 200809L), `getpagesize`,
+ `pathconf`/`fpathconf` с фиксированными пределами.
+- `sdk/c/time_posix.c`: `gettimeofday` через clock_gettime(CLOCK_REALTIME),
+ `tv_usec=0` из-за секундного RTC; `struct timezone` принимается и
+ игнорируется.
+- Host: `tests/ports/sysconf-host.c` проверяет значения и `EINVAL`;
+ case в `check-c-adapters.py` (13 групп).
+- Гостевая C/C++-проба: `sysconf(_SC_PAGESIZE)`, CPU count,
+ `getpagesize`, `pathconf` и успешный `gettimeofday`, код 172.
+- ✅ Host: `check-c-adapters.py` — 13 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `clock()`/`CLOCKS_PER_SEC`, `times()`,
+ `sysconf(_SC_PHYS_PAGES)` без ABI памяти.
+

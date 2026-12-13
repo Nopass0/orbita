@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
 #include <netinet/in.h>
@@ -937,6 +938,14 @@ static int posix_fs_probe(void) {
     if (fnmatch("*", ".hidden", FNM_PERIOD) != FNM_NOMATCH) return 171;
     if (fnmatch("[[:digit:]]", "5", 0) != 0) return 171;
     if (fnmatch("[!a-c]x", "dx", 0) != 0) return 171;
+
+    if (sysconf(_SC_PAGESIZE) != 4096) return 172;
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 1) return 172;
+    if (getpagesize() != 4096 || pathconf("/", _PC_PATH_MAX) != 4096) return 172;
+    {
+        struct timeval wall;
+        if (gettimeofday(&wall, NULL) != 0 || wall.tv_sec <= 0) return 172;
+    }
 
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);

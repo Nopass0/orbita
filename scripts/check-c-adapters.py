@@ -31,6 +31,7 @@ cases = [
     ("assert", ["assert"], "abort"),
     ("getopt", ["getopt", "string"], "strnlen"),
     ("fnmatch", ["fnmatch", "string"], "strnlen"),
+    ("sysconf", ["sysconf", "errno"], ""),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
