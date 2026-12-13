@@ -505,6 +505,10 @@ pub mod nr {
     pub const PROCESS_SETRESGID: u64 = 125;
     /// Number of online CPUs, including the boot processor.
     pub const PROCESS_CPU_COUNT: u64 = 126;
+    /// Join an IPv6 multicast group: `a1` = UDP6 id, `a2` = 16-byte group.
+    pub const SOCKET6_JOIN_MULTICAST: u64 = 127;
+    /// Leave an IPv6 multicast group (same arguments as join).
+    pub const SOCKET6_LEAVE_MULTICAST: u64 = 128;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

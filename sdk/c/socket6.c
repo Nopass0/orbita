@@ -462,6 +462,25 @@ int orb_socket6_setsockopt(int sockfd, int level, int optname,
         errno = EBADF;
         return -1;
     }
+    if (level == IPPROTO_IPV6) {
+        if (optname != IPV6_JOIN_GROUP && optname != IPV6_LEAVE_GROUP) {
+            errno = ENOPROTOOPT;
+            return -1;
+        }
+        if (optval == NULL || optlen < sizeof(struct ipv6_mreq)) {
+            errno = EINVAL;
+            return -1;
+        }
+        const struct ipv6_mreq *request = (const struct ipv6_mreq *)optval;
+        const int64_t result = optname == IPV6_JOIN_GROUP
+            ? orb_socket6_join_multicast(sockets6[slot].id,
+                                         request->ipv6mr_multiaddr.s6_addr)
+            : orb_socket6_leave_multicast(sockets6[slot].id,
+                                          request->ipv6mr_multiaddr.s6_addr);
+        if (result == 0) return 0;
+        errno = error_status(result);
+        return -1;
+    }
     if (level != SOL_SOCKET) {
         errno = ENOPROTOOPT;
         return -1;

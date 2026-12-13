@@ -246,6 +246,12 @@ int64_t orb_socket6_peek_id(uint64_t id, void *data, size_t length,
 }
 int64_t orb_socket6_udp_poll_id(uint64_t id) { (void)id; return 3; }
 int64_t orb_socket6_udp_close_id(uint64_t id) { (void)id; return 0; }
+int64_t orb_socket6_join_multicast(uint64_t id, const void *group) {
+    (void)id; (void)group; return 0;
+}
+int64_t orb_socket6_leave_multicast(uint64_t id, const void *group) {
+    (void)id; (void)group; return 0;
+}
 
 int main(void)
 {

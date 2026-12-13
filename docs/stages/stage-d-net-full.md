@@ -350,3 +350,20 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
   `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: проверка реального RA от QEMU/роутера, router
   preference, DHCPv6, multicast и extension headers.
+
+## 2026-12-13 — IPv6 multicast join/leave и MLD
+
+- UDP6 endpoint хранит `multicast`-группы и `multicast_loop`;
+  `udp6_join_multicast`/`udp6_leave_multicast` отправляют MLD
+  membership report (131) / done (132), input6_udp доставляет по
+  группе, а send локально зацикливает multicast при loop=true.
+- ABI `SOCKET6_JOIN_MULTICAST`/`LEAVE_MULTICAST` (127/128); C SDK
+  `IPPROTO_IPV6` + `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` и
+  `struct ipv6_mreq`.
+- ✅ Host: `cargo test -p orbita-net` — 102 (MLD report/checksum,
+  join/send/loop/leave); `cargo test --workspace` — 55 ok;
+  `check-c-sdk-socket.sh` — 0; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: join `ff02::1234`, send/poll/recv, leave;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing и
+  extension headers.

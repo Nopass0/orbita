@@ -953,6 +953,40 @@ static int posix_fs_probe(void) {
                sizeof wan_destination) != 1) return 159;
     if (close(wan6) != 0) return 159;
 
+    int multicast6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (multicast6 < 0) return 165;
+    link_sock.sin6_port = htons(49014);
+    if (bind(multicast6, (struct sockaddr *)&link_sock, sizeof link_sock) != 0)
+        return 165;
+    struct ipv6_mreq membership;
+    memset(&membership, 0, sizeof membership);
+    membership.ipv6mr_multiaddr.s6_addr[0] = 0xff;
+    membership.ipv6mr_multiaddr.s6_addr[1] = 0x02;
+    membership.ipv6mr_multiaddr.s6_addr[14] = 0x12;
+    membership.ipv6mr_multiaddr.s6_addr[15] = 0x34;
+    if (setsockopt(multicast6, IPPROTO_IPV6, IPV6_JOIN_GROUP,
+                   &membership, sizeof membership) != 0) return 166;
+    struct sockaddr_in6 multicast_address;
+    memset(&multicast_address, 0, sizeof multicast_address);
+    multicast_address.sin6_family = AF_INET6;
+    multicast_address.sin6_port = htons(49014);
+    multicast_address.sin6_addr = membership.ipv6mr_multiaddr;
+    if (sendto(multicast6, "M", 1, 0, (struct sockaddr *)&multicast_address,
+               sizeof multicast_address) != 1) return 166;
+    int multicast_ready = 0;
+    for (int attempt = 0; attempt < 64 && !multicast_ready; ++attempt) {
+        struct pollfd ready6 = {.fd = multicast6, .events = POLLIN, .revents = 0};
+        if (poll(&ready6, 1, 0) == 1 && (ready6.revents & POLLIN) != 0)
+            multicast_ready = 1;
+    }
+    if (!multicast_ready) return 167;
+    char multicast_byte = 0;
+    if (recv(multicast6, &multicast_byte, 1, 0) != 1
+        || multicast_byte != 'M') return 167;
+    if (setsockopt(multicast6, IPPROTO_IPV6, IPV6_LEAVE_GROUP,
+                   &membership, sizeof membership) != 0) return 168;
+    if (close(multicast6) != 0) return 168;
+
     uid_t real_uid = 9, effective_uid = 9, saved_uid = 9;
     gid_t real_gid = 9, effective_gid = 9, saved_gid = 9;
     if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0

@@ -950,3 +950,13 @@ int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved)
 int64_t orb_cpu_count(void) {
     return (int64_t)orb_call(126, 0, 0, 0, 0);
 }
+
+int64_t orb_socket6_join_multicast(uint64_t id, const void *group) {
+    if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(127, id, (uintptr_t)group, 0, 0);
+}
+
+int64_t orb_socket6_leave_multicast(uint64_t id, const void *group) {
+    if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(128, id, (uintptr_t)group, 0, 0);
+}

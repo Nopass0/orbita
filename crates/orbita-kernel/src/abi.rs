@@ -931,6 +931,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let signed_result = signed_fs_count
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_CONTROL | op::SOCKET_WAIT | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
         || matches!(nr, op::PROCESS_CREDENTIALS | op::PROCESS_SETRESUID | op::PROCESS_SETRESGID)
+        || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
@@ -1978,6 +1979,27 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
                 None => u64::MAX,
             }
+        }
+        op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST => {
+            if req.a2 == 0 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a2, 16)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 16-byte group was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a2 as *const u8, 16) };
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(raw);
+            let group = core::net::Ipv6Addr::from(octets);
+            let changed = if nr == op::SOCKET6_JOIN_MULTICAST {
+                stack.udp6_join_multicast(req.a1 as usize, group)
+            } else {
+                stack.udp6_leave_multicast(req.a1 as usize, group)
+            };
+            if changed { 0 } else { count_error(AbiStatus::InvalidArgument) }
         }
         op::SOCKET_SHUTDOWN => {
             if !(1..=3).contains(&req.a2) || req.a3 != 0 || req.a4 != 0 {

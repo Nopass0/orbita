@@ -1370,7 +1370,10 @@ link-local/on-link адрес разрешаются через NDP (NS/NA, со
 on-link, если префикс совпал). Loopback `::1` работает без NDP.
 IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
-`SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`.
+`SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
+а также `IPPROTO_IPV6` с `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP`
+(`struct ipv6_mreq`). Join отправляет MLD report, leave — MLD done;
+локальная доставка multicast учитывает членство и loop-флаг.
 `inet_pton`/`inet_ntop` работают для `AF_INET` и `AF_INET6`
 (включая `::`-сжатие и `ENOSPC` при коротком буфере; IPv4-mapped
 форма `::ffff:a.b.c.d` пока не разбирается).

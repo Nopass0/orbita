@@ -128,7 +128,9 @@ IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 router advertisement обрабатываются: RA prefix information даёт
 global-адрес, lifetime — default router, non-link-local трафик идёт
 через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
-`orb_ipv6_router_solicit` отдают состояние в ABI. Router preference,
+`orb_ipv6_router_solicit` отдают состояние в ABI. IPv6 multicast
+join/leave поддержан через `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` с
+MLD report/done и локальным loopback. Router preference,
 DHCPv6 и extension headers пока не реализованы.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
