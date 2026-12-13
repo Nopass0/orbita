@@ -1786,3 +1786,22 @@ amespace std`n  поверх существующих C-заголовков SDK
 - ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
   `boots=1`.
 - 🔄 Остаётся: другие локали/кодировки, локализованные ERA/ALT_DIGITS.
+
+## 2026-12-14 — getaddrinfo/getnameinfo
+
+- `sdk/c/netdb.c` и `<netdb.h>`: `getaddrinfo`, `freeaddrinfo`,
+  `gai_strerror`, `getnameinfo`; числовой IPv4/IPv6, IPv4-имена через
+  `orb_socket_resolve`, `AI_PASSIVE/CANONNAME/NUMERICHOST/NUMERICSERV/V4MAPPED`,
+  `AF_UNSPEC`, `ai_socktype=0` → stream+datagram.
+- `inet_*` вынесены из `socket.c` в `sdk/c/inet.c`.
+- Host: `tests/ports/netdb-host.c` с мок-резолвером — numeric, wildcard,
+  DNS-имя, `AI_CANONNAME`, `AI_V4MAPPED`, ошибки, `getnameinfo` и
+  `freeaddrinfo`; case в `check-c-adapters.py` (18 групп).
+- Гостевая C/C++-проба: numeric `127.0.0.1:47321`, `orbita.test` через
+  `/etc/resolv.conf` (`10.0.2.2:5399`), `::1`, `getnameinfo`; код 178.
+- ✅ Host: `check-c-adapters.py` — 18 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: AAAA/обратный DNS, `/etc/services`, несколько адресов на
+  имя, `AI_ALL`, `EAI_AGAIN`-таймауты.

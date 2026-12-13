@@ -57,3 +57,5 @@ strptime.c
 glob.c
 pthread.c
 langinfo.c
+inet.c
+netdb.c

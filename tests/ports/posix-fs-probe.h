@@ -9,6 +9,7 @@
 #include <sys/time.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -1178,6 +1179,48 @@ static int posix_fs_probe(void) {
     if (strcmp(nl_langinfo(ABMON_2), "Feb") != 0) return 177;
     if (nl_langinfo(RADIXCHAR)[0] == '\0' || nl_langinfo(THOUSEP)[0] != '\0')
         return 177;
+
+    {
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        static const char resolver_line[] = "nameserver 10.0.2.2:5399\n";
+        mkdir("/etc", 0755);
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
+            return 178;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("127.0.0.1", "47321", &hints, &list) != 0
+            || list == NULL) return 178;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)list->ai_addr;
+        if (address->sin_family != AF_INET || ntohs(address->sin_port) != 47321)
+            return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("orbita.test", "80", &hints, &list) != 0
+            || list == NULL) return 178;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        char numeric[32];
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.2") != 0) return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("::1", "53", NULL, &list) != 0 || list == NULL
+            || list->ai_family != AF_INET6) return 178;
+        freeaddrinfo(list);
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(80);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 178;
+        char host[32], service[8];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service,
+                        NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 178;
+        if (strcmp(host, "10.0.2.2") != 0 || strcmp(service, "80") != 0)
+            return 178;
+    }
     return 0;
 }
 #endif

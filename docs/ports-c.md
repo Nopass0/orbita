@@ -1637,3 +1637,25 @@ RDRAND значения предсказуемы. Проверка в госте
 строку. Это не база локалей: `setlocale` по-прежнему принимает только
 `C` или пустую строку, а `CODESET` описывает ASCII-байты, хотя
 `printf` и C++-строки передают UTF-8 без изменений.
+
+### `<netdb.h>`: getaddrinfo и getnameinfo
+
+`getaddrinfo` принимает числовой IPv4/IPv6 или IPv4-имя (через
+`orb_socket_resolve`), числовой сервис или `NULL` и строит список
+`sockaddr` в куче, освобождаемый `freeaddrinfo`. Поддержаны
+`AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
+`AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
+`AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` выбирает
+единственное разрешённое семейство, `ai_socktype == 0` даёт stream и
+datagram записи. `/etc/services` и AAAA нет: нечисловой сервис —
+`EAI_SERVICE`, IPv4-имя при `AF_INET6` без `AI_V4MAPPED` —
+`EAI_NONAME`.
+
+`getnameinfo` всегда форматирует числа: обратный DNS и база сервисов не
+запрашиваются, флаги `NI_NUMERICHOST`/`NI_NUMERICSERV` принимаются как
+гарантированные. Маленький буфер даёт `EAI_OVERFLOW`, неизвестное
+семейство — `EAI_FAMILY`. `gai_strerror` возвращает статический текст.
+
+`inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
+`socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
+преобразования адресов.
