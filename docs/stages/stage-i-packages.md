@@ -1532,3 +1532,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
 - 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing, полный
   resolver.
+
+## 2026-12-13 — Rust std link-local IPv6 TCP
+
+- Host-тест `tcp6_link_local_connect_and_accept` проверяет TCP6
+  listen/connect/accept на link-local адресе через loopback-путь стека.
+- Гостевая проба Rust std: listener на link-local:47450, client
+  connect на тот же адрес, exchange `ll6`/`ok6`, shutdown.
+- ✅ Host: `cargo test -p orbita-net` — 103; `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TCP IPv6 link-local connect/accept passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: реальный NDP-обмен с соседом, полный resolver,
+  IPv6 extension headers.

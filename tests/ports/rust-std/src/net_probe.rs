@@ -186,6 +186,23 @@ pub(crate) fn verify() {
     assert!(source6.is_ipv6());
     multicast.leave_multicast_v6(&group, 0).expect("leave v6");
     println!("upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed");
+
+    let link_listen = SocketAddr::V6(SocketAddrV6::new(link, 47450, 0, 0));
+    let link_listener = TcpListener::bind(link_listen).expect("link-local tcp bind");
+    let mut link_client = TcpStream::connect(link_listen).expect("link-local tcp connect");
+    let (mut link_server, link_peer) = link_listener.accept().expect("link-local accept");
+    assert!(link_peer.is_ipv6());
+    link_client.write_all(b"ll6").unwrap();
+    let mut link_exchange = [0u8; 3];
+    link_server.read_exact(&mut link_exchange).unwrap();
+    assert_eq!(&link_exchange, b"ll6");
+    link_server.write_all(b"ok6").unwrap();
+    let mut reply6 = [0u8; 3];
+    link_client.read_exact(&mut reply6).unwrap();
+    assert_eq!(&reply6, b"ok6");
+    link_server.shutdown(Shutdown::Both).unwrap();
+    link_client.shutdown(Shutdown::Both).unwrap();
+    println!("upstream std: TCP IPv6 link-local connect/accept passed");
     // Deterministic DNS check against the host responder on 10.0.2.2:5353.
     let resolved =
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };

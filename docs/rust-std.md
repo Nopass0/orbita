@@ -148,7 +148,7 @@ sequenceDiagram
 
 Для `UdpSocket::connect` ядро фильтрует и очередь, и новые пакеты по
 IPv4/IPv6 и порту. `AF_INET6` TCP и UDP используют 18-байтовые kernel
-endpoints, `::1` проходит через loopback, link-local — через NDP. Пустая датаграмма
+endpoints, `::1` проходит через loopback, link-local — через NDP/own-link; TCP и UDP link-local проверены в QEMU. Пустая датаграмма
 доступна через `peek` и `recv`. Режим multicast v4 поддерживает локальную
 доставку; IPv6 UDP multicast доступен через `join_multicast_v6`/`leave_multicast_v6` и MLD.
 IGMP, IPv6 TCP, ретрансляции TCP и управление окном остаются в работе. Таймаут записи

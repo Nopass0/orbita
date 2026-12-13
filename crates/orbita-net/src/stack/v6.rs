@@ -1246,6 +1246,37 @@ mod tests {
     }
 
     #[test]
+    fn tcp6_link_local_connect_and_accept() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:07.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x57]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 19]),
+            None,
+            24,
+        ));
+        let link = stack.ipv6_link_local().unwrap();
+        let listener = stack.tcp6_listen_at(link, 49020).unwrap();
+        let client = stack.tcp6_connect(link, link, 49020).unwrap();
+        for _ in 0..8 {
+            stack.tcp_pump();
+            if stack.tcp_state(client) == TcpState::Established { break; }
+        }
+        assert_eq!(stack.tcp_state(client), TcpState::Established);
+        assert_eq!(stack.tcp6_local(listener).map(|(_, port)| port), Some(49020));
+        let accepted = stack.tcp_accept(listener).expect("accepted link-local child");
+        assert_eq!(stack.tcp_state(accepted), TcpState::Established);
+        assert_eq!(stack.tcp6_peer(client), Some((link, 49020)));
+    }
+
+    #[test]
     fn udp6_multicast_join_leave_and_loopback() {
         use crate::nic::{NicDriverKind, NicInfo, NicStatus};
         use crate::stack::NetworkInterface;
