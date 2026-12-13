@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -44,6 +45,14 @@ static int pthread_probe_once_count;
 
 static void pthread_probe_initializer(void) {
     ++pthread_probe_once_count;
+}
+
+static int signal_probe_counter;
+static int signal_probe_last;
+
+static void signal_probe_handler(int signo) {
+    ++signal_probe_counter;
+    signal_probe_last = signo;
 }
 
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
@@ -1220,6 +1229,42 @@ static int posix_fs_probe(void) {
                         NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 178;
         if (strcmp(host, "10.0.2.2") != 0 || strcmp(service, "80") != 0)
             return 178;
+    }
+
+    {
+        struct sigaction action;
+        struct sigaction previous;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        action.sa_flags = 0;
+        if (sigaction(SIGUSR1, &action, &previous) != 0
+            || previous.sa_handler != SIG_DFL) return 179;
+        signal_probe_counter = 0;
+        signal_probe_last = 0;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1
+            || signal_probe_last != SIGUSR1) return 179;
+        if (kill(getpid(), SIGUSR1) != 0 || signal_probe_counter != 2)
+            return 179;
+        sigset_t mask;
+        sigset_t old_mask;
+        sigset_t pending;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGUSR2);
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (sigprocmask(SIG_BLOCK, &mask, &old_mask) != 0) return 179;
+        signal_probe_counter = 0;
+        if (raise(SIGUSR2) != 0 || signal_probe_counter != 0) return 179;
+        if (sigpending(&pending) != 0
+            || sigismember(&pending, SIGUSR2) != 1) return 179;
+        if (sigprocmask(SIG_UNBLOCK, &mask, NULL) != 0
+            || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_IGN;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 179;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (raise(SIGCHLD) != 0) return 179;
+        if (sigismember(&mask, SIGUSR2) != 1) return 179;
     }
     return 0;
 }

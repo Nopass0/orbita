@@ -40,6 +40,7 @@ cases = [
     ("langinfo", ["langinfo", "string"], "strnlen"),
     ("netdb", ["netdb", "inet", "string", "errno"],
      "orb_socket_resolve strnlen"),
+    ("signal", ["signal", "errno"], "getpid abort signal raise"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

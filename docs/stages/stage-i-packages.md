@@ -1826,3 +1826,27 @@ amespace std`n  поверх существующих C-заголовков SDK
   overloads`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: long double для acosh/asinh/atanh/expm1/log1p/cbrt/hypot/
   fmin/fmax считается в double; `std::abs` для unsigned не добавлен.
+
+## 2026-12-14 — POSIX signals
+
+- `sdk/c/signal.c` и `<signal.h>`: `sigset_t` + `sigemptyset/sigfillset/
+  sigaddset/sigdelset/sigismember/sigpending`, `sigaction` (`sa_mask`,
+  `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`), `sigprocmask`
+  (`SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK`), `kill` для self/pid 0, `raise`,
+  `signal`. Заблокированные сигналы копятся в pending и доставляются при
+  разблокировке; обработчик выполняется с автоблокировкой сигнала.
+- `SIGKILL`/`SIGSTOP` не перехватываются; `SIGCHLD`/`SIGWINCH` по
+  умолчанию игнорируются, остальные default → `abort()` (134).
+- Host: `tests/ports/signal-host.c` — наборы, установка/запрос действия,
+  raise/kill, маска+pending, реентерабельный raise, `SA_RESETHAND`,
+  `SIG_IGN`, ошибки; case в `check-c-adapters.py` (19 групп). Обновлён
+  `check-c-sdk-setjmp.sh` (errno/assert/getpid/abort).
+- Гостевая C/C++-проба: SIGUSR1 handler, raise/kill, блокировка SIGUSR2 и
+  pending, разблокировка, SIG_IGN, SIGCHLD default; код 179.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
+  `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
+  процесса, `SA_SIGINFO`.
