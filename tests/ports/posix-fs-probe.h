@@ -899,19 +899,27 @@ static int posix_fs_probe(void) {
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
                      &cap_value) != 0 || cap_value != CAP_CLEAR) return 150;
     const cap_value_t added_caps[] = {CAP_NET_RAW, CAP_DAC_OVERRIDE};
-    if (cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+    if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_INHERITABLE, 1, added_caps, CAP_SET) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 150;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
     if (capabilities == NULL) return 150;
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_PERMITTED,
                      &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_NET_RAW, CAP_INHERITABLE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
     if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_CLEAR) != 0
         || cap_clear(capabilities) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 151;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
-    if (capabilities == NULL || capabilities->bits != 0) return 151;
+    if (capabilities == NULL || capabilities->permitted != 0
+        || capabilities->effective != 0 || capabilities->inheritable != 0)
+        return 151;
     cap_free(capabilities);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 152;
     errno = 0;
@@ -1001,7 +1009,8 @@ static int posix_fs_probe(void) {
     cap_t process_caps = cap_get_proc();
     if (process_caps == NULL) return 153;
     const cap_value_t dac_cap[] = {CAP_DAC_OVERRIDE};
-    if (cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
+    if (cap_set_flag(process_caps, CAP_PERMITTED, 1, dac_cap, CAP_SET) != 0
+        || cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
         || cap_set_proc(process_caps) != 0) return 153;
     cap_free(process_caps);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 154;

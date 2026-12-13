@@ -1850,3 +1850,36 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
   `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
   процесса, `SA_SIGINFO`.
+
+## 2026-12-14 — полные capability sets
+
+- `orbita-fs`: `FileCapabilitySets { permitted, inheritable, effective }`
+  в inode, `capability_sets_path`/`set_capability_sets_path`; старые
+  8-битные методы оставлены для совместимости. Host-тест
+  `file_capability_sets_round_trip`.
+- `orbita-process::Startup`: `effective_capabilities` и
+  `inheritable_capabilities`, `apply_file_capabilities` с формулой
+  `(I & F.inh) | F.perm` и effective только при file-бите; host-тест.
+- ABI: CAP_GET_SETS/SET_SETS (129/130) и CAP_GET_PROC_SETS/
+  CAP_SET_PROC_SETS (131/132), 24 байта; старые 117–120 сохранены
+  (8 байт permitted/effective). CAP-ошибки теперь signed.
+- Kernel: install читает `caps=<hex>`, `caps_inheritable=<hex>`,
+  `caps_effective=1` из manifest; autorun применяет файловые наборы
+  через `apply_file_capabilities`. Packer прокидывает эти ключи.
+- SDK: новый `struct orb_cap { permitted, effective, inheritable }`,
+  `orb_cap_*_sets`; `cap_get_flag`/`cap_set_flag` работают с каждым
+  набором; file-effective виден как permitted в effective-маске.
+- Гостевая проба: file permitted/effective/inheritable round-trip,
+  очистка, process permitted+effective для CAP_DAC_OVERRIDE.
+- Новый фикстур `cap-exec` (`caps=2`, `caps_effective=1`) печатает
+  `cap-exec: file capabilities inherited as permitted and effective` и
+  завершается с 0 в ring0 и ring3 autorun.
+- ✅ Host: `cargo test -p orbita-fs -p orbita-process` — 0 failed;
+  `check-c-sdk-cap.sh` — 0; `cargo test --workspace` — 0 failed; kernel
+  build — 0 ошибок.
+- ✅ Гость C/C++ QEMU TCG: `autorun cap-exec exit=0`,
+  `autorun3 cap-exec exit=0 ring3`, `c-hello exit=23`,
+  `cpp-hello exit=27`, `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: bounding set, ambient caps, `prctl`/`capset` syscall ABI,
+  наследование через setuid-root, отдельные file permitted/inheritable
+  права по POSIX capabilities (сейчас одна effective-бита модель).

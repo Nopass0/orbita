@@ -1547,15 +1547,23 @@ other. `ACL_TYPE_DEFAULT` хранится у каталога и наследу
 файлами/каталогами (access-ACL с маскировкой по mode; подкаталог также
 получает default ACL). `acl_set_file` требует owner/root; ACL_GET/SET
 идут через ABI-операции 112/113, default-варианты — 115/116.
-`<sys/capability.h>` и `cap.c` дают минимальный libcap-подобный API:
+`<sys/capability.h>` и `cap.c` дают libcap-подобный API:
 `cap_get_file`/`cap_set_file`, `cap_get_proc`/`cap_set_proc`,
-`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`. Битмаск
-хранится в inode; чтение разрешено owner/root, запись — только root.
-ABI-операции `CAP_GET`/`CAP_SET` (117/118) и `CAP_GET_PROC`/
-`CAP_SET_PROC` (119/120). При autorun capabilities исполняемого файла
-копируются в процесс; `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки,
-`CAP_FOWNER` — проверку владельца. Флаги effective/permitted пока
-делят один битмаск.
+`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free` с отдельными
+наборами permitted, effective и inheritable. Inode хранит permitted,
+inheritable и один file-effective бит; чтение разрешено owner/root,
+запись — root или effective `CAP_SETFCAP`. ABI: `CAP_GET`/`CAP_SET`
+(117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
+24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
+`CAP_SET_PROC` (119/120, 8-байтовый effective) и
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
+Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
+`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
+set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
+permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
+владельца. File-effective представлен как маска permitted в
+`cap_get_file`, что совпадает с поведением libcap.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,

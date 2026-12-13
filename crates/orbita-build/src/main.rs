@@ -263,6 +263,15 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     if let Some(gid) = manifest.setgid {
         identity.push_str(&format!("setgid={gid}\n"));
     }
+    if let Some(caps) = manifest.caps {
+        identity.push_str(&format!("caps={caps:x}\n"));
+    }
+    if let Some(inheritable) = manifest.caps_inheritable {
+        identity.push_str(&format!("caps_inheritable={inheritable:x}\n"));
+    }
+    if manifest.caps_effective {
+        identity.push_str("caps_effective=1\n");
+    }
     match manifest.language {
         port_manifest::Language::C => {
             pack_c_into(&manifest.name, &manifest.source, auto, collected, &identity)
@@ -466,8 +475,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
                 packed += 1;
             }
             if matches!(kind, Smoke::Mixed) {
-                pack_port_into(&root.join("tests/ports/c/setid.orbport"), true, &mut packed_files);
-                packed += 1;
+                for manifest in ["tests/ports/c/setid.orbport",
+                                 "tests/ports/c/cap-exec.orbport"] {
+                    pack_port_into(&root.join(manifest), true, &mut packed_files);
+                    packed += 1;
+                }
                 "orbita-mixed-smoke-pkg.img"
             } else {
                 "orbita-fd-smoke-pkg.img"

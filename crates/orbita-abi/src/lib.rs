@@ -509,6 +509,16 @@ pub mod nr {
     pub const SOCKET6_JOIN_MULTICAST: u64 = 127;
     /// Leave an IPv6 multicast group (same arguments as join).
     pub const SOCKET6_LEAVE_MULTICAST: u64 = 128;
+    /// Read file capability sets: `a1`/`a2` = path, `a3` = 24-byte output
+    /// `{permitted, effective, inheritable}`. Root or owner with CAP_SETFCAP.
+    pub const CAP_GET_SETS: u64 = 129;
+    /// Replace file capability sets (same layout as [`CAP_GET_SETS`]).
+    pub const CAP_SET_SETS: u64 = 130;
+    /// Read `{permitted, effective, inheritable}` into a 24-byte buffer.
+    pub const CAP_GET_PROC_SETS: u64 = 131;
+    /// Replace process capability sets; unprivileged callers cannot gain
+    /// permitted capabilities and must keep effective ⊆ permitted.
+    pub const CAP_SET_PROC_SETS: u64 = 132;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

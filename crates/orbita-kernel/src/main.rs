@@ -676,12 +676,38 @@ fn kernel_main(
                                     &target, orbita_fs::InodePermissions(mode),
                                 );
                             }
+                            if let Some(caps) = binary.manifest().get("caps") {
+                                let permitted = u64::from_str_radix(
+                                    caps.trim_start_matches("0x"), 16,
+                                ).unwrap_or(0);
+                                let inheritable = binary.manifest()
+                                    .get("caps_inheritable")
+                                    .map(|value| u64::from_str_radix(
+                                        value.trim_start_matches("0x"), 16,
+                                    ).unwrap_or(0))
+                                    .unwrap_or(0);
+                                let effective = binary.manifest()
+                                    .get("caps_effective")
+                                    .is_some_and(|value| value == "1");
+                                let _ = shell_fs.set_capability_sets_path(
+                                    &target,
+                                    orbita_fs::FileCapabilitySets {
+                                        permitted,
+                                        inheritable,
+                                        effective,
+                                    },
+                                );
+                            }
                             if binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
                                 continue;
                             }
                             let net_info = net_stack.summary();
                             let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            startup.capabilities = shell_fs.capabilities_path(&target).unwrap_or(0);
+                            if let Ok(sets) = shell_fs.capability_sets_path(&target) {
+                                startup.apply_file_capabilities(
+                                    sets.permitted, sets.inheritable, sets.effective,
+                                );
+                            }
                             if let Ok(metadata) = shell_fs.stat_path(&target) {
                                 startup.apply_setid(
                                     metadata.uid, metadata.gid, u32::from(metadata.permissions.0),
@@ -844,7 +870,11 @@ fn kernel_main(
                         };
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            startup.capabilities = shell_fs.capabilities_path(&path).unwrap_or(0);
+                            if let Ok(sets) = shell_fs.capability_sets_path(&path) {
+                                startup.apply_file_capabilities(
+                                    sets.permitted, sets.inheritable, sets.effective,
+                                );
+                            }
                         if let Ok(metadata) = shell_fs.stat_path(&path) {
                             startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
                         }

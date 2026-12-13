@@ -154,11 +154,14 @@ r/w/x-биты вдоль пути для open/read/write/execute, создан�
 наличии заменяет mode-биты для owner, named user, group class с mask и
 других; изменение ACL разрешено owner/root. Default ACL каталога
 наследуется новыми файлами и подкаталогами. Файловые capabilities
-(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранятся как
-битмаск inode: чтение owner/root, запись root. Для autorun capabilities
-исполняемого файла попадают в process set, `CAP_DAC_OVERRIDE` обходит
-DAC/ACL, `CAP_FOWNER` — владельца. Флаги effective/permitted пока
-делят один битмаск. Это не Linux-таблица
+(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранят permitted,
+inheritable и file-effective бит: чтение owner/root, запись root или
+`CAP_SETFCAP`. При exec permitted вычисляется как
+`(process.inheritable & file.inheritable) | file.permitted`, effective
+включается только при file-effective бите, inheritable сохраняется;
+привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
+обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
+пока all-ones, ambient caps нет. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
