@@ -1,4 +1,5 @@
 /* Host compile/run check for the C++ wrappers around the C headers. */
+#include <cassert>
 #include <cctype>
 #include <cerrno>
 #include <cfloat>
@@ -17,6 +18,7 @@ static int host_errno_slot;
 extern "C" int *orb_errno_location(void) { return &host_errno_slot; }
 
 int main() {
+    assert(2 + 2 == 4);
     if (std::strlen("orbita") != 6 || std::strcmp("a", "b") >= 0) return 1;
     char *copy = static_cast<char *>(std::malloc(8));
     if (copy == nullptr) return 2;

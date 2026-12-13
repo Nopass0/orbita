@@ -10,6 +10,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +29,10 @@ static int posix_delayed_write(void *context) {
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
  * guest. Returns zero or a group number. */
 static int posix_fs_probe(void) {
+#ifndef NDEBUG
+    volatile int assert_guard = 1;
+    assert(assert_guard == 1);
+#endif
     static const char target[] = "/home/posix-target.bin";
     static const char symlink_path[] = "/home/posix-link";
     static const char payload[] = "abcdef";

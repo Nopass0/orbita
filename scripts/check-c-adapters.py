@@ -28,15 +28,20 @@ cases = [
      "wmemmove wmemset wcsnlen wcpcpy wcpncpy"),
     ("inttypes", ["stdio_format", "scanf", "errno", "ctype", "string", "math_long_double"],
      "snprintf vsnprintf sscanf vsscanf strnlen fgetc ungetc stdin sqrtl fabsl frexpl"),
+    ("assert", ["assert"], "abort"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
     for name, units, symbols in cases:
         exe = Path(tmp) / (name + ".exe")
         flags = [f"-D{s}=orb_test_{s.removeprefix('orb_std_')}" for s in symbols.split()]
+        if "assert" not in units:
+            units = ["assert", *units]
+        extra = [] if name == "assert" else [root / "tests/ports/assert-platform-stub.c"]
         subprocess.run([cc, "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra",
                         "-Werror", "-I", sdk / "include", "-I", sdk, *flags,
                         *(sdk / (unit + ".c") for unit in units),
+                        *extra,
                         root / f"tests/ports/{name}-host.c", "-o", exe], check=True)
         subprocess.run([exe], check=True, timeout=20)
         print(name, "passed")

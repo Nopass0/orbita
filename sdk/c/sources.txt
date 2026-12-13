@@ -47,3 +47,4 @@ open.c
 poll.c
 select.c
 dirent.c
+assert.c

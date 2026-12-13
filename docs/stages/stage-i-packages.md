@@ -1603,3 +1603,24 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: `<cmath>` с перегрузками float/long double, `<cassert>`,
   `std::getc`/`std::putc` (в C-заголовке пока только fgetc/fputc).
 
+
+## 2026-12-14 — C assert и <cassert>
+
+- `sdk/c/include/assert.h`: `assert` через `orb_assert_fail`; с
+ `NDEBUG` выражение не вычисляется. `sdk/c/assert.c` формирует
+ сообщение без stdio (255 байт) и пишет его через `orb_stderr_write`,
+ затем `abort`; добавлен в `sdk/c/sources.txt`.
+- C++ обёртка `<cassert>` использует тот же заголовок.
+- Host: `tests/ports/assert-host.c` перехватывает `orb_stderr_write` и
+ `abort`, проверяет успешный и провальный пути; добавлен в
+ `check-c-adapters.py` (теперь 10 групп). Остальные host-тесты
+ линкуют `assert.c` с weak-заглушкой stderr.
+- Гостевая C/C++-проба выполняет `assert(guard == 1)` в начале,
+ проверяя линковку и успешный путь.
+- ✅ Host: `check-c-adapters.py` — 10 групп, 0; `check-cxx-stl.sh` — 0;
+ `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`; маркер `cpp-sdk C headers: ...`.
+- 🔄 Остаётся: проверка провального assert в госте (сейчас только host),
+ `<cassert>` без прочих C++ обёрток не тестируется отдельно.
+

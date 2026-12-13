@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cctype>
 #include <cfloat>
 #include <chrono>
@@ -851,6 +852,10 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (std::snprintf(header_text, sizeof header_text, "%d", 42) != 2
         || std::strcmp(header_text, "42") != 0) return 56;
     if (CHAR_BIT != 8 || FLT_RADIX != 2) return 56;
+#ifndef NDEBUG
+    volatile int assert_guard = 1;
+    assert(assert_guard == 1);
+#endif
     std::cout << "cpp-sdk C headers: cstring, cctype, cstdio, cstdlib, climits\n";
     return 0;
 }

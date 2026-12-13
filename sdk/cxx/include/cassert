@@ -1,0 +1,6 @@
+#ifndef ORBITA_CXX_CASSERT
+#define ORBITA_CXX_CASSERT
+
+#include <assert.h>
+
+#endif
