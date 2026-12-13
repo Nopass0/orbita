@@ -1094,6 +1094,17 @@ static int posix_fs_probe(void) {
         || effective_uid != 0
         || getresgid(&real_gid, &effective_gid, &saved_gid) != 0
         || effective_gid != 0) return 164;
+
+    {
+        struct tm parsed;
+        memset(&parsed, 0, sizeof parsed);
+        if (strptime("2024-02-29 23:59:58", "%Y-%m-%d %H:%M:%S",
+                     &parsed) == NULL) return 174;
+        if (parsed.tm_year != 124 || parsed.tm_mon != 1 || parsed.tm_mday != 29
+            || parsed.tm_hour != 23 || parsed.tm_min != 59
+            || parsed.tm_sec != 58 || parsed.tm_yday != 59
+            || parsed.tm_wday != 4) return 174;
+    }
     return 0;
 }
 #endif

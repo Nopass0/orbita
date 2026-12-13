@@ -53,3 +53,4 @@ fnmatch.c
 sysconf.c
 time_posix.c
 realpath.c
+strptime.c

@@ -34,6 +34,7 @@ cases = [
     ("sysconf", ["sysconf", "errno"], ""),
     ("realpath", ["realpath", "string", "errno"],
      "getcwd orb_std_stat orb_std_readlink strnlen"),
+    ("strptime", ["strptime", "ctype"], ""),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
