@@ -29,6 +29,7 @@ cases = [
     ("inttypes", ["stdio_format", "scanf", "errno", "ctype", "string", "math_long_double"],
      "snprintf vsnprintf sscanf vsscanf strnlen fgetc ungetc stdin sqrtl fabsl frexpl"),
     ("assert", ["assert"], "abort"),
+    ("getopt", ["getopt", "string"], "strnlen"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

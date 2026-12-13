@@ -903,6 +903,34 @@ static int posix_fs_probe(void) {
     if (snprintf(numeric, sizeof numeric, "%" PRIu8, (unsigned)200) != 3
         || strcmp(numeric, "200") != 0) return 169;
 
+    {
+        char program[] = "probe";
+        char grouped[] = "-ab";
+        char with_arg[] = "-c";
+        char argument[] = "value";
+        char operand[] = "operand";
+        char *getopt_argv[] = {program, grouped, with_arg, argument, operand, 0};
+        optind = 1;
+        opterr = 0;
+        optarg = 0;
+        if (getopt(5, getopt_argv, "abc:") != 'a') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'b') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'c') return 170;
+        if (optarg == NULL || strcmp(optarg, "value") != 0) return 170;
+        if (getopt(5, getopt_argv, "abc:") != -1) return 170;
+        static const struct option long_options[] = {
+            {"output", required_argument, 0, 'o'},
+            {0, 0, 0, 0},
+        };
+        char long_program[] = "probe";
+        char long_argument[] = "--output=file";
+        char *long_argv[] = {long_program, long_argument, 0};
+        optind = 1;
+        optarg = 0;
+        if (getopt_long(2, long_argv, "", long_options, 0) != 'o') return 170;
+        if (optarg == NULL || strcmp(optarg, "file") != 0) return 170;
+    }
+
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (descriptor <= 0 || close(descriptor) != 0) return 153;

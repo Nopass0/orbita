@@ -1624,3 +1624,23 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: проверка провального assert в госте (сейчас только host),
  `<cassert>` без прочих C++ обёрток не тестируется отдельно.
 
+
+## 2026-12-14 — getopt/getopt_long
+
+- `sdk/c/getopt.c`: POSIX `getopt` и GNU `getopt_long` с общими
+ `optarg`/`optind`/`opterr`/`optopt`; короткие группы, `:` и
+ `::`, `--`, остановка на первой не-опции, длинные `--name`/
+ `--name=value` и однозначные префиксы.
+- Сообщения пишутся через `orb_stderr_write`; stdio не нужен.
+- Host: `tests/ports/getopt-host.c` проверяет короткие группы,
+ присоединённый/отсутствующий аргумент, необязательный `::`, длинные
+ опции, префиксы, `--` и ошибки; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба прогоняет `-ab -c value` и `--output=file`,
+ код отказа 170.
+- ✅ Host: `check-c-adapters.py` — 11 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: перестановка аргументов GNU, `getopt_long_only`,
+ локализованные сообщения.
+
