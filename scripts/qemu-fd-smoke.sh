@@ -59,6 +59,10 @@ assert not any(fault in log for fault in ("PANIC:", "Orbita OS panic", "Exceptio
 # The same packages are briefly exercised before entering ring 3. Only
 # accept the feature messages between the real ring-3 start and exit.
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
+for lang, package, status in (("c", "c-hello", 23), ("cpp", "cpp-hello", 27)):
+    marker = f"[app] {lang}-sdk assert: repeated inclusion and NDEBUG"
+    assert guest.count(marker) == 1, (marker, guest)
+    assert guest.index(marker) < guest.index(f"autorun3 {package} exit={status} ring3")
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: restartable ASCII conversion",

@@ -1566,3 +1566,159 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Остаётся: `search`/`ndots`, AAAA через резолвер, ротация и
   таймауты серверов, IPv6 nameserver.
 
+
+## 2026-12-14 — inttypes PRI/SCN macros
+
+- `sdk/c/include/inttypes.h` определяет полный набор `PRI*`/`SCN*`:
+ 8/16/32/64, LEAST, FAST, MAX, PTR; модификатор выбирается по
+ `__SIZEOF_INT__`/`__SIZEOF_LONG__`/`__SIZEOF_POINTER__`, а не
+ фиксированным `ll`.
+- Host-тест `tests/ports/inttypes-host.c` проверяет printf/scanf round-trip
+ для INT64_MIN/MAX, %x 64-бит, INT8/INT16, INT32/UINT32, intmax_t и
+ uintptr_t; добавлен в `check-c-adapters.py`.
+- Гостевая проба C/C++ пишет и разбирает `PRIx64`/`SCNx64`, проверяет
+ `SCNd32` и `PRIu8`, код отказа 169.
+- ✅ Host: `check-c-adapters.py` — 9 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: `int_fast8_t`/`int_fast16_t` для не-clang целей,
+ локализованные форматы не затрагиваются.
+
+
+## 2026-12-14 — C++ обёртки C-заголовков
+
+- Добавлены `<cstring>`, `<cctype>`, `<cwctype>`, `<cwchar>`,`n  `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cinttypes>`, `<climits>`,
+  `<cfloat>`, `<cstdarg>`, `<cerrno>`: using-объявления в 
+amespace std`n  поверх существующих C-заголовков SDK.
+- Host: `tests/ports/cxx-c-headers-host.cc` включает все обёртки и
+  проверяет `std::strlen`/`strcmp`/`malloc`/`isalpha`/`strtol`/
+  `abs`/`wcslen`/`iswalpha`/`div`; добавлен в check-cxx-stl.sh.
+- Гостевая C++-проба использует `std::strlen`, `std::isalpha`,
+  `std::malloc/free`, `std::snprintf`, `CHAR_BIT` и `FLT_RADIX`,
+  маркер `cpp-sdk C headers: ...`, код отказа 56.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `cpp-sdk C headers: ...`,
+  `c++-hello`/`cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<cmath>` с перегрузками float/long double, `<cassert>`,
+  `std::getc`/`std::putc` (в C-заголовке пока только fgetc/fputc).
+
+
+## 2026-12-14 — C assert и <cassert>
+
+- `sdk/c/include/assert.h`: `assert` через `orb_assert_fail`; с
+ `NDEBUG` выражение не вычисляется. `sdk/c/assert.c` формирует
+ сообщение без stdio (255 байт) и пишет его через `orb_stderr_write`,
+ затем `abort`; добавлен в `sdk/c/sources.txt`.
+- C++ обёртка `<cassert>` использует тот же заголовок.
+- Host: `tests/ports/assert-host.c` перехватывает `orb_stderr_write` и
+ `abort`, проверяет успешный и провальный пути; добавлен в
+ `check-c-adapters.py` (теперь 10 групп). Остальные host-тесты
+ линкуют `assert.c` с weak-заглушкой stderr.
+- Гостевая C/C++-проба выполняет `assert(guard == 1)` в начале,
+ проверяя линковку и успешный путь.
+- ✅ Host: `check-c-adapters.py` — 10 групп, 0; `check-cxx-stl.sh` — 0;
+ `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`; маркер `cpp-sdk C headers: ...`.
+- 🔄 Остаётся: проверка провального assert в госте (сейчас только host),
+ `<cassert>` без прочих C++ обёрток не тестируется отдельно.
+
+
+## 2026-12-14 — getopt/getopt_long
+
+- `sdk/c/getopt.c`: POSIX `getopt` и GNU `getopt_long` с общими
+ `optarg`/`optind`/`opterr`/`optopt`; короткие группы, `:` и
+ `::`, `--`, остановка на первой не-опции, длинные `--name`/
+ `--name=value` и однозначные префиксы.
+- Сообщения пишутся через `orb_stderr_write`; stdio не нужен.
+- Host: `tests/ports/getopt-host.c` проверяет короткие группы,
+ присоединённый/отсутствующий аргумент, необязательный `::`, длинные
+ опции, префиксы, `--` и ошибки; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба прогоняет `-ab -c value` и `--output=file`,
+ код отказа 170.
+- ✅ Host: `check-c-adapters.py` — 11 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: перестановка аргументов GNU, `getopt_long_only`,
+ локализованные сообщения.
+
+
+## 2026-12-14 — fnmatch
+
+- `sdk/c/fnmatch.c`: `*`, `?`, скобочные выражения с диапазонами и
+ `!`/`^`, POSIX-классы, экранирование, `FNM_PATHNAME`,
+ `FNM_NOESCAPE`, `FNM_PERIOD`, `FNM_LEADING_DIR`, `FNM_CASEFOLD`.
+ Коллационные символы и equivalence classes сравниваются как литералы.
+- Host: `tests/ports/fnmatch-host.c` — литералы, звёзды, диапазоны,
+ классы, экранирование, слэши, ведущая точка, leading dir и casefold;
+ case в `check-c-adapters.py`.
+- Гостевая C/C++-проба проверяет pathname-звёзды, `FNM_PERIOD`,
+ POSIX-класс и негативный диапазон, код отказа 171.
+- ✅ Host: `check-c-adapters.py` — 12 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `[.x.]`/`[=x=]`, Unicode/локаль, защита от
+ катастрофического бэктрекинга на больших шаблонах.
+
+
+## 2026-12-14 — sysconf, pathconf и gettimeofday
+
+- `sdk/c/sysconf.c`: `sysconf` (страница 4096, 16 потоков, тик 1000,
+ 32768 аргументов, CPU count из ABI, POSIX 200809L), `getpagesize`,
+ `pathconf`/`fpathconf` с фиксированными пределами.
+- `sdk/c/time_posix.c`: `gettimeofday` через clock_gettime(CLOCK_REALTIME),
+ `tv_usec=0` из-за секундного RTC; `struct timezone` принимается и
+ игнорируется.
+- Host: `tests/ports/sysconf-host.c` проверяет значения и `EINVAL`;
+ case в `check-c-adapters.py` (13 групп).
+- Гостевая C/C++-проба: `sysconf(_SC_PAGESIZE)`, CPU count,
+ `getpagesize`, `pathconf` и успешный `gettimeofday`, код 172.
+- ✅ Host: `check-c-adapters.py` — 13 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `clock()`/`CLOCKS_PER_SEC`, `times()`,
+ `sysconf(_SC_PHYS_PAGES)` без ABI памяти.
+
+
+## 2026-12-14 — realpath
+
+- `sdk/c/realpath.c`: нормализация `.`/`..`/повторных слэшей,
+ раскрытие symlink через `orb_std_readlink` (лимит 40), проверка каждого
+ компонента через `orb_std_stat`, буфер 4096 или `malloc`.
+- Ошибки: `EINVAL`/`ENOENT`/`ELOOP`/`ENAMETOOLONG`/`ENOTDIR`/
+ `ENOMEM`; завершающий слэш требует каталог.
+- Host: `tests/ports/realpath-host.c` с мок-деревом (относительные и
+ абсолютные ссылки, `..`, цикл, висячая ссылка, каталог) — case в
+ `check-c-adapters.py`.
+- Гостевая C/C++-проба: файл + ссылка, `realpath` через `..`,
+ heap-вариант и `ENOENT` на отсутствующий путь, код 173.
+- ✅ Host: `check-c-adapters.py` — 14 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `PATH_MAX` не превышается; проверка прав на
+ промежуточные каталоги выполняется ABI-вызовами, отдельной проверки нет.
+
+
+## 2026-12-14 — strptime
+
+- `sdk/c/strptime.c`: разбор C-локали для `%% %a %A %b %B %c %C %d
+ `%D %e %F %h %H %I %j %m %M %n %p %r %R %S %t %T %u %U %W %w
+ `%x %X %y %Y %z %Z`; сокращения месяцев/дней, 12-часовой формат,
+ POSIX-правило `%y`, пересчёт `tm_yday`/`tm_wday`.
+- Host: `tests/ports/strptime-host.c` — ISO, `%c`, `%D`, `%r`,
+ `%z`, `%Z`, сокращения, частичный разбор и ошибки; case в
+ `check-c-adapters.py` (15 групп).
+- Гостевая C/C++-проба разбирает `2024-02-29 23:59:58` и проверяет
+ поля, `tm_yday`/`tm_wday`, код 174.
+- ✅ Host: `check-c-adapters.py` — 15 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `%U`/`%W` не восстанавливают дату, `%Z` не
+ сохраняет зону, локализованные имена не поддерживаются.
+

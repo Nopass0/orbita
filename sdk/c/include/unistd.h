@@ -88,6 +88,68 @@ _Noreturn void _exit(int status);
  * A zero request returns immediately. Does not set errno. */
 unsigned sleep(unsigned seconds);
 
+/* POSIX option scanning. The scanner stops at the first non-option unless
+ * optstring starts with '-' (return 1 and put the non-option in optarg).
+ * A leading ':' suppresses the "invalid option" message and makes a missing
+ * argument return ':' instead of '?'. An option followed by "::" takes an
+ * optional argument only when it is attached to the same argv element.
+ * getopt_long additionally accepts --name, --name=value and unique prefixes;
+ * long-only mode is not implemented and reports end of options. */
+extern char *optarg;
+extern int optind;
+extern int opterr;
+extern int optopt;
+int getopt(int argc, char *const argv[], const char *optstring);
+
+#define no_argument 0
+#define required_argument 1
+#define optional_argument 2
+
+struct option {
+    const char *name;
+    int has_arg;
+    int *flag;
+    int val;
+};
+
+int getopt_long(int argc, char *const argv[], const char *optstring,
+                const struct option *long_options, int *long_option_index);
+int getopt_long_only(int argc, char *const argv[], const char *optstring,
+                     const struct option *long_options, int *long_option_index);
+
+/* Configuration queries. Values describe this SDK/ABI, not Linux: a 4096
+ * page, 16 open stdio streams/descriptors, 32768-byte argument sections and
+ * a millisecond clock tick. Unknown names return -1 with EINVAL. */
+#define _SC_ARG_MAX 0
+#define _SC_CHILD_MAX 1
+#define _SC_CLK_TCK 2
+#define _SC_NGROUPS_MAX 3
+#define _SC_OPEN_MAX 4
+#define _SC_STREAM_MAX 5
+#define _SC_TZNAME_MAX 6
+#define _SC_JOB_CONTROL 7
+#define _SC_SAVED_IDS 8
+#define _SC_VERSION 29
+#define _SC_PAGESIZE 30
+#define _SC_PAGE_SIZE _SC_PAGESIZE
+#define _SC_NPROCESSORS_ONLN 84
+#define _SC_PHYS_PAGES 85
+#define _SC_AVPHYS_PAGES 86
+long sysconf(int name);
+int getpagesize(void);
+
+#define _PC_LINK_MAX 0
+#define _PC_MAX_CANON 1
+#define _PC_MAX_INPUT 2
+#define _PC_NAME_MAX 3
+#define _PC_PATH_MAX 4
+#define _PC_PIPE_BUF 5
+#define _PC_CHOWN_RESTRICTED 6
+#define _PC_NO_TRUNC 7
+#define _PC_VDISABLE 8
+long pathconf(const char *path, int name);
+long fpathconf(int descriptor, int name);
+
 #ifdef __cplusplus
 }
 #endif

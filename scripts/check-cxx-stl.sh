@@ -19,3 +19,9 @@ fi
   "$root/sdk/cxx/src/new.cc" "$root/tests/ports/cxx-stl-host.cc" \
   "$out/math_long_double.o" -o "$out/check"
 "$out/check"
+
+# The C++ wrappers around the C headers must compile and expose std:: names.
+"$cxx" "${flags[@]}" -fvisibility=hidden -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/cxx/include" -I "$root/sdk/c/include" \
+  "$root/tests/ports/cxx-c-headers-host.cc" -o "$out/headers"
+"$out/headers"

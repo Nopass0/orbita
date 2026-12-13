@@ -47,3 +47,10 @@ open.c
 poll.c
 select.c
 dirent.c
+assert.c
+getopt.c
+fnmatch.c
+sysconf.c
+time_posix.c
+realpath.c
+strptime.c

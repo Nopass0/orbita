@@ -37,6 +37,7 @@ extern "C" {
 #define EBUSY 16
 #define ENOTEMPTY 39
 #define ENAMETOOLONG 36
+#define ELOOP 40
 #define ESPIPE 29
 #define EDOM 33
 #define ERANGE 34

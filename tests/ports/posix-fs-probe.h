@@ -5,12 +5,17 @@
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <assert.h>
+#include <fnmatch.h>
+#include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -27,6 +32,10 @@ static int posix_delayed_write(void *context) {
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
  * guest. Returns zero or a group number. */
 static int posix_fs_probe(void) {
+#ifndef NDEBUG
+    volatile int assert_guard = 1;
+    assert(assert_guard == 1);
+#endif
     static const char target[] = "/home/posix-target.bin";
     static const char symlink_path[] = "/home/posix-link";
     static const char payload[] = "abcdef";
@@ -884,6 +893,80 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 152;
     unlink("/home/cap-file");
 
+    char numeric[64];
+    const uint64_t numeric_value = UINT64_C(0xfedcba9876543210);
+    if (snprintf(numeric, sizeof numeric, "%" PRIx64, numeric_value) != 16
+        || strcmp(numeric, "fedcba9876543210") != 0) return 169;
+    uint64_t numeric_parsed = 0;
+    if (sscanf(numeric, "%" SCNx64, &numeric_parsed) != 1
+        || numeric_parsed != numeric_value) return 169;
+    int32_t signed_value = 0;
+    if (sscanf("-2147483648", "%" SCNd32, &signed_value) != 1
+        || signed_value != INT32_MIN) return 169;
+    if (snprintf(numeric, sizeof numeric, "%" PRIu8, (unsigned)200) != 3
+        || strcmp(numeric, "200") != 0) return 169;
+
+    {
+        char program[] = "probe";
+        char grouped[] = "-ab";
+        char with_arg[] = "-c";
+        char argument[] = "value";
+        char operand[] = "operand";
+        char *getopt_argv[] = {program, grouped, with_arg, argument, operand, 0};
+        optind = 1;
+        opterr = 0;
+        optarg = 0;
+        if (getopt(5, getopt_argv, "abc:") != 'a') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'b') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'c') return 170;
+        if (optarg == NULL || strcmp(optarg, "value") != 0) return 170;
+        if (getopt(5, getopt_argv, "abc:") != -1) return 170;
+        static const struct option long_options[] = {
+            {"output", required_argument, 0, 'o'},
+            {0, 0, 0, 0},
+        };
+        char long_program[] = "probe";
+        char long_argument[] = "--output=file";
+        char *long_argv[] = {long_program, long_argument, 0};
+        optind = 1;
+        optarg = 0;
+        if (getopt_long(2, long_argv, "", long_options, 0) != 'o') return 170;
+        if (optarg == NULL || strcmp(optarg, "file") != 0) return 170;
+    }
+
+    if (fnmatch("src/*.c", "src/main.c", FNM_PATHNAME) != 0) return 171;
+    if (fnmatch("src/*.c", "src/sub/main.c", FNM_PATHNAME) != FNM_NOMATCH) return 171;
+    if (fnmatch("*", ".hidden", FNM_PERIOD) != FNM_NOMATCH) return 171;
+    if (fnmatch("[[:digit:]]", "5", 0) != 0) return 171;
+    if (fnmatch("[!a-c]x", "dx", 0) != 0) return 171;
+
+    if (sysconf(_SC_PAGESIZE) != 4096) return 172;
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 1) return 172;
+    if (getpagesize() != 4096 || pathconf("/", _PC_PATH_MAX) != 4096) return 172;
+    {
+        struct timeval wall;
+        if (gettimeofday(&wall, NULL) != 0 || wall.tv_sec <= 0) return 172;
+    }
+
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
+    descriptor = open("/home/realpath-file", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 173;
+    if (symlink("realpath-file", "/home/realpath-link") != 0) return 173;
+    {
+        char resolved[4096];
+        if (realpath("/home/./../home/realpath-link", resolved) == NULL) return 173;
+        if (strcmp(resolved, "/home/realpath-file") != 0) return 173;
+        char *heap = realpath("/home/realpath-link", NULL);
+        if (heap == NULL || strcmp(heap, "/home/realpath-file") != 0) return 173;
+        free(heap);
+        errno = 0;
+        if (realpath("/home/realpath-missing", resolved) != NULL
+            || errno != ENOENT) return 173;
+    }
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
+
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (descriptor <= 0 || close(descriptor) != 0) return 153;
@@ -1011,6 +1094,17 @@ static int posix_fs_probe(void) {
         || effective_uid != 0
         || getresgid(&real_gid, &effective_gid, &saved_gid) != 0
         || effective_gid != 0) return 164;
+
+    {
+        struct tm parsed;
+        memset(&parsed, 0, sizeof parsed);
+        if (strptime("2024-02-29 23:59:58", "%Y-%m-%d %H:%M:%S",
+                     &parsed) == NULL) return 174;
+        if (parsed.tm_year != 124 || parsed.tm_mon != 1 || parsed.tm_mday != 29
+            || parsed.tm_hour != 23 || parsed.tm_min != 59
+            || parsed.tm_sec != 58 || parsed.tm_yday != 59
+            || parsed.tm_wday != 4) return 174;
+    }
     return 0;
 }
 #endif

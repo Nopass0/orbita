@@ -3,7 +3,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <cctype>
+#include <cfloat>
 #include <chrono>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <math.h>
 #include <string.h>
 #include <complex>
@@ -833,6 +840,23 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (linear_total / 3000.0 < 0.9 || linear_total / 3000.0 > 1.1)
         return 55;
     std::cout << "cpp-sdk random piecewise: constant and linear\n";
+
+    if (std::strlen("orbita") != 6 || !std::isalpha('A')) return 56;
+    char *header_copy = static_cast<char *>(std::malloc(6));
+    if (header_copy == nullptr) return 56;
+    std::strcpy(header_copy, "cxx");
+    const bool header_copy_ok = std::strlen(header_copy) == 3;
+    std::free(header_copy);
+    if (!header_copy_ok) return 56;
+    char header_text[16];
+    if (std::snprintf(header_text, sizeof header_text, "%d", 42) != 2
+        || std::strcmp(header_text, "42") != 0) return 56;
+    if (CHAR_BIT != 8 || FLT_RADIX != 2) return 56;
+#ifndef NDEBUG
+    volatile int assert_guard = 1;
+    assert(assert_guard == 1);
+#endif
+    std::cout << "cpp-sdk C headers: cstring, cctype, cstdio, cstdlib, climits\n";
     return 0;
 }
 
