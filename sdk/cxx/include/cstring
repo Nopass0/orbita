@@ -1,0 +1,48 @@
+#ifndef ORBITA_CXX_CSTRING
+#define ORBITA_CXX_CSTRING
+
+#include <cstddef>
+#include <string.h>
+
+namespace std {
+using ::memccpy;
+using ::memchr;
+using ::memcmp;
+using ::memcpy;
+using ::memmem;
+using ::memmove;
+using ::memrchr;
+using ::memset;
+using ::memset_explicit;
+using ::size_t;
+using ::stpcpy;
+using ::stpncpy;
+using ::strcasestr;
+using ::strcat;
+using ::strchr;
+using ::strchrnul;
+using ::strcmp;
+using ::strcoll;
+using ::strcpy;
+using ::strcspn;
+using ::strdup;
+using ::strerror;
+using ::strlcat;
+using ::strlcpy;
+using ::strlen;
+using ::strncat;
+using ::strncmp;
+using ::strncpy;
+using ::strndup;
+using ::strnlen;
+using ::strpbrk;
+using ::strrchr;
+using ::strsep;
+using ::strspn;
+using ::strstr;
+using ::strtok;
+using ::strtok_r;
+using ::strxfrm;
+} // namespace std
+
+#endif

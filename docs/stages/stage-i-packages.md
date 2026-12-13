@@ -1585,3 +1585,21 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Остаётся: `int_fast8_t`/`int_fast16_t` для не-clang целей,
  локализованные форматы не затрагиваются.
 
+
+## 2026-12-14 — C++ обёртки C-заголовков
+
+- Добавлены `<cstring>`, `<cctype>`, `<cwctype>`, `<cwchar>`,`n  `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cinttypes>`, `<climits>`,
+  `<cfloat>`, `<cstdarg>`, `<cerrno>`: using-объявления в 
+amespace std`n  поверх существующих C-заголовков SDK.
+- Host: `tests/ports/cxx-c-headers-host.cc` включает все обёртки и
+  проверяет `std::strlen`/`strcmp`/`malloc`/`isalpha`/`strtol`/
+  `abs`/`wcslen`/`iswalpha`/`div`; добавлен в check-cxx-stl.sh.
+- Гостевая C++-проба использует `std::strlen`, `std::isalpha`,
+  `std::malloc/free`, `std::snprintf`, `CHAR_BIT` и `FLT_RADIX`,
+  маркер `cpp-sdk C headers: ...`, код отказа 56.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `cpp-sdk C headers: ...`,
+  `c++-hello`/`cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<cmath>` с перегрузками float/long double, `<cassert>`,
+  `std::getc`/`std::putc` (в C-заголовке пока только fgetc/fputc).
+
