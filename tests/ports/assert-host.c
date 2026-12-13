@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "assert-mode-probe.h"
+
 static int report_count;
 static size_t reported_bytes;
 
@@ -21,6 +23,7 @@ _Noreturn void orb_test_abort(void) {
 int main(void) {
     /* A passing assertion must not report or abort. */
     assert(2 + 2 == 4);
+    if (!assert_mode_probe()) return 9;
     if (report_count != 0) return 1;
     orb_assert_fail("value == 42", "assert-host.c", 7);
     return 2;

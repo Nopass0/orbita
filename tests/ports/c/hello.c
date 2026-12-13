@@ -36,6 +36,7 @@
 #include "../math-probe.h"
 #include "../math-extra-probe.h"
 #include "../posix-fs-probe.h"
+#include "../assert-mode-probe.h"
 #include "../fenv-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
@@ -232,6 +233,9 @@ int orb_app_main(void) {
     static const char math_extra_ok[] = "c-sdk math: decomposition, gamma, error function and fused operations";
     if (math_extra_probe() != 0
         || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char assert_mode_ok[] = "c-sdk assert: repeated inclusion and NDEBUG";
+    if (!assert_mode_probe()
+        || orb_stdout_ascii(assert_mode_ok, sizeof assert_mode_ok - 1) != 0) return 232;
     static const char posix_fs_ok[] = "c-sdk posix: symlink, readlink, truncate, fsync and at paths";
     const int posix_fs_status = posix_fs_probe();
     if (posix_fs_status != 0) return 160 + posix_fs_status;

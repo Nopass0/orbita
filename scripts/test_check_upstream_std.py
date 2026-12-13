@@ -32,7 +32,7 @@ class SerialOracle(unittest.TestCase):
         for new in (
             "env overrides and process cwd", "relative canonicalize", "from PROCESS_START",
             "TcpListener bind", "UdpSocket bind", "socket timeouts, nonblocking and peek",
-            "numeric host lookup", "DNS name resolution", "DNS via lookup_host",
+            "numeric host lookup", "DNS name resolution", "resolv.conf nameserver and lookup_host passed",
             "PROCESS_SPAWN child", "SHA-256",
         ):
             self.assertEqual(sum(new in marker for marker in self.ordered), 1, new)
@@ -44,6 +44,14 @@ class SerialOracle(unittest.TestCase):
                 VERIFY(self.line_log(self.complete[:i] + self.complete[i + 1:]))
             with self.subTest(marker=marker, case="duplicated"), self.assertRaises(ValueError):
                 VERIFY(self.line_log(self.complete + [marker]))
+
+    def test_old_dns_text_does_not_replace_the_configured_resolver_probe(self):
+        configured = "upstream std: resolv.conf nameserver and lookup_host passed"
+        old = "upstream std: DNS via lookup_host"
+        self.assertIn(configured, self.complete)
+        before = [old if line == configured else line for line in self.complete]
+        with self.assertRaises(ValueError):
+            VERIFY(self.line_log(before))
 
     def test_reordered_core_sections_are_rejected(self):
         for i in range(len(self.ordered) - 1):

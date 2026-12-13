@@ -17,13 +17,33 @@ truncate -s 16M "$out/disk.img"
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
-# The mixed fixture now waits on socket timers across an idle loopback
-# connection. Provide the emulated e1000 needed by the BSP wait path.
-# Restrict slirp to the guest-side virtual network; no host forwarding.
-network=(-net none)
-if [[ "${ORBITA_FD_WITH_RUST:-0}" == 1 ]]; then
-    network=(-netdev user,id=fixture_net,restrict=on -device e1000,netdev=fixture_net)
+# A standalone local test Ethernet peer supplies only the known fixture
+# resolver. No SLIRP, forwarding, TAP, host DNS or external routes are needed.
+here=$(cd "$(dirname "$0")" && pwd)
+pid=
+python3 -B "$here/orbita-fd-peer.py" "$out/peer.port" >"$out/peer.log" 2>&1 &
+peer_pid=$!
+cleanup() {
+    for child in "$pid" "$peer_pid"; do
+        [[ -n "$child" ]] || continue
+        kill "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    done
+}
+trap cleanup EXIT
+for _ in {1..60}; do
+    [[ -s "$out/peer.port" ]] && break
+    kill -0 "$peer_pid" 2>/dev/null || break
+    sleep .05
+done
+if [[ ! -s "$out/peer.port" ]]; then
+    cat "$out/peer.log" >&2
+    echo "The isolated FD fixture peer did not start" >&2
+    exit 1
 fi
+peer_port=$(<"$out/peer.port")
+[[ "$peer_port" =~ ^[0-9]{1,5}$ ]] && (( peer_port >= 1 && peer_port <= 65535 ))
+network=(-netdev "socket,id=fixture_net,connect=127.0.0.1:$peer_port" -device e1000,netdev=fixture_net)
 "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 \
   -drive "file=$out/disk.img,format=raw,if=none,id=orbitadisk" -device ich9-ahci,id=orbita_ahci \
   -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
@@ -32,7 +52,6 @@ fi
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$out/esp" \
   -display none -monitor none -serial "file:$out/serial.log" "${network[@]}" -no-reboot > "$out/qemu.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 terminal_marker='autorun3 cpp-hello exit='
 if [[ "${ORBITA_FD_WITH_RUST:-0}" == 1 ]]; then terminal_marker='gui first frame (software)'; fi
 for _ in {1..160}; do
@@ -59,6 +78,10 @@ assert not any(fault in log for fault in ("PANIC:", "Orbita OS panic", "Exceptio
 # The same packages are briefly exercised before entering ring 3. Only
 # accept the feature messages between the real ring-3 start and exit.
 guest = log.split("ring3: fault-kill ok=true", 1)[1]
+for lang, package, status in (("c", "c-hello", 23), ("cpp", "cpp-hello", 27)):
+    marker = f"[app] {lang}-sdk assert: repeated inclusion and NDEBUG"
+    assert guest.count(marker) == 1, (marker, guest)
+    assert guest.index(marker) < guest.index(f"autorun3 {package} exit={status} ring3")
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: restartable ASCII conversion",
@@ -189,4 +212,9 @@ if argv[2] == "1":
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
+if [[ "$(grep -cx 'FD_FIXTURE_DNS_ANSWER' "$out/peer.log")" != 2 ]]; then
+    cat "$out/peer.log" >&2
+    echo "Expected two separate C/C++ DNS transactions from the isolated guest" >&2
+    exit 1
+fi
 sha256sum -c "$out/sources.sha"
