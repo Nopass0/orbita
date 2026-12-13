@@ -2492,47 +2492,59 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             else {
                 return (-(AbiStatus::NotFound as i64)) as u64;
             };
-            // a3/a4 optionally override the gateway resolver for tests.
-            let server = if req.a3 != 0 {
-                orbita_net::Ipv4Address::new([
-                    (req.a3 >> 24) as u8,
-                    (req.a3 >> 16) as u8,
-                    (req.a3 >> 8) as u8,
-                    req.a3 as u8,
-                ])
-            } else {
+            // a3/a4 optionally override the resolver list for tests.
+            let mut servers = Vec::new();
+            if req.a3 != 0 {
+                servers.push((
+                    orbita_net::Ipv4Address::new([
+                        (req.a3 >> 24) as u8,
+                        (req.a3 >> 16) as u8,
+                        (req.a3 >> 8) as u8,
+                        req.a3 as u8,
+                    ]),
+                    if req.a4 != 0 { req.a4 as u16 } else { 53 },
+                ));
+            } else if let Some(fs) = abi_fs() {
+                if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
+                    if let Ok(text) = core::str::from_utf8(&text) {
+                        servers = orbita_net::resolver::parse_resolv_conf(text);
+                    }
+                }
+            }
+            if servers.is_empty() {
                 let Some(gateway) = interface.gateway else {
                     return (-(AbiStatus::NotFound as i64)) as u64;
                 };
-                gateway
-            };
-            let server_port = if req.a4 != 0 { req.a4 as u16 } else { 53 };
+                servers.push((gateway, 53));
+            }
             let local = interface.address;
-            let mut endpoint = None;
-            for port in 53000..53100u16 {
-                if let Some(id) = stack.udp_bind(local, port) {
-                    endpoint = Some(id);
-                    break;
-                }
-            }
-            let Some(endpoint) = endpoint else {
-                return (-(AbiStatus::IoError as i64)) as u64;
-            };
             static DNS_ID: AtomicU16 = AtomicU16::new(0x4200);
-            let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
-            if !stack.dns_send(endpoint, server, server_port, id, name) {
-                stack.udp_close(endpoint);
-                return (-(AbiStatus::IoError as i64)) as u64;
-            }
-            // The guest clock may be frozen, so bound the wait by polls.
-            for _ in 0..500_000 {
-                tcp_progress(stack);
-                if let Some(address) = stack.dns_take(endpoint, id) {
-                    stack.udp_close(endpoint);
-                    return u32::from_be_bytes(address.0) as u64;
+            for (server, server_port) in servers {
+                let mut endpoint = None;
+                for port in 53000..53100u16 {
+                    if let Some(id) = stack.udp_bind(local, port) {
+                        endpoint = Some(id);
+                        break;
+                    }
                 }
+                let Some(endpoint) = endpoint else {
+                    return (-(AbiStatus::IoError as i64)) as u64;
+                };
+                let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
+                if !stack.dns_send(endpoint, server, server_port, id, name) {
+                    stack.udp_close(endpoint);
+                    continue;
+                }
+                // The guest clock may be frozen, so bound the wait by polls.
+                for _ in 0..200_000 {
+                    tcp_progress(stack);
+                    if let Some(address) = stack.dns_take(endpoint, id) {
+                        stack.udp_close(endpoint);
+                        return u32::from_be_bytes(address.0) as u64;
+                    }
+                }
+                stack.udp_close(endpoint);
             }
-            stack.udp_close(endpoint);
             (-(AbiStatus::NotFound as i64)) as u64
         }
         op::SOCKET_PEEK => {

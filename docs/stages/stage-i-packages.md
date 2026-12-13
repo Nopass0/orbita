@@ -1546,3 +1546,23 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
 - 🔄 Остаётся: реальный NDP-обмен с соседом, полный resolver,
   IPv6 extension headers.
+
+## 2026-12-14 — Rust std resolver config
+
+- `orbita-net::resolver::parse_resolv_conf` разбирает `/etc/resolv.conf`:
+  строки `nameserver`, комментарии, дубликаты, необязательный `:port`;
+  невалидные и IPv6-адреса пропускаются.
+- `SOCKET_RESOLVE` без явного сервера читает конфиг через ABI FS и
+  перебирает серверы по порядку; при отсутствии файла остаётся шлюз:53.
+- Гостевая проба пишет `/etc/resolv.conf` через `std::fs`, читает его
+  обратно и проверяет `lookup_host` через конфиг после явного сервера.
+- DNS-фикстура `scripts/orbita-test-dns.py` теперь отвечает на несколько
+  одинаковых запросов (явный сервер и конфиг в одном прогоне).
+- ✅ Host: `cargo test -p orbita-net` — 105 ok; `cargo test --workspace` —
+  0 failed; `check-c-adapters.py` — 0; kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG: `upstream std: DNS name resolution passed`,
+  `upstream std: resolv.conf nameserver and lookup_host passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: `search`/`ndots`, AAAA через резолвер, ротация и
+  таймауты серверов, IPv6 nameserver.
+

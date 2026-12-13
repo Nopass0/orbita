@@ -208,10 +208,11 @@ pub(crate) fn verify() {
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };
     assert_eq!(resolved, 0x0a00_0202);
     println!("upstream std: DNS name resolution passed");
+    std::fs::create_dir_all("/etc").unwrap();
+    std::fs::write("/etc/resolv.conf", b"nameserver 10.0.2.2:5399\n").unwrap();
+    let config = std::fs::read_to_string("/etc/resolv.conf").unwrap();
+    assert!(config.contains("10.0.2.2"));
     let via_std = unsafe { orb_socket_resolve(b"orbita.test".as_ptr(), 11) };
-    if via_std >= 0 {
-        println!("upstream std: DNS via lookup_host passed");
-    } else {
-        println!("upstream std: DNS via lookup_host skipped (status {via_std})");
-    }
+    assert_eq!(via_std, 0x0a00_0202);
+    println!("upstream std: resolv.conf nameserver and lookup_host passed");
 }
