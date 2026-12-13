@@ -338,6 +338,158 @@ private:
     double probability_;
 };
 
+extern "C" uint64_t orb_std_millis(void);
+
+class random_device {
+public:
+    typedef unsigned int result_type;
+
+    random_device() : state_(seed()) {}
+    random_device(const char *) : state_(seed()) {}
+
+    static constexpr result_type min() { return 0; }
+    static constexpr result_type max() { return 0xffffffffu; }
+    double entropy() const { return 0.0; }
+
+    result_type operator()() {
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 17;
+        state_ ^= state_ << 5;
+        return state_;
+    }
+
+private:
+    static result_type seed() {
+        const uint64_t value = orb_std_millis();
+        return static_cast<result_type>(value ^ (value >> 32)
+                                        ^ 0x9e3779b9u);
+    }
+
+    result_type state_;
+};
+
+template <class RealType = double>
+class exponential_distribution {
+public:
+    typedef RealType result_type;
+
+    explicit exponential_distribution(RealType lambda = 1) : lambda_(lambda) {}
+    RealType lambda() const { return lambda_; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double unit = 0.0;
+        do {
+            unit = (static_cast<double>(generator())
+                    - static_cast<double>(generator.min())) / span;
+        } while (unit <= 0.0);
+        return static_cast<result_type>(
+            -::log(1.0 - unit) / static_cast<double>(lambda_));
+    }
+
+private:
+    RealType lambda_;
+};
+
+template <class IntType = int>
+class poisson_distribution {
+public:
+    typedef IntType result_type;
+
+    explicit poisson_distribution(double mean = 1.0) : mean_(mean) {}
+    double mean() const { return mean_; }
+    result_type min() const { return 0; }
+    result_type max() const { return static_cast<result_type>(2147483647); }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        const double limit = ::exp(-mean_);
+        double product = 1.0;
+        result_type count = 0;
+        do {
+            product *= (static_cast<double>(generator())
+                        - static_cast<double>(generator.min())) / span;
+            ++count;
+        } while (product > limit && count < 1000000);
+        return static_cast<result_type>(count - 1);
+    }
+
+private:
+    double mean_;
+};
+
+template <class RealType = double>
+class gamma_distribution {
+public:
+    typedef RealType result_type;
+
+    explicit gamma_distribution(RealType alpha = 1, RealType beta = 1)
+        : alpha_(alpha), beta_(beta) {}
+    RealType alpha() const { return alpha_; }
+    RealType beta() const { return beta_; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double alpha = static_cast<double>(alpha_);
+        if (alpha < 1.0) {
+            const double unit = uniform(generator);
+            const double value = sample(generator, alpha + 1.0);
+            return static_cast<result_type>(
+                value * ::pow(unit, 1.0 / alpha)
+                * static_cast<double>(beta_));
+        }
+        return static_cast<result_type>(
+            sample(generator, alpha) * static_cast<double>(beta_));
+    }
+
+private:
+    template <class Generator>
+    static double uniform(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double value = 0.0;
+        do {
+            value = (static_cast<double>(generator())
+                     - static_cast<double>(generator.min())) / span;
+        } while (value <= 0.0);
+        return value;
+    }
+
+    template <class Generator>
+    static double sample(Generator &generator, double alpha) {
+        const double d = alpha - 1.0 / 3.0;
+        const double c = 1.0 / ::sqrt(9.0 * d);
+        for (;;) {
+            double x = 0.0;
+            double v = 1.0;
+            do {
+                const double first = uniform(generator);
+                const double second = uniform(generator);
+                x = ::sqrt(-2.0 * ::log(first)) * ::cos(6.283185307179586476925286766559 * second);
+                v = 1.0 + c * x;
+            } while (v <= 0.0);
+            v = v * v * v;
+            const double unit = uniform(generator);
+            if (unit < 1.0 - 0.0331 * x * x * x * x) return d * v;
+            if (::log(unit) < 0.5 * x * x + d * (1.0 - v + ::log(v))) return d * v;
+        }
+    }
+
+    RealType alpha_;
+    RealType beta_;
+};
+
 } // namespace std
 
 #endif

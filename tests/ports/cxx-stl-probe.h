@@ -733,6 +733,41 @@ static int cxx_stl_probe(bool file_streams = true) {
         if (!always_true(normal_engine) || always_false(normal_engine))
             return 52;
     std::cout << "cpp-sdk random extended: mt19937, seed_seq and distributions\n";
+
+    std::random_device device;
+    if (device.min() != 0 || device.max() != 0xffffffffu) return 53;
+    unsigned previous = device();
+    int changes = 0;
+    for (int i = 0; i < 16; ++i) {
+        const unsigned value = device();
+        if (value != previous) ++changes;
+        previous = value;
+    }
+    if (changes < 8) return 53;
+
+    std::minstd_rand0 distribution_engine(2024);
+    std::exponential_distribution<double> exponential(2.0);
+    double exponential_total = 0.0;
+    for (int i = 0; i < 4000; ++i) exponential_total += exponential(distribution_engine);
+    if (exponential_total / 4000.0 < 0.4
+        || exponential_total / 4000.0 > 0.6) return 53;
+
+    std::poisson_distribution<int> poisson(3.0);
+    double poisson_total = 0.0;
+    for (int i = 0; i < 2000; ++i) {
+        const int value = poisson(distribution_engine);
+        if (value < 0) return 53;
+        poisson_total += value;
+    }
+    if (poisson_total / 2000.0 < 2.5 || poisson_total / 2000.0 > 3.5)
+        return 53;
+
+    std::gamma_distribution<double> gamma(2.0, 1.0);
+    double gamma_total = 0.0;
+    for (int i = 0; i < 3000; ++i) gamma_total += gamma(distribution_engine);
+    if (gamma_total / 3000.0 < 1.7 || gamma_total / 3000.0 > 2.3)
+        return 53;
+    std::cout << "cpp-sdk random distributions: exponential, poisson and gamma\n";
     return 0;
 }
 

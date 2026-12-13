@@ -1396,3 +1396,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: остальные distributions, `random_device`, execution
   policy, полный набор comparator-перегрузок.
+
+## 2026-12-13 — C++ exponential/poisson/gamma и random_device
+
+- `<random>`: `exponential_distribution`, `poisson_distribution`,
+  `gamma_distribution` (Marsaglia-Tsang, alpha<1 через boost),
+  `random_device` на xorshift, засеянном `orb_std_millis`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (средние exponential/poisson/gamma,
+  random_device min/max и изменение значений); `cargo test --workspace`
+  — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random distributions: exponential, poisson and gamma`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: остальные distributions, криптостойкий random_device,
+  execution policy, comparator-перегрузки.
