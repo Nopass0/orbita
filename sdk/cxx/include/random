@@ -490,6 +490,240 @@ private:
     RealType beta_;
 };
 
+template <class RealType = double>
+class lognormal_distribution {
+public:
+    typedef RealType result_type;
+    explicit lognormal_distribution(RealType mean = 0, RealType stddev = 1)
+        : mean_(mean), stddev_(stddev) {}
+    RealType m() const { return mean_; }
+    RealType s() const { return stddev_; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        normal_distribution<RealType> normal(mean_, stddev_);
+        return static_cast<result_type>(::exp(normal(generator)));
+    }
+
+private:
+    RealType mean_;
+    RealType stddev_;
+};
+
+template <class RealType = double>
+class weibull_distribution {
+public:
+    typedef RealType result_type;
+    explicit weibull_distribution(RealType shape = 1, RealType scale = 1)
+        : shape_(shape), scale_(scale) {}
+    RealType a() const { return shape_; }
+    RealType b() const { return scale_; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double unit = 0.0;
+        do {
+            unit = (static_cast<double>(generator())
+                    - static_cast<double>(generator.min())) / span;
+        } while (unit <= 0.0 || unit >= 1.0);
+        return static_cast<result_type>(
+            static_cast<double>(scale_)
+            * ::pow(-::log(unit), 1.0 / static_cast<double>(shape_)));
+    }
+
+private:
+    RealType shape_;
+    RealType scale_;
+};
+
+template <class RealType = double>
+class extreme_value_distribution {
+public:
+    typedef RealType result_type;
+    explicit extreme_value_distribution(RealType location = 0, RealType scale = 1)
+        : location_(location), scale_(scale) {}
+    RealType a() const { return location_; }
+    RealType b() const { return scale_; }
+    result_type min() const { return -HUGE_VAL; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double unit = 0.0;
+        do {
+            unit = (static_cast<double>(generator())
+                    - static_cast<double>(generator.min())) / span;
+        } while (unit <= 0.0 || unit >= 1.0);
+        return static_cast<result_type>(
+            static_cast<double>(location_)
+            - static_cast<double>(scale_) * ::log(-::log(unit)));
+    }
+
+private:
+    RealType location_;
+    RealType scale_;
+};
+
+template <class RealType = double>
+class cauchy_distribution {
+public:
+    typedef RealType result_type;
+    explicit cauchy_distribution(RealType location = 0, RealType scale = 1)
+        : location_(location), scale_(scale) {}
+    RealType a() const { return location_; }
+    RealType b() const { return scale_; }
+    result_type min() const { return -HUGE_VAL; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        const double unit = (static_cast<double>(generator())
+                             - static_cast<double>(generator.min())) / span;
+        return static_cast<result_type>(
+            static_cast<double>(location_)
+            + static_cast<double>(scale_)
+                * ::tan(3.1415926535897932384626433832795 * (unit - 0.5)));
+    }
+
+private:
+    RealType location_;
+    RealType scale_;
+};
+
+template <class RealType = double>
+class chi_squared_distribution {
+public:
+    typedef RealType result_type;
+    explicit chi_squared_distribution(RealType degrees = 1)
+        : gamma_(degrees / 2, 2) {}
+    RealType n() const { return gamma_.alpha() * 2; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() { gamma_.reset(); }
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        return gamma_(generator);
+    }
+
+private:
+    gamma_distribution<RealType> gamma_;
+};
+
+template <class RealType = double>
+class student_t_distribution {
+public:
+    typedef RealType result_type;
+    explicit student_t_distribution(RealType degrees = 1) : degrees_(degrees) {}
+    RealType n() const { return degrees_; }
+    result_type min() const { return -HUGE_VAL; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        normal_distribution<RealType> normal;
+        chi_squared_distribution<RealType> chi(degrees_);
+        return static_cast<result_type>(
+            static_cast<double>(normal(generator))
+            / ::sqrt(static_cast<double>(chi(generator))
+                     / static_cast<double>(degrees_)));
+    }
+
+private:
+    RealType degrees_;
+};
+
+template <class RealType = double>
+class fisher_f_distribution {
+public:
+    typedef RealType result_type;
+    explicit fisher_f_distribution(RealType m = 1, RealType n = 1)
+        : first_(m), second_(n) {}
+    RealType m() const { return first_; }
+    RealType n() const { return second_; }
+    result_type min() const { return 0; }
+    result_type max() const { return HUGE_VAL; }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        chi_squared_distribution<RealType> first(first_);
+        chi_squared_distribution<RealType> second(second_);
+        const double numerator = static_cast<double>(first(generator))
+            / static_cast<double>(first_);
+        const double denominator = static_cast<double>(second(generator))
+            / static_cast<double>(second_);
+        return static_cast<result_type>(numerator / denominator);
+    }
+
+private:
+    RealType first_;
+    RealType second_;
+};
+
+class discrete_distribution {
+public:
+    typedef int result_type;
+
+    discrete_distribution() : weights_(1, 1.0), cumulative_(1, 1.0) {}
+    template <class InputIt>
+    discrete_distribution(InputIt first, InputIt last) : weights_(), cumulative_() {
+        for (; first != last; ++first) weights_.push_back(static_cast<double>(*first));
+        build();
+    }
+    discrete_distribution(std::initializer_list<double> weights)
+        : weights_(weights), cumulative_() {
+        build();
+    }
+
+    result_type min() const { return 0; }
+    result_type max() const {
+        return static_cast<result_type>(weights_.size() - 1);
+    }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        if (weights_.empty()) return 0;
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        const double unit = (static_cast<double>(generator())
+                             - static_cast<double>(generator.min())) / span;
+        const double selected = unit * cumulative_.back();
+        for (std::size_t i = 0; i < cumulative_.size(); ++i)
+            if (selected < cumulative_[i]) return static_cast<result_type>(i);
+        return max();
+    }
+
+private:
+    void build() {
+        cumulative_.clear();
+        double total = 0.0;
+        for (std::size_t i = 0; i < weights_.size(); ++i) {
+            total += weights_[i];
+            cumulative_.push_back(total);
+        }
+    }
+
+    std::vector<double> weights_;
+    std::vector<double> cumulative_;
+};
+
 } // namespace std
 
 #endif

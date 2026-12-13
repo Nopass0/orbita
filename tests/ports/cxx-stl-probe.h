@@ -768,6 +768,49 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (gamma_total / 3000.0 < 1.7 || gamma_total / 3000.0 > 2.3)
         return 53;
     std::cout << "cpp-sdk random distributions: exponential, poisson and gamma\n";
+
+    std::lognormal_distribution<double> lognormal(0.0, 1.0);
+    double lognormal_total = 0.0;
+    for (int i = 0; i < 3000; ++i) lognormal_total += lognormal(distribution_engine);
+    if (lognormal_total / 3000.0 < 1.2 || lognormal_total / 3000.0 > 2.2)
+        return 54;
+    std::weibull_distribution<double> weibull(2.0, 1.0);
+    double weibull_total = 0.0;
+    for (int i = 0; i < 3000; ++i) weibull_total += weibull(distribution_engine);
+    if (weibull_total / 3000.0 < 0.7 || weibull_total / 3000.0 > 1.1)
+        return 54;
+    std::extreme_value_distribution<double> extreme(0.0, 1.0);
+    double extreme_total = 0.0;
+    for (int i = 0; i < 3000; ++i) extreme_total += extreme(distribution_engine);
+    if (extreme_total / 3000.0 < 0.3 || extreme_total / 3000.0 > 0.85)
+        return 54;
+    std::cauchy_distribution<double> cauchy(0.0, 1.0);
+    const double cauchy_sample = cauchy(distribution_engine);
+    if (cauchy_sample != cauchy_sample) return 54;
+    std::chi_squared_distribution<double> chi(2.0);
+    double chi_total = 0.0;
+    for (int i = 0; i < 3000; ++i) chi_total += chi(distribution_engine);
+    if (chi_total / 3000.0 < 1.6 || chi_total / 3000.0 > 2.4) return 54;
+    std::student_t_distribution<double> student(5.0);
+    double student_total = 0.0;
+    for (int i = 0; i < 3000; ++i) student_total += student(distribution_engine);
+    if (student_total / 3000.0 < -0.3 || student_total / 3000.0 > 0.3)
+        return 54;
+    std::fisher_f_distribution<double> fisher(5.0, 5.0);
+    double fisher_total = 0.0;
+    for (int i = 0; i < 3000; ++i) fisher_total += fisher(distribution_engine);
+    if (fisher_total / 3000.0 < 1.2 || fisher_total / 3000.0 > 2.2)
+        return 54;
+    std::discrete_distribution discrete{1.0, 0.0, 3.0};
+    int discrete_seen[3] = {0, 0, 0};
+    for (int i = 0; i < 1000; ++i) {
+        const int value = discrete(distribution_engine);
+        if (value < 0 || value > 2) return 54;
+        ++discrete_seen[value];
+    }
+    if (discrete_seen[1] != 0 || discrete_seen[2] <= discrete_seen[0])
+        return 54;
+    std::cout << "cpp-sdk random distributions: lognormal, weibull, chi2 and more\n";
     return 0;
 }
 

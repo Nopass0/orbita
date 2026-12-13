@@ -1410,3 +1410,18 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: остальные distributions, криптостойкий random_device,
   execution policy, comparator-перегрузки.
+
+## 2026-12-13 — C++ дополнительные random distributions
+
+- `<random>`: `lognormal_distribution`, `weibull_distribution`,
+  `extreme_value_distribution`, `cauchy_distribution`,
+  `chi_squared_distribution`, `student_t_distribution`,
+  `fisher_f_distribution`, `discrete_distribution`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (средние lognormal/weibull/extreme/
+  chi2/student/fisher, discrete weights); `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random distributions: lognormal, weibull, chi2 and more`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: piecewise distributions, криптостойкий random_device,
+  execution policy, comparator-перегрузки.
