@@ -26,6 +26,8 @@ cases = [
      "btowc wctob wcslen wcscmp wcscoll wcsxfrm wcsncmp wcsspn wcscspn wcstok wcschr "
      "wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy "
      "wmemmove wmemset wcsnlen wcpcpy wcpncpy"),
+    ("inttypes", ["stdio_format", "scanf", "errno", "ctype", "string", "math_long_double"],
+     "snprintf vsnprintf sscanf vsscanf strnlen fgetc ungetc stdin sqrtl fabsl frexpl"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

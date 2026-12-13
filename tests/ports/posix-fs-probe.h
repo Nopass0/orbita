@@ -10,6 +10,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -883,6 +884,19 @@ static int posix_fs_probe(void) {
     if (cap_get_file("/home/cap-file") != NULL || errno != EACCES) return 152;
     if (seteuid(0) != 0 || setegid(0) != 0) return 152;
     unlink("/home/cap-file");
+
+    char numeric[64];
+    const uint64_t numeric_value = UINT64_C(0xfedcba9876543210);
+    if (snprintf(numeric, sizeof numeric, "%" PRIx64, numeric_value) != 16
+        || strcmp(numeric, "fedcba9876543210") != 0) return 169;
+    uint64_t numeric_parsed = 0;
+    if (sscanf(numeric, "%" SCNx64, &numeric_parsed) != 1
+        || numeric_parsed != numeric_value) return 169;
+    int32_t signed_value = 0;
+    if (sscanf("-2147483648", "%" SCNd32, &signed_value) != 1
+        || signed_value != INT32_MIN) return 169;
+    if (snprintf(numeric, sizeof numeric, "%" PRIu8, (unsigned)200) != 3
+        || strcmp(numeric, "200") != 0) return 169;
 
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);

@@ -1566,3 +1566,22 @@ Unicode, выбор локали и остальные функции POSIX не
 - 🔄 Остаётся: `search`/`ndots`, AAAA через резолвер, ротация и
   таймауты серверов, IPv6 nameserver.
 
+
+## 2026-12-14 — inttypes PRI/SCN macros
+
+- `sdk/c/include/inttypes.h` определяет полный набор `PRI*`/`SCN*`:
+ 8/16/32/64, LEAST, FAST, MAX, PTR; модификатор выбирается по
+ `__SIZEOF_INT__`/`__SIZEOF_LONG__`/`__SIZEOF_POINTER__`, а не
+ фиксированным `ll`.
+- Host-тест `tests/ports/inttypes-host.c` проверяет printf/scanf round-trip
+ для INT64_MIN/MAX, %x 64-бит, INT8/INT16, INT32/UINT32, intmax_t и
+ uintptr_t; добавлен в `check-c-adapters.py`.
+- Гостевая проба C/C++ пишет и разбирает `PRIx64`/`SCNx64`, проверяет
+ `SCNd32` и `PRIu8`, код отказа 169.
+- ✅ Host: `check-c-adapters.py` — 9 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: `int_fast8_t`/`int_fast16_t` для не-clang целей,
+ локализованные форматы не затрагиваются.
+
