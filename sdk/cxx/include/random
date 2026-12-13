@@ -724,6 +724,170 @@ private:
     std::vector<double> cumulative_;
 };
 
+template <class RealType = double>
+class piecewise_constant_distribution {
+public:
+    typedef RealType result_type;
+
+    piecewise_constant_distribution()
+        : intervals_(2), weights_(1, 1.0), cumulative_() {
+        intervals_[0] = 0;
+        intervals_[1] = 1;
+        build();
+    }
+    template <class InputIt, class WeightIt>
+    piecewise_constant_distribution(InputIt first_i, InputIt last_i,
+                                    WeightIt first_w)
+        : intervals_(), weights_(), cumulative_() {
+        for (; first_i != last_i; ++first_i)
+            intervals_.push_back(static_cast<RealType>(*first_i));
+        for (std::size_t i = 0; i + 1 < intervals_.size(); ++i, ++first_w)
+            weights_.push_back(static_cast<RealType>(*first_w));
+        build();
+    }
+    piecewise_constant_distribution(std::initializer_list<RealType> intervals,
+                                    std::initializer_list<RealType> weights)
+        : intervals_(intervals), weights_(weights), cumulative_() {
+        build();
+    }
+
+    std::vector<RealType> intervals() const { return intervals_; }
+    std::vector<RealType> densities() const { return weights_; }
+    result_type min() const { return intervals_.front(); }
+    result_type max() const { return intervals_.back(); }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double unit = (static_cast<double>(generator())
+                       - static_cast<double>(generator.min())) / span;
+        if (unit >= 1.0) unit = 0.9999999999999999;
+        for (std::size_t i = 0; i + 1 < intervals_.size(); ++i) {
+            if (unit < cumulative_[i + 1] || i + 2 == intervals_.size()) {
+                const double width = static_cast<double>(intervals_[i + 1])
+                    - static_cast<double>(intervals_[i]);
+                const double local = cumulative_[i + 1] > cumulative_[i]
+                    ? (unit - cumulative_[i])
+                        / (cumulative_[i + 1] - cumulative_[i])
+                    : 0.0;
+                return static_cast<result_type>(
+                    static_cast<double>(intervals_[i]) + local * width);
+            }
+        }
+        return max();
+    }
+
+private:
+    void build() {
+        cumulative_.assign(intervals_.size(), 0.0);
+        if (intervals_.size() < 2) return;
+        double total = 0.0;
+        for (std::size_t i = 0; i + 1 < intervals_.size(); ++i) {
+            const double width = static_cast<double>(intervals_[i + 1])
+                - static_cast<double>(intervals_[i]);
+            total += static_cast<double>(weights_[i]) * width;
+            cumulative_[i + 1] = total;
+        }
+        if (total <= 0.0) total = 1.0;
+        for (std::size_t i = 0; i < cumulative_.size(); ++i)
+            cumulative_[i] /= total;
+    }
+
+    std::vector<RealType> intervals_;
+    std::vector<RealType> weights_;
+    std::vector<double> cumulative_;
+};
+
+template <class RealType = double>
+class piecewise_linear_distribution {
+public:
+    typedef RealType result_type;
+
+    piecewise_linear_distribution()
+        : intervals_(2), weights_(2, 1.0), cumulative_() {
+        intervals_[0] = 0;
+        intervals_[1] = 1;
+        build();
+    }
+    template <class InputIt, class WeightIt>
+    piecewise_linear_distribution(InputIt first_i, InputIt last_i,
+                                  WeightIt first_w)
+        : intervals_(), weights_(), cumulative_() {
+        for (; first_i != last_i; ++first_i) {
+            intervals_.push_back(static_cast<RealType>(*first_i));
+            weights_.push_back(static_cast<RealType>(*first_w++));
+        }
+        build();
+    }
+    piecewise_linear_distribution(std::initializer_list<RealType> intervals,
+                                  std::initializer_list<RealType> weights)
+        : intervals_(intervals), weights_(weights), cumulative_() {
+        build();
+    }
+
+    std::vector<RealType> intervals() const { return intervals_; }
+    std::vector<RealType> densities() const { return weights_; }
+    result_type min() const { return intervals_.front(); }
+    result_type max() const { return intervals_.back(); }
+    void reset() {}
+
+    template <class Generator>
+    result_type operator()(Generator &generator) {
+        const double span = static_cast<double>(generator.max())
+            - static_cast<double>(generator.min()) + 1.0;
+        double unit = (static_cast<double>(generator())
+                       - static_cast<double>(generator.min())) / span;
+        if (unit >= 1.0) unit = 0.9999999999999999;
+        for (std::size_t i = 0; i + 1 < intervals_.size(); ++i) {
+            if (unit < cumulative_[i + 1] || i + 2 == intervals_.size()) {
+                const double width = static_cast<double>(intervals_[i + 1])
+                    - static_cast<double>(intervals_[i]);
+                const double segment = cumulative_[i + 1] - cumulative_[i];
+                const double wanted = segment > 0.0
+                    ? (unit - cumulative_[i]) / segment : 0.0;
+                const double w0 = static_cast<double>(weights_[i]);
+                const double w1 = static_cast<double>(weights_[i + 1]);
+                double low = 0.0, high = 1.0;
+                for (int iteration = 0; iteration < 48; ++iteration) {
+                    const double middle = (low + high) / 2.0;
+                    const double area = w0 * middle
+                        + (w1 - w0) * middle * middle / 2.0;
+                    const double fraction = area / ((w0 + w1) / 2.0);
+                    if (fraction < wanted) low = middle;
+                    else high = middle;
+                }
+                return static_cast<result_type>(
+                    static_cast<double>(intervals_[i])
+                    + (low + high) / 2.0 * width);
+            }
+        }
+        return max();
+    }
+
+private:
+    void build() {
+        cumulative_.assign(intervals_.size(), 0.0);
+        if (intervals_.size() < 2) return;
+        double total = 0.0;
+        for (std::size_t i = 0; i + 1 < intervals_.size(); ++i) {
+            const double width = static_cast<double>(intervals_[i + 1])
+                - static_cast<double>(intervals_[i]);
+            total += (static_cast<double>(weights_[i])
+                      + static_cast<double>(weights_[i + 1])) / 2.0 * width;
+            cumulative_[i + 1] = total;
+        }
+        if (total <= 0.0) total = 1.0;
+        for (std::size_t i = 0; i < cumulative_.size(); ++i)
+            cumulative_[i] /= total;
+    }
+
+    std::vector<RealType> intervals_;
+    std::vector<RealType> weights_;
+    std::vector<double> cumulative_;
+};
+
 } // namespace std
 
 #endif

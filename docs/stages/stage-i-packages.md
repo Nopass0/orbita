@@ -1425,3 +1425,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: piecewise distributions, криптостойкий random_device,
   execution policy, comparator-перегрузки.
+
+## 2026-12-13 — C++ piecewise distribution
+
+- `<random>`: `piecewise_constant_distribution` и
+  `piecewise_linear_distribution` (interval/weight конструкторы,
+  `intervals`, `densities`, inverse-CDF sampling).
+- ✅ Host: `check-cxx-stl.sh` — 0 (доли constant-интервалов и среднее
+  треугольного linear-распределения); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random piecewise: constant and linear`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: криптостойкий random_device, execution policy,
+  оставшиеся distributions.

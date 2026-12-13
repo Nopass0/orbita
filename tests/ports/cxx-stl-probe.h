@@ -811,6 +811,28 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (discrete_seen[1] != 0 || discrete_seen[2] <= discrete_seen[0])
         return 54;
     std::cout << "cpp-sdk random distributions: lognormal, weibull, chi2 and more\n";
+
+    std::piecewise_constant_distribution<double> piecewise_constant(
+        {0.0, 1.0, 3.0}, {1.0, 3.0});
+    int second_interval = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const double value = piecewise_constant(distribution_engine);
+        if (value < 0.0 || value > 3.0) return 55;
+        if (value >= 1.0) ++second_interval;
+    }
+    if (second_interval < 3300 || second_interval > 3550) return 55;
+
+    std::piecewise_linear_distribution<double> piecewise_linear(
+        {0.0, 1.0, 2.0}, {0.0, 2.0, 0.0});
+    double linear_total = 0.0;
+    for (int i = 0; i < 3000; ++i) {
+        const double value = piecewise_linear(distribution_engine);
+        if (value < 0.0 || value > 2.0) return 55;
+        linear_total += value;
+    }
+    if (linear_total / 3000.0 < 0.9 || linear_total / 3000.0 > 1.1)
+        return 55;
+    std::cout << "cpp-sdk random piecewise: constant and linear\n";
     return 0;
 }
 
