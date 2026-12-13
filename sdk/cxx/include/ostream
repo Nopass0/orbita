@@ -108,7 +108,8 @@ private:
 
     size_t group_digits(const char *digits, size_t length,
                         char *out, size_t capacity) {
-        const numpunct<char> &punct = use_facet<numpunct<char>>(getloc());
+        const locale numeric_locale = getloc();
+        const numpunct<char> &punct = use_facet<numpunct<char>>(numeric_locale);
         const string grouping = punct.grouping();
         const char separator = punct.thousands_sep();
         if (grouping.empty() || separator == 0) {

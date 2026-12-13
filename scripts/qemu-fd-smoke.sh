@@ -17,13 +17,20 @@ truncate -s 16M "$out/disk.img"
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
+# The mixed fixture now waits on socket timers across an idle loopback
+# connection. Provide the emulated e1000 needed by the BSP wait path.
+# Restrict slirp to the guest-side virtual network; no host forwarding.
+network=(-net none)
+if [[ "${ORBITA_FD_WITH_RUST:-0}" == 1 ]]; then
+    network=(-netdev user,id=fixture_net,restrict=on -device e1000,netdev=fixture_net)
+fi
 "${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 \
   -drive "file=$out/disk.img,format=raw,if=none,id=orbitadisk" -device ich9-ahci,id=orbita_ahci \
   -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
   -drive "file=$out/pkgs.img,format=raw,if=none,id=orbitapkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$out/esp" \
-  -display none -monitor none -serial "file:$out/serial.log" -net none -no-reboot > "$out/qemu.log" 2>&1 &
+  -display none -monitor none -serial "file:$out/serial.log" "${network[@]}" -no-reboot > "$out/qemu.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 terminal_marker='autorun3 cpp-hello exit='

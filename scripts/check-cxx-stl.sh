@@ -13,7 +13,8 @@ fi
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -c "$root/sdk/c/math_long_double.c" \
   -o "$out/math_long_double.o"
-"$cxx" "${flags[@]}" -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
+# Export no freestanding std::* aliases to the host libstdc++ destructor.
+"$cxx" "${flags[@]}" -fvisibility=hidden -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/cxx/include" -I "$root/sdk/c/include" \
   "$root/sdk/cxx/src/new.cc" "$root/tests/ports/cxx-stl-host.cc" \
   "$out/math_long_double.o" -o "$out/check"
