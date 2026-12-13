@@ -1659,3 +1659,20 @@ datagram записи. `/etc/services` и AAAA нет: нечисловой се
 `inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
 `socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
 преобразования адресов.
+
+### `<cmath>` в C++
+
+Обёртка над `<math.h>` даёт перегрузки `float` и `long double` для
+`fabs`, округления, корня, `exp`/`log`, тригонометрии и гиперболических
+функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
+`fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
+`ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
+Где у C SDK нет long-double варианта (`acosh`, `asinh`, `atanh`, `expm1`,
+`log1p`, `cbrt`, `hypot`, `fmin`, `fmax`), перегрузка считает в `double`
+и расширяет результат — точность ограничена `double`.
+
+Макросы `isfinite`/`isinf`/`isnan`/`signbit`/`fpclassify` и сравнения
+`isgreater`/`isless`/… заменены перегруженными функциями, поэтому
+работают и `isfinite(x)`, и `std::isfinite(x)`; смешанные типы
+сравниваются после приведения к `long double`. `nan`/`nanf`/`nanl`
+остаются отдельными именами, как в стандарте.

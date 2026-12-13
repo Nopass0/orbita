@@ -1,0 +1,297 @@
+#ifndef ORBITA_CXX_CMATH
+#define ORBITA_CXX_CMATH
+
+/* C++ <cmath> over the Orbita C math subset.
+ *
+ * Every double function exposed by <math.h> gains float and long double
+ * overloads. Where the C SDK has no long-double variant (acosh, expm1,
+ * hypot, fmin/fmax and friends), the overload computes in double and
+ * widens the result; those functions therefore promise double precision.
+ * Classification and comparison macros become real overloaded functions so
+ * both `isfinite(x)` and `std::isfinite(x)` compile. */
+#include <cstdlib>
+#include <math.h>
+
+#undef fpclassify
+#undef isfinite
+#undef isinf
+#undef isnan
+#undef signbit
+#undef isgreater
+#undef isgreaterequal
+#undef isless
+#undef islessequal
+#undef islessgreater
+#undef isunordered
+
+// Classification and comparison as global overloads (macros removed above).
+inline int fpclassify(float v) { return __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, v); }
+inline int fpclassify(double v) { return __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, v); }
+inline int fpclassify(long double v) { return __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, v); }
+
+inline bool isfinite(float v) { return __builtin_isfinite(v); }
+inline bool isfinite(double v) { return __builtin_isfinite(v); }
+inline bool isfinite(long double v) { return __builtin_isfinite(v); }
+
+inline bool isinf(float v) { return __builtin_isinf(v); }
+inline bool isinf(double v) { return __builtin_isinf(v); }
+inline bool isinf(long double v) { return __builtin_isinf(v); }
+
+inline bool isnan(float v) { return __builtin_isnan(v); }
+inline bool isnan(double v) { return __builtin_isnan(v); }
+inline bool isnan(long double v) { return __builtin_isnan(v); }
+
+inline bool signbit(float v) { return __builtin_signbit(v); }
+inline bool signbit(double v) { return __builtin_signbit(v); }
+inline bool signbit(long double v) { return __builtin_signbit(v); }
+
+inline bool isgreater(float l, float r) { return __builtin_isgreater(l, r); }
+inline bool isgreater(double l, double r) { return __builtin_isgreater(l, r); }
+inline bool isgreater(long double l, long double r) { return __builtin_isgreater(l, r); }
+template <class A, class B>
+inline bool isgreater(A l, B r) { return __builtin_isgreater((long double)l, (long double)r); }
+
+inline bool isgreaterequal(float l, float r) { return __builtin_isgreaterequal(l, r); }
+inline bool isgreaterequal(double l, double r) { return __builtin_isgreaterequal(l, r); }
+inline bool isgreaterequal(long double l, long double r) { return __builtin_isgreaterequal(l, r); }
+template <class A, class B>
+inline bool isgreaterequal(A l, B r) { return __builtin_isgreaterequal((long double)l, (long double)r); }
+
+inline bool isless(float l, float r) { return __builtin_isless(l, r); }
+inline bool isless(double l, double r) { return __builtin_isless(l, r); }
+inline bool isless(long double l, long double r) { return __builtin_isless(l, r); }
+template <class A, class B>
+inline bool isless(A l, B r) { return __builtin_isless((long double)l, (long double)r); }
+
+inline bool islessequal(float l, float r) { return __builtin_islessequal(l, r); }
+inline bool islessequal(double l, double r) { return __builtin_islessequal(l, r); }
+inline bool islessequal(long double l, long double r) { return __builtin_islessequal(l, r); }
+template <class A, class B>
+inline bool islessequal(A l, B r) { return __builtin_islessequal((long double)l, (long double)r); }
+
+inline bool islessgreater(float l, float r) { return __builtin_islessgreater(l, r); }
+inline bool islessgreater(double l, double r) { return __builtin_islessgreater(l, r); }
+inline bool islessgreater(long double l, long double r) { return __builtin_islessgreater(l, r); }
+template <class A, class B>
+inline bool islessgreater(A l, B r) { return __builtin_islessgreater((long double)l, (long double)r); }
+
+inline bool isunordered(float l, float r) { return __builtin_isunordered(l, r); }
+inline bool isunordered(double l, double r) { return __builtin_isunordered(l, r); }
+inline bool isunordered(long double l, long double r) { return __builtin_isunordered(l, r); }
+template <class A, class B>
+inline bool isunordered(A l, B r) { return __builtin_isunordered((long double)l, (long double)r); }
+
+namespace std {
+
+using ::abs;
+inline long abs(long value) { return ::labs(value); }
+inline long long abs(long long value) { return ::llabs(value); }
+inline float abs(float value) { return ::fabsf(value); }
+inline double abs(double value) { return ::fabs(value); }
+inline long double abs(long double value) { return ::fabsl(value); }
+
+using ::fabs;
+inline float fabs(float value) { return ::fabsf(value); }
+inline long double fabs(long double value) { return ::fabsl(value); }
+using ::floor;
+inline float floor(float value) { return ::floorf(value); }
+inline long double floor(long double value) { return ::floorl(value); }
+using ::ceil;
+inline float ceil(float value) { return ::ceilf(value); }
+inline long double ceil(long double value) { return ::ceill(value); }
+using ::trunc;
+inline float trunc(float value) { return ::truncf(value); }
+inline long double trunc(long double value) { return ::truncl(value); }
+using ::round;
+inline float round(float value) { return ::roundf(value); }
+inline long double round(long double value) { return ::roundl(value); }
+using ::sqrt;
+inline float sqrt(float value) { return ::sqrtf(value); }
+inline long double sqrt(long double value) { return ::sqrtl(value); }
+using ::exp;
+inline float exp(float value) { return ::expf(value); }
+inline long double exp(long double value) { return ::expl(value); }
+using ::exp2;
+inline float exp2(float value) { return ::exp2f(value); }
+inline long double exp2(long double value) { return ::exp2l(value); }
+using ::log;
+inline float log(float value) { return ::logf(value); }
+inline long double log(long double value) { return ::logl(value); }
+using ::log2;
+inline float log2(float value) { return ::log2f(value); }
+inline long double log2(long double value) { return ::log2l(value); }
+using ::log10;
+inline float log10(float value) { return ::log10f(value); }
+inline long double log10(long double value) { return ::log10l(value); }
+using ::sin;
+inline float sin(float value) { return ::sinf(value); }
+inline long double sin(long double value) { return ::sinl(value); }
+using ::cos;
+inline float cos(float value) { return ::cosf(value); }
+inline long double cos(long double value) { return ::cosl(value); }
+using ::tan;
+inline float tan(float value) { return ::tanf(value); }
+inline long double tan(long double value) { return ::tanl(value); }
+using ::asin;
+inline float asin(float value) { return ::asinf(value); }
+inline long double asin(long double value) { return ::asinl(value); }
+using ::acos;
+inline float acos(float value) { return ::acosf(value); }
+inline long double acos(long double value) { return ::acosl(value); }
+using ::atan;
+inline float atan(float value) { return ::atanf(value); }
+inline long double atan(long double value) { return ::atanl(value); }
+using ::sinh;
+inline float sinh(float value) { return ::sinhf(value); }
+inline long double sinh(long double value) { return ::sinhl(value); }
+using ::cosh;
+inline float cosh(float value) { return ::coshf(value); }
+inline long double cosh(long double value) { return ::coshl(value); }
+using ::tanh;
+inline float tanh(float value) { return ::tanhf(value); }
+inline long double tanh(long double value) { return ::tanhl(value); }
+using ::logb;
+inline float logb(float value) { return ::logbf(value); }
+inline long double logb(long double value) { return ::logbl(value); }
+using ::rint;
+inline float rint(float value) { return ::rintf(value); }
+inline long double rint(long double value) { return ::rintl(value); }
+using ::nearbyint;
+inline float nearbyint(float value) { return ::nearbyintf(value); }
+inline long double nearbyint(long double value) { return ::nearbyintl(value); }
+using ::erf;
+inline float erf(float value) { return ::erff(value); }
+inline long double erf(long double value) { return ::erfl(value); }
+using ::erfc;
+inline float erfc(float value) { return ::erfcf(value); }
+inline long double erfc(long double value) { return ::erfcl(value); }
+using ::tgamma;
+inline float tgamma(float value) { return ::tgammaf(value); }
+inline long double tgamma(long double value) { return ::tgammal(value); }
+using ::lgamma;
+inline float lgamma(float value) { return ::lgammaf(value); }
+inline long double lgamma(long double value) { return ::lgammal(value); }
+
+using ::acosh;
+inline float acosh(float value) { return ::acoshf(value); }
+inline long double acosh(long double value) { return (long double)::acosh((double)value); }
+using ::asinh;
+inline float asinh(float value) { return ::asinhf(value); }
+inline long double asinh(long double value) { return (long double)::asinh((double)value); }
+using ::atanh;
+inline float atanh(float value) { return ::atanhf(value); }
+inline long double atanh(long double value) { return (long double)::atanh((double)value); }
+using ::expm1;
+inline float expm1(float value) { return ::expm1f(value); }
+inline long double expm1(long double value) { return (long double)::expm1((double)value); }
+using ::log1p;
+inline float log1p(float value) { return ::log1pf(value); }
+inline long double log1p(long double value) { return (long double)::log1p((double)value); }
+using ::cbrt;
+inline float cbrt(float value) { return ::cbrtf(value); }
+inline long double cbrt(long double value) { return (long double)::cbrt((double)value); }
+
+using ::copysign;
+inline float copysign(float l, float r) { return ::copysignf(l, r); }
+inline long double copysign(long double l, long double r) { return ::copysignl(l, r); }
+using ::fmod;
+inline float fmod(float l, float r) { return ::fmodf(l, r); }
+inline long double fmod(long double l, long double r) { return ::fmodl(l, r); }
+using ::nextafter;
+inline float nextafter(float l, float r) { return ::nextafterf(l, r); }
+inline long double nextafter(long double l, long double r) { return ::nextafterl(l, r); }
+using ::remainder;
+inline float remainder(float l, float r) { return ::remainderf(l, r); }
+inline long double remainder(long double l, long double r) { return ::remainderl(l, r); }
+using ::fdim;
+inline float fdim(float l, float r) { return ::fdimf(l, r); }
+inline long double fdim(long double l, long double r) { return ::fdiml(l, r); }
+using ::pow;
+inline float pow(float l, float r) { return ::powf(l, r); }
+inline long double pow(long double l, long double r) { return ::powl(l, r); }
+using ::atan2;
+inline float atan2(float l, float r) { return ::atan2f(l, r); }
+inline long double atan2(long double l, long double r) { return ::atan2l(l, r); }
+
+using ::fmin;
+inline float fmin(float l, float r) { return ::fminf(l, r); }
+inline long double fmin(long double l, long double r) { return (long double)::fmin((double)l, (double)r); }
+using ::fmax;
+inline float fmax(float l, float r) { return ::fmaxf(l, r); }
+inline long double fmax(long double l, long double r) { return (long double)::fmax((double)l, (double)r); }
+using ::hypot;
+inline float hypot(float l, float r) { return ::hypotf(l, r); }
+inline long double hypot(long double l, long double r) { return (long double)::hypot((double)l, (double)r); }
+
+using ::fma;
+inline float fma(float a, float b, float c) { return ::fmaf(a, b, c); }
+inline long double fma(long double a, long double b, long double c) { return ::fmal(a, b, c); }
+
+using ::lrint;
+inline long lrint(float value) { return ::lrintf(value); }
+inline long lrint(long double value) { return ::lrintl(value); }
+using ::llrint;
+inline long long llrint(float value) { return ::llrintf(value); }
+inline long long llrint(long double value) { return ::llrintl(value); }
+using ::lround;
+inline long lround(float value) { return ::lroundf(value); }
+inline long lround(long double value) { return ::lroundl(value); }
+using ::llround;
+inline long long llround(float value) { return ::llroundf(value); }
+inline long long llround(long double value) { return ::llroundl(value); }
+
+using ::ilogb;
+inline int ilogb(float value) { return ::ilogbf(value); }
+inline int ilogb(long double value) { return ::ilogbl(value); }
+
+using ::frexp;
+inline float frexp(float value, int *exponent) { return ::frexpf(value, exponent); }
+inline long double frexp(long double value, int *exponent) { return ::frexpl(value, exponent); }
+
+using ::ldexp;
+inline float ldexp(float value, int exponent) { return ::ldexpf(value, exponent); }
+inline long double ldexp(long double value, int exponent) { return ::ldexpl(value, exponent); }
+
+using ::scalbn;
+inline float scalbn(float value, int exponent) { return ::scalbnf(value, exponent); }
+inline long double scalbn(long double value, int exponent) { return ::scalbnl(value, exponent); }
+
+using ::scalbln;
+inline float scalbln(float value, long exponent) { return ::scalblnf(value, exponent); }
+inline long double scalbln(long double value, long exponent) { return ::scalblnl(value, exponent); }
+
+using ::nexttoward;
+inline float nexttoward(float value, long double target) { return ::nexttowardf(value, target); }
+inline long double nexttoward(long double value, long double target) { return ::nexttowardl(value, target); }
+
+using ::modf;
+inline float modf(float value, float *integral) { return ::modff(value, integral); }
+inline long double modf(long double value, long double *integral) { return ::modfl(value, integral); }
+
+using ::remquo;
+inline float remquo(float l, float r, int *quotient) { return ::remquof(l, r, quotient); }
+inline long double remquo(long double l, long double r, int *quotient) { return ::remquol(l, r, quotient); }
+
+using ::lgamma_r;
+inline float lgamma_r(float value, int *sign) { return ::lgammaf_r(value, sign); }
+inline long double lgamma_r(long double value, int *sign) { return ::lgammal_r(value, sign); }
+
+using ::nan;
+using ::nanf;
+using ::nanl;
+
+using ::fpclassify;
+using ::isfinite;
+using ::isinf;
+using ::isnan;
+using ::signbit;
+using ::isgreater;
+using ::isgreaterequal;
+using ::isless;
+using ::islessequal;
+using ::islessgreater;
+using ::isunordered;
+
+} // namespace std
+
+#endif

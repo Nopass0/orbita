@@ -1805,3 +1805,24 @@ amespace std`n  поверх существующих C-заголовков SDK
   `boots=1`.
 - 🔄 Остаётся: AAAA/обратный DNS, `/etc/services`, несколько адресов на
   имя, `AI_ALL`, `EAI_AGAIN`-таймауты.
+
+## 2026-12-14 — C++ <cmath>
+
+- `sdk/cxx/include/cmath`: перегрузки float/long double для
+  fabs/floor/ceil/trunc/round/sqrt/exp/log/тригонометрии, pow/atan2/fmod/
+  remainder/copysign/nextafter/fdim/fma, frexp/ldexp/scalbn/modf/remquo/
+  lgamma_r/ilogb, lrint/lround/llrint/llround, abs (int/long/long long/
+  float/double/long double).
+- Макросы классификации и сравнения заменены перегруженными функциями:
+  `isfinite(x)` и `std::isfinite(x)` оба компилируются; смешанные типы
+  приводятся к long double.
+- Host: `tests/ports/cxx-cmath-host.cc` (типы, значения, 1.5/2.5
+  округление, frexp/modf/remquo, NaN/INFINITY, сравнения); `check-cxx-stl.sh`
+  линкует SDK math-объекты.
+- Гостевая C++-проба: sqrt/pow/exp/log/floor/abs/fmin/hypot/lround/llrint/
+  isfinite/isnan/isgreater/frexp/modf, маркер `cpp-sdk cmath: ...`, код 57.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: маркер `cpp-sdk cmath: float and long double
+  overloads`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: long double для acosh/asinh/atanh/expm1/log1p/cbrt/hypot/
+  fmin/fmax считается в double; `std::abs` для unsigned не добавлен.
