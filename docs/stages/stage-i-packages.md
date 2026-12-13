@@ -1504,3 +1504,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
 - 🔄 Остаётся: Rust `TcpStream`/`TcpListener` IPv6, IPv6 мультикаст в Rust
   API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 TCP
+
+- `TcpStream`/`TcpListener` распознают `SocketAddr::V6`, используют
+  `orb_socket6_tcp_connect/listen/accept/local/peer/read/send/shutdown`
+  и хранят family в `TcpHandle`; connect выбирает `::1` для loopback и
+  link-local для остальных адресов.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TcpListener/TcpStream IPv6 loopback passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: IPv6 TCP link-local/NDP сценарий, IPv6 multicast в Rust
+  API, полный resolver.

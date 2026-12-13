@@ -782,7 +782,7 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,692 @@
 +// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
@@ -1104,6 +1104,17 @@ index 0000000..898791b
 +    fn orb_socket6_peek_id(token: u64, data: *mut u8, length: usize,
 +                           source: *mut u8) -> i64;
 +    fn orb_socket6_udp_close_id(token: u64) -> i64;
++    fn orb_socket6_tcp_connect(local: *const u8, peer: *const u8, ttl: u32) -> i64;
++    fn orb_socket6_tcp_listen(local: *const u8) -> i64;
++    fn orb_socket6_accept_id(token: u64) -> i64;
++    fn orb_socket6_local_id(token: u64, out: *mut u8) -> i64;
++    fn orb_socket6_peer_id(token: u64, out: *mut u8) -> i64;
++    fn orb_socket6_shutdown_id(token: u64, directions: u32) -> i64;
++    fn orb_socket6_send_id(token: u64, data: *const u8, length: usize) -> i64;
++    fn orb_socket6_read_id(token: u64, data: *mut u8, length: usize, peek: u32) -> i64;
++    fn orb_socket6_poll_id(token: u64) -> i64;
++    fn orb_socket6_close_id(token: u64) -> i64;
++    fn orb_ipv6_link_local(address: *mut u8) -> i64;
 +}
 +
 +fn status(code: i64) -> io::Error {
@@ -1122,22 +1133,30 @@ index 0000000..898791b
 +    read_timeout: Mutex<Option<Duration>>,
 +    write_timeout: Mutex<Option<Duration>>,
 +    nonblocking: AtomicBool,
++    is_v6: bool,
 +}
 +
 +impl TcpHandle {
-+    fn new(token: u64) -> Arc<Self> {
++    fn new(token: u64, is_v6: bool) -> Arc<Self> {
 +        Arc::new(Self {
 +            token,
 +            read_timeout: Mutex::new(None),
 +            write_timeout: Mutex::new(None),
 +            nonblocking: AtomicBool::new(false),
++            is_v6,
 +        })
 +    }
 +}
 +
 +impl Drop for TcpHandle {
 +    fn drop(&mut self) {
-+        unsafe { orb_socket_close(self.token) };
++        unsafe {
++            if self.is_v6 {
++                orb_socket6_close_id(self.token);
++            } else {
++                orb_socket_close(self.token);
++            }
++        }
 +    }
 +}
 +
@@ -1154,20 +1173,39 @@ index 0000000..898791b
 +    pub fn connect_timeout(address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
 +        if timeout.is_zero() { return Err(io::ErrorKind::InvalidInput.into()); }
 +        let address = *address;
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(peer6) => {
++                let mut local = [0u8; 18];
++                if peer6.ip().is_loopback() {
++                    local[15] = 1;
++                } else if unsafe { orb_ipv6_link_local(local.as_mut_ptr()) } != 1 {
++                    return Err(io::ErrorKind::AddrNotAvailable.into());
++                }
++                let peer = encode_address6(address)?;
++                (unsafe { orb_socket6_tcp_connect(local.as_ptr(), peer.as_ptr(), 64) }, true)
++            }
++        };
 +        if token < 0 { return Err(status(token)); }
-+        let stream = Self::from_parts(token as u64, address);
++        let stream = Self::from_parts(token as u64, address, is_v6);
 +        let start = crate::time::Instant::now();
 +        loop {
-+            if unsafe { orb_socket_state(stream.handle.token) } == 1 { return Ok(stream); }
++            let ready = if is_v6 {
++                (unsafe { orb_socket6_poll_id(stream.handle.token) }) & 2 != 0
++            } else {
++                unsafe { orb_socket_state(stream.handle.token) == 1 }
++            };
++            if ready { return Ok(stream); }
 +            if start.elapsed() >= timeout { return Err(io::ErrorKind::TimedOut.into()); }
 +            crate::thread::yield_now();
 +        }
 +    }
 +
-+    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
-+        TcpStream { handle: TcpHandle::new(token), peer }
++    fn from_parts(token: u64, peer: SocketAddr, is_v6: bool) -> TcpStream {
++        TcpStream { handle: TcpHandle::new(token, is_v6), peer }
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -1193,7 +1231,13 @@ index 0000000..898791b
 +        let start = timeout.map(|_| crate::time::Instant::now());
 +        loop {
 +            let n = unsafe {
-+                orb_socket_read(self.handle.token, buffer.as_mut_ptr(), buffer.len(), peek as u32)
++                if self.handle.is_v6 {
++                    orb_socket6_read_id(self.handle.token, buffer.as_mut_ptr(), buffer.len(),
++                                        peek as u32)
++                } else {
++                    orb_socket_read(self.handle.token, buffer.as_mut_ptr(), buffer.len(),
++                                    peek as u32)
++                }
 +            };
 +            if n >= 0 { return Ok(n as usize); }
 +            if n != -8 { return Err(status(n)); }
@@ -1230,7 +1274,13 @@ index 0000000..898791b
 +    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
 +        if buffer.is_empty() { return Ok(0); }
 +        let length = buffer.len().min(512);
-+        let sent = unsafe { orb_socket_send(self.handle.token, buffer.as_ptr(), length) };
++        let sent = unsafe {
++            if self.handle.is_v6 {
++                orb_socket6_send_id(self.handle.token, buffer.as_ptr(), length)
++            } else {
++                orb_socket_send(self.handle.token, buffer.as_ptr(), length)
++            }
++        };
 +        match sent {
 +            -6 => Err(io::ErrorKind::BrokenPipe.into()),
 +            0 => Err(io::ErrorKind::WriteZero.into()),
@@ -1250,6 +1300,11 @@ index 0000000..898791b
 +
 +    pub fn peer_addr(&self) -> io::Result<SocketAddr> { Ok(self.peer) }
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        if self.handle.is_v6 {
++            let mut raw = [0u8; 18];
++            let n = unsafe { orb_socket6_local_id(self.handle.token, raw.as_mut_ptr()) };
++            return if n == 18 { Ok(decode_address6(raw)) } else { Err(status(n)) };
++        }
 +        let mut raw = [0; 6];
 +        let n = unsafe { orb_socket_local(self.handle.token, raw.as_mut_ptr(), raw.len()) };
 +        if n == 6 { Ok(decode_address(raw)) } else { Err(status(n)) }
@@ -1261,7 +1316,13 @@ index 0000000..898791b
 +            Shutdown::Write => 2,
 +            Shutdown::Both => 3,
 +        };
-+        let code = unsafe { orb_socket_shutdown(self.handle.token, directions) };
++        let code = unsafe {
++            if self.handle.is_v6 {
++                orb_socket6_shutdown_id(self.handle.token, directions)
++            } else {
++                orb_socket_shutdown(self.handle.token, directions)
++            }
++        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +
@@ -1308,29 +1369,52 @@ index 0000000..898791b
 +    }
 +
 +    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(_) => {
++                let local = encode_address6(address)?;
++                (unsafe { orb_socket6_tcp_listen(local.as_ptr()) }, true)
++            }
++        };
 +        if token < 0 { return Err(status(token)); }
-+        Ok(TcpListener { handle: TcpHandle::new(token as u64), address })
++        Ok(TcpListener { handle: TcpHandle::new(token as u64, is_v6), address })
 +    }
 +
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
 +
 +    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
 +        loop {
-+            let child = unsafe { orb_socket_accept(self.handle.token) };
++            let child = unsafe {
++                if self.handle.is_v6 {
++                    orb_socket6_accept_id(self.handle.token)
++                } else {
++                    orb_socket_accept(self.handle.token)
++                }
++            };
 +            if child > 0 {
 +                let token = child as u64;
-+                let mut raw = [0u8; 6];
-+                let peer = if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
-+                    SocketAddr::from((
-+                        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
-+                        u16::from_be_bytes([raw[4], raw[5]]),
-+                    ))
++                let peer = if self.handle.is_v6 {
++                    let mut raw = [0u8; 18];
++                    if unsafe { orb_socket6_peer_id(token, raw.as_mut_ptr()) } == 18 {
++                        decode_address6(raw)
++                    } else {
++                        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
++                    }
 +                } else {
-+                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                    let mut raw = [0u8; 6];
++                    if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
++                        SocketAddr::from((
++                            Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++                            u16::from_be_bytes([raw[4], raw[5]]),
++                        ))
++                    } else {
++                        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                    }
 +                };
-+                return Ok((TcpStream::from_parts(token, peer), peer));
++                return Ok((TcpStream::from_parts(token, peer, self.handle.is_v6), peer));
 +            }
 +            if child < 0 { return Err(status(child)); }
 +            if self.handle.nonblocking.load(Ordering::Relaxed) {

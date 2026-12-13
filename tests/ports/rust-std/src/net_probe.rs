@@ -152,6 +152,22 @@ pub(crate) fn verify() {
     let (count6, _) = server6.recv_from(&mut datagram6).unwrap();
     assert_eq!(&datagram6[..count6], b"connected6");
     println!("upstream std: UdpSocket IPv6 bind, send, recv and connect passed");
+
+    let listener6 = TcpListener::bind("[::1]:47430").expect("tcp6 bind");
+    assert_eq!(listener6.local_addr().unwrap().port(), 47430);
+    let mut client6 = TcpStream::connect("[::1]:47430").expect("tcp6 connect");
+    let (mut server6, peer6) = listener6.accept().expect("tcp6 accept");
+    assert!(peer6.is_ipv6());
+    client6.write_all(b"ping6").unwrap();
+    let mut exchange6 = [0u8; 5];
+    server6.read_exact(&mut exchange6).unwrap();
+    assert_eq!(&exchange6, b"ping6");
+    server6.write_all(b"pong6").unwrap();
+    client6.read_exact(&mut exchange6).unwrap();
+    assert_eq!(&exchange6, b"pong6");
+    server6.shutdown(Shutdown::Both).unwrap();
+    client6.shutdown(Shutdown::Both).unwrap();
+    println!("upstream std: TcpListener/TcpStream IPv6 loopback passed");
     // Deterministic DNS check against the host responder on 10.0.2.2:5353.
     let resolved =
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };

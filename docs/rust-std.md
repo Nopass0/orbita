@@ -116,7 +116,7 @@ ABI; на Live USB записи по-прежнему недоступны. Эт
 | Окружение и пути | argv/env приходят из PROCESS_START; set_var/remove_var меняют процесс-локальную таблицу поверх стартового окружения; current_dir/set_current_dir хранят cwd процесса, и относительные пути ФС разрешаются от него. |
 | Файлы | fs::write атомарно заменяет содержимое файла в RAM VFS; File::create и Write поддерживают последовательную запись, append без create открывает существующий файл; append с create также создаёт отсутствующий. File::open и Read используют дескриптор гостя, освобождаемый через Drop. Проверены read_exact, read_to_end, read_to_string, EOF и NotFound. Seek поддерживает смещения от начала, текущей позиции и конца файла, stream_position и rewind. Ошибка позиционирования сохраняет курсор. Гостевой `BufReader<File>` проверяет логический курсор внутри и вне буфера, CRLF, UTF-8 через границу буфера и EOF. Доступ по абсолютным путям. read_dir, metadata (точный размер, тип и mode через FS_STAT), copy, remove_file, remove_dir(_all), create_dir(_all), rename, canonicalize, set_permissions (FS_CHMOD, session-local) и advisory-блокировки (FS_LOCK) работают через ABI. `File::set_len` использует `FS_FD_TRUNCATE`, `sync_all`/`sync_data` — `FS_FD_FSYNC` (сброс RAM-тома, не физическая гарантия диска), `File::metadata`/`set_permissions` — `FS_FD_STAT`/`FS_FD_CHMOD` без повторного разрешения пути, `fs::read_link` и переход по ссылкам при открытии/записи — `FS_READLINK`/разрешение пути. Время файла, владение и `symlink::symlink` через `std::os::unix` не объявлены; создание ссылки проверено через ABI-адаптер `orb_std_symlink`. |
 | Синхронизация | Mutex, Once, RwLock, Condvar и парковка используют реализации libstd для futex. Ожидающий поток уступает CPU и проверяет условие при следующем запуске. `thread_local!` использует ключи C11 с деструкторами. |
-| Сеть | IPv4 TCP-клиент и слушатель, IPv4/IPv6 UDP, DNS, TTL, nonblocking, peek, try_clone, таймауты чтения. IPv6 UDP поддерживает bind/connect/send/recv через `AF_INET6`; IPv6 TCP ещё не подключён. |
+| Сеть | IPv4/IPv6 TCP-клиент и слушатель, IPv4/IPv6 UDP, DNS, TTL, nonblocking, peek, try_clone, таймауты чтения. `AF_INET6` использует 18-байтовые kernel endpoints, `::1` проходит через loopback. |
 
 Математические методы Rust `std` (`f64::sin`, `exp`, `powf`, `acosh` и
 другие) линкуются с C-функциями SDK, а те на x87-инструкциях. Гостевая
@@ -147,8 +147,8 @@ sequenceDiagram
 ```
 
 Для `UdpSocket::connect` ядро фильтрует и очередь, и новые пакеты по
-IPv4/IPv6 и порту. `AF_INET6` UDP использует 18-байтовые kernel endpoints,
-`::1` проходит через loopback, link-local — через NDP. Пустая датаграмма
+IPv4/IPv6 и порту. `AF_INET6` TCP и UDP используют 18-байтовые kernel
+endpoints, `::1` проходит через loopback, link-local — через NDP. Пустая датаграмма
 доступна через `peek` и `recv`. Режим multicast v4 поддерживает локальную
 доставку; IPv6 UDP multicast есть в C ABI, но Rust API пока без него.
 IGMP, IPv6 TCP, ретрансляции TCP и управление окном остаются в работе. Таймаут записи
