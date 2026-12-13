@@ -1759,3 +1759,16 @@ amespace std`n  поверх существующих C-заголовков SDK
  scheduling attributes, `fork`/сигналы; detached-контексты не
  освобождаются.
 
+
+## 2026-12-14 — std::random_device с RDRAND
+
+- `sdk/cxx/include/random`: `random_device` проверяет CPUID bit 30 и
+ использует `rdrand` при наличии; `entropy()` — 32 или 0. Без
+ RDRAND остаётся прежний xorshift от `orb_std_millis`.
+- Гостевая C++-проба допускает entropy 0/32 и проверяет смену значений.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG (`qemu64` без RDRAND): `cpp-hello exit=27`,
+ `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: проверка на CPU с RDRAND (WHPX) и CSPRNG для
+ криптографии.
+

@@ -743,6 +743,8 @@ static int cxx_stl_probe(bool file_streams = true) {
 
     std::random_device device;
     if (device.min() != 0 || device.max() != 0xffffffffu) return 53;
+    const double device_entropy = device.entropy();
+    if (device_entropy != 0.0 && device_entropy != 32.0) return 53;
     unsigned previous = device();
     int changes = 0;
     for (int i = 0; i < 16; ++i) {
