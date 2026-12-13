@@ -782,7 +782,7 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,708 @@
 +// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
@@ -988,14 +988,28 @@ index 0000000..898791b
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
-+    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn join_multicast_v6(&self, group: &Ipv6Addr, _: u32) -> io::Result<()> {
++        if !self.0.is_v6 { return unsupported(); }
++        let raw = group.octets();
++        let code = unsafe {
++            orb_socket6_join_multicast(self.0.token, raw.as_ptr())
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn leave_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
 +        let code = unsafe {
 +            orb_socket_leave_multicast(self.0.token, u32::from(*group), u32::from(*interface))
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
-+    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v6(&self, group: &Ipv6Addr, _: u32) -> io::Result<()> {
++        if !self.0.is_v6 { return unsupported(); }
++        let raw = group.octets();
++        let code = unsafe {
++            orb_socket6_leave_multicast(self.0.token, raw.as_ptr())
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
 +        let code = unsafe { orb_socket_udp_set_ttl(self.0.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
@@ -1115,6 +1129,8 @@ index 0000000..898791b
 +    fn orb_socket6_poll_id(token: u64) -> i64;
 +    fn orb_socket6_close_id(token: u64) -> i64;
 +    fn orb_ipv6_link_local(address: *mut u8) -> i64;
++    fn orb_socket6_join_multicast(token: u64, group: *const u8) -> i64;
++    fn orb_socket6_leave_multicast(token: u64, group: *const u8) -> i64;
 +}
 +
 +fn status(code: i64) -> io::Error {

@@ -1518,3 +1518,17 @@ Unicode, выбор локали и остальные функции POSIX не
   `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
 - 🔄 Остаётся: IPv6 TCP link-local/NDP сценарий, IPv6 multicast в Rust
   API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 multicast
+
+- `UdpSocket::join_multicast_v6`/`leave_multicast_v6` вызывают
+  `SOCKET6_JOIN_MULTICAST`/`LEAVE_MULTICAST`; гостевая проба берёт
+  link-local через `orb_ipv6_link_local`, вступает в `ff02::1234`,
+  отправляет и принимает multicast, затем выходит.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing, полный
+  resolver.

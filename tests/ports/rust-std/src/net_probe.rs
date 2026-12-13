@@ -1,6 +1,6 @@
 //! TCP client and listener over the Orbita socket ABI.
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV6, TcpListener, TcpStream};
 
 #[path = "half_close.rs"]
 mod half_close;
@@ -168,6 +168,24 @@ pub(crate) fn verify() {
     server6.shutdown(Shutdown::Both).unwrap();
     client6.shutdown(Shutdown::Both).unwrap();
     println!("upstream std: TcpListener/TcpStream IPv6 loopback passed");
+
+    unsafe extern "C" {
+        fn orb_ipv6_link_local(address: *mut u8) -> i64;
+    }
+    let mut link_raw = [0u8; 16];
+    assert_eq!(unsafe { orb_ipv6_link_local(link_raw.as_mut_ptr()) }, 1);
+    let link = Ipv6Addr::from(link_raw);
+    let multicast_local = SocketAddr::V6(SocketAddrV6::new(link, 47440, 0, 0));
+    let multicast = UdpSocket::bind(multicast_local).expect("ipv6 multicast bind");
+    let group: Ipv6Addr = "ff02::1234".parse().unwrap();
+    multicast.join_multicast_v6(&group, 0).expect("join v6");
+    multicast.send_to(b"mcast6", (group, 47440)).unwrap();
+    let mut packet6 = [0u8; 16];
+    let (count6, source6) = multicast.recv_from(&mut packet6).unwrap();
+    assert_eq!(&packet6[..count6], b"mcast6");
+    assert!(source6.is_ipv6());
+    multicast.leave_multicast_v6(&group, 0).expect("leave v6");
+    println!("upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed");
     // Deterministic DNS check against the host responder on 10.0.2.2:5353.
     let resolved =
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };

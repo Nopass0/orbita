@@ -150,7 +150,7 @@ sequenceDiagram
 IPv4/IPv6 и порту. `AF_INET6` TCP и UDP используют 18-байтовые kernel
 endpoints, `::1` проходит через loopback, link-local — через NDP. Пустая датаграмма
 доступна через `peek` и `recv`. Режим multicast v4 поддерживает локальную
-доставку; IPv6 UDP multicast есть в C ABI, но Rust API пока без него.
+доставку; IPv6 UDP multicast доступен через `join_multicast_v6`/`leave_multicast_v6` и MLD.
 IGMP, IPv6 TCP, ретрансляции TCP и управление окном остаются в работе. Таймаут записи
 хранится как параметр, постановка байтов в очередь пока выполняется сразу.
 
