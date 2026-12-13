@@ -139,8 +139,11 @@ keepalive и [другие параметры сокетов](ports-c.md). `SO_R
 SO_RCVBUF и управление окном IPv4 TCP. VFS хранит uid/gid и проверяет
 r/w/x-биты вдоль пути для open/read/write/execute, создания, удаления и
 переименования; `chmod` разрешён owner/root, `chown` — только root,
-нарушение даёт `EACCES`. `getuid`/`getgid`/`seteuid`/`setegid` работают
-с effective и saved identity, root обходит проверки. Символические
+нарушение даёт `EACCES`. `getuid`/`getgid` возвращают real id,
+`geteuid`/`getegid` — effective; `getresuid`/`getresgid` и
+`setresuid`/`setresgid` поддерживают real/effective/saved набор,
+`setuid`/`setgid` следуют правилам root/real/saved, root обходит
+проверки. Символические
 ссылки хранятся как спец-inode и разрешаются при пути; `unlink`/`rmdir`
 не следуют за висячей ссылкой. Компоненты цели symlink проходят
 повторную проверку прав: абсолютная цель — от корня, относительная — от

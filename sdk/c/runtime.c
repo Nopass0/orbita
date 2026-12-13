@@ -933,3 +933,16 @@ int64_t orb_ipv6_global(void *address) {
 int64_t orb_ipv6_router_solicit(void) {
     return (int64_t)orb_call(122, 0, 0, 0, 0);
 }
+
+int64_t orb_process_credentials(uint32_t out[6]) {
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(123, (uintptr_t)out, 24, 0, 0);
+}
+
+int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved) {
+    return (int64_t)orb_call(124, real, effective, saved, 0);
+}
+
+int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved) {
+    return (int64_t)orb_call(125, real, effective, saved, 0);
+}

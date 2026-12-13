@@ -497,6 +497,12 @@ pub mod nr {
     pub const NET_IPV6_GLOBAL: u64 = 121;
     /// Send one IPv6 router solicitation; returns 1 when queued.
     pub const NET_IPV6_ROUTER_SOLICIT: u64 = 122;
+    /// Write six u32 credentials: euid, egid, ruid, rgid, suid, sgid.
+    pub const PROCESS_CREDENTIALS: u64 = 123;
+    /// Set real/effective/saved uid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESUID: u64 = 124;
+    /// Set real/effective/saved gid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESGID: u64 = 125;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

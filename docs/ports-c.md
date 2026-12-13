@@ -1432,9 +1432,12 @@ python scripts/qemu-std-whpx.py --mixed
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
 изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
 `AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`.
-`getuid`/`geteuid`/`getgid`/`getegid` возвращают effective identity;
-root может временно сменить её через `seteuid`/`setegid`, saved id
-позволяет вернуться. VFS проверяет r/w/x-биты вдоль пути: чтение,
+`getuid`/`getgid` возвращают real id, `geteuid`/`getegid` —
+effective; `getresuid`/`getresgid` и `setresuid`/`setresgid` работают
+с real/effective/saved набором. Root может менять любой id; непривилегированный
+процесс — только на real/effective/saved, иначе `EPERM`. `setuid`/`setgid`
+для root меняют все три, для остальных — effective при совпадении с
+real/saved. VFS проверяет r/w/x-биты вдоль пути: чтение,
 запись, execute, создание/удаление/переименование в родительском
 каталоге, listing требует `r+x`, `chmod` — owner или root, `chown` —
 root. Нарушение даёт `EACCES`. Проверка выполняется при открытии или

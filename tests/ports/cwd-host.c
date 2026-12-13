@@ -79,6 +79,18 @@ int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
 uint32_t orb_process_id(void) { return 1; }
 uint32_t orb_process_uid(void) { return 0; }
 uint32_t orb_process_gid(void) { return 0; }
+int64_t orb_process_credentials(uint32_t out[6]) {
+    for (int i = 0; i < 6; ++i) out[i] = 0;
+    return 0;
+}
+int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved) {
+    (void)real; (void)effective; (void)saved;
+    return 0;
+}
+int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved) {
+    (void)real; (void)effective; (void)saved;
+    return 0;
+}
 int64_t orb_process_set_identity(uint32_t uid, uint32_t gid) {
     (void)uid; (void)gid;
     return 0;

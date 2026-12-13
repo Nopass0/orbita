@@ -669,7 +669,7 @@ static int posix_fs_probe(void) {
         return 97;
 
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 98;
-    if (getuid() != 1234 || getgid() != 1234) return 98;
+    if (geteuid() != 1234 || getegid() != 1234) return 98;
     descriptor = open("/home/perm-own", O_RDONLY);
     if (descriptor <= 0) return 99;
     close(descriptor);
@@ -715,7 +715,7 @@ static int posix_fs_probe(void) {
     close(descriptor);
 
     if (seteuid(0) != 0 || setegid(0) != 0) return 109;
-    if (getuid() != 0 || getgid() != 0) return 109;
+    if (geteuid() != 0 || getegid() != 0) return 109;
     unlink("/home/perm-own");
     unlink("/home/perm-root");
     unlink("/home/perm-group");
@@ -952,6 +952,31 @@ static int posix_fs_probe(void) {
     if (sendto(wan6, "G", 1, 0, (struct sockaddr *)&wan_destination,
                sizeof wan_destination) != 1) return 159;
     if (close(wan6) != 0) return 159;
+
+    uid_t real_uid = 9, effective_uid = 9, saved_uid = 9;
+    gid_t real_gid = 9, effective_gid = 9, saved_gid = 9;
+    if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0
+        || real_uid != 0 || effective_uid != 0 || saved_uid != 0) return 160;
+    if (getresgid(&real_gid, &effective_gid, &saved_gid) != 0
+        || real_gid != 0 || effective_gid != 0 || saved_gid != 0) return 160;
+    if (setresuid(0, 1234, 0) != 0 || getuid() != 0 || geteuid() != 1234)
+        return 161;
+    if (seteuid(0) != 0 || geteuid() != 0) return 161;
+    if (setresgid(0, 1234, 0) != 0 || getgid() != 0 || getegid() != 1234)
+        return 162;
+    if (setegid(0) != 0 || getegid() != 0) return 162;
+    if (setresuid(0, 1234, 0) != 0 || setresgid(0, 1234, 0) != 0) return 163;
+    errno = 0;
+    const int uid_denied = setresuid(2000, 2000, 2000);
+    if (uid_denied != -1 || errno != EPERM) return 163;
+    errno = 0;
+    const int gid_denied = setresgid(2000, 2000, 2000);
+    if (gid_denied != -1 || errno != EPERM) return 163;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 164;
+    if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0
+        || effective_uid != 0
+        || getresgid(&real_gid, &effective_gid, &saved_gid) != 0
+        || effective_gid != 0) return 164;
     return 0;
 }
 #endif

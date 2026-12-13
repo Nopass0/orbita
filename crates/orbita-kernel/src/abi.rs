@@ -930,6 +930,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
     let signed_result = signed_fs_count
         || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_CONTROL | op::SOCKET_WAIT | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
+        || matches!(nr, op::PROCESS_CREDENTIALS | op::PROCESS_SETRESUID | op::PROCESS_SETRESGID)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
@@ -992,6 +993,79 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if let Some(gid) = target_gid {
                 start.gid = gid;
             }
+            0
+        }
+        op::PROCESS_CREDENTIALS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let guard = STARTUP.lock();
+            let Some(start) = guard.as_ref() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 24) };
+            let values = [
+                start.uid, start.gid, start.real_uid, start.real_gid,
+                start.saved_uid, start.saved_gid,
+            ];
+            for (index, value) in values.iter().enumerate() {
+                out[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            0
+        }
+        op::PROCESS_SETRESUID => {
+            if req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64
+                || req.a3 > u32::MAX as u64
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let requested = [req.a1 as u32, req.a2 as u32, req.a3 as u32];
+            if start.uid != 0 {
+                for value in requested {
+                    if value != u32::MAX
+                        && value != start.uid && value != start.real_uid
+                        && value != start.saved_uid
+                    {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if requested[0] != u32::MAX { start.real_uid = requested[0]; }
+            if requested[1] != u32::MAX { start.uid = requested[1]; }
+            if requested[2] != u32::MAX { start.saved_uid = requested[2]; }
+            0
+        }
+        op::PROCESS_SETRESGID => {
+            if req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64
+                || req.a3 > u32::MAX as u64
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let requested = [req.a1 as u32, req.a2 as u32, req.a3 as u32];
+            if start.gid != 0 {
+                for value in requested {
+                    if value != u32::MAX
+                        && value != start.gid && value != start.real_gid
+                        && value != start.saved_gid
+                    {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if requested[0] != u32::MAX { start.real_gid = requested[0]; }
+            if requested[1] != u32::MAX { start.gid = requested[1]; }
+            if requested[2] != u32::MAX { start.saved_gid = requested[2]; }
             0
         }
         op::PROCESS_START => {

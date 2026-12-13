@@ -1439,3 +1439,21 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: криптостойкий random_device, execution policy,
   оставшиеся distributions.
+
+## 2026-12-13 — POSIX real/effective/saved identity
+
+- `Startup` хранит `real_uid`/`real_gid` отдельно от effective и saved;
+  ABI 123 `PROCESS_CREDENTIALS`, 124/125 `PROCESS_SETRESUID/GID`.
+- C SDK: `getuid`/`getgid` — real, `geteuid`/`getegid` — effective,
+  `getresuid`/`getresgid`, `setresuid`/`setresgid`; `setuid`/`setgid`
+  меняют все три для root и effective для совпадения с real/saved;
+  непривилегированное изменение чужого id даёт `EPERM`.
+- ✅ Host: `check-c-sdk-unistd.sh` — 0 (real/effective/saved переходы,
+  EPERM, восстановление); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root задаёт `setresuid(0,1234,0)` и
+  `setresgid(0,1234,0)`, проверяет real/effective/saved, получает
+  `EPERM` на чужой id и возвращает effective root;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities-семантика, setuid-биты при exec, полная
+  POSIX saved-id модель для групп.

@@ -11,10 +11,39 @@
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
 
-uint32_t orb_process_uid(void) { return 0; }
-uint32_t orb_process_gid(void) { return 0; }
-int64_t orb_process_set_identity(uint32_t uid, uint32_t gid) {
-    (void)uid; (void)gid;
+static uint32_t credentials[6];
+int64_t orb_process_credentials(uint32_t out[6]) {
+    for (int i = 0; i < 6; ++i) out[i] = credentials[i];
+    return 0;
+}
+int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved) {
+    if (credentials[0] != 0) {
+        if ((real != UINT32_MAX && real != credentials[0]
+             && real != credentials[2] && real != credentials[4])
+            || (effective != UINT32_MAX && effective != credentials[0]
+                && effective != credentials[2] && effective != credentials[4])
+            || (saved != UINT32_MAX && saved != credentials[0]
+                && saved != credentials[2] && saved != credentials[4]))
+            return -ORB_FS_PERMISSION_DENIED;
+    }
+    if (real != UINT32_MAX) credentials[2] = real;
+    if (effective != UINT32_MAX) credentials[0] = effective;
+    if (saved != UINT32_MAX) credentials[4] = saved;
+    return 0;
+}
+int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved) {
+    if (credentials[1] != 0) {
+        if ((real != UINT32_MAX && real != credentials[1]
+             && real != credentials[3] && real != credentials[5])
+            || (effective != UINT32_MAX && effective != credentials[1]
+                && effective != credentials[3] && effective != credentials[5])
+            || (saved != UINT32_MAX && saved != credentials[1]
+                && saved != credentials[3] && saved != credentials[5]))
+            return -ORB_FS_PERMISSION_DENIED;
+    }
+    if (real != UINT32_MAX) credentials[3] = real;
+    if (effective != UINT32_MAX) credentials[1] = effective;
+    if (saved != UINT32_MAX) credentials[5] = saved;
     return 0;
 }
 
@@ -385,6 +414,23 @@ int main(void) {
     assert(orb_test_fstat(26, &info) == -1 && error_slot == EBADF);
 
     assert(orb_test_getpid() == 173);
+    uid_t real_uid = 9, effective_uid = 9, saved_uid = 9;
+    gid_t real_gid = 9, effective_gid = 9, saved_gid = 9;
+    assert(getresuid(&real_uid, &effective_uid, &saved_uid) == 0);
+    assert(real_uid == 0 && effective_uid == 0 && saved_uid == 0);
+    assert(getresgid(&real_gid, &effective_gid, &saved_gid) == 0);
+    assert(real_gid == 0 && effective_gid == 0 && saved_gid == 0);
+    assert(setresuid(0, 1234, 0) == 0);
+    assert(getuid() == 0 && geteuid() == 1234);
+    assert(getresuid(&real_uid, &effective_uid, &saved_uid) == 0);
+    assert(real_uid == 0 && effective_uid == 1234 && saved_uid == 0);
+    assert(seteuid(0) == 0 && geteuid() == 0);
+    assert(setresuid(1234, 1234, 1234) == 0);
+    assert(getuid() == 1234 && geteuid() == 1234);
+    error_slot = 0;
+    assert(setuid(0) == -1 && error_slot == EPERM);
+    for (int i = 0; i < 6; ++i) credentials[i] = 0;
+    assert(getuid() == 0 && geteuid() == 0);
     assert(orb_test_isatty(0) == 0);
     check_sleep();
     return 0;

@@ -67,6 +67,10 @@ pub struct Startup {
     pub uid: u32,
     /// Effective group id (0 is root).
     pub gid: u32,
+    /// Real user id.
+    pub real_uid: u32,
+    /// Real group id.
+    pub real_gid: u32,
     /// Saved set-user-id, used to restore root after a temporary drop.
     pub saved_uid: u32,
     /// Saved set-group-id.
@@ -123,6 +127,8 @@ impl Startup {
             pid,
             uid: 0,
             gid: 0,
+            real_uid: 0,
+            real_gid: 0,
             saved_uid: 0,
             saved_gid: 0,
             capabilities: 0,
@@ -136,6 +142,8 @@ impl Startup {
     pub fn with_identity(mut self, uid: u32, gid: u32) -> Self {
         self.uid = uid;
         self.gid = gid;
+        self.real_uid = uid;
+        self.real_gid = gid;
         self.saved_uid = uid;
         self.saved_gid = gid;
         self
