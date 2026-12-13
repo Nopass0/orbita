@@ -1683,3 +1683,23 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: `clock()`/`CLOCKS_PER_SEC`, `times()`,
  `sysconf(_SC_PHYS_PAGES)` без ABI памяти.
 
+
+## 2026-12-14 — realpath
+
+- `sdk/c/realpath.c`: нормализация `.`/`..`/повторных слэшей,
+ раскрытие symlink через `orb_std_readlink` (лимит 40), проверка каждого
+ компонента через `orb_std_stat`, буфер 4096 или `malloc`.
+- Ошибки: `EINVAL`/`ENOENT`/`ELOOP`/`ENAMETOOLONG`/`ENOTDIR`/
+ `ENOMEM`; завершающий слэш требует каталог.
+- Host: `tests/ports/realpath-host.c` с мок-деревом (относительные и
+ абсолютные ссылки, `..`, цикл, висячая ссылка, каталог) — case в
+ `check-c-adapters.py`.
+- Гостевая C/C++-проба: файл + ссылка, `realpath` через `..`,
+ heap-вариант и `ENOENT` на отсутствующий путь, код 173.
+- ✅ Host: `check-c-adapters.py` — 14 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `PATH_MAX` не превышается; проверка прав на
+ промежуточные каталоги выполняется ABI-вызовами, отдельной проверки нет.
+

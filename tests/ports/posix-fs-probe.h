@@ -15,6 +15,7 @@
 #include <fnmatch.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -946,6 +947,25 @@ static int posix_fs_probe(void) {
         struct timeval wall;
         if (gettimeofday(&wall, NULL) != 0 || wall.tv_sec <= 0) return 172;
     }
+
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
+    descriptor = open("/home/realpath-file", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 173;
+    if (symlink("realpath-file", "/home/realpath-link") != 0) return 173;
+    {
+        char resolved[4096];
+        if (realpath("/home/./../home/realpath-link", resolved) == NULL) return 173;
+        if (strcmp(resolved, "/home/realpath-file") != 0) return 173;
+        char *heap = realpath("/home/realpath-link", NULL);
+        if (heap == NULL || strcmp(heap, "/home/realpath-file") != 0) return 173;
+        free(heap);
+        errno = 0;
+        if (realpath("/home/realpath-missing", resolved) != NULL
+            || errno != ENOENT) return 173;
+    }
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
 
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);
