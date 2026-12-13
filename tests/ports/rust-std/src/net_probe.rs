@@ -135,6 +135,23 @@ pub(crate) fn verify() {
         fn orb_socket_resolve_at(name: *const u8, length: usize, address: u32, port: u16) -> i64;
         fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
     }
+    // AF_INET6 loopback uses the same Rust UdpSocket surface.
+    let server6 = UdpSocket::bind("[::1]:47420").expect("udp6 bind");
+    let client6 = UdpSocket::bind("[::1]:47421").expect("udp6 client bind");
+    assert_eq!(server6.local_addr().unwrap().port(), 47420);
+    client6.send_to(b"ipv6", "[::1]:47420").unwrap();
+    let mut datagram6 = [0u8; 16];
+    let (count6, source6) = server6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"ipv6");
+    assert_eq!(source6.port(), 47421);
+    server6.send_to(b"reply6", source6).unwrap();
+    let (count6, _) = client6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"reply6");
+    client6.connect("[::1]:47420").unwrap();
+    client6.send(b"connected6").unwrap();
+    let (count6, _) = server6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"connected6");
+    println!("upstream std: UdpSocket IPv6 bind, send, recv and connect passed");
     // Deterministic DNS check against the host responder on 10.0.2.2:5353.
     let resolved =
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };

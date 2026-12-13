@@ -1489,3 +1489,18 @@ Unicode, выбор локали и остальные функции POSIX не
   `boots=1`.
 - 🔄 Остаётся: полная capability-семантика, setuid через обычный shell
   `run` (сейчас основной путь — autorun/exec metadata).
+
+## 2026-12-13 — Rust std IPv6 UDP
+
+- `sys::net::connection::orbita`: `UdpSocket` распознаёт `SocketAddr::V6`,
+  кодирует 18-байтовый endpoint, использует `orb_socket6_udp_bind/connect/
+  sendto/recv/peek/udp_close`, а `recv_from` декодирует IPv6 source.
+- `SOCKET6_RECV/PEEK` теперь вызывают `tcp_progress`, поэтому loopback и
+  NDP-очередь продвигаются без отдельного poll.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 bind, send, recv and connect passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: Rust `TcpStream`/`TcpListener` IPv6, IPv6 мультикаст в Rust
+  API, полный resolver.

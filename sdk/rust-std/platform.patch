@@ -782,8 +782,8 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,537 @@
-+// IPv4 streams, listeners and datagrams over Orbita's socket ABI.
+@@ -0,0 +1,608 @@
++// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
 +use crate::fmt;
@@ -807,6 +807,23 @@ index 0000000..898791b
 +    ))
 +}
 +
++fn encode_address6(address: SocketAddr) -> io::Result<[u8; 18]> {
++    let SocketAddr::V6(peer) = address else { return unsupported() };
++    let mut raw = [0u8; 18];
++    raw[..16].copy_from_slice(&peer.ip().octets());
++    raw[16..].copy_from_slice(&peer.port().to_be_bytes());
++    Ok(raw)
++}
++
++fn decode_address6(raw: [u8; 18]) -> SocketAddr {
++    let mut octets = [0u8; 16];
++    octets.copy_from_slice(&raw[..16]);
++    SocketAddr::from((
++        Ipv6Addr::from(octets),
++        u16::from_be_bytes([raw[16], raw[17]]),
++    ))
++}
++
 +// Clones share one queue, one set of options and one final close.
 +pub struct UdpSocket(crate::sync::Arc<UdpEndpoint>);
 +
@@ -817,6 +834,7 @@ index 0000000..898791b
 +    read_timeout: crate::sync::Mutex<Option<Duration>>,
 +    write_timeout: crate::sync::Mutex<Option<Duration>>,
 +    nonblocking: crate::sync::Mutex<bool>,
++    is_v6: bool,
 +}
 +
 +impl UdpSocket {
@@ -825,8 +843,16 @@ index 0000000..898791b
 +    }
 +
 +    fn bind_addr(address: SocketAddr) -> io::Result<UdpSocket> {
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(peer) => (
++                unsafe { orb_socket6_udp_bind(encode_address6(address)?.as_ptr()) },
++                true,
++            ),
++        };
 +        if token < 0 {
 +            return Err(status(token));
 +        }
@@ -837,6 +863,7 @@ index 0000000..898791b
 +            read_timeout: crate::sync::Mutex::new(None),
 +            write_timeout: crate::sync::Mutex::new(None),
 +            nonblocking: crate::sync::Mutex::new(false),
++            is_v6,
 +        })))
 +    }
 +
@@ -858,9 +885,19 @@ index 0000000..898791b
 +        let timeout = self.read_timeout()?;
 +        let start = timeout.map(|_| crate::time::Instant::now());
 +        loop {
-+            let mut source = [0u8; 6];
++            let mut source = [0u8; 18];
 +            let count = unsafe {
-+                read(self.0.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++                if self.0.is_v6 {
++                    if peek {
++                        orb_socket6_peek_id(self.0.token, buffer.as_mut_ptr(), buffer.len(),
++                                            source.as_mut_ptr())
++                    } else {
++                        orb_socket6_recv_id(self.0.token, buffer.as_mut_ptr(), buffer.len(),
++                                            source.as_mut_ptr())
++                    }
++                } else {
++                    read(self.0.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++                }
 +            };
 +            if count == -1 {
 +                // Nothing queued yet; the kernel progresses the stack here.
@@ -876,7 +913,14 @@ index 0000000..898791b
 +            if count < 0 {
 +                return Err(status(count));
 +            }
-+            return Ok((count as usize, decode_address(source)));
++            let address = if self.0.is_v6 {
++                decode_address6(source)
++            } else {
++                let mut raw = [0u8; 6];
++                raw.copy_from_slice(&source[..6]);
++                decode_address(raw)
++            };
++            return Ok((count as usize, address));
 +        }
 +    }
 +
@@ -885,9 +929,18 @@ index 0000000..898791b
 +    }
 +
 +    pub fn send_to(&self, buffer: &[u8], address: &SocketAddr) -> io::Result<usize> {
-+        let destination = encode_address(*address)?;
-+        let count = unsafe {
-+            orb_socket_udp_send(self.0.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
++        let count = if self.0.is_v6 {
++            let destination = encode_address6(*address)?;
++            unsafe {
++                orb_socket6_sendto_id(self.0.token, buffer.as_ptr(), buffer.len(),
++                                      destination.as_ptr())
++            }
++        } else {
++            let destination = encode_address(*address)?;
++            unsafe {
++                orb_socket_udp_send(self.0.token, buffer.as_ptr(), buffer.len(),
++                                    destination.as_ptr())
++            }
 +        };
 +        if count < 0 { Err(status(count)) } else { Ok(count as usize) }
 +    }
@@ -971,33 +1024,42 @@ index 0000000..898791b
 +        self.send_to(buffer, &peer)
 +    }
 +    pub fn connect<A: ToSocketAddrs>(&self, addresses: A) -> io::Result<()> {
-+        let mut last = None;
 +        let mut connected = None;
 +        for address in addresses.to_socket_addrs()? {
-+            match address {
-+                SocketAddr::V4(_) => { connected = Some(address); break; }
-+                SocketAddr::V6(_) => last = Some(io::const_error!(io::ErrorKind::Unsupported, "IPv6 is not supported")),
++            if (self.0.is_v6 && address.is_ipv6()) || (!self.0.is_v6 && address.is_ipv4()) {
++                connected = Some(address);
++                break;
 +            }
 +        }
 +        match connected {
-+            Some(SocketAddr::V4(peer)) => {
++            Some(address) => {
 +                let mut saved = self.0.peer.lock().unwrap();
-+                let code = unsafe {
-+                    orb_socket_udp_connect(self.0.token, u32::from(*peer.ip()), peer.port())
++                let code = if let SocketAddr::V6(peer) = address {
++                    let raw = encode_address6(address)?;
++                    unsafe { orb_socket6_udp_connect(self.0.token, raw.as_ptr()) }
++                } else if let SocketAddr::V4(peer) = address {
++                    unsafe { orb_socket_udp_connect(self.0.token, u32::from(*peer.ip()), peer.port()) }
++                } else {
++                    -1
 +                };
 +                if code != 0 { return Err(status(code)); }
-+                *saved = Some(SocketAddr::V4(peer));
++                *saved = Some(address);
 +                Ok(())
 +            }
-+            Some(SocketAddr::V6(_)) => unsupported(),
-+            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
++            None => Err(io::const_error!(io::ErrorKind::InvalidInput, "no address")),
 +        }
 +    }
 +}
 +
 +impl Drop for UdpEndpoint {
 +    fn drop(&mut self) {
-+        unsafe { orb_socket_udp_close(self.token) };
++        unsafe {
++            if self.is_v6 {
++                orb_socket6_udp_close_id(self.token);
++            } else {
++                orb_socket_udp_close(self.token);
++            }
++        }
 +    }
 +}
 +
@@ -1033,6 +1095,15 @@ index 0000000..898791b
 +    fn orb_socket_leave_multicast(token: u64, group: u32, interface_address: u32) -> i64;
 +    fn orb_socket_set_multicast_loop(token: u64, enabled: u32) -> i64;
 +    fn orb_socket_get_multicast_loop(token: u64) -> i64;
++    fn orb_socket6_udp_bind(local: *const u8) -> i64;
++    fn orb_socket6_udp_connect(token: u64, peer: *const u8) -> i64;
++    fn orb_socket6_sendto_id(token: u64, data: *const u8, length: usize,
++                             destination: *const u8) -> i64;
++    fn orb_socket6_recv_id(token: u64, data: *mut u8, length: usize,
++                           source: *mut u8) -> i64;
++    fn orb_socket6_peek_id(token: u64, data: *mut u8, length: usize,
++                           source: *mut u8) -> i64;
++    fn orb_socket6_udp_close_id(token: u64) -> i64;
 +}
 +
 +fn status(code: i64) -> io::Error {

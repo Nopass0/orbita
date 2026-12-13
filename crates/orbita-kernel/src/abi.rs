@@ -1959,6 +1959,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if req.a4 != 0 && !user_range_ok(req.a4, 18) {
                 return count_error(AbiStatus::InvalidArgument);
             }
+            tcp_progress(stack);
             // SAFETY: an empty buffer uses an empty slice.
             let buffer = if req.a3 == 0 {
                 &mut [][..]
