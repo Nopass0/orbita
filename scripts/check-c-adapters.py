@@ -30,6 +30,7 @@ cases = [
      "snprintf vsnprintf sscanf vsscanf strnlen fgetc ungetc stdin sqrtl fabsl frexpl"),
     ("assert", ["assert"], "abort"),
     ("getopt", ["getopt", "string"], "strnlen"),
+    ("fnmatch", ["fnmatch", "string"], "strnlen"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

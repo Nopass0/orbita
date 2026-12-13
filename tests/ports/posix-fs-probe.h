@@ -11,6 +11,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <assert.h>
+#include <fnmatch.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -930,6 +931,12 @@ static int posix_fs_probe(void) {
         if (getopt_long(2, long_argv, "", long_options, 0) != 'o') return 170;
         if (optarg == NULL || strcmp(optarg, "file") != 0) return 170;
     }
+
+    if (fnmatch("src/*.c", "src/main.c", FNM_PATHNAME) != 0) return 171;
+    if (fnmatch("src/*.c", "src/sub/main.c", FNM_PATHNAME) != FNM_NOMATCH) return 171;
+    if (fnmatch("*", ".hidden", FNM_PERIOD) != FNM_NOMATCH) return 171;
+    if (fnmatch("[[:digit:]]", "5", 0) != 0) return 171;
+    if (fnmatch("[!a-c]x", "dx", 0) != 0) return 171;
 
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);

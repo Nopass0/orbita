@@ -49,3 +49,4 @@ select.c
 dirent.c
 assert.c
 getopt.c
+fnmatch.c

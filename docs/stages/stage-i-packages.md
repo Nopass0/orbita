@@ -1644,3 +1644,22 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: перестановка аргументов GNU, `getopt_long_only`,
  локализованные сообщения.
 
+
+## 2026-12-14 — fnmatch
+
+- `sdk/c/fnmatch.c`: `*`, `?`, скобочные выражения с диапазонами и
+ `!`/`^`, POSIX-классы, экранирование, `FNM_PATHNAME`,
+ `FNM_NOESCAPE`, `FNM_PERIOD`, `FNM_LEADING_DIR`, `FNM_CASEFOLD`.
+ Коллационные символы и equivalence classes сравниваются как литералы.
+- Host: `tests/ports/fnmatch-host.c` — литералы, звёзды, диапазоны,
+ классы, экранирование, слэши, ведущая точка, leading dir и casefold;
+ case в `check-c-adapters.py`.
+- Гостевая C/C++-проба проверяет pathname-звёзды, `FNM_PERIOD`,
+ POSIX-класс и негативный диапазон, код отказа 171.
+- ✅ Host: `check-c-adapters.py` — 12 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `[.x.]`/`[=x=]`, Unicode/локаль, защита от
+ катастрофического бэктрекинга на больших шаблонах.
+
