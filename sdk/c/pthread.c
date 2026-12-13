@@ -8,6 +8,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+extern void orb_signal_poll(void) __attribute__((weak));
+
+static void poll_signals(void) {
+    if (orb_signal_poll != NULL) orb_signal_poll();
+}
+
 struct pthread_context {
     pthread_t thread;
     void *(*start)(void *);
@@ -90,6 +96,7 @@ static void run_cleanup_handlers(void) {
 /* Runs cleanup handlers and terminates the thread when cancellation is both
  * requested and enabled. */
 static void check_cancel(void) {
+    poll_signals();
     struct pthread_cancel_slot *slot = cancel_slot_for((pthread_t)thrd_current(), 0);
     if (slot == NULL || slot->state != PTHREAD_CANCEL_ENABLE || !slot->pending) return;
     run_cleanup_handlers();
@@ -327,6 +334,7 @@ int pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mutex) {
     if (mtx_unlock(&mutex->mutex) != thrd_success) return EINVAL;
     const unsigned long generation = condition->generation;
     for (;;) {
+        poll_signals();
         struct pthread_cancel_slot *slot =
             cancel_slot_for((pthread_t)thrd_current(), 0);
         if (slot != NULL && slot->state == PTHREAD_CANCEL_ENABLE && slot->pending) {
@@ -351,6 +359,7 @@ int pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
     const unsigned long generation = condition->generation;
     int timed_out = 0;
     for (;;) {
+        poll_signals();
         struct pthread_cancel_slot *slot =
             cancel_slot_for((pthread_t)thrd_current(), 0);
         if (slot != NULL && slot->state == PTHREAD_CANCEL_ENABLE && slot->pending) {

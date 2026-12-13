@@ -2,6 +2,7 @@
 #define ORBITA_FREESTANDING_SIGNAL_H
 
 #include <stdint.h>
+#include <pthread.h>
 #include <sys/types.h>
 
 #ifdef __cplusplus
@@ -41,6 +42,20 @@ typedef int sig_atomic_t;
 
 typedef unsigned long sigset_t;
 
+/* Minimal s_siginfo payload: signo, code and sender identity. */
+typedef struct {
+    int si_signo;
+    int si_errno;
+    int si_code;
+    int si_pid;
+    unsigned int si_uid;
+} siginfo_t;
+
+#define SI_USER 0
+#define SI_KERNEL 0x80
+#define SI_QUEUE (-1)
+#define SI_TIMER (-2)
+
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
@@ -64,6 +79,25 @@ int sigaddset(sigset_t *set, int signo);
 int sigdelset(sigset_t *set, int signo);
 int sigismember(const sigset_t *set, int signo);
 int sigpending(sigset_t *set);
+
+/* Atomically install `mask`, wait for one deliverable signal, run its action
+ * and return -1 with EINTR. The previous mask is restored on return. */
+int sigsuspend(const sigset_t *mask);
+
+/* Wait for a signal in `set` without invoking its handler, remove it from the
+ * pending set and store its number. Return 0 or -1 with EINVAL. */
+int sigwait(const sigset_t *set, int *signo);
+int sigwaitinfo(const sigset_t *set, siginfo_t *info);
+
+/* Send a signal to another thread of this process. Thread identity is the
+ * SDK pthread handle; the signal becomes pending until the target reaches a
+ * signal wait point (sigwait/sigsuspend/pthread_testcancel/cond wait). */
+int pthread_kill(pthread_t thread, int signo);
+
+/* Alarm timer in whole seconds; 0 disarms. SIGALRM is raised when a signal
+ * wait point observes the deadline. Returns the seconds left from a previous
+ * alarm. */
+unsigned int alarm(unsigned int seconds);
 
 /* Install or query an action. SIGKILL and SIGSTOP cannot be caught, and
  * unsupported numbers fail with EINVAL. sa_mask is blocked while the handler

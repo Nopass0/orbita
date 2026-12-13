@@ -1904,3 +1904,24 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: настоящая асинхронная отмена, `pthread_kill`, прерывание
   блокирующих вводов/выводов, `pthread_cond_wait` без 1-мс опроса,
   атрибуты планирования.
+
+## 2026-12-14 — асинхронные POSIX-сигналы
+
+- `sdk/c/signal.c`: `sigwait`/`sigwaitinfo` (забирают pending без
+  обработчика), `sigsuspend` (временная маска, доставка, `EINTR`),
+  `pthread_kill` (self — сразу, другой поток — pending),
+  `alarm`/SIGALRM с проверкой дедлайна в точках ожидания,
+  `orb_signal_poll` для доставки pending из pthread cond/testcancel.
+- `signal.h`: `siginfo_t`, `SI_*`, прототипы; `errno.h`: `EINTR`.
+- Host: `tests/ports/signal-host.c` дополнен sigwait/sigwaitinfo/
+  sigsuspend/pthread_kill/alarm; `check-c-sdk-setjmp.sh` получил mock
+  millis и sleep. Guest probe: sigwait worker + pthread_kill, SIGALRM +
+  sigsuspend, код 181.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `check-c-sdk-pthread.sh` (Linux Docker) — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`; SIGALRM-блок добавляет ~1 с.
+- 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
+  блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
+  и продолжение процесса.

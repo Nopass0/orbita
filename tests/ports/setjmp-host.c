@@ -24,6 +24,18 @@ pid_t orb_test_getpid(void) { return 2718; }
 
 _Noreturn void orb_test_abort(void) { _Exit(134); }
 
+uint64_t orb_std_millis(void) {
+    static uint64_t millis = 1000;
+    return millis++;
+}
+
+int orb_test_thrd_sleep(const struct timespec *duration,
+                        struct timespec *remaining) {
+    (void)duration;
+    (void)remaining;
+    return 0;
+}
+
 static jmp_buf outer_env;
 static jmp_buf inner_env;
 static int trace[8];

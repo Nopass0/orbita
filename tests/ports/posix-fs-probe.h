@@ -100,6 +100,27 @@ static void *pthread_cond_worker(void *argument) {
 
 static int signal_probe_counter;
 static int signal_probe_last;
+static int signal_probe_alarms;
+static int signal_probe_wait_ready;
+static int signal_probe_wait_signo;
+
+static void signal_probe_alarm_handler(int signo) {
+    (void)signo;
+    ++signal_probe_alarms;
+}
+
+static void *signal_probe_waiter(void *argument) {
+    (void)argument;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    ++signal_probe_wait_ready;
+    int signo = 0;
+    if (sigwait(&set, &signo) != 0) return (void *)1;
+    signal_probe_wait_signo = signo;
+    return NULL;
+}
 
 static void signal_probe_handler(int signo) {
     ++signal_probe_counter;
@@ -1325,6 +1346,54 @@ static int posix_fs_probe(void) {
         if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
         if (raise(SIGCHLD) != 0) return 179;
         if (sigismember(&mask, SIGUSR2) != 1) return 179;
+    }
+
+    {
+        struct sigaction action;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 181;
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        if (sigprocmask(SIG_BLOCK, &set, NULL) != 0) return 181;
+        if (raise(SIGUSR1) != 0) return 181;
+        int signo = 0;
+        if (sigwait(&set, &signo) != 0 || signo != SIGUSR1) return 181;
+        siginfo_t info;
+        memset(&info, 0, sizeof info);
+        if (raise(SIGUSR1) != 0) return 181;
+        if (sigwaitinfo(&set, &info) != SIGUSR1
+            || info.si_signo != SIGUSR1) return 181;
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        signal_probe_wait_ready = 0;
+        signal_probe_wait_signo = 0;
+        pthread_t waiter;
+        if (pthread_create(&waiter, NULL, signal_probe_waiter, NULL) != 0)
+            return 181;
+        while (!signal_probe_wait_ready) thrd_yield();
+        if (pthread_kill(waiter, SIGUSR2) != 0) return 181;
+        void *wait_result = NULL;
+        if (pthread_join(waiter, &wait_result) != 0 || wait_result != NULL)
+            return 181;
+        if (signal_probe_wait_signo != SIGUSR2) return 181;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR2);
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        action.sa_handler = signal_probe_alarm_handler;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
+        signal_probe_alarms = 0;
+        if (alarm(1) != 0) return 181;
+        sigset_t empty;
+        sigemptyset(&empty);
+        errno = 0;
+        if (sigsuspend(&empty) != -1 || errno != EINTR) return 181;
+        if (signal_probe_alarms != 1) return 181;
+        if (alarm(0) != 0) return 181;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
     }
 
     {
