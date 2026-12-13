@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -28,6 +29,19 @@ static int posix_delayed_write(void *context) {
     if (send(fd, "Q", 1, 0) != 1) return 1;
     thrd_yield();
     return write(fd, "RS", 2) == 2 ? 0 : 2;
+}
+
+static void *pthread_probe_worker(void *context) {
+    int *counter = (int *)context;
+    for (int i = 0; i < 1000; ++i) ++*counter;
+    return context;
+}
+
+static pthread_once_t pthread_probe_once = PTHREAD_ONCE_INIT;
+static int pthread_probe_once_count;
+
+static void pthread_probe_initializer(void) {
+    ++pthread_probe_once_count;
 }
 
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
@@ -1127,6 +1141,35 @@ static int posix_fs_probe(void) {
     }
     unlink("/home/glob-a.txt");
     unlink("/home/glob-b.dat");
+
+    {
+        int counter = 0;
+        pthread_t worker;
+        void *joined = NULL;
+        if (pthread_once(&pthread_probe_once, pthread_probe_initializer) != 0
+            || pthread_probe_once_count != 1) return 176;
+        if (pthread_once(&pthread_probe_once, pthread_probe_initializer) != 0
+            || pthread_probe_once_count != 1) return 176;
+        if (pthread_create(&worker, NULL, pthread_probe_worker, &counter) != 0)
+            return 176;
+        if (pthread_join(worker, &joined) != 0 || joined != &counter) return 176;
+        if (counter != 1000) return 176;
+        if (!pthread_equal(pthread_self(), pthread_self())) return 176;
+        pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+        if (pthread_mutex_lock(&mutex) != 0) return 176;
+        if (pthread_mutex_trylock(&mutex) != EBUSY) return 176;
+        if (pthread_mutex_unlock(&mutex) != 0) return 176;
+        pthread_mutex_destroy(&mutex);
+        pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+        if (pthread_cond_init(&condition, NULL) != 0
+            || pthread_cond_signal(&condition) != 0
+            || pthread_cond_destroy(&condition) != 0) return 176;
+        pthread_key_t key;
+        if (pthread_key_create(&key, NULL) != 0) return 176;
+        if (pthread_setspecific(key, &counter) != 0
+            || pthread_getspecific(key) != &counter) return 176;
+        pthread_key_delete(key);
+    }
     return 0;
 }
 #endif

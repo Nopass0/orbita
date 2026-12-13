@@ -1601,3 +1601,19 @@ Host-проверки адаптеров запускаются через `pyth
 Не заявлены POSIX `unlink`/`rmdir`, атомарность записи на физический
 носитель или поддержка Linux ABI.
 
+
+### POSIX-потоки <pthread.h>`n
+`pthread_t` — это дескриптор C11-потока (`thrd_t`).`pthread_create`/`join`/`detach`/`exit`/`self`/`equal` используют
+рантайм `threads.c`; возвращаемое `void *` хранится в реестре из 32
+контекстов, потому что `thrd_join` отдаёт только `int`. Отсоединённые
+потоки оставляют контекст выделенным (небольшая постоянная утечка).
+`pthread_mutex_t`/`pthread_cond_t` оборачивают `mtx_t`/`cnd_t`,
+статический `PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс,
+`PTHREAD_COND_INITIALIZER` — пустое условие. `pthread_mutexattr` хранит
+тип (обычный/рекурсивный; error-check сводится к обычному),
+`pthread_attr` — detach state и размер стека (минимум 32 КиБ),
+`pthread_once` — трёхфазный флаг с мьютексом, `pthread_key_*` —
+обёртка `tss_*`. `pthread_cancel`, `pthread_kill`, timedwait,
+атрибуты планирования, `fork` и сигналы не реализованы;
+`pthread_cond_timedwait` отсутствует. Ошибки возвращаются как номер
+`errno` (`EINVAL`/`EAGAIN`/`EBUSY`).
