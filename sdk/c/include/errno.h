@@ -8,6 +8,7 @@ extern "C" {
 /* Orbita C SDK error numbers, not a Linux or POSIX binary ABI. */
 #define EPERM 1
 #define ENOENT 2
+#define ESRCH 3
 #define EIO 5
 #define EBADF 9
 #define EACCES 13

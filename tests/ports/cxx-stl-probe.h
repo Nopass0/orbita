@@ -8,6 +8,7 @@
 #include <cfloat>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -743,6 +744,8 @@ static int cxx_stl_probe(bool file_streams = true) {
 
     std::random_device device;
     if (device.min() != 0 || device.max() != 0xffffffffu) return 53;
+    const double device_entropy = device.entropy();
+    if (device_entropy != 0.0 && device_entropy != 32.0) return 53;
     unsigned previous = device();
     int changes = 0;
     for (int i = 0; i < 16; ++i) {
@@ -857,6 +860,26 @@ static int cxx_stl_probe(bool file_streams = true) {
     assert(assert_guard == 1);
 #endif
     std::cout << "cpp-sdk C headers: cstring, cctype, cstdio, cstdlib, climits\n";
+
+    if (std::sqrt(9.0f) != 3.0f || std::sqrt(9.0L) != 3.0L) return 57;
+    if (std::pow(2.0f, 3.0f) != 8.0f) return 57;
+    if (std::exp(0.0L) != 1.0L || std::log(1.0f) != 0.0f) return 57;
+    if (std::sin(0.0L) != 0.0L || std::cos(0.0) != 1.0) return 57;
+    if (std::floor(-1.5L) != -2.0L || std::trunc(-1.5) != -1.0) return 57;
+    if (std::abs(-2.5f) != 2.5f || std::abs(-9) != 9) return 57;
+    if (std::fmin(1.0L, 2.0L) != 1.0L || std::fmax(1.0f, 2.0f) != 2.0f) return 57;
+    if (std::hypot(3.0L, 4.0L) != 5.0L) return 57;
+    if (std::lround(2.6) != 3L || std::llrint(2.4L) != 2LL) return 57;
+    if (!std::isfinite(1.0) || !std::isinf(INFINITY)) return 57;
+    if (!std::isnan(std::nan("")) || std::signbit(0.0)) return 57;
+    if (!std::isgreater(2.0f, 1.0f) || std::isunordered(1.0, 2.0)) return 57;
+    int cmath_exponent = 0;
+    if (std::frexp(8.0L, &cmath_exponent) != 0.5L || cmath_exponent != 4)
+        return 57;
+    long double cmath_integral = 0.0L;
+    if (std::modf(1.25L, &cmath_integral) != 0.25L || cmath_integral != 1.0L)
+        return 57;
+    std::cout << "cpp-sdk cmath: float and long double overloads\n";
     return 0;
 }
 

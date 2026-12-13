@@ -1011,12 +1011,22 @@ SysV: сохраняются callee-saved регистры, указатель �
 обработчики `atexit` и очистка ресурсов не выполняются; изменённые после
 `setjmp` не-volatile локальные переменные не сохраняются.
 
-`<signal.h>` предоставляет `sig_atomic_t`, шесть номеров сигналов,
-`SIG_DFL`/`SIG_IGN`/`SIG_ERR`, `signal` и `raise`. Таблица обработчиков
-ограничена восемью слотами; `raise` вызывает обработчик синхронно в том же
-потоке. `SIG_IGN` ничего не делает, действие по умолчанию завершает процесс
-через `abort()`. Асинхронной доставки, масок и `sigaction` нет. Это не
-POSIX-семантика сигналов.
+`<signal.h>` предоставляет `sig_atomic_t`, `sigset_t`, номера сигналов,
+`sigemptyset`/`sigfillset`/`sigaddset`/`sigdelset`/`sigismember`,
+`sigaction`, `sigprocmask`, `sigpending`, `signal`, `raise` и `kill`.
+`sigaction` хранит обработчик, `sa_mask` и флаги; `SA_NODEFER` отключает
+автоблокировку сигнала на время обработчика, `SA_RESETHAND` сбрасывает
+действие в `SIG_DFL`, `SA_RESTART`/`SA_NOCLD*` принимаются без эффекта.
+`sigprocmask` поддерживает `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`:
+заблокированный сигнал становится pending и доставляется при разблокировке;
+биты `SIGKILL`/`SIGSTOP` игнорируются. `kill` ограничен `pid == 0` и
+собственным `getpid()`, остальные pid дают `ESRCH`. Обработчик вызывается
+синхронно в контексте `raise`/`kill`, а не асинхронно; действие по
+умолчанию завершает процесс через `abort()` (134), кроме `SIGCHLD` и
+`SIGWINCH`, которые игнорируются. `SIGKILL`/`SIGSTOP` нельзя перехватить:
+`sigaction`/`signal` возвращают ошибку, `kill` с ними — `EINVAL`.
+Остановки/продолжения процесса, доставки с другого потока и `sigwait` нет;
+это не полная POSIX-семантика.
 
 
 ### Ядро `<math.h>`
@@ -1618,3 +1628,68 @@ Host-проверки адаптеров запускаются через `pyth
 атрибуты планирования, `fork` и сигналы не реализованы;
 `pthread_cond_timedwait` отсутствует. Ошибки возвращаются как номер
 `errno` (`EINVAL`/`EAGAIN`/`EBUSY`).
+
+### std::random_device в C++
+
+`random_device` проверяет CPUID-бит RDRAND и при наличии аппаратного
+генератора возвращает его значения с `entropy() == 32`; иначе остаётся
+детерминированный xorshift, засеянный `orb_std_millis`, и `entropy()`
+возвращает 0. Это не CSPRNG и не замена `/dev/urandom`: при отсутствии
+RDRAND значения предсказуемы. Проверка в госте принимает оба режима
+(`0` или `32`) и требует, чтобы последовательные вызовы менялись.
+
+### `<langinfo.h>`
+
+`nl_langinfo` возвращает константы фиксированной C-локали:
+`CODESET = "ANSI_X3.4-1968"`, форматы `D_T_FMT`/`D_FMT`/`T_FMT`/
+`T_FMT_AMPM`, `AM_STR`/`PM_STR`, полные и сокращённые имена дней и
+месяцев, `RADIXCHAR = "."`, пустые `THOUSEP`/`CRNCYSTR`/`ERA*`,
+`YESEXPR`/`NOEXPR`/`YESSTR`/`NOSTR`. Неизвестный элемент даёт пустую
+строку. Это не база локалей: `setlocale` по-прежнему принимает только
+`C` или пустую строку, а `CODESET` описывает ASCII-байты, хотя
+`printf` и C++-строки передают UTF-8 без изменений.
+
+### `<netdb.h>`: getaddrinfo и getnameinfo
+
+`getaddrinfo` принимает числовой IPv4/IPv6 или IPv4-имя (через
+`orb_socket_resolve`), числовой сервис или `NULL` и строит список
+`sockaddr` в куче, освобождаемый `freeaddrinfo`. Поддержаны
+`AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
+`AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
+`AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` выбирает
+единственное разрешённое семейство, `ai_socktype == 0` даёт stream и
+datagram записи. `/etc/services` и AAAA нет: нечисловой сервис —
+`EAI_SERVICE`, IPv4-имя при `AF_INET6` без `AI_V4MAPPED` —
+`EAI_NONAME`.
+
+`getnameinfo` всегда форматирует числа: обратный DNS и база сервисов не
+запрашиваются, флаги `NI_NUMERICHOST`/`NI_NUMERICSERV` принимаются как
+гарантированные. Маленький буфер даёт `EAI_OVERFLOW`, неизвестное
+семейство — `EAI_FAMILY`. `gai_strerror` возвращает статический текст.
+
+`inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
+`socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
+преобразования адресов.
+
+В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
+`orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
+который отвечает только на этот DNS-запрос; маршрутизации наружу,
+хостового DNS и перенаправления портов нет. Обе проверки обязательны
+как для C/C++-образа, так и для смешанного образа с Rust.
+
+### `<cmath>` в C++
+
+Обёртка над `<math.h>` даёт перегрузки `float` и `long double` для
+`fabs`, округления, корня, `exp`/`log`, тригонометрии и гиперболических
+функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
+`fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
+`ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
+Где у C SDK нет long-double варианта (`acosh`, `asinh`, `atanh`, `expm1`,
+`log1p`, `cbrt`, `hypot`, `fmin`, `fmax`), перегрузка считает в `double`
+и расширяет результат — точность ограничена `double`.
+
+Макросы `isfinite`/`isinf`/`isnan`/`signbit`/`fpclassify` и сравнения
+`isgreater`/`isless`/… заменены перегруженными функциями, поэтому
+работают и `isfinite(x)`, и `std::isfinite(x)`; смешанные типы
+сравниваются после приведения к `long double`. `nan`/`nanf`/`nanl`
+остаются отдельными именами, как в стандарте.

@@ -4,11 +4,13 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -16,6 +18,7 @@
 #include <fnmatch.h>
 #include <glob.h>
 #include <inttypes.h>
+#include <langinfo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +45,14 @@ static int pthread_probe_once_count;
 
 static void pthread_probe_initializer(void) {
     ++pthread_probe_once_count;
+}
+
+static int signal_probe_counter;
+static int signal_probe_last;
+
+static void signal_probe_handler(int signo) {
+    ++signal_probe_counter;
+    signal_probe_last = signo;
 }
 
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
@@ -1169,6 +1180,91 @@ static int posix_fs_probe(void) {
         if (pthread_setspecific(key, &counter) != 0
             || pthread_getspecific(key) != &counter) return 176;
         pthread_key_delete(key);
+    }
+
+    if (strcmp(nl_langinfo(CODESET), "ANSI_X3.4-1968") != 0) return 177;
+    if (strcmp(nl_langinfo(D_T_FMT), "%a %b %e %H:%M:%S %Y") != 0) return 177;
+    if (strcmp(nl_langinfo(DAY_1), "Sunday") != 0) return 177;
+    if (strcmp(nl_langinfo(ABMON_2), "Feb") != 0) return 177;
+    if (nl_langinfo(RADIXCHAR)[0] == '\0' || nl_langinfo(THOUSEP)[0] != '\0')
+        return 177;
+
+    {
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        static const char resolver_line[] = "nameserver 10.0.2.2:5399\n";
+        mkdir("/etc", 0755);
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
+            return 178;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("127.0.0.1", "47321", &hints, &list) != 0
+            || list == NULL) return 178;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)list->ai_addr;
+        if (address->sin_family != AF_INET || ntohs(address->sin_port) != 47321)
+            return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("orbita.test", "80", &hints, &list) != 0
+            || list == NULL) return 178;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        char numeric[32];
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.2") != 0) return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("::1", "53", NULL, &list) != 0 || list == NULL
+            || list->ai_family != AF_INET6) return 178;
+        freeaddrinfo(list);
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(80);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 178;
+        char host[32], service[8];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service,
+                        NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 178;
+        if (strcmp(host, "10.0.2.2") != 0 || strcmp(service, "80") != 0)
+            return 178;
+    }
+
+    {
+        struct sigaction action;
+        struct sigaction previous;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        action.sa_flags = 0;
+        if (sigaction(SIGUSR1, &action, &previous) != 0
+            || previous.sa_handler != SIG_DFL) return 179;
+        signal_probe_counter = 0;
+        signal_probe_last = 0;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1
+            || signal_probe_last != SIGUSR1) return 179;
+        if (kill(getpid(), SIGUSR1) != 0 || signal_probe_counter != 2)
+            return 179;
+        sigset_t mask;
+        sigset_t old_mask;
+        sigset_t pending;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGUSR2);
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (sigprocmask(SIG_BLOCK, &mask, &old_mask) != 0) return 179;
+        signal_probe_counter = 0;
+        if (raise(SIGUSR2) != 0 || signal_probe_counter != 0) return 179;
+        if (sigpending(&pending) != 0
+            || sigismember(&pending, SIGUSR2) != 1) return 179;
+        if (sigprocmask(SIG_UNBLOCK, &mask, NULL) != 0
+            || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_IGN;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 179;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (raise(SIGCHLD) != 0) return 179;
+        if (sigismember(&mask, SIGUSR2) != 1) return 179;
     }
     return 0;
 }

@@ -1759,3 +1759,94 @@ amespace std`n  поверх существующих C-заголовков SDK
  scheduling attributes, `fork`/сигналы; detached-контексты не
  освобождаются.
 
+
+## 2026-12-14 — std::random_device с RDRAND
+
+- `sdk/cxx/include/random`: `random_device` проверяет CPUID bit 30 и
+ использует `rdrand` при наличии; `entropy()` — 32 или 0. Без
+ RDRAND остаётся прежний xorshift от `orb_std_millis`.
+- Гостевая C++-проба допускает entropy 0/32 и проверяет смену значений.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG (`qemu64` без RDRAND): `cpp-hello exit=27`,
+ `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: проверка на CPU с RDRAND (WHPX) и CSPRNG для
+ криптографии.
+
+## 2026-12-14 — nl_langinfo
+
+- `sdk/c/langinfo.c` и `<langinfo.h>`: CODESET (ASCII), D_T_FMT/D_FMT/T_FMT/
+  T_FMT_AMPM, AM/PM, полные и краткие дни/месяцы, RADIXCHAR, THOUSEP,
+  YESEXPR/NOEXPR/YESSTR/NOSTR; неизвестный элемент — пустая строка.
+- Host: `tests/ports/langinfo-host.c` проверяет всю таблицу; case в
+  `check-c-adapters.py` (17 групп).
+- Гостевая C/C++-проба проверяет CODESET, D_T_FMT, DAY_1, ABMON_2,
+  RADIXCHAR/THOUSEP, код 177.
+- ✅ Host: `check-c-adapters.py` — 17 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: другие локали/кодировки, локализованные ERA/ALT_DIGITS.
+
+## 2026-12-14 — getaddrinfo/getnameinfo
+
+- `sdk/c/netdb.c` и `<netdb.h>`: `getaddrinfo`, `freeaddrinfo`,
+  `gai_strerror`, `getnameinfo`; числовой IPv4/IPv6, IPv4-имена через
+  `orb_socket_resolve`, `AI_PASSIVE/CANONNAME/NUMERICHOST/NUMERICSERV/V4MAPPED`,
+  `AF_UNSPEC`, `ai_socktype=0` → stream+datagram.
+- `inet_*` вынесены из `socket.c` в `sdk/c/inet.c`.
+- Host: `tests/ports/netdb-host.c` с мок-резолвером — numeric, wildcard,
+  DNS-имя, `AI_CANONNAME`, `AI_V4MAPPED`, ошибки, `getnameinfo` и
+  `freeaddrinfo`; case в `check-c-adapters.py` (18 групп).
+- Гостевая C/C++-проба: numeric `127.0.0.1:47321`, `orbita.test` через
+  `/etc/resolv.conf` (`10.0.2.2:5399`), `::1`, `getnameinfo`; код 178.
+- ✅ Host: `check-c-adapters.py` — 18 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: AAAA/обратный DNS, `/etc/services`, несколько адресов на
+  имя, `AI_ALL`, `EAI_AGAIN`-таймауты.
+
+## 2026-12-14 — C++ <cmath>
+
+- `sdk/cxx/include/cmath`: перегрузки float/long double для
+  fabs/floor/ceil/trunc/round/sqrt/exp/log/тригонометрии, pow/atan2/fmod/
+  remainder/copysign/nextafter/fdim/fma, frexp/ldexp/scalbn/modf/remquo/
+  lgamma_r/ilogb, lrint/lround/llrint/llround, abs (int/long/long long/
+  float/double/long double).
+- Макросы классификации и сравнения заменены перегруженными функциями:
+  `isfinite(x)` и `std::isfinite(x)` оба компилируются; смешанные типы
+  приводятся к long double.
+- Host: `tests/ports/cxx-cmath-host.cc` (типы, значения, 1.5/2.5
+  округление, frexp/modf/remquo, NaN/INFINITY, сравнения); `check-cxx-stl.sh`
+  линкует SDK math-объекты.
+- Гостевая C++-проба: sqrt/pow/exp/log/floor/abs/fmin/hypot/lround/llrint/
+  isfinite/isnan/isgreater/frexp/modf, маркер `cpp-sdk cmath: ...`, код 57.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: маркер `cpp-sdk cmath: float and long double
+  overloads`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: long double для acosh/asinh/atanh/expm1/log1p/cbrt/hypot/
+  fmin/fmax считается в double; `std::abs` для unsigned не добавлен.
+
+## 2026-12-14 — POSIX signals
+
+- `sdk/c/signal.c` и `<signal.h>`: `sigset_t` + `sigemptyset/sigfillset/
+  sigaddset/sigdelset/sigismember/sigpending`, `sigaction` (`sa_mask`,
+  `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`), `sigprocmask`
+  (`SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK`), `kill` для self/pid 0, `raise`,
+  `signal`. Заблокированные сигналы копятся в pending и доставляются при
+  разблокировке; обработчик выполняется с автоблокировкой сигнала.
+- `SIGKILL`/`SIGSTOP` не перехватываются; `SIGCHLD`/`SIGWINCH` по
+  умолчанию игнорируются, остальные default → `abort()` (134).
+- Host: `tests/ports/signal-host.c` — наборы, установка/запрос действия,
+  raise/kill, маска+pending, реентерабельный raise, `SA_RESETHAND`,
+  `SIG_IGN`, ошибки; case в `check-c-adapters.py` (19 групп). Обновлён
+  `check-c-sdk-setjmp.sh` (errno/assert/getpid/abort).
+- Гостевая C/C++-проба: SIGUSR1 handler, raise/kill, блокировка SIGUSR2 и
+  pending, разблокировка, SIG_IGN, SIGCHLD default; код 179.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
+  `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
+  процесса, `SA_SIGINFO`.
