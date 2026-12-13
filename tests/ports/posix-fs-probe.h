@@ -13,6 +13,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <fnmatch.h>
+#include <glob.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1105,6 +1106,27 @@ static int posix_fs_probe(void) {
             || parsed.tm_sec != 58 || parsed.tm_yday != 59
             || parsed.tm_wday != 4) return 174;
     }
+
+    unlink("/home/glob-a.txt");
+    unlink("/home/glob-b.dat");
+    descriptor = open("/home/glob-a.txt", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 175;
+    descriptor = open("/home/glob-b.dat", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 175;
+    {
+        glob_t matches;
+        memset(&matches, 0, sizeof matches);
+        if (glob("/home/glob-*.txt", 0, NULL, &matches) != 0
+            || matches.gl_pathc != 1
+            || strcmp(matches.gl_pathv[0], "/home/glob-a.txt") != 0) return 175;
+        globfree(&matches);
+        memset(&matches, 0, sizeof matches);
+        if (glob("/home/glob-*", GLOB_NOSORT, NULL, &matches) != 0
+            || matches.gl_pathc != 2) return 175;
+        globfree(&matches);
+    }
+    unlink("/home/glob-a.txt");
+    unlink("/home/glob-b.dat");
     return 0;
 }
 #endif

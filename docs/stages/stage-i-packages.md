@@ -1722,3 +1722,22 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: `%U`/`%W` не восстанавливают дату, `%Z` не
  сохраняет зону, локализованные имена не поддерживаются.
 
+
+## 2026-12-14 — glob
+
+- `sdk/c/glob.c`: покомпонентное раскрытие через fnmatch и
+ `orb_std_list`; `GLOB_ERR`, `GLOB_MARK`, `GLOB_NOSORT`,
+ `GLOB_DOOFFS`, `GLOB_NOCHECK`, `GLOB_NOESCAPE`, `GLOB_PERIOD`,
+ `GLOB_APPEND`, сортировка, `globfree`.
+- Host: `tests/ports/glob-host.c` с мок-деревом — звёзды, скобки,
+ скрытые файлы, `GLOB_MARK`, `GLOB_DOOFFS`, `GLOB_APPEND`,
+ `GLOB_NOCHECK` и `GLOB_NOMATCH`; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба создаёт два файла и проверяет `/home/glob-*.txt`
+ и `/home/glob-*`, код 175.
+- ✅ Host: `check-c-adapters.py` — 16 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `GLOB_TILDE`, `GLOB_ONLYDIR`, вызов `errfunc`,
+ сортировка по локали.
+
