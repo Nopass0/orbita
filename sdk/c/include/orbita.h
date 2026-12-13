@@ -233,6 +233,7 @@ int64_t orb_ipv6_router_solicit(void);
 int64_t orb_process_credentials(uint32_t out[6]);
 int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved);
 int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved);
+int64_t orb_cpu_count(void);
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
 int64_t orb_socket6_write(int fd, const void *buffer, size_t count);
 int orb_socket6_close(int fd);

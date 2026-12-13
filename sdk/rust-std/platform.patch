@@ -2122,7 +2122,7 @@ new file mode 100644
 index 0000000..695341f
 --- /dev/null
 +++ b/std/src/sys/thread/orbita.rs
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,59 @@
 +use crate::ffi::CStr;
 +use crate::io;
 +use crate::num::NonZeroUsize;
@@ -2170,7 +2170,11 @@ index 0000000..695341f
 +    }
 +}
 +
-+pub fn available_parallelism() -> io::Result<NonZeroUsize> { Ok(NonZeroUsize::MIN) }
++unsafe extern "C" { fn orb_cpu_count() -> u64; }
++pub fn available_parallelism() -> io::Result<NonZeroUsize> {
++    let count = unsafe { orb_cpu_count() }.max(1) as usize;
++    NonZeroUsize::new(count).ok_or(io::ErrorKind::Unsupported.into())
++}
 +pub fn current_os_id() -> Option<u64> { Some(unsafe { thrd_current() } as u64) }
 +pub fn yield_now() { unsafe { thrd_yield() } }
 +pub fn set_name(_: &CStr) {}

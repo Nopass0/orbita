@@ -1068,6 +1068,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if requested[2] != u32::MAX { start.saved_gid = requested[2]; }
             0
         }
+        op::PROCESS_CPU_COUNT => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            u64::from(orbita_arch_x86_64::smp_ap::online_workers()) + 1
+        }
         op::PROCESS_START => {
             let guard = STARTUP.lock();
             let Some(start) = guard.as_ref() else { return u64::MAX };

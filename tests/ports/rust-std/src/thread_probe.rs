@@ -90,6 +90,11 @@ pub fn verify() {
             .is_err()
     );
     println!("upstream std: thread preemption, TLS, condvar and join passed");
+    let cpus = thread::available_parallelism()
+        .expect("parallelism")
+        .get();
+    assert!(cpus >= 1);
+    println!("upstream std: available_parallelism={cpus}");
 }
 
 #[cfg(test)]

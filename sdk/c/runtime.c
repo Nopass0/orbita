@@ -946,3 +946,7 @@ int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved)
 int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved) {
     return (int64_t)orb_call(125, real, effective, saved, 0);
 }
+
+int64_t orb_cpu_count(void) {
+    return (int64_t)orb_call(126, 0, 0, 0, 0);
+}

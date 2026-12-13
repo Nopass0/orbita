@@ -1457,3 +1457,19 @@ Unicode, выбор локали и остальные функции POSIX не
   `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
 - 🔄 Остаётся: capabilities-семантика, setuid-биты при exec, полная
   POSIX saved-id модель для групп.
+
+## 2026-12-13 — Rust std threads/TLS и CPU count
+
+- Проверено, что `std::thread` и `thread_local!` уже работают поверх C11
+  threads/TSS; добавлен ABI `PROCESS_CPU_COUNT` (126) и C
+  `orb_cpu_count`, а `available_parallelism` теперь возвращает число
+  онлайн-CPU вместо константы 1.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG (`-smp 2`): маркер
+  `upstream std: thread preemption, TLS, condvar and join passed`,
+  `upstream std: available_parallelism=2`, `std-demo exit=0`,
+  `std-libraries exit=0`, `std-exit exit=37`.
+- ✅ C/C++ mixed smoke: `pack-all --mixed-smoke` — 0, `c-hello exit=23`.
+- 🔄 Остаётся: полноценный SMP-планировщик пользовательских потоков,
+  TLS destructor edge-cases, Rust std IPv6/resolver.

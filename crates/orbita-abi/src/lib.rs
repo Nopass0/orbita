@@ -503,6 +503,8 @@ pub mod nr {
     pub const PROCESS_SETRESUID: u64 = 124;
     /// Set real/effective/saved gid; `u32::MAX` keeps a field unchanged.
     pub const PROCESS_SETRESGID: u64 = 125;
+    /// Number of online CPUs, including the boot processor.
+    pub const PROCESS_CPU_COUNT: u64 = 126;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
