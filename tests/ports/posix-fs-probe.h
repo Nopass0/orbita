@@ -1602,6 +1602,8 @@ static int posix_fs_probe(void) {
         if (wait(&status) != (pid_t)second_child) return 184;
         if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
     }
+
+    if (orb_process_clone_selftest() != 1) return 185;
     return 0;
 }
 #endif

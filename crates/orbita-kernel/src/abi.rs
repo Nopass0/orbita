@@ -27,6 +27,7 @@ use orbita_fs::{
     CAP_DAC_OVERRIDE,
 };
 use orbita_process::native_lifetime::ExecutionGate;
+use orbita_mm::paging::FrameMemory as _;
 use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
 use orbita_std::format;
 
@@ -1141,6 +1142,72 @@ fn take_child(parent: u32, wanted: i64, nohang: bool) -> Option<(u32, u32)> {
     None
 }
 
+struct CloneFrames {
+    frames: Vec<u64>,
+}
+
+impl orbita_mm::paging::FrameMemory for CloneFrames {
+    fn alloc_frame(&mut self) -> Option<u64> {
+        let frame = orbita_mm::allocate_persistent_frame()?;
+        self.frames.push(frame.start.0);
+        Some(frame.start.0)
+    }
+    fn frame_mut(&mut self, frame: u64) -> Option<&mut [u64; orbita_mm::paging::ENTRIES]> {
+        // SAFETY: persistent frames come from identity-mapped usable RAM.
+        Some(unsafe { &mut *(frame as *mut [u64; orbita_mm::paging::ENTRIES]) })
+    }
+    fn frame(&self, frame: u64) -> Option<&[u64; orbita_mm::paging::ENTRIES]> {
+        // SAFETY: same identity mapping; the frame is owned by this clone.
+        Some(unsafe { &*(frame as *const [u64; orbita_mm::paging::ENTRIES]) })
+    }
+}
+
+impl CloneFrames {
+    fn release(self) {
+        for frame in self.frames {
+            orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
+                start: orbita_mm::PhysAddr(frame),
+            });
+        }
+    }
+}
+
+struct IdentityAppMemory;
+
+impl orbita_mm::paging::AppMemory for IdentityAppMemory {
+    fn read(&self, virt: u64, out: &mut [u8]) -> bool {
+        if virt == 0 || out.len() > 4096 {
+            return false;
+        }
+        // SAFETY: the APP region is identity mapped in the current user map.
+        unsafe {
+            core::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), out.len());
+        }
+        true
+    }
+}
+
+fn clone_translate(frames: &CloneFrames, pml4: u64, virt: u64) -> Option<u64> {
+    use orbita_mm::paging::{ADDR_MASK, HUGE, HUGE_ADDR_MASK, PRESENT};
+    let mut frame = pml4;
+    for level in 0..4 {
+        let table = frames.frame(frame)?;
+        let index = ((virt >> (12 + 9 * (3 - level))) & 0x1ff) as usize;
+        let entry = table[index];
+        if entry & PRESENT == 0 {
+            return None;
+        }
+        if level == 2 && entry & HUGE != 0 {
+            return Some((entry & HUGE_ADDR_MASK) + (virt & 0x1f_ffff));
+        }
+        frame = entry & ADDR_MASK;
+        if level == 3 {
+            return Some(frame);
+        }
+    }
+    None
+}
+
 /// The kernel syscall dispatcher (registered into the arch gate).
 pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     use orbita_abi::nr as op;
@@ -1170,7 +1237,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
-            | op::PIPE_STATUS | op::PROCESS_WAIT)
+            | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -3270,6 +3337,71 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(bits) => bits,
                 Err(status) => count_error(status),
             }
+        }
+        op::PROCESS_CLONE_SELFTEST => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if !orbita_mm::persistent_frames_ready() {
+                return 0;
+            }
+            let Some(source) = crate::paging_setup::current_user_pml4() else {
+                return 0;
+            };
+            let restore_user = RING3_EXEC.load(Ordering::Relaxed);
+            if restore_user {
+                crate::paging_setup::restore_kernel_address_space();
+            }
+            let mut frames = CloneFrames { frames: Vec::new() };
+            let layout = orbita_mm::paging::UserSpaceLayout {
+                base: crate::paging_setup::APP_REGION_BASE,
+                size: crate::paging_setup::APP_REGION_SIZE as u64,
+            };
+            let mut ok = 0u64;
+            if let Some(clone) = orbita_mm::paging::clone_user_address_space(
+                &mut frames,
+                source,
+                layout,
+                &IdentityAppMemory,
+            ) {
+                ok = 1;
+                let mut source_bytes = [0u8; 4096];
+                let pages = layout.size / 4096;
+                for page in 0..pages {
+                    let virt = layout.base + page * 4096;
+                    let Some(phys) = clone_translate(&frames, clone, virt) else {
+                        ok = 0;
+                        break;
+                    };
+                    // SAFETY: source and clone are mapped RAM frames.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            virt as *const u8,
+                            source_bytes.as_mut_ptr(),
+                            4096,
+                        );
+                    }
+                    let Some(cloned_frame) = frames.frame(phys) else {
+                        ok = 0;
+                        break;
+                    };
+                    let cloned_bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            cloned_frame.as_ptr() as *const u8,
+                            4096,
+                        )
+                    };
+                    if cloned_bytes != source_bytes {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+            frames.release();
+            if restore_user {
+                crate::paging_setup::enter_user_address_space();
+            }
+            ok
         }
         op::PROCESS_WAIT => {
             if req.a2 > 1 || req.a4 != 0 || !user_range_ok(req.a3, 4) {

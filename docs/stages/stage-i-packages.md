@@ -2011,3 +2011,26 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Следующее: adapter `PersistentFrameMemory`, реальный clone текущего
   USER_PML4 при spawn, кооперативное переключение на блокирующих
   syscall, межпроцессные каналы/wait; затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2a: real USER PML4 clone in the live kernel
+
+- `CloneFrames` adapter over `orbita_mm::allocate_persistent_frame` and
+  identity-mapped `FrameMemory`; `IdentityAppMemory` copies the APP region.
+- ABI `PROCESS_CLONE_SELFTEST` (141): switches to the kernel CR3 when called
+  from ring 3, clones the current `USER_PML4` plus all 2048 app pages into
+  private frames, walks the new tables, compares every page byte-for-byte,
+  frees all 2055 allocated frames, and restores the user CR3.
+- Fixed a real kernel bug found by the probe: the generic cloner copied three
+  whole 4 KiB page tables into locals, overflowing the 16 KiB syscall stack.
+  Tables are now copied entry-by-entry and app bytes go straight into the
+  destination frame.
+- SDK `orb_process_clone_selftest`; guest probe code 185.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; workspace tests 0 failed;
+  adapters 21/21; C++ 0.
+- ✅ Гость C/C++ QEMU TCG: ring0 и ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, клонирование 2048 страниц
+  проходит в обоих режимах, `boots=1`.
+- 🔄 Остаётся: собственно кооперативное переключение процессов
+  (сохранение контекста и выбор следующего слота на блокирующих
+  pipe/wait), межпроцессные каналы/wait с одновременными адресными
+  пространствами, затем вытеснение по таймеру.

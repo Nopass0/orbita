@@ -543,6 +543,10 @@ pub mod nr {
     /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
     /// status when no child matches.
     pub const PROCESS_WAIT: u64 = 140;
+    /// Clone the caller's USER PML4 and app region into private persistent
+    /// frames, verify byte equality, release the frames, and return 1 on
+    /// success or 0 on failure. Stage-2 address-space enabler probe.
+    pub const PROCESS_CLONE_SELFTEST: u64 = 141;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
