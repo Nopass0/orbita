@@ -1788,6 +1788,41 @@ impl NetworkStack {
         self.udp_send_to(endpoint, server, server_port, &packet[..length])
     }
 
+    /// Sends one DNS query of `qtype` from a bound UDP endpoint.
+    pub fn dns_send_type(
+        &mut self,
+        endpoint: usize,
+        server: Ipv4Address,
+        server_port: u16,
+        id: u16,
+        host: &str,
+        qtype: u16,
+    ) -> bool {
+        let mut packet = [0u8; 512];
+        let Some(length) = crate::dns::build_query_type(id, host, qtype, &mut packet) else {
+            return false;
+        };
+        self.udp_send_to(endpoint, server, server_port, &packet[..length])
+    }
+
+    /// Takes a matching DNS response and encodes matching records into `out`.
+    /// Returns the byte count, or None when no matching response arrived.
+    pub fn dns_take_records(
+        &mut self,
+        endpoint: usize,
+        id: u16,
+        qtype: u16,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        loop {
+            let mut packet = [0u8; 512];
+            let (length, _, _) = self.udp_recv(endpoint, &mut packet)?;
+            if let Some(used) = crate::dns::parse_records(id, &packet[..length], qtype, out) {
+                return Some(used);
+            }
+        }
+    }
+
     /// Takes a matching DNS response from the endpoint; unrelated datagrams
     /// are discarded.
     pub fn dns_take(&mut self, endpoint: usize, id: u16) -> Option<Ipv4Address> {

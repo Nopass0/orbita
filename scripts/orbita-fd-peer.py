@@ -8,7 +8,9 @@ import sys
 
 GATEWAY = bytes((10, 0, 2, 2))
 MAC = bytes.fromhex("525400f10002")
-DNS = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))["reply"]
+dns_fixture = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))
+DNS = dns_fixture["reply"]
+QUESTION = dns_fixture["parse_question"]
 MAX_FRAME = 1518
 CHECK_DEFAULT_DNS = os.environ.get('ORBITA_FD_DEFAULT_DNS_PROBE') == '1'
 
@@ -78,8 +80,9 @@ def serve(ready):
                         transaction = response[36:38] + response[42:44]
                         if transaction not in answered:
                             answered.add(transaction)
-                            print("FD_FIXTURE_DNS_ANSWER", flush=True)
-                            print(f"FD_FIXTURE_DNS_PORT {int.from_bytes(response[34:36], 'big')}", flush=True)
+                            name, qtype, _ = QUESTION(response[42:])
+                            port = int.from_bytes(response[34:36], "big")
+                            print(f"FD_FIXTURE_DNS_ANSWER {port} {qtype} {name}", flush=True)
 
 if __name__ == "__main__":
     serve(Path(sys.argv[1]))

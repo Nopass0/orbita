@@ -1,0 +1,274 @@
+//! Stage-1 process model enabler: per-process address-space, kernel-stack and
+//! saved-user-context records.
+//!
+//! This table does not schedule or switch anything yet. It is the host-tested
+//! bookkeeping a later cooperative/preemptive scheduler and `fork` need:
+//! each slot owns one PML4 frame, one kernel-stack top and one complete
+//! user context. Kernel code installs slots after the persistent frame
+//! allocator and the address-space cloner are wired in.
+
+use alloc::vec::Vec;
+
+use crate::exec::Pid;
+
+/// Complete ring-3 state saved on a kernel stack.
+///
+/// `cr3` is the process PML4 physical address, so a context switch is
+/// `mov cr3` plus a register restore. The FPU/SIMD state is separate
+/// (owned by the thread runtime) and intentionally not duplicated here.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub struct SavedUserContext {
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rip: u64,
+    pub rsp: u64,
+    pub rflags: u64,
+}
+
+/// Slot state independent of the shell's line-oriented `ProcessState`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SlotState {
+    Ready,
+    Running,
+    Exited(i32),
+}
+
+/// One schedulable address space.
+#[derive(Debug, Clone)]
+pub struct ProcessSlot {
+    pub pid: Pid,
+    pub parent: Option<Pid>,
+    /// Root of the process page tables (physical frame).
+    pub pml4: u64,
+    /// Top of the private kernel stack used for this process's syscalls.
+    pub kernel_stack_top: u64,
+    pub context: SavedUserContext,
+    pub state: SlotState,
+}
+
+/// Fixed-capacity process table. Slot reuse happens only after a child was
+/// reaped, so PML4/kernel-stack frames stay owned until then.
+#[derive(Debug)]
+pub struct ProcessTable {
+    slots: Vec<ProcessSlot>,
+    next_pid: u64,
+    capacity: usize,
+    last_scheduled: usize,
+}
+
+impl ProcessTable {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            slots: Vec::new(),
+            next_pid: 1,
+            capacity: capacity.max(1),
+            last_scheduled: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Allocates a slot for a freshly built address space.
+    pub fn spawn(
+        &mut self,
+        parent: Option<Pid>,
+        pml4: u64,
+        kernel_stack_top: u64,
+        context: SavedUserContext,
+    ) -> Option<Pid> {
+        if self.slots.len() >= self.capacity || pml4 == 0 || kernel_stack_top == 0 {
+            return None;
+        }
+        let pid = Pid(self.next_pid);
+        self.next_pid = self.next_pid.checked_add(1)?;
+        self.slots.push(ProcessSlot {
+            pid,
+            parent,
+            pml4,
+            kernel_stack_top,
+            context,
+            state: SlotState::Ready,
+        });
+        Some(pid)
+    }
+
+    /// Fork-style slot clone: same context, new address space and stack.
+    pub fn clone_from(
+        &mut self,
+        parent: Pid,
+        pml4: u64,
+        kernel_stack_top: u64,
+    ) -> Option<Pid> {
+        let context = self.slot(parent)?.context;
+        self.spawn(Some(parent), pml4, kernel_stack_top, context)
+    }
+
+    pub fn slot(&self, pid: Pid) -> Option<&ProcessSlot> {
+        self.slots.iter().find(|slot| slot.pid == pid)
+    }
+
+    pub fn slot_mut(&mut self, pid: Pid) -> Option<&mut ProcessSlot> {
+        self.slots.iter_mut().find(|slot| slot.pid == pid)
+    }
+
+    pub fn context(&self, pid: Pid) -> Option<SavedUserContext> {
+        self.slot(pid).map(|slot| slot.context)
+    }
+
+    pub fn save_context(&mut self, pid: Pid, context: SavedUserContext) -> bool {
+        match self.slot_mut(pid) {
+            Some(slot) => {
+                slot.context = context;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn mark_running(&mut self, pid: Pid) -> bool {
+        self.set_state(pid, SlotState::Running)
+    }
+
+    pub fn mark_ready(&mut self, pid: Pid) -> bool {
+        self.set_state(pid, SlotState::Ready)
+    }
+
+    pub fn set_state(&mut self, pid: Pid, state: SlotState) -> bool {
+        match self.slot_mut(pid) {
+            Some(slot) => {
+                slot.state = state;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn exit(&mut self, pid: Pid, code: i32) -> bool {
+        self.set_state(pid, SlotState::Exited(code))
+    }
+
+    /// Removes an exited slot and returns its status, making the slot
+    /// available for a new process.
+    pub fn reap(&mut self, pid: Pid) -> Option<i32> {
+        let index = self.slots.iter().position(|slot| slot.pid == pid)?;
+        let SlotState::Exited(code) = self.slots[index].state else {
+            return None;
+        };
+        self.slots.remove(index);
+        if !self.slots.is_empty() && self.last_scheduled >= self.slots.len() {
+            self.last_scheduled = 0;
+        }
+        Some(code)
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running))
+            .count()
+    }
+
+    /// Round-robin pick of the next ready slot. Stage 1 only models the
+    /// choice; switching is added with the cooperative scheduler.
+    pub fn next_ready(&mut self) -> Option<Pid> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        for step in 0..self.slots.len() {
+            let index = (self.last_scheduled + step) % self.slots.len();
+            if self.slots[index].state == SlotState::Ready {
+                self.last_scheduled = (index + 1) % self.slots.len();
+                return Some(self.slots[index].pid);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(rip: u64) -> SavedUserContext {
+        SavedUserContext { rip, rsp: 0x2000, rflags: 0x202, ..Default::default() }
+    }
+
+    #[test]
+    fn spawn_assigns_unique_pids_and_rejects_empty_spaces() {
+        let mut table = ProcessTable::new(2);
+        let first = table.spawn(None, 0x1000, 0x9000, context(0x100)).unwrap();
+        let second = table.spawn(Some(first), 0x2000, 0x9000, context(0x200)).unwrap();
+        assert_ne!(first, second);
+        assert!(table.spawn(None, 0, 0x9000, context(0)).is_none());
+        assert!(table.spawn(None, 0x3000, 0, context(0)).is_none());
+        assert!(table.spawn(None, 0x3000, 0x9000, context(0)).is_none());
+        assert_eq!(table.len(), 2);
+    }
+
+    #[test]
+    fn clone_copies_context_but_keeps_private_spaces() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x1234)).unwrap();
+        let child = table.clone_from(parent, 0x4000, 0x8000).unwrap();
+        assert_eq!(table.context(child), Some(context(0x1234)));
+        assert_eq!(table.slot(child).unwrap().pml4, 0x4000);
+        assert_eq!(table.slot(child).unwrap().parent, Some(parent));
+        let mut changed = context(0x9999);
+        changed.rax = 7;
+        assert!(table.save_context(child, changed));
+        assert_eq!(table.context(parent), Some(context(0x1234)));
+        assert_eq!(table.context(child).unwrap().rax, 7);
+    }
+
+    #[test]
+    fn round_robin_skips_running_and_exited_slots() {
+        let mut table = ProcessTable::new(4);
+        let a = table.spawn(None, 0x1000, 0x9000, context(0)).unwrap();
+        let b = table.spawn(None, 0x2000, 0x9000, context(0)).unwrap();
+        let c = table.spawn(None, 0x3000, 0x9000, context(0)).unwrap();
+        assert_eq!(table.next_ready(), Some(a));
+        assert_eq!(table.next_ready(), Some(b));
+        assert!(table.mark_running(b));
+        assert_eq!(table.next_ready(), Some(c));
+        assert!(table.exit(c, 42));
+        assert_eq!(table.next_ready(), Some(a));
+        assert_eq!(table.live_count(), 2);
+        assert_eq!(table.reap(c), Some(42));
+        assert_eq!(table.len(), 2);
+        assert!(table.reap(c).is_none());
+    }
+
+    #[test]
+    fn exited_slots_are_reused_after_reap() {
+        let mut table = ProcessTable::new(1);
+        let first = table.spawn(None, 0x1000, 0x9000, context(0)).unwrap();
+        assert!(table.spawn(None, 0x2000, 0x9000, context(0)).is_none());
+        assert!(table.exit(first, 3));
+        assert_eq!(table.reap(first), Some(3));
+        let second = table.spawn(None, 0x3000, 0x9000, context(0)).unwrap();
+        assert_eq!(table.slot(second).unwrap().pml4, 0x3000);
+    }
+}
