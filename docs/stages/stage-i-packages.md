@@ -1925,3 +1925,31 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
   блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
   и продолжение процесса.
+
+## 2026-12-14 — полный resolver в getaddrinfo
+
+- `orbita-net::dns`: A/AAAA/PTR-запросы, разбор сжатых имён,
+  `parse_records` (A/AAAA как `[family,len,addr]`, PTR как `[0,len,name]`),
+  `reverse_name` для `in-addr.arpa`; unit-тесты.
+- `NetworkStack::dns_send_type`/`dns_take_records`.
+- ABI `SOCKET_RESOLVE_HOST` (133, A+AAAA) и `SOCKET_RESOLVE_PTR` (134);
+  общий helper `dns_query_records` использует `/etc/resolv.conf` и
+  gateway, ошибки signed.
+- SDK `netdb.c`: AAAA и несколько адресов, фильтрация `AF_*`,
+  `AI_V4MAPPED`, сервисы из `/etc/services` (имена/алиасы, tcp/udp),
+  reverse-имена в `getnameinfo`, `NI_NAMEREQD`; чтение `/etc/services`
+  через растущий буфер `orb_fs_read_into`.
+- DNS-фикстура отвечает A (10.0.2.2), AAAA (2001:db8::2) и PTR
+  (`2.2.0.10.in-addr.arpa` → `orbita.test`), NXDOMAIN для остальных.
+- Host: `netdb-host.c` с моками A/AAAA/PTR и `/etc/services` — AAAA,
+  несколько A, сервис по имени, PTR-имя, numeric flags, errors.
+- Гость C/C++ (код 182): AAAA через `AF_INET6`, оба семейства при
+  `AF_UNSPEC`, сервис `orbita` (47321/udp), PTR + `/etc/services` в
+  `getnameinfo`.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `cargo test -p orbita-net`
+  — 106; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: IPv6 PTR, `search`/`ndots`, RFC 6724 ordering, EDNS/TCP
+  fallback, кэш; Rust std `lookup_host` по-прежнему использует старый
+  A-only `SOCKET_RESOLVE`.

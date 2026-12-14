@@ -519,6 +519,13 @@ pub mod nr {
     /// Replace process capability sets; unprivileged callers cannot gain
     /// permitted capabilities and must keep effective ⊆ permitted.
     pub const CAP_SET_PROC_SETS: u64 = 132;
+    /// Resolve A and AAAA records: `a1`/`a2` = name, `a3` = output buffer,
+    /// `a4` = capacity. Records are `[family, length, address]` pairs; returns
+    /// the byte count or a negative status.
+    pub const SOCKET_RESOLVE_HOST: u64 = 133;
+    /// Reverse-resolve an IPv4 address (`a1` = host-order u32) into `a3`/`a4`
+    /// as a NUL-free name; returns the byte count.
+    pub const SOCKET_RESOLVE_PTR: u64 = 134;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -239,6 +239,12 @@ int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
 int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
 int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+
+/* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
+ * answers return a raw name. Negative results use orb_fs_status. */
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity);
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);

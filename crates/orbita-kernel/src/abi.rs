@@ -910,6 +910,67 @@ fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
     }
 }
 
+/// Resolver server list: /etc/resolv.conf, otherwise the interface gateway.
+fn resolver_servers(
+    interface: &orbita_net::NetworkInterface,
+) -> Vec<(orbita_net::Ipv4Address, u16)> {
+    let mut servers = Vec::new();
+    if let Some(fs) = abi_fs() {
+        if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
+            if let Ok(text) = core::str::from_utf8(&text) {
+                servers = orbita_net::resolver::parse_resolv_conf(text);
+            }
+        }
+    }
+    if servers.is_empty() {
+        if let Some(gateway) = interface.gateway {
+            servers.push((gateway, 53));
+        }
+    }
+    servers
+}
+
+/// Sends one DNS query of `qtype` and copies encoded records into `out`.
+/// Returns the encoded length, zero for a valid empty answer, or None when
+/// every configured server failed.
+fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
+    let stack = net_stack()?;
+    let interface = stack
+        .interfaces
+        .iter()
+        .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
+    let servers = resolver_servers(interface);
+    if servers.is_empty() {
+        return None;
+    }
+    static DNS_RECORD_ID: AtomicU16 = AtomicU16::new(0x5200);
+    let local = interface.address;
+    for (server, server_port) in servers {
+        let mut endpoint = None;
+        for port in 53100..53200u16 {
+            if let Some(id) = stack.udp_bind(local, port) {
+                endpoint = Some(id);
+                break;
+            }
+        }
+        let endpoint = endpoint?;
+        let id = DNS_RECORD_ID.fetch_add(1, Ordering::Relaxed);
+        if !stack.dns_send_type(endpoint, server, server_port, id, name, qtype) {
+            stack.udp_close(endpoint);
+            continue;
+        }
+        for _ in 0..200_000 {
+            tcp_progress(stack);
+            if let Some(used) = stack.dns_take_records(endpoint, id, qtype, out) {
+                stack.udp_close(endpoint);
+                return Some(used);
+            }
+        }
+        stack.udp_close(endpoint);
+    }
+    None
+}
+
 /// The kernel syscall dispatcher (registered into the arch gate).
 pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     use orbita_abi::nr as op;
@@ -936,7 +997,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::PROCESS_CREDENTIALS | op::PROCESS_SETRESUID | op::PROCESS_SETRESGID)
         || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
             | op::CAP_GET_SETS | op::CAP_SET_SETS
-            | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS)
+            | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
+            | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -2552,6 +2614,69 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 stack.udp_close(endpoint);
             }
             (-(AbiStatus::NotFound as i64)) as u64
+        }
+        op::SOCKET_RESOLVE_HOST => {
+            let Some(name) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 == 0 || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let capacity = req.a4.min(1024) as usize;
+            let mut records = alloc::vec![0u8; capacity];
+            let mut total = 0usize;
+            if let Some(used) = dns_query_records(name, orbita_net::dns::QTYPE_A, &mut records) {
+                total = used;
+            }
+            if total < records.len() {
+                if let Some(used) = dns_query_records(
+                    name,
+                    orbita_net::dns::QTYPE_AAAA,
+                    &mut records[total..],
+                ) {
+                    total += used;
+                }
+            }
+            if total == 0 {
+                return count_error(AbiStatus::NotFound);
+            }
+            // SAFETY: the destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, capacity) };
+            out[..total].copy_from_slice(&records[..total]);
+            total as u64
+        }
+        op::SOCKET_RESOLVE_PTR => {
+            if req.a2 != 0 || req.a4 == 0 || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let address = orbita_net::Ipv4Address::new((req.a1 as u32).to_be_bytes());
+            let mut reverse = [0u8; 64];
+            let Some(reverse_len) = orbita_net::dns::reverse_name(address, &mut reverse) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Ok(reverse_name) = core::str::from_utf8(&reverse[..reverse_len]) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let capacity = req.a4.min(512) as usize;
+            let mut records = alloc::vec![0u8; capacity];
+            let Some(used) = dns_query_records(
+                reverse_name,
+                orbita_net::dns::QTYPE_PTR,
+                &mut records,
+            ) else {
+                return count_error(AbiStatus::NotFound);
+            };
+            if used < 2 {
+                return count_error(AbiStatus::NotFound);
+            }
+            let name_len = records[1] as usize;
+            if used < 2 + name_len || name_len >= capacity {
+                return count_error(AbiStatus::NotFound);
+            }
+            // SAFETY: the destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, capacity) };
+            out[..name_len].copy_from_slice(&records[2..2 + name_len]);
+            name_len as u64
         }
         op::SOCKET_PEEK => {
             let Some(stack) = net_stack() else {

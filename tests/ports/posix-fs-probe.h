@@ -1313,6 +1313,53 @@ static int posix_fs_probe(void) {
     }
 
     {
+        static const char services_line[] =
+            "orbita 47321/tcp\n"
+            "orbita 47321/udp\n";
+        if (orb_fs_write("/etc/services", sizeof "/etc/services" - 1,
+                         services_line, sizeof services_line - 1) != ORB_FS_OK)
+            return 182;
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita.test", "orbita", &hints, &list) != 0)
+            return 183;
+        if (list == NULL || list->ai_family != AF_INET6) return 183;
+        const struct sockaddr_in6 *answer6 = (const struct sockaddr_in6 *)list->ai_addr;
+        if (ntohs(answer6->sin6_port) != 47321) return 184;
+        if (answer6->sin6_addr.s6_addr[0] != 0x20
+            || answer6->sin6_addr.s6_addr[15] != 2) return 185;
+        freeaddrinfo(list);
+
+        memset(&hints, 0, sizeof hints);
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", NULL, &hints, &list) != 0
+            || list == NULL) return 186;
+        int v4_answers = 0;
+        int v6_answers = 0;
+        for (const struct addrinfo *entry = list; entry != NULL; entry = entry->ai_next) {
+            if (entry->ai_family == AF_INET) ++v4_answers;
+            if (entry->ai_family == AF_INET6) ++v6_answers;
+        }
+        freeaddrinfo(list);
+        if (v4_answers != 1 || v6_answers != 1) return 187;
+
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(47321);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 188;
+        char host[64], service[32];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 189;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 190;
+    }
+
+    {
         struct sigaction action;
         struct sigaction previous;
         memset(&action, 0, sizeof action);
