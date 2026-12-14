@@ -6,7 +6,11 @@
 
 extern uint64_t orb_std_millis(void);
 
-static int descriptor_ready(int descriptor, int write_side, int *valid)
+extern int64_t orb_pipe_poll_fd(int fd);
+extern void orb_pipe_wait(void);
+
+static int descriptor_ready(int descriptor, int write_side, int *valid,
+                            int *pipe_seen)
 {
     *valid = 1;
     if (descriptor < 0) {
@@ -15,6 +19,15 @@ static int descriptor_ready(int descriptor, int write_side, int *valid)
     }
     if (descriptor == 0) {
         return write_side ? 0 : orb_stdin_pending() > 0;
+    }
+    {
+        const int64_t pipe_bits = orb_pipe_poll_fd(descriptor);
+        if (pipe_bits >= 0) {
+            *pipe_seen = 1;
+            if (write_side == 2) return (pipe_bits & 8) != 0;
+            if (write_side) return (pipe_bits & 2) != 0 || (pipe_bits & 8) != 0;
+            return (pipe_bits & 1) != 0 || (pipe_bits & 4) != 0;
+        }
     }
     if (orb_socket6_is_fd(descriptor)) {
         const int64_t readiness = orb_socket6_poll(descriptor);
@@ -81,12 +94,13 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
         FD_ZERO(&ready_except);
         int ready = 0;
         int valid = 1;
+        int pipes = 0;
 
         if (readfds != NULL) {
             for (int i = 0; i < readfds->count; ++i) {
                 const int descriptor = readfds->fds[i];
                 int entry_valid = 1;
-                if (descriptor_ready(descriptor, 0, &entry_valid)) {
+                if (descriptor_ready(descriptor, 0, &entry_valid, &pipes)) {
                     FD_SET(descriptor, &ready_read);
                     ++ready;
                 }
@@ -97,7 +111,7 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
             for (int i = 0; i < writefds->count; ++i) {
                 const int descriptor = writefds->fds[i];
                 int entry_valid = 1;
-                if (descriptor_ready(descriptor, 1, &entry_valid)) {
+                if (descriptor_ready(descriptor, 1, &entry_valid, &pipes)) {
                     FD_SET(descriptor, &ready_write);
                     ++ready;
                 }
@@ -107,7 +121,7 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
         if (exceptfds != NULL) {
             for (int i = 0; i < exceptfds->count; ++i) {
                 int entry_valid = 1;
-                if (descriptor_ready(exceptfds->fds[i], 2, &entry_valid)) {
+                if (descriptor_ready(exceptfds->fds[i], 2, &entry_valid, &pipes)) {
                     FD_SET(exceptfds->fds[i], &ready_except);
                     ++ready;
                 }
@@ -131,7 +145,9 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
             if (exceptfds != NULL) FD_ZERO(exceptfds);
             return 0;
         }
-        if ((!readfds || !FD_ISSET(0, readfds))
+        if (pipes) {
+            orb_pipe_wait();
+        } else if ((!readfds || !FD_ISSET(0, readfds))
             && ((readfds && readfds->count) || (writefds && writefds->count)
                 || (exceptfds && exceptfds->count))) {
             if (orb_park_network(has_timeout ? start + timeout_ms : 0) < 0) {

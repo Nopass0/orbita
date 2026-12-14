@@ -59,3 +59,5 @@ pthread.c
 langinfo.c
 inet.c
 netdb.c
+pipe.c
+wait.c
