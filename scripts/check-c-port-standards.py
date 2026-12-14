@@ -40,9 +40,19 @@ def fixture(folder, name, language, standard, expects_modern):
     body = f"{function} {{ return 0; }}\n"
     if expects_modern and language == "c":
         body = (
+            "#include <errno.h>\n"
+            "#include <stdlib.h>\n"
             "constexpr int fixture_answer = 42;\n"
             "static_assert(fixture_answer == 42);\n"
-            f"{function} {{ return fixture_answer == 42 ? 0 : 1; }}\n"
+            f"{function} {{\n"
+            "    const char input[] = \"+42!\";\n"
+            "    char *end = nullptr;\n"
+            "    errno = 0;\n"
+            "    if (strtol(input, &end, 10) != fixture_answer || end != input + 3 || errno) return 1;\n"
+            "    const char bad[] = \"abc\";\n"
+            "    if (strtol(bad, &end, 10) != 0 || end != bad || errno) return 2;\n"
+            "    return strtol(input, nullptr, 10) == fixture_answer && errno == 0 ? 0 : 3;\n"
+            "}\n"
         )
     elif expects_modern:
         body = (
