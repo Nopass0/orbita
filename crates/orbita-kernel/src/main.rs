@@ -40,6 +40,7 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod scheduler;
 mod net_irq;
 mod appearance;
 mod boot;

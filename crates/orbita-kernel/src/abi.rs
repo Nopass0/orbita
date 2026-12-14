@@ -68,6 +68,16 @@ pub(crate) fn set_os_summary(summary: String) {
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
 static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
+
+/// Clone of the live `Startup` (pid/uid/cwd/capabilities) for the scheduler.
+pub(crate) fn current_startup() -> Option<Startup> {
+    STARTUP.lock().clone()
+}
+
+/// Installs the `Startup` of the process that is about to run.
+pub(crate) fn install_startup(startup: Startup) {
+    *STARTUP.lock() = Some(startup);
+}
 /// Output policies of currently nested synchronous launches, outermost first.
 static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
 /// Captured stdout/stderr of the most recent child.
@@ -528,6 +538,7 @@ fn run_nested_child(
             // The parent's timer handler points into the image the child
             // replaces, so delivery must pause for the nested run.
             let timer = orbita_arch_x86_64::user_timer::suspend();
+            crate::scheduler::suspend();
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
@@ -535,6 +546,7 @@ fn run_nested_child(
                 orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
             };
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
+            crate::scheduler::resume();
             if let Some(registration) = timer {
                 orbita_arch_x86_64::user_timer::resume(registration);
             }
@@ -580,6 +592,7 @@ pub(crate) fn exec_native(
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
     let process_id = startup.pid;
+    let scheduler_startup = startup.clone();
     *STARTUP.lock() = Some(startup);
     let _startup_guard = StartupGuard;
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
@@ -601,6 +614,9 @@ pub(crate) fn exec_native(
         }
         crate::paging_setup::enter_user_address_space();
         RING3_EXEC.store(true, Ordering::Relaxed);
+        if let Some(pml4) = crate::paging_setup::current_user_pml4() {
+            crate::scheduler::begin_root(pml4, entry, USER_STACK_TOP, scheduler_startup);
+        }
         // SAFETY: the ELF was loaded into the USER-mapped region; the
         // stack top stays inside it; the EXIT syscall (or a user-mode CPU
         // fault — process kill, roadmap A.7) resumes this frame.
@@ -610,6 +626,7 @@ pub(crate) fn exec_native(
         orbita_arch_x86_64::user_timer::stop();
         RING3_EXEC.store(false, Ordering::Relaxed);
         crate::paging_setup::restore_kernel_address_space();
+        crate::scheduler::end_root();
         // The same return path handles explicit exit and a killed guest.
         READ_DESCRIPTORS.lock().clear();
         if cfg!(feature = "native-lifecycle-trace") {
@@ -1118,7 +1135,7 @@ fn children_forget(parent: u32) {
     CHILDREN.lock().retain(|child| child.parent != parent);
 }
 
-fn record_child(pid: u32, parent: u32, code: i32) {
+pub(crate) fn record_child(pid: u32, parent: u32, code: i32) {
     let mut children = CHILDREN.lock();
     children.push(ChildRecord {
         pid,
@@ -1142,8 +1159,8 @@ fn take_child(parent: u32, wanted: i64, nohang: bool) -> Option<(u32, u32)> {
     None
 }
 
-struct CloneFrames {
-    frames: Vec<u64>,
+pub(crate) struct CloneFrames {
+    pub(crate) frames: Vec<u64>,
 }
 
 impl orbita_mm::paging::FrameMemory for CloneFrames {
@@ -1163,7 +1180,11 @@ impl orbita_mm::paging::FrameMemory for CloneFrames {
 }
 
 impl CloneFrames {
-    fn release(self) {
+    pub(crate) fn new() -> Self {
+        Self { frames: Vec::new() }
+    }
+
+    pub(crate) fn release(self) {
         for frame in self.frames {
             orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
                 start: orbita_mm::PhysAddr(frame),
@@ -1172,7 +1193,7 @@ impl CloneFrames {
     }
 }
 
-struct IdentityAppMemory;
+pub(crate) struct IdentityAppMemory;
 
 impl orbita_mm::paging::AppMemory for IdentityAppMemory {
     fn read(&self, virt: u64, out: &mut [u8]) -> bool {
@@ -1237,7 +1258,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
-            | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST)
+            | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
+            | op::PROCESS_FORK)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -3305,6 +3327,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             match pipe_read(req.a1 as u32, buffer) {
                 Ok(count) => count as u64,
+                Err(AbiStatus::Busy)
+                    if RING3_EXEC.load(Ordering::Relaxed)
+                        && crate::scheduler::block_current(nr, a1) =>
+                {
+                    0
+                }
                 Err(status) => count_error(status),
             }
         }
@@ -3317,6 +3345,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             match pipe_write(req.a1 as u32, data) {
                 Ok(count) => count as u64,
+                Err(AbiStatus::Busy)
+                    if RING3_EXEC.load(Ordering::Relaxed)
+                        && crate::scheduler::block_current(nr, a1) =>
+                {
+                    0
+                }
                 Err(status) => count_error(status),
             }
         }
@@ -3411,6 +3445,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             match take_child(parent, req.a1 as i64, req.a2 == 1) {
                 Some((0, _)) => 0,
                 Some((pid, status)) => {
+                    crate::scheduler::reap(pid);
                     // SAFETY: the 4-byte destination was range checked above.
                     let out = unsafe {
                         core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4)
@@ -3418,7 +3453,18 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     out.copy_from_slice(&status.to_le_bytes());
                     pid as u64
                 }
-                None => count_error(AbiStatus::NotFound),
+                None => {
+                    // A fork child that is still runnable: block, let it run,
+                    // and retry this syscall once its status is recorded.
+                    if req.a2 == 0
+                        && RING3_EXEC.load(Ordering::Relaxed)
+                        && crate::scheduler::has_live_child()
+                        && crate::scheduler::block_current(nr, a1)
+                    {
+                        return 0;
+                    }
+                    count_error(AbiStatus::NotFound)
+                }
             }
         }
         op::NET_IPV6_LINK_LOCAL => {
@@ -3464,12 +3510,38 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
-            REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
             if RING3_EXEC.load(Ordering::Relaxed) {
-                orbita_platform::log_line_fmt(format_args!("[app] exit ring3 code={code}"));
-                orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);
+                match crate::scheduler::exit_current(code) {
+                    crate::scheduler::ExitOutcome::Switched => {
+                        orbita_platform::log_line_fmt(format_args!(
+                            "[app] child exit code={code} (cooperative switch)"
+                        ));
+                        return 0;
+                    }
+                    crate::scheduler::ExitOutcome::Root => {
+                        REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
+                        orbita_platform::log_line_fmt(format_args!(
+                            "[app] exit ring3 code={code}"
+                        ));
+                        orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);
+                    }
+                }
+            } else {
+                REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
             }
             0
+        }
+        op::PROCESS_FORK => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            match crate::scheduler::fork_current() {
+                Ok(pid) => pid,
+                Err(status) => count_error(status),
+            }
         }
         _ => AbiStatus::Unsupported as i64 as u64,
     }

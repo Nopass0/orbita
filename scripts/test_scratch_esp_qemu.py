@@ -9,7 +9,7 @@ import unittest
 
 from test_scratch_esp_guard import (
     END, IMAGE_SIZE, START, copy_fixture_extent, hash_range,
-    read_fixture_tables, write_fixture_gpt,
+    plan_fixture_extent, read_fixture_tables, write_fixture_gpt,
 )
 
 
@@ -51,6 +51,8 @@ class ReferenceEspBoot(unittest.TestCase):
                 write_fixture_gpt(f)
                 f.seek(END + 4096)
                 f.write(marker)
+            with disk.open("rb") as target:
+                plan = plan_fixture_extent(target)
             table = read_fixture_tables(disk)
             outside = (hash_range(disk, 0, START), hash_range(disk, END, IMAGE_SIZE))
             with fat.open("xb") as f:
@@ -60,7 +62,7 @@ class ReferenceEspBoot(unittest.TestCase):
             checked("mcopy", "-i", str(fat), str(efi), "::/EFI/BOOT/BOOTX64.EFI")
             checked("fsck.fat", "-n", str(fat))
             with disk.open("r+b") as target:
-                copy_fixture_extent(target, fat.read_bytes())
+                copy_fixture_extent(target, fat.read_bytes(), plan)
             embedded = f"{disk}@@{START}"
             readback = root / "readback.efi"
             checked("mcopy", "-i", embedded, "::/EFI/BOOT/BOOTX64.EFI", str(readback))
