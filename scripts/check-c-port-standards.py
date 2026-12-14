@@ -41,6 +41,7 @@ def fixture(folder, name, language, standard, expects_modern):
     if expects_modern and language == "c":
         body = (
             "#include <errno.h>\n"
+            "#include <limits.h>\n"
             "#include <stdlib.h>\n"
             "constexpr int fixture_answer = 42;\n"
             "static_assert(fixture_answer == 42);\n"
@@ -51,7 +52,14 @@ def fixture(folder, name, language, standard, expects_modern):
             "    if (strtol(input, &end, 10) != fixture_answer || end != input + 3 || errno) return 1;\n"
             "    const char bad[] = \"abc\";\n"
             "    if (strtol(bad, &end, 10) != 0 || end != bad || errno) return 2;\n"
-            "    return strtol(input, nullptr, 10) == fixture_answer && errno == 0 ? 0 : 3;\n"
+            "    if (strtol(input, nullptr, 10) != fixture_answer || errno) return 3;\n"
+            "    const char high[] = \"999999999999999999999999999999!\";\n"
+            "    const char low[] = \"-999999999999999999999999999999!\";\n"
+            "    if (strtol(high, &end, 10) != LONG_MAX || end != high + sizeof(high) - 2 || errno != ERANGE) return 4;\n"
+            "    errno = 0;\n"
+            "    if (strtol(low, &end, 10) != LONG_MIN || end != low + sizeof(low) - 2 || errno != ERANGE) return 5;\n"
+            "    errno = 0;\n"
+            "    return strtol(input, nullptr, 10) == fixture_answer && errno == 0 ? 0 : 6;\n"
             "}\n"
         )
     elif expects_modern:
