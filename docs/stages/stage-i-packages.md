@@ -1953,3 +1953,32 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: IPv6 PTR, `search`/`ndots`, RFC 6724 ordering, EDNS/TCP
   fallback, кэш; Rust std `lookup_host` по-прежнему использует старый
   A-only `SOCKET_RESOLVE`.
+
+## 2026-12-14 — pipe и wait/waitpid
+
+- Ядро: таблица из 8 каналов по 4096 байт, ABI `PIPE_CREATE/READ/WRITE/
+  CLOSE/STATUS` (135–139) с partial write, EOF и readiness-битами;
+  очистка каналов владельца при завершении процесса.
+- `PROCESS_WAIT` (140) и таблица детей: `spawn` записывает pid/parent/status,
+  повторный wait даёт `ECHILD`; записи и каналы чистятся при выходе.
+- SDK `pipe.c`: `pipe`/`pipe2`, блокирующие read/write с шагом 1 мс,
+  `O_NONBLOCK` `EAGAIN`, `EPIPE`, `close`, poll/select-интеграция
+  (0x30000000, чтобы не пересечься с UDP socket tokens).
+- SDK `wait.c` + `<sys/wait.h>`: `waitpid`/`wait`, `WNOHANG`, статус
+  `exit<<8`, `WIFEXITED`/`WEXITSTATUS`/`WIFSIGNALED`.
+- Фикстура `wait-child` (`auto=0`) устанавливается, но не автозапускается;
+  ring3 autorun теперь тоже уважает `auto=0`. Packer/manifest получили
+  ключ `auto=0|1`.
+- Host: `tests/ports/pipe-host.c` (mock ring, partial writes, BUSY-retry,
+  EOF, nonblock, poll bits) и `wait-host.c` (статусы, WNOHANG, ECHILD);
+  cases в `check-c-adapters.py` (21 группа), `check-c-sdk-open.sh`
+  получил pipe-stub.
+- Гость C/C++ (коды 183/184): same-thread pipe, poll, EOF, cross-thread
+  blocking read; `spawn_ex("/apps/wait-child.orbpkg")` + `waitpid`/`wait`,
+  статус 42.
+- ✅ Host: adapters 21/21, workspace tests 0 failed, cxx 0.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`, `wait-child` не автозапускается.
+- 🔄 Остаётся: fork/exec-модель с одновременными процессами (wait сейчас
+  для синхронных детей), SIGPIPE при записи в закрытый канал, `O_CLOEXEC`
+  без exec-таблицы, именованные каналы/FIFO.

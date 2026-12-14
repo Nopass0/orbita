@@ -647,6 +647,13 @@ fn kernel_main(
                             };
                             println!("Orbita OS: autorun parsed {} auto={:?}", binary.name(), binary.manifest().get("auto"));
                             if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                                // Install non-autorun fixtures so programs can
+                                // spawn them by path.
+                                if !LIVE_USB {
+                                    let _ = shell_fs.create_dir_all("/apps");
+                                    let target = alloc::format!("/apps/{}", entry.name);
+                                    let _ = shell_fs.create_file_path(&target, &bytes);
+                                }
                                 continue;
                             }
                             let _ = shell_fs.create_dir_all("/apps");
@@ -868,6 +875,9 @@ fn kernel_main(
                         let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
                             continue;
                         };
+                        if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                            continue;
+                        }
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
                             if let Ok(sets) = shell_fs.capability_sets_path(&path) {

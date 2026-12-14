@@ -12,6 +12,8 @@ extern "C" {
 #define EINTR 4
 #define EIO 5
 #define EBADF 9
+#define ECHILD 10
+#define EPIPE 32
 #define EACCES 13
 #define EAGAIN 11
 #define EWOULDBLOCK EAGAIN

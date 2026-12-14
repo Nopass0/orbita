@@ -578,6 +578,7 @@ pub(crate) fn exec_native(
     *CHILD_OUTPUT.lock() = None;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
+    let process_id = startup.pid;
     *STARTUP.lock() = Some(startup);
     let _startup_guard = StartupGuard;
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
@@ -624,6 +625,8 @@ pub(crate) fn exec_native(
         }
         let code = REPORTED_EXIT.load(Ordering::Relaxed);
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
+        pipes_close_owner(process_id);
+        children_forget(process_id);
         let lines = STDOUT.lock().drain(..).collect();
         return Ok(NativeRun { code: code as i32, stdout: lines });
     }
@@ -660,6 +663,8 @@ pub(crate) fn exec_native(
     unsafe { alloc::alloc::dealloc(stack, stack_layout) };
 
     ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
+    pipes_close_owner(process_id);
+    children_forget(process_id);
     let lines = STDOUT.lock().drain(..).collect();
     Ok(NativeRun { code: code as i32, stdout: lines })
 }
@@ -971,6 +976,171 @@ fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
     None
 }
 
+const PIPE_SLOTS: usize = 8;
+const PIPE_CAPACITY: usize = 4096;
+
+struct KernelPipe {
+    id: u32,
+    owner: u32,
+    reader_open: bool,
+    writer_open: bool,
+    data: Vec<u8>,
+    read_position: usize,
+    write_position: usize,
+    count: usize,
+}
+
+struct ChildRecord {
+    pid: u32,
+    parent: u32,
+    status: u32,
+}
+
+static PIPES: Mutex<Vec<KernelPipe>> = Mutex::new(Vec::new());
+static CHILDREN: Mutex<Vec<ChildRecord>> = Mutex::new(Vec::new());
+
+fn pipe_create(owner: u32) -> Option<u32> {
+    let mut pipes = PIPES.lock();
+    if pipes.len() >= PIPE_SLOTS {
+        return None;
+    }
+    let mut id = 0;
+    while pipes.iter().any(|pipe| pipe.id == id) {
+        id += 1;
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(PIPE_CAPACITY).ok()?;
+    data.resize(PIPE_CAPACITY, 0);
+    pipes.push(KernelPipe {
+        id,
+        owner,
+        reader_open: true,
+        writer_open: true,
+        data,
+        read_position: 0,
+        write_position: 0,
+        count: 0,
+    });
+    Some(id)
+}
+
+fn pipe_read(id: u32, out: &mut [u8]) -> Result<usize, AbiStatus> {
+    let mut pipes = PIPES.lock();
+    let pipe = pipes
+        .iter_mut()
+        .find(|pipe| pipe.id == id)
+        .ok_or(AbiStatus::BadDescriptor)?;
+    if !pipe.reader_open {
+        return Err(AbiStatus::BadDescriptor);
+    }
+    if pipe.count == 0 {
+        return if pipe.writer_open { Err(AbiStatus::Busy) } else { Ok(0) };
+    }
+    let take = pipe.count.min(out.len());
+    for (index, byte) in out.iter_mut().take(take).enumerate() {
+        *byte = pipe.data[(pipe.read_position + index) % PIPE_CAPACITY];
+    }
+    pipe.read_position = (pipe.read_position + take) % PIPE_CAPACITY;
+    pipe.count -= take;
+    Ok(take)
+}
+
+fn pipe_write(id: u32, data: &[u8]) -> Result<usize, AbiStatus> {
+    let mut pipes = PIPES.lock();
+    let pipe = pipes
+        .iter_mut()
+        .find(|pipe| pipe.id == id)
+        .ok_or(AbiStatus::BadDescriptor)?;
+    if !pipe.writer_open {
+        return Err(AbiStatus::BadDescriptor);
+    }
+    if !pipe.reader_open {
+        return Err(AbiStatus::NotFound);
+    }
+    let space = PIPE_CAPACITY - pipe.count;
+    if space == 0 {
+        return Err(AbiStatus::Busy);
+    }
+    let put = space.min(data.len());
+    for (index, byte) in data.iter().take(put).enumerate() {
+        pipe.data[(pipe.write_position + index) % PIPE_CAPACITY] = *byte;
+    }
+    pipe.write_position = (pipe.write_position + put) % PIPE_CAPACITY;
+    pipe.count += put;
+    Ok(put)
+}
+
+fn pipe_close(id: u32, writer: bool) -> AbiStatus {
+    let mut pipes = PIPES.lock();
+    let Some(index) = pipes.iter().position(|pipe| pipe.id == id) else {
+        return AbiStatus::BadDescriptor;
+    };
+    if writer {
+        pipes[index].writer_open = false;
+    } else {
+        pipes[index].reader_open = false;
+        pipes[index].count = 0;
+    }
+    if !pipes[index].reader_open && !pipes[index].writer_open {
+        pipes.remove(index);
+    }
+    AbiStatus::Ok
+}
+
+fn pipe_status(id: u32) -> Result<u64, AbiStatus> {
+    let pipes = PIPES.lock();
+    let pipe = pipes
+        .iter()
+        .find(|pipe| pipe.id == id)
+        .ok_or(AbiStatus::BadDescriptor)?;
+    let mut bits = 0u64;
+    if pipe.count != 0 {
+        bits |= 1;
+    }
+    if pipe.count < PIPE_CAPACITY && pipe.reader_open {
+        bits |= 2;
+    }
+    if !pipe.writer_open {
+        bits |= 4;
+    }
+    if !pipe.reader_open {
+        bits |= 8;
+    }
+    Ok(bits)
+}
+
+fn pipes_close_owner(owner: u32) {
+    PIPES.lock().retain(|pipe| pipe.owner != owner);
+}
+
+fn children_forget(parent: u32) {
+    CHILDREN.lock().retain(|child| child.parent != parent);
+}
+
+fn record_child(pid: u32, parent: u32, code: i32) {
+    let mut children = CHILDREN.lock();
+    children.push(ChildRecord {
+        pid,
+        parent,
+        status: ((code as u32) & 0xff) << 8,
+    });
+}
+
+fn take_child(parent: u32, wanted: i64, nohang: bool) -> Option<(u32, u32)> {
+    let mut children = CHILDREN.lock();
+    let index = children.iter().position(|child| {
+        child.parent == parent && (wanted < 0 || child.pid as i64 == wanted)
+    });
+    if let Some(index) = index {
+        let child = children.remove(index);
+        return Some((child.pid, child.status));
+    }
+    if nohang {
+        return Some((0, 0));
+    }
+    None
+}
+
 /// The kernel syscall dispatcher (registered into the arch gate).
 pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     use orbita_abi::nr as op;
@@ -998,7 +1168,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
             | op::CAP_GET_SETS | op::CAP_SET_SETS
             | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
-            | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR)
+            | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
+            | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
+            | op::PIPE_STATUS | op::PROCESS_WAIT)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -1207,9 +1379,18 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (start, ChildIo::legacy())
             };
             let pid = u64::from(startup.pid);
+            let parent_pid = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
             match run_nested_child(fs, executable.payload(), startup, io) {
-                Ok(code) if extended => (pid << 32) | u64::from(code as u32),
-                Ok(code) => code as u64,
+                Ok(code) => {
+                    pipes_close_owner(pid as u32);
+                    children_forget(pid as u32);
+                    record_child(pid as u32, parent_pid, code);
+                    if extended {
+                        (pid << 32) | u64::from(code as u32)
+                    } else {
+                        code as u64
+                    }
+                }
                 Err(_) => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
@@ -3037,6 +3218,76 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             startup.effective_capabilities = effective;
             startup.inheritable_capabilities = inheritable;
             0
+        }
+        op::PIPE_CREATE => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let owner = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
+            match pipe_create(owner) {
+                Some(id) => id as u64,
+                None => count_error(AbiStatus::DescriptorLimit),
+            }
+        }
+        op::PIPE_READ => {
+            if req.a4 != 0 || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let buffer = unsafe {
+                core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize)
+            };
+            match pipe_read(req.a1 as u32, buffer) {
+                Ok(count) => count as u64,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PIPE_WRITE => {
+            if !user_range_ok(req.a2, req.a3) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let data = unsafe {
+                core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
+            };
+            match pipe_write(req.a1 as u32, data) {
+                Ok(count) => count as u64,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PIPE_CLOSE => {
+            if req.a2 > 1 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match pipe_close(req.a1 as u32, req.a2 == 1) {
+                AbiStatus::Ok => 0,
+                status => count_error(status),
+            }
+        }
+        op::PIPE_STATUS => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match pipe_status(req.a1 as u32) {
+                Ok(bits) => bits,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PROCESS_WAIT => {
+            if req.a2 > 1 || req.a4 != 0 || !user_range_ok(req.a3, 4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let parent = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
+            match take_child(parent, req.a1 as i64, req.a2 == 1) {
+                Some((0, _)) => 0,
+                Some((pid, status)) => {
+                    // SAFETY: the 4-byte destination was range checked above.
+                    let out = unsafe {
+                        core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4)
+                    };
+                    out.copy_from_slice(&status.to_le_bytes());
+                    pid as u64
+                }
+                None => count_error(AbiStatus::NotFound),
+            }
         }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0

@@ -42,6 +42,8 @@ cases = [
      "orb_socket_resolve orb_dns_resolve_host orb_dns_resolve_ptr "
      "orb_fs_read_into strnlen"),
     ("signal", ["signal", "errno"], "getpid abort signal raise thrd_sleep"),
+    ("pipe", ["pipe", "errno"], "thrd_sleep"),
+    ("wait", ["wait", "errno"], ""),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +52,9 @@ with tempfile.TemporaryDirectory() as tmp:
         flags = [f"-D{s}=orb_test_{s.removeprefix('orb_std_')}" for s in symbols.split()]
         if "assert" not in units:
             units = ["assert", *units]
-        extra = [] if name == "assert" else [root / "tests/ports/assert-platform-stub.c"]
+        extra = [root / "tests/ports/pipe-platform-stub.c"]
+        if name != "assert":
+            extra.append(root / "tests/ports/assert-platform-stub.c")
         subprocess.run([cc, "-std=c11", "-O2", "-ffreestanding", "-Wall", "-Wextra",
                         "-Werror", "-I", sdk / "include", "-I", sdk, *flags,
                         *(sdk / (unit + ".c") for unit in units),

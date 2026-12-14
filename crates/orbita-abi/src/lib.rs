@@ -526,6 +526,23 @@ pub mod nr {
     /// Reverse-resolve an IPv4 address (`a1` = host-order u32) into `a3`/`a4`
     /// as a NUL-free name; returns the byte count.
     pub const SOCKET_RESOLVE_PTR: u64 = 134;
+    /// Create a pipe; returns its id or a negative status.
+    pub const PIPE_CREATE: u64 = 135;
+    /// Read from a pipe: `a1` = id, `a2` = buffer, `a3` = capacity. Returns
+    /// bytes, 0 at EOF, or -BUSY when empty but the writer is open.
+    pub const PIPE_READ: u64 = 136;
+    /// Write to a pipe: `a1` = id, `a2` = data, `a3` = length. Returns the
+    /// partial byte count or -BUSY when full.
+    pub const PIPE_WRITE: u64 = 137;
+    /// Close one end: `a1` = id, `a2` = 0 reader or 1 writer.
+    pub const PIPE_CLOSE: u64 = 138;
+    /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
+    /// 8 reader closed. `a1` = id.
+    pub const PIPE_STATUS: u64 = 139;
+    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
+    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
+    /// status when no child matches.
+    pub const PROCESS_WAIT: u64 = 140;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
