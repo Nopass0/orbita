@@ -78,12 +78,19 @@ impl Scrollback {
             '\n' => self.newline(),
             '\r' => self.at = 0,
             '\u{8}' => self.at = self.at.saturating_sub(1),
-            '\t' => {
-                let count = 8 - self.at % 8;
-                for _ in 0..count { self.put(' '); }
-            }
+            '\t' => self.tab(),
             _ if !c.is_control() => self.put(c),
             _ => {}
+        }
+    }
+
+    /// Advance to the next eight-scalar stop without overwriting existing text.
+    /// Only extend the live row when the stop is beyond its end and fits.
+    fn tab(&mut self) {
+        let target = self.at + (8 - self.at % 8);
+        self.at = target.min(self.current.len());
+        while self.at < target && self.byte_len < self.line_bytes_cap {
+            self.put(' ');
         }
     }
 
@@ -142,6 +149,28 @@ mod tests {
         let mut s = Scrollback::new(4, 32).unwrap();
         s.push(b"abc\x08!\0\tX");
         assert_eq!(s.current().collect::<String>(), "ab!     X");
+    }
+
+    #[test]
+    fn horizontal_tab_after_cr_preserves_the_text_it_passes() {
+        let input = "abcдefghij\r\tZ\nlive".as_bytes();
+        for split in 0..=input.len() {
+            let mut s = Scrollback::new(2, 32).unwrap();
+            s.push(&input[..split]);
+            s.push(&input[split..]);
+            assert_eq!(s.lines().collect::<Vec<_>>(), ["abcдefghZj"], "{split}");
+            assert_eq!(s.current().collect::<String>(), "live", "{split}");
+        }
+    }
+
+    #[test]
+    fn horizontal_tab_never_fills_or_erases_past_the_byte_cap() {
+        let mut s = Scrollback::new(1, 6).unwrap();
+        s.push("ёжx\r\tZ".as_bytes());
+        assert_eq!(s.current().collect::<String>(), "ёжx ");
+        assert_eq!(s.current().map(char::len_utf8).sum::<usize>(), 6);
+        s.push(b"\x08X");
+        assert_eq!(s.current().collect::<String>(), "ёжxX");
     }
 
     #[test]

@@ -571,11 +571,11 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         run(" --help", "preview-help", usage)
         run(" preview", "preview-usage", usage, exit_code=2)
         run(" preview a.txt", "preview-recovery", "[app] zxorbita-workflow")
-        run(" preview-tail 1 tail.txt", "preview-tail", "[app] recent", "[app] live",
+        run(" preview-tail 1 tail.txt", "preview-tail", "[app] abcdefghZj", "[app] live",
             forbidden=("[app] older",))
         run(" preview-tail 0 tail.txt", "preview-tail-invalid",
             "[app] terminal session probe: history rows must be from 1 to 64",
-            exit_code=2, forbidden=("[app] older", "[app] recent", "[app] live"))
+            exit_code=2, forbidden=("[app] older", "[app] abcdefghZj", "[app] live"))
     return True
 
 

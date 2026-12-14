@@ -60,3 +60,8 @@ timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$esp" \
   "${network[@]}" \
   -display none -serial "file:$serial" -no-reboot
+
+
+if [[ "${ORBITA_GUI_NATIVE_TERMINAL_PREVIEW:-0}" == 1 ]]; then
+  "$verifier" verify-terminal-preview-source "$disk"
+fi
