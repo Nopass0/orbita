@@ -1,9 +1,8 @@
 //! Intel e1000 NIC driver (8254x family, QEMU `e1000` device).
 //!
-//! Implements the minimum for a working poll-mode NIC: device reset, MAC
+//! Supports interrupt-driven receive and explicit drains: device reset, MAC
 //! from EEPROM, RX/TX descriptor rings in identity-mapped DMA memory, and
-//! link status. Interrupts stay masked — the kernel polls
-//! [`E1000::poll_rx`] / [`E1000::send`] from its main loop.
+//! link status. The BSP can enable receive IRQs after validating its route.
 //!
 //! Tested against QEMU's `-device e1000` (default 8086:100e) on the user
 //! network stack (`-netdev user`).
@@ -12,6 +11,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 // --- register offsets (bytes, from the 8254x datasheet) -------------------
+const REG_ICR: usize = 0xc0;
+const REG_IMS: usize = 0xd0;
+const REG_IMC: usize = 0xd8;
+/// Receive timer, minimum descriptor threshold and receive overrun.
+pub const RX_IRQ: u32 = (1 << 7) | (1 << 4) | (1 << 6);
 const REG_CTRL: usize = 0x0000;
 const REG_STATUS: usize = 0x0008;
 const REG_EERD: usize = 0x0014;
@@ -154,7 +158,30 @@ fn aligned_view(storage: &[u8]) -> u64 {
 unsafe impl Send for E1000 {}
 
 impl E1000 {
-    /// Probe and initialize the controller at MMIO `base` (PCI BAR0).
+    /// The MMIO register read by the BSP IRQ entry to deassert INTx.
+    pub fn interrupt_cause_address(&self) -> u64 {
+        self.base as u64 + REG_ICR as u64
+    }
+
+    /// Enable or mask receive interrupts, flushing posted PCI writes.
+    pub fn rx_interrupts(&self, enabled: bool) {
+        self.write32(if enabled { REG_IMS } else { REG_IMC }, RX_IRQ);
+        self.read32(REG_STATUS);
+    }
+
+    /// Check the next descriptor once after arming the interrupt to avoid a lost wake.
+    pub fn rx_pending(&self) -> bool {
+        let descriptor = self.rx_descriptors.as_ptr().wrapping_add(self.rx_tail);
+        // SAFETY: rx_tail always indexes the mapped receive ring owned by this NIC.
+        unsafe { core::ptr::addr_of!((*descriptor).status).read_volatile() & 1 != 0 }
+    }
+
+    /// Clear prior interrupt causes before starting a new wait.
+    pub fn clear_interrupts(&self) -> u32 {
+        self.read32(REG_ICR)
+    }
+
+    /// Initialize the controller at its mapped register BAR.
     pub fn probe(base: u64) -> Result<Self, E1000Error> {
         if base == 0 {
             return Err(E1000Error::NoMmioBar);
@@ -424,6 +451,12 @@ impl E1000 {
 #[cfg(test)]
 mod tx_tests {
     use super::*;
+
+    #[test]
+    fn rx_interrupt_mask_excludes_transmit_and_link_events() {
+        assert_eq!(super::RX_IRQ, 0xd0);
+        assert_eq!(super::RX_IRQ & 0x7, 0);
+    }
 
     #[test]
     fn tx_ring_reserves_one_slot_and_wraps_after_reclaim() {

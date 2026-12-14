@@ -90,12 +90,6 @@ struct tm *gmtime(const time_t *timestamp) {
     return gmtime_r(timestamp, &result);
 }
 
-time_t time(time_t *out) {
-    errno = ENOSYS;
-    if (out) *out = (time_t)-1;
-    return (time_t)-1;
-}
-
 struct tm *localtime_r(const time_t *timestamp, struct tm *out) {
     return gmtime_r(timestamp, out);
 }

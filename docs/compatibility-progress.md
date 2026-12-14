@@ -58,11 +58,23 @@
 7. **Частично: `<math.h>`.** Реализованы точное округление, остаток,
    аппаратный квадратный корень и классификация IEEE-754 с
    float-вариантами; хостовая проверка побитно сравнивает 282 300
-   результатов с системной libc. Добавлено трансцендентное ядро
+   результатов с системной libc. Добавлены `frexp`/`ldexp`/`modf`/
+   `scalbn`/`logb`/`ilogb`/`nextafter`/`rint`/`remainder`/`remquo`/
+   `fdim`/`fma`/`nan`, гамма-функции (`tgamma`, `lgamma`, `signgam`) и
+   `erf`/`erfc` с float- и `long double`-вариантами; отдельный
+   дифференциальный тест выполняет свыше 360 000 сравнений с libc хоста.
+   Добавлено трансцендентное ядро
    (`exp`, `log`, `pow`, тригонометрия, гиперболические) на нативных
    x87-инструкциях процессора с проверкой не более 4 ulp. `long double`-
    варианты добавлены на 80-битном x87-стеке; добавлено ядро
    `<complex.h>` (`creal`, `cimag`, `conj`, `cabs`, `carg`, арифметика,
+
+   `cexp`, `clog`, `csqrt`, `cpow`, тригонометрические и гиперболические
+   функции с обратными, `cproj`) для `double`, `float` и `long double`.
+   Окружение чисел с плавающей точкой закрыто.
+8. Время и локаль, широкие и многобайтовые символы.
+
+
    `cexp`, `clog`, `csqrt`, `cpow`). Окружение чисел с плавающей точкой и
    остальные комплексные функции ещё не закрыты.
 8. **Частично: время и локаль, широкие и многобайтовые символы.**
@@ -72,9 +84,14 @@
    C и C++ проверили продвижение `clock_gettime(CLOCK_MONOTONIC)` в QEMU
    ring 3; вызов использует существующий миллисекундный счётчик.
    Последовательные показания могут совпадать, отдельного статуса
-   доступности счётчика нет. `CLOCK_REALTIME`, календарный источник
-   для `time()`, часовые пояса и физические таймеры не зачтены.
+   доступности счётчика нет. [PR #393](https://github.com/Nopass0/orbita/pull/393)
+   и [#397](https://github.com/Nopass0/orbita/pull/397) подтвердили чтение
+   секунд UTC из RTC через `time()`, `timespec_get(TIME_UTC)` и
+   `clock_gettime(CLOCK_REALTIME)` в нативных пакетах C/C++ в QEMU.
+   Часовые пояса, точность физических часов и полный профиль времени
+   по-прежнему не подтверждены.
    См. [контракт C SDK](ports-c.md#кооперативные-потоки-c11).
+
 9. **Частично: ошибки, переходы и потоки.** `errno`, `strerror`,
    `setjmp`/`longjmp`, ограниченная таблица `signal`/`raise`,
    кооперативные потоки C11 (`thrd_*`, `mtx_*`, `cnd_*`, `call_once`,
@@ -85,7 +102,68 @@
     на целевой платформе, с явной документацией опциональных возможностей.
 
 Частичный прогресс, не повышающий оценку сверх **2/10**: `errno` без TLS,
-`strerror` и чтение/запись целого файла через собственный SDK.
+`strerror`, чтение/запись целого файла через собственный SDK, process-local
+`getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
+`truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
+`open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
+`fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
+`F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
+файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `fchownat`/`fchown`
+с сохранением uid/gid и отражением в `st_uid`/`st_gid`, а также `*at`
+с `AT_FDCWD`. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
+`select`, `close`, `read` и `write` работают с ними как с
+POSIX-дескрипторами (TCP — короткие чтения/записи до 512 байт, UDP —
+до 1472 байт и `EAGAIN` при пустой очереди в неблокирующем режиме). Есть POSIX-фасад
+`socket`/`bind`/`connect`/`listen`/`accept` с `sockaddr_in`,
+`inet_addr` и `sendto`/`recvfrom`/`send`/`recv` (UDP-адреса
+конвертируются туда и обратно, `MSG_PEEK` поддержан); он привязывает
+kernel endpoint к логическому fd. `AF_INET6` + `sockaddr_in6` проходят TCP и UDP loopback `::1`:
+TCP `bind`/`connect`/`listen`/`accept`/`read`/`write`/`poll`/`select`,
+UDP `bind`/`connect`/`sendto`/`recvfrom`/`poll`/`select`.
+IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
+`SO_ACCEPTCONN`, буферы и таймауты) и `inet_pton`/`inet_ntop` для
+`AF_INET6` поддержаны. Ethernet-интерфейс получает link-local
+`fe80::/64` из MAC; исходящие link-local/on-link пакеты проходят NDP
+(NS/NA, кеш соседей, очередь до разрешения). Router solicitation и
+router advertisement обрабатываются: RA prefix information даёт
+global-адрес, lifetime — default router, non-link-local трафик идёт
+через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
+`orb_ipv6_router_solicit` отдают состояние в ABI. IPv6 multicast
+join/leave поддержан через `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` с
+MLD report/done и локальным loopback. Router preference,
+DHCPv6 и extension headers пока не реализованы.
+По умолчанию `accept` ждёт соединения.
+Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
+`POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
+keepalive и [другие параметры сокетов](ports-c.md). `SO_REUSEADDR`
+хранится в логическом слоте. Ядро игнорирует `backlog`. Ожидание C на Q35
+использует RX IRQ и LAPIC. Включены Nagle, TCP_NODELAY, SO_LINGER,
+SO_RCVBUF и управление окном IPv4 TCP. VFS хранит uid/gid и проверяет
+r/w/x-биты вдоль пути для open/read/write/execute, создания, удаления и
+переименования; `chmod` разрешён owner/root, `chown` — только root,
+нарушение даёт `EACCES`. `getuid`/`getgid` возвращают real id,
+`geteuid`/`getegid` — effective; `getresuid`/`getresgid` и
+`setresuid`/`setresgid` поддерживают real/effective/saved набор,
+`setuid`/`setgid` следуют правилам root/real/saved, root обходит
+проверки. Символические
+ссылки хранятся как спец-inode и разрешаются при пути; `unlink`/`rmdir`
+не следуют за висячей ссылкой. Компоненты цели symlink проходят
+повторную проверку прав: абсолютная цель — от корня, относительная — от
+каталога ссылки, вложенные ссылки рекурсивны. Access-ACL
+(`<sys/acl.h>`, `acl_get_file`/`acl_set_file`) хранится в inode и при
+наличии заменяет mode-биты для owner, named user, group class с mask и
+других; изменение ACL разрешено owner/root. Default ACL каталога
+наследуется новыми файлами и подкаталогами. Файловые capabilities
+(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранят permitted,
+inheritable и file-effective бит: чтение owner/root, запись root или
+`CAP_SETFCAP`. При exec permitted вычисляется как
+`(process.inheritable & file.inheritable) | file.permitted`, effective
+включается только при file-effective бите, inheritable сохраняется;
+привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
+обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
+пока all-ones, ambient caps нет. Это не Linux-таблица
+дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
+не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил
@@ -94,6 +172,8 @@ C и C++ проверили точные байты, короткий буфер
 `open` или Linux ABI. Адаптеры `<unistd.h>` и `<dirent.h>` описаны в
 [истории портов](stages/stage-i-packages.md): `access` проверяет только
 существование, а поток каталога читает снимок списка без `.` и `..`.
+Адаптер `sleep` возвращает округлённый вверх остаток, если счётчик
+остановился, и полный запрос при регрессии; прерывание сигналами не реализовано.
 Частичный C `stdio` описан отдельно в пункте 5.
 POSIX, совместимость с glibc/musl и готовые Linux-бинарники не входят
 в счёт этой шкалы.
@@ -111,30 +191,57 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
    существования пути, EOF и NotFound. [PR #155](https://github.com/Nopass0/orbita/pull/155)
    подтвердил создание и последовательный `Write`; [PR #172](https://github.com/Nopass0/orbita/pull/172)
    проверил дописывание в существующий файл двумя открытыми дескрипторами.
-   Создание через append, сочетание `read+append`, позиционирование при записи,
-   `sync_all` и новые записываемые дескрипторы в Live USB не поддерживаются
-   этим проверенным маршрутом. Листинг каталога, тип и точный размер
-   записи через `FS_STAT`, копирование, удаление файла/каталога и
-   `canonicalize` проверены в гостевом `std-demo` через ABI; время и
-   ссылки не объявлены, а создание каталогов и переименование также
-   проверены в госте. Права (`mode`) читаются через `FS_STAT`, а
+
+   Создание через append, сочетание `read+append` и позиционирование при
+   записи остаются ограниченными, а новые записываемые дескрипторы в Live USB
+   не поддерживаются. `File::set_len` использует `FS_FD_TRUNCATE`,
+   `sync_all`/`sync_data` — `FS_FD_FSYNC` (сброс RAM-тома, не физический
+   flush диска), `File::metadata`/`set_permissions` — `FS_FD_STAT`/
+   `FS_FD_CHMOD` по дескриптору. Листинг каталога, тип и точный размер записи через
+   `FS_STAT`, копирование, удаление файла/каталога и `canonicalize`
+   проверены в гостевом `std-demo` через ABI; создание каталогов,
+   переименование, `read_link` и переход по ссылке при чтении/записи
+   также проверены. Время файла и владение не объявлены. Права (`mode`)
+   читаются через `FS_STAT`, а `set_permissions` меняет их через
+   `FS_CHMOD` в пределах сессии.
+
+
+   `append(true).create(true)` создаёт отсутствующий файл и сохраняет
+   данные существующего. Сочетание `read+append`, произвольное позиционирование
+   при записи, `sync_all` и новые записываемые дескрипторы в Live USB не
+   поддерживаются этим маршрутом. Листинг каталога, тип и точный размер
+   записи через `FS_STAT`, копирование, удаление файла/каталога, создание
+   каталогов и переименование проверены в госте. [PR #395](https://github.com/Nopass0/orbita/pull/395)
+   подтвердил, что `canonicalize` возвращает абсолютный путь и выдаёт
+   `NotFound` для пустого и отсутствующего пути. Временные метки файлов
+   и символьные ссылки не объявлены. Права (`mode`) читаются через `FS_STAT`, а
    `set_permissions` меняет их через `FS_CHMOD` в пределах сессии.
+
    Advisory-блокировки (`FS_LOCK`) работают для открытых файлов, включая
    общие; они освобождаются при завершении приложения.
    Проверка `BufWriter<File>` отдельно отслеживает, когда буфер становится виден
    другому дескриптору; очистка буфера не заменяет сброс накопителя.
    Отдельный гостевой тест `std::io::copy` сверяет ограниченный диапазон,
    остаток файла, точные двоичные байты и повторное чтение после EOF.
-5. **Частично: время.** `Instant` опирается на загрузочный таймер.
-   `SystemTime` и произвольное ожидание не засчитаны.
-6. **Частично: синхронизация.** `Mutex`, `Once`, `RwLock` и уведомления
-   `Condvar` используют однониточные реализации и проверены в гостевом
-   `std-demo`. Потоки ОС, TLS и ожидание на условной переменной не засчитаны.
-7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`
-   и DNS-клиент работают поверх ABI сокетов, включая nonblocking и
-   таймауты чтения/записи. Есть IPv4 multicast; внешний DNS и IPv6 не
-   подтверждены. Гостевой тест штатного `lookup_host` для DNS-имени
-   пропущен, локальная фикстура прямого DNS не заменяет его.
+5. **Частично: время.** `Instant` использует загрузочный таймер,
+   `SystemTime` получает секунды UTC из RTC. В QEMU прошли арифметика
+   времени и короткий `thread::sleep` с нижней границей задержки.
+   Это не проверка точности физических часов или долгих ожиданий.
+6. **Частично: синхронизация.** В госте проверены `spawn` и `join` внутри
+   процесса, переключение без добровольного `yield`, раздельные
+   `thread_local!` и их деструкторы, `Mutex`, `Condvar` с ожиданием и
+   `RwLock`. Это не доказательство SMP, произвольных сценариев
+   синхронизации или полной совместимости.
+   [Сценарий upstream std в QEMU](https://github.com/Nopass0/orbita/actions/runs/48993017955/job/150692302925).
+7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`,
+   IPv4/IPv6 и DNS-клиент работают поверх ABI сокетов, включая nonblocking
+   и таймауты чтения. Серверы DNS берутся из `/etc/resolv.conf`
+   (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
+   проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
+   фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
+   TCP, IGMP, IPv6 extension headers и расширенный resolver
+   (`search`/`ndots`, AAAA) остаются открытыми.
+
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;
    полный upstream-набор не прогонялся. Нативная сборка внутри Orbita
@@ -169,6 +276,20 @@ Rust `Seek` и читающий C `fseek` проверяются отдельн�
 
 Freestanding C++17, шаблоны и вызовы C SDK не засчитываются как
 поддержка стандартной библиотеки C++.
+
+Появился первый срез собственного freestanding STL в `sdk/cxx/include`
+(`<new>`, `<type_traits>`, `<utility>`, `<initializer_list>`, `<vector>`,
+`<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
+`<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`,
+`<chrono>`, `<iostream>`, `<sstream>`, `<fstream>`, `<iomanip>`,
+`<locale>`, `<algorithm>`). Локали — встроенные `C`/`en_US`/`de_DE`
+с группировкой тысяч и десятичным разделителем. Хостовый probe и живой
+QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
+ring3`, маркеры `cpp-sdk stl`, `cpp-sdk locale` и
+`cpp-sdk algorithm`. Это всё ещё не выбранная libstdc++/libc++; нет
+исключений, RTTI, потоков и полного набора средств (`money`/`time`
+facets, полный `<algorithm>`), поэтому шкала остаётся **0/8**.
+Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы
 

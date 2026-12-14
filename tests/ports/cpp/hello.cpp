@@ -32,7 +32,11 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../math-extra-probe.h"
+#include "../posix-fs-probe.h"
+#include "../assert-mode-probe.h"
 #include "../fenv-probe.h"
+#include "../cxx-stl-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
 #include "../scanf-probe.h"
@@ -41,6 +45,7 @@
 #include "../setjmp-probe.h"
 #include "../strtod-probe.h"
 #include "../stat-probe.h"
+#include "../path-stdio-probe.h"
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 
@@ -188,6 +193,11 @@ extern "C" int orb_app_main(void) {
     if (!utc_probe() || orb_stdout_ascii(utc_ok, sizeof utc_ok - 1) != 0) return 88;
     static const char local_calendar_ok[] = "cpp-sdk time: local calendar, mktime and ctime";
     if (!local_calendar_probe() || orb_stdout_ascii(local_calendar_ok, sizeof local_calendar_ok - 1) != 0) return 114;
+    constexpr char realtime_ok[] = "cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME";
+    if (!realtime_probe() || orb_stdout_ascii(realtime_ok, sizeof realtime_ok - 1) != 0) return 146;
+    static const char clock_resolution_ok[] = "cpp-sdk time: clock_getres verified";
+    if (!clock_resolution_probe() ||
+        orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
@@ -203,6 +213,19 @@ extern "C" int orb_app_main(void) {
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
     static const char math_ok[] = "cpp-sdk math: rounding, remainder, root and classes";
     if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+    static const char math_extra_ok[] = "cpp-sdk math: decomposition, gamma, error function and fused operations";
+    if (math_extra_probe() != 0
+        || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char assert_mode_ok[] = "cpp-sdk assert: repeated inclusion and NDEBUG";
+    if (!assert_mode_probe()
+        || orb_stdout_ascii(assert_mode_ok, sizeof assert_mode_ok - 1) != 0) return 232;
+    static const char posix_fs_ok[] = "cpp-sdk posix: symlink, readlink, truncate, fsync and at paths";
+    const int posix_fs_status = posix_fs_probe();
+    if (posix_fs_status != 0) return 160 + posix_fs_status;
+    if (orb_fd_available() && orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
+    static const char cxx_stl_ok[] = "cpp-sdk stl: vector, string, array, algorithms, memory and traits";
+    if (cxx_stl_probe(orb_fd_available() != 0) != 0
+        || orb_stdout_ascii(cxx_stl_ok, sizeof cxx_stl_ok - 1) != 0) return 154;
     static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
@@ -310,6 +333,9 @@ extern "C" int orb_app_main(void) {
         const int stat_check = stat_probe("/home/cpp-stat-proof.bin",
             "cpp-sdk stat: exact size, types and permission metadata");
         if (stat_check != 0) return stat_check;
+        const int path_check = path_stdio_probe("/home/cpp-path-source.bin",
+            "/home/cpp-path-destination.bin", "cpp-sdk stdio paths: rename and remove exact bytes");
+        if (path_check != 0) return path_check;
     }
     constexpr char errno_ok[] = "cpp-sdk file errno: missing, short buffer and exact bytes";
     return orb_stdout_ascii(ok, sizeof ok - 1) == 0 &&

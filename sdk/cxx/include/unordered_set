@@ -1,0 +1,218 @@
+#ifndef ORBITA_CXX_UNORDERED_SET
+#define ORBITA_CXX_UNORDERED_SET
+
+#include <functional>
+#include <stdlib.h>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+template <class Key, class Hash = hash<Key>, class Equal = equal_to<Key>>
+class unordered_set {
+public:
+    typedef Key key_type;
+    typedef Key value_type;
+    typedef Hash hasher;
+    typedef Equal key_equal;
+    typedef decltype(sizeof(0)) size_type;
+
+private:
+    struct node {
+        size_type hash;
+        value_type value;
+        node *next;
+        node(size_type code, const value_type &item, node *following)
+            : hash(code), value(item), next(following) {}
+        node(size_type code, value_type &&item, node *following)
+            : hash(code), value(move(item)), next(following) {}
+    };
+
+    template <bool Const>
+    class iterator_impl {
+    public:
+        typedef typename conditional<Const, const unordered_set *,
+                                     unordered_set *>::type set_type;
+        typedef const value_type *pointer;
+        typedef const value_type &reference;
+
+        iterator_impl() : set_(nullptr), bucket_(0), node_(nullptr) {}
+        iterator_impl(set_type set, size_type bucket, node *value)
+            : set_(set), bucket_(bucket), node_(value) {}
+
+        reference operator*() const { return node_->value; }
+        pointer operator->() const { return &node_->value; }
+        iterator_impl &operator++() {
+            node_ = node_->next;
+            while (node_ == nullptr && ++bucket_ < set_->buckets_.size())
+                node_ = set_->buckets_[bucket_];
+            return *this;
+        }
+        bool operator==(const iterator_impl &other) const {
+            return node_ == other.node_ && bucket_ == other.bucket_;
+        }
+        bool operator!=(const iterator_impl &other) const { return !(*this == other); }
+
+    private:
+        set_type set_;
+        size_type bucket_;
+        node *node_;
+    };
+
+public:
+    typedef iterator_impl<false> iterator;
+    typedef iterator_impl<true> const_iterator;
+
+    unordered_set() : buckets_(8), count_(0), hasher_(), equal_() {}
+    explicit unordered_set(size_type buckets)
+        : buckets_(buckets ? buckets : 1), count_(0), hasher_(), equal_() {}
+    unordered_set(const unordered_set &) = delete;
+    unordered_set &operator=(const unordered_set &) = delete;
+    unordered_set(unordered_set &&other) noexcept
+        : buckets_(move(other.buckets_)), count_(other.count_), hasher_(), equal_() {
+        other.count_ = 0;
+    }
+    unordered_set &operator=(unordered_set &&other) noexcept {
+        if (this != &other) {
+            clear();
+            buckets_ = move(other.buckets_);
+            count_ = other.count_;
+            other.count_ = 0;
+        }
+        return *this;
+    }
+    ~unordered_set() { clear(); }
+
+    iterator begin() {
+        for (size_type bucket = 0; bucket < buckets_.size(); ++bucket)
+            if (buckets_[bucket]) return iterator(this, bucket, buckets_[bucket]);
+        return end();
+    }
+    const_iterator begin() const {
+        for (size_type bucket = 0; bucket < buckets_.size(); ++bucket)
+            if (buckets_[bucket]) return const_iterator(this, bucket, buckets_[bucket]);
+        return end();
+    }
+    iterator end() { return iterator(this, buckets_.size(), nullptr); }
+    const_iterator end() const { return const_iterator(this, buckets_.size(), nullptr); }
+
+    size_type size() const noexcept { return count_; }
+    bool empty() const noexcept { return count_ == 0; }
+    size_type bucket_count() const noexcept { return buckets_.size(); }
+    hasher hash_function() const { return hasher_; }
+    key_equal key_eq() const { return equal_; }
+    float load_factor() const {
+        return buckets_.empty() ? 0.0f
+            : static_cast<float>(count_) / static_cast<float>(buckets_.size());
+    }
+
+    iterator find(const Key &key) {
+        node *item = find_node(key);
+        if (item == nullptr) return end();
+        return iterator(this, item->hash % buckets_.size(), item);
+    }
+    const_iterator find(const Key &key) const {
+        node *item = find_node(key);
+        if (item == nullptr) return end();
+        return const_iterator(this, item->hash % buckets_.size(), item);
+    }
+    size_type count(const Key &key) const { return find_node(key) == nullptr ? 0 : 1; }
+    bool contains(const Key &key) const { return find_node(key) != nullptr; }
+
+    pair<iterator, bool> insert(const value_type &value) {
+        return insert(value_type(value));
+    }
+    pair<iterator, bool> insert(value_type &&value) {
+        ensure_buckets();
+        const size_type code = hasher_(value);
+        const size_type index = code % buckets_.size();
+        for (node *item = buckets_[index]; item; item = item->next)
+            if (item->hash == code && equal_(item->value, value))
+                return pair<iterator, bool>(iterator(this, index, item), false);
+        maybe_grow();
+        const size_type target = code % buckets_.size();
+        node *item = new node(code, move(value), buckets_[target]);
+        buckets_[target] = item;
+        ++count_;
+        return pair<iterator, bool>(iterator(this, target, item), true);
+    }
+    template <class... Arguments>
+    pair<iterator, bool> emplace(Arguments &&...arguments) {
+        return insert(value_type(forward<Arguments>(arguments)...));
+    }
+
+    size_type erase(const Key &key) {
+        ensure_buckets();
+        const size_type code = hasher_(key);
+        const size_type index = code % buckets_.size();
+        node *previous = nullptr;
+        for (node *item = buckets_[index]; item; previous = item, item = item->next) {
+            if (item->hash != code || !equal_(item->value, key)) continue;
+            if (previous) previous->next = item->next;
+            else buckets_[index] = item->next;
+            delete item;
+            --count_;
+            return 1;
+        }
+        return 0;
+    }
+    void clear() noexcept {
+        for (size_type bucket = 0; bucket < buckets_.size(); ++bucket) {
+            node *item = buckets_[bucket];
+            while (item) {
+                node *next = item->next;
+                delete item;
+                item = next;
+            }
+            buckets_[bucket] = nullptr;
+        }
+        count_ = 0;
+    }
+    void reserve(size_type wanted) {
+        if (wanted <= buckets_.size()) return;
+        rehash(wanted);
+    }
+    void rehash(size_type wanted) {
+        if (wanted == 0) wanted = 1;
+        vector<node *> replacement(wanted);
+        for (size_type bucket = 0; bucket < buckets_.size(); ++bucket) {
+            node *item = buckets_[bucket];
+            while (item) {
+                node *next = item->next;
+                const size_type target = item->hash % wanted;
+                item->next = replacement[target];
+                replacement[target] = item;
+                item = next;
+            }
+        }
+        buckets_ = move(replacement);
+    }
+
+private:
+    node *find_node(const Key &key) const {
+        if (buckets_.empty()) return nullptr;
+        const size_type code = hasher_(key);
+        const size_type index = code % buckets_.size();
+        for (node *item = buckets_[index]; item; item = item->next)
+            if (item->hash == code && equal_(item->value, key)) return item;
+        return nullptr;
+    }
+    void ensure_buckets() {
+        if (buckets_.empty()) buckets_.resize(8);
+    }
+    void maybe_grow() {
+        ensure_buckets();
+        if ((count_ + 1) * 4 > buckets_.size() * 3)
+            rehash(buckets_.size() * 2);
+    }
+
+    vector<node *> buckets_;
+    size_type count_;
+    hasher hasher_;
+    key_equal equal_;
+};
+
+} // namespace std
+
+#endif

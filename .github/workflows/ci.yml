@@ -10,6 +10,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  c-adapters:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python scripts/check-c-adapters.py
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Check native process and TCP contracts
+        run: python scripts/check-native-std.py
+
   host-tests:
     name: Host tests (workspace)
     runs-on: ubuntu-latest
@@ -20,6 +34,8 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
+      - name: Exercise upstream library workload on the host
+        run: cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries
 
   kernel-build:
     name: Kernel (x86_64-orbita-uefi)
@@ -60,6 +76,8 @@ jobs:
         run: bash scripts/check-c-sdk-string.sh
       - name: Compare SDK math core with host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math.sh
+      - name: Compare SDK decomposition, gamma and error functions with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-extra.sh
       - name: Bound SDK transcendental functions against host reference
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
       - name: Bound SDK long double math against host reference
@@ -68,12 +86,24 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
       - name: Test C SDK cooperative threads
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Test pthread cancellation and timed waits
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-pthread.sh
       - name: Test POSIX-style descriptor adapters
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
+      - name: Test process cwd and POSIX directory helpers
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-cwd.sh
+      - name: Test POSIX open, fcntl and poll
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-open.sh
+      - name: Test the freestanding C++ STL subset
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-cxx-stl.sh
       - name: Test directory streams
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-dirent.sh
       - name: Test C SDK file metadata adapters
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stat.sh
+      - name: Test C SDK rename and remove
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-path-stdio.sh
+      - name: Test C SDK RTC wall clock
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-realtime.sh
       - name: Test C11 atomics header
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-atomics.sh
       - name: Test UTF-16/32 conversions
@@ -184,7 +214,11 @@ jobs:
         with:
           name: orbita-std-smoke-image
           path: std-input
-      - name: Verify upstream Rust std and Serde in ring 3
+      - name: Enable hardware virtualization for the std smoke
+        run: |
+          test -c /dev/kvm
+          if [ ! -w /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Verify upstream Rust std and libraries in ring 3
         run: |
           bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
             std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \

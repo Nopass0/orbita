@@ -1,0 +1,37 @@
+#ifndef ORBITA_CXX_IOMANIP
+#define ORBITA_CXX_IOMANIP
+
+#include <ostream>
+
+namespace std {
+
+struct setw_manip {
+    int value;
+};
+inline setw_manip setw(int value) { return setw_manip{value}; }
+inline ostream &operator<<(ostream &stream, const setw_manip &manipulator) {
+    stream.width(manipulator.value);
+    return stream;
+}
+
+struct setfill_manip {
+    char value;
+};
+inline setfill_manip setfill(char value) { return setfill_manip{value}; }
+inline ostream &operator<<(ostream &stream, const setfill_manip &manipulator) {
+    stream.fill(manipulator.value);
+    return stream;
+}
+
+struct setprecision_manip {
+    int value;
+};
+inline setprecision_manip setprecision(int value) { return setprecision_manip{value}; }
+inline ostream &operator<<(ostream &stream, const setprecision_manip &manipulator) {
+    stream.precision(manipulator.value);
+    return stream;
+}
+
+} // namespace std
+
+#endif

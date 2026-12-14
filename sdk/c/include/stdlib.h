@@ -39,6 +39,9 @@ int at_quick_exit(void (*callback)(void));
 
 /* Value in the calling process's environment, or NULL if absent. */
 char *getenv(const char *name);
+/* Process-local changes. Serialize mutations with all environment reads. */
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *ptr, size_t size);
@@ -136,6 +139,14 @@ void qsort(void *base, size_t count, size_t size,
  * object or NULL. Where keys are equal, the match is unspecified. */
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
               int (*compare)(const void *, const void *));
+
+/* Resolve path components and symbolic links against the VFS. The result
+ * is absolute and every component must exist. resolved_path may be NULL to
+ * allocate a buffer (free with free), otherwise it must hold PATH_MAX bytes.
+ * Errors: EINVAL for NULL path, ENOENT for a missing component or dangling
+ * link, ELOOP after 40 links, ENAMETOOLONG past 4096 bytes, ENOTDIR when a
+ * trailing slash names a non-directory, ENOMEM for allocation failure. */
+char *realpath(const char *path, char *resolved_path);
 
 #ifdef __cplusplus
 }

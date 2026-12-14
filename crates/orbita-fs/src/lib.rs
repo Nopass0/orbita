@@ -36,7 +36,8 @@ pub use device::{
 pub use directory::{DirectoryEntry, DirectoryIndex, DirectoryKey, DirectoryRecord};
 pub use extent::{Extent, ExtentFlags, ExtentKey, ExtentNode, ExtentTree, FileOffset};
 pub use inode::{
-    FileMode, FileType, Inode, InodeFlags, InodeId, InodeKind, InodeMetadata, InodePermissions,
+    AclEntry, FileMode, FileType, Inode, InodeFlags, InodeId, InodeKind, InodeMetadata,
+    InodePermissions, ACL_GROUP, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ,
 };
 pub use journal::{
     JournalAction, JournalCommit, JournalEntry, JournalKind, JournalPolicy, JournalReplay,
@@ -47,7 +48,7 @@ pub use layout::{
     SpaceReservation,
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
-pub use memory::MemoryVolume;
+pub use memory::{AccessRequest, FileCapabilitySets, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
 pub use process_files::{ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};

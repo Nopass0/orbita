@@ -16,18 +16,33 @@ def reply(packet):
 
 
 def serve(port, ready):
-    """Reply once on localhost, then exit; all other input gets no response."""
+    """Answer repeated identical queries on localhost; other input is ignored.
+
+    A single smoke run can resolve the same name more than once (explicit
+    server override, then `/etc/resolv.conf`), so the fixture keeps a small
+    reply budget instead of exiting after the first datagram.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
         server.bind(("127.0.0.1", port))
         server.settimeout(75)
         Path(ready).touch(exist_ok=False)
+        answered = 0
         for _ in range(32):
-            request, sender = server.recvfrom(512)
+            try:
+                request, sender = server.recvfrom(512)
+            except socket.timeout:
+                if answered:
+                    return
+                raise
             answer = reply(request)
-            if answer is not None:
-                server.sendto(answer, sender)
+            if answer is None:
+                continue
+            server.sendto(answer, sender)
+            answered += 1
+            if answered >= 8:
                 return
-        raise RuntimeError("no test query within the datagram budget")
+        if answered == 0:
+            raise RuntimeError("no test query within the datagram budget")
 
 
 if __name__ == "__main__":

@@ -134,6 +134,30 @@ pub fn bootstrap_interrupts(local_apic: LocalApicInfo, keyboard_vector: u8) -> I
     }
 }
 
+/// Install the dedicated PCI INTx route while the device is masked.
+///
+/// # Safety
+/// The caller owns this redirection entry and the IOAPIC selector on the BSP.
+pub unsafe fn route_net_irq(io: IoApicInfo, gsi: u8, destination: u8, masked: bool) -> bool {
+    if io.gsi_base != 0 || gsi > io.max_redirection_entries || gsi < 16 {
+        return false;
+    }
+    let index = 0x10 + u32::from(gsi) * 2;
+    unsafe {
+        ioapic_write(io.physical_base, index, 1 << 16);
+        ioapic_write_redirection(io.physical_base, IoApicRoute {
+            line: InterruptLine(gsi),
+            vector: crate::irq::NET_VECTOR,
+            destination_apic_id: destination,
+            delivery_mode: InterruptDeliveryMode::Fixed,
+            masked,
+            active_low: true,
+            level_triggered: true,
+        });
+    }
+    true
+}
+
 unsafe fn ioapic_select(base: u64, register: u32) {
     let select = base as *mut u32;
     unsafe { select.write_volatile(register) };

@@ -27,14 +27,17 @@ pub mod icmp;
 pub mod ipv4;
 pub mod isolated_link;
 pub mod nic;
+pub mod resolver;
 pub mod stack;
 pub mod tcp;
 pub mod tcp_state;
 pub mod tcp_socket;
+mod tcp_flow;
+mod tcp_timers;
 pub mod udp;
 pub mod wifi;
 
 pub use ethernet::{EthernetFrame, EtherType, MacAddress};
 pub use ipv4::{Ipv4Address, Ipv4Header};
 pub use nic::{NicDriverKind, NicInfo, NicStatus};
-pub use stack::{InterfaceKind, NetworkInterface, NetworkStack, StackEvent};
+pub use stack::{InterfaceKind, NetworkInterface, NetworkStack, SocketReadiness, StackEvent};

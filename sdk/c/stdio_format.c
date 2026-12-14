@@ -13,7 +13,7 @@ struct output {
 };
 
 enum { LEFT = 1, PLUS = 2, SPACE = 4, ALT = 8, ZERO = 16 };
-enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN };
+enum length { DEFAULT, LONG, LONG_LONG, INT_MAX_LEN, SIZE_LEN, SHORT_LEN, CHAR_LEN, LONG_DOUBLE_LEN };
 
 struct format {
     unsigned flags;
@@ -101,9 +101,19 @@ flags_done:
     } else if (**cursor == 'j') {
         ++*cursor;
         f->length = INT_MAX_LEN;
-    } else if (**cursor == 'z') {
+    } else if (**cursor == 'h') {
+        ++*cursor;
+        f->length = SHORT_LEN;
+        if (**cursor == 'h') {
+            ++*cursor;
+            f->length = CHAR_LEN;
+        }
+    } else if (**cursor == 'z' || **cursor == 't') {
         ++*cursor;
         f->length = SIZE_LEN;
+    } else if (**cursor == 'L') {
+        ++*cursor;
+        f->length = LONG_DOUBLE_LEN;
     }
     f->kind = **cursor;
     if (f->kind == 0) return EINVAL;
@@ -113,6 +123,8 @@ flags_done:
 
 static intmax_t signed_arg(va_list *args, enum length length) {
     switch (length) {
+        case SHORT_LEN: return (short)va_arg(*args, int);
+        case CHAR_LEN: return (signed char)va_arg(*args, int);
         case LONG: return va_arg(*args, long);
         case LONG_LONG: return va_arg(*args, long long);
         case INT_MAX_LEN: return va_arg(*args, intmax_t);
@@ -124,6 +136,8 @@ static intmax_t signed_arg(va_list *args, enum length length) {
 
 static uintmax_t unsigned_arg(va_list *args, enum length length) {
     switch (length) {
+        case SHORT_LEN: return (unsigned short)va_arg(*args, int);
+        case CHAR_LEN: return (unsigned char)va_arg(*args, int);
         case LONG: return va_arg(*args, unsigned long);
         case LONG_LONG: return va_arg(*args, unsigned long long);
         case INT_MAX_LEN: return va_arg(*args, uintmax_t);
@@ -155,6 +169,28 @@ static int text_field(struct output *out, const struct format *f, va_list *args)
     return error;
 }
 
+/* %n counts the full logical output even when the destination was clipped. */
+static int store_count(size_t count, const struct format *f, va_list *args) {
+    if (f->flags || f->width || f->precision >= 0) return EINVAL;
+#define STORE(type, limit) do { \
+    type *dst = va_arg(*args, type *); \
+    if (!dst) return EINVAL; \
+    if (count > (size_t)(limit)) return ERANGE; \
+    *dst = (type)count; \
+    return 0; \
+} while (0)
+    switch (f->length) {
+        case CHAR_LEN: STORE(signed char, SCHAR_MAX);
+        case SHORT_LEN: STORE(short, SHRT_MAX);
+        case LONG: STORE(long, LONG_MAX);
+        case LONG_LONG: STORE(long long, LLONG_MAX);
+        case INT_MAX_LEN: STORE(intmax_t, INTMAX_MAX);
+        case SIZE_LEN: STORE(ptrdiff_t, PTRDIFF_MAX);
+        default: STORE(int, INT_MAX);
+    }
+#undef STORE
+}
+
 static int integer_field(struct output *out, const struct format *f, va_list *args) {
     char digits[sizeof(uintmax_t) * CHAR_BIT];
     char *end = digits + sizeof digits;
@@ -163,11 +199,16 @@ static int integer_field(struct output *out, const struct format *f, va_list *ar
     size_t npre = 0;
     const int is_signed = f->kind == 'd' || f->kind == 'i';
     const unsigned radix = f->kind == 'o' ? 8u :
-                           (f->kind == 'x' || f->kind == 'X') ? 16u : 10u;
+                           (f->kind == 'x' || f->kind == 'X' || f->kind == 'p') ? 16u : 10u;
     if ((f->flags & ALT) && radix == 10) return ENOTSUP;
     if (!is_signed && (f->flags & (PLUS | SPACE))) return ENOTSUP;
     uintmax_t n;
-    if (is_signed) {
+    if (f->kind == 'p') {
+        if (f->length != DEFAULT || f->precision >= 0 || (f->flags & ALT)) return ENOTSUP;
+        n = (uintptr_t)va_arg(*args, void *);
+        prefix[npre++] = '0';
+        prefix[npre++] = 'x';
+    } else if (is_signed) {
         intmax_t s = signed_arg(args, f->length);
         n = s < 0 ? (uintmax_t)0 - (uintmax_t)s : (uintmax_t)s;
         if (s < 0 || f->flags & (PLUS | SPACE))
@@ -285,18 +326,10 @@ static size_t big_decimal(const struct big_integer *source, char *out) {
     return count;
 }
 
-/* Every finite double is m * 2^e. Multiplying by 5 for a negative e turns
- * it into an exact terminating decimal with -e fractional places. */
-static void exact_decimal(double value, struct exact_decimal *out) {
-    union { double value; uint64_t bits; } input = {.value = value};
-    const uint64_t fraction = input.bits & UINT64_C(0x000fffffffffffff);
-    const unsigned exponent_field = (unsigned)((input.bits >> 52) & 0x7ff);
-    uint64_t mantissa = fraction;
-    int exponent = -1074;
-    if (exponent_field) {
-        mantissa |= UINT64_C(1) << 52;
-        exponent = (int)exponent_field - 1075;
-    }
+/* Every finite binary value is m * 2^e. Multiplying by 5 for a negative e
+ * turns it into an exact terminating decimal with -e fractional places. */
+static void exact_decimal_components(uint64_t mantissa, int exponent,
+                                     struct exact_decimal *out) {
     if (mantissa == 0) {
         out->digit[0] = '0';
         out->digit[1] = 0;
@@ -316,6 +349,39 @@ static void exact_decimal(double value, struct exact_decimal *out) {
     out->length = big_decimal(&big, out->digit);
     out->point = (int)out->length - places;
     while (out->length > 1 && out->digit[out->length - 1] == '0') --out->length;
+}
+
+static void exact_decimal(double value, struct exact_decimal *out) {
+    union { double value; uint64_t bits; } input = {.value = value};
+    const uint64_t fraction = input.bits & UINT64_C(0x000fffffffffffff);
+    const unsigned exponent_field = (unsigned)((input.bits >> 52) & 0x7ff);
+    uint64_t mantissa = fraction;
+    int exponent = -1074;
+    if (exponent_field) {
+        mantissa |= UINT64_C(1) << 52;
+        exponent = (int)exponent_field - 1075;
+    }
+    exact_decimal_components(mantissa, exponent, out);
+}
+
+static void exact_decimal_long_double(long double value,
+                                      struct exact_decimal *out) {
+    if (value == 0.0L) {
+        exact_decimal_components(0, 0, out);
+        return;
+    }
+    int exponent = 0;
+    const long double fraction = frexpl(fabsl(value), &exponent);
+    const uint64_t mantissa =
+        (uint64_t)ldexpl(fraction, 64);
+    /* The exact big-integer path is bounded by its digit/limb arrays. Values
+     * outside that range fall back to double precision instead of
+     * overflowing the formatter. */
+    if (exponent > 2500 || exponent < -1000) {
+        exact_decimal((double)value, out);
+        return;
+    }
+    exact_decimal_components(mantissa, exponent - 64, out);
 }
 
 /* Round to `keep` significant digits, nearest with ties to even. */
@@ -424,8 +490,10 @@ static int scientific_body(struct output *out, const struct exact_decimal *value
 }
 
 static int float_field(struct output *out, const struct format *f, va_list *args) {
-    if (f->length != DEFAULT && f->length != LONG) return ENOTSUP;
-    const double value = va_arg(*args, double);
+    if (f->length != DEFAULT && f->length != LONG
+        && f->length != LONG_DOUBLE_LEN) return ENOTSUP;
+    const long double wide = f->length == LONG_DOUBLE_LEN
+        ? va_arg(*args, long double) : (long double)va_arg(*args, double);
     const int upper = f->kind >= 'A' && f->kind <= 'Z';
     const char kind = (char)(upper ? f->kind + ('a' - 'A') : f->kind);
     if (kind != 'f' && kind != 'e' && kind != 'g') return ENOTSUP;
@@ -435,14 +503,18 @@ static int float_field(struct output *out, const struct format *f, va_list *args
 
     char prefix[2];
     size_t prefix_length = 0;
-    if (signbit(value)) prefix[prefix_length++] = '-';
+    if (signbit(wide)) prefix[prefix_length++] = '-';
     else if (f->flags & PLUS) prefix[prefix_length++] = '+';
     else if (f->flags & SPACE) prefix[prefix_length++] = ' ';
 
-    const int special = isnan(value) || isinf(value);
+    const int special = isnan(wide) || isinf(wide);
+    const int nan_value = isnan(wide);
     struct exact_decimal exact;
     if (!special) {
-        exact_decimal(value, &exact);
+        if (f->length == LONG_DOUBLE_LEN)
+            exact_decimal_long_double(wide, &exact);
+        else
+            exact_decimal((double)wide, &exact);
         if (kind == 'f') round_significant(&exact, (long long)exact.point + precision);
         else if (kind == 'e') round_significant(&exact, (long long)precision + 1);
         else {
@@ -455,7 +527,7 @@ static int float_field(struct output *out, const struct format *f, va_list *args
     struct output count = {NULL, 0, 0};
     int error;
     if (special) {
-        const char *text = upper ? (isnan(value) ? "NAN" : "INF") : (isnan(value) ? "nan" : "inf");
+        const char *text = upper ? (nan_value ? "NAN" : "INF") : (nan_value ? "nan" : "inf");
         error = emit(&count, text, 3, 0);
     } else if (kind == 'f') {
         error = fixed_body(&count, &exact, precision, (f->flags & ALT) != 0);
@@ -497,7 +569,7 @@ static int float_field(struct output *out, const struct format *f, va_list *args
         padding = 0;
     }
     if (special) {
-        const char *text = upper ? (isnan(value) ? "NAN" : "INF") : (isnan(value) ? "nan" : "inf");
+        const char *text = upper ? (nan_value ? "NAN" : "INF") : (nan_value ? "nan" : "inf");
         error = emit(out, text, 3, 0);
     } else if (kind == 'f') {
         error = fixed_body(out, &exact, precision, (f->flags & ALT) != 0);
@@ -547,6 +619,10 @@ int vsnprintf(char *buffer, size_t size, const char *format, va_list source_args
         error = parse(&format, &field, &args);
         if (error) break;
         switch (field.kind) {
+            case 'n':
+                error = store_count(out.total, &field, &args);
+                break;
+            case 'p':
             case 'd': case 'i': case 'u': case 'o': case 'x': case 'X':
                 error = integer_field(&out, &field, &args);
                 break;

@@ -1,0 +1,63 @@
+#ifndef ORBITA_CXX_RATIO
+#define ORBITA_CXX_RATIO
+
+#include <stdint.h>
+
+namespace std {
+
+template <intmax_t Numerator, intmax_t Denominator = 1>
+struct ratio {
+    static_assert(Denominator != 0, "ratio denominator must not be zero");
+    static constexpr intmax_t num = Numerator;
+    static constexpr intmax_t den = Denominator;
+};
+
+template <class Left, class Right>
+struct ratio_equal {
+    static constexpr bool value = Left::num * Right::den == Right::num * Left::den;
+};
+template <class Left, class Right>
+struct ratio_not_equal {
+    static constexpr bool value = !ratio_equal<Left, Right>::value;
+};
+template <class Left, class Right>
+struct ratio_less {
+    static constexpr bool value = Left::num * Right::den < Right::num * Left::den;
+};
+
+template <class Left, class Right>
+struct ratio_add {
+    typedef ratio<Left::num * Right::den + Right::num * Left::den,
+                 Left::den * Right::den> type;
+};
+template <class Left, class Right>
+struct ratio_subtract {
+    typedef ratio<Left::num * Right::den - Right::num * Left::den,
+                 Left::den * Right::den> type;
+};
+template <class Left, class Right>
+struct ratio_multiply {
+    typedef ratio<Left::num * Right::num, Left::den * Right::den> type;
+};
+template <class Left, class Right>
+struct ratio_divide {
+    typedef ratio<Left::num * Right::den, Left::den * Right::num> type;
+};
+
+typedef ratio<1, 1000000000000000000> atto;
+typedef ratio<1, 1000000000000000> femto;
+typedef ratio<1, 1000000000000> pico;
+typedef ratio<1, 1000000000> nano;
+typedef ratio<1, 1000000> micro;
+typedef ratio<1, 1000> milli;
+typedef ratio<1, 100> centi;
+typedef ratio<1, 10> deci;
+typedef ratio<10, 1> deca;
+typedef ratio<100, 1> hecto;
+typedef ratio<1000, 1> kilo;
+typedef ratio<1000000, 1> mega;
+typedef ratio<1000000000, 1> giga;
+
+} // namespace std
+
+#endif

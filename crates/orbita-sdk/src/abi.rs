@@ -137,10 +137,10 @@ unsafe impl GlobalAlloc for RegionHeap {
     }
 }
 
-/// The application heap, installed for every binary linking the SDK.
+/// Classic binaries use the region heap. Orbita std owns its allocator.
 ///
 /// Test binaries keep the host `std` allocator: the harness allocates
 /// before `orb_main` could ever run.
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "none"))]
 #[global_allocator]
 static HEAP: RegionHeap = RegionHeap;

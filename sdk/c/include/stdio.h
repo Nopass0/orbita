@@ -20,16 +20,20 @@ extern FILE *stderr;
 /* Opaque-to-callers binary stream position; copy or pass it, do not edit it. */
 typedef struct { int64_t orbita_offset; } fpos_t;
 #define EOF (-1)
+
+/* Remove a file or empty directory, or replace the destination by rename. */
+int remove(const char *path);
+int rename(const char *from, const char *to);
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
 
-/* Bounded fixed-C-locale formatting of integers, byte strings and bytes.
- * Supports d/i/u/o/x/X, c/s and %%, integer lengths l/ll/j/z, ordinary
+/* Bounded fixed-C-locale formatting, including f/F/e/E/g/G for double.
+ * Supports d/i/u/o/x/X, c/s, %p (0x...), %n and %%, lengths hh/h/l/ll/j/z/t,
  * width/precision and *. Returns logical byte length excluding NUL; size
  * zero allows NULL output. Otherwise caller provides size writable bytes.
  * On error return -1 and publish an empty output string if size is nonzero:
- * ENOTSUP for unsupported specifiers (including floats, wide I/O and %n),
+ * ENOTSUP for unsupported specifiers (including wide I/O and positional arguments),
  * ERANGE for integer length overflow, EINVAL for malformed arguments.
  * As in C, argument types must match the format and storage must not overlap. */
 int snprintf(char *buffer, size_t size, const char *format, ...);
@@ -127,6 +131,13 @@ int feof(FILE *stream);
 int ferror(FILE *stream);
 /* Clear both indicators without changing position or errno. */
 void clearerr(FILE *stream);
+
+/* Remove a file or empty directory. Returns 0 or -1 with errno.
+ * The current delete ABI reports filesystem failures as EIO. */
+int remove(const char *path);
+/* Rename to a vacant destination; the current volume does not replace an
+ * existing entry. Returns 0 or -1 with errno; success preserves errno. */
+int rename(const char *source, const char *destination);
 
 #ifdef __cplusplus
 }

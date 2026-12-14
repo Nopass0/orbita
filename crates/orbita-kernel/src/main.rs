@@ -40,6 +40,7 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod net_irq;
 mod appearance;
 mod boot;
 mod console;
@@ -114,12 +115,11 @@ fn main() -> Status {
 
     // Reserve the native-application load region (matches the orbita-build
     // linker base) BEFORE the heap allocation, so UEFI never hands these
-    // pages to the kernel heap or anything else. 1 MiB is plenty for v1
-    // statically linked apps.
+    // pages to the kernel heap or anything else.
     let app_region = uefi_boot::allocate_pages(
         AllocateType::Address(crate::abi::APP_LOAD_BASE),
         MemoryType::LOADER_DATA,
-        256,
+        paging_setup::APP_REGION_PAGES,
     );
     if app_region.is_err() {
         platform::log_line_fmt(format_args!(
@@ -180,6 +180,7 @@ fn kernel_main(
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
 ) -> ! {
+    abi::set_app_region_reserved(_apps_reserved);
     platform::log_line("Orbita OS: boot services exited");
     platform::log_line("Orbita OS: GUI desktop build active");
 
@@ -473,6 +474,12 @@ fn kernel_main(
         // SAFETY: the xAPIC MMIO page is identity-mapped by the kernel and user CR3.
         unsafe { orbita_arch_x86_64::user_timer::configure(local_apic.physical_base, TIMER_VECTOR) };
     }
+    if lapic_timer.configured {
+        if let Some(nic) = live_nic.as_mut() {
+            net_irq::init(&pci_inventory, interrupt_bootstrap.io_apic, smp.initial_apic_id,
+                          nic, &mut net_stack);
+        }
+    }
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
         "Orbita OS: timer source={} quantum_hz={} preemptive_ready={}",
@@ -660,11 +667,58 @@ fn kernel_main(
                             }
                             let target = alloc::format!("/apps/{}", entry.name);
                             let _ = shell_fs.create_file_path(&target, &bytes);
+                            let setuid = binary.manifest().get("setuid")
+                                .and_then(|value| value.parse::<u32>().ok());
+                            let setgid = binary.manifest().get("setgid")
+                                .and_then(|value| value.parse::<u32>().ok());
+                            if setuid.is_some() || setgid.is_some() {
+                                let _ = shell_fs.set_owner_path(
+                                    &target, setuid.unwrap_or(0), setgid.unwrap_or(0),
+                                );
+                                let mut mode = 0o755u16;
+                                if setuid.is_some() { mode |= 0o4000; }
+                                if setgid.is_some() { mode |= 0o2000; }
+                                let _ = shell_fs.set_permissions_path(
+                                    &target, orbita_fs::InodePermissions(mode),
+                                );
+                            }
+                            if let Some(caps) = binary.manifest().get("caps") {
+                                let permitted = u64::from_str_radix(
+                                    caps.trim_start_matches("0x"), 16,
+                                ).unwrap_or(0);
+                                let inheritable = binary.manifest()
+                                    .get("caps_inheritable")
+                                    .map(|value| u64::from_str_radix(
+                                        value.trim_start_matches("0x"), 16,
+                                    ).unwrap_or(0))
+                                    .unwrap_or(0);
+                                let effective = binary.manifest()
+                                    .get("caps_effective")
+                                    .is_some_and(|value| value == "1");
+                                let _ = shell_fs.set_capability_sets_path(
+                                    &target,
+                                    orbita_fs::FileCapabilitySets {
+                                        permitted,
+                                        inheritable,
+                                        effective,
+                                    },
+                                );
+                            }
                             if binary.manifest().get("requires").is_some_and(|s| s == "ring3") {
                                 continue;
                             }
                             let net_info = net_stack.summary();
-                            let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                            let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                            if let Ok(sets) = shell_fs.capability_sets_path(&target) {
+                                startup.apply_file_capabilities(
+                                    sets.permitted, sets.inheritable, sets.effective,
+                                );
+                            }
+                            if let Ok(metadata) = shell_fs.stat_path(&target) {
+                                startup.apply_setid(
+                                    metadata.uid, metadata.gid, u32::from(metadata.permissions.0),
+                                );
+                            }
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
@@ -805,11 +859,13 @@ fn kernel_main(
             }
 
             // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
-            paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            if _apps_reserved {
+                paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
+            }
             // Stage-A portion 7: re-run every installed app as a ring-3
             // user process (the first autorun pass ran on ring 0 before
             // the kernel tables existed). Proves `run` isolation per boot.
-            if switched && config::wants_apps_ring3(&conf_text) {
+            if _apps_reserved && switched && config::wants_apps_ring3(&conf_text) {
                 if let Ok(apps) = shell_fs.list_path("/apps") {
                     for entry in apps.entries {
                         let path = alloc::format!("/apps/{}", entry.name);
@@ -820,7 +876,15 @@ fn kernel_main(
                             continue;
                         };
                         let net_info = net_stack.summary();
-                        let Ok(startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                        let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                            if let Ok(sets) = shell_fs.capability_sets_path(&path) {
+                                startup.apply_file_capabilities(
+                                    sets.permitted, sets.inheritable, sets.effective,
+                                );
+                            }
+                        if let Ok(metadata) = shell_fs.stat_path(&path) {
+                            startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
+                        }
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",

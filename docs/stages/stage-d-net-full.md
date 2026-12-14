@@ -165,3 +165,205 @@ boots=1; host 143/0. `rx_head_debug` оставлен в драйвере как
 за один вызов возвращается не более 512 байт. `sysinfo` собирает ответ
 локального гостевого эхо-сервиса в нескольких чтениях с буфером до
 трёх байт. Это не проверка обмена двух гостей или внешнего интернета.
+
+## 2026-12-12 — просмотр очереди UDP 🔄
+
+- `NetworkStack::udp_peek`, ABI `SOCKET_UDP_PEEK` (70), C-адаптер и
+  `UdpSocket::peek_from/peek` используют общую с чтением проверку буферов.
+- ✅ Новый host-тест проверяет пустую очередь, нулевой и короткий буферы,
+  адрес, порядок двух пакетов и закрытие. В QEMU проверено повторное
+  чтение целого сообщения и `WouldBlock` после извлечения.
+- Далее остаются фильтрация по подключённому UDP-партнёру, IPv6, IGMP,
+  таймеры TCP и раздельное закрытие направлений.
+
+## 2026-12-12 — раздельное закрытие TCP и подключённый UDP 🔄
+
+- В `tcp_state.rs` и `stack.rs` приём продолжается в FIN-WAIT-1/2,
+  включая данные с последним FIN. EOF наступает после чтения очереди.
+  Закрытие слушателя сохраняет принятые соединения. Новый UDP-фильтр
+  проверяет адрес и порт отправителя для очереди и входящих пакетов.
+- В `orbita-sdk/src/sys/net.rs` реализованы UDP, TCP shutdown, try_read,
+  peek и local_addr. Непустой буфер различает EOF и WouldBlock.
+- ✅ 6 новых тестов сетевого стека и 2 теста SDK. Общий тест TCP
+  прошёл на Windows. В workspace прошли 673 теста, 13 пропущены.
+- 🔄 Запуск через WHPX завершился до UEFI с `No accelerator found`.
+  В госте требуется проверить FIN, EOF и взаимодействие SDK со std.
+  Далее нужны RTO, управление окном, IGMP и IPv6.
+
+## 2026-12-12 — ожидание POSIX-сокетов 🔄
+
+- В `sdk/c/socket_wait.h`, `socket.c` и `unistd.c` операции TCP и UDP
+  используют опрос готовности ядра и передают управление через
+  `thrd_yield`. Поддержаны `O_NONBLOCK`, `MSG_DONTWAIT`, TCP
+  `MSG_WAITALL` и состояния незавершённого `connect`.
+- ✅ WHPX, смешанный образ, один вход в UEFI. В ring 3 C и C++ проверили
+  ожидание другого потока, EAGAIN, короткий результат при EOF и повторное
+  использование fd. Коды выхода 23 и 27 в обоих режимах.
+- ✅ В WHPX также проверены прежние сценарии std с half-close TCP,
+  клонами, фильтрацией UDP, обменом между SDK и std.
+- 🔄 Остались таймеры TCP, ожидание без опроса, IPv6, MSG_OOB
+  и сочетание MSG_WAITALL с MSG_PEEK на TCP.
+
+## 2026-12-12 — срочные данные, RTO и keepalive 🔄
+
+- `orbita-net/src/tcp.rs`, `tcp_socket.rs`, `stack.rs` передают URG,
+  учитывают срочную отметку в очереди и поддерживают просмотр без
+  потребления на границе срочных данных и EOF. Для принятых соединений
+  наследуются TTL, SO_SNDBUF, SO_OOBINLINE и параметры keepalive.
+- `tcp_timers.rs` хранит неподтверждённые сегменты, обрабатывает
+  частичные ACK и переход через ноль, ограничивает очередь, повторяет
+  SYN, SYN+ACK, данные и FIN. Добавлены истечение TIME_WAIT и пробы
+  keepalive. `abi.rs` и `gui.rs` передают время TSC при обслуживании сети.
+- ✅ 90 тестов orbita-net. Потерю пакетов, интервалы повторов, исчерпание
+  попыток и восстановление готовности после ACK проверили на хосте.
+  В WHPX проверили обычный обмен, паузу с keepalive, короткую запись,
+  таймауты чтения, срочные данные и просмотр очереди из C/C++.
+- 🔄 Нужны IRQ сетевого устройства и парковка потоков, IPv6, управление
+  окном и перегрузкой, адаптивный RTO, linger, Nagle и остальные опции.
+  Потерю кадров на пути через NIC в госте отдельно не проверяли.
+
+## 2026-12-12 — RX IRQ e1000 и TCP 🔄
+
+- В `tcp_flow.rs`, `tcp_timers.rs` и `stack.rs` добавлены окно приёма,
+  учёт окна партнёра, slow start, аддитивный рост, снижение окна после
+  RTO, пробы при нулевом окне, Nagle и аварийное закрытие через RST.
+- ✅ 94 теста orbita-net, включая потерю обновления окна, освобождение
+  буфера после ACK и задержку второго короткого сегмента.
+- 🔄 Остаются IPv6, SACK, fast recovery, адаптивный RTO и более полная
+  поддержка socket options.
+
+## 2026-12-12 — IPv6 loopback plumbing
+
+- Добавлен `stack/v6.rs`: разбор/сборка фиксированного IPv6-заголовка,
+  checksum с IPv6 pseudo-header для TCP/UDP, UDP6 endpoints и
+  TCP6-демультиплексирование.
+- `TcpEndpoint` получил `Option<(Ipv6Addr, Ipv6Addr)>`; IPv4-демультиплекс
+  исключает IPv6-эндпоинты. `emit_endpoint` выбирает `emit_tcp6`.
+- Работает IPv6 **loopback**: `udp6_bind/udp6_send_to/udp6_recv` и
+  `tcp6_listen_at/tcp6_connect` с рукопожатием и передачей данных.
+- ✅ 98 тестов orbita-net, включая IPv6 UDP и TCP loopback, а также
+  проверку checksum и доставки кадра.
+- 🔄 Ограничения: нет IPv6-адресации интерфейсов, NDP/соседского
+  разрешения, extension headers, ABI-обёрток `AF_INET6` и non-loopback
+  отправки. IPv6 пока не входит в C/Rust std API.
+
+## 2026-12-12 — IPv6 TCP в C ABI
+
+- ABI: `SOCKET6_TCP_CONNECT` (103), `SOCKET6_TCP_LISTEN` (104),
+  `SOCKET6_LOCAL` (105), `SOCKET6_PEER` (106). Адрес — 18 байт
+  (16 байт IPv6 + big-endian порт).
+- `orbita-net`: `tcp6_local`/`tcp6_peer`; C SDK `socket6.c` —
+  `socket(AF_INET6, SOCK_STREAM)` и `bind`/`listen`/`connect`/`accept`/
+  `getsockname`/`getpeername`/`shutdown`/`send`/`recv` над loopback.
+- `poll`/`select`/`read`/`write`/`close` распознают IPv6 fd через
+  `orb_socket6_*`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет IPv6 TCP bind/listen/
+  connect/accept/getsockname/getpeername/send/recv, а
+  `check-c-adapters.py` — тот же срез; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `AF_INET6` TCP loopback `::1:48004`
+  bind→listen→connect→poll→accept→write→read→shutdown→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
+- 🔄 UDP6, `sockaddr_in6` options/`inet_pton`, non-loopback IPv6 и
+  Rust std `AF_INET6` пока не реализованы.
+
+## 2026-12-12 — IPv6 UDP в C ABI
+
+- ABI: `SOCKET6_UDP_BIND` (107), `SOCKET6_UDP_CONNECT` (108),
+  `SOCKET6_SENDTO` (109), `SOCKET6_RECV` (110), `SOCKET6_PEEK` (111).
+  UDP6 id — `UDP6 | index` с `UDP6 = 1 << 30`, чтобы id оставался
+  положительным в C-статусах; `SOCKET_UDP_POLL`/`CLOSE` уже
+  диспетчеризуют по этому биту.
+- `socket6.c`: `socket(AF_INET6, SOCK_DGRAM)`, `bind`/`connect`,
+  `sendto`/`recvfrom`, `send`/`recv`, `read`/`write`, `poll`/`select`;
+  `sockaddr_in6` ↔ 18-байтовый endpoint.
+- ✅ Host: socket-host проверяет UDP6 bind/connect/sendto/recvfrom,
+  source `sockaddr_in6`, `send`/`recv`, close; все C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: UDP6 `::1:48005`
+  bind→sendto→poll→recvfrom→connect→send→poll→recv→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG: IPv4 `std-demo exit=0`, `std-libraries exit=0`.
+- 🔄 Остаётся: non-loopback IPv6, NDP, `inet_pton`/`inet_ntop` для
+  IPv6, IPv6 sockopt и Rust std `AF_INET6`.
+
+## 2026-12-12 — IPv6 sockopt и inet_pton/inet_ntop
+
+- `socket.c`: `inet_pton`/`inet_ntop` для `AF_INET` и `AF_INET6`
+  (`::`-сжатие, полная и компрессированная форма, `ENOSPC`/`EAFNOSUPPORT`).
+- `socket6.c`: `orb_socket6_setsockopt`/`getsockopt` —
+  `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
+  `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`;
+  таймауты применяются в `accept`/`read`/`recvfrom`/`write`.
+- `SOCK_DGRAM`-сокеты принимают `IPPROTO_UDP`; `accept` ждёт соединения
+  вместо мгновенного `EAGAIN`.
+- ✅ Host: `socket-host` проверяет inet_pton/ntop (IPv4 и IPv6, сжатие,
+  ошибки) и sockopt для TCP/UDP; все C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `inet_pton`/`inet_ntop` `::1`, sockopt
+  `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`/`SO_REUSEADDR`/`SO_RCVTIMEO`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: non-loopback IPv6, NDP, IPv4-mapped `::ffff:a.b.c.d`
+  в `inet_pton`, IPv6 multicast sockopt и Rust std `AF_INET6`.
+
+## 2026-12-13 — link-local IPv6 и NDP
+
+- `NetworkInterface` получил `link_local: Option<Ipv6Addr>`; адрес
+  строится из MAC по modified EUI-64 (`fe80::/64`), loopback остаётся
+  без link-local.
+- `v6.rs`: NDP-соседи (`Neighbor`), очередь `Pending6`, ICMPv6
+  NS (135) и NA (136) с checksum, solicited-node
+  multicast, source/target link-layer options. `emit_ipv6` выбирает
+  Ethernet-интерфейс, разрешает MAC через NDP, при промахе отправляет
+  NS и держит пакет до NA. UDP6 и TCP6 используют этот путь вместо
+  loopback-only.
+- ABI 114 `NET_IPV6_LINK_LOCAL` возвращает 16 байт адреса; C SDK —
+  `orb_ipv6_link_local`.
+- ✅ Host: `cargo test -p orbita-net` — 100 (EUI-64, NS build/checksum,
+  NA learning/flush, NS→NA); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0; `check-c-sdk-acl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: probe получает link-local, bind UDP6 на него
+  и отправляет на соседний link-local адрес (пакет уходит в NDP-очередь);
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: реальный NDP-обмен с QEMU-соседом/роутером, router
+  discovery, non-link-local routing, IPv6 multicast и extension headers.
+
+## 2026-12-13 — IPv6 router discovery и non-link-local routing
+
+- `NetworkInterface` хранит `ipv6_global`, `ipv6_router` и
+  `ipv6_router_lifetime`.
+- ICMPv6 RS (133) отправляется `router_solicit` на `ff02::2`; RA (134)
+  разбирает source link-layer и prefix information, строит global-адрес
+  из prefix + EUI-64 IID, запоминает router lifetime/MAC.
+- `emit_ipv6` выбирает global source (или link-local fallback), для
+  non-link-local destination берёт router как next hop, иначе on-link
+  destination; NDP-очередь теперь хранит next hop отдельно от IPv6
+  destination.
+- ABI: `NET_IPV6_GLOBAL` (121), `NET_IPV6_ROUTER_SOLICIT` (122);
+  C SDK `orb_ipv6_global`/`orb_ipv6_router_solicit`.
+- ✅ Host: `cargo test -p orbita-net` — 101 (RS build/checksum, RA
+  prefix/router learning, routed frame через router MAC);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: probe получает link-local, шлёт RS, читает
+  optional global, отправляет UDP6 на non-link-local `2001:db8::42`
+  (пакет уходит через NDP/router path); `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: проверка реального RA от QEMU/роутера, router
+  preference, DHCPv6, multicast и extension headers.
+
+## 2026-12-13 — IPv6 multicast join/leave и MLD
+
+- UDP6 endpoint хранит `multicast`-группы и `multicast_loop`;
+  `udp6_join_multicast`/`udp6_leave_multicast` отправляют MLD
+  membership report (131) / done (132), input6_udp доставляет по
+  группе, а send локально зацикливает multicast при loop=true.
+- ABI `SOCKET6_JOIN_MULTICAST`/`LEAVE_MULTICAST` (127/128); C SDK
+  `IPPROTO_IPV6` + `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` и
+  `struct ipv6_mreq`.
+- ✅ Host: `cargo test -p orbita-net` — 102 (MLD report/checksum,
+  join/send/loop/leave); `cargo test --workspace` — 55 ok;
+  `check-c-sdk-socket.sh` — 0; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: join `ff02::1234`, send/poll/recv, leave;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing и
+  extension headers.

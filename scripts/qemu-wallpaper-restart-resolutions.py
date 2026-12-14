@@ -13,7 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 PHOTO = runpy.run_path(str(HERE / "qemu-wallpaper.py"))
 Qmp = PHOTO["Qmp"]
-SAVED = "Orbita OS: wallpaper saved=alpine"
+PRESETS = {"alpine": 7, "glacier-arc": 12}
 FIRST = (1920, 1080)
 SECOND = (832, 624)
 
@@ -107,20 +107,20 @@ def boot(args, disk, esp, name, resolution, change):
                 assert compare_bilinear(raw, args.asset, run / "source.ppm") < 0.5
                 send("ctrl", "alt", "t")
                 PHOTO["wait_for_gui_cycles"](serial, count=1)
-                PHOTO["type_console_text"]("wallpaper 7", send)
+                PHOTO["type_console_text"](f"wallpaper {PRESETS[args.preset]}", send)
                 PHOTO["wait_for_gui_cycles"](serial, count=1)
                 send("ret")
                 PHOTO["wait_for_gui_cycles"](serial, count=1)
                 send("ctrl", "w")
                 deadline = time.monotonic() + 25
-                while SAVED not in serial.read_text(errors="replace"):
+                while args.saved_marker not in serial.read_text(errors="replace"):
                     assert time.monotonic() < deadline, "wallpaper record was not saved"
                     time.sleep(.2)
             image = capture("applied.ppm" if change else "restored.ppm")
             score = compare_bilinear(image, args.asset, run / "source.ppm")
             assert score >= .95, (name, score)
             text = serial.read_text(errors="replace")
-            assert text.count(SAVED) == int(change), text[-5000:]
+            assert text.count(args.saved_marker) == int(change), text[-5000:]
             assert not any(tag in text for tag in ("PANIC:", "Exception Type", "Orbita OS panic"))
             qmp.call("quit")
             assert proc.wait(timeout=10) == 0
@@ -135,10 +135,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("efi", "code", "vars", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--preset", choices=PRESETS, default="alpine")
     args = parser.parse_args()
+    args.saved_marker = f"Orbita OS: wallpaper saved={args.preset}"
     args.out = args.out.resolve()
     args.out.mkdir()
-    args.asset = HERE.parent / "assets" / "wallpapers" / "alpine.png"
+    args.asset = HERE.parent / "assets" / "wallpapers" / f"{args.preset}.png"
     sources = {p: digest(p) for p in (args.efi, args.code, args.vars, args.asset)}
     esp = args.out / "esp"
     image = esp / "EFI" / "BOOT"
@@ -149,7 +151,8 @@ def main():
     with disk.open("xb") as stream:
         stream.truncate(16 * 1024 * 1024)
     boot(args, disk, esp, "commit", FIRST, True)
-    record = b"OWP\x01\x06alpine".ljust(32, b"\0")
+    key = args.preset.encode("ascii")
+    record = (b"OWP\x01" + bytes([len(key)]) + key).ljust(32, b"\0")
     assert disk.read_bytes().count(record) == 1, "saved record differs"
     boot(args, disk, esp, "restore", SECOND, False)
     assert disk.read_bytes().count(record) == 1, "restore changed the saved record"

@@ -1,8 +1,88 @@
 //! Packed, NUL-terminated process arguments and environment for native guests.
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_PID: AtomicU32 = AtomicU32::new(1);
+
+/// Maximum size of each packed string list.
+pub const SECTION_MAX: usize = 32768;
+/// Two string lists, a header and a UTF-8 absolute directory.
+pub const LAUNCH_MAX: usize = 12 + 2 * SECTION_MAX + 4096;
+
+/// Output policy of one synchronously launched child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Destination {
+    /// Write through the parent's corresponding channel.
+    Inherit,
+    /// Retain bytes for PROCESS_CHILD_OUTPUT.
+    Capture,
+    /// Discard output.
+    Null,
+}
+
+/// Per-child routing and captured bytes, kept separate from console logging.
+pub struct ChildIo {
+    destinations: [Destination; 2],
+    /// True for a closed input stream.
+    pub null_stdin: bool,
+    /// Captured stdout and stderr, in order.
+    pub buffers: [Vec<u8>; 2],
+}
+
+impl ChildIo {
+    /// Legacy launches capture both channels and inherit stdin.
+    pub fn legacy() -> Self {
+        Self {
+            destinations: [Destination::Capture; 2],
+            null_stdin: false,
+            buffers: Default::default(),
+        }
+    }
+
+    /// Route a write through nested inherited handles. True means the console owns it.
+    pub fn route(stack: &mut [Self], stderr: bool, bytes: &[u8]) -> Result<bool, &'static str> {
+        let stream = usize::from(stderr);
+        for child in stack.iter_mut().rev() {
+            match child.destinations[stream] {
+                Destination::Inherit => continue,
+                Destination::Null => return Ok(false),
+                Destination::Capture => {
+                    let out = &mut child.buffers[stream];
+                    out.try_reserve(bytes.len())
+                        .map_err(|_| "capture allocation failed")?;
+                    out.extend_from_slice(bytes);
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
 
 /// Immutable launch data for a single native address space.
 pub struct Startup {
+    /// Nonzero native process identity, stable across child execution.
+    pub pid: u32,
+    /// Effective user id (0 is root).
+    pub uid: u32,
+    /// Effective group id (0 is root).
+    pub gid: u32,
+    /// Real user id.
+    pub real_uid: u32,
+    /// Real group id.
+    pub real_gid: u32,
+    /// Saved set-user-id, used to restore root after a temporary drop.
+    pub saved_uid: u32,
+    /// Saved set-group-id.
+    pub saved_gid: u32,
+    /// Permitted capability bitmask at exec.
+    pub capabilities: u64,
+    /// Effective capability bitmask used for permission checks.
+    pub effective_capabilities: u64,
+    /// Inheritable capability bitmask preserved across exec.
+    pub inheritable_capabilities: u64,
+    /// Initial absolute working directory independent of the environment.
+    pub cwd: Vec<u8>,
     /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
     pub arguments: Vec<u8>,
     /// UTF-8 NAME=value entries separated and terminated by NUL.
@@ -27,14 +107,122 @@ impl Startup {
         }
         let mut arguments = Vec::new();
         append(&mut arguments, name, 0)?;
-        for arg in args { append(&mut arguments, arg, 0)?; }
+        for arg in args {
+            append(&mut arguments, arg, 0)?;
+        }
         let mut environment = Vec::new();
+        let mut cwd = "/";
         for (key, value) in vars {
-            if key.is_empty() || key.contains('=') { return Err("invalid environment name"); }
+            if key == "PWD" && value.starts_with('/') {
+                cwd = value;
+            }
+            if key.is_empty() || key.contains('=') {
+                return Err("invalid environment name");
+            }
             append(&mut environment, key, b'=')?;
             append(&mut environment, value, 0)?;
         }
-        Ok(Self { arguments, environment })
+        let pid = NEXT_PID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                (id <= i32::MAX as u32).then_some(id + 1)
+            })
+            .map_err(|_| "process id space exhausted")?;
+        Ok(Self {
+            pid,
+            uid: 0,
+            gid: 0,
+            real_uid: 0,
+            real_gid: 0,
+            saved_uid: 0,
+            saved_gid: 0,
+            capabilities: 0,
+            effective_capabilities: 0,
+            inheritable_capabilities: 0,
+            cwd: cwd.as_bytes().to_vec(),
+            arguments,
+            environment,
+        })
+    }
+
+    /// Attach an effective user/group identity to this launch.
+    pub fn with_identity(mut self, uid: u32, gid: u32) -> Self {
+        self.uid = uid;
+        self.gid = gid;
+        self.real_uid = uid;
+        self.real_gid = gid;
+        self.saved_uid = uid;
+        self.saved_gid = gid;
+        self
+    }
+
+    /// Apply set-user-ID/set-group-ID executable bits before launch.
+    /// Real ids stay unchanged; effective and saved ids take the file owner.
+    pub fn apply_setid(&mut self, owner_uid: u32, owner_gid: u32, mode: u32) {
+        if mode & 0o4000 != 0 {
+            self.uid = owner_uid;
+            self.saved_uid = owner_uid;
+        }
+        if mode & 0o2000 != 0 {
+            self.gid = owner_gid;
+            self.saved_gid = owner_gid;
+        }
+    }
+
+    /// Apply Linux-style exec-time file capability inheritance with an
+    /// all-ones bounding set:
+    ///   permitted = (old inheritable & file inheritable) | file permitted
+    ///   effective = if file effective bit { permitted } else { 0 }
+    /// The process inheritable set is preserved.
+    pub fn apply_file_capabilities(&mut self, permitted: u64, inheritable: u64,
+                                   effective: bool) {
+        self.capabilities = (self.inheritable_capabilities & inheritable) | permitted;
+        self.effective_capabilities = if effective { self.capabilities } else { 0 };
+    }
+
+    /// Decode PROCESS_SPAWN_EX. The fixed header holds little-endian argv/env
+    /// lengths, stdout/stderr modes, closed-stdin flag and one reserved byte.
+    /// The trailing absolute path is independent of PWD, even under env_clear.
+    pub fn decode_launch(data: &[u8]) -> Result<(Self, ChildIo), &'static str> {
+        if !(12..=LAUNCH_MAX).contains(&data.len()) || data[11] != 0 || data[10] > 1 {
+            return Err("invalid launch header");
+        }
+        let argv = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        let env = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+        if argv == 0 || argv > SECTION_MAX || env > SECTION_MAX || 12 + argv + env >= data.len() {
+            return Err("invalid launch lengths");
+        }
+        let (args, tail) = data[12..].split_at(argv);
+        let (environment, cwd) = tail.split_at(env);
+        if !cwd.starts_with(b"/")
+            || cwd.len() > 4096
+            || cwd.contains(&0)
+            || core::str::from_utf8(cwd).is_err()
+        {
+            return Err("invalid working directory");
+        }
+        let packed = core::str::from_utf8(args)
+            .map_err(|_| "invalid argv")?
+            .strip_suffix('\0')
+            .ok_or("unterminated argv")?;
+        let mut fields = packed.split('\0');
+        let name = fields.next().ok_or("missing program")?;
+        if name.is_empty() {
+            return Err("empty program");
+        }
+        let mode = |byte| match byte {
+            0 => Ok(Destination::Inherit),
+            1 => Ok(Destination::Capture),
+            2 => Ok(Destination::Null),
+            _ => Err("invalid output mode"),
+        };
+        let io = ChildIo {
+            destinations: [mode(data[8])?, mode(data[9])?],
+            null_stdin: data[10] == 1,
+            buffers: Default::default(),
+        };
+        let mut start = Self::with_packed_environment(name, fields, environment)?;
+        start.cwd = cwd.to_vec();
+        Ok((start, io))
     }
 
     /// Builds startup data, inheriting an already packed environment.
@@ -50,12 +238,14 @@ impl Startup {
         if environment.is_empty() {
             return Ok(startup);
         }
-        if environment.last() != Some(&0) {
+        if environment.len() > SECTION_MAX || environment.last() != Some(&0) {
             return Err("unterminated environment");
         }
-        for entry in environment.split(|byte| *byte == 0) {
-            if entry.is_empty() {
-                continue;
+        for entry in environment[..environment.len() - 1].split(|byte| *byte == 0) {
+            if let Some(dir) = entry.strip_prefix(b"PWD=") {
+                if dir.starts_with(b"/") {
+                    startup.cwd = dir.to_vec();
+                }
             }
             match entry.iter().position(|byte| *byte == b'=') {
                 Some(0) | None => return Err("invalid environment entry"),
@@ -74,6 +264,40 @@ impl Startup {
 mod tests {
     use super::*;
     #[test]
+    fn setid_bits_change_effective_and_saved_ids() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_setid(1000, 2000, 0o6755);
+        assert_eq!((start.real_uid, start.uid, start.saved_uid), (0, 1000, 1000));
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        start.apply_setid(3000, 4000, 0o4755);
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        start.apply_setid(5000, 6000, 0o0755);
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        assert_eq!((start.gid, start.saved_gid), (2000, 2000));
+    }
+    #[test]
+    fn file_capabilities_become_effective_only_with_the_file_bit() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_file_capabilities(1 << 1, 1 << 3, false);
+        assert_eq!(start.capabilities, 1 << 1);
+        assert_eq!(start.effective_capabilities, 0);
+        assert_eq!(start.inheritable_capabilities, 0);
+
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.inheritable_capabilities = (1 << 1) | (1 << 3);
+        start.apply_file_capabilities(1 << 5, 1 << 3, true);
+        assert_eq!(start.capabilities, (1 << 3) | (1 << 5));
+        assert_eq!(start.effective_capabilities, start.capabilities);
+        assert_eq!(start.inheritable_capabilities, (1 << 1) | (1 << 3));
+
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_file_capabilities(0, 0, true);
+        assert_eq!(start.capabilities, 0);
+        assert_eq!(start.effective_capabilities, 0);
+    }
+
+    #[test]
     fn launch_preserves_empty_args_and_values() {
         let s = Startup::new("app", ["", "a b"], [("X", ""), ("Y", "a=b")]).unwrap();
         assert_eq!(s.arguments, b"app\0\0a b\0");
@@ -91,9 +315,91 @@ mod tests {
         let inherited = Startup::with_packed_environment("child", ["a"], b"PWD=/\0X=y\0").unwrap();
         assert_eq!(inherited.arguments, b"child\0a\0");
         assert_eq!(inherited.environment, b"PWD=/\0X=y\0");
-        assert!(Startup::with_packed_environment("child", [], b"").unwrap().environment.is_empty());
+        assert!(
+            Startup::with_packed_environment("child", [], b"")
+                .unwrap()
+                .environment
+                .is_empty()
+        );
         assert!(Startup::with_packed_environment("child", [], b"PWD=/").is_err());
         assert!(Startup::with_packed_environment("child", [], b"=bad\0").is_err());
         assert!(Startup::with_packed_environment("child", [], b"name\0").is_err());
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    fn packet() -> Vec<u8> {
+        let mut data = Vec::from([6, 0, 0, 0, 4, 0, 0, 0, 1, 2, 1, 0]);
+        data.extend_from_slice(b"app\0\0\0K=v\0/home");
+        data
+    }
+
+    #[test]
+    fn empty_arguments_and_separate_directory() {
+        let (start, io) = Startup::decode_launch(&packet()).unwrap();
+        assert_eq!(start.arguments, b"app\0\0\0");
+        assert_eq!(start.environment, b"K=v\0");
+        assert_eq!(start.cwd, b"/home");
+        assert!(io.null_stdin);
+        assert_ne!(start.pid, 0);
+        assert_ne!(start.pid, Startup::new("next", [], []).unwrap().pid);
+    }
+
+    #[test]
+    fn malformed_launch_is_rejected() {
+        let data = packet();
+        for end in 0..=22 {
+            assert!(Startup::decode_launch(&data[..end]).is_err());
+        }
+        for (at, value) in [
+            (3, 255),
+            (7, 255),
+            (8, 3),
+            (9, 3),
+            (10, 2),
+            (11, 1),
+            (12, 0),
+            (17, 1),
+            (19, 0),
+            (21, 1),
+            (22, 46),
+            (23, 255),
+            (24, 0),
+        ] {
+            let mut bad = data.clone();
+            bad[at] = value;
+            assert!(Startup::decode_launch(&bad).is_err(), "byte {at}");
+        }
+    }
+
+    #[test]
+    fn env_clear_does_not_reset_cwd() {
+        let mut data = packet();
+        data[4] = 0;
+        data.drain(18..22);
+        let (start, _) = Startup::decode_launch(&data).unwrap();
+        assert_eq!(start.cwd, b"/home");
+        assert!(start.environment.is_empty());
+        assert!(Startup::with_packed_environment("x", [], &b"K=x\0".repeat(8193)).is_err());
+    }
+
+    #[test]
+    fn inherited_binary_capture_and_null_stream_are_independent() {
+        let (_, outer) = Startup::decode_launch(&packet()).unwrap();
+        let mut data = packet();
+        data[8] = 0;
+        data[9] = 1;
+        let (_, inner) = Startup::decode_launch(&data).unwrap();
+        let mut stack = [outer, inner];
+        assert!(!ChildIo::route(&mut stack, false, b"\0\xff").unwrap());
+        assert!(!ChildIo::route(&mut stack, true, b"inner").unwrap());
+        assert!(!ChildIo::route(&mut stack[..1], true, b"ignored").unwrap());
+        assert_eq!(stack[0].buffers[0], b"\0\xff");
+        assert!(stack[0].buffers[1].is_empty());
+        assert_eq!(stack[1].buffers[1], b"inner");
+        assert!(ChildIo::route(&mut [], false, b"console").unwrap());
     }
 }

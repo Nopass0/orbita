@@ -432,8 +432,7 @@ const RING3_FAULT_STUB: [u8; 16] = [
 /// ```text
 /// user PML4[0]      -> user PDPT  (rest of PML4 copied from kernel)
 /// user PDPT[0]      -> user PD    (rest copied from kernel's first PDPT)
-/// user PD[0x80]     -> user PT    (rest copied from kernel's first PD)
-/// user PT[0..256]   -> 4 KiB USER pages over the 1 MiB app region
+/// user PD[0x80..0x84] -> 2 MiB USER leaves over the reserved 8 MiB
 /// ```
 ///
 /// Ring 3 therefore sees exactly one accessible window — the app region —
@@ -443,15 +442,20 @@ static USER_PML4: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64:
 static KERNEL_PML4: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// App load region geometry (matches the loader reservation).
-const APP_BASE: u64 = crate::abi::APP_LOAD_BASE; // 0x1000_0000, 1 MiB
-const APP_REGION_PAGES: usize = 256; // 256 * 4 KiB
-
+const APP_BASE: u64 = orbita_abi::APP_BASE;
 /// Base of the ring-3 application region (identity mapped in both spaces).
 pub(crate) const APP_REGION_BASE: u64 = APP_BASE;
-/// Byte size of the ring-3 application region.
-pub(crate) const APP_REGION_SIZE: usize = APP_REGION_PAGES * orbita_mm::PAGE_SIZE;
-/// PD index of the app region inside the first 1 GiB (0x1000_0000 / 2 MiB).
-const APP_PD_INDEX: usize = 0x80;
+/// Size of the reservation saved and restored across nested application runs.
+pub(crate) const APP_REGION_SIZE: usize = (orbita_abi::APP_END - APP_BASE) as usize;
+/// Number of firmware pages to reserve before allocating the kernel heap.
+pub(crate) const APP_REGION_PAGES: usize = APP_REGION_SIZE / orbita_mm::PAGE_SIZE;
+const APP_PD_INDEX: usize = (APP_BASE / PAGE_SIZE_2M) as usize;
+const APP_LEAVES: usize = APP_REGION_SIZE / PAGE_SIZE_2M as usize;
+const _: () = {
+    assert!(APP_BASE % PAGE_SIZE_2M == 0);
+    assert!(APP_REGION_SIZE % PAGE_SIZE_2M as usize == 0);
+    assert!(APP_PD_INDEX + APP_LEAVES <= ENTRIES);
+};
 
 /// Whether the per-process user address space is built (ring-3 exec gate).
 pub(crate) fn app_region_is_user() -> bool {
@@ -471,11 +475,10 @@ pub(crate) fn build_user_address_space(
     let k_pdpt_frame = memory.frame(kernel_pml4)?[0] & ADDR_MASK;
     let k_pd_frame = memory.frame(k_pdpt_frame)?[0] & ADDR_MASK;
 
-    // Four fresh zeroed frames for the user chain.
+    // Three fresh zeroed frames for the user chain.
     let user_pml4 = memory.alloc_frame()?;
     let user_pdpt = memory.alloc_frame()?;
     let user_pd = memory.alloc_frame()?;
-    let user_pt = memory.alloc_frame()?;
 
     // SAFETY: every frame below is identity-mapped kernel memory; the
     // freshly allocated ones are zeroed by the allocator contract.
@@ -493,17 +496,13 @@ pub(crate) fn build_user_address_space(
         // PDPT: clone the first 512 GiB except the first 1 GiB.
         clone(user_pdpt, k_pdpt_frame);
         (*(user_pdpt as *mut [u64; ENTRIES]))[0] = user_pd | PRESENT | WRITABLE | USER;
-        // PD: clone the first 1 GiB except the app region's 2 MiB.
+        // The entire reservation is aligned and contiguous. Keep the kernel's
+        // huge-page granularity and change only the four application leaves.
         clone(user_pd, k_pd_frame);
-        (*(user_pd as *mut [u64; ENTRIES]))[APP_PD_INDEX] =
-            user_pt | PRESENT | WRITABLE | USER;
-        // PT: 256 USER pages covering the reserved app region.
-        let pt = &mut *(user_pt as *mut [u64; ENTRIES]);
-        for page in 0..APP_REGION_PAGES {
-            pt[page] = (APP_BASE + page as u64 * orbita_mm::PAGE_SIZE as u64)
-                | PRESENT
-                | WRITABLE
-                | USER;
+        let pd = &mut *(user_pd as *mut [u64; ENTRIES]);
+        for i in 0..APP_LEAVES {
+            pd[APP_PD_INDEX + i] = (APP_BASE + i as u64 * PAGE_SIZE_2M)
+                | PRESENT | WRITABLE | USER | orbita_mm::paging::HUGE;
         }
     }
 
@@ -553,9 +552,7 @@ pub(crate) fn maybe_ring3_selftest(
         orbita_platform::log_line("ring3: self-test skipped (kernel tables off)");
         return;
     }
-    const BASE: u64 = crate::abi::APP_LOAD_BASE; // 0x1000_0000, 1 MiB reserved
-    const REGION_PAGES: u64 = 256; // 256 * 4 KiB = the reserved app area
-    let _ = REGION_PAGES;
+    const BASE: u64 = APP_BASE;
 
     let user_pml4 = match build_user_address_space(allocator) {
         Some(frame) => frame,
@@ -572,7 +569,7 @@ pub(crate) fn maybe_ring3_selftest(
     // USER-mapped in the per-process tables; the OS owns every byte.
     unsafe {
         core::ptr::copy_nonoverlapping(RING3_STUB.as_ptr(), BASE as *mut u8, RING3_STUB.len());
-        let user_rsp = BASE + REGION_PAGES * orbita_mm::PAGE_SIZE as u64 - 0x100;
+        let user_rsp = orbita_abi::APP_END - 0x100;
         orbita_platform::log_line("ring3: stub+stack ready, installing gate");
         orbita_arch_x86_64::syscall::install_syscall_gate();
         orbita_platform::log_line("ring3: gate installed, entering ring 3 (user CR3)");

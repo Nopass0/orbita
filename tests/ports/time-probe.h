@@ -134,12 +134,46 @@ static int calendar_c_locale_probe(void) {    const time_t stamp = 0;
         && errno == EINVAL && !strcmp(out + 1, expected);
 }
 /* Local time is UTC in the fixed C locale: no zone database is installed. */
+static int clock_resolution_probe(void) {
+    struct timespec out = {-8, 777};
+    errno = EDOM;
+    if (clock_getres(CLOCK_REALTIME, &out) != 0 || out.tv_sec != 1 ||
+        out.tv_nsec != 0 || errno != EDOM ||
+        clock_getres(CLOCK_REALTIME, NULL) != 0 || errno != EDOM) return 0;
+    if (clock_getres(CLOCK_MONOTONIC, &out) != 0 || out.tv_sec != 0 ||
+        out.tv_nsec != 1000000L || errno != EDOM ||
+        clock_getres(CLOCK_MONOTONIC, NULL) != 0 || errno != EDOM) return 0;
+    return clock_getres(-1, &out) == -1 && errno == EINVAL &&
+        out.tv_sec == 0 && out.tv_nsec == 1000000L;
+}
+
+static int realtime_probe(void) {
+    time_t stored = -9;
+    struct timespec ts = { -8, 777 };
+    errno = EDOM;
+    const time_t before = time(&stored);
+    if (before < INT64_C(946684800) || stored != before || errno != EDOM) return 0;
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_nsec != 0 || errno != EDOM)
+        return 0;
+    struct timespec posix = {-7, 123};
+    if (clock_gettime(CLOCK_REALTIME, &posix) != 0 || posix.tv_nsec != 0 || errno != EDOM)
+        return 0;
+    const time_t after = time(NULL);
+    if (ts.tv_sec < before || ts.tv_sec > after || posix.tv_sec < before ||
+        posix.tv_sec > after || errno != EDOM) return 0;
+    const time_t cached = ts.tv_sec;
+    return !timespec_get(&ts, -1) && errno == EINVAL && ts.tv_sec == cached && ts.tv_nsec == 0;
+}
+
 static int local_calendar_probe(void) {
     const time_t epoch = 0;
-    time_t stored = 123;
     struct tm value;
     errno = EDOM;
-    if (time(&stored) != (time_t)-1 || stored != (time_t)-1 || errno != ENOSYS) return 0;
+    time_t stored = 0;
+    struct timespec now;
+    if (time(&stored) < 1 || stored < 1 || errno != EDOM
+        || timespec_get(&now, TIME_UTC) != TIME_UTC || now.tv_nsec != 0
+        || now.tv_sec < stored || now.tv_sec - stored > 60) return 0;
     if (!localtime_r(&epoch, &value) || value.tm_year != 70 || value.tm_mon != 0
         || value.tm_mday != 1 || value.tm_wday != 4 || value.tm_yday != 0
         || value.tm_hour || value.tm_min || value.tm_sec || value.tm_isdst) return 0;

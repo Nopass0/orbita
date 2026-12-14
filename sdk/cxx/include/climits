@@ -1,0 +1,7 @@
+#ifndef ORBITA_CXX_CLIMITS
+#define ORBITA_CXX_CLIMITS
+
+/* <climits> exposes the C limit macros unchanged; they have no namespace. */
+#include <limits.h>
+
+#endif

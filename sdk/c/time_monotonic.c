@@ -5,6 +5,8 @@
 extern uint64_t orb_std_millis(void);
 
 int clock_gettime(clockid_t clock, struct timespec *out) {
+    if (clock == CLOCK_REALTIME && out != NULL)
+        return timespec_get(out, TIME_UTC) == TIME_UTC ? 0 : -1;
     if (clock != CLOCK_MONOTONIC || out == NULL) {
         errno = EINVAL;
         return -1;

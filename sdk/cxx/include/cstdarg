@@ -1,0 +1,10 @@
+#ifndef ORBITA_CXX_CSTDARG
+#define ORBITA_CXX_CSTDARG
+
+#include <stdarg.h>
+
+namespace std {
+using ::va_list;
+}
+
+#endif
