@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 DRIVER = Path(__file__).with_name("qemu-xhci-firmware.sh").resolve()
-NAMES = tuple(f"ORBITA_XHCI_{kind}_AUDIT" for kind in ("TABLE", "PAT", "MTRR"))
+NAMES = tuple(f"ORBITA_XHCI_{kind}_AUDIT" for kind in ("TABLE", "PAT", "MTRR")) + ("ORBITA_XHCI_DUAL_ONLY",)
 
 
 class Options(unittest.TestCase):
@@ -22,9 +22,10 @@ class Options(unittest.TestCase):
                 ({"TABLE": "yes"}, b"ORBITA_XHCI_TABLE_AUDIT must be 0 or 1"),
                 ({"PAT": "2"}, b"ORBITA_XHCI_PAT_AUDIT must be 0 or 1"),
                 ({"MTRR": "false"}, b"ORBITA_XHCI_MTRR_AUDIT must be 0 or 1"),
+                ({"DUAL_ONLY": "yes"}, b"ORBITA_XHCI_DUAL_ONLY must be 0 or 1"),
             ]:
                 with self.subTest(flags=flags):
-                    env = {**defaults, **{f"ORBITA_XHCI_{k}_AUDIT": v for k, v in flags.items()}}
+                    env = {**defaults, **{f"ORBITA_XHCI_{k if k == "DUAL_ONLY" else k + "_AUDIT"}": v for k, v in flags.items()}}
                     result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=3)
                     self.assertEqual((result.returncode, result.stdout), (2, b""))
                     self.assertEqual(result.stderr.strip(), reason)
