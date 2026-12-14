@@ -72,6 +72,10 @@ pub(super) fn valid_name(name: &str) -> bool {
 /// x86-64 ELF named `name`. Returns its path; invalid names, missing
 /// files, unavailable tools and compilation/link failures are propagated.
 pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
+    build_c_port(root, name, source, false)
+}
+
+pub(super) fn build_c_port(root: &Path, name: &str, source: &Path, modern: bool) -> io::Result<PathBuf> {
     if !valid_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -95,7 +99,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
         .args(X86_64_BASELINE)
         .args([
-            "-std=c11",
+            if modern { "-std=c23" } else { "-std=c11" },
             "-DORBITA_C_START_ATEXIT",
             "-O2",
             "-ffreestanding",
@@ -138,6 +142,10 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
 /// static SysV ELF, or an input, tool or compilation error. No host libc,
 /// C++ standard library, exceptions, RTTI, or static-initialization runtime.
 pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
+    build_cpp_port(root, name, source, false)
+}
+
+pub(super) fn build_cpp_port(root: &Path, name: &str, source: &Path, modern: bool) -> io::Result<PathBuf> {
     let ext = source.extension().and_then(|s| s.to_str());
     if !valid_name(name) || !matches!(ext, Some("cc" | "cpp" | "cxx")) || !source.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid C++ package name or source"));
@@ -184,8 +192,8 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
         .args(X86_64_BASELINE)
         .args(common)
-        .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
-            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+        .args([if modern { "-std=c++23" } else { "-std=c++17" },
+            "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit", "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
             "-I"])
         .arg(&cxx)
         .arg("-I")

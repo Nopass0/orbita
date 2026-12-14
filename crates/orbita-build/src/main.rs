@@ -272,27 +272,17 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     if manifest.caps_effective {
         identity.push_str("caps_effective=1\n");
     }
-    match manifest.language {
-        port_manifest::Language::C => {
-            pack_c_into(&manifest.name, &manifest.source, auto, collected, &identity)
-        }
-        port_manifest::Language::Cpp => {
-            let elf_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
-                .unwrap_or_else(|err| {
-                    eprintln!("pack-port (C++): {err}");
-                    std::process::exit(1);
-                });
-            pack_elf_extra(
-                &manifest.name,
-                &elf_path,
-                auto,
-                !auto,
-                (!auto).then_some("orbita-pkg"),
-                collected,
-                &identity,
-            );
-        }
-    }
+    let root = workspace_root();
+    let elf_path = match manifest.language {
+        port_manifest::Language::C => c_port::build_c_port(&root, &manifest.name, &manifest.source, manifest.modern_standard),
+        port_manifest::Language::Cpp => c_port::build_cpp_port(&root, &manifest.name, &manifest.source, manifest.modern_standard),
+    }.unwrap_or_else(|err| {
+        eprintln!("pack-port: {err}");
+        std::process::exit(1);
+    });
+    pack_elf_extra(
+        &manifest.name, &elf_path, auto, !auto, (!auto).then_some("orbita-pkg"), collected, &identity,
+    );
 }
 
 /// Build C source for Orbita, then pass its ELF to the common package writer.

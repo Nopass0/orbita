@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: usize = 4096;
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "format",
     "name",
     "language",
@@ -14,6 +14,7 @@ const KEYS: [&str; 8] = [
     "target",
     "license",
     "permissions",
+    "standard",
 ];
 
 /// Freestanding compiler selected by a validated source manifest.
@@ -29,6 +30,7 @@ pub(super) struct PortManifest {
     pub name: String,
     pub source: PathBuf,
     pub language: Language,
+    pub modern_standard: bool,
     pub setuid: Option<u32>,
     pub setgid: Option<u32>,
     pub caps: Option<u64>,
@@ -41,9 +43,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-/// Parses a bounded UTF-8 manifest without opening its source. All v1
-/// fields are mandatory; unknown and duplicate keys are rejected.
-fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
+/// Parses a bounded UTF-8 manifest without opening its source.
+/// Only the whitelisted language standard is optional here.
+fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
     if text.len() > MAX_BYTES {
         return Err(invalid("manifest exceeds 4096 bytes"));
     }
@@ -65,7 +67,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
             return Err(invalid(format!("line {}: repeated key {key}", i + 1)));
         }
     }
-    if let Some(i) = values.iter().position(Option::is_none) {
+    if let Some(i) = values[..8].iter().position(Option::is_none) {
         return Err(invalid(format!("missing {}", KEYS[i])));
     }
     let [
@@ -77,7 +79,12 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
         target,
         license,
         permissions,
-    ] = values.map(Option::unwrap);
+        standard,
+    ] = values;
+    let (format, name, language, source, version, target, license, permissions) = (
+        format.unwrap(), name.unwrap(), language.unwrap(), source.unwrap(), version.unwrap(),
+        target.unwrap(), license.unwrap(), permissions.unwrap(),
+    );
     if format != "1" {
         return Err(invalid("expected format=1"));
     }
@@ -88,6 +95,11 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
         "c" => Language::C,
         "c++" => Language::Cpp,
         _ => return Err(invalid("language must be c or c++")),
+    };
+    let modern_standard = match (language, standard) {
+        (_, None) | (Language::C, Some("c11")) | (Language::Cpp, Some("c++17")) => false,
+        (Language::C, Some("c23")) | (Language::Cpp, Some("c++23")) => true,
+        _ => return Err(invalid("standard must be c11/c23 for C or c++17/c++23 for C++")),
     };
     if target != "x86_64-orbita" {
         return Err(invalid("expected target=x86_64-orbita"));
@@ -121,7 +133,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language)> {
             "source must be a relative path with the declared language extension",
         ));
     }
-    Ok((name, source, language))
+    Ok((name, source, language, modern_standard))
 }
 
 /// Checks the supported plain three-component unsigned version format.
@@ -180,7 +192,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
             required.push('\n');
         }
     }
-    let (name, declared, language) = parse(&required)?;
+    let (name, declared, language, modern_standard) = parse(&required)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -196,6 +208,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         name: name.into(),
         source,
         language,
+        modern_standard,
         setuid,
         setgid,
         caps,
@@ -232,10 +245,10 @@ mod tests {
 
     #[test]
     fn parses_trusted_fixture_and_windows_line_endings() {
-        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c", Language::C));
+        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c", Language::C, false));
         assert_eq!(
             parse(&GOOD.replace('\n', "\r\n")).unwrap(),
-            ("c-hello", "hello.c", Language::C)
+            ("c-hello", "hello.c", Language::C, false)
         );
     }
 
@@ -261,8 +274,27 @@ mod tests {
     #[test]
     fn cpp_requires_a_matching_extension() {
         let cpp = include_str!("../../../tests/ports/cpp/hello.orbport");
-        assert_eq!(parse(cpp).unwrap(), ("cpp-hello", "hello.cpp", Language::Cpp));
+        assert_eq!(parse(cpp).unwrap(), ("cpp-hello", "hello.cpp", Language::Cpp, false));
         assert!(parse(&cpp.replace("hello.cpp", "hello.c")).is_err());
+    }
+
+    #[test]
+    fn accepts_only_compatible_standard_names() {
+        let cpp = include_str!("../../../tests/ports/cpp/hello.orbport");
+        assert!(parse(&format!("{GOOD}\nstandard=c23")).unwrap().3);
+        assert!(parse(&format!("{cpp}\nstandard=c++23")).unwrap().3);
+        assert!(!parse(&format!("{GOOD}\nstandard=c11")).unwrap().3);
+        assert!(!parse(&format!("{cpp}\nstandard=c++17")).unwrap().3);
+        for bad in [
+            format!("{GOOD}\nstandard=c++23"),
+            format!("{cpp}\nstandard=c23"),
+            format!("{GOOD}\nstandard="),
+            format!("{GOOD}\nstandard=c23 -O0"),
+            format!("{GOOD}\nstandard=gnu23"),
+            format!("{GOOD}\nstandard=c23\nstandard=c11"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
