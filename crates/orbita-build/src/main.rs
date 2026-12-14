@@ -274,14 +274,26 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     }
     let root = workspace_root();
     let elf_path = match manifest.language {
-        port_manifest::Language::C => c_port::build_c_port(&root, &manifest.name, &manifest.source, manifest.modern_standard),
-        port_manifest::Language::Cpp => c_port::build_cpp_port(&root, &manifest.name, &manifest.source, manifest.modern_standard),
-    }.unwrap_or_else(|err| {
+        port_manifest::Language::C => {
+            c_port::build_c_port(&root, &manifest.name, &manifest.source, manifest.modern_standard)
+        }
+        port_manifest::Language::Cpp => {
+            c_port::build_cpp_port(&root, &manifest.name, &manifest.source, manifest.modern_standard)
+        }
+    }
+    .unwrap_or_else(|err| {
         eprintln!("pack-port: {err}");
         std::process::exit(1);
     });
+    let auto_run = manifest.autorun_for(auto);
     pack_elf_extra(
-        &manifest.name, &elf_path, auto, !auto, (!auto).then_some("orbita-pkg"), collected, &identity,
+        &manifest.name,
+        &elf_path,
+        auto_run,
+        !auto_run,
+        (!auto_run).then_some("orbita-pkg"),
+        collected,
+        &identity,
     );
 }
 
@@ -466,7 +478,8 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             }
             if matches!(kind, Smoke::Mixed) {
                 for manifest in ["tests/ports/c/setid.orbport",
-                                 "tests/ports/c/cap-exec.orbport"] {
+                                 "tests/ports/c/cap-exec.orbport",
+                                 "tests/ports/c/wait-child.orbport"] {
                     pack_port_into(&root.join(manifest), true, &mut packed_files);
                     packed += 1;
                 }

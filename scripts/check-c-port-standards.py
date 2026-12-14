@@ -129,6 +129,9 @@ def test(binary, base, cc, cxx):
         ("dialect-cpp23", "c++", "c++23", True),
     ):
         manifest = fixture(root / name, name, lang, standard, modern)
+        if name == "dialect-cpp23":
+            with manifest.open("a", encoding="ascii") as output:
+                output.write("auto=1\n")
         result = pack(manifest)
         require(result.returncode == 0, f"{name}: {result.stderr}")
         path = root / "target/orbita-pkg" / f"{name}.orbpkg"

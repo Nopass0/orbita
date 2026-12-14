@@ -1724,25 +1724,33 @@ RDRAND значения предсказуемы. Проверка в госте
 
 ### `<netdb.h>`: getaddrinfo и getnameinfo
 
-`getaddrinfo` принимает числовой IPv4/IPv6 или IPv4-имя (через
-`orb_socket_resolve`), числовой сервис или `NULL` и строит список
-`sockaddr` в куче, освобождаемый `freeaddrinfo`. Поддержаны
+`getaddrinfo` принимает числовой IPv4/IPv6, DNS-имя или `NULL` и строит
+список `sockaddr` в куче, освобождаемый `freeaddrinfo`. Имя разрешается
+через ABI `SOCKET_RESOLVE_HOST`, который спрашивает A и AAAA у
+настроенного resolver и возвращает все записи; при недоступности
+операции есть fallback на старый `orb_socket_resolve` (A). Поддержаны
 `AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
 `AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
-`AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` выбирает
-единственное разрешённое семейство, `ai_socktype == 0` даёт stream и
-datagram записи. `/etc/services` и AAAA нет: нечисловой сервис —
-`EAI_SERVICE`, IPv4-имя при `AF_INET6` без `AI_V4MAPPED` —
-`EAI_NONAME`.
+`AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` отдаёт
+записи обоих семейств, `ai_socktype == 0` — stream и datagram для каждого
+адреса.
 
-`getnameinfo` всегда форматирует числа: обратный DNS и база сервисов не
-запрашиваются, флаги `NI_NUMERICHOST`/`NI_NUMERICSERV` принимаются как
-гарантированные. Маленький буфер даёт `EAI_OVERFLOW`, неизвестное
-семейство — `EAI_FAMILY`. `gai_strerror` возвращает статический текст.
+Сервис может быть числом или именем из `/etc/services`
+(`name port/proto [aliases]`, tcp/udp/tcp6/udp6); неизвестное имя —
+`EAI_SERVICE`. IPv4-имя при `AF_INET6` без `AI_V4MAPPED` — `EAI_NONAME`.
+
+`getnameinfo` при отсутствии `NI_NUMERICHOST` делает PTR-запрос
+(`SOCKET_RESOLVE_PTR`, `a.b.c.d.in-addr.arpa`) и подставляет имя;
+`NI_NAMEREQD` превращает неудачу в `EAI_NONAME`, иначе печатается число.
+Для IPv6 обратный DNS не реализован. Сервис при отсутствии
+`NI_NUMERICSERV` ищется в `/etc/services`, иначе печатается число.
+Маленький буфер даёт `EAI_OVERFLOW`, неизвестное семейство —
+`EAI_FAMILY`. `gai_strerror` возвращает статический текст.
 
 `inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
 `socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
-преобразования адресов.
+преобразования адресов. Ограничения: нет DNSSEC/EDNS/TCP-fallback,
+кэша, поиска по `search`/`ndots`, сортировки RFC 6724 и IPv6 PTR.
 
 В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
 `orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
@@ -1766,3 +1774,21 @@ datagram записи. `/etc/services` и AAAA нет: нечисловой се
 работают и `isfinite(x)`, и `std::isfinite(x)`; смешанные типы
 сравниваются после приведения к `long double`. `nan`/`nanf`/`nanl`
 остаются отдельными именами, как в стандарте.
+
+### `<unistd.h>`: pipe и `<sys/wait.h>`: wait/waitpid
+
+`pipe`/`pipe2` создают канал в ядре: `fds[0]` читает, `fds[1]` пишет,
+дескрипторы лежат в диапазоне `ORB_PIPE_FD_BASE` (0x30000000) и
+обслуживаются `read`/`write`/`close`/`poll`/`select`. Буфер 4096 байт;
+чтение и запись блокируются опросом с шагом 1 мс, пока другая сторона не
+продвинется. `O_NONBLOCK` возвращает `EAGAIN`, `O_CLOEXEC` принимается и
+игнорируется. Закрытие писателя даёт EOF читателю, запись после закрытия
+читателя — `EPIPE` (сигнал SIGPIPE пока не поднимается). `poll`/`select`
+сообщают `POLLIN/POLLOUT/POLLHUP`.
+
+`waitpid`/`wait` забирают статус уже завершившегося ребёнка из таблицы
+ядра. Дети исполняются синхронно внутри `orb_process_spawn_ex`, поэтому к
+моменту возврата статус готов; `WNOHANG` возвращает 0, отсутствие
+ребёнка — `ECHILD`, статус кодируется как `exit << 8` и разбирается
+`WIFEXITED`/`WEXITSTATUS`. Живых одновременных процессов, `fork` и
+остановок нет, поэтому блокирующего ожидания по сути не требуется.

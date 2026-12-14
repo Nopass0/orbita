@@ -8,6 +8,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
 #include <netdb.h>
@@ -96,6 +97,42 @@ static void *pthread_cond_worker(void *argument) {
     pthread_mutex_unlock(&pthread_cond_mutex);
     pthread_cond_result = result;
     return NULL;
+}
+
+static int pipe_probe_fd;
+static int pipe_probe_read;
+static char pipe_probe_data[8];
+
+static void *pipe_probe_reader(void *argument) {
+    (void)argument;
+    pipe_probe_read = (int)read(pipe_probe_fd, pipe_probe_data, 4);
+    return NULL;
+}
+
+static size_t build_wait_launch(unsigned char *packet, size_t capacity) {
+    static const char name[] = "wait-child";
+    static const char environment[] = "PWD=/\0";
+    static const char cwd[] = "/";
+    const size_t argv_length = sizeof name;
+    const size_t env_length = sizeof environment - 1;
+    const size_t total = 12 + argv_length + env_length + 1;
+    if (total > capacity) return 0;
+    packet[0] = (unsigned char)(argv_length & 0xff);
+    packet[1] = (unsigned char)((argv_length >> 8) & 0xff);
+    packet[2] = (unsigned char)((argv_length >> 16) & 0xff);
+    packet[3] = (unsigned char)((argv_length >> 24) & 0xff);
+    packet[4] = (unsigned char)(env_length & 0xff);
+    packet[5] = (unsigned char)((env_length >> 8) & 0xff);
+    packet[6] = (unsigned char)((env_length >> 16) & 0xff);
+    packet[7] = (unsigned char)((env_length >> 24) & 0xff);
+    packet[8] = 2;
+    packet[9] = 2;
+    packet[10] = 1;
+    packet[11] = 0;
+    memcpy(packet + 12, name, argv_length);
+    memcpy(packet + 12 + argv_length, environment, env_length);
+    memcpy(packet + 12 + argv_length + env_length, cwd, 1);
+    return total;
 }
 
 static int signal_probe_counter;
@@ -1313,6 +1350,53 @@ static int posix_fs_probe(void) {
     }
 
     {
+        static const char services_line[] =
+            "orbita 47321/tcp\n"
+            "orbita 47321/udp\n";
+        if (orb_fs_write("/etc/services", sizeof "/etc/services" - 1,
+                         services_line, sizeof services_line - 1) != ORB_FS_OK)
+            return 182;
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita.test", "orbita", &hints, &list) != 0)
+            return 183;
+        if (list == NULL || list->ai_family != AF_INET6) return 183;
+        const struct sockaddr_in6 *answer6 = (const struct sockaddr_in6 *)list->ai_addr;
+        if (ntohs(answer6->sin6_port) != 47321) return 184;
+        if (answer6->sin6_addr.s6_addr[0] != 0x20
+            || answer6->sin6_addr.s6_addr[15] != 2) return 185;
+        freeaddrinfo(list);
+
+        memset(&hints, 0, sizeof hints);
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", NULL, &hints, &list) != 0
+            || list == NULL) return 186;
+        int v4_answers = 0;
+        int v6_answers = 0;
+        for (const struct addrinfo *entry = list; entry != NULL; entry = entry->ai_next) {
+            if (entry->ai_family == AF_INET) ++v4_answers;
+            if (entry->ai_family == AF_INET6) ++v6_answers;
+        }
+        freeaddrinfo(list);
+        if (v4_answers != 1 || v6_answers != 1) return 187;
+
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(47321);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 188;
+        char host[64], service[32];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 189;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 190;
+    }
+
+    {
         struct sigaction action;
         struct sigaction previous;
         memset(&action, 0, sizeof action);
@@ -1457,6 +1541,66 @@ static int posix_fs_probe(void) {
                                                    &pthread_cond_mutex, &deadline);
         pthread_mutex_unlock(&pthread_cond_mutex);
         if (timeout != ETIMEDOUT) return 180;
+    }
+
+    {
+        int fds[2];
+        if (pipe(fds) != 0) return 183;
+        char text[8];
+        if (write(fds[1], "ping", 4) != 4) return 183;
+        struct pollfd readable = {.fd = fds[0], .events = POLLIN, .revents = 0};
+        if (poll(&readable, 1, 0) != 1 || (readable.revents & POLLIN) == 0)
+            return 183;
+        if (read(fds[0], text, 4) != 4 || memcmp(text, "ping", 4) != 0)
+            return 183;
+        if (close(fds[1]) != 0) return 183;
+        if (read(fds[0], text, 4) != 0) return 183;
+        if (close(fds[0]) != 0) return 183;
+
+        if (pipe(fds) != 0) return 183;
+        pipe_probe_fd = fds[0];
+        pipe_probe_read = -1;
+        pthread_t reader;
+        if (pthread_create(&reader, NULL, pipe_probe_reader, NULL) != 0)
+            return 183;
+        {
+            const struct timespec pause = {0, 10000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (write(fds[1], "wake", 4) != 4) return 183;
+        void *pipe_result = NULL;
+        if (pthread_join(reader, &pipe_result) != 0 || pipe_result != NULL)
+            return 183;
+        if (pipe_probe_read != 4 || memcmp(pipe_probe_data, "wake", 4) != 0)
+            return 183;
+        if (close(fds[0]) != 0 || close(fds[1]) != 0) return 183;
+    }
+
+    {
+        unsigned char packet[64];
+        const size_t packet_length = build_wait_launch(packet, sizeof packet);
+        if (packet_length == 0) return 184;
+        static const char child_path[] = "/apps/wait-child.orbpkg";
+        const int64_t spawned = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (spawned < 0) return 184;
+        const int64_t child = spawned >> 32;
+        if (child <= 0) return 184;
+        int status = 0;
+        if (waitpid((pid_t)child, &status, 0) != (pid_t)child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
+        errno = 0;
+        if (waitpid((pid_t)child, &status, 0) != -1 || errno != ECHILD)
+            return 184;
+
+        const int64_t second = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (second < 0) return 184;
+        const int64_t second_child = second >> 32;
+        if (second_child <= 0) return 184;
+        status = 0;
+        if (wait(&status) != (pid_t)second_child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
     }
     return 0;
 }

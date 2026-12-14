@@ -942,6 +942,47 @@ int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
 }
 
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity) {
+    if (name == NULL || length == 0 || (out == NULL && capacity != 0))
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(133, (uintptr_t)name, length,
+                             (uintptr_t)out, capacity);
+}
+
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity) {
+    if (out == NULL || capacity == 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(134, address, 0, (uintptr_t)out, capacity);
+}
+
+int64_t orb_pipe_create(void) {
+    return (int64_t)orb_call(135, 0, 0, 0, 0);
+}
+
+int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity) {
+    if (out == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(136, id, (uintptr_t)out, capacity, 0);
+}
+
+int64_t orb_pipe_write(uint32_t id, const void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(137, id, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_pipe_close(uint32_t id, int write_end) {
+    return (int64_t)orb_call(138, id, write_end != 0, 0, 0);
+}
+
+int64_t orb_pipe_status(uint32_t id) {
+    return (int64_t)orb_call(139, id, 0, 0, 0);
+}
+
+int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+    if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+                             (uintptr_t)status, 0);
+}
+
 int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);

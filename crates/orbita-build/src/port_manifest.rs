@@ -36,6 +36,14 @@ pub(super) struct PortManifest {
     pub caps: Option<u64>,
     pub caps_inheritable: Option<u64>,
     pub caps_effective: bool,
+    pub auto_run: Option<bool>,
+}
+
+impl PortManifest {
+    /// A fixture may decline boot autorun; a standalone port cannot enable it.
+    pub(super) fn autorun_for(&self, fixture_autorun: bool) -> bool {
+        fixture_autorun && self.auto_run.unwrap_or(true)
+    }
 }
 
 /// An invalid manifest is a user input error, not a failed compiler job.
@@ -168,6 +176,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut caps = None;
     let mut caps_inheritable = None;
     let mut caps_effective = false;
+    let mut auto_run = None;
     for raw in text.lines() {
         let line = raw.trim();
         if let Some(value) = line.strip_prefix("setuid=") {
@@ -181,6 +190,12 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
             caps_inheritable = Some(u64::from_str_radix(
                 value.trim().trim_start_matches("0x"), 16,
             ).map_err(|_| invalid("invalid caps_inheritable"))?);
+        } else if let Some(value) = line.strip_prefix("auto=") {
+            auto_run = match value.trim() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => return Err(invalid("auto must be 0 or 1")),
+            };
         } else if let Some(value) = line.strip_prefix("caps_effective=") {
             caps_effective = match value.trim() {
                 "0" => false,
@@ -214,6 +229,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         caps,
         caps_inheritable,
         caps_effective,
+        auto_run,
     })
 }
 
@@ -241,6 +257,21 @@ mod tests {
         assert_eq!(manifest.caps, Some(2));
         assert_eq!(manifest.caps_inheritable, None);
         assert!(manifest.caps_effective);
+        assert_eq!(manifest.auto_run, None);
+    }
+
+    #[test]
+    fn standalone_packaging_never_autoruns_and_fixtures_keep_their_opt_out() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ports/c");
+        let mut manifest = read(&root.join("wait-child.orbport")).unwrap();
+        assert_eq!(manifest.auto_run, Some(false));
+        assert!(!manifest.autorun_for(true));
+        assert!(!manifest.autorun_for(false));
+        for opt_in in [Some(true), None] {
+            manifest.auto_run = opt_in;
+            assert!(manifest.autorun_for(true));
+            assert!(!manifest.autorun_for(false));
+        }
     }
 
     #[test]
