@@ -1,10 +1,16 @@
 //! Application entry point for the standalone text preview and self-test.
 use std::{fs::File, io, path::Path, process::ExitCode};
 
+const USAGE: &str = "usage: terminal-session-probe [--help | preview FILE | preview-tail ROWS FILE]";
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next(), args.next()) {
         (None, None, None, None) => terminal_session_probe::selfcheck::run(),
+        (Some(help), None, None, None) if help == "--help" || help == "-h" => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
         (Some(mode), Some(path), None, None) if mode == "preview" => {
             match preview_file(Path::new(&path), None) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -30,7 +36,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("usage: terminal-session-probe [preview FILE]");
+            eprintln!("{USAGE}");
             ExitCode::from(2)
         }
     }

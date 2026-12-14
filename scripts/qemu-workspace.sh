@@ -46,9 +46,9 @@ network=(-netdev user,id=orbitanet -device e1000,netdev=orbitanet)
 if [[ "${ORBITA_GUI_NATIVE_TERMINAL_PREVIEW:-0}" == 1 ]]; then
   args+=(--capture-terminal --terminal-package)
   network=(-nic none)
-  # The two tail invocations add real key events and frame observations.
+  # Tail/usage/help add real key events and frame observations.
   # Keep their per-command assertions; budget a longer whole run on TCG.
-  limit=$((limit + 360))
+  limit=$((limit + 420))
 fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \

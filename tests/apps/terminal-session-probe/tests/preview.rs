@@ -100,7 +100,7 @@ fn preview_distinguishes_empty_output_missing_input_and_usage_errors() {
         let usage = invoke(args);
         assert_eq!(usage.status.code(), Some(2));
         assert!(usage.stdout.is_empty());
-        assert_eq!(usage.stderr, b"usage: terminal-session-probe [preview FILE]\n");
+        assert_eq!(usage.stderr, b"usage: terminal-session-probe [--help | preview FILE | preview-tail ROWS FILE]\n");
     }
 
     let tail = dir.join("tail with spaces.txt");
@@ -121,4 +121,25 @@ fn preview_distinguishes_empty_output_missing_input_and_usage_errors() {
     assert!(fs::read(&empty).unwrap().is_empty());
     assert_eq!(fs::read(&controls).unwrap(), controls_input);
     assert!(!dir.join("нет журнала.txt").exists());
+}
+
+#[test]
+fn explicit_help_is_success_on_stdout_and_malformed_help_is_usage_on_stderr() {
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_terminal-session-probe"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let expected = b"usage: terminal-session-probe [--help | preview FILE | preview-tail ROWS FILE]\n";
+    for flag in ["--help", "-h"] {
+        let done = invoke(&[flag]);
+        assert_eq!(done.status.code(), Some(0));
+        assert_eq!(done.stdout, expected);
+        assert!(done.stderr.is_empty());
+    }
+    let malformed = invoke(&["--help", "unexpected.txt"]);
+    assert_eq!(malformed.status.code(), Some(2));
+    assert!(malformed.stdout.is_empty());
+    assert_eq!(malformed.stderr, expected);
 }

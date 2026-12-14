@@ -556,6 +556,7 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         capture(f"native-terminal-{label}-failure")
         raise TimeoutError(f"native terminal {label}: missing exact output and exit {exit_code}")
 
+    usage = "[app] usage: terminal-session-probe [--help | preview FILE | preview-tail ROWS FILE]"
     command(f"pkg install {name}", "install")
     wait_for_gui_cycles(args.serial, count=2)
     capture("native-terminal-installed")
@@ -567,8 +568,8 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         run(" preview .", "preview-directory",
             "[app] terminal session probe: ",
             "[app] expected a regular transcript file", exit_code=1)
-        run(" preview", "preview-usage",
-            "[app] usage: terminal-session-probe [preview FILE]", exit_code=2)
+        run(" --help", "preview-help", usage)
+        run(" preview", "preview-usage", usage, exit_code=2)
         run(" preview a.txt", "preview-recovery", "[app] zxorbita-workflow")
         run(" preview-tail 1 tail.txt", "preview-tail", "[app] recent", "[app] live",
             forbidden=("[app] older",))
