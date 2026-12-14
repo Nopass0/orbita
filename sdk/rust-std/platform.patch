@@ -783,8 +783,8 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,537 @@
-+// IPv4 streams, listeners and datagrams over Orbita's socket ABI.
+@@ -0,0 +1,708 @@
++// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
 +use crate::fmt;
@@ -808,6 +808,23 @@ index 0000000..898791b
 +    ))
 +}
 +
++fn encode_address6(address: SocketAddr) -> io::Result<[u8; 18]> {
++    let SocketAddr::V6(peer) = address else { return unsupported() };
++    let mut raw = [0u8; 18];
++    raw[..16].copy_from_slice(&peer.ip().octets());
++    raw[16..].copy_from_slice(&peer.port().to_be_bytes());
++    Ok(raw)
++}
++
++fn decode_address6(raw: [u8; 18]) -> SocketAddr {
++    let mut octets = [0u8; 16];
++    octets.copy_from_slice(&raw[..16]);
++    SocketAddr::from((
++        Ipv6Addr::from(octets),
++        u16::from_be_bytes([raw[16], raw[17]]),
++    ))
++}
++
 +// Clones share one queue, one set of options and one final close.
 +pub struct UdpSocket(crate::sync::Arc<UdpEndpoint>);
 +
@@ -818,6 +835,7 @@ index 0000000..898791b
 +    read_timeout: crate::sync::Mutex<Option<Duration>>,
 +    write_timeout: crate::sync::Mutex<Option<Duration>>,
 +    nonblocking: crate::sync::Mutex<bool>,
++    is_v6: bool,
 +}
 +
 +impl UdpSocket {
@@ -826,8 +844,16 @@ index 0000000..898791b
 +    }
 +
 +    fn bind_addr(address: SocketAddr) -> io::Result<UdpSocket> {
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_udp_bind(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(peer) => (
++                unsafe { orb_socket6_udp_bind(encode_address6(address)?.as_ptr()) },
++                true,
++            ),
++        };
 +        if token < 0 {
 +            return Err(status(token));
 +        }
@@ -838,6 +864,7 @@ index 0000000..898791b
 +            read_timeout: crate::sync::Mutex::new(None),
 +            write_timeout: crate::sync::Mutex::new(None),
 +            nonblocking: crate::sync::Mutex::new(false),
++            is_v6,
 +        })))
 +    }
 +
@@ -859,9 +886,19 @@ index 0000000..898791b
 +        let timeout = self.read_timeout()?;
 +        let start = timeout.map(|_| crate::time::Instant::now());
 +        loop {
-+            let mut source = [0u8; 6];
++            let mut source = [0u8; 18];
 +            let count = unsafe {
-+                read(self.0.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++                if self.0.is_v6 {
++                    if peek {
++                        orb_socket6_peek_id(self.0.token, buffer.as_mut_ptr(), buffer.len(),
++                                            source.as_mut_ptr())
++                    } else {
++                        orb_socket6_recv_id(self.0.token, buffer.as_mut_ptr(), buffer.len(),
++                                            source.as_mut_ptr())
++                    }
++                } else {
++                    read(self.0.token, buffer.as_mut_ptr(), buffer.len(), source.as_mut_ptr())
++                }
 +            };
 +            if count == -1 {
 +                // Nothing queued yet; the kernel progresses the stack here.
@@ -877,7 +914,14 @@ index 0000000..898791b
 +            if count < 0 {
 +                return Err(status(count));
 +            }
-+            return Ok((count as usize, decode_address(source)));
++            let address = if self.0.is_v6 {
++                decode_address6(source)
++            } else {
++                let mut raw = [0u8; 6];
++                raw.copy_from_slice(&source[..6]);
++                decode_address(raw)
++            };
++            return Ok((count as usize, address));
 +        }
 +    }
 +
@@ -886,9 +930,18 @@ index 0000000..898791b
 +    }
 +
 +    pub fn send_to(&self, buffer: &[u8], address: &SocketAddr) -> io::Result<usize> {
-+        let destination = encode_address(*address)?;
-+        let count = unsafe {
-+            orb_socket_udp_send(self.0.token, buffer.as_ptr(), buffer.len(), destination.as_ptr())
++        let count = if self.0.is_v6 {
++            let destination = encode_address6(*address)?;
++            unsafe {
++                orb_socket6_sendto_id(self.0.token, buffer.as_ptr(), buffer.len(),
++                                      destination.as_ptr())
++            }
++        } else {
++            let destination = encode_address(*address)?;
++            unsafe {
++                orb_socket_udp_send(self.0.token, buffer.as_ptr(), buffer.len(),
++                                    destination.as_ptr())
++            }
 +        };
 +        if count < 0 { Err(status(count)) } else { Ok(count as usize) }
 +    }
@@ -936,14 +989,28 @@ index 0000000..898791b
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
-+    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn join_multicast_v6(&self, group: &Ipv6Addr, _: u32) -> io::Result<()> {
++        if !self.0.is_v6 { return unsupported(); }
++        let raw = group.octets();
++        let code = unsafe {
++            orb_socket6_join_multicast(self.0.token, raw.as_ptr())
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn leave_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
 +        let code = unsafe {
 +            orb_socket_leave_multicast(self.0.token, u32::from(*group), u32::from(*interface))
 +        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
-+    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> { unsupported() }
++    pub fn leave_multicast_v6(&self, group: &Ipv6Addr, _: u32) -> io::Result<()> {
++        if !self.0.is_v6 { return unsupported(); }
++        let raw = group.octets();
++        let code = unsafe {
++            orb_socket6_leave_multicast(self.0.token, raw.as_ptr())
++        };
++        if code == 0 { Ok(()) } else { Err(status(code)) }
++    }
 +    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
 +        let code = unsafe { orb_socket_udp_set_ttl(self.0.token, ttl) };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
@@ -972,33 +1039,42 @@ index 0000000..898791b
 +        self.send_to(buffer, &peer)
 +    }
 +    pub fn connect<A: ToSocketAddrs>(&self, addresses: A) -> io::Result<()> {
-+        let mut last = None;
 +        let mut connected = None;
 +        for address in addresses.to_socket_addrs()? {
-+            match address {
-+                SocketAddr::V4(_) => { connected = Some(address); break; }
-+                SocketAddr::V6(_) => last = Some(io::const_error!(io::ErrorKind::Unsupported, "IPv6 is not supported")),
++            if (self.0.is_v6 && address.is_ipv6()) || (!self.0.is_v6 && address.is_ipv4()) {
++                connected = Some(address);
++                break;
 +            }
 +        }
 +        match connected {
-+            Some(SocketAddr::V4(peer)) => {
++            Some(address) => {
 +                let mut saved = self.0.peer.lock().unwrap();
-+                let code = unsafe {
-+                    orb_socket_udp_connect(self.0.token, u32::from(*peer.ip()), peer.port())
++                let code = if let SocketAddr::V6(peer) = address {
++                    let raw = encode_address6(address)?;
++                    unsafe { orb_socket6_udp_connect(self.0.token, raw.as_ptr()) }
++                } else if let SocketAddr::V4(peer) = address {
++                    unsafe { orb_socket_udp_connect(self.0.token, u32::from(*peer.ip()), peer.port()) }
++                } else {
++                    -1
 +                };
 +                if code != 0 { return Err(status(code)); }
-+                *saved = Some(SocketAddr::V4(peer));
++                *saved = Some(address);
 +                Ok(())
 +            }
-+            Some(SocketAddr::V6(_)) => unsupported(),
-+            None => Err(last.unwrap_or_else(|| io::const_error!(io::ErrorKind::InvalidInput, "no address"))),
++            None => Err(io::const_error!(io::ErrorKind::InvalidInput, "no address")),
 +        }
 +    }
 +}
 +
 +impl Drop for UdpEndpoint {
 +    fn drop(&mut self) {
-+        unsafe { orb_socket_udp_close(self.token) };
++        unsafe {
++            if self.is_v6 {
++                orb_socket6_udp_close_id(self.token);
++            } else {
++                orb_socket_udp_close(self.token);
++            }
++        }
 +    }
 +}
 +
@@ -1034,6 +1110,28 @@ index 0000000..898791b
 +    fn orb_socket_leave_multicast(token: u64, group: u32, interface_address: u32) -> i64;
 +    fn orb_socket_set_multicast_loop(token: u64, enabled: u32) -> i64;
 +    fn orb_socket_get_multicast_loop(token: u64) -> i64;
++    fn orb_socket6_udp_bind(local: *const u8) -> i64;
++    fn orb_socket6_udp_connect(token: u64, peer: *const u8) -> i64;
++    fn orb_socket6_sendto_id(token: u64, data: *const u8, length: usize,
++                             destination: *const u8) -> i64;
++    fn orb_socket6_recv_id(token: u64, data: *mut u8, length: usize,
++                           source: *mut u8) -> i64;
++    fn orb_socket6_peek_id(token: u64, data: *mut u8, length: usize,
++                           source: *mut u8) -> i64;
++    fn orb_socket6_udp_close_id(token: u64) -> i64;
++    fn orb_socket6_tcp_connect(local: *const u8, peer: *const u8, ttl: u32) -> i64;
++    fn orb_socket6_tcp_listen(local: *const u8) -> i64;
++    fn orb_socket6_accept_id(token: u64) -> i64;
++    fn orb_socket6_local_id(token: u64, out: *mut u8) -> i64;
++    fn orb_socket6_peer_id(token: u64, out: *mut u8) -> i64;
++    fn orb_socket6_shutdown_id(token: u64, directions: u32) -> i64;
++    fn orb_socket6_send_id(token: u64, data: *const u8, length: usize) -> i64;
++    fn orb_socket6_read_id(token: u64, data: *mut u8, length: usize, peek: u32) -> i64;
++    fn orb_socket6_poll_id(token: u64) -> i64;
++    fn orb_socket6_close_id(token: u64) -> i64;
++    fn orb_ipv6_link_local(address: *mut u8) -> i64;
++    fn orb_socket6_join_multicast(token: u64, group: *const u8) -> i64;
++    fn orb_socket6_leave_multicast(token: u64, group: *const u8) -> i64;
 +}
 +
 +fn status(code: i64) -> io::Error {
@@ -1052,22 +1150,30 @@ index 0000000..898791b
 +    read_timeout: Mutex<Option<Duration>>,
 +    write_timeout: Mutex<Option<Duration>>,
 +    nonblocking: AtomicBool,
++    is_v6: bool,
 +}
 +
 +impl TcpHandle {
-+    fn new(token: u64) -> Arc<Self> {
++    fn new(token: u64, is_v6: bool) -> Arc<Self> {
 +        Arc::new(Self {
 +            token,
 +            read_timeout: Mutex::new(None),
 +            write_timeout: Mutex::new(None),
 +            nonblocking: AtomicBool::new(false),
++            is_v6,
 +        })
 +    }
 +}
 +
 +impl Drop for TcpHandle {
 +    fn drop(&mut self) {
-+        unsafe { orb_socket_close(self.token) };
++        unsafe {
++            if self.is_v6 {
++                orb_socket6_close_id(self.token);
++            } else {
++                orb_socket_close(self.token);
++            }
++        }
 +    }
 +}
 +
@@ -1084,20 +1190,39 @@ index 0000000..898791b
 +    pub fn connect_timeout(address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
 +        if timeout.is_zero() { return Err(io::ErrorKind::InvalidInput.into()); }
 +        let address = *address;
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_connect(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(peer6) => {
++                let mut local = [0u8; 18];
++                if peer6.ip().is_loopback() {
++                    local[15] = 1;
++                } else if unsafe { orb_ipv6_link_local(local.as_mut_ptr()) } != 1 {
++                    return Err(io::ErrorKind::AddrNotAvailable.into());
++                }
++                let peer = encode_address6(address)?;
++                (unsafe { orb_socket6_tcp_connect(local.as_ptr(), peer.as_ptr(), 64) }, true)
++            }
++        };
 +        if token < 0 { return Err(status(token)); }
-+        let stream = Self::from_parts(token as u64, address);
++        let stream = Self::from_parts(token as u64, address, is_v6);
 +        let start = crate::time::Instant::now();
 +        loop {
-+            if unsafe { orb_socket_state(stream.handle.token) } == 1 { return Ok(stream); }
++            let ready = if is_v6 {
++                (unsafe { orb_socket6_poll_id(stream.handle.token) }) & 2 != 0
++            } else {
++                unsafe { orb_socket_state(stream.handle.token) == 1 }
++            };
++            if ready { return Ok(stream); }
 +            if start.elapsed() >= timeout { return Err(io::ErrorKind::TimedOut.into()); }
 +            crate::thread::yield_now();
 +        }
 +    }
 +
-+    fn from_parts(token: u64, peer: SocketAddr) -> TcpStream {
-+        TcpStream { handle: TcpHandle::new(token), peer }
++    fn from_parts(token: u64, peer: SocketAddr, is_v6: bool) -> TcpStream {
++        TcpStream { handle: TcpHandle::new(token, is_v6), peer }
 +    }
 +
 +    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -1123,7 +1248,13 @@ index 0000000..898791b
 +        let start = timeout.map(|_| crate::time::Instant::now());
 +        loop {
 +            let n = unsafe {
-+                orb_socket_read(self.handle.token, buffer.as_mut_ptr(), buffer.len(), peek as u32)
++                if self.handle.is_v6 {
++                    orb_socket6_read_id(self.handle.token, buffer.as_mut_ptr(), buffer.len(),
++                                        peek as u32)
++                } else {
++                    orb_socket_read(self.handle.token, buffer.as_mut_ptr(), buffer.len(),
++                                    peek as u32)
++                }
 +            };
 +            if n >= 0 { return Ok(n as usize); }
 +            if n != -8 { return Err(status(n)); }
@@ -1160,7 +1291,13 @@ index 0000000..898791b
 +    pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
 +        if buffer.is_empty() { return Ok(0); }
 +        let length = buffer.len().min(512);
-+        let sent = unsafe { orb_socket_send(self.handle.token, buffer.as_ptr(), length) };
++        let sent = unsafe {
++            if self.handle.is_v6 {
++                orb_socket6_send_id(self.handle.token, buffer.as_ptr(), length)
++            } else {
++                orb_socket_send(self.handle.token, buffer.as_ptr(), length)
++            }
++        };
 +        match sent {
 +            -6 => Err(io::ErrorKind::BrokenPipe.into()),
 +            0 => Err(io::ErrorKind::WriteZero.into()),
@@ -1180,6 +1317,11 @@ index 0000000..898791b
 +
 +    pub fn peer_addr(&self) -> io::Result<SocketAddr> { Ok(self.peer) }
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        if self.handle.is_v6 {
++            let mut raw = [0u8; 18];
++            let n = unsafe { orb_socket6_local_id(self.handle.token, raw.as_mut_ptr()) };
++            return if n == 18 { Ok(decode_address6(raw)) } else { Err(status(n)) };
++        }
 +        let mut raw = [0; 6];
 +        let n = unsafe { orb_socket_local(self.handle.token, raw.as_mut_ptr(), raw.len()) };
 +        if n == 6 { Ok(decode_address(raw)) } else { Err(status(n)) }
@@ -1191,7 +1333,13 @@ index 0000000..898791b
 +            Shutdown::Write => 2,
 +            Shutdown::Both => 3,
 +        };
-+        let code = unsafe { orb_socket_shutdown(self.handle.token, directions) };
++        let code = unsafe {
++            if self.handle.is_v6 {
++                orb_socket6_shutdown_id(self.handle.token, directions)
++            } else {
++                orb_socket_shutdown(self.handle.token, directions)
++            }
++        };
 +        if code == 0 { Ok(()) } else { Err(status(code)) }
 +    }
 +
@@ -1238,29 +1386,52 @@ index 0000000..898791b
 +    }
 +
 +    fn bind_addr(address: SocketAddr) -> io::Result<TcpListener> {
-+        let SocketAddr::V4(peer) = address else { return unsupported() };
-+        let token = unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) };
++        let (token, is_v6) = match address {
++            SocketAddr::V4(peer) => (
++                unsafe { orb_socket_listen(u32::from(*peer.ip()), peer.port()) },
++                false,
++            ),
++            SocketAddr::V6(_) => {
++                let local = encode_address6(address)?;
++                (unsafe { orb_socket6_tcp_listen(local.as_ptr()) }, true)
++            }
++        };
 +        if token < 0 { return Err(status(token)); }
-+        Ok(TcpListener { handle: TcpHandle::new(token as u64), address })
++        Ok(TcpListener { handle: TcpHandle::new(token as u64, is_v6), address })
 +    }
 +
 +    pub fn socket_addr(&self) -> io::Result<SocketAddr> { Ok(self.address) }
 +
 +    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
 +        loop {
-+            let child = unsafe { orb_socket_accept(self.handle.token) };
++            let child = unsafe {
++                if self.handle.is_v6 {
++                    orb_socket6_accept_id(self.handle.token)
++                } else {
++                    orb_socket_accept(self.handle.token)
++                }
++            };
 +            if child > 0 {
 +                let token = child as u64;
-+                let mut raw = [0u8; 6];
-+                let peer = if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
-+                    SocketAddr::from((
-+                        Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
-+                        u16::from_be_bytes([raw[4], raw[5]]),
-+                    ))
++                let peer = if self.handle.is_v6 {
++                    let mut raw = [0u8; 18];
++                    if unsafe { orb_socket6_peer_id(token, raw.as_mut_ptr()) } == 18 {
++                        decode_address6(raw)
++                    } else {
++                        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
++                    }
 +                } else {
-+                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                    let mut raw = [0u8; 6];
++                    if unsafe { orb_socket_peer(token, raw.as_mut_ptr(), raw.len()) } == 6 {
++                        SocketAddr::from((
++                            Ipv4Addr::new(raw[0], raw[1], raw[2], raw[3]),
++                            u16::from_be_bytes([raw[4], raw[5]]),
++                        ))
++                    } else {
++                        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
++                    }
 +                };
-+                return Ok((TcpStream::from_parts(token, peer), peer));
++                return Ok((TcpStream::from_parts(token, peer, self.handle.is_v6), peer));
 +            }
 +            if child < 0 { return Err(status(child)); }
 +            if self.handle.nonblocking.load(Ordering::Relaxed) {
@@ -2123,7 +2294,7 @@ new file mode 100644
 index 0000000..695341f
 --- /dev/null
 +++ b/std/src/sys/thread/orbita.rs
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,59 @@
 +use crate::ffi::CStr;
 +use crate::io;
 +use crate::num::NonZeroUsize;
@@ -2171,7 +2342,11 @@ index 0000000..695341f
 +    }
 +}
 +
-+pub fn available_parallelism() -> io::Result<NonZeroUsize> { Ok(NonZeroUsize::MIN) }
++unsafe extern "C" { fn orb_cpu_count() -> u64; }
++pub fn available_parallelism() -> io::Result<NonZeroUsize> {
++    let count = unsafe { orb_cpu_count() }.max(1) as usize;
++    NonZeroUsize::new(count).ok_or(io::ErrorKind::Unsupported.into())
++}
 +pub fn current_os_id() -> Option<u64> { Some(unsafe { thrd_current() } as u64) }
 +pub fn yield_now() { unsafe { thrd_yield() } }
 +pub fn set_name(_: &CStr) {}

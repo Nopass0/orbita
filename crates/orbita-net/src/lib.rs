@@ -27,6 +27,7 @@ pub mod icmp;
 pub mod ipv4;
 pub mod isolated_link;
 pub mod nic;
+pub mod resolver;
 pub mod stack;
 pub mod tcp;
 pub mod tcp_state;

@@ -38,6 +38,8 @@ pub struct Udp6Endpoint {
     pub peer: Option<(Ipv6Addr, u16)>,
     pub rx: Vec<Udp6Datagram>,
     pub open: bool,
+    pub multicast: Vec<Ipv6Addr>,
+    pub multicast_loop: bool,
 }
 
 /// One resolved IPv6 neighbour.
@@ -485,6 +487,44 @@ fn send_neighbor_advertisement(
     stack.pending_tx.push(frame[..total].to_vec());
 }
 
+fn send_mld(
+    stack: &mut super::NetworkStack,
+    index: usize,
+    group: Ipv6Addr,
+    leave: bool,
+) {
+    let Some(source) = stack.interfaces[index].link_local else { return };
+    let mac = stack.interfaces[index].mac;
+    let destination = if leave {
+        Ipv6Addr::from([
+            0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        ])
+    } else {
+        group
+    };
+    let mut message = [0u8; 24];
+    message[0] = if leave { 132 } else { 131 };
+    message[8..24].copy_from_slice(&group.octets());
+    let checksum = checksum6(&source, &destination, 58, &message);
+    message[2..4].copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+    let mut ip = [0u8; HEADER_LEN + 24];
+    let Some(ip_len) = build_ipv6(source, destination, 58, message.len(), 1, &mut ip) else {
+        return;
+    };
+    ip[HEADER_LEN..ip_len].copy_from_slice(&message);
+    let mut frame = [0u8; 14 + HEADER_LEN + 24];
+    let Some(total) = EthernetFrame::build(
+        multicast_mac(&destination),
+        mac,
+        EtherType::Ipv6,
+        &ip[..ip_len],
+        &mut frame,
+    ) else {
+        return;
+    };
+    stack.pending_tx.push(frame[..total].to_vec());
+}
+
 fn emit_loopback_frame(
     stack: &mut super::NetworkStack,
     source: Ipv6Addr,
@@ -518,8 +558,7 @@ fn emit_loopback_frame(
 
 impl super::NetworkStack {
     /// Bind an IPv6 UDP endpoint on a local address and port.
-    pub fn udp6_bind(&mut self, local: Ipv6Addr, port: u16) -> Option<usize> {
-        if port == 0 || self.v6.udp.iter().any(|e| e.open && e.local == local && e.port == port) {
+    pub fn udp6_bind(&mut self, local: Ipv6Addr, port: u16) -> Option<usize> {        if port == 0 || self.v6.udp.iter().any(|e| e.open && e.local == local && e.port == port) {
             return None;
         }
         self.v6.udp.push(Udp6Endpoint {
@@ -528,13 +567,64 @@ impl super::NetworkStack {
             peer: None,
             rx: Vec::new(),
             open: true,
+            multicast: Vec::new(),
+            multicast_loop: true,
         });
         Some(UDP6 | (self.v6.udp.len() - 1))
     }
 
-    /// Restrict an IPv6 UDP endpoint to one peer.
-    pub fn udp6_connect(&mut self, id: usize, peer: Ipv6Addr, port: u16) -> bool {
+    /// Join an IPv6 multicast group on a bound UDP endpoint.
+    pub fn udp6_join_multicast(&mut self, id: usize, group: Ipv6Addr) -> bool {
+        if !group.is_multicast() {
+            return false;
+        }
         let index = id & !UDP6;
+        let Some(endpoint) = self.v6.udp.get_mut(index).filter(|e| e.open) else {
+            return false;
+        };
+        if endpoint.multicast.contains(&group) {
+            return true;
+        }
+        endpoint.multicast.push(group);
+        let Some(interface) = self.interfaces.iter().position(|interface| {
+            interface.kind == super::InterfaceKind::Ethernet && interface.up
+        }) else {
+            return true;
+        };
+        send_mld(self, interface, group, false);
+        true
+    }
+
+    /// Leave an IPv6 multicast group.
+    pub fn udp6_leave_multicast(&mut self, id: usize, group: Ipv6Addr) -> bool {
+        let index = id & !UDP6;
+        let Some(endpoint) = self.v6.udp.get_mut(index).filter(|e| e.open) else {
+            return false;
+        };
+        let Some(position) = endpoint.multicast.iter().position(|entry| *entry == group) else {
+            return false;
+        };
+        endpoint.multicast.remove(position);
+        let Some(interface) = self.interfaces.iter().position(|interface| {
+            interface.kind == super::InterfaceKind::Ethernet && interface.up
+        }) else {
+            return true;
+        };
+        send_mld(self, interface, group, true);
+        true
+    }
+
+    /// Enable or disable local delivery of sent multicast datagrams.
+    pub fn udp6_set_multicast_loop(&mut self, id: usize, enabled: bool) -> bool {
+        let Some(endpoint) = self.v6.udp.get_mut(id & !UDP6).filter(|e| e.open) else {
+            return false;
+        };
+        endpoint.multicast_loop = enabled;
+        true
+    }
+
+    /// Restrict an IPv6 UDP endpoint to one peer.
+    pub fn udp6_connect(&mut self, id: usize, peer: Ipv6Addr, port: u16) -> bool {        let index = id & !UDP6;
         let Some(endpoint) = self.v6.udp.get_mut(index).filter(|e| e.open) else {
             return false;
         };
@@ -559,6 +649,9 @@ impl super::NetworkStack {
             return false;
         };
         let (source, source_port) = (endpoint.local, endpoint.port);
+        let loop_local = destination.is_multicast()
+            && endpoint.multicast_loop
+            && endpoint.multicast.contains(&destination);
         if let Some((peer, peer_port)) = endpoint.peer {
             if destination != peer || port != peer_port {
                 return false;
@@ -569,7 +662,26 @@ impl super::NetworkStack {
         else {
             return false;
         };
-        emit_ipv6(self, source, destination, 17, &udp[..len], 64)
+        let emitted = emit_ipv6(self, source, destination, 17, &udp[..len], 64);
+        if loop_local {
+            let mut ip = [0u8; HEADER_LEN + 1600];
+            if let Some(ip_len) =
+                build_ipv6(source, destination, 17, len, 64, &mut ip)
+            {
+                ip[HEADER_LEN..ip_len].copy_from_slice(&udp[..len]);
+                let mut frame = [0u8; 14 + HEADER_LEN + 1600];
+                if let Some(total) = EthernetFrame::build(
+                    MacAddress::ZERO,
+                    MacAddress::ZERO,
+                    EtherType::Ipv6,
+                    &ip[..ip_len],
+                    &mut frame,
+                ) {
+                    self.loopback_rx.push(frame[..total].to_vec());
+                }
+            }
+        }
+        emitted
     }
 
     /// Copy the front IPv6 UDP datagram without consuming it.
@@ -825,7 +937,8 @@ impl super::NetworkStack {
         }
         let Some(index) = self.v6.udp.iter().position(|endpoint| {
             endpoint.open
-                && endpoint.local == destination
+                && (endpoint.local == destination
+                    || endpoint.multicast.contains(&destination))
                 && endpoint.port == destination_port
                 && endpoint.peer.map_or(true, |(peer, port)| peer == source && port == source_port)
         }) else {
@@ -1130,6 +1243,81 @@ mod tests {
         assert_eq!(destination, remote);
         assert_eq!(next, 17);
         assert_eq!(&udp[8..11], b"wan");
+    }
+
+    #[test]
+    fn tcp6_link_local_connect_and_accept() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:07.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x57]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 19]),
+            None,
+            24,
+        ));
+        let link = stack.ipv6_link_local().unwrap();
+        let listener = stack.tcp6_listen_at(link, 49020).unwrap();
+        let client = stack.tcp6_connect(link, link, 49020).unwrap();
+        for _ in 0..8 {
+            stack.tcp_pump();
+            if stack.tcp_state(client) == TcpState::Established { break; }
+        }
+        assert_eq!(stack.tcp_state(client), TcpState::Established);
+        assert_eq!(stack.tcp6_local(listener).map(|(_, port)| port), Some(49020));
+        let accepted = stack.tcp_accept(listener).expect("accepted link-local child");
+        assert_eq!(stack.tcp_state(accepted), TcpState::Established);
+        assert_eq!(stack.tcp6_peer(client), Some((link, 49020)));
+    }
+
+    #[test]
+    fn udp6_multicast_join_leave_and_loopback() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:06.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 18]),
+            None,
+            24,
+        ));
+        let link = stack.ipv6_link_local().unwrap();
+        let id = stack.udp6_bind(link, 50010).unwrap();
+        let group = Ipv6Addr::from([
+            0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34,
+        ]);
+        assert!(stack.udp6_join_multicast(id, group));
+        let join = stack.pending_tx.last().unwrap().clone();
+        let frame = EthernetFrame::parse(&join).unwrap();
+        let (_, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
+        assert_eq!(destination, group);
+        assert_eq!(next, 58);
+        assert_eq!(hop, 1);
+        assert_eq!(body[0], 131);
+        assert_eq!(checksum6(&link, &destination, 58, body), 0);
+        assert!(stack.udp6_send_to(id, group, 50010, b"mld"));
+        stack.tcp_pump();
+        let mut buffer = [0u8; 8];
+        let received = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(received.0, 3);
+        assert_eq!(&buffer[..3], b"mld");
+        assert!(stack.udp6_leave_multicast(id, group));
+        let leave = stack.pending_tx.last().unwrap().clone();
+        let frame = EthernetFrame::parse(&leave).unwrap();
+        let (_, _, _, _, body) = parse_ipv6(frame.payload).unwrap();
+        assert_eq!(body[0], 132);
     }
 
     #[test]

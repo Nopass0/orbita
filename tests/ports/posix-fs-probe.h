@@ -3,14 +3,25 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <assert.h>
+#include <fnmatch.h>
+#include <glob.h>
+#include <inttypes.h>
+#include <langinfo.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -24,9 +35,142 @@ static int posix_delayed_write(void *context) {
     return write(fd, "RS", 2) == 2 ? 0 : 2;
 }
 
+static void *pthread_probe_worker(void *context) {
+    int *counter = (int *)context;
+    for (int i = 0; i < 1000; ++i) ++*counter;
+    return context;
+}
+
+static pthread_once_t pthread_probe_once = PTHREAD_ONCE_INIT;
+static int pthread_probe_once_count;
+
+static void pthread_probe_initializer(void) {
+    ++pthread_probe_once_count;
+}
+
+static int pthread_cancel_started;
+static int pthread_cancel_cleanups;
+static int pthread_cancel_disabled_ready;
+static int pthread_cancel_release;
+static pthread_mutex_t pthread_cond_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pthread_cond_probe = PTHREAD_COND_INITIALIZER;
+static int pthread_cond_waiting;
+static int pthread_cond_result = -1;
+
+static void pthread_cleanup_counter(void *argument) {
+    ++*(int *)argument;
+}
+
+static void *pthread_cancel_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    ++pthread_cancel_started;
+    for (;;) {
+        pthread_testcancel();
+        thrd_yield();
+    }
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cancel_disabled_worker(void *argument) {
+    pthread_cleanup_push(pthread_cleanup_counter, argument);
+    int old_state = 0;
+    if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state) != 0
+        || old_state != PTHREAD_CANCEL_ENABLE) return (void *)1;
+    ++pthread_cancel_disabled_ready;
+    while (!pthread_cancel_release) thrd_yield();
+    if (pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL) != 0) return (void *)2;
+    pthread_testcancel();
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static void *pthread_cond_worker(void *argument) {
+    (void)argument;
+    pthread_mutex_lock(&pthread_cond_mutex);
+    pthread_cond_waiting = 1;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 5;
+    const int result = pthread_cond_timedwait(&pthread_cond_probe,
+                                              &pthread_cond_mutex, &deadline);
+    pthread_mutex_unlock(&pthread_cond_mutex);
+    pthread_cond_result = result;
+    return NULL;
+}
+
+static int pipe_probe_fd;
+static int pipe_probe_read;
+static char pipe_probe_data[8];
+
+static void *pipe_probe_reader(void *argument) {
+    (void)argument;
+    pipe_probe_read = (int)read(pipe_probe_fd, pipe_probe_data, 4);
+    return NULL;
+}
+
+static size_t build_wait_launch(unsigned char *packet, size_t capacity) {
+    static const char name[] = "wait-child";
+    static const char environment[] = "PWD=/\0";
+    static const char cwd[] = "/";
+    const size_t argv_length = sizeof name;
+    const size_t env_length = sizeof environment - 1;
+    const size_t total = 12 + argv_length + env_length + 1;
+    if (total > capacity) return 0;
+    packet[0] = (unsigned char)(argv_length & 0xff);
+    packet[1] = (unsigned char)((argv_length >> 8) & 0xff);
+    packet[2] = (unsigned char)((argv_length >> 16) & 0xff);
+    packet[3] = (unsigned char)((argv_length >> 24) & 0xff);
+    packet[4] = (unsigned char)(env_length & 0xff);
+    packet[5] = (unsigned char)((env_length >> 8) & 0xff);
+    packet[6] = (unsigned char)((env_length >> 16) & 0xff);
+    packet[7] = (unsigned char)((env_length >> 24) & 0xff);
+    packet[8] = 2;
+    packet[9] = 2;
+    packet[10] = 1;
+    packet[11] = 0;
+    memcpy(packet + 12, name, argv_length);
+    memcpy(packet + 12 + argv_length, environment, env_length);
+    memcpy(packet + 12 + argv_length + env_length, cwd, 1);
+    return total;
+}
+
+static int signal_probe_counter;
+static int signal_probe_last;
+static int signal_probe_alarms;
+static int signal_probe_wait_ready;
+static int signal_probe_wait_signo;
+
+static void signal_probe_alarm_handler(int signo) {
+    (void)signo;
+    ++signal_probe_alarms;
+}
+
+static void *signal_probe_waiter(void *argument) {
+    (void)argument;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    ++signal_probe_wait_ready;
+    int signo = 0;
+    if (sigwait(&set, &signo) != 0) return (void *)1;
+    signal_probe_wait_signo = signo;
+    return NULL;
+}
+
+static void signal_probe_handler(int signo) {
+    ++signal_probe_counter;
+    signal_probe_last = signo;
+}
+
 /* Verify symbolic links, file resizing/flushing and *at adapters in the
  * guest. Returns zero or a group number. */
 static int posix_fs_probe(void) {
+#ifndef NDEBUG
+    volatile int assert_guard = 1;
+    assert(assert_guard == 1);
+#endif
     static const char target[] = "/home/posix-target.bin";
     static const char symlink_path[] = "/home/posix-link";
     static const char payload[] = "abcdef";
@@ -669,7 +813,7 @@ static int posix_fs_probe(void) {
         return 97;
 
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 98;
-    if (getuid() != 1234 || getgid() != 1234) return 98;
+    if (geteuid() != 1234 || getegid() != 1234) return 98;
     descriptor = open("/home/perm-own", O_RDONLY);
     if (descriptor <= 0) return 99;
     close(descriptor);
@@ -715,7 +859,7 @@ static int posix_fs_probe(void) {
     close(descriptor);
 
     if (seteuid(0) != 0 || setegid(0) != 0) return 109;
-    if (getuid() != 0 || getgid() != 0) return 109;
+    if (geteuid() != 0 || getegid() != 0) return 109;
     unlink("/home/perm-own");
     unlink("/home/perm-root");
     unlink("/home/perm-group");
@@ -864,25 +1008,107 @@ static int posix_fs_probe(void) {
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
                      &cap_value) != 0 || cap_value != CAP_CLEAR) return 150;
     const cap_value_t added_caps[] = {CAP_NET_RAW, CAP_DAC_OVERRIDE};
-    if (cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+    if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_EFFECTIVE, 2, added_caps, CAP_SET) != 0
+        || cap_set_flag(capabilities, CAP_INHERITABLE, 1, added_caps, CAP_SET) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 150;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
     if (capabilities == NULL) return 150;
     if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_PERMITTED,
                      &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_NET_RAW, CAP_INHERITABLE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
+    if (cap_get_flag(capabilities, CAP_DAC_OVERRIDE, CAP_EFFECTIVE,
+                     &cap_value) != 0 || cap_value != CAP_SET) return 151;
     if (cap_set_flag(capabilities, CAP_PERMITTED, 2, added_caps, CAP_CLEAR) != 0
         || cap_clear(capabilities) != 0
         || cap_set_file("/home/cap-file", capabilities) != 0) return 151;
     cap_free(capabilities);
     capabilities = cap_get_file("/home/cap-file");
-    if (capabilities == NULL || capabilities->bits != 0) return 151;
+    if (capabilities == NULL || capabilities->permitted != 0
+        || capabilities->effective != 0 || capabilities->inheritable != 0)
+        return 151;
     cap_free(capabilities);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 152;
     errno = 0;
     if (cap_get_file("/home/cap-file") != NULL || errno != EACCES) return 152;
     if (seteuid(0) != 0 || setegid(0) != 0) return 152;
     unlink("/home/cap-file");
+
+    char numeric[64];
+    const uint64_t numeric_value = UINT64_C(0xfedcba9876543210);
+    if (snprintf(numeric, sizeof numeric, "%" PRIx64, numeric_value) != 16
+        || strcmp(numeric, "fedcba9876543210") != 0) return 169;
+    uint64_t numeric_parsed = 0;
+    if (sscanf(numeric, "%" SCNx64, &numeric_parsed) != 1
+        || numeric_parsed != numeric_value) return 169;
+    int32_t signed_value = 0;
+    if (sscanf("-2147483648", "%" SCNd32, &signed_value) != 1
+        || signed_value != INT32_MIN) return 169;
+    if (snprintf(numeric, sizeof numeric, "%" PRIu8, (unsigned)200) != 3
+        || strcmp(numeric, "200") != 0) return 169;
+
+    {
+        char program[] = "probe";
+        char grouped[] = "-ab";
+        char with_arg[] = "-c";
+        char argument[] = "value";
+        char operand[] = "operand";
+        char *getopt_argv[] = {program, grouped, with_arg, argument, operand, 0};
+        optind = 1;
+        opterr = 0;
+        optarg = 0;
+        if (getopt(5, getopt_argv, "abc:") != 'a') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'b') return 170;
+        if (getopt(5, getopt_argv, "abc:") != 'c') return 170;
+        if (optarg == NULL || strcmp(optarg, "value") != 0) return 170;
+        if (getopt(5, getopt_argv, "abc:") != -1) return 170;
+        static const struct option long_options[] = {
+            {"output", required_argument, 0, 'o'},
+            {0, 0, 0, 0},
+        };
+        char long_program[] = "probe";
+        char long_argument[] = "--output=file";
+        char *long_argv[] = {long_program, long_argument, 0};
+        optind = 1;
+        optarg = 0;
+        if (getopt_long(2, long_argv, "", long_options, 0) != 'o') return 170;
+        if (optarg == NULL || strcmp(optarg, "file") != 0) return 170;
+    }
+
+    if (fnmatch("src/*.c", "src/main.c", FNM_PATHNAME) != 0) return 171;
+    if (fnmatch("src/*.c", "src/sub/main.c", FNM_PATHNAME) != FNM_NOMATCH) return 171;
+    if (fnmatch("*", ".hidden", FNM_PERIOD) != FNM_NOMATCH) return 171;
+    if (fnmatch("[[:digit:]]", "5", 0) != 0) return 171;
+    if (fnmatch("[!a-c]x", "dx", 0) != 0) return 171;
+
+    if (sysconf(_SC_PAGESIZE) != 4096) return 172;
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 1) return 172;
+    if (getpagesize() != 4096 || pathconf("/", _PC_PATH_MAX) != 4096) return 172;
+    {
+        struct timeval wall;
+        if (gettimeofday(&wall, NULL) != 0 || wall.tv_sec <= 0) return 172;
+    }
+
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
+    descriptor = open("/home/realpath-file", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 173;
+    if (symlink("realpath-file", "/home/realpath-link") != 0) return 173;
+    {
+        char resolved[4096];
+        if (realpath("/home/./../home/realpath-link", resolved) == NULL) return 173;
+        if (strcmp(resolved, "/home/realpath-file") != 0) return 173;
+        char *heap = realpath("/home/realpath-link", NULL);
+        if (heap == NULL || strcmp(heap, "/home/realpath-file") != 0) return 173;
+        free(heap);
+        errno = 0;
+        if (realpath("/home/realpath-missing", resolved) != NULL
+            || errno != ENOENT) return 173;
+    }
+    unlink("/home/realpath-link");
+    unlink("/home/realpath-file");
 
     unlink("/home/cap-dac");
     descriptor = open("/home/cap-dac", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -892,7 +1118,8 @@ static int posix_fs_probe(void) {
     cap_t process_caps = cap_get_proc();
     if (process_caps == NULL) return 153;
     const cap_value_t dac_cap[] = {CAP_DAC_OVERRIDE};
-    if (cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
+    if (cap_set_flag(process_caps, CAP_PERMITTED, 1, dac_cap, CAP_SET) != 0
+        || cap_set_flag(process_caps, CAP_EFFECTIVE, 1, dac_cap, CAP_SET) != 0
         || cap_set_proc(process_caps) != 0) return 153;
     cap_free(process_caps);
     if (setegid(1234) != 0 || seteuid(1234) != 0) return 154;
@@ -952,6 +1179,431 @@ static int posix_fs_probe(void) {
     if (sendto(wan6, "G", 1, 0, (struct sockaddr *)&wan_destination,
                sizeof wan_destination) != 1) return 159;
     if (close(wan6) != 0) return 159;
+
+    int multicast6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (multicast6 < 0) return 165;
+    link_sock.sin6_port = htons(49014);
+    if (bind(multicast6, (struct sockaddr *)&link_sock, sizeof link_sock) != 0)
+        return 165;
+    struct ipv6_mreq membership;
+    memset(&membership, 0, sizeof membership);
+    membership.ipv6mr_multiaddr.s6_addr[0] = 0xff;
+    membership.ipv6mr_multiaddr.s6_addr[1] = 0x02;
+    membership.ipv6mr_multiaddr.s6_addr[14] = 0x12;
+    membership.ipv6mr_multiaddr.s6_addr[15] = 0x34;
+    if (setsockopt(multicast6, IPPROTO_IPV6, IPV6_JOIN_GROUP,
+                   &membership, sizeof membership) != 0) return 166;
+    struct sockaddr_in6 multicast_address;
+    memset(&multicast_address, 0, sizeof multicast_address);
+    multicast_address.sin6_family = AF_INET6;
+    multicast_address.sin6_port = htons(49014);
+    multicast_address.sin6_addr = membership.ipv6mr_multiaddr;
+    if (sendto(multicast6, "M", 1, 0, (struct sockaddr *)&multicast_address,
+               sizeof multicast_address) != 1) return 166;
+    int multicast_ready = 0;
+    for (int attempt = 0; attempt < 64 && !multicast_ready; ++attempt) {
+        struct pollfd ready6 = {.fd = multicast6, .events = POLLIN, .revents = 0};
+        if (poll(&ready6, 1, 0) == 1 && (ready6.revents & POLLIN) != 0)
+            multicast_ready = 1;
+    }
+    if (!multicast_ready) return 167;
+    char multicast_byte = 0;
+    if (recv(multicast6, &multicast_byte, 1, 0) != 1
+        || multicast_byte != 'M') return 167;
+    if (setsockopt(multicast6, IPPROTO_IPV6, IPV6_LEAVE_GROUP,
+                   &membership, sizeof membership) != 0) return 168;
+    if (close(multicast6) != 0) return 168;
+
+    uid_t real_uid = 9, effective_uid = 9, saved_uid = 9;
+    gid_t real_gid = 9, effective_gid = 9, saved_gid = 9;
+    if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0
+        || real_uid != 0 || effective_uid != 0 || saved_uid != 0) return 160;
+    if (getresgid(&real_gid, &effective_gid, &saved_gid) != 0
+        || real_gid != 0 || effective_gid != 0 || saved_gid != 0) return 160;
+    if (setresuid(0, 1234, 0) != 0 || getuid() != 0 || geteuid() != 1234)
+        return 161;
+    if (seteuid(0) != 0 || geteuid() != 0) return 161;
+    if (setresgid(0, 1234, 0) != 0 || getgid() != 0 || getegid() != 1234)
+        return 162;
+    if (setegid(0) != 0 || getegid() != 0) return 162;
+    if (setresuid(0, 1234, 0) != 0 || setresgid(0, 1234, 0) != 0) return 163;
+    errno = 0;
+    const int uid_denied = setresuid(2000, 2000, 2000);
+    if (uid_denied != -1 || errno != EPERM) return 163;
+    errno = 0;
+    const int gid_denied = setresgid(2000, 2000, 2000);
+    if (gid_denied != -1 || errno != EPERM) return 163;
+    if (seteuid(0) != 0 || setegid(0) != 0) return 164;
+    if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0
+        || effective_uid != 0
+        || getresgid(&real_gid, &effective_gid, &saved_gid) != 0
+        || effective_gid != 0) return 164;
+
+    {
+        struct tm parsed;
+        memset(&parsed, 0, sizeof parsed);
+        if (strptime("2024-02-29 23:59:58", "%Y-%m-%d %H:%M:%S",
+                     &parsed) == NULL) return 174;
+        if (parsed.tm_year != 124 || parsed.tm_mon != 1 || parsed.tm_mday != 29
+            || parsed.tm_hour != 23 || parsed.tm_min != 59
+            || parsed.tm_sec != 58 || parsed.tm_yday != 59
+            || parsed.tm_wday != 4) return 174;
+    }
+
+    unlink("/home/glob-a.txt");
+    unlink("/home/glob-b.dat");
+    descriptor = open("/home/glob-a.txt", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 175;
+    descriptor = open("/home/glob-b.dat", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor <= 0 || close(descriptor) != 0) return 175;
+    {
+        glob_t matches;
+        memset(&matches, 0, sizeof matches);
+        if (glob("/home/glob-*.txt", 0, NULL, &matches) != 0
+            || matches.gl_pathc != 1
+            || strcmp(matches.gl_pathv[0], "/home/glob-a.txt") != 0) return 175;
+        globfree(&matches);
+        memset(&matches, 0, sizeof matches);
+        if (glob("/home/glob-*", GLOB_NOSORT, NULL, &matches) != 0
+            || matches.gl_pathc != 2) return 175;
+        globfree(&matches);
+    }
+    unlink("/home/glob-a.txt");
+    unlink("/home/glob-b.dat");
+
+    {
+        int counter = 0;
+        pthread_t worker;
+        void *joined = NULL;
+        if (pthread_once(&pthread_probe_once, pthread_probe_initializer) != 0
+            || pthread_probe_once_count != 1) return 176;
+        if (pthread_once(&pthread_probe_once, pthread_probe_initializer) != 0
+            || pthread_probe_once_count != 1) return 176;
+        if (pthread_create(&worker, NULL, pthread_probe_worker, &counter) != 0)
+            return 176;
+        if (pthread_join(worker, &joined) != 0 || joined != &counter) return 176;
+        if (counter != 1000) return 176;
+        if (!pthread_equal(pthread_self(), pthread_self())) return 176;
+        pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+        if (pthread_mutex_lock(&mutex) != 0) return 176;
+        if (pthread_mutex_trylock(&mutex) != EBUSY) return 176;
+        if (pthread_mutex_unlock(&mutex) != 0) return 176;
+        pthread_mutex_destroy(&mutex);
+        pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+        if (pthread_cond_init(&condition, NULL) != 0
+            || pthread_cond_signal(&condition) != 0
+            || pthread_cond_destroy(&condition) != 0) return 176;
+        pthread_key_t key;
+        if (pthread_key_create(&key, NULL) != 0) return 176;
+        if (pthread_setspecific(key, &counter) != 0
+            || pthread_getspecific(key) != &counter) return 176;
+        pthread_key_delete(key);
+    }
+
+    if (strcmp(nl_langinfo(CODESET), "ANSI_X3.4-1968") != 0) return 177;
+    if (strcmp(nl_langinfo(D_T_FMT), "%a %b %e %H:%M:%S %Y") != 0) return 177;
+    if (strcmp(nl_langinfo(DAY_1), "Sunday") != 0) return 177;
+    if (strcmp(nl_langinfo(ABMON_2), "Feb") != 0) return 177;
+    if (nl_langinfo(RADIXCHAR)[0] == '\0' || nl_langinfo(THOUSEP)[0] != '\0')
+        return 177;
+
+    {
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        static const char resolver_line[] = "nameserver 10.0.2.2:5399\n";
+        mkdir("/etc", 0755);
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
+            return 178;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("127.0.0.1", "47321", &hints, &list) != 0
+            || list == NULL) return 178;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)list->ai_addr;
+        if (address->sin_family != AF_INET || ntohs(address->sin_port) != 47321)
+            return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("orbita.test", "80", &hints, &list) != 0
+            || list == NULL) return 178;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        char numeric[32];
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.2") != 0) return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        if (getaddrinfo("::1", "53", NULL, &list) != 0 || list == NULL
+            || list->ai_family != AF_INET6) return 178;
+        freeaddrinfo(list);
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(80);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 178;
+        char host[32], service[8];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service,
+                        NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 178;
+        if (strcmp(host, "10.0.2.2") != 0 || strcmp(service, "80") != 0)
+            return 178;
+    }
+
+    {
+        static const char services_line[] =
+            "orbita 47321/tcp\n"
+            "orbita 47321/udp\n";
+        if (orb_fs_write("/etc/services", sizeof "/etc/services" - 1,
+                         services_line, sizeof services_line - 1) != ORB_FS_OK)
+            return 182;
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita.test", "orbita", &hints, &list) != 0)
+            return 183;
+        if (list == NULL || list->ai_family != AF_INET6) return 183;
+        const struct sockaddr_in6 *answer6 = (const struct sockaddr_in6 *)list->ai_addr;
+        if (ntohs(answer6->sin6_port) != 47321) return 184;
+        if (answer6->sin6_addr.s6_addr[0] != 0x20
+            || answer6->sin6_addr.s6_addr[15] != 2) return 185;
+        freeaddrinfo(list);
+
+        memset(&hints, 0, sizeof hints);
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", NULL, &hints, &list) != 0
+            || list == NULL) return 186;
+        int v4_answers = 0;
+        int v6_answers = 0;
+        for (const struct addrinfo *entry = list; entry != NULL; entry = entry->ai_next) {
+            if (entry->ai_family == AF_INET) ++v4_answers;
+            if (entry->ai_family == AF_INET6) ++v6_answers;
+        }
+        freeaddrinfo(list);
+        if (v4_answers != 1 || v6_answers != 1) return 187;
+
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(47321);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 188;
+        char host[64], service[32];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 189;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 190;
+    }
+
+    {
+        struct sigaction action;
+        struct sigaction previous;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        action.sa_flags = 0;
+        if (sigaction(SIGUSR1, &action, &previous) != 0
+            || previous.sa_handler != SIG_DFL) return 179;
+        signal_probe_counter = 0;
+        signal_probe_last = 0;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1
+            || signal_probe_last != SIGUSR1) return 179;
+        if (kill(getpid(), SIGUSR1) != 0 || signal_probe_counter != 2)
+            return 179;
+        sigset_t mask;
+        sigset_t old_mask;
+        sigset_t pending;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGUSR2);
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (sigprocmask(SIG_BLOCK, &mask, &old_mask) != 0) return 179;
+        signal_probe_counter = 0;
+        if (raise(SIGUSR2) != 0 || signal_probe_counter != 0) return 179;
+        if (sigpending(&pending) != 0
+            || sigismember(&pending, SIGUSR2) != 1) return 179;
+        if (sigprocmask(SIG_UNBLOCK, &mask, NULL) != 0
+            || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_IGN;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 179;
+        if (raise(SIGUSR1) != 0 || signal_probe_counter != 1) return 179;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGUSR2, &action, NULL) != 0) return 179;
+        if (raise(SIGCHLD) != 0) return 179;
+        if (sigismember(&mask, SIGUSR2) != 1) return 179;
+    }
+
+    {
+        struct sigaction action;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = signal_probe_handler;
+        if (sigaction(SIGUSR1, &action, NULL) != 0) return 181;
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR1);
+        if (sigprocmask(SIG_BLOCK, &set, NULL) != 0) return 181;
+        if (raise(SIGUSR1) != 0) return 181;
+        int signo = 0;
+        if (sigwait(&set, &signo) != 0 || signo != SIGUSR1) return 181;
+        siginfo_t info;
+        memset(&info, 0, sizeof info);
+        if (raise(SIGUSR1) != 0) return 181;
+        if (sigwaitinfo(&set, &info) != SIGUSR1
+            || info.si_signo != SIGUSR1) return 181;
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        signal_probe_wait_ready = 0;
+        signal_probe_wait_signo = 0;
+        pthread_t waiter;
+        if (pthread_create(&waiter, NULL, signal_probe_waiter, NULL) != 0)
+            return 181;
+        while (!signal_probe_wait_ready) thrd_yield();
+        if (pthread_kill(waiter, SIGUSR2) != 0) return 181;
+        void *wait_result = NULL;
+        if (pthread_join(waiter, &wait_result) != 0 || wait_result != NULL)
+            return 181;
+        if (signal_probe_wait_signo != SIGUSR2) return 181;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR2);
+        if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return 181;
+
+        action.sa_handler = signal_probe_alarm_handler;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
+        signal_probe_alarms = 0;
+        if (alarm(1) != 0) return 181;
+        sigset_t empty;
+        sigemptyset(&empty);
+        errno = 0;
+        if (sigsuspend(&empty) != -1 || errno != EINTR) return 181;
+        if (signal_probe_alarms != 1) return 181;
+        if (alarm(0) != 0) return 181;
+        action.sa_handler = SIG_DFL;
+        if (sigaction(SIGALRM, &action, NULL) != 0) return 181;
+    }
+
+    {
+        pthread_t victim;
+        void *result = NULL;
+        pthread_cancel_started = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_started) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int old_type = -1;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &old_type) != 0
+            || old_type != PTHREAD_CANCEL_DEFERRED) return 180;
+        if (pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL) != 0) return 180;
+
+        pthread_cancel_disabled_ready = 0;
+        pthread_cancel_release = 0;
+        pthread_cancel_cleanups = 0;
+        if (pthread_create(&victim, NULL, pthread_cancel_disabled_worker,
+                           &pthread_cancel_cleanups) != 0) return 180;
+        while (!pthread_cancel_disabled_ready) thrd_yield();
+        if (pthread_cancel(victim) != 0) return 180;
+        pthread_cancel_release = 1;
+        result = NULL;
+        if (pthread_join(victim, &result) != 0 || result != PTHREAD_CANCELED)
+            return 180;
+        if (pthread_cancel_cleanups != 1) return 180;
+
+        int manual_cleanups = 0;
+        pthread_cleanup_push(pthread_cleanup_counter, &manual_cleanups);
+        pthread_cleanup_pop(1);
+        if (manual_cleanups != 1) return 180;
+
+        pthread_cond_waiting = 0;
+        pthread_cond_result = -1;
+        if (pthread_create(&victim, NULL, pthread_cond_worker, NULL) != 0)
+            return 180;
+        while (!pthread_cond_waiting) thrd_yield();
+        {
+            const struct timespec pause = {0, 2000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (pthread_cond_signal(&pthread_cond_probe) != 0) return 180;
+        if (pthread_join(victim, &result) != 0 || pthread_cond_result != 0)
+            return 180;
+
+        pthread_mutex_lock(&pthread_cond_mutex);
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_nsec += 5000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_nsec -= 1000000000L;
+            ++deadline.tv_sec;
+        }
+        const int timeout = pthread_cond_timedwait(&pthread_cond_probe,
+                                                   &pthread_cond_mutex, &deadline);
+        pthread_mutex_unlock(&pthread_cond_mutex);
+        if (timeout != ETIMEDOUT) return 180;
+    }
+
+    {
+        int fds[2];
+        if (pipe(fds) != 0) return 183;
+        char text[8];
+        if (write(fds[1], "ping", 4) != 4) return 183;
+        struct pollfd readable = {.fd = fds[0], .events = POLLIN, .revents = 0};
+        if (poll(&readable, 1, 0) != 1 || (readable.revents & POLLIN) == 0)
+            return 183;
+        if (read(fds[0], text, 4) != 4 || memcmp(text, "ping", 4) != 0)
+            return 183;
+        if (close(fds[1]) != 0) return 183;
+        if (read(fds[0], text, 4) != 0) return 183;
+        if (close(fds[0]) != 0) return 183;
+
+        if (pipe(fds) != 0) return 183;
+        pipe_probe_fd = fds[0];
+        pipe_probe_read = -1;
+        pthread_t reader;
+        if (pthread_create(&reader, NULL, pipe_probe_reader, NULL) != 0)
+            return 183;
+        {
+            const struct timespec pause = {0, 10000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (write(fds[1], "wake", 4) != 4) return 183;
+        void *pipe_result = NULL;
+        if (pthread_join(reader, &pipe_result) != 0 || pipe_result != NULL)
+            return 183;
+        if (pipe_probe_read != 4 || memcmp(pipe_probe_data, "wake", 4) != 0)
+            return 183;
+        if (close(fds[0]) != 0 || close(fds[1]) != 0) return 183;
+    }
+
+    {
+        unsigned char packet[64];
+        const size_t packet_length = build_wait_launch(packet, sizeof packet);
+        if (packet_length == 0) return 184;
+        static const char child_path[] = "/apps/wait-child.orbpkg";
+        const int64_t spawned = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (spawned < 0) return 184;
+        const int64_t child = spawned >> 32;
+        if (child <= 0) return 184;
+        int status = 0;
+        if (waitpid((pid_t)child, &status, 0) != (pid_t)child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
+        errno = 0;
+        if (waitpid((pid_t)child, &status, 0) != -1 || errno != ECHILD)
+            return 184;
+
+        const int64_t second = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (second < 0) return 184;
+        const int64_t second_child = second >> 32;
+        if (second_child <= 0) return 184;
+        status = 0;
+        if (wait(&status) != (pid_t)second_child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
+    }
+
+    if (orb_process_clone_selftest() != 1) return 185;
     return 0;
 }
 #endif

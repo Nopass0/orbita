@@ -1,0 +1,31 @@
+#ifndef ORBITA_CXX_CWCTYPE
+#define ORBITA_CXX_CWCTYPE
+
+#include <cwchar>
+#include <wctype.h>
+
+namespace std {
+using ::iswalnum;
+using ::iswalpha;
+using ::iswblank;
+using ::iswcntrl;
+using ::iswctype;
+using ::iswdigit;
+using ::iswgraph;
+using ::iswlower;
+using ::iswprint;
+using ::iswpunct;
+using ::iswspace;
+using ::iswupper;
+using ::iswxdigit;
+using ::towctrans;
+using ::towlower;
+using ::towupper;
+using ::wctrans;
+using ::wctrans_t;
+using ::wctype;
+using ::wctype_t;
+using ::wint_t;
+} // namespace std
+
+#endif

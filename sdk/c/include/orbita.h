@@ -227,9 +227,54 @@ int64_t orb_cap_get(const char *path, uint64_t *bits);
 int64_t orb_cap_set(const char *path, uint64_t bits);
 int64_t orb_cap_get_proc(uint64_t *bits);
 int64_t orb_cap_set_proc(uint64_t bits);
+
+/* Full capability sets. effective for a file is presented as the permitted
+ * mask when the file effective bit is set. */
+struct orb_cap_sets {
+    uint64_t permitted;
+    uint64_t effective;
+    uint64_t inheritable;
+};
+int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
+int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
+int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
+int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+
+/* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
+ * answers return a raw name. Negative results use orb_fs_status. */
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity);
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity);
+
+/* Pipes: ids are kernel slots; POSIX descriptors encode the id plus a write
+ * bit. Reads/writes may return -ORB_FS_BUSY when the peer side would block. */
+#define ORB_PIPE_FD_BASE 0x30000000u
+#define ORB_PIPE_FD_WRITE 0x08000000u
+#define ORB_PIPE_FD_ID_MASK 0x00ffffffu
+int64_t orb_pipe_create(void);
+int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity);
+int64_t orb_pipe_write(uint32_t id, const void *data, size_t length);
+int64_t orb_pipe_close(uint32_t id, int write_end);
+int64_t orb_pipe_status(uint32_t id);
+/* Reap a synchronously finished child; WNOHANG=1. Output is a POSIX wait
+ * status. Returns the pid, 0 with WNOHANG, or a negative status. */
+int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status);
+/* Stage-2 enabler: clone the caller's user PML4 and app region into private
+ * persistent frames, verify byte equality and release the frames. Returns 1
+ * on success, 0 when paging is unavailable or verification failed. */
+int64_t orb_process_clone_selftest(void);
+/* Fork the calling process (cooperative scheduler): returns the child pid in
+ * the parent and 0 in the child, or a negative orb_fs_status. */
+int64_t orb_process_fork(void);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);
+int64_t orb_process_credentials(uint32_t out[6]);
+int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved);
+int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved);
+int64_t orb_cpu_count(void);
+int64_t orb_socket6_join_multicast(uint64_t id, const void *group);
+int64_t orb_socket6_leave_multicast(uint64_t id, const void *group);
 int64_t orb_socket6_read(int fd, void *buffer, size_t count, uint32_t peek);
 int64_t orb_socket6_write(int fd, const void *buffer, size_t count);
 int orb_socket6_close(int fd);

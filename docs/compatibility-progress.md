@@ -128,7 +128,9 @@ IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 router advertisement обрабатываются: RA prefix information даёт
 global-адрес, lifetime — default router, non-link-local трафик идёт
 через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
-`orb_ipv6_router_solicit` отдают состояние в ABI. Router preference,
+`orb_ipv6_router_solicit` отдают состояние в ABI. IPv6 multicast
+join/leave поддержан через `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` с
+MLD report/done и локальным loopback. Router preference,
 DHCPv6 и extension headers пока не реализованы.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
@@ -139,8 +141,11 @@ keepalive и [другие параметры сокетов](ports-c.md). `SO_R
 SO_RCVBUF и управление окном IPv4 TCP. VFS хранит uid/gid и проверяет
 r/w/x-биты вдоль пути для open/read/write/execute, создания, удаления и
 переименования; `chmod` разрешён owner/root, `chown` — только root,
-нарушение даёт `EACCES`. `getuid`/`getgid`/`seteuid`/`setegid` работают
-с effective и saved identity, root обходит проверки. Символические
+нарушение даёт `EACCES`. `getuid`/`getgid` возвращают real id,
+`geteuid`/`getegid` — effective; `getresuid`/`getresgid` и
+`setresuid`/`setresgid` поддерживают real/effective/saved набор,
+`setuid`/`setgid` следуют правилам root/real/saved, root обходит
+проверки. Символические
 ссылки хранятся как спец-inode и разрешаются при пути; `unlink`/`rmdir`
 не следуют за висячей ссылкой. Компоненты цели symlink проходят
 повторную проверку прав: абсолютная цель — от корня, относительная — от
@@ -149,11 +154,14 @@ r/w/x-биты вдоль пути для open/read/write/execute, создан�
 наличии заменяет mode-биты для owner, named user, group class с mask и
 других; изменение ACL разрешено owner/root. Default ACL каталога
 наследуется новыми файлами и подкаталогами. Файловые capabilities
-(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранятся как
-битмаск inode: чтение owner/root, запись root. Для autorun capabilities
-исполняемого файла попадают в process set, `CAP_DAC_OVERRIDE` обходит
-DAC/ACL, `CAP_FOWNER` — владельца. Флаги effective/permitted пока
-делят один битмаск. Это не Linux-таблица
+(`<sys/capability.h>`, `cap_get_file`/`cap_set_file`) хранят permitted,
+inheritable и file-effective бит: чтение owner/root, запись root или
+`CAP_SETFCAP`. При exec permitted вычисляется как
+`(process.inheritable & file.inheritable) | file.permitted`, effective
+включается только при file-effective бите, inheritable сохраняется;
+привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
+обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
+пока all-ones, ambient caps нет. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
@@ -225,17 +233,14 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
    `RwLock`. Это не доказательство SMP, произвольных сценариев
    синхронизации или полной совместимости.
    [Сценарий upstream std в QEMU](https://github.com/Nopass0/orbita/actions/runs/48993017955/job/150692302925).
-7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`
-   и DNS-клиент работают поверх ABI сокетов, включая nonblocking и
-
-   таймауты чтения и локальный multicast IPv4. Отдельно проверяются
-   half-close TCP и фильтрация UDP. Полноценные таймеры TCP, IGMP,
-   IPv6 и конфигурация резолвера остаются открытыми.
-
-
-   таймауты чтения/записи. Есть IPv4 multicast; внешний DNS и IPv6 не
-   подтверждены. Гостевой тест штатного `lookup_host` для DNS-имени
-   пропущен, локальная фикстура прямого DNS не заменяет его.
+7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`,
+   IPv4/IPv6 и DNS-клиент работают поверх ABI сокетов, включая nonblocking
+   и таймауты чтения. Серверы DNS берутся из `/etc/resolv.conf`
+   (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
+   проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
+   фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
+   TCP, IGMP, IPv6 extension headers и расширенный resolver
+   (`search`/`ndots`, AAAA) остаются открытыми.
 
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;

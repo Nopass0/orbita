@@ -7,9 +7,11 @@
 extern "C" {
 #endif
 
-/* Minimal libcap-shaped file capability API. Orbita stores one bitmask per
- * inode; the permitted/effective/inheritable flags share that mask until a
- * future exec-time capability engine is added. */
+/* libcap-shaped capability API over the Orbita VFS. Files and processes
+ * carry permitted, effective and inheritable masks. The file effective flag
+ * is a single bit: cap_get_file() reports the permitted mask as effective
+ * when that bit is set, and cap_set_file() sets the bit when the effective
+ * mask is non-zero. */
 
 typedef int cap_value_t;
 typedef int cap_flag_t;
@@ -37,7 +39,9 @@ typedef int cap_flag_value_t;
 #define CAP_SET   1
 
 struct orb_cap {
-    uint64_t bits;
+    uint64_t permitted;
+    uint64_t effective;
+    uint64_t inheritable;
 };
 
 typedef struct orb_cap *cap_t;

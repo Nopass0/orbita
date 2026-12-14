@@ -920,6 +920,77 @@ int64_t orb_cap_set_proc(uint64_t bits) {
     return (int64_t)orb_call(120, (uintptr_t)&bits, 8, 0, 0);
 }
 
+int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets) {
+    if (path == NULL || sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(129, (uintptr_t)path, strlen(path),
+                             (uintptr_t)sets, sizeof *sets);
+}
+
+int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets) {
+    if (path == NULL || sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(130, (uintptr_t)path, strlen(path),
+                             (uintptr_t)sets, sizeof *sets);
+}
+
+int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets) {
+    if (sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(131, (uintptr_t)sets, sizeof *sets, 0, 0);
+}
+
+int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
+    if (sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
+}
+
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity) {
+    if (name == NULL || length == 0 || (out == NULL && capacity != 0))
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(133, (uintptr_t)name, length,
+                             (uintptr_t)out, capacity);
+}
+
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity) {
+    if (out == NULL || capacity == 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(134, address, 0, (uintptr_t)out, capacity);
+}
+
+int64_t orb_pipe_create(void) {
+    return (int64_t)orb_call(135, 0, 0, 0, 0);
+}
+
+int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity) {
+    if (out == NULL && capacity != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(136, id, (uintptr_t)out, capacity, 0);
+}
+
+int64_t orb_pipe_write(uint32_t id, const void *data, size_t length) {
+    if (data == NULL && length != 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(137, id, (uintptr_t)data, length, 0);
+}
+
+int64_t orb_pipe_close(uint32_t id, int write_end) {
+    return (int64_t)orb_call(138, id, write_end != 0, 0, 0);
+}
+
+int64_t orb_pipe_status(uint32_t id) {
+    return (int64_t)orb_call(139, id, 0, 0, 0);
+}
+
+int64_t orb_process_clone_selftest(void) {
+    return (int64_t)orb_call(141, 0, 0, 0, 0);
+}
+
+int64_t orb_process_fork(void) {
+    return (int64_t)orb_call(142, 0, 0, 0, 0);
+}
+
+int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+    if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+                             (uintptr_t)status, 0);
+}
+
 int64_t orb_ipv6_link_local(void *address) {
     if (address == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(114, (uintptr_t)address, 16, 0, 0);
@@ -932,4 +1003,31 @@ int64_t orb_ipv6_global(void *address) {
 
 int64_t orb_ipv6_router_solicit(void) {
     return (int64_t)orb_call(122, 0, 0, 0, 0);
+}
+
+int64_t orb_process_credentials(uint32_t out[6]) {
+    if (out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(123, (uintptr_t)out, 24, 0, 0);
+}
+
+int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved) {
+    return (int64_t)orb_call(124, real, effective, saved, 0);
+}
+
+int64_t orb_process_setresgid(uint32_t real, uint32_t effective, uint32_t saved) {
+    return (int64_t)orb_call(125, real, effective, saved, 0);
+}
+
+int64_t orb_cpu_count(void) {
+    return (int64_t)orb_call(126, 0, 0, 0, 0);
+}
+
+int64_t orb_socket6_join_multicast(uint64_t id, const void *group) {
+    if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(127, id, (uintptr_t)group, 0, 0);
+}
+
+int64_t orb_socket6_leave_multicast(uint64_t id, const void *group) {
+    if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(128, id, (uintptr_t)group, 0, 0);
 }

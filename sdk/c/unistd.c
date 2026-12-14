@@ -16,6 +16,28 @@ __attribute__((weak)) void orb_posix_forget(uint64_t token)
     (void)token;
 }
 
+/* pipe.c provides the strong implementations; standalone units keep these
+ * no-op defaults so tests can link read/write/close without pipes. */
+__attribute__((weak)) int orb_pipe_is_fd(int fd) { (void)fd; return 0; }
+__attribute__((weak)) ssize_t orb_pipe_read_fd(int fd, void *buffer, size_t count)
+{
+    (void)fd; (void)buffer; (void)count;
+    errno = EBADF;
+    return -1;
+}
+__attribute__((weak)) ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count)
+{
+    (void)fd; (void)buffer; (void)count;
+    errno = EBADF;
+    return -1;
+}
+__attribute__((weak)) int orb_pipe_close_fd(int fd)
+{
+    (void)fd;
+    errno = EBADF;
+    return -1;
+}
+
 /* Shared mapping of the finite SDK status space onto errno. */
 static int descriptor_errno(int64_t status)
 {
@@ -53,6 +75,8 @@ ssize_t read(int descriptor, void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (orb_pipe_is_fd(descriptor))
+        return orb_pipe_read_fd(descriptor, buffer, count);
     if (descriptor > 0 && orb_socket6_is_fd(descriptor))
         return (ssize_t)orb_socket6_read(descriptor, buffer, count, 0);
     uint64_t token = 0;
@@ -97,6 +121,8 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (orb_pipe_is_fd(descriptor))
+        return orb_pipe_write_fd(descriptor, buffer, count);
     if (descriptor > 0 && orb_socket6_is_fd(descriptor))
         return (ssize_t)orb_socket6_write(descriptor, buffer, count);
     uint64_t token = 0;
@@ -140,6 +166,11 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 
 int close(int descriptor)
 {
+    if (orb_pipe_is_fd(descriptor)) {
+        if (orb_pipe_close_fd(descriptor) != 0) return -1;
+        orb_posix_forget((uint64_t)descriptor);
+        return 0;
+    }
     if (descriptor > 0 && orb_socket6_is_fd(descriptor)) {
         const int result = orb_socket6_close(descriptor);
         if (result == 0) {
@@ -295,50 +326,122 @@ pid_t getpid(void)
 
 uid_t getuid(void)
 {
-    return (uid_t)orb_process_uid();
+    uint32_t credentials[6] = {0};
+    if (orb_process_credentials(credentials) != 0) return 0;
+    return (uid_t)credentials[2];
 }
 
 uid_t geteuid(void)
 {
-    return getuid();
+    uint32_t credentials[6] = {0};
+    if (orb_process_credentials(credentials) != 0) return 0;
+    return (uid_t)credentials[0];
 }
 
 gid_t getgid(void)
 {
-    return (gid_t)orb_process_gid();
+    uint32_t credentials[6] = {0};
+    if (orb_process_credentials(credentials) != 0) return 0;
+    return (gid_t)credentials[3];
 }
 
 gid_t getegid(void)
 {
-    return getgid();
+    uint32_t credentials[6] = {0};
+    if (orb_process_credentials(credentials) != 0) return 0;
+    return (gid_t)credentials[1];
 }
 
-static int set_identity(uid_t uid, gid_t gid)
+int getresuid(uid_t *real, uid_t *effective, uid_t *saved)
 {
-    const int64_t result = orb_process_set_identity(uid, gid);
+    uint32_t credentials[6] = {0};
+    const int64_t result = orb_process_credentials(credentials);
+    if (result != 0) {
+        errno = descriptor_errno(result);
+        return -1;
+    }
+    if (real) *real = (uid_t)credentials[2];
+    if (effective) *effective = (uid_t)credentials[0];
+    if (saved) *saved = (uid_t)credentials[4];
+    return 0;
+}
+
+int getresgid(gid_t *real, gid_t *effective, gid_t *saved)
+{
+    uint32_t credentials[6] = {0};
+    const int64_t result = orb_process_credentials(credentials);
+    if (result != 0) {
+        errno = descriptor_errno(result);
+        return -1;
+    }
+    if (real) *real = (gid_t)credentials[3];
+    if (effective) *effective = (gid_t)credentials[1];
+    if (saved) *saved = (gid_t)credentials[5];
+    return 0;
+}
+
+static int identity_error(int64_t result)
+{
     if (result == 0) return 0;
-    errno = descriptor_errno(result);
+    errno = result == -ORB_FS_PERMISSION_DENIED
+        ? EPERM : descriptor_errno(result);
     return -1;
+}
+
+int setresuid(uid_t real, uid_t effective, uid_t saved)
+{
+    return identity_error(orb_process_setresuid(real, effective, saved));
+}
+
+int setresgid(gid_t real, gid_t effective, gid_t saved)
+{
+    return identity_error(orb_process_setresgid(real, effective, saved));
 }
 
 int setuid(uid_t uid)
 {
-    return set_identity(uid, UINT32_MAX);
+    uid_t real = 0, effective = 0, saved = 0;
+    if (getresuid(&real, &effective, &saved) != 0) return -1;
+    if (effective == 0) return setresuid(uid, uid, uid);
+    if (uid != real && uid != saved) {
+        errno = EPERM;
+        return -1;
+    }
+    return setresuid(UINT32_MAX, uid, UINT32_MAX);
 }
 
 int seteuid(uid_t uid)
 {
-    return setuid(uid);
+    uid_t real = 0, effective = 0, saved = 0;
+    if (getresuid(&real, &effective, &saved) != 0) return -1;
+    if (effective != 0 && uid != real && uid != saved && uid != effective) {
+        errno = EPERM;
+        return -1;
+    }
+    return setresuid(UINT32_MAX, uid, UINT32_MAX);
 }
 
 int setgid(gid_t gid)
 {
-    return set_identity(UINT32_MAX, gid);
+    gid_t real = 0, effective = 0, saved = 0;
+    if (getresgid(&real, &effective, &saved) != 0) return -1;
+    if (effective == 0) return setresgid(gid, gid, gid);
+    if (gid != real && gid != saved) {
+        errno = EPERM;
+        return -1;
+    }
+    return setresgid(UINT32_MAX, gid, UINT32_MAX);
 }
 
 int setegid(gid_t gid)
 {
-    return setgid(gid);
+    gid_t real = 0, effective = 0, saved = 0;
+    if (getresgid(&real, &effective, &saved) != 0) return -1;
+    if (effective != 0 && gid != real && gid != saved && gid != effective) {
+        errno = EPERM;
+        return -1;
+    }
+    return setresgid(UINT32_MAX, gid, UINT32_MAX);
 }
 
 int isatty(int descriptor)

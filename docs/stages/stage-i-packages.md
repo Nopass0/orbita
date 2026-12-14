@@ -1439,3 +1439,645 @@ Unicode, выбор локали и остальные функции POSIX не
   `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
 - 🔄 Остаётся: криптостойкий random_device, execution policy,
   оставшиеся distributions.
+
+## 2026-12-13 — POSIX real/effective/saved identity
+
+- `Startup` хранит `real_uid`/`real_gid` отдельно от effective и saved;
+  ABI 123 `PROCESS_CREDENTIALS`, 124/125 `PROCESS_SETRESUID/GID`.
+- C SDK: `getuid`/`getgid` — real, `geteuid`/`getegid` — effective,
+  `getresuid`/`getresgid`, `setresuid`/`setresgid`; `setuid`/`setgid`
+  меняют все три для root и effective для совпадения с real/saved;
+  непривилегированное изменение чужого id даёт `EPERM`.
+- ✅ Host: `check-c-sdk-unistd.sh` — 0 (real/effective/saved переходы,
+  EPERM, восстановление); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root задаёт `setresuid(0,1234,0)` и
+  `setresgid(0,1234,0)`, проверяет real/effective/saved, получает
+  `EPERM` на чужой id и возвращает effective root;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities-семантика, setuid-биты при exec, полная
+  POSIX saved-id модель для групп.
+
+## 2026-12-13 — Rust std threads/TLS и CPU count
+
+- Проверено, что `std::thread` и `thread_local!` уже работают поверх C11
+  threads/TSS; добавлен ABI `PROCESS_CPU_COUNT` (126) и C
+  `orb_cpu_count`, а `available_parallelism` теперь возвращает число
+  онлайн-CPU вместо константы 1.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG (`-smp 2`): маркер
+  `upstream std: thread preemption, TLS, condvar and join passed`,
+  `upstream std: available_parallelism=2`, `std-demo exit=0`,
+  `std-libraries exit=0`, `std-exit exit=37`.
+- ✅ C/C++ mixed smoke: `pack-all --mixed-smoke` — 0, `c-hello exit=23`.
+- 🔄 Остаётся: полноценный SMP-планировщик пользовательских потоков,
+  TLS destructor edge-cases, Rust std IPv6/resolver.
+
+## 2026-12-13 — setuid/setgid при exec
+
+- Manifest parser принимает необязательные `setuid=`/`setgid=`; kernel
+  при установке `.orbexec` выставляет владельца и биты 04000/02000.
+- `Startup::apply_setid` перед запуском меняет effective/saved uid/gid на
+  владельца файла, real id остаётся прежним.
+- Фикстура `setid-hello` проверяет real=0, effective/saved=1234.
+- ✅ Host: `cargo test -p orbita-process` — 12 ok (setid unit test);
+  `cargo test -p orbita-build` — 19 ok (manifest metadata);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: `setid exec: real=0 effective=1234 saved=1234`,
+  `autorun3 setid-hello exit=0`, `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: полная capability-семантика, setuid через обычный shell
+  `run` (сейчас основной путь — autorun/exec metadata).
+
+## 2026-12-13 — Rust std IPv6 UDP
+
+- `sys::net::connection::orbita`: `UdpSocket` распознаёт `SocketAddr::V6`,
+  кодирует 18-байтовый endpoint, использует `orb_socket6_udp_bind/connect/
+  sendto/recv/peek/udp_close`, а `recv_from` декодирует IPv6 source.
+- `SOCKET6_RECV/PEEK` теперь вызывают `tcp_progress`, поэтому loopback и
+  NDP-очередь продвигаются без отдельного poll.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 bind, send, recv and connect passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: Rust `TcpStream`/`TcpListener` IPv6, IPv6 мультикаст в Rust
+  API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 TCP
+
+- `TcpStream`/`TcpListener` распознают `SocketAddr::V6`, используют
+  `orb_socket6_tcp_connect/listen/accept/local/peer/read/send/shutdown`
+  и хранят family в `TcpHandle`; connect выбирает `::1` для loopback и
+  link-local для остальных адресов.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TcpListener/TcpStream IPv6 loopback passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: IPv6 TCP link-local/NDP сценарий, IPv6 multicast в Rust
+  API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 multicast
+
+- `UdpSocket::join_multicast_v6`/`leave_multicast_v6` вызывают
+  `SOCKET6_JOIN_MULTICAST`/`LEAVE_MULTICAST`; гостевая проба берёт
+  link-local через `orb_ipv6_link_local`, вступает в `ff02::1234`,
+  отправляет и принимает multicast, затем выходит.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing, полный
+  resolver.
+
+## 2026-12-13 — Rust std link-local IPv6 TCP
+
+- Host-тест `tcp6_link_local_connect_and_accept` проверяет TCP6
+  listen/connect/accept на link-local адресе через loopback-путь стека.
+- Гостевая проба Rust std: listener на link-local:47450, client
+  connect на тот же адрес, exchange `ll6`/`ok6`, shutdown.
+- ✅ Host: `cargo test -p orbita-net` — 103; `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TCP IPv6 link-local connect/accept passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: реальный NDP-обмен с соседом, полный resolver,
+  IPv6 extension headers.
+
+## 2026-12-14 — Rust std resolver config
+
+- `orbita-net::resolver::parse_resolv_conf` разбирает `/etc/resolv.conf`:
+  строки `nameserver`, комментарии, дубликаты, необязательный `:port`;
+  невалидные и IPv6-адреса пропускаются.
+- `SOCKET_RESOLVE` без явного сервера читает конфиг через ABI FS и
+  перебирает серверы по порядку; при отсутствии файла остаётся шлюз:53.
+- Гостевая проба пишет `/etc/resolv.conf` через `std::fs`, читает его
+  обратно и проверяет `lookup_host` через конфиг после явного сервера.
+- DNS-фикстура `scripts/orbita-test-dns.py` теперь отвечает на несколько
+  одинаковых запросов (явный сервер и конфиг в одном прогоне).
+- ✅ Host: `cargo test -p orbita-net` — 105 ok; `cargo test --workspace` —
+  0 failed; `check-c-adapters.py` — 0; kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG: `upstream std: DNS name resolution passed`,
+  `upstream std: resolv.conf nameserver and lookup_host passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: `search`/`ndots`, AAAA через резолвер, ротация и
+  таймауты серверов, IPv6 nameserver.
+
+
+## 2026-12-14 — inttypes PRI/SCN macros
+
+- `sdk/c/include/inttypes.h` определяет полный набор `PRI*`/`SCN*`:
+ 8/16/32/64, LEAST, FAST, MAX, PTR; модификатор выбирается по
+ `__SIZEOF_INT__`/`__SIZEOF_LONG__`/`__SIZEOF_POINTER__`, а не
+ фиксированным `ll`.
+- Host-тест `tests/ports/inttypes-host.c` проверяет printf/scanf round-trip
+ для INT64_MIN/MAX, %x 64-бит, INT8/INT16, INT32/UINT32, intmax_t и
+ uintptr_t; добавлен в `check-c-adapters.py`.
+- Гостевая проба C/C++ пишет и разбирает `PRIx64`/`SCNx64`, проверяет
+ `SCNd32` и `PRIu8`, код отказа 169.
+- ✅ Host: `check-c-adapters.py` — 9 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: `int_fast8_t`/`int_fast16_t` для не-clang целей,
+ локализованные форматы не затрагиваются.
+
+
+## 2026-12-14 — C++ обёртки C-заголовков
+
+- Добавлены `<cstring>`, `<cctype>`, `<cwctype>`, `<cwchar>`,`n  `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cinttypes>`, `<climits>`,
+  `<cfloat>`, `<cstdarg>`, `<cerrno>`: using-объявления в 
+amespace std`n  поверх существующих C-заголовков SDK.
+- Host: `tests/ports/cxx-c-headers-host.cc` включает все обёртки и
+  проверяет `std::strlen`/`strcmp`/`malloc`/`isalpha`/`strtol`/
+  `abs`/`wcslen`/`iswalpha`/`div`; добавлен в check-cxx-stl.sh.
+- Гостевая C++-проба использует `std::strlen`, `std::isalpha`,
+  `std::malloc/free`, `std::snprintf`, `CHAR_BIT` и `FLT_RADIX`,
+  маркер `cpp-sdk C headers: ...`, код отказа 56.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `cpp-sdk C headers: ...`,
+  `c++-hello`/`cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<cmath>` с перегрузками float/long double, `<cassert>`,
+  `std::getc`/`std::putc` (в C-заголовке пока только fgetc/fputc).
+
+
+## 2026-12-14 — C assert и <cassert>
+
+- `sdk/c/include/assert.h`: `assert` через `orb_assert_fail`; с
+ `NDEBUG` выражение не вычисляется. `sdk/c/assert.c` формирует
+ сообщение без stdio (255 байт) и пишет его через `orb_stderr_write`,
+ затем `abort`; добавлен в `sdk/c/sources.txt`.
+- C++ обёртка `<cassert>` использует тот же заголовок.
+- Host: `tests/ports/assert-host.c` перехватывает `orb_stderr_write` и
+ `abort`, проверяет успешный и провальный пути; добавлен в
+ `check-c-adapters.py` (теперь 10 групп). Остальные host-тесты
+ линкуют `assert.c` с weak-заглушкой stderr.
+- Гостевая C/C++-проба выполняет `assert(guard == 1)` в начале,
+ проверяя линковку и успешный путь.
+- ✅ Host: `check-c-adapters.py` — 10 групп, 0; `check-cxx-stl.sh` — 0;
+ `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`; маркер `cpp-sdk C headers: ...`.
+- 🔄 Остаётся: проверка провального assert в госте (сейчас только host),
+ `<cassert>` без прочих C++ обёрток не тестируется отдельно.
+
+
+## 2026-12-14 — getopt/getopt_long
+
+- `sdk/c/getopt.c`: POSIX `getopt` и GNU `getopt_long` с общими
+ `optarg`/`optind`/`opterr`/`optopt`; короткие группы, `:` и
+ `::`, `--`, остановка на первой не-опции, длинные `--name`/
+ `--name=value` и однозначные префиксы.
+- Сообщения пишутся через `orb_stderr_write`; stdio не нужен.
+- Host: `tests/ports/getopt-host.c` проверяет короткие группы,
+ присоединённый/отсутствующий аргумент, необязательный `::`, длинные
+ опции, префиксы, `--` и ошибки; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба прогоняет `-ab -c value` и `--output=file`,
+ код отказа 170.
+- ✅ Host: `check-c-adapters.py` — 11 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: перестановка аргументов GNU, `getopt_long_only`,
+ локализованные сообщения.
+
+
+## 2026-12-14 — fnmatch
+
+- `sdk/c/fnmatch.c`: `*`, `?`, скобочные выражения с диапазонами и
+ `!`/`^`, POSIX-классы, экранирование, `FNM_PATHNAME`,
+ `FNM_NOESCAPE`, `FNM_PERIOD`, `FNM_LEADING_DIR`, `FNM_CASEFOLD`.
+ Коллационные символы и equivalence classes сравниваются как литералы.
+- Host: `tests/ports/fnmatch-host.c` — литералы, звёзды, диапазоны,
+ классы, экранирование, слэши, ведущая точка, leading dir и casefold;
+ case в `check-c-adapters.py`.
+- Гостевая C/C++-проба проверяет pathname-звёзды, `FNM_PERIOD`,
+ POSIX-класс и негативный диапазон, код отказа 171.
+- ✅ Host: `check-c-adapters.py` — 12 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `[.x.]`/`[=x=]`, Unicode/локаль, защита от
+ катастрофического бэктрекинга на больших шаблонах.
+
+
+## 2026-12-14 — sysconf, pathconf и gettimeofday
+
+- `sdk/c/sysconf.c`: `sysconf` (страница 4096, 16 потоков, тик 1000,
+ 32768 аргументов, CPU count из ABI, POSIX 200809L), `getpagesize`,
+ `pathconf`/`fpathconf` с фиксированными пределами.
+- `sdk/c/time_posix.c`: `gettimeofday` через clock_gettime(CLOCK_REALTIME),
+ `tv_usec=0` из-за секундного RTC; `struct timezone` принимается и
+ игнорируется.
+- Host: `tests/ports/sysconf-host.c` проверяет значения и `EINVAL`;
+ case в `check-c-adapters.py` (13 групп).
+- Гостевая C/C++-проба: `sysconf(_SC_PAGESIZE)`, CPU count,
+ `getpagesize`, `pathconf` и успешный `gettimeofday`, код 172.
+- ✅ Host: `check-c-adapters.py` — 13 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `clock()`/`CLOCKS_PER_SEC`, `times()`,
+ `sysconf(_SC_PHYS_PAGES)` без ABI памяти.
+
+
+## 2026-12-14 — realpath
+
+- `sdk/c/realpath.c`: нормализация `.`/`..`/повторных слэшей,
+ раскрытие symlink через `orb_std_readlink` (лимит 40), проверка каждого
+ компонента через `orb_std_stat`, буфер 4096 или `malloc`.
+- Ошибки: `EINVAL`/`ENOENT`/`ELOOP`/`ENAMETOOLONG`/`ENOTDIR`/
+ `ENOMEM`; завершающий слэш требует каталог.
+- Host: `tests/ports/realpath-host.c` с мок-деревом (относительные и
+ абсолютные ссылки, `..`, цикл, висячая ссылка, каталог) — case в
+ `check-c-adapters.py`.
+- Гостевая C/C++-проба: файл + ссылка, `realpath` через `..`,
+ heap-вариант и `ENOENT` на отсутствующий путь, код 173.
+- ✅ Host: `check-c-adapters.py` — 14 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `PATH_MAX` не превышается; проверка прав на
+ промежуточные каталоги выполняется ABI-вызовами, отдельной проверки нет.
+
+
+## 2026-12-14 — strptime
+
+- `sdk/c/strptime.c`: разбор C-локали для `%% %a %A %b %B %c %C %d
+ `%D %e %F %h %H %I %j %m %M %n %p %r %R %S %t %T %u %U %W %w
+ `%x %X %y %Y %z %Z`; сокращения месяцев/дней, 12-часовой формат,
+ POSIX-правило `%y`, пересчёт `tm_yday`/`tm_wday`.
+- Host: `tests/ports/strptime-host.c` — ISO, `%c`, `%D`, `%r`,
+ `%z`, `%Z`, сокращения, частичный разбор и ошибки; case в
+ `check-c-adapters.py` (15 групп).
+- Гостевая C/C++-проба разбирает `2024-02-29 23:59:58` и проверяет
+ поля, `tm_yday`/`tm_wday`, код 174.
+- ✅ Host: `check-c-adapters.py` — 15 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `%U`/`%W` не восстанавливают дату, `%Z` не
+ сохраняет зону, локализованные имена не поддерживаются.
+
+
+## 2026-12-14 — glob
+
+- `sdk/c/glob.c`: покомпонентное раскрытие через fnmatch и
+ `orb_std_list`; `GLOB_ERR`, `GLOB_MARK`, `GLOB_NOSORT`,
+ `GLOB_DOOFFS`, `GLOB_NOCHECK`, `GLOB_NOESCAPE`, `GLOB_PERIOD`,
+ `GLOB_APPEND`, сортировка, `globfree`.
+- Host: `tests/ports/glob-host.c` с мок-деревом — звёзды, скобки,
+ скрытые файлы, `GLOB_MARK`, `GLOB_DOOFFS`, `GLOB_APPEND`,
+ `GLOB_NOCHECK` и `GLOB_NOMATCH`; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба создаёт два файла и проверяет `/home/glob-*.txt`
+ и `/home/glob-*`, код 175.
+- ✅ Host: `check-c-adapters.py` — 16 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `GLOB_TILDE`, `GLOB_ONLYDIR`, вызов `errfunc`,
+ сортировка по локали.
+
+
+## 2026-12-14 — POSIX pthreads
+
+- `sdk/c/pthread.c` и `pthread.h`: create/join/detach/exit/self/equal,
+ mutex+attr (normal/recursive), cond+attr, once, key/TLS; `pthread_t` —
+ `thrd_t`, `void*` результат через реестр 32 контекстов.
+- `pthread_attr`: detach state и stack size (через
+ `orb_thrd_create_stack`). Ошибки — номера `errno`.
+- Гостевая C/C++-проба: поток инкрементирует счётчик, join возвращает
+ аргумент, once срабатывает один раз, mutex trylock даёт `EBUSY`,
+ cond init/signal/destroy, TLS set/get; код 176.
+- ✅ Host: `cargo test --workspace` — 0 failed; kernel build не менялся.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `pthread_cancel`/`kill`, timedwait,
+ scheduling attributes, `fork`/сигналы; detached-контексты не
+ освобождаются.
+
+
+## 2026-12-14 — std::random_device с RDRAND
+
+- `sdk/cxx/include/random`: `random_device` проверяет CPUID bit 30 и
+ использует `rdrand` при наличии; `entropy()` — 32 или 0. Без
+ RDRAND остаётся прежний xorshift от `orb_std_millis`.
+- Гостевая C++-проба допускает entropy 0/32 и проверяет смену значений.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG (`qemu64` без RDRAND): `cpp-hello exit=27`,
+ `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: проверка на CPU с RDRAND (WHPX) и CSPRNG для
+ криптографии.
+
+## 2026-12-14 — nl_langinfo
+
+- `sdk/c/langinfo.c` и `<langinfo.h>`: CODESET (ASCII), D_T_FMT/D_FMT/T_FMT/
+  T_FMT_AMPM, AM/PM, полные и краткие дни/месяцы, RADIXCHAR, THOUSEP,
+  YESEXPR/NOEXPR/YESSTR/NOSTR; неизвестный элемент — пустая строка.
+- Host: `tests/ports/langinfo-host.c` проверяет всю таблицу; case в
+  `check-c-adapters.py` (17 групп).
+- Гостевая C/C++-проба проверяет CODESET, D_T_FMT, DAY_1, ABMON_2,
+  RADIXCHAR/THOUSEP, код 177.
+- ✅ Host: `check-c-adapters.py` — 17 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: другие локали/кодировки, локализованные ERA/ALT_DIGITS.
+
+## 2026-12-14 — getaddrinfo/getnameinfo
+
+- `sdk/c/netdb.c` и `<netdb.h>`: `getaddrinfo`, `freeaddrinfo`,
+  `gai_strerror`, `getnameinfo`; числовой IPv4/IPv6, IPv4-имена через
+  `orb_socket_resolve`, `AI_PASSIVE/CANONNAME/NUMERICHOST/NUMERICSERV/V4MAPPED`,
+  `AF_UNSPEC`, `ai_socktype=0` → stream+datagram.
+- `inet_*` вынесены из `socket.c` в `sdk/c/inet.c`.
+- Host: `tests/ports/netdb-host.c` с мок-резолвером — numeric, wildcard,
+  DNS-имя, `AI_CANONNAME`, `AI_V4MAPPED`, ошибки, `getnameinfo` и
+  `freeaddrinfo`; case в `check-c-adapters.py` (18 групп).
+- Гостевая C/C++-проба: numeric `127.0.0.1:47321`, `orbita.test` через
+  `/etc/resolv.conf` (`10.0.2.2:5399`), `::1`, `getnameinfo`; код 178.
+- ✅ Host: `check-c-adapters.py` — 18 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: AAAA/обратный DNS, `/etc/services`, несколько адресов на
+  имя, `AI_ALL`, `EAI_AGAIN`-таймауты.
+
+## 2026-12-14 — C++ <cmath>
+
+- `sdk/cxx/include/cmath`: перегрузки float/long double для
+  fabs/floor/ceil/trunc/round/sqrt/exp/log/тригонометрии, pow/atan2/fmod/
+  remainder/copysign/nextafter/fdim/fma, frexp/ldexp/scalbn/modf/remquo/
+  lgamma_r/ilogb, lrint/lround/llrint/llround, abs (int/long/long long/
+  float/double/long double).
+- Макросы классификации и сравнения заменены перегруженными функциями:
+  `isfinite(x)` и `std::isfinite(x)` оба компилируются; смешанные типы
+  приводятся к long double.
+- Host: `tests/ports/cxx-cmath-host.cc` (типы, значения, 1.5/2.5
+  округление, frexp/modf/remquo, NaN/INFINITY, сравнения); `check-cxx-stl.sh`
+  линкует SDK math-объекты.
+- Гостевая C++-проба: sqrt/pow/exp/log/floor/abs/fmin/hypot/lround/llrint/
+  isfinite/isnan/isgreater/frexp/modf, маркер `cpp-sdk cmath: ...`, код 57.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: маркер `cpp-sdk cmath: float and long double
+  overloads`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: long double для acosh/asinh/atanh/expm1/log1p/cbrt/hypot/
+  fmin/fmax считается в double; `std::abs` для unsigned не добавлен.
+
+## 2026-12-14 — POSIX signals
+
+- `sdk/c/signal.c` и `<signal.h>`: `sigset_t` + `sigemptyset/sigfillset/
+  sigaddset/sigdelset/sigismember/sigpending`, `sigaction` (`sa_mask`,
+  `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`), `sigprocmask`
+  (`SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK`), `kill` для self/pid 0, `raise`,
+  `signal`. Заблокированные сигналы копятся в pending и доставляются при
+  разблокировке; обработчик выполняется с автоблокировкой сигнала.
+- `SIGKILL`/`SIGSTOP` не перехватываются; `SIGCHLD`/`SIGWINCH` по
+  умолчанию игнорируются, остальные default → `abort()` (134).
+- Host: `tests/ports/signal-host.c` — наборы, установка/запрос действия,
+  raise/kill, маска+pending, реентерабельный raise, `SA_RESETHAND`,
+  `SIG_IGN`, ошибки; case в `check-c-adapters.py` (19 групп). Обновлён
+  `check-c-sdk-setjmp.sh` (errno/assert/getpid/abort).
+- Гостевая C/C++-проба: SIGUSR1 handler, raise/kill, блокировка SIGUSR2 и
+  pending, разблокировка, SIG_IGN, SIGCHLD default; код 179.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
+  `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
+  процесса, `SA_SIGINFO`.
+
+## 2026-12-14 — полные capability sets
+
+- `orbita-fs`: `FileCapabilitySets { permitted, inheritable, effective }`
+  в inode, `capability_sets_path`/`set_capability_sets_path`; старые
+  8-битные методы оставлены для совместимости. Host-тест
+  `file_capability_sets_round_trip`.
+- `orbita-process::Startup`: `effective_capabilities` и
+  `inheritable_capabilities`, `apply_file_capabilities` с формулой
+  `(I & F.inh) | F.perm` и effective только при file-бите; host-тест.
+- ABI: CAP_GET_SETS/SET_SETS (129/130) и CAP_GET_PROC_SETS/
+  CAP_SET_PROC_SETS (131/132), 24 байта; старые 117–120 сохранены
+  (8 байт permitted/effective). CAP-ошибки теперь signed.
+- Kernel: install читает `caps=<hex>`, `caps_inheritable=<hex>`,
+  `caps_effective=1` из manifest; autorun применяет файловые наборы
+  через `apply_file_capabilities`. Packer прокидывает эти ключи.
+- SDK: новый `struct orb_cap { permitted, effective, inheritable }`,
+  `orb_cap_*_sets`; `cap_get_flag`/`cap_set_flag` работают с каждым
+  набором; file-effective виден как permitted в effective-маске.
+- Гостевая проба: file permitted/effective/inheritable round-trip,
+  очистка, process permitted+effective для CAP_DAC_OVERRIDE.
+- Новый фикстур `cap-exec` (`caps=2`, `caps_effective=1`) печатает
+  `cap-exec: file capabilities inherited as permitted and effective` и
+  завершается с 0 в ring0 и ring3 autorun.
+- ✅ Host: `cargo test -p orbita-fs -p orbita-process` — 0 failed;
+  `check-c-sdk-cap.sh` — 0; `cargo test --workspace` — 0 failed; kernel
+  build — 0 ошибок.
+- ✅ Гость C/C++ QEMU TCG: `autorun cap-exec exit=0`,
+  `autorun3 cap-exec exit=0 ring3`, `c-hello exit=23`,
+  `cpp-hello exit=27`, `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: bounding set, ambient caps, `prctl`/`capset` syscall ABI,
+  наследование через setuid-root, отдельные file permitted/inheritable
+  права по POSIX capabilities (сейчас одна effective-бита модель).
+
+## 2026-12-14 — pthread_cancel и cond_timedwait
+
+- `sdk/c/pthread.c`: реестр cancel-состояний (state/type/pending/cleanup),
+  `pthread_cancel`, `pthread_setcancelstate/type`, `pthread_testcancel`,
+  cleanup-обработчики с обратным порядком; отмена в
+  `pthread_cond_wait/timedwait` перезахватывает мьютекс.
+- `pthread_cond_t` получил clock и generation; wait/timedwait ждут смены
+  поколения шагом 1 мс, timedwait поддерживает REALTIME/MONOTONIC и
+  возвращает `ETIMEDOUT`.
+- Host: `tests/ports/pthread-cancel-host.c` + `scripts/check-c-sdk-pthread.sh`
+  (Linux; на Windows пропускается из-за SysV-переключателя), добавлен в CI.
+  Проверены отмена в цикле, отключённая отмена, cleanup push/pop,
+  timedwait по сигналу и по таймауту, condattr clock.
+- Гостевая C/C++-проба: те же сценарии с реальным таймером, код 180.
+- ✅ Host (Docker gcc:13, Linux): обычный и ASan/UBSan прогон — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: настоящая асинхронная отмена, `pthread_kill`, прерывание
+  блокирующих вводов/выводов, `pthread_cond_wait` без 1-мс опроса,
+  атрибуты планирования.
+
+## 2026-12-14 — асинхронные POSIX-сигналы
+
+- `sdk/c/signal.c`: `sigwait`/`sigwaitinfo` (забирают pending без
+  обработчика), `sigsuspend` (временная маска, доставка, `EINTR`),
+  `pthread_kill` (self — сразу, другой поток — pending),
+  `alarm`/SIGALRM с проверкой дедлайна в точках ожидания,
+  `orb_signal_poll` для доставки pending из pthread cond/testcancel.
+- `signal.h`: `siginfo_t`, `SI_*`, прототипы; `errno.h`: `EINTR`.
+- Host: `tests/ports/signal-host.c` дополнен sigwait/sigwaitinfo/
+  sigsuspend/pthread_kill/alarm; `check-c-sdk-setjmp.sh` получил mock
+  millis и sleep. Guest probe: sigwait worker + pthread_kill, SIGALRM +
+  sigsuspend, код 181.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `check-c-sdk-pthread.sh` (Linux Docker) — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`; SIGALRM-блок добавляет ~1 с.
+- 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
+  блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
+  и продолжение процесса.
+
+## 2026-12-14 — полный resolver в getaddrinfo
+
+- `orbita-net::dns`: A/AAAA/PTR-запросы, разбор сжатых имён,
+  `parse_records` (A/AAAA как `[family,len,addr]`, PTR как `[0,len,name]`),
+  `reverse_name` для `in-addr.arpa`; unit-тесты.
+- `NetworkStack::dns_send_type`/`dns_take_records`.
+- ABI `SOCKET_RESOLVE_HOST` (133, A+AAAA) и `SOCKET_RESOLVE_PTR` (134);
+  общий helper `dns_query_records` использует `/etc/resolv.conf` и
+  gateway, ошибки signed.
+- SDK `netdb.c`: AAAA и несколько адресов, фильтрация `AF_*`,
+  `AI_V4MAPPED`, сервисы из `/etc/services` (имена/алиасы, tcp/udp),
+  reverse-имена в `getnameinfo`, `NI_NAMEREQD`; чтение `/etc/services`
+  через растущий буфер `orb_fs_read_into`.
+- DNS-фикстура отвечает A (10.0.2.2), AAAA (2001:db8::2) и PTR
+  (`2.2.0.10.in-addr.arpa` → `orbita.test`), NXDOMAIN для остальных.
+- Host: `netdb-host.c` с моками A/AAAA/PTR и `/etc/services` — AAAA,
+  несколько A, сервис по имени, PTR-имя, numeric flags, errors.
+- Гость C/C++ (код 182): AAAA через `AF_INET6`, оба семейства при
+  `AF_UNSPEC`, сервис `orbita` (47321/udp), PTR + `/etc/services` в
+  `getnameinfo`.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `cargo test -p orbita-net`
+  — 106; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: IPv6 PTR, `search`/`ndots`, RFC 6724 ordering, EDNS/TCP
+  fallback, кэш; Rust std `lookup_host` по-прежнему использует старый
+  A-only `SOCKET_RESOLVE`.
+
+## 2026-12-14 — pipe и wait/waitpid
+
+- Ядро: таблица из 8 каналов по 4096 байт, ABI `PIPE_CREATE/READ/WRITE/
+  CLOSE/STATUS` (135–139) с partial write, EOF и readiness-битами;
+  очистка каналов владельца при завершении процесса.
+- `PROCESS_WAIT` (140) и таблица детей: `spawn` записывает pid/parent/status,
+  повторный wait даёт `ECHILD`; записи и каналы чистятся при выходе.
+- SDK `pipe.c`: `pipe`/`pipe2`, блокирующие read/write с шагом 1 мс,
+  `O_NONBLOCK` `EAGAIN`, `EPIPE`, `close`, poll/select-интеграция
+  (0x30000000, чтобы не пересечься с UDP socket tokens).
+- SDK `wait.c` + `<sys/wait.h>`: `waitpid`/`wait`, `WNOHANG`, статус
+  `exit<<8`, `WIFEXITED`/`WEXITSTATUS`/`WIFSIGNALED`.
+- Фикстура `wait-child` (`auto=0`) устанавливается, но не автозапускается;
+  ring3 autorun теперь тоже уважает `auto=0`. Packer/manifest получили
+  ключ `auto=0|1`.
+- Host: `tests/ports/pipe-host.c` (mock ring, partial writes, BUSY-retry,
+  EOF, nonblock, poll bits) и `wait-host.c` (статусы, WNOHANG, ECHILD);
+  cases в `check-c-adapters.py` (21 группа), `check-c-sdk-open.sh`
+  получил pipe-stub.
+- Гость C/C++ (коды 183/184): same-thread pipe, poll, EOF, cross-thread
+  blocking read; `spawn_ex("/apps/wait-child.orbpkg")` + `waitpid`/`wait`,
+  статус 42.
+- ✅ Host: adapters 21/21, workspace tests 0 failed, cxx 0.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`, `wait-child` не автозапускается.
+- 🔄 Остаётся: fork/exec-модель с одновременными процессами (wait сейчас
+  для синхронных детей), SIGPIPE при записи в закрытый канал, `O_CLOEXEC`
+  без exec-таблицы, именованные каналы/FIFO.
+
+## 2026-12-14 — process-model enabler: frames, PML4 clone, slots
+
+- `orbita-mm`: `PersistentFrameAllocator` (post-boot, starts at the
+  bootstrap cursor, zeroed frames, intrusive free list) + global
+  init/alloc/free/stats API. `BootstrapFrameAllocator::cursor()` hands over
+  the exact allocation position, so boot frames are never reused.
+- `paging::clone_user_address_space`: builds a fresh PML4/PDPT/PD, replaces
+  the app-region huge leaves with private 4 KiB tables, copies app bytes
+  through the `AppMemory` trait and returns the new PML4. Host tests verify
+  private frames, copied bytes, independence, non-app entries and layout
+  rejection.
+- `orbita-process::process_model`: `SavedUserContext` (all GPRs, rip/rsp/
+  rflags), `ProcessSlot` (pid, parent, pml4, kernel-stack top, context,
+  state) and `ProcessTable` with spawn/clone_from/save_context/exit/reap/
+  next_ready; host tests for capacity, context cloning, round-robin and
+  slot reuse.
+- Kernel boot now initializes the persistent frame allocator at the
+  bootstrap cursor and creates an empty 16-slot process table; the
+  synchronous exec path is unchanged.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; `cargo test -p orbita-process`
+  — 24 ok; `cargo test --workspace` — 0 failed; kernel build — 0 ошибок.
+- ✅ Гость QEMU TCG: новый лог
+  `frame allocator ready (region=2 next=0x27000 free_list=0 allocated=0
+  process_slots=16)`, ring0/ring3 `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Следующее: adapter `PersistentFrameMemory`, реальный clone текущего
+  USER_PML4 при spawn, кооперативное переключение на блокирующих
+  syscall, межпроцессные каналы/wait; затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2a: real USER PML4 clone in the live kernel
+
+- `CloneFrames` adapter over `orbita_mm::allocate_persistent_frame` and
+  identity-mapped `FrameMemory`; `IdentityAppMemory` copies the APP region.
+- ABI `PROCESS_CLONE_SELFTEST` (141): switches to the kernel CR3 when called
+  from ring 3, clones the current `USER_PML4` plus all 2048 app pages into
+  private frames, walks the new tables, compares every page byte-for-byte,
+  frees all 2055 allocated frames, and restores the user CR3.
+- Fixed a real kernel bug found by the probe: the generic cloner copied three
+  whole 4 KiB page tables into locals, overflowing the 16 KiB syscall stack.
+  Tables are now copied entry-by-entry and app bytes go straight into the
+  destination frame.
+- SDK `orb_process_clone_selftest`; guest probe code 185.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; workspace tests 0 failed;
+  adapters 21/21; C++ 0.
+- ✅ Гость C/C++ QEMU TCG: ring0 и ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, клонирование 2048 страниц
+  проходит в обоих режимах, `boots=1`.
+- 🔄 Остаётся: собственно кооперативное переключение процессов
+  (сохранение контекста и выбор следующего слота на блокирующих
+  pipe/wait), межпроцессные каналы/wait с одновременными адресными
+  пространствами, затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2b model: fork/block/wake transitions
+
+- `orbita-process::process_model`: `SavedUserContext::restart_syscall`
+  (перемотка на 2 байта к `syscall` с тем же op/request), `fork_child`
+  (rax=0), `SlotState::Blocked`, `ProcessTable::fork_from_running`
+  (родитель получает pid, ребёнок — Ready с копией контекста и новым
+  PML4), `block` (Running→Blocked + выбор следующего ready), `wake`.
+- Host-тесты: fork-контексты и возвраты, блокировка родителя → ребёнок,
+  exit/reap/возврат родителя с перемотанным rip, инварианты block/wake.
+- Дизайн подключения к syscall-шлюзу зафиксирован в
+  `docs/process-scheduler.md` (полный user-кадр + `fxsave64`,
+  `resume_frame` через `iretq`, PROCESS_FORK, блокировки pipe/wait,
+  EXIT и per-slot Startup).
+- ✅ Host: `cargo test -p orbita-process` — 27 ok; workspace tests 0 failed.
+- 🔄 Не подключено к ядру: переписывание syscall-шлюза под полный кадр
+  (сейчас сохраняются только rcx/r11/rsp и XMM0–5), `PROCESS_FORK`,
+  переключение CR3 на блокировках, гостевой probe parent+child.
+
+## 2026-12-14 — stage 2b: cooperative fork/wait/pipe across address spaces
+
+- Syscall gate (`orbita-arch-x86_64/src/syscall.rs`): captures a complete
+  `ResumeFrame` (all GPRs, rip/rsp/rflags, CR3, `fxsave64` at offset 160) at
+  every entry; the epilogue resumes a queued frame with `mov cr3` +
+  `fxrstor64` + `iretq` when the scheduler requests a switch. Shared kernel
+  stack stays valid because switching happens only after the dispatcher
+  returns.
+- `orbita-process::process_model`: `ProcessSlot::fpu`, `spawn_at` (root keeps
+  its startup pid), `fork_with_context`, `save_frame`, `has_live_child`.
+- New `orbita-kernel/src/scheduler.rs`: per-slot contexts, `begin_root`/
+  `end_root`, `PROCESS_FORK` (142) cloning the live USER PML4 into persistent
+  frames, cooperative blocking in `PIPE_READ`/`PIPE_WRITE` (`-BUSY`) and
+  `PROCESS_WAIT` (live child), non-root `EXIT` recording status/waking the
+  parent/switching, `reap` freeing cloned frames, per-slot `Startup` swap,
+  scheduler suspension inside synchronous `spawn_ex`.
+- SDK: `orb_process_fork` and POSIX `fork()` (`sdk/c/fork.c`).
+- Guest fixture `fork-probe` (`auto=1`, mixed smoke): two children, pipe
+  exchange (`fork-child`), `waitpid` statuses 7 and 9.
+- ✅ Host: `orbita-process` 30 ok; `orbita-arch-x86_64` 13 ok; workspace tests
+  0 failed; adapters 21/21; C++ 0.
+- ✅ Гость QEMU TCG (`target/mixed-fork3/serial.log`): `c-hello exit=23`,
+  `cpp-hello exit=27`, два `[app] child exit code=... (cooperative switch)`,
+  `[app] fork-probe: first=18 status=7 second=19 status=9 data=fork-child`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`.
+- 🔄 Ограничения: нет вытеснения по таймеру, `fork` копирует 8 MiB APP
+  (2055 кадров, без COW), синхронный `spawn_ex` остаётся эмуляцией,
+  нет групп процессов/сирот/сигналов при выходе.

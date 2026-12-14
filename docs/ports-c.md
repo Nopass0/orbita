@@ -131,6 +131,73 @@ POSIX и C++ STL не реализованы.
 буферов, регистров или файлов. Например: `memset_explicit(buf, 0, sizeof buf)`.
 [ISO C23, §7.26.6.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=396).
 
+`<assert.h>` даёт стандартный `assert(expression)`: успешная проверка
+ничего не делает, неуспешная печатает `Assertion failed: expression
+(file:line)` в stderr через `orb_stderr_write` и вызывает `abort`.
+С `NDEBUG` выражение не вычисляется. Каждое включение `<assert.h>` или
+`<cassert>` заново учитывает текущее определение `NDEBUG`. C++-заголовок
+также можно включить первым, без предварительных C-заголовков. Сообщение формируется без stdio и усекается до 255
+байт; это не интерактивная отладка и не замена полноценному assert из
+хост-библиотеки.
+
+`getopt`/`getopt_long` реализованы в C SDK без зависимости от stdio:
+`optarg`, `optind`, `opterr`, `optopt`, группировка коротких опций,
+обязательный и присоединённый (`x::`) необязательный аргумент, `--` и
+окончание сканирования на первом не-опции. `getopt_long` принимает
+`--name`, `--name=value` и однозначные префиксы, заполняет
+`long_option_index` и `flag`/`val`. Перестановка аргументов GNU,
+`getopt_long_only`, сокращённые неоднозначные имена и сообщения с
+локализацией не реализованы; ошибки пишутся в stderr через
+`orb_stderr_write`. `optind` сбрасывается вызывающим кодом в 1.
+
+`fnmatch` поддерживает `*`, `?`, скобочные выражения с диапазонами,
+`!`/`^`, POSIX-классы `[:alpha:]` и другие, экранирование, а также
+флаги `FNM_PATHNAME`, `FNM_NOESCAPE`, `FNM_PERIOD`, `FNM_LEADING_DIR` и
+`FNM_CASEFOLD`. Коллационные символы `[.x.]` и классы эквивалентности
+`[=x=]` трактуются как литералы; Unicode-классы и локаль не
+поддерживаются. Возвращает 0 или `FNM_NOMATCH`; NULL-аргументы дают
+`FNM_NOMATCH`.
+
+`gettimeofday` использует RTC через `clock_gettime(CLOCK_REALTIME)`;
+второй аргумент (часовой пояс) игнорируется, `tv_usec` равен нулю из-за
+секундного разрешения. `sysconf` сообщает значения этого ABI: страница
+4096, 16 открытых потоков/дескрипторов, тик 1000 мс⁻¹, 32768 байт
+аргументов, онлайн-CPU из `PROCESS_CPU_COUNT`, POSIX-версию 200809L;
+неизвестное имя — `-1`/`EINVAL`, физические страницы — `-1`.
+`pathconf`/`fpathconf` возвращают фиксированные пределы (имя 255, путь
+4096, pipe 4096, chown-restricted 1), `getpagesize` — 4096. Это
+константы SDK, а не параметры конкретной файловой системы.
+
+`realpath` нормализует `.`/`..` и повторные слэши, раскрывает символьные
+ссылки через `orb_std_readlink` (бюджет 40 ссылок), проверяет каждый
+компонент через `orb_std_stat` и возвращает абсолютный путь. Отдельный
+проверяемый случай — завершающий слэш: он требует каталог (`ENOTDIR`).
+Отсутствующий компонент или висячая ссылка дают `ENOENT`, переполнение
+пути — `ENAMETOOLONG`, цикл — `ELOOP`. Буфер можно передать свой (не
+менее 4096 байт) или получить выделенный `malloc` при `NULL`. Ссылки
+раскрываются, но права доступа к промежуточным каталогам проверяет
+каждый ABI-вызов `readlink`/`stat`.
+
+`strptime` — обратная к `strftime` в той же фиксированной C-локали.
+Поддержаны `%% %a %A %b %B %c %C %d %D %e %F %h %H %I %j %m %M %n %p %r
+%R %S %t %T %u %U %W %w %x %X %y %Y %z %Z`; имена месяцев и дней
+сопоставляются без учёта регистра и допускают трёхбуквенные сокращения.
+`%y` следует POSIX (00–68 → 2000-е, 69–99 → 1900-е). `%z`
+проверяется и отбрасывается, `%Z` съедает буквенное имя зоны. Если заданы
+год, месяц и день, `tm_yday`/`tm_wday` пересчитываются; `%U`/`%W`
+проверяются, но дату не восстанавливают. Поля, не названные форматом,
+остаются из входной структуры; при несовпадении возвращается NULL.
+
+`glob` раскрывает шаблон по компонентам пути: `*`, `?` и скобочные
+выражения не пересекают `/`, каталоги читаются через `orb_std_list`.
+Поддержаны `GLOB_ERR`, `GLOB_MARK`, `GLOB_NOSORT`, `GLOB_DOOFFS`,
+`GLOB_NOCHECK`, `GLOB_NOESCAPE`, `GLOB_PERIOD` и `GLOB_APPEND`;
+результаты сортируются вставками и освобождаются `globfree`. Ведущая
+точка скрыта, если шаблон компонента не начинается с `.` и не задан
+`GLOB_PERIOD`. `GLOB_TILDE`, `errfunc` и `GLOB_ONLYDIR` не реализованы;
+ошибки чтения каталога считаются отсутствием совпадений. Возвращает 0,
+`GLOB_NOSPACE` или `GLOB_NOMATCH`.
+
 `memccpy(dst, src, value, count)` работает с двоичными данными, а не
 с C-строкой: копирует до `count` байт, включая первый байт, совпавший
 с `(unsigned char)value`. Возвращает указатель сразу за совпадением
@@ -435,8 +502,15 @@ freestanding `<stdint.h>` компилятора. Разбор использу�
 предусловия представимости; это не проверки деления на ноль.
 
 См. [WG14 N1570 §7.8.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
-Это не полный заголовок: форматные макросы PRI/SCN пока отсутствуют.
-ABI ядра и двоичная совместимость не меняются.
+Форматные макросы `PRI*`/`SCN*` для 8/16/32/64, LEAST, FAST, MAX и PTR
+раскрываются в строковые литералы с модификатором, соответствующим
+реальному типу компилятора: 8-битные значения идут через продвижение до
+`int` (`hh` только для `scanf`), 16-битные — `h`, 32/64-битные и
+`intmax_t`/`uintptr_t` выбирают между ``""``, `l` и `ll` по размерам
+`int`, `long` и указателя. Поэтому LP64-гость получает `l` для
+`int64_t`, а LLP64-хостовая проверка — `ll`. `int_fast8_t` считается
+`signed char`, `int_fast16_t` — `short`; иначе FAST-макросы потребуют
+правки. ABI ядра и двоичная совместимость не меняются.
 
 ### Разбор широких строк в целые
 
@@ -642,7 +716,11 @@ Orbita оставляет буфер неизменным. Области не �
 не выделяют память и не изменяют `errno`.
 
 Это фиксированная C-локаль, не Unicode-классификация или декодирование
-UTF-8. Выбор других локалей и обёртка C++ `<cwctype>` не реализованы.
+UTF-8. Выбор других локалей не реализован. C++-обёртки `<cwctype>`,
+`<cctype>`, `<cstring>`, `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cwchar>`,
+`<cinttypes>`, `<cstdarg>`, `<cerrno>`, `<climits>` и `<cfloat>` дают
+те же функции и типы в пространстве `std` через using-объявления.
+`std::cmath` с перегрузками `float`/`long double` пока отсутствует.
 [WG14, раздел 7.30](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=342).
 
 #### Запрос действующей локали и правила записи чисел
@@ -933,12 +1011,33 @@ SysV: сохраняются callee-saved регистры, указатель �
 обработчики `atexit` и очистка ресурсов не выполняются; изменённые после
 `setjmp` не-volatile локальные переменные не сохраняются.
 
-`<signal.h>` предоставляет `sig_atomic_t`, шесть номеров сигналов,
-`SIG_DFL`/`SIG_IGN`/`SIG_ERR`, `signal` и `raise`. Таблица обработчиков
-ограничена восемью слотами; `raise` вызывает обработчик синхронно в том же
-потоке. `SIG_IGN` ничего не делает, действие по умолчанию завершает процесс
-через `abort()`. Асинхронной доставки, масок и `sigaction` нет. Это не
-POSIX-семантика сигналов.
+`<signal.h>` предоставляет `sig_atomic_t`, `sigset_t`, номера сигналов,
+`sigemptyset`/`sigfillset`/`sigaddset`/`sigdelset`/`sigismember`,
+`sigaction`, `sigprocmask`, `sigpending`, `signal`, `raise` и `kill`.
+`sigaction` хранит обработчик, `sa_mask` и флаги; `SA_NODEFER` отключает
+автоблокировку сигнала на время обработчика, `SA_RESETHAND` сбрасывает
+действие в `SIG_DFL`, `SA_RESTART`/`SA_NOCLD*` принимаются без эффекта.
+`sigprocmask` поддерживает `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`:
+заблокированный сигнал становится pending и доставляется при разблокировке;
+биты `SIGKILL`/`SIGSTOP` игнорируются. `kill` ограничен `pid == 0` и
+собственным `getpid()`, остальные pid дают `ESRCH`. Обработчик вызывается
+синхронно в контексте `raise`/`kill`, а не асинхронно; действие по
+умолчанию завершает процесс через `abort()` (134), кроме `SIGCHLD` и
+`SIGWINCH`, которые игнорируются. `SIGKILL`/`SIGSTOP` нельзя перехватить:
+`sigaction`/`signal` возвращают ошибку, `kill` с ними — `EINVAL`.
+
+Асинхронные API: `sigsuspend` временно ставит маску, ждёт доставки
+сигнала, запускает обработчик и возвращает `-1`/`EINTR`;
+`sigwait`/`sigwaitinfo` забирают сигнал из pending без вызова
+обработчика; `pthread_kill` для текущего потока доставляет сразу, для
+другого — оставляет pending; `alarm(seconds)` взводит SIGALRM и
+возвращает остаток прошлого таймера. Доставка всё равно кооперативная:
+обработчик выполняется только в точках ожидания сигнала
+(`sigsuspend`/`sigwait`), `pthread_testcancel`, `pthread_cond_wait/
+timedwait` и при разблокировке маски. Настоящего асинхронного
+прерывания произвольного кода, прерывания блокирующих `read`/`write`,
+`sigwait`-очередей на поток и остановки процесса нет; `siginfo_t`
+содержит только signo/code и нулевого отправителя.
 
 
 ### Ядро `<math.h>`
@@ -1370,7 +1469,10 @@ link-local/on-link адрес разрешаются через NDP (NS/NA, со
 on-link, если префикс совпал). Loopback `::1` работает без NDP.
 IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
-`SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`.
+`SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
+а также `IPPROTO_IPV6` с `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP`
+(`struct ipv6_mreq`). Join отправляет MLD report, leave — MLD done;
+локальная доставка multicast учитывает членство и loop-флаг.
 `inet_pton`/`inet_ntop` работают для `AF_INET` и `AF_INET6`
 (включая `::`-сжатие и `ENOSPC` при коротком буфере; IPv4-mapped
 форма `::ffff:a.b.c.d` пока не разбирается).
@@ -1432,9 +1534,14 @@ python scripts/qemu-std-whpx.py --mixed
 (`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
 изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
 `AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`.
-`getuid`/`geteuid`/`getgid`/`getegid` возвращают effective identity;
-root может временно сменить её через `seteuid`/`setegid`, saved id
-позволяет вернуться. VFS проверяет r/w/x-биты вдоль пути: чтение,
+`getuid`/`getgid` возвращают real id, `geteuid`/`getegid` —
+effective; `getresuid`/`getresgid` и `setresuid`/`setresgid` работают
+с real/effective/saved набором. Root может менять любой id; непривилегированный
+процесс — только на real/effective/saved, иначе `EPERM`. `setuid`/`setgid`
+для root меняют все три, для остальных — effective при совпадении с
+real/saved. При запуске `.orbexec` биты `setuid`/`setgid` (04000/02000)
+меняют effective и saved id на владельца файла, real id сохраняется;
+manifest может задать владельца через `setuid=`/`setgid=`. VFS проверяет r/w/x-биты вдоль пути: чтение,
 запись, execute, создание/удаление/переименование в родительском
 каталоге, listing требует `r+x`, `chmod` — owner или root, `chown` —
 root. Нарушение даёт `EACCES`. Проверка выполняется при открытии или
@@ -1452,15 +1559,23 @@ other. `ACL_TYPE_DEFAULT` хранится у каталога и наследу
 файлами/каталогами (access-ACL с маскировкой по mode; подкаталог также
 получает default ACL). `acl_set_file` требует owner/root; ACL_GET/SET
 идут через ABI-операции 112/113, default-варианты — 115/116.
-`<sys/capability.h>` и `cap.c` дают минимальный libcap-подобный API:
+`<sys/capability.h>` и `cap.c` дают libcap-подобный API:
 `cap_get_file`/`cap_set_file`, `cap_get_proc`/`cap_set_proc`,
-`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`. Битмаск
-хранится в inode; чтение разрешено owner/root, запись — только root.
-ABI-операции `CAP_GET`/`CAP_SET` (117/118) и `CAP_GET_PROC`/
-`CAP_SET_PROC` (119/120). При autorun capabilities исполняемого файла
-копируются в процесс; `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки,
-`CAP_FOWNER` — проверку владельца. Флаги effective/permitted пока
-делят один битмаск.
+`cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free` с отдельными
+наборами permitted, effective и inheritable. Inode хранит permitted,
+inheritable и один file-effective бит; чтение разрешено owner/root,
+запись — root или effective `CAP_SETFCAP`. ABI: `CAP_GET`/`CAP_SET`
+(117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
+24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
+`CAP_SET_PROC` (119/120, 8-байтовый effective) и
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
+Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
+`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
+set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
+permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
+владельца. File-effective представлен как маска permitted в
+`cap_get_file`, что совпадает с поведением libcap.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
@@ -1516,3 +1631,128 @@ Host-проверки адаптеров запускаются через `pyth
 Не заявлены POSIX `unlink`/`rmdir`, атомарность записи на физический
 носитель или поддержка Linux ABI.
 
+
+### POSIX-потоки `<pthread.h>`
+`pthread_t` — это дескриптор C11-потока (`thrd_t`). `pthread_create`/
+`join`/`detach`/`exit`/`self`/`equal` используют рантайм `threads.c`;
+возвращаемое `void *` хранится в реестре из 32 контекстов, потому что
+`thrd_join` отдаёт только `int`. Отсоединённые потоки оставляют контекст
+выделенным (небольшая постоянная утечка).
+
+`pthread_mutex_t` оборачивает `mtx_t`, статический
+`PTHREAD_MUTEX_INITIALIZER` — нулевой обычный мьютекс; `pthread_mutexattr`
+хранит тип (обычный/рекурсивный; error-check сводится к обычному).
+`pthread_attr` — detach state и размер стека (минимум 32 КиБ),
+`pthread_once` — трёхфазный флаг с мьютексом, `pthread_key_*` —
+обёртка `tss_*`.
+
+Условия реализованы через счётчик поколений: `pthread_cond_wait`,
+`pthread_cond_timedwait` и `signal`/`broadcast` не блокируются в
+`cnd_wait`, а ждут изменения generation с шагом 1 мс. Поэтому
+`pthread_cond_timedwait` поддерживает `CLOCK_REALTIME` и `CLOCK_MONOTONIC`
+(по `pthread_condattr_setclock`) и возвращает `ETIMEDOUT`; ожидание
+проверяет отмену и переполнение `tv_nsec`.
+
+Отмена: `pthread_cancel`, `pthread_setcancelstate`,
+`pthread_setcanceltype`, `pthread_testcancel`,
+`pthread_cleanup_push/pop`. Действует отложенная отмена — cleanup-
+обработчики выполняются в обратном порядке, затем поток завершается с
+`PTHREAD_CANCELED`; точками отмены служат `pthread_join`,
+`pthread_cond_wait/timedwait` и `pthread_testcancel`. Тип
+`PTHREAD_CANCEL_ASYNCHRONOUS` принимается, но фактически проверяется
+только в этих точках, а не прерывает произвольную инструкцию. При
+отмене внутри условного ожидания мьютекс сначала перезахватывается.
+`pthread_kill`, атрибуты планирования, `fork` и асинхронные сигналы в
+потоках не реализованы. Ошибки возвращаются как номер `errno`
+(`EINVAL`/`EAGAIN`/`EBUSY`/`ESRCH`).
+
+### std::random_device в C++
+
+`random_device` проверяет CPUID-бит RDRAND и при наличии аппаратного
+генератора возвращает его значения с `entropy() == 32`; иначе остаётся
+детерминированный xorshift, засеянный `orb_std_millis`, и `entropy()`
+возвращает 0. Это не CSPRNG и не замена `/dev/urandom`: при отсутствии
+RDRAND значения предсказуемы. Проверка в госте принимает оба режима
+(`0` или `32`) и требует, чтобы последовательные вызовы менялись.
+
+### `<langinfo.h>`
+
+`nl_langinfo` возвращает константы фиксированной C-локали:
+`CODESET = "ANSI_X3.4-1968"`, форматы `D_T_FMT`/`D_FMT`/`T_FMT`/
+`T_FMT_AMPM`, `AM_STR`/`PM_STR`, полные и сокращённые имена дней и
+месяцев, `RADIXCHAR = "."`, пустые `THOUSEP`/`CRNCYSTR`/`ERA*`,
+`YESEXPR`/`NOEXPR`/`YESSTR`/`NOSTR`. Неизвестный элемент даёт пустую
+строку. Это не база локалей: `setlocale` по-прежнему принимает только
+`C` или пустую строку, а `CODESET` описывает ASCII-байты, хотя
+`printf` и C++-строки передают UTF-8 без изменений.
+
+### `<netdb.h>`: getaddrinfo и getnameinfo
+
+`getaddrinfo` принимает числовой IPv4/IPv6, DNS-имя или `NULL` и строит
+список `sockaddr` в куче, освобождаемый `freeaddrinfo`. Имя разрешается
+через ABI `SOCKET_RESOLVE_HOST`, который спрашивает A и AAAA у
+настроенного resolver и возвращает все записи; при недоступности
+операции есть fallback на старый `orb_socket_resolve` (A). Поддержаны
+`AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
+`AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
+`AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` отдаёт
+записи обоих семейств, `ai_socktype == 0` — stream и datagram для каждого
+адреса.
+
+Сервис может быть числом или именем из `/etc/services`
+(`name port/proto [aliases]`, tcp/udp/tcp6/udp6); неизвестное имя —
+`EAI_SERVICE`. IPv4-имя при `AF_INET6` без `AI_V4MAPPED` — `EAI_NONAME`.
+
+`getnameinfo` при отсутствии `NI_NUMERICHOST` делает PTR-запрос
+(`SOCKET_RESOLVE_PTR`, `a.b.c.d.in-addr.arpa`) и подставляет имя;
+`NI_NAMEREQD` превращает неудачу в `EAI_NONAME`, иначе печатается число.
+Для IPv6 обратный DNS не реализован. Сервис при отсутствии
+`NI_NUMERICSERV` ищется в `/etc/services`, иначе печатается число.
+Маленький буфер даёт `EAI_OVERFLOW`, неизвестное семейство —
+`EAI_FAMILY`. `gai_strerror` возвращает статический текст.
+
+`inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
+`socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
+преобразования адресов. Ограничения: нет DNSSEC/EDNS/TCP-fallback,
+кэша, поиска по `search`/`ndots`, сортировки RFC 6724 и IPv6 PTR.
+
+В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
+`orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
+который отвечает только на этот DNS-запрос; маршрутизации наружу,
+хостового DNS и перенаправления портов нет. Обе проверки обязательны
+как для C/C++-образа, так и для смешанного образа с Rust.
+
+### `<cmath>` в C++
+
+Обёртка над `<math.h>` даёт перегрузки `float` и `long double` для
+`fabs`, округления, корня, `exp`/`log`, тригонометрии и гиперболических
+функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
+`fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
+`ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
+Где у C SDK нет long-double варианта (`acosh`, `asinh`, `atanh`, `expm1`,
+`log1p`, `cbrt`, `hypot`, `fmin`, `fmax`), перегрузка считает в `double`
+и расширяет результат — точность ограничена `double`.
+
+Макросы `isfinite`/`isinf`/`isnan`/`signbit`/`fpclassify` и сравнения
+`isgreater`/`isless`/… заменены перегруженными функциями, поэтому
+работают и `isfinite(x)`, и `std::isfinite(x)`; смешанные типы
+сравниваются после приведения к `long double`. `nan`/`nanf`/`nanl`
+остаются отдельными именами, как в стандарте.
+
+### `<unistd.h>`: pipe и `<sys/wait.h>`: wait/waitpid
+
+`pipe`/`pipe2` создают канал в ядре: `fds[0]` читает, `fds[1]` пишет,
+дескрипторы лежат в диапазоне `ORB_PIPE_FD_BASE` (0x30000000) и
+обслуживаются `read`/`write`/`close`/`poll`/`select`. Буфер 4096 байт;
+чтение и запись блокируются опросом с шагом 1 мс, пока другая сторона не
+продвинется. `O_NONBLOCK` возвращает `EAGAIN`, `O_CLOEXEC` принимается и
+игнорируется. Закрытие писателя даёт EOF читателю, запись после закрытия
+читателя — `EPIPE` (сигнал SIGPIPE пока не поднимается). `poll`/`select`
+сообщают `POLLIN/POLLOUT/POLLHUP`.
+
+`waitpid`/`wait` забирают статус уже завершившегося ребёнка из таблицы
+ядра. Дети исполняются синхронно внутри `orb_process_spawn_ex`, поэтому к
+моменту возврата статус готов; `WNOHANG` возвращает 0, отсутствие
+ребёнка — `ECHILD`, статус кодируется как `exit << 8` и разбирается
+`WIFEXITED`/`WEXITSTATUS`. Живых одновременных процессов, `fork` и
+остановок нет, поэтому блокирующего ожидания по сути не требуется.

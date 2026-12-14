@@ -497,6 +497,61 @@ pub mod nr {
     pub const NET_IPV6_GLOBAL: u64 = 121;
     /// Send one IPv6 router solicitation; returns 1 when queued.
     pub const NET_IPV6_ROUTER_SOLICIT: u64 = 122;
+    /// Write six u32 credentials: euid, egid, ruid, rgid, suid, sgid.
+    pub const PROCESS_CREDENTIALS: u64 = 123;
+    /// Set real/effective/saved uid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESUID: u64 = 124;
+    /// Set real/effective/saved gid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESGID: u64 = 125;
+    /// Number of online CPUs, including the boot processor.
+    pub const PROCESS_CPU_COUNT: u64 = 126;
+    /// Join an IPv6 multicast group: `a1` = UDP6 id, `a2` = 16-byte group.
+    pub const SOCKET6_JOIN_MULTICAST: u64 = 127;
+    /// Leave an IPv6 multicast group (same arguments as join).
+    pub const SOCKET6_LEAVE_MULTICAST: u64 = 128;
+    /// Read file capability sets: `a1`/`a2` = path, `a3` = 24-byte output
+    /// `{permitted, effective, inheritable}`. Root or owner with CAP_SETFCAP.
+    pub const CAP_GET_SETS: u64 = 129;
+    /// Replace file capability sets (same layout as [`CAP_GET_SETS`]).
+    pub const CAP_SET_SETS: u64 = 130;
+    /// Read `{permitted, effective, inheritable}` into a 24-byte buffer.
+    pub const CAP_GET_PROC_SETS: u64 = 131;
+    /// Replace process capability sets; unprivileged callers cannot gain
+    /// permitted capabilities and must keep effective ⊆ permitted.
+    pub const CAP_SET_PROC_SETS: u64 = 132;
+    /// Resolve A and AAAA records: `a1`/`a2` = name, `a3` = output buffer,
+    /// `a4` = capacity. Records are `[family, length, address]` pairs; returns
+    /// the byte count or a negative status.
+    pub const SOCKET_RESOLVE_HOST: u64 = 133;
+    /// Reverse-resolve an IPv4 address (`a1` = host-order u32) into `a3`/`a4`
+    /// as a NUL-free name; returns the byte count.
+    pub const SOCKET_RESOLVE_PTR: u64 = 134;
+    /// Create a pipe; returns its id or a negative status.
+    pub const PIPE_CREATE: u64 = 135;
+    /// Read from a pipe: `a1` = id, `a2` = buffer, `a3` = capacity. Returns
+    /// bytes, 0 at EOF, or -BUSY when empty but the writer is open.
+    pub const PIPE_READ: u64 = 136;
+    /// Write to a pipe: `a1` = id, `a2` = data, `a3` = length. Returns the
+    /// partial byte count or -BUSY when full.
+    pub const PIPE_WRITE: u64 = 137;
+    /// Close one end: `a1` = id, `a2` = 0 reader or 1 writer.
+    pub const PIPE_CLOSE: u64 = 138;
+    /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
+    /// 8 reader closed. `a1` = id.
+    pub const PIPE_STATUS: u64 = 139;
+    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
+    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
+    /// status when no child matches.
+    pub const PROCESS_WAIT: u64 = 140;
+    /// Clone the caller's USER PML4 and app region into private persistent
+    /// frames, verify byte equality, release the frames, and return 1 on
+    /// success or 0 on failure. Stage-2 address-space enabler probe.
+    pub const PROCESS_CLONE_SELFTEST: u64 = 141;
+    /// Fork the calling process: clone its live USER PML4 and app pages into
+    /// persistent frames. Returns the child pid in the parent and 0 in the
+    /// child (which resumes at the same instruction in its own address
+    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    pub const PROCESS_FORK: u64 = 142;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

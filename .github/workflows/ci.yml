@@ -86,6 +86,8 @@ jobs:
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
       - name: Test C SDK cooperative threads
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Test pthread cancellation and timed waits
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-pthread.sh
       - name: Test POSIX-style descriptor adapters
         run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
       - name: Test process cwd and POSIX directory helpers

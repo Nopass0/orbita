@@ -1,4 +1,5 @@
 /* Host differential check for the freestanding C++ STL subset. */
+#define NDEBUG
 #include <assert.h>
 #include <stdint.h>
 

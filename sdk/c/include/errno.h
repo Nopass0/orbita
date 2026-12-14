@@ -8,8 +8,12 @@ extern "C" {
 /* Orbita C SDK error numbers, not a Linux or POSIX binary ABI. */
 #define EPERM 1
 #define ENOENT 2
+#define ESRCH 3
+#define EINTR 4
 #define EIO 5
 #define EBADF 9
+#define ECHILD 10
+#define EPIPE 32
 #define EACCES 13
 #define EAGAIN 11
 #define EWOULDBLOCK EAGAIN
@@ -37,6 +41,7 @@ extern "C" {
 #define EBUSY 16
 #define ENOTEMPTY 39
 #define ENAMETOOLONG 36
+#define ELOOP 40
 #define ESPIPE 29
 #define EDOM 33
 #define ERANGE 34

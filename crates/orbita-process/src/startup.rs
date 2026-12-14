@@ -60,6 +60,7 @@ impl ChildIo {
 }
 
 /// Immutable launch data for a single native address space.
+#[derive(Clone)]
 pub struct Startup {
     /// Nonzero native process identity, stable across child execution.
     pub pid: u32,
@@ -67,12 +68,20 @@ pub struct Startup {
     pub uid: u32,
     /// Effective group id (0 is root).
     pub gid: u32,
+    /// Real user id.
+    pub real_uid: u32,
+    /// Real group id.
+    pub real_gid: u32,
     /// Saved set-user-id, used to restore root after a temporary drop.
     pub saved_uid: u32,
     /// Saved set-group-id.
     pub saved_gid: u32,
-    /// Effective capability bitmask inherited at exec.
+    /// Permitted capability bitmask at exec.
     pub capabilities: u64,
+    /// Effective capability bitmask used for permission checks.
+    pub effective_capabilities: u64,
+    /// Inheritable capability bitmask preserved across exec.
+    pub inheritable_capabilities: u64,
     /// Initial absolute working directory independent of the environment.
     pub cwd: Vec<u8>,
     /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
@@ -123,9 +132,13 @@ impl Startup {
             pid,
             uid: 0,
             gid: 0,
+            real_uid: 0,
+            real_gid: 0,
             saved_uid: 0,
             saved_gid: 0,
             capabilities: 0,
+            effective_capabilities: 0,
+            inheritable_capabilities: 0,
             cwd: cwd.as_bytes().to_vec(),
             arguments,
             environment,
@@ -136,9 +149,35 @@ impl Startup {
     pub fn with_identity(mut self, uid: u32, gid: u32) -> Self {
         self.uid = uid;
         self.gid = gid;
+        self.real_uid = uid;
+        self.real_gid = gid;
         self.saved_uid = uid;
         self.saved_gid = gid;
         self
+    }
+
+    /// Apply set-user-ID/set-group-ID executable bits before launch.
+    /// Real ids stay unchanged; effective and saved ids take the file owner.
+    pub fn apply_setid(&mut self, owner_uid: u32, owner_gid: u32, mode: u32) {
+        if mode & 0o4000 != 0 {
+            self.uid = owner_uid;
+            self.saved_uid = owner_uid;
+        }
+        if mode & 0o2000 != 0 {
+            self.gid = owner_gid;
+            self.saved_gid = owner_gid;
+        }
+    }
+
+    /// Apply Linux-style exec-time file capability inheritance with an
+    /// all-ones bounding set:
+    ///   permitted = (old inheritable & file inheritable) | file permitted
+    ///   effective = if file effective bit { permitted } else { 0 }
+    /// The process inheritable set is preserved.
+    pub fn apply_file_capabilities(&mut self, permitted: u64, inheritable: u64,
+                                   effective: bool) {
+        self.capabilities = (self.inheritable_capabilities & inheritable) | permitted;
+        self.effective_capabilities = if effective { self.capabilities } else { 0 };
     }
 
     /// Decode PROCESS_SPAWN_EX. The fixed header holds little-endian argv/env
@@ -225,6 +264,40 @@ impl Startup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setid_bits_change_effective_and_saved_ids() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_setid(1000, 2000, 0o6755);
+        assert_eq!((start.real_uid, start.uid, start.saved_uid), (0, 1000, 1000));
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        start.apply_setid(3000, 4000, 0o4755);
+        assert_eq!((start.real_gid, start.gid, start.saved_gid), (0, 2000, 2000));
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        start.apply_setid(5000, 6000, 0o0755);
+        assert_eq!((start.uid, start.saved_uid), (3000, 3000));
+        assert_eq!((start.gid, start.saved_gid), (2000, 2000));
+    }
+    #[test]
+    fn file_capabilities_become_effective_only_with_the_file_bit() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_file_capabilities(1 << 1, 1 << 3, false);
+        assert_eq!(start.capabilities, 1 << 1);
+        assert_eq!(start.effective_capabilities, 0);
+        assert_eq!(start.inheritable_capabilities, 0);
+
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.inheritable_capabilities = (1 << 1) | (1 << 3);
+        start.apply_file_capabilities(1 << 5, 1 << 3, true);
+        assert_eq!(start.capabilities, (1 << 3) | (1 << 5));
+        assert_eq!(start.effective_capabilities, start.capabilities);
+        assert_eq!(start.inheritable_capabilities, (1 << 1) | (1 << 3));
+
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.apply_file_capabilities(0, 0, true);
+        assert_eq!(start.capabilities, 0);
+        assert_eq!(start.effective_capabilities, 0);
+    }
+
     #[test]
     fn launch_preserves_empty_args_and_values() {
         let s = Startup::new("app", ["", "a b"], [("X", ""), ("Y", "a=b")]).unwrap();
