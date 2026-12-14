@@ -37,10 +37,26 @@ def fixture(folder, name, language, standard, expects_modern):
         else ("__cplusplus", "201703L", "202100L", 'extern "C" int orb_app_main(void)')
     )
     comparison = f"{macro} < {newer}" if expects_modern else f"{macro} != {current}"
+    body = f"{function} {{ return 0; }}\n"
+    if expects_modern and language == "c":
+        body = (
+            "constexpr int fixture_answer = 42;\n"
+            "static_assert(fixture_answer == 42);\n"
+            f"{function} {{ return fixture_answer == 42 ? 0 : 1; }}\n"
+        )
+    elif expects_modern:
+        body = (
+            "constexpr int fixture_mode(int number) {\n"
+            "    if consteval { return number + 1; }\n"
+            "    else { return number - 1; }\n"
+            "}\n"
+            "static_assert(fixture_mode(41) == 42);\n"
+            f"{function} {{ volatile int input = 43; return fixture_mode(input) == 42 ? 0 : 1; }}\n"
+        )
     (folder / f"fixture source.{ext}").write_text(
         f"#if !defined({macro}) || {comparison}\n"
         f'#error "fixture detected the wrong ISO dialect"\n#endif\n'
-        f"{function} {{ return 0; }}\n",
+        + body,
         encoding="ascii",
     )
     path = folder / "fixture.orbport"
