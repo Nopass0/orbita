@@ -2034,3 +2034,21 @@ amespace std`n  поверх существующих C-заголовков SDK
   (сохранение контекста и выбор следующего слота на блокирующих
   pipe/wait), межпроцессные каналы/wait с одновременными адресными
   пространствами, затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2b model: fork/block/wake transitions
+
+- `orbita-process::process_model`: `SavedUserContext::restart_syscall`
+  (перемотка на 2 байта к `syscall` с тем же op/request), `fork_child`
+  (rax=0), `SlotState::Blocked`, `ProcessTable::fork_from_running`
+  (родитель получает pid, ребёнок — Ready с копией контекста и новым
+  PML4), `block` (Running→Blocked + выбор следующего ready), `wake`.
+- Host-тесты: fork-контексты и возвраты, блокировка родителя → ребёнок,
+  exit/reap/возврат родителя с перемотанным rip, инварианты block/wake.
+- Дизайн подключения к syscall-шлюзу зафиксирован в
+  `docs/process-scheduler.md` (полный user-кадр + `fxsave64`,
+  `resume_frame` через `iretq`, PROCESS_FORK, блокировки pipe/wait,
+  EXIT и per-slot Startup).
+- ✅ Host: `cargo test -p orbita-process` — 27 ok; workspace tests 0 failed.
+- 🔄 Не подключено к ядру: переписывание syscall-шлюза под полный кадр
+  (сейчас сохраняются только rcx/r11/rsp и XMM0–5), `PROCESS_FORK`,
+  переключение CR3 на блокировках, гостевой probe parent+child.
