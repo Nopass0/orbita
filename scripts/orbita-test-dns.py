@@ -1,45 +1,94 @@
-"""Loopback-only UDP fixture, not a DNS service: one name, fixed address, no forwarding."""
+"""Loopback-only UDP fixture for A/AAAA/PTR test queries, not a DNS service."""
 from pathlib import Path
 import socket
 from sys import argv
 
-QUESTION = bytes.fromhex("06 6f7262697461 04 74657374 00 0001 0001")
-QUERY = bytes.fromhex("0100 0001 0000 0000 0000") + QUESTION
-ANSWER = bytes.fromhex("c00c 0001 0001 00000000 0004 0a000202")
+A = (1, bytes.fromhex("0a000202"))
+AAAA = (28, bytes.fromhex("20010db8000000000000000000000002"))
+
+
+def encode_name(name):
+    out = bytearray()
+    for label in name.split("."):
+        if not label:
+            continue
+        data = label.encode("ascii")
+        out.append(len(data))
+        out.extend(data)
+    out.append(0)
+    return bytes(out)
+
+
+def answer_for(name, qtype):
+    name = name.lower().rstrip(".")
+    if name == "orbita.test":
+        if qtype == A[0]:
+            return A[1]
+        if qtype == AAAA[0]:
+            return AAAA[1]
+    if name == "2.2.0.10.in-addr.arpa" and qtype == 12:
+        return encode_name("orbita.test")
+    return None
+
+
+def parse_question(packet):
+    if len(packet) < 12:
+        return None
+    at = 12
+    labels = []
+    while at < len(packet):
+        length = packet[at]
+        at += 1
+        if length == 0:
+            break
+        if length > 63 or at + length > len(packet):
+            return None
+        labels.append(packet[at:at + length].decode("ascii", "replace"))
+        at += length
+    if at + 4 > len(packet):
+        return None
+    qtype = int.from_bytes(packet[at:at + 2], "big")
+    qclass = int.from_bytes(packet[at + 2:at + 4], "big")
+    if qclass != 1:
+        return None
+    return ".".join(labels), qtype, at + 4
 
 
 def reply(packet):
-    """Respect the query ID and only the exact A/IN question from this fixture."""
-    if len(packet) != len(QUERY) + 2 or packet[2:] != QUERY:
+    question = parse_question(packet)
+    if question is None:
         return None
-    return packet[:2] + bytes.fromhex("8180 0001 0001 0000 0000") + QUESTION + ANSWER
+    name, qtype, end = question
+    data = answer_for(name, qtype)
+    if data is None:
+        # NXDOMAIN/NODATA is more useful than silence for unknown names.
+        return packet[:2] + bytes.fromhex("8183 0001 0000 0000 0000") + packet[12:end]
+    header = packet[:2] + bytes.fromhex("8180 0001 0001 0000 0000")
+    answer = bytes.fromhex("c00c") + qtype.to_bytes(2, "big") + bytes.fromhex("0001 00000000") \
+        + len(data).to_bytes(2, "big") + data
+    return header + packet[12:end] + answer
 
 
 def serve(port, ready):
-    """Answer repeated identical queries on localhost; other input is ignored.
-
-    A single smoke run can resolve the same name more than once (explicit
-    server override, then `/etc/resolv.conf`), so the fixture keeps a small
-    reply budget instead of exiting after the first datagram.
-    """
+    """Answer repeated A/AAAA/PTR queries on localhost; ignore other traffic."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
         server.bind(("127.0.0.1", port))
-        server.settimeout(75)
+        server.settimeout(600)
         Path(ready).touch(exist_ok=False)
         answered = 0
-        for _ in range(32):
+        for _ in range(100000):
             try:
                 request, sender = server.recvfrom(512)
             except socket.timeout:
                 if answered:
                     return
                 raise
-            answer = reply(request)
-            if answer is None:
+            response = reply(request)
+            if response is None:
                 continue
-            server.sendto(answer, sender)
+            server.sendto(response, sender)
             answered += 1
-            if answered >= 8:
+            if answered >= 100000:
                 return
         if answered == 0:
             raise RuntimeError("no test query within the datagram budget")

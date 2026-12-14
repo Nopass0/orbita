@@ -1925,3 +1925,159 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
   блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
   и продолжение процесса.
+
+## 2026-12-14 — полный resolver в getaddrinfo
+
+- `orbita-net::dns`: A/AAAA/PTR-запросы, разбор сжатых имён,
+  `parse_records` (A/AAAA как `[family,len,addr]`, PTR как `[0,len,name]`),
+  `reverse_name` для `in-addr.arpa`; unit-тесты.
+- `NetworkStack::dns_send_type`/`dns_take_records`.
+- ABI `SOCKET_RESOLVE_HOST` (133, A+AAAA) и `SOCKET_RESOLVE_PTR` (134);
+  общий helper `dns_query_records` использует `/etc/resolv.conf` и
+  gateway, ошибки signed.
+- SDK `netdb.c`: AAAA и несколько адресов, фильтрация `AF_*`,
+  `AI_V4MAPPED`, сервисы из `/etc/services` (имена/алиасы, tcp/udp),
+  reverse-имена в `getnameinfo`, `NI_NAMEREQD`; чтение `/etc/services`
+  через растущий буфер `orb_fs_read_into`.
+- DNS-фикстура отвечает A (10.0.2.2), AAAA (2001:db8::2) и PTR
+  (`2.2.0.10.in-addr.arpa` → `orbita.test`), NXDOMAIN для остальных.
+- Host: `netdb-host.c` с моками A/AAAA/PTR и `/etc/services` — AAAA,
+  несколько A, сервис по имени, PTR-имя, numeric flags, errors.
+- Гость C/C++ (код 182): AAAA через `AF_INET6`, оба семейства при
+  `AF_UNSPEC`, сервис `orbita` (47321/udp), PTR + `/etc/services` в
+  `getnameinfo`.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `cargo test -p orbita-net`
+  — 106; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: IPv6 PTR, `search`/`ndots`, RFC 6724 ordering, EDNS/TCP
+  fallback, кэш; Rust std `lookup_host` по-прежнему использует старый
+  A-only `SOCKET_RESOLVE`.
+
+## 2026-12-14 — pipe и wait/waitpid
+
+- Ядро: таблица из 8 каналов по 4096 байт, ABI `PIPE_CREATE/READ/WRITE/
+  CLOSE/STATUS` (135–139) с partial write, EOF и readiness-битами;
+  очистка каналов владельца при завершении процесса.
+- `PROCESS_WAIT` (140) и таблица детей: `spawn` записывает pid/parent/status,
+  повторный wait даёт `ECHILD`; записи и каналы чистятся при выходе.
+- SDK `pipe.c`: `pipe`/`pipe2`, блокирующие read/write с шагом 1 мс,
+  `O_NONBLOCK` `EAGAIN`, `EPIPE`, `close`, poll/select-интеграция
+  (0x30000000, чтобы не пересечься с UDP socket tokens).
+- SDK `wait.c` + `<sys/wait.h>`: `waitpid`/`wait`, `WNOHANG`, статус
+  `exit<<8`, `WIFEXITED`/`WEXITSTATUS`/`WIFSIGNALED`.
+- Фикстура `wait-child` (`auto=0`) устанавливается, но не автозапускается;
+  ring3 autorun теперь тоже уважает `auto=0`. Packer/manifest получили
+  ключ `auto=0|1`.
+- Host: `tests/ports/pipe-host.c` (mock ring, partial writes, BUSY-retry,
+  EOF, nonblock, poll bits) и `wait-host.c` (статусы, WNOHANG, ECHILD);
+  cases в `check-c-adapters.py` (21 группа), `check-c-sdk-open.sh`
+  получил pipe-stub.
+- Гость C/C++ (коды 183/184): same-thread pipe, poll, EOF, cross-thread
+  blocking read; `spawn_ex("/apps/wait-child.orbpkg")` + `waitpid`/`wait`,
+  статус 42.
+- ✅ Host: adapters 21/21, workspace tests 0 failed, cxx 0.
+- ✅ Гость C/C++ QEMU TCG: ring0/ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`, `wait-child` не автозапускается.
+- 🔄 Остаётся: fork/exec-модель с одновременными процессами (wait сейчас
+  для синхронных детей), SIGPIPE при записи в закрытый канал, `O_CLOEXEC`
+  без exec-таблицы, именованные каналы/FIFO.
+
+## 2026-12-14 — process-model enabler: frames, PML4 clone, slots
+
+- `orbita-mm`: `PersistentFrameAllocator` (post-boot, starts at the
+  bootstrap cursor, zeroed frames, intrusive free list) + global
+  init/alloc/free/stats API. `BootstrapFrameAllocator::cursor()` hands over
+  the exact allocation position, so boot frames are never reused.
+- `paging::clone_user_address_space`: builds a fresh PML4/PDPT/PD, replaces
+  the app-region huge leaves with private 4 KiB tables, copies app bytes
+  through the `AppMemory` trait and returns the new PML4. Host tests verify
+  private frames, copied bytes, independence, non-app entries and layout
+  rejection.
+- `orbita-process::process_model`: `SavedUserContext` (all GPRs, rip/rsp/
+  rflags), `ProcessSlot` (pid, parent, pml4, kernel-stack top, context,
+  state) and `ProcessTable` with spawn/clone_from/save_context/exit/reap/
+  next_ready; host tests for capacity, context cloning, round-robin and
+  slot reuse.
+- Kernel boot now initializes the persistent frame allocator at the
+  bootstrap cursor and creates an empty 16-slot process table; the
+  synchronous exec path is unchanged.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; `cargo test -p orbita-process`
+  — 24 ok; `cargo test --workspace` — 0 failed; kernel build — 0 ошибок.
+- ✅ Гость QEMU TCG: новый лог
+  `frame allocator ready (region=2 next=0x27000 free_list=0 allocated=0
+  process_slots=16)`, ring0/ring3 `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Следующее: adapter `PersistentFrameMemory`, реальный clone текущего
+  USER_PML4 при spawn, кооперативное переключение на блокирующих
+  syscall, межпроцессные каналы/wait; затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2a: real USER PML4 clone in the live kernel
+
+- `CloneFrames` adapter over `orbita_mm::allocate_persistent_frame` and
+  identity-mapped `FrameMemory`; `IdentityAppMemory` copies the APP region.
+- ABI `PROCESS_CLONE_SELFTEST` (141): switches to the kernel CR3 when called
+  from ring 3, clones the current `USER_PML4` plus all 2048 app pages into
+  private frames, walks the new tables, compares every page byte-for-byte,
+  frees all 2055 allocated frames, and restores the user CR3.
+- Fixed a real kernel bug found by the probe: the generic cloner copied three
+  whole 4 KiB page tables into locals, overflowing the 16 KiB syscall stack.
+  Tables are now copied entry-by-entry and app bytes go straight into the
+  destination frame.
+- SDK `orb_process_clone_selftest`; guest probe code 185.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; workspace tests 0 failed;
+  adapters 21/21; C++ 0.
+- ✅ Гость C/C++ QEMU TCG: ring0 и ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, клонирование 2048 страниц
+  проходит в обоих режимах, `boots=1`.
+- 🔄 Остаётся: собственно кооперативное переключение процессов
+  (сохранение контекста и выбор следующего слота на блокирующих
+  pipe/wait), межпроцессные каналы/wait с одновременными адресными
+  пространствами, затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2b model: fork/block/wake transitions
+
+- `orbita-process::process_model`: `SavedUserContext::restart_syscall`
+  (перемотка на 2 байта к `syscall` с тем же op/request), `fork_child`
+  (rax=0), `SlotState::Blocked`, `ProcessTable::fork_from_running`
+  (родитель получает pid, ребёнок — Ready с копией контекста и новым
+  PML4), `block` (Running→Blocked + выбор следующего ready), `wake`.
+- Host-тесты: fork-контексты и возвраты, блокировка родителя → ребёнок,
+  exit/reap/возврат родителя с перемотанным rip, инварианты block/wake.
+- Дизайн подключения к syscall-шлюзу зафиксирован в
+  `docs/process-scheduler.md` (полный user-кадр + `fxsave64`,
+  `resume_frame` через `iretq`, PROCESS_FORK, блокировки pipe/wait,
+  EXIT и per-slot Startup).
+- ✅ Host: `cargo test -p orbita-process` — 27 ok; workspace tests 0 failed.
+- 🔄 Не подключено к ядру: переписывание syscall-шлюза под полный кадр
+  (сейчас сохраняются только rcx/r11/rsp и XMM0–5), `PROCESS_FORK`,
+  переключение CR3 на блокировках, гостевой probe parent+child.
+
+## 2026-12-14 — stage 2b: cooperative fork/wait/pipe across address spaces
+
+- Syscall gate (`orbita-arch-x86_64/src/syscall.rs`): captures a complete
+  `ResumeFrame` (all GPRs, rip/rsp/rflags, CR3, `fxsave64` at offset 160) at
+  every entry; the epilogue resumes a queued frame with `mov cr3` +
+  `fxrstor64` + `iretq` when the scheduler requests a switch. Shared kernel
+  stack stays valid because switching happens only after the dispatcher
+  returns.
+- `orbita-process::process_model`: `ProcessSlot::fpu`, `spawn_at` (root keeps
+  its startup pid), `fork_with_context`, `save_frame`, `has_live_child`.
+- New `orbita-kernel/src/scheduler.rs`: per-slot contexts, `begin_root`/
+  `end_root`, `PROCESS_FORK` (142) cloning the live USER PML4 into persistent
+  frames, cooperative blocking in `PIPE_READ`/`PIPE_WRITE` (`-BUSY`) and
+  `PROCESS_WAIT` (live child), non-root `EXIT` recording status/waking the
+  parent/switching, `reap` freeing cloned frames, per-slot `Startup` swap,
+  scheduler suspension inside synchronous `spawn_ex`.
+- SDK: `orb_process_fork` and POSIX `fork()` (`sdk/c/fork.c`).
+- Guest fixture `fork-probe` (`auto=1`, mixed smoke): two children, pipe
+  exchange (`fork-child`), `waitpid` statuses 7 and 9.
+- ✅ Host: `orbita-process` 30 ok; `orbita-arch-x86_64` 13 ok; workspace tests
+  0 failed; adapters 21/21; C++ 0.
+- ✅ Гость QEMU TCG (`target/mixed-fork3/serial.log`): `c-hello exit=23`,
+  `cpp-hello exit=27`, два `[app] child exit code=... (cooperative switch)`,
+  `[app] fork-probe: first=18 status=7 second=19 status=9 data=fork-child`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`.
+- 🔄 Ограничения: нет вытеснения по таймеру, `fork` копирует 8 MiB APP
+  (2055 кадров, без COW), синхронный `spawn_ex` остаётся эмуляцией,
+  нет групп процессов/сирот/сигналов при выходе.

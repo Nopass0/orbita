@@ -40,6 +40,7 @@ use uefi::mem::memory_map::{MemoryMap, MemoryType as UefiMemoryType};
 use uefi::prelude::*;
 
 mod abi;
+mod scheduler;
 mod net_irq;
 mod appearance;
 mod boot;
@@ -653,6 +654,13 @@ fn kernel_main(
                             };
                             println!("Orbita OS: autorun parsed {} auto={:?}", binary.name(), binary.manifest().get("auto"));
                             if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                                // Install non-autorun fixtures so programs can
+                                // spawn them by path.
+                                if !LIVE_USB {
+                                    let _ = shell_fs.create_dir_all("/apps");
+                                    let target = alloc::format!("/apps/{}", entry.name);
+                                    let _ = shell_fs.create_file_path(&target, &bytes);
+                                }
                                 continue;
                             }
                             let _ = shell_fs.create_dir_all("/apps");
@@ -862,6 +870,17 @@ fn kernel_main(
             if _apps_reserved {
                 paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
             }
+
+            // Stage-1 process-model enabler: hand the unused physical frames
+            // to the persistent allocator before ring-3 applications run.
+            let (region_index, next_addr) = frame_allocator.cursor();
+            orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
+            let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
+            let process_slots = orbita_process::ProcessTable::new(16);
+            println!(
+                "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
+                process_slots.capacity()
+            );
             // Stage-A portion 7: re-run every installed app as a ring-3
             // user process (the first autorun pass ran on ring 0 before
             // the kernel tables existed). Proves `run` isolation per boot.
@@ -875,6 +894,9 @@ fn kernel_main(
                         let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
                             continue;
                         };
+                        if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                            continue;
+                        }
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
                             if let Ok(sets) = shell_fs.capability_sets_path(&path) {

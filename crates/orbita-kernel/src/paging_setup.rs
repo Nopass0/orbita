@@ -458,6 +458,12 @@ const _: () = {
 };
 
 /// Whether the per-process user address space is built (ring-3 exec gate).
+/// Physical frame of the current ring-3 PML4, when built.
+pub(crate) fn current_user_pml4() -> Option<u64> {
+    let value = USER_PML4.load(core::sync::atomic::Ordering::Relaxed);
+    (value != 0).then_some(value)
+}
+
 pub(crate) fn app_region_is_user() -> bool {
     USER_PML4.load(core::sync::atomic::Ordering::Relaxed) != 0
 }
