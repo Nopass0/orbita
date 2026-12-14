@@ -1,6 +1,2 @@
-#ifndef ORBITA_CXX_CASSERT
-#define ORBITA_CXX_CASSERT
-
+/* Re-evaluate NDEBUG when this header is included again. */
 #include <assert.h>
-
-#endif
