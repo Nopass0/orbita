@@ -502,6 +502,28 @@ def live_app_flow(args, capture, send):
 
 
 
+def terminal_package_result(view, name, evidence, exit_code):
+    """Accept only this invocation's complete ordered serial records."""
+    if any(fault in view for fault in ("PANIC:", "Orbita OS panic", "Exception Type")):
+        raise RuntimeError("guest failed while launching the native terminal probe")
+    lines = [line.removesuffix("\r") for line in view.split("\n")[:-1]]
+    prefix = f"Orbita OS: app {name} exited with code "
+    statuses = [(index, line) for index, line in enumerate(lines) if line.startswith(prefix)]
+    if not statuses:
+        return False
+    if len(statuses) != 1 or statuses[0][1] != f"{prefix}{exit_code}":
+        raise RuntimeError(f"native terminal: unexpected exit, wanted {exit_code}")
+    end = statuses[0][0]
+    if not all(lines.count(marker) == 1 for marker in evidence):
+        raise RuntimeError("native terminal: missing or duplicate output")
+    positions = [lines.index(marker) for marker in evidence]
+    if any(a >= b for a, b in zip(positions, [*positions[1:], end])):
+        raise RuntimeError("native terminal: output was out of order")
+    if exit_code and "[app] zxorbita-workflow" in lines:
+        raise RuntimeError("native terminal: printed fixture content on error")
+    return True
+
+
 def terminal_package_flow(args, capture, send, *, preview_nested=False):
     """Use genuine guest input and require fresh, exact native output and exit."""
     name = "terminal-session-probe"
@@ -521,22 +543,18 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         capture(f"native-terminal-{label}-typed")
         send("ret")
 
-    def run(suffix, label, evidence):
+    def run(suffix, label, *evidence, exit_code=0):
         start = args.serial.stat().st_size
         command(f"run {name}{suffix}", label)
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             view = args.serial.read_bytes()[start:].decode(errors="replace")
-            if any(fault in view for fault in ("PANIC:", "Orbita OS panic", "Exception Type")):
-                raise RuntimeError("guest failed while launching the native terminal probe")
-            lines = view.splitlines()
-            markers = [evidence, f"Orbita OS: app {name} exited with code 0"]
-            if all(lines.count(marker) == 1 for marker in markers) and lines.index(markers[0]) < lines.index(markers[1]):
+            if terminal_package_result(view, name, evidence, exit_code):
                 capture(f"native-terminal-{label}")
                 return
             time.sleep(.25)
         capture(f"native-terminal-{label}-failure")
-        raise TimeoutError(f"native terminal {label}: missing exact output and successful exit")
+        raise TimeoutError(f"native terminal {label}: missing exact output and exit {exit_code}")
 
     command(f"pkg install {name}", "install")
     wait_for_gui_cycles(args.serial, count=2)
@@ -546,6 +564,12 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
     else:
         # The exact CRLF contents were independently verified on OrbitaFS.
         run(" preview a.txt", "preview", "[app] zxorbita-workflow")
+        run(" preview .", "preview-directory",
+            "[app] terminal session probe: ",
+            "[app] expected a regular transcript file", exit_code=1)
+        run(" preview", "preview-usage",
+            "[app] usage: terminal-session-probe [preview FILE]", exit_code=2)
+        run(" preview a.txt", "preview-recovery", "[app] zxorbita-workflow")
     return True
 
 

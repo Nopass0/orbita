@@ -59,3 +59,51 @@ fn preview_cli_enforces_its_byte_cap_and_leaves_input_untouched() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("transcript exceeds 64 KiB"));
     assert_eq!(fs::read(&path).unwrap(), fixture);
 }
+
+#[test]
+fn preview_distinguishes_empty_output_missing_input_and_usage_errors() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("Orbita empty preview {} {now}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_terminal-session-probe"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let empty = dir.join("пустой журнал.txt");
+    let controls = dir.join("только управление.txt");
+    let controls_input = b"\x1b[31m\x1b]0;discarded title\x07\x1b[0m";
+    fs::write(&empty, []).unwrap();
+    fs::write(&controls, controls_input).unwrap();
+    for file in ["пустой журнал.txt", "только управление.txt"] {
+        let result = invoke(&["preview", file]);
+        assert_eq!(result.status.code(), Some(0));
+        assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    }
+
+    let missing = invoke(&["preview", "нет журнала.txt"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert!(missing.stderr.starts_with(b"terminal session probe: "));
+
+    for args in [&["preview"][..], &["preview", "пустой журнал.txt", "extra"][..]] {
+        let usage = invoke(args);
+        assert_eq!(usage.status.code(), Some(2));
+        assert!(usage.stdout.is_empty());
+        assert_eq!(usage.stderr, b"usage: terminal-session-probe [preview FILE]\n");
+    }
+
+    assert!(fs::read(&empty).unwrap().is_empty());
+    assert_eq!(fs::read(&controls).unwrap(), controls_input);
+    assert!(!dir.join("нет журнала.txt").exists());
+}
