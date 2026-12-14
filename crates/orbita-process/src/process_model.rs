@@ -38,11 +38,35 @@ pub struct SavedUserContext {
     pub rflags: u64,
 }
 
+impl SavedUserContext {
+    /// Prepares a cooperative re-execution of a blocking syscall: the saved
+    /// context resumes at the two-byte `syscall` instruction with the same
+    /// operation number and request pointer. The user wrapper is none the
+    /// wiser when the kernel retries the operation after a switch.
+    pub fn restart_syscall(
+        &mut self,
+        operation: u64,
+        request_pointer: u64,
+        rip_after_syscall: u64,
+    ) {
+        self.rax = operation;
+        self.rdi = request_pointer;
+        self.rip = rip_after_syscall.saturating_sub(2);
+    }
+
+    /// Child half of a fork: same registers and user stack, return value 0.
+    pub fn fork_child(mut self) -> Self {
+        self.rax = 0;
+        self
+    }
+}
+
 /// Slot state independent of the shell's line-oriented `ProcessState`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum SlotState {
     Ready,
     Running,
+    Blocked,
     Exited(i32),
 }
 
@@ -56,6 +80,9 @@ pub struct ProcessSlot {
     /// Top of the private kernel stack used for this process's syscalls.
     pub kernel_stack_top: u64,
     pub context: SavedUserContext,
+    /// FXSAVE64 image captured at syscall entry (512 bytes, 16-byte aligned
+    /// inside the slot when stored by the kernel scheduler).
+    pub fpu: [u8; 512],
     pub state: SlotState,
 }
 
@@ -110,6 +137,39 @@ impl ProcessTable {
             pml4,
             kernel_stack_top,
             context,
+            fpu: [0; 512],
+            state: SlotState::Ready,
+        });
+        Some(pid)
+    }
+
+    /// Registers a slot under a caller-chosen pid (the root process keeps the
+    /// pid assigned at exec/startup). Future allocations start above it.
+    pub fn spawn_at(
+        &mut self,
+        pid: Pid,
+        parent: Option<Pid>,
+        pml4: u64,
+        kernel_stack_top: u64,
+        context: SavedUserContext,
+    ) -> Option<Pid> {
+        if self.slots.len() >= self.capacity
+            || pml4 == 0
+            || kernel_stack_top == 0
+            || pid.0 == 0
+            || self.slots.iter().any(|slot| slot.pid == pid)
+        {
+            return None;
+        }
+        let next_pid = pid.0.checked_add(1)?;
+        self.next_pid = self.next_pid.max(next_pid);
+        self.slots.push(ProcessSlot {
+            pid,
+            parent,
+            pml4,
+            kernel_stack_top,
+            context,
+            fpu: [0; 512],
             state: SlotState::Ready,
         });
         Some(pid)
@@ -124,6 +184,90 @@ impl ProcessTable {
     ) -> Option<Pid> {
         let context = self.slot(parent)?.context;
         self.spawn(Some(parent), pml4, kernel_stack_top, context)
+    }
+
+    /// Cooperative fork of a running process: the parent keeps running with
+    /// the new pid in `rax`, while the child is ready with the same user
+    /// context (return value 0) in a separate address space.
+    pub fn fork_from_running(
+        &mut self,
+        parent: Pid,
+        child_pml4: u64,
+        child_stack_top: u64,
+    ) -> Option<Pid> {
+        let parent_context = {
+            let parent_slot = self.slot(parent)?;
+            if parent_slot.state != SlotState::Running || child_pml4 == 0 {
+                return None;
+            }
+            parent_slot.context
+        };
+        let child_pid = self.spawn(Some(parent), child_pml4, child_stack_top, parent_context.fork_child())?;
+        if let Some(parent_slot) = self.slot_mut(parent) {
+            parent_slot.context.rax = child_pid.0;
+        }
+        Some(child_pid)
+    }
+
+    /// Fork a running process using the live syscall-entry context: the
+    /// child gets `context.fork_child()` (rax = 0), the parent keeps
+    /// running. Unlike [`Self::fork_from_running`], the caller supplies the
+    /// captured user context instead of the (possibly stale) slot copy.
+    pub fn fork_with_context(
+        &mut self,
+        parent: Pid,
+        child_pml4: u64,
+        child_stack_top: u64,
+        parent_context: SavedUserContext,
+    ) -> Option<Pid> {
+        if self.slot(parent)?.state != SlotState::Running || child_pml4 == 0 {
+            return None;
+        }
+        self.spawn(Some(parent), child_pml4, child_stack_top, parent_context.fork_child())
+    }
+
+    /// Whether `parent` has at least one child that has not exited yet.
+    pub fn has_live_child(&self, parent: Pid) -> bool {
+        self.slots.iter().any(|slot| {
+            slot.parent == Some(parent) && !matches!(slot.state, SlotState::Exited(_))
+        })
+    }
+
+    /// Saves the complete user context and FPU image atomically.
+    pub fn save_frame(&mut self, pid: Pid, context: SavedUserContext, fpu: [u8; 512]) -> bool {
+        match self.slot_mut(pid) {
+            Some(slot) => {
+                slot.context = context;
+                slot.fpu = fpu;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Blocks `pid` until an external event wakes it, returning the next
+    /// ready process after `pid` (round-robin). The blocked slot keeps its
+    /// possibly rewound syscall context for restart on resume.
+    pub fn block(&mut self, pid: Pid) -> Option<Pid> {
+        if let Some(slot) = self.slot_mut(pid) {
+            if slot.state != SlotState::Running {
+                return None;
+            }
+            slot.state = SlotState::Blocked;
+        } else {
+            return None;
+        }
+        self.next_ready()
+    }
+
+    pub fn wake(&mut self, pid: Pid) -> bool {
+        match self.slot_mut(pid) {
+            Some(slot) if slot.state == SlotState::Blocked => {
+                slot.state = SlotState::Ready;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn slot(&self, pid: Pid) -> Option<&ProcessSlot> {
@@ -187,7 +331,7 @@ impl ProcessTable {
     pub fn live_count(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running))
+            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running | SlotState::Blocked))
             .count()
     }
 
@@ -270,5 +414,112 @@ mod tests {
         assert_eq!(table.reap(first), Some(3));
         let second = table.spawn(None, 0x3000, 0x9000, context(0)).unwrap();
         assert_eq!(table.slot(second).unwrap().pml4, 0x3000);
+    }
+
+    #[test]
+    fn fork_duplicates_context_and_sets_return_values() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x5000)).unwrap();
+        assert!(table.mark_running(parent));
+        let child = table.fork_from_running(parent, 0x8000, 0x7000).unwrap();
+        let parent_slot = table.slot(parent).unwrap();
+        let child_slot = table.slot(child).unwrap();
+        assert_eq!(parent_slot.context.rip, 0x5000);
+        assert_eq!(parent_slot.context.rsp, child_slot.context.rsp);
+        assert_eq!(parent_slot.context.rax, child.0);
+        assert_eq!(child_slot.context.rax, 0);
+        assert_eq!(child_slot.context.rip, 0x5000);
+        assert_eq!(child_slot.pml4, 0x8000);
+        assert_eq!(child_slot.state, SlotState::Ready);
+        assert_eq!(parent_slot.state, SlotState::Running);
+    }
+
+    #[test]
+    fn blocking_parent_yields_to_child_and_wake_resumes() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x6000)).unwrap();
+        assert!(table.mark_running(parent));
+        let child = table.fork_from_running(parent, 0x2000, 0x9000).unwrap();
+        let mut parent_context = table.context(parent).unwrap();
+        parent_context.restart_syscall(136, 0xdead_0000, 0x6000);
+        assert!(table.save_context(parent, parent_context));
+        assert_eq!(table.block(parent), Some(child));
+        assert_eq!(table.slot(parent).unwrap().state, SlotState::Blocked);
+        let restarted = table.context(parent).unwrap();
+        assert_eq!(restarted.rip, 0x6000 - 2);
+        assert_eq!(restarted.rax, 136);
+        assert_eq!(restarted.rdi, 0xdead_0000);
+        assert_eq!(table.next_ready(), Some(child));
+        assert!(table.mark_running(child));
+        assert!(table.exit(child, 7));
+        assert_eq!(table.reap(child), Some(7));
+        assert!(table.wake(parent));
+        assert_eq!(table.next_ready(), Some(parent));
+        assert_eq!(table.context(parent).unwrap().rip, 0x6000 - 2);
+    }
+
+    #[test]
+    fn block_requires_running_and_wake_requires_blocked() {
+        let mut table = ProcessTable::new(2);
+        let pid = table.spawn(None, 0x1000, 0x9000, context(0)).unwrap();
+        assert_eq!(table.block(pid), None);
+        assert!(!table.wake(pid));
+        assert!(table.mark_running(pid));
+        assert_eq!(table.block(pid), None);
+        assert_eq!(table.slot(pid).unwrap().state, SlotState::Blocked);
+        assert!(table.wake(pid));
+        assert!(!table.wake(pid));
+        assert!(table.exit(pid, 1));
+        assert_eq!(table.block(pid), None);
+    }
+
+    #[test]
+    fn fork_with_context_uses_captured_frame() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x100)).unwrap();
+        assert!(table.mark_running(parent));
+        let mut live = context(0x1234);
+        live.rax = 142;
+        live.rdi = 0xABCD_0000;
+        let child = table
+            .fork_with_context(parent, 0x8000, 0x9000, live)
+            .unwrap();
+        let child_slot = table.slot(child).unwrap();
+        assert_eq!(child_slot.context.rip, 0x1234);
+        assert_eq!(child_slot.context.rdi, 0xABCD_0000);
+        assert_eq!(child_slot.context.rax, 0);
+        assert_eq!(child_slot.pml4, 0x8000);
+        assert_eq!(child_slot.state, SlotState::Ready);
+        assert!(child_slot.parent == Some(parent));
+        assert!(table.has_live_child(parent));
+        assert!(table.exit(child, 9));
+        assert!(!table.has_live_child(parent));
+    }
+
+    #[test]
+    fn save_frame_keeps_context_and_fpu_together() {
+        let mut table = ProcessTable::new(2);
+        let pid = table.spawn(None, 0x1000, 0x9000, context(0)).unwrap();
+        let mut fpu = [0u8; 512];
+        fpu[0] = 0x7f;
+        fpu[511] = 0x3f;
+        assert!(table.save_frame(pid, context(0x4242), fpu));
+        assert_eq!(table.context(pid).unwrap().rip, 0x4242);
+        assert_eq!(table.slot(pid).unwrap().fpu[0], 0x7f);
+        assert_eq!(table.slot(pid).unwrap().fpu[511], 0x3f);
+    }
+
+    #[test]
+    fn spawn_at_keeps_startup_pid_and_advances_sequence() {
+        let mut table = ProcessTable::new(4);
+        let root = table
+            .spawn_at(Pid(7), None, 0x1000, 0x9000, context(0x100))
+            .unwrap();
+        assert_eq!(root, Pid(7));
+        assert!(table.spawn_at(Pid(7), None, 0x1000, 0x9000, context(0)).is_none());
+        assert!(table.mark_running(root));
+        let child = table.fork_with_context(root, 0x8000, 0x9000, context(0x200)).unwrap();
+        assert_eq!(child, Pid(8));
+        assert!(table.has_live_child(root));
     }
 }
