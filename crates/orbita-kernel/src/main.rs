@@ -950,6 +950,18 @@ fn kernel_main(
         }
     }
 
+    // Stage-1 process-model enabler: hand the unused physical frames to the
+    // persistent allocator and create an empty process table. Neither is
+    // consulted by the current synchronous exec path.
+    let (region_index, next_addr) = frame_allocator.cursor();
+    orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
+    let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
+    let process_slots = orbita_process::ProcessTable::new(16);
+    println!(
+        "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
+        process_slots.capacity()
+    );
+
     // ------------------------------------------------------------------
     // Compile the shell into an ORBEXEC binary BY OS RULES, install it
     // into the filesystem and spawn it as a real root process with

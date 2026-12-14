@@ -1982,3 +1982,32 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: fork/exec-модель с одновременными процессами (wait сейчас
   для синхронных детей), SIGPIPE при записи в закрытый канал, `O_CLOEXEC`
   без exec-таблицы, именованные каналы/FIFO.
+
+## 2026-12-14 — process-model enabler: frames, PML4 clone, slots
+
+- `orbita-mm`: `PersistentFrameAllocator` (post-boot, starts at the
+  bootstrap cursor, zeroed frames, intrusive free list) + global
+  init/alloc/free/stats API. `BootstrapFrameAllocator::cursor()` hands over
+  the exact allocation position, so boot frames are never reused.
+- `paging::clone_user_address_space`: builds a fresh PML4/PDPT/PD, replaces
+  the app-region huge leaves with private 4 KiB tables, copies app bytes
+  through the `AppMemory` trait and returns the new PML4. Host tests verify
+  private frames, copied bytes, independence, non-app entries and layout
+  rejection.
+- `orbita-process::process_model`: `SavedUserContext` (all GPRs, rip/rsp/
+  rflags), `ProcessSlot` (pid, parent, pml4, kernel-stack top, context,
+  state) and `ProcessTable` with spawn/clone_from/save_context/exit/reap/
+  next_ready; host tests for capacity, context cloning, round-robin and
+  slot reuse.
+- Kernel boot now initializes the persistent frame allocator at the
+  bootstrap cursor and creates an empty 16-slot process table; the
+  synchronous exec path is unchanged.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; `cargo test -p orbita-process`
+  — 24 ok; `cargo test --workspace` — 0 failed; kernel build — 0 ошибок.
+- ✅ Гость QEMU TCG: новый лог
+  `frame allocator ready (region=2 next=0x27000 free_list=0 allocated=0
+  process_slots=16)`, ring0/ring3 `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Следующее: adapter `PersistentFrameMemory`, реальный clone текущего
+  USER_PML4 при spawn, кооперативное переключение на блокирующих
+  syscall, межпроцессные каналы/wait; затем вытеснение по таймеру.
