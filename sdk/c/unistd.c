@@ -16,6 +16,28 @@ __attribute__((weak)) void orb_posix_forget(uint64_t token)
     (void)token;
 }
 
+/* pipe.c provides the strong implementations; standalone units keep these
+ * no-op defaults so tests can link read/write/close without pipes. */
+__attribute__((weak)) int orb_pipe_is_fd(int fd) { (void)fd; return 0; }
+__attribute__((weak)) ssize_t orb_pipe_read_fd(int fd, void *buffer, size_t count)
+{
+    (void)fd; (void)buffer; (void)count;
+    errno = EBADF;
+    return -1;
+}
+__attribute__((weak)) ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count)
+{
+    (void)fd; (void)buffer; (void)count;
+    errno = EBADF;
+    return -1;
+}
+__attribute__((weak)) int orb_pipe_close_fd(int fd)
+{
+    (void)fd;
+    errno = EBADF;
+    return -1;
+}
+
 /* Shared mapping of the finite SDK status space onto errno. */
 static int descriptor_errno(int64_t status)
 {
@@ -53,6 +75,8 @@ ssize_t read(int descriptor, void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (orb_pipe_is_fd(descriptor))
+        return orb_pipe_read_fd(descriptor, buffer, count);
     if (descriptor > 0 && orb_socket6_is_fd(descriptor))
         return (ssize_t)orb_socket6_read(descriptor, buffer, count, 0);
     uint64_t token = 0;
@@ -97,6 +121,8 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
         errno = EINVAL;
         return -1;
     }
+    if (orb_pipe_is_fd(descriptor))
+        return orb_pipe_write_fd(descriptor, buffer, count);
     if (descriptor > 0 && orb_socket6_is_fd(descriptor))
         return (ssize_t)orb_socket6_write(descriptor, buffer, count);
     uint64_t token = 0;
@@ -140,6 +166,11 @@ ssize_t write(int descriptor, const void *buffer, size_t count)
 
 int close(int descriptor)
 {
+    if (orb_pipe_is_fd(descriptor)) {
+        if (orb_pipe_close_fd(descriptor) != 0) return -1;
+        orb_posix_forget((uint64_t)descriptor);
+        return 0;
+    }
     if (descriptor > 0 && orb_socket6_is_fd(descriptor)) {
         const int result = orb_socket6_close(descriptor);
         if (result == 0) {

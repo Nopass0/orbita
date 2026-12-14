@@ -239,6 +239,26 @@ int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
 int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
 int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+
+/* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
+ * answers return a raw name. Negative results use orb_fs_status. */
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity);
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity);
+
+/* Pipes: ids are kernel slots; POSIX descriptors encode the id plus a write
+ * bit. Reads/writes may return -ORB_FS_BUSY when the peer side would block. */
+#define ORB_PIPE_FD_BASE 0x30000000u
+#define ORB_PIPE_FD_WRITE 0x08000000u
+#define ORB_PIPE_FD_ID_MASK 0x00ffffffu
+int64_t orb_pipe_create(void);
+int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity);
+int64_t orb_pipe_write(uint32_t id, const void *data, size_t length);
+int64_t orb_pipe_close(uint32_t id, int write_end);
+int64_t orb_pipe_status(uint32_t id);
+/* Reap a synchronously finished child; WNOHANG=1. Output is a POSIX wait
+ * status. Returns the pid, 0 with WNOHANG, or a negative status. */
+int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);
