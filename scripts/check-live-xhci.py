@@ -33,6 +33,7 @@ def validate(lines, *, ehci_only=False, xhci_only=False):
     live = []
     desktop = []
     controllers = {}
+    last_inventory_line = -1
     for index, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
         if line == LIVE_MARKER:
@@ -46,6 +47,7 @@ def validate(lines, *, ehci_only=False, xhci_only=False):
             if match is None or inventory is not None:
                 raise ValueError("Unexpected or duplicate xHCI inventory in Live USB")
             inventory = (match["bdf"], match["bar"])
+            last_inventory_line = index
         if "class=usb-controller (0c:03)" in line:
             match = USB_ROW.fullmatch(line)
             if match is None:
@@ -54,9 +56,12 @@ def validate(lines, *, ehci_only=False, xhci_only=False):
             if identity in controllers or any(row["bdf"] == match["bdf"] for row in controllers.values()):
                 raise ValueError("Duplicate USB controller identity or slot in Live USB")
             controllers[identity] = match
+            last_inventory_line = index
 
     if len(live) != 1 or len(desktop) != 1 or live[0] >= desktop[0]:
         raise ValueError("Expected one RAM-only boot followed by one software desktop")
+    if last_inventory_line > desktop[0]:
+        raise ValueError("Unexpected USB controller inventory after the first frame")
     if ehci_only:
         expected = {EHCI_ID}
         expected_text = "only one QEMU EHCI"

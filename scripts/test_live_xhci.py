@@ -34,6 +34,18 @@ class LiveXhciContract(unittest.TestCase):
                         validate(iter((*rows, *tail)), **mode)
             validate(complete_boot(rows), **mode)
 
+    def test_boot_evidence_cannot_arrive_after_the_first_frame(self):
+        for rows, mode in (
+            ((XHCI, EHCI, INVENTORY), {}),
+            ((EHCI,), {"ehci_only": True}),
+            ((XHCI, INVENTORY), {"xhci_only": True}),
+        ):
+            for index, late in enumerate(rows):
+                with self.subTest(mode=mode, late=late):
+                    remaining = rows[:index] + rows[index + 1:]
+                    with self.assertRaisesRegex(ValueError, "inventory after the first frame"):
+                        validate(iter((*remaining, LIVE, DESKTOP, late)), **mode)
+
     def test_requires_exact_inventory(self):
         for replacement in ("", INVENTORY.replace("1b36:000d", "1033:0194"),
                             INVENTORY.replace("c000004000", "0"), INVENTORY * 2):

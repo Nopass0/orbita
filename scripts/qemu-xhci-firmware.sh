@@ -35,13 +35,14 @@ run() (
   local mode="$1" expected="$2" image="$3" devices=() pci_id="" bdf="" disk=() fw=() cpu=qemu64
   local d="$out/$mode"
   case "$mode" in
-    present|relocated|default|high-window|no-pat|no-mtrr|no-pat-mtrr)
-      local slot=07
+    present|relocated|port-shape|default|high-window|no-pat|no-mtrr|no-pat-mtrr)
+      local slot=07 port_shape=""
+      [[ "$mode" == port-shape ]] && port_shape=",p2=1,p3=2"
       [[ "$mode" == relocated ]] && slot=09
       [[ "$mode" == no-pat ]] && cpu=qemu64,-pat
       [[ "$mode" == no-mtrr ]] && cpu=qemu64,-mtrr
       [[ "$mode" == no-pat-mtrr ]] && cpu=qemu64,-pat,-mtrr
-      devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot" -device usb-kbd,bus=probe_xhci.0)
+      devices=(-device "qemu-xhci,id=probe_xhci,bus=pcie.0,addr=0x$slot$port_shape" -device usb-kbd,bus=probe_xhci.0)
       pci_id="1b36:000d"
       bdf="0000:00:$slot.0"
       ;;
@@ -60,7 +61,7 @@ run() (
     truncate -s 16M "$d/scratch.img"
     disk=(-drive "file=$d/scratch.img,format=raw,if=none,id=orbitadisk"
           -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0)
-    if [[ "$mode" == present || "$mode" == relocated || "$mode" == no-pat || "$mode" == no-mtrr || "$mode" == no-pat-mtrr ]]; then
+    if [[ "$mode" == present || "$mode" == relocated || "$mode" == port-shape || "$mode" == no-pat || "$mode" == no-mtrr || "$mode" == no-pat-mtrr ]]; then
       fw=(-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=0)
     fi
   fi
@@ -113,7 +114,7 @@ if argv[5] == "1" and handoff:
 else:
     assert not audit, audit
 pat_reports = [line for line in log.splitlines() if "xhci PAT entry audit:" in line]
-if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated", "no-pat", "no-mtrr", "no-pat-mtrr"):
+if argv[7] == "1" and argv[5] == "1" and handoff and argv[6] in ("present", "relocated", "port-shape", "no-pat", "no-mtrr", "no-pat-mtrr"):
     if argv[6] in ("no-pat", "no-pat-mtrr"):
         pat = "xhci PAT entry audit: unsupported CPU (no MSR read)"
     else:
@@ -146,6 +147,8 @@ PY
 )
 run present 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 run relocated 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
+# Different port geometry must be read from capabilities, not a default constant.
+run port-shape 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=3' "$efi"
 if [[ "${ORBITA_XHCI_TABLE_AUDIT:-0}" == 1 ]]; then
   run high-window 'xhci firmware probe: 1b36:000d BAR0=16384 version=0100 slots=64 interrupters=16 ports=8' "$efi"
 fi
