@@ -18,13 +18,20 @@ struct timespec {
     long tv_nsec;
 };
 
-/* Orbita C SDK subset: a millisecond reading of the kernel's TIME_MS.
- * Only CLOCK_MONOTONIC is supported. On an invalid ID or null out,
- * return -1 with EINVAL; failure does not change a valid out object.
- * Equal consecutive readings are allowed. This is not a wall clock. */
+/* Orbita C SDK subset: CLOCK_MONOTONIC uses whole TIME_MS milliseconds;
+ * CLOCK_REALTIME reads whole epoch seconds from the RTC configured for UTC.
+ * Equal readings are allowed; only the monotonic clock cannot go backward.
+ * Return -1 on failure without changing out: EINVAL for bad ID or null out,
+ * ENOSYS for an unavailable RTC ABI, EIO for an invalid RTC reading. */
 typedef int clockid_t;
+#define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 int clock_gettime(clockid_t clock, struct timespec *out);
+
+/* Source granularity, not a health/accuracy check: 1 ms for monotonic, 1 s
+ * for realtime. Null out is allowed. Failure returns -1 with EINVAL for
+ * an unknown clock or ENOSYS for an unavailable RTC ABI, leaving out alone. */
+int clock_getres(clockid_t clock, struct timespec *out);
 
 struct tm {
     int tm_sec;   /* 0–59; leap seconds are not represented. */
@@ -93,6 +100,16 @@ char *ctime(const time_t *timestamp);
  * returns 0 without accessing out or changing errno. The zone fields use
  * fixed UTC (+0000/UTC), or empty output if tm_isdst is negative. */
 size_t strftime(char *out, size_t size, const char *format, const struct tm *value);
+
+/* Parse input according to the same fixed C-locale format subset. Returns a
+ * pointer past the last consumed byte, or NULL when a directive or literal
+ * does not match. Fields not named by the format are copied from *result
+ * unchanged. Supported: %% %a %A %b %B %c %C %d %D %e %F %h %H %I %j %m %M
+ * %n %p %r %R %S %t %T %u %U %W %w %x %X %y %Y %z %Z. %z is validated and
+ * discarded (Orbita stores no offset); %Z consumes an alphabetic zone name.
+ * When year, month and day are all present, tm_yday and tm_wday are
+ * recomputed; %U/%W are validated but do not rebuild the date. */
+char *strptime(const char *input, const char *format, struct tm *result);
 
 #ifdef __cplusplus
 }

@@ -11,7 +11,7 @@ PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 IMAGE_BASE = 0x1000_0000
 IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
-    "pkg delivery staged 5 bundle(s) from esp",
+    "pkg delivery staged 6 bundle(s) from esp",
     "c-sdk smoke: native freestanding C",
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "c-sdk string smoke: copy, overlapping move, fill and compare",
@@ -43,7 +43,7 @@ GUEST_MARKERS = (
     "c-sdk time: calendar week boundaries",
     "c-sdk time: fixed C locale formats",
     "c-sdk time: local calendar, mktime and ctime",
-    "c-sdk time: RTC epoch seconds and C11 UTC",
+    "c-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
     "c-sdk stdio: printf, puts, perror and stream output",
     "c-sdk printf: 42 console 0x2a",
     "c-sdk puts: line",
@@ -55,6 +55,7 @@ GUEST_MARKERS = (
     "c-sdk complex: arithmetic, magnitude and transcendental core",
     "c-sdk threads: cooperative create, join, mutex, condvar and once",
     "c-sdk unistd: descriptor read, seek, close and access",
+    "c-sdk: stat, rename, environment, scandir and wide copies",
     "c-sdk dirent: directory stream and entry types",
     "c-sdk atomics: load, exchange, CAS, fetch and flag",
     "c-sdk uchar: UTF-16 and UTF-32 ASCII conversions",
@@ -67,6 +68,7 @@ GUEST_MARKERS = (
     "c-sdk ctype: C locale bytes and case",
     "c-sdk file errno: missing, short buffer and exact bytes",
     "c-sdk fs stat: exact size, directory kind and errors",
+    "autorun c-hello exit=23",
     "c-sdk stat: exact size, types and permission metadata",
     "c-sdk stdio paths: rename and remove exact bytes",
     "autorun3 c-hello exit=23 ring3",
@@ -75,7 +77,7 @@ GUEST_MARKERS = (
 
 
 CPP_MARKERS = (
-    "pkg delivery staged 5 bundle(s) from esp",
+    "pkg delivery staged 6 bundle(s) from esp",
     "cpp-sdk smoke: template and binary file",
     "cpp-sdk string smoke: C linkage",
     "cpp-sdk stdlib: fixed-C-locale wide conversion",
@@ -106,7 +108,7 @@ CPP_MARKERS = (
     "cpp-sdk time: calendar week boundaries",
     "cpp-sdk time: fixed C locale formats",
     "cpp-sdk time: local calendar, mktime and ctime",
-    "cpp-sdk time: RTC epoch seconds and C11 UTC",
+    "cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
     "cpp-sdk inttypes: greatest-width conversion and arithmetic",
     "cpp-sdk math: rounding, remainder, root and classes",
     "cpp-sdk math transcendental: exp, log, pow and trig",
@@ -120,6 +122,8 @@ CPP_MARKERS = (
     "cpp-sdk uchar: UTF-16 and UTF-32 ASCII conversions",
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
+    "cpp-sdk fstream: file input, output and append",
+    "autorun cpp-hello exit=27",
     "cpp-sdk stat: exact size, types and permission metadata",
     "cpp-sdk stdio paths: rename and remove exact bytes",
     "autorun3 cpp-hello exit=27 ring3",

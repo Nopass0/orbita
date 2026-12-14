@@ -51,3 +51,31 @@ pub(crate) fn verify() {
     println!("upstream std: env overrides and process cwd passed");
     println!("upstream std: argv and environment from PROCESS_START passed");
 }
+
+/// Separate path normalization from the startup argv/env regression.
+pub(crate) fn verify_canonicalize() -> std::io::Result<()> {
+    use std::{env, fs, io, path::Path};
+    assert!(Path::new("/").is_absolute() && !Path::new("relative").is_absolute());
+    let original = env::current_dir()?;
+    env::set_current_dir("/home")?;
+    fs::write("canonical-probe.txt", b"relative")?;
+    for (input, expected) in [
+        ("canonical-probe.txt", b"/home/canonical-probe.txt".as_slice()),
+        ("./canonical-probe.txt", b"/home/canonical-probe.txt".as_slice()),
+        ("/home//./canonical-probe.txt", b"/home/canonical-probe.txt".as_slice()),
+        (".", b"/home".as_slice()),
+    ] {
+        let resolved = Path::new(input).canonicalize().inspect_err(|e| {
+            eprintln!("canonicalize fixture at {input:?}: {e:?}");
+        })?;
+        assert!(resolved.is_absolute(), "canonicalize {input:?} was not absolute");
+        assert_eq!(resolved.as_os_str().as_encoded_bytes(), expected, "canonicalize {input:?}");
+    }
+    for input in ["missing-relative-probe", ""] {
+        assert_eq!(Path::new(input).canonicalize().unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    fs::remove_file("canonical-probe.txt")?;
+    env::set_current_dir(original)?;
+    println!("upstream std: relative canonicalize returns an absolute path");
+    Ok(())
+}

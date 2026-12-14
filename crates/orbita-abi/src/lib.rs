@@ -70,6 +70,12 @@ pub enum AbiStatus {
     DescriptorLimit = 7,
     /// The resource is held by another owner (advisory locks).
     Busy = 8,
+    /// The TCP retry budget was exhausted.
+    TimedOut = 10,
+    /// Peer sent TCP RST.
+    ConnectionReset = 11,
+    /// Permission bits or identity forbid the operation.
+    PermissionDenied = 12,
 }
 
 /// The Orbita application ABI table.
@@ -249,7 +255,7 @@ pub mod nr {
     pub const THREAD_QUANTUM: u64 = 45;
     /// Consume the user instruction pointer saved for the current upcall.
     pub const THREAD_RESUME_PC: u64 = 46;
-    /// Query or copy packed argv (section 0) or environment (section 1).
+    /// Query or copy packed argv (0), environment (1), or raw UTF-8 cwd (2).
     pub const PROCESS_START: u64 = 47;
     /// Run a child package synchronously: `a1`/`a2` = package path in the
     /// guest volume, `a3`/`a4` = packed argv (NUL-terminated, `argv[0]` first;
@@ -258,8 +264,7 @@ pub mod nr {
     pub const PROCESS_SPAWN: u64 = 48;
     /// Query or copy the most recent child's captured output: `a1` = section
     /// (0 stdout, 1 stderr), `a2`/`a3` = buffer ptr/cap (zero/zero probes the
-    /// length). Returns the byte length or `u64::MAX`. Orbita routes stderr to
-    /// the same text channel as stdout, so section 1 is currently empty.
+    /// length). Returns the byte length or `u64::MAX`. Both channels are binary.
     pub const PROCESS_CHILD_OUTPUT: u64 = 49;
     /// OS summary: `a1` = buf, `a2` = cap. `ret` = length or negative status.
     pub const OS_INFO: u64 = 9;
@@ -267,11 +272,12 @@ pub mod nr {
     pub const NET_INTERFACES: u64 = 10;
     /// Terminate the application: `a1` = exit code. Does not return.
     pub const EXIT: u64 = 11;
-    /// TCP connect: `a1` = IPv4 (big-endian u32), `a2` = port.
+    /// TCP connect: a1 IPv4 (big-endian u32), a2 port, a3 TTL (zero selects 64).
     /// `ret` = socket id, or negative status.
     pub const SOCKET_CONNECT: u64 = 20;
     /// Send on a socket: `a1` = id, `a2` = data ptr, `a3` = len (≤512).
-    /// `ret` = accepted byte count, or zero when the stack rejects it.
+    /// `ret` = accepted byte count, zero on queue failure or a negative status.
+    /// a4 = 1 marks the final transmitted byte urgent.
     pub const SOCKET_SEND: u64 = 21;
     /// Receive from a socket (snapshot): `a1` = id, `a2` = buf, `a3` = cap.
     /// `ret` = length (0 = nothing yet), negative when closed.
@@ -293,7 +299,8 @@ pub mod nr {
     /// address), `a2` = port, `a3`/`a4` zero. `ret` = endpoint id or negative.
     pub const SOCKET_UDP_BIND: u64 = 53;
     /// UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472), `a4` = ptr to
-    /// 6 bytes of destination (IPv4 then big-endian port). `ret` = sent length.
+    /// 6 bytes of destination (IPv4 then big-endian port), or zero to use the
+    /// peer set by [`SOCKET_UDP_CONNECT`]. `ret` = sent length.
     pub const SOCKET_UDP_SEND: u64 = 54;
     /// UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap, `a4` = optional ptr
     /// for the 6-byte source. `ret` = datagram length (0 is valid), `u64::MAX`
@@ -338,8 +345,180 @@ pub mod nr {
     pub const SOCKET_GET_MULTICAST_LOOP: u64 = 68;
     /// Console input: `a1`/`a2` = buffer ptr/cap, `a3`/`a4` zero. Drains the
     /// PS/2 controller and copies pending ASCII bytes (Enter is `\n`,
-    /// backspace is 0x08). Returns the count (zero when no key is pending).
+    /// backspace is 0x08). Zero means pending, -9 means closed input (EOF).
     pub const STDIN_READ: u64 = 69;
+    /// Same arguments and result as SOCKET_UDP_RECV, preserving the datagram.
+    pub const SOCKET_UDP_PEEK: u64 = 70;
+    /// Native process identity for the current launch (no arguments).
+    pub const PROCESS_ID: u64 = 71;
+    /// Run a child with explicit parameters. a1/a2 name the package, a3/a4
+    /// hold the address and length of a launch packet (see orbita-process).
+    /// Returns PID in bits 32..62 and exit status in bits 0..31, or a negative error.
+    pub const PROCESS_SPAWN_EX: u64 = 72;
+    /// Write stderr bytes with the same pointer and length as STDOUT_WRITE.
+    pub const STDERR_WRITE: u64 = 73;
+    /// TCP half-close. a1 = endpoint, a2 = read (1), write (2), both (3).
+    pub const SOCKET_SHUTDOWN: u64 = 74;
+    /// TCP read into a2/a3. a4 = 0 normal, 1 peek, 2 wait-all snapshot,
+    /// 3 urgent, 4 urgent peek, 5 immediate snapshot. For nonempty buffers,
+    /// zero means EOF and -Busy means there is no data yet.
+    pub const SOCKET_READ: u64 = 75;
+    /// Local TCP IPv4 address and port in the same format as SOCKET_PEER.
+    pub const SOCKET_LOCAL: u64 = 76;
+    /// UDP receive filter. a1 = endpoint, a2 = packed IPv4, a3 = peer port.
+    pub const SOCKET_UDP_CONNECT: u64 = 77;
+    /// Create a symbolic link: `a1`/`a2` = link path, `a3`/`a4` = target
+    /// UTF-8 bytes. The target need not exist. Returns zero or a negated status.
+    pub const FS_SYMLINK: u64 = 78;
+    /// Read a symbolic link without following it: `a1`/`a2` = path,
+    /// `a3` = buffer, `a4` = capacity. A null buffer with zero capacity
+    /// probes the target length. Returns the byte count or a negated status.
+    pub const FS_READLINK: u64 = 79;
+    /// Resize a regular file: `a1`/`a2` = path, `a3` = new size, `a4` zero.
+    /// Returns zero or a negated status.
+    pub const FS_TRUNCATE: u64 = 80;
+    /// Flush one regular file: `a1`/`a2` = path, `a3`/`a4` zero.
+    pub const FS_FSYNC: u64 = 81;
+    /// Resize a descriptor's regular file: `a1` = write token, `a2` = size,
+    /// `a3`/`a4` zero. Returns zero or a negated status.
+    pub const FS_FD_TRUNCATE: u64 = 82;
+    /// Flush a descriptor's regular file: `a1` = token, `a2`/`a3`/`a4` zero.
+    pub const FS_FD_FSYNC: u64 = 83;
+    /// Metadata of a descriptor's file: `a1` = token, `a2` = writable
+    /// [`crate::FileStat`] pointer, `a3` = its byte size, `a4` zero.
+    pub const FS_FD_STAT: u64 = 84;
+    /// Change a descriptor's file permissions: `a1` = token, `a2` = mode
+    /// (0o7777 mask), `a3`/`a4` zero.
+    pub const FS_FD_CHMOD: u64 = 85;
+    /// Number of pending console bytes (no arguments). Does not consume them.
+    pub const STDIN_PENDING: u64 = 86;
+    /// Open an existing regular file for sequential writing at offset zero:
+    /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
+    pub const FS_FD_OPEN_WRITE: u64 = 87;
+    /// Create a hard link: `a1`/`a2` = existing path, `a3`/`a4` = new path.
+    pub const FS_LINK: u64 = 88;
+    /// Open an existing regular file for reading and writing at offset zero:
+    /// `a1`/`a2` = path, `a3`/`a4` zero. Returns a positive token.
+    pub const FS_FD_OPEN_RDWR: u64 = 89;
+    /// Duplicate a live token without reopening the inode: `a1` = token,
+    /// `a2` = minimum new token (at least this value, like F_DUPFD),
+    /// `a3`/`a4` zero. The duplicate shares the open file description, so
+    /// both tokens use one cursor and access mode. Returns a positive token
+    /// or a negated status.
+    pub const FS_FD_DUP: u64 = 90;
+    /// Store owner/group ids for a path: `a1`/`a2` = path, `a3` = uid,
+    /// `a4` = gid. `u32::MAX` leaves that field unchanged. The VFS records
+    /// ownership but does not enforce it. Returns zero or a negated status.
+    pub const FS_CHOWN: u64 = 91;
+    /// Store owner/group ids through a live descriptor: `a1` = token,
+    /// `a2` = uid, `a3` = gid, `a4` zero. Returns zero or a negated status.
+    pub const FS_FD_CHOWN: u64 = 92;
+    /// Readiness of a TCP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
+    /// Returns bit 0 readable, bit 1 writable, bit 2 hangup, bit 3 urgent, or a negated
+    /// status for an unknown or fully closed endpoint.
+    pub const SOCKET_TCP_POLL: u64 = 93;
+    /// Readiness of a UDP endpoint: `a1` = id, `a2`/`a3`/`a4` zero.
+    /// Returns the same readiness bits or a negated status.
+    pub const SOCKET_UDP_POLL: u64 = 94;
+    /// TCP urgent inline delivery: a1 endpoint, a2 0/1, a3/a4 zero.
+    pub const SOCKET_TCP_INLINE: u64 = 95;
+    /// TCP unacknowledged byte limit, a1 endpoint and a2 in 1..=65535.
+    pub const SOCKET_TCP_SNDBUF: u64 = 96;
+    /// a1 TCP endpoint, a2 idle seconds (0 disables), a3 interval seconds, a4 count.
+    pub const SOCKET_TCP_KEEPALIVE: u64 = 97;
+    /// Wait for NIC, local traffic or a timer. a1 absolute ms (0 unlimited),
+    /// a2 check-only for a runnable sibling. Returns 1 on wake, 0 if idle.
+    pub const SOCKET_WAIT: u64 = 98;
+    /// a1 stream, a2 1 NODELAY, 2 receive limit, 3 reset, 4 query outstanding,
+    /// a3 value. Query returns 0 or 1, setters return 0 or negative status.
+    pub const SOCKET_TCP_CONTROL: u64 = 99;
+    /// Effective user id of the current launch (no arguments).
+    pub const PROCESS_UID: u64 = 100;
+    /// Effective group id of the current launch (no arguments).
+    pub const PROCESS_GID: u64 = 101;
+    /// Replace the effective identity: `a1` = uid, `a2` = gid, `a3`/`a4`
+    /// zero. `u32::MAX` leaves a field unchanged. Root may change either
+    /// field; non-root may switch to its current or saved id. Returns zero or
+    /// a negated status.
+    pub const PROCESS_SET_IDENTITY: u64 = 102;
+    /// IPv6 TCP active open: `a1` = local 18-byte endpoint (16 address bytes
+    /// then big-endian port), `a2` = peer endpoint, `a3` = TTL, `a4` zero.
+    /// Returns the endpoint id or a negated status.
+    pub const SOCKET6_TCP_CONNECT: u64 = 103;
+    /// IPv6 TCP listener: `a1` = local 18-byte endpoint, `a2`/`a3`/`a4`
+    /// zero. Returns the endpoint id or a negated status.
+    pub const SOCKET6_TCP_LISTEN: u64 = 104;
+    /// Local IPv6 endpoint: `a1` = id, `a2` = 18-byte output, `a3`/`a4`
+    /// zero. Returns 18 or a negated status.
+    pub const SOCKET6_LOCAL: u64 = 105;
+    /// Peer IPv6 endpoint: `a1` = id, `a2` = 18-byte output, `a3`/`a4`
+    /// zero. Returns 18 or a negated status.
+    pub const SOCKET6_PEER: u64 = 106;
+    /// IPv6 UDP bind: `a1` = local 18-byte endpoint, `a2`/`a3`/`a4` zero.
+    /// Returns the UDP6 endpoint id or a negated status.
+    pub const SOCKET6_UDP_BIND: u64 = 107;
+    /// IPv6 UDP connect: `a1` = id, `a2` = peer 18-byte endpoint.
+    pub const SOCKET6_UDP_CONNECT: u64 = 108;
+    /// IPv6 UDP send: `a1` = id, `a2`/`a3` = payload ptr/len (≤1472),
+    /// `a4` = destination 18-byte endpoint. Returns the sent length.
+    pub const SOCKET6_SENDTO: u64 = 109;
+    /// IPv6 UDP receive: `a1` = id, `a2`/`a3` = buffer ptr/cap,
+    /// `a4` = optional source 18-byte output. Returns the length, or
+    /// `u64::MAX` when nothing is queued.
+    pub const SOCKET6_RECV: u64 = 110;
+    /// IPv6 UDP peek with the same arguments as [`SOCKET6_RECV`].
+    pub const SOCKET6_PEEK: u64 = 111;
+    /// Read an access ACL: `a1`/`a2` = path ptr/len, `a3` = 8-byte entry
+    /// buffer, `a4` = buffer capacity. Entries are `{tag u16, perms u8,
+    /// pad u8, id u32}` little-endian. With `a3 == 0`/`a4 == 0` it returns
+    /// the entry count (0 when no ACL is stored).
+    pub const ACL_GET: u64 = 112;
+    /// Replace an access ACL: `a1`/`a2` = path ptr/len, `a3` = entries,
+    /// `a4` = count. A zero count removes the extended ACL.
+    pub const ACL_SET: u64 = 113;
+    /// First Ethernet link-local IPv6 address: `a1` = 16-byte output,
+    /// `a2` = capacity. Returns 1 on success, 0 when no link-local exists.
+    pub const NET_IPV6_LINK_LOCAL: u64 = 114;
+    /// Read a directory default ACL; arguments match [`ACL_GET`].
+    pub const ACL_GET_DEFAULT: u64 = 115;
+    /// Replace a directory default ACL; arguments match [`ACL_SET`].
+    pub const ACL_SET_DEFAULT: u64 = 116;
+    /// Read file capabilities: `a1`/`a2` = path ptr/len, `a3` = 8-byte
+    /// output. Returns the number of bytes written (8).
+    pub const CAP_GET: u64 = 117;
+    /// Replace file capabilities: `a1`/`a2` = path ptr/len, `a3` = 8-byte
+    /// little-endian bitmask. Root only.
+    pub const CAP_SET: u64 = 118;
+    /// Read the current process capability bitmask into an 8-byte buffer.
+    pub const CAP_GET_PROC: u64 = 119;
+    /// Replace the current process capability bitmask. Root only.
+    pub const CAP_SET_PROC: u64 = 120;
+    /// Read the global IPv6 address learned from RA into a 16-byte buffer.
+    pub const NET_IPV6_GLOBAL: u64 = 121;
+    /// Send one IPv6 router solicitation; returns 1 when queued.
+    pub const NET_IPV6_ROUTER_SOLICIT: u64 = 122;
+    /// Write six u32 credentials: euid, egid, ruid, rgid, suid, sgid.
+    pub const PROCESS_CREDENTIALS: u64 = 123;
+    /// Set real/effective/saved uid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESUID: u64 = 124;
+    /// Set real/effective/saved gid; `u32::MAX` keeps a field unchanged.
+    pub const PROCESS_SETRESGID: u64 = 125;
+    /// Number of online CPUs, including the boot processor.
+    pub const PROCESS_CPU_COUNT: u64 = 126;
+    /// Join an IPv6 multicast group: `a1` = UDP6 id, `a2` = 16-byte group.
+    pub const SOCKET6_JOIN_MULTICAST: u64 = 127;
+    /// Leave an IPv6 multicast group (same arguments as join).
+    pub const SOCKET6_LEAVE_MULTICAST: u64 = 128;
+    /// Read file capability sets: `a1`/`a2` = path, `a3` = 24-byte output
+    /// `{permitted, effective, inheritable}`. Root or owner with CAP_SETFCAP.
+    pub const CAP_GET_SETS: u64 = 129;
+    /// Replace file capability sets (same layout as [`CAP_GET_SETS`]).
+    pub const CAP_SET_SETS: u64 = 130;
+    /// Read `{permitted, effective, inheritable}` into a 24-byte buffer.
+    pub const CAP_GET_PROC_SETS: u64 = 131;
+    /// Replace process capability sets; unprivileged callers cannot gain
+    /// permitted capabilities and must keep effective ⊆ permitted.
+    pub const CAP_SET_PROC_SETS: u64 = 132;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
@@ -352,6 +531,10 @@ pub struct FileStat {
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,
+    /// Stored owner id (zero when the volume has no ownership model).
+    pub uid: u32,
+    /// Stored group id (zero when the volume has no ownership model).
+    pub gid: u32,
 }
 
 /// Byte size expected in `a4` of [`nr::FS_STAT`].
@@ -377,7 +560,7 @@ impl SyscallReq {
     }
 }
 
-/// Ceiling of the linked application image inside the user load region
+/// Ceiling of the classic SDK application image inside the user load region
 /// (`0x1000_0000 .. APP_IMAGE_LIMIT`): the SDK's bump heap starts exactly
 /// here, so the kernel loader must reject any ELF segment crossing it
 /// (an image that big would silently corrupt the application's own heap
@@ -386,6 +569,21 @@ impl SyscallReq {
 /// Shared contract between `orbita-build` (linker base), the kernel ELF
 /// loader and `orbita-sdk` (`RegionHeap::BASE`).
 pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
+
+/// Fixed identity-mapped base for classic and extended applications.
+pub const APP_BASE: u64 = 0x1000_0000;
+/// Exclusive upper bound of the complete application reservation, including stack.
+pub const APP_END: u64 = APP_BASE + (8 << 20);
+/// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
+pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
+/// Bytes reserved by the std linker for heap allocations and worker stacks.
+pub const STD_HEAP_SIZE: u64 = 4 << 20;
+
+/// Identify an extended std heap segment by its address, permissions and geometry.
+/// The kernel retains the original image limit for binaries without this segment.
+pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
+    address == STD_HEAP_BASE && file_size == 0 && memory_size == STD_HEAP_SIZE && flags == 6
+}
 
 
 /// Returns whether a buffer at `start` of `len` bytes fits the half-open
@@ -462,6 +660,28 @@ mod memory_tests {
     use super::buffer_fits;
 
     #[test]
+    fn application_layout_matches_huge_pages_and_std_linker() {
+        use super::*;
+        let huge = 2 << 20;
+        assert_eq!(APP_BASE % huge, 0);
+        assert_eq!(APP_END - APP_BASE, 4 * huge);
+        assert_eq!(APP_END - STD_HEAP_BASE - STD_HEAP_SIZE, 1 << 20);
+        let script = include_str!("../../../sdk/rust-std/app.ld");
+        assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
+        assert!(script.contains(". += 0x400000;"));
+        assert!(is_std_heap(0x1030_0000, 0, 0x400000, 6));
+    }
+
+    #[test]
+    fn only_an_exact_zero_fill_rw_segment_selects_the_extended_profile() {
+        use super::*;
+        assert!(!is_std_heap(APP_IMAGE_LIMIT, 0, STD_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 1, STD_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, STD_HEAP_SIZE - 1, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, STD_HEAP_SIZE, 7));
+    }
+
+    #[test]
     fn buffers_handle_empty_ranges_endpoints_and_overflow() {
         assert!(buffer_fits(16..32, 16, 16));
         assert!(buffer_fits(16..32, 32, 0));
@@ -475,11 +695,14 @@ mod memory_tests {
     #[test]
     fn file_stat_layout_is_stable() {
         use crate::{FileStat, FILE_STAT_SIZE};
-        assert_eq!(core::mem::size_of::<FileStat>(), 16);
-        assert_eq!(FILE_STAT_SIZE, 16);
+        assert_eq!(core::mem::size_of::<FileStat>(), 24);
+        assert_eq!(FILE_STAT_SIZE, 24);
         assert_eq!(core::mem::offset_of!(FileStat, kind), 8);
         assert_eq!(core::mem::offset_of!(FileStat, mode), 12);
-        assert_eq!(FileStat::default(), FileStat { size: 0, kind: 0, mode: 0 });
+        assert_eq!(core::mem::offset_of!(FileStat, uid), 16);
+        assert_eq!(core::mem::offset_of!(FileStat, gid), 20);
+        assert_eq!(FileStat::default(),
+                   FileStat { size: 0, kind: 0, mode: 0, uid: 0, gid: 0 });
     }
 }
 

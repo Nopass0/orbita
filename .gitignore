@@ -12,4 +12,5 @@ target/orbita-pkg.img
 target/orbita-disk.img
 apps/*/target
 apps/**/target/
+tests/ports/rust-std/target/
 .zcode/

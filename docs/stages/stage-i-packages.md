@@ -634,4 +634,1294 @@ Unicode, выбор локали и остальные функции POSIX не
 - Тесты: новый `scripts/check-c-sdk-dirent.sh` с подменённым листингом проверяет типы, конец потока, rewind/tell/seek, усечение имени, отказы (ENOENT/ENOTSUP/EINVAL/EBADF) и пустой каталог. Гостевая C11-фикстура обходит `/`, видит файлы и каталоги, проверяет позиционирование и отсутствующий путь; C-смоук завершился ring 3 с кодом 23.
 
 
+
+## 2026-12-12 — C SDK и проверки портов 🔄
+
+- В `sdk/c` реализованы `time`, `CLOCK_REALTIME`, `timespec_get`, `setenv/unsetenv`,
+  `stat/chmod`, `remove/rename`, `scandir/alphasort`, `wcsdup/wcsnlen/wcpcpy/wcpncpy`,
+  `%p` и `%n` для узкого форматирования. Добавлены `sys/types.h` и `sys/stat.h`.
+- Windows Clang ✅ три набора `check-c-adapters.py` и 66 840 сравнений форматирования
+  с хостом плюс проверки границ. В CI добавлена матрица Windows и Linux.
+- QEMU TCG, 2 vCPU ✅ образы из 2 и 4 пакетов и смешанный образ из 6 пакетов.
+  `FS_FD_CAPS` доступен в ring 3. Устранён преждевременный выход 133 при старом
+  запуске C. Проверены оба режима, C завершился с 23, C++ с 27.
+- Workspace ✅ 655 тестов. Обе release-сборки ядра, проверка SDK и rustdoc прошли.
+  Cargo test предупредил о двух неиспользуемых зависимостях в манифестах.
+- Далее нужны проверка прав VFS, метки времени, полноценные дескрипторы POSIX,
+  наследование окружения и раздельные каналы процессов. STL не поставляется.
+
+### Rust PAL и ввод в госте 🔄
+
+- В `sdk/rust-std/platform.patch` добавлены `File::try_clone` и
+  `UdpSocket::try_clone` с общим владением через `Arc`. Пробы проверяют общий
+  курсор чтения и записи, очередь UDP и общий режим неблокирующего ввода.
+- ✅ Образ `--std-smoke` из 7 пакетов прошёл в QEMU на Windows с клавишами
+  через монитор, локальными эхо- и DNS-серверами, `std-demo exit=0 ring3`.
+  Сценарий Linux CI требует получения ввода через `STDIN_READ`. Проверен
+  синтаксис bash, сам Linux CI локально не запускался.
+- Дальше нужны тесты блокирующего stdin и расширение подмножества upstream.
+
+## 2026-12-12 — std, SDK и зависимости 🔄
+
+- `std-libraries` использует настоящий Rayon, Tokio, Clap, Chrono, Itertools,
+  Serde и SDK Orbita. В `app.ld` объявлена куча 4 МиБ. Скрипт сборки проверяет
+  ELF и удаляет символы. Пакет уменьшился с 1 052 486 до 524 902 байт.
+- ✅ 659 workspace-тестов, один отдельный нативный тест библиотек,
+  8 Python-тестов сборщика, SDK, rustdoc и образ из восьми пакетов.
+  Cargo test сообщает о двух ранее неиспользуемых зависимостях.
+- 🔄 Новый Windows smoke с WHPX остановился до входа в UEFI. Linux smoke
+  для std требует KVM. Проверки гостя и Linux CI ещё не выполнены.
+  Далее нужны проверка ring 3, Tokio net, Reqwest и перенос приложений.
+
+## 2026-12-12 — Command и процессный ABI 🔄
+
+- В `sdk/rust-std/platform.patch` и C SDK добавлены передача окружения
+  и каталога, раздельный двоичный захват, PID и повторное ожидание.
+  `child_contract.rs` вызывается из std-demo и нативного теста Windows.
+- ✅ Один нативный прогон родителя с дочерними процессами, пять проверок
+  C-адаптеров, 665 тестов workspace. Собраны образы std (8 пакетов)
+  и смешанный (6 пакетов). У Cargo test остаются два предупреждения
+  о неиспользуемых зависимостях.
+- 🔄 Проверка гостя прервана до UEFI из-за недоступности WHPX.
+  Далее проверить новый маркер в serial, добавить живые каналы и сигналы.
+
+## 2026-12-12 — TCP и UDP в std и SDK 🔄
+
+- В `platform.patch` добавлены клоны TCP, общий срок ожидания чтения
+  для клонов, shutdown по направлениям, local_addr и фильтр UDP.
+  `net_probe.rs` проверяет в том числе обмен SDK со std.
+- ✅ `scripts/check-native-std.py` проверил процесс и TCP на Windows.
+  В CI добавлен запуск на Windows и Linux. Собран образ из 8 пакетов.
+- ✅ Проверены 5 C-адаптеров и 8 тестов сборщика, собран смешанный
+  образ (6 пакетов). В cargo test остались два предупреждения зависимостей.
+- 🔄 Linux CI и прохождение нового маркера в госте ещё не подтверждены.
+  WHPX недоступен. Для Tokio net и Reqwest потребуется поддержка
+  ожидания готовности сокетов в ядре и адаптер Orbita в Mio.
+
+## 2026-12-12 — вторая половина C99 `<math.h>` 🔄
+
+- Новый `sdk/c/math_extra.c` закрывает `frexp`/`ldexp`/`scalbn`/
+  `scalbln`/`modf`/`logb`/`ilogb`/`nextafter`/`nexttoward`/`rint`/
+  `nearbyint`/`lrint`/`llrint`/`lround`/`llround`/`remainder`/`remquo`/
+  `fdim`/`fma`/`nan`, `erf`/`erfc`, `tgamma`/`lgamma`/`lgamma_r` и
+  `signgam`; добавлены float- и `long double`-варианты. `rint` следует
+  режиму x87/MXCSR, `ldexp` сохраняет субнормали, `erfc` считает хвост
+  через цепную дробь, `lgamma` имеет отдельные ветви для субнормалей.
+- ✅ `tests/ports/math-extra-host.c`: 364 766 дифференциальных сравнений
+  с libc Windows-хоста (точные функции побитно, гамма/`erf` 2e-13,
+  `fma` до 2 ulp), ноль расхождений. Скрипт
+  `scripts/check-c-sdk-math-extra.sh` добавлен в Linux CI.
+- ✅ Гостевой `math_extra_probe` включён в C и C++ фикстуры; обе пробы
+  компилируются и линкуются для `x86_64-unknown-linux-gnu` с полным
+  набором `sdk/c/sources.txt` (ELF 221 736 и 212 464 байта).
+- ✅ `cargo test --workspace --exclude orbita-kernel` — зелёный.
+- 🔄 Живой QEMU-прогон новых маркеров не выполнен: WHPX недоступен.
+
+## 2026-12-12 — process-local cwd и POSIX-каталоги в C SDK 🔄
+
+- `sdk/c/cwd.c`: `getcwd`/`chdir` поверх `PROCESS_START` секции 2,
+  нормализация `.`/`..`/повторных `/`, ошибки `ERANGE`/`ENAMETOOLONG`/
+  `ENOENT`/`ENOTDIR`. `mkdir`/`unlink`/`rmdir` проверяют тип цели
+  (`EEXIST`/`EISDIR`/`ENOTDIR`) и применяют mode через `FS_CHMOD`.
+- Относительные пути `fopen`, `stat`, `chmod`, `remove`, `rename`,
+  `access`, `opendir`/`scandir` теперь разрешаются от cwd; абсолютные
+  пути и низкоуровневые `orb_*` адаптеры не меняются.
+- ✅ `scripts/check-c-sdk-cwd.sh` на in-memory дереве: нормализация,
+  `getcwd` (буфер/выделение/ERANGE), `chdir`, `mkdir`/`unlink`/`rmdir`,
+  `stat`/`chmod`/`rename`/`remove`/`access` — 0 расхождений.
+- ✅ C и C++ фикстуры по-прежнему компилируются и линкуются с полным
+  `sources.txt`; `cargo test` зелёный.
+- 🔄 Живой QEMU-прогон не выполнен (WHPX).
+
+## 2026-12-12 — первый срез C++17 STL 🔄
+
+- `sdk/cxx/include`: `<new>`, `<type_traits>`, `<utility>`,
+  `<initializer_list>`, `<vector>`, `<string>`, `<array>`, `<memory>` (в
+  том числе `shared_ptr`/`weak_ptr`), `<optional>`, `<variant>`, `<map>`,
+  `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`
+  (включая `function`), `<chrono>`, `<ratio>`, `<iostream>`, `<sstream>`,
+  `<fstream>`, `<iomanip>`, `<locale>`, `<algorithm>`, `<cstddef>`,
+  `<cstdint>`; заменяемые `operator new`/`delete` вынесены в
+  `sdk/cxx/src/new.cc`. `orbita-build` добавляет `sdk/cxx/include` и
+  объект `new.cc` в C++-пакет.
+- Ограничения записаны честно: нет исключений/RTTI, потоков; локали
+  ограничены встроенными `C`/`en_US`/`de_DE`; `iostream` — базовые
+  целые/строки/`double`, `fstream`
+  поверх C `FILE *` (`rb`/`wb`/`ab`, без `in|out` в госте), `function`
+  требует копируемый callable, `map` — сортированный
+  вектор (итераторы инвалидируются вставкой), `unordered_map` не
+  копируется, `sort` — вставками, `at` вызывает `abort`.
+- ✅ `scripts/check-cxx-stl.sh`: host-probe вектора, строки, `array`,
+  `unique_ptr`, `pair`, type traits и алгоритмов — 0 при возврате.
+- ✅ Гостевая C++-фикстура (`hello.cpp` + `cxx-stl-probe.h`) компилируется
+  и линкуется с полным `sources.txt`, `new.cc` и линкер-скриптом
+  (ELF 236 320 байт). C-фикстура — 222 120 байт.
+- ✅ QEMU TCG (q35, 512 MiB, 2 vCPU): `pkg delivery staged 5`,
+  `[app] cpp-sdk stl: vector, string, array, algorithms, memory and traits`,
+  `autorun cpp-hello exit=27`, `autorun3 cpp-hello exit=27 ring3`,
+  `boots=1`. Это подтверждает `vector`/`string`/`array`, `map`/
+  `unordered_map`, `optional`/`variant`, `shared_ptr`/`weak_ptr` в ring 3.
+- 🔄 WHPX-компонент включён (`HypervisorPlatform: Enabled`), но Windows
+  сообщает `RestartNeeded: True`; прогон выполнен на TCG. После
+  перезагрузки повторить с `-accel whpx`.
+- 🔄 Шкала STL остаётся 0/8: нет выбранной libstdc++/libc++, `iostream`,
+  `tuple`, `function` и полного набора алгоритмов.
+
+## 2026-12-12 — POSIX symlink/truncate/fsync/*at и Rust std fs 🔄
+
+- `orbita-fs::MemoryVolume`: спец-inode символической ссылки, разрешение
+  относительных и абсолютных целей с ограничением 40 переходов,
+  `create_symlink_path`/`read_link_path`, `truncate_path`/`flush_path`.
+  `ProcessFiles` получил `truncate`/`flush`; `FS_SYMLINK` (78),
+  `FS_READLINK` (79), `FS_TRUNCATE` (80), `FS_FSYNC` (81),
+  `FS_FD_TRUNCATE` (82), `FS_FD_FSYNC` (83).
+- Найден и исправлен старый конфликт пространств имён: `list_path`
+  передавал inode id в `inode_for_handle`, где он мог совпасть с handle id;
+  добавлен `list_inode` и регрессионный host-тест.
+- C SDK: `symlink`/`readlink`, `truncate`/`ftruncate`, `fsync`/`fdatasync`,
+  `fstat`/`fchmod`, `<fcntl.h>` с `open`/`openat` (включая `O_RDWR`),
+  `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
+  `F_DUPFD_CLOEXEC` через `FS_FD_DUP` с общим открытым описанием файла),
+  `mkdirat`/
+  `unlinkat`/`renameat`/`fstatat`/`faccessat`/`symlinkat`/`readlinkat`/
+  `linkat`/`fchmodat`/`fchownat` (`AT_FDCWD`; иные dirfd → `EBADF`;
+  `fchownat`/`fchown` сохраняют uid/gid, `stat` отдаёт
+  `st_uid`/`st_gid`), `link`/`unlink`, `<poll.h>`
+  для файлов и stdin; `unlink`/`rmdir` корректно работают с висячими
+  ссылками.
+- Rust std PAL: `File::set_len` → `FS_FD_TRUNCATE`, `sync_all`/`sync_data`
+  → `FS_FD_FSYNC`, `File::metadata`/`set_permissions` →
+  `FS_FD_STAT`/`FS_FD_CHMOD`, `fs::read_link` и переход по ссылке при
+  open/write, `File::open(...).write(true)` использует write-токен.
+  Обновлён `fs_ext_probe` (`set_len`, sync, descriptor metadata/permissions,
+  symlink read/follow).
+- ✅ Host: `cargo test -p orbita-fs` — 40 + 2 теста; `cargo test
+  --workspace --exclude orbita-kernel` — 0 failed; `scripts/check-c-sdk-cwd.sh`
+  и `scripts/check-c-sdk-open.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `[app] c-sdk posix: symlink, readlink, truncate,
+  fsync and at paths`, `autorun3 c-hello exit=23 ring3`,
+  `cpp-hello exit=27 ring3`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG с echo/DNS стендом: `upstream std: set_len,
+  sync_all and symlink read/follow passed`, `dir_probe ...`, `DNS name
+  resolution passed`, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: `openat`/`linkat`/`fchmodat`, `fcntl`/`poll`, физическая
+  синхронизация диска, `std::os::unix::fs::symlink` и полный POSIX.
+
+## 2026-12-12 — POSIX F_DUPFD и общее открытое описание файла
+
+- `orbita-fs::ProcessFiles` разделён на таблицу токенов (`Entry`) и
+  таблицу открытых описаний (`Description`: inode, общий курсор, режим,
+  счётчик ссылок). `dup(token, minimum)` добавляет токен к тому же
+  описанию; `close` освобождает описание только после последнего
+  токена. Обычные `open` по-прежнему создают независимые описания.
+- ABI: `FS_FD_DUP` (90), `a1` = token, `a2` = нижняя граница нового
+  токена; C-адаптер `orb_fd_dup`.
+- C SDK: `fcntl(F_DUPFD)` и `F_DUPFD_CLOEXEC` возвращают дубликат с
+  общим курсором; `arg` — нижняя граница, а не плотный номер fd.
+  `F_DUPFD_CLOEXEC` помечает новый дескриптор `FD_CLOEXEC`.
+- Host-тесты: два unit-теста `orbita-fs` (общий курсор, счётчик ссылок,
+  лимит слотов); `tests/ports/open-host.c` проверяет `F_DUPFD`/CLOEXEC;
+  `scripts/check-c-sdk-open.sh` — 0, `cargo test --workspace --exclude
+  orbita-kernel` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `posix_fs_probe` дублирует O_RDWR-токен,
+  читает `C`, затем `D` через второй токен (общий курсор), проверяет
+  `F_DUPFD_CLOEXEC`; `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `boots=1`.
+- 🔄 Остаётся: `poll` для сокетов требует общей таблицы fd для
+  файлов и сокетов.
+
+## 2026-12-12 — модель владения uid/gid и fchown
+
+- `InodeMetadata` получил `uid`/`gid`; `MemoryVolume::set_owner_inode`/
+  `set_owner_path` трактуют `u32::MAX` как «не менять». `ProcessFiles::
+  chown` работает по токену.
+- ABI: `FS_CHOWN` (91, путь/uid/gid) и `FS_FD_CHOWN` (92, токен/uid/gid).
+  `FileStat` расширен до 24 байт (`uid`, `gid`), `struct stat` получил
+  `st_uid`/`st_gid`; Rust std `OrbStat` обновлён тем же размером.
+- C SDK: `fchownat` разрешает путь (AT_FDCWD), `AT_EMPTY_PATH` с пустым
+  путём вызывает `fchown`, `AT_SYMLINK_NOFOLLOW` — `ENOTSUP`;
+  `fchown(2)` добавлен в `<unistd.h>`. `stat`/`fstat` заполняют uid/gid.
+- ✅ Host: `cargo test -p orbita-abi -p orbita-fs` — 16/43/5/2 теста;
+  `check-c-sdk-open|cwd|unistd.sh` — 0; `check-c-adapters.py` — все
+  passed (в adapters-host добавлен отсутствовавший mock `orb_std_link`).
+- ✅ Гость C/C++ QEMU TCG: `fchown` по дескриптору и `fchownat` по пути
+  сохраняют uid/gid, `fstat`/`stat` их возвращают; маркер
+  `c-sdk posix...`, `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): `set_len, sync_all and symlink
+  read/follow passed`, `directory listing, metadata, copy and removal
+  passed`, `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`,
+  `std-exit exit=37`.
+- 🔄 Остаётся: проверка прав по uid/gid (сейчас владение только
+  хранится), `fchmodat`/`fchownat` с `AT_SYMLINK_NOFOLLOW`, `poll` для
+  сокетов.
+
+## 2026-12-12 — C++ fstream
+
+- `sdk/cxx/include/fstream`: `ifstream`/`ofstream`/`fstream` поверх C
+  `FILE *`; `open`/`close`/`is_open`, `seekg`/`seekp`, `tellg`/`tellp`,
+  режимы `in/out/app/trunc/binary` из `ios_base::openmode`.
+- `ostream::flush` стал виртуальным; файловые потоки вызывают `fflush`.
+  Чтение идёт через `istream::underflow`, запись — через `ostream::emit`.
+- Ограничение: гостевой C SDK открывает `rb`/`wb`/`ab`, поэтому
+  комбинированный `in|out` (`r+b`) в госте не открывается; `out` без
+  `app` усекает файл.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe пишет/читает/дописывает
+  временный файл, проверяет `seekg`, `getline`, `is_open` и отсутствие
+  файла.
+- ✅ Гость C/C++ QEMU TCG: новый маркер
+  `[app] cpp-sdk fstream: file input, output and append`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `basic_filebuf`/локали, `in|out` в госте, полный набор
+  алгоритмов.
+
+## 2026-12-12 — C++ unordered_set
+
+- `sdk/cxx/include/unordered_set`: цепочки по бакетам, `insert`/
+  `emplace`/`find`/`count`/`contains`/`erase`, `reserve`/`rehash`,
+  `bucket_count`, move-семантика и range-for. Итератор отдаёт
+  `const Key &`.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe проверяет дедупликацию,
+  поиск, erase, reserve и целочисленный набор.
+- ✅ Гость C/C++ QEMU TCG: новый маркер
+  `[app] cpp-sdk unordered_set: insert, lookup and erase`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: локали, полный набор алгоритмов, `basic_filebuf`.
+
+## 2026-12-12 — poll для сокетов через отдельный fd-диапазон
+
+- `orbita-net`: `SocketReadiness` и `tcp_readiness`/`udp_readiness`.
+  TCP-listener читаем при ожидающем accept, поток — при данных/EOF,
+  UDP — при непустой очереди; закрытые/неизвестные id → `None`.
+- ABI: `SOCKET_TCP_POLL` (93) и `SOCKET_UDP_POLL` (94) возвращают биты
+  1/2/4 (readable/writable/hangup) или отрицательный статус.
+- C SDK: сокетные id кодируются в `ORB_SOCKET_FD_BASE` (TCP) и
+  `ORB_SOCKET_FD_UDP` (UDP), низкие биты — id; все `orb_socket_*`
+  адаптеры кодируют/декодируют. Файловые токены ограничены значениями
+  ниже базы (`ProcessFiles::free_slots`/`dup`).
+- `poll` распознаёт сокетный fd через `orb_socket_poll` и отдаёт
+  `POLLIN`/`POLLOUT`/`POLLHUP`, а закрытый/неизвестный — `POLLNVAL`.
+  `close(2)` для сокетного fd вызывает TCP/UDP close.
+- ✅ Host: `cargo test -p orbita-net` — 84 теста; `check-c-sdk-open`
+  (poll-моки сокета), `cwd`, `unistd`, `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: UDP loopback bind → poll POLLOUT → send →
+  poll POLLIN → recv `P` → close → poll POLLNVAL; `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
+  маркеры прошли, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: `select`, `accept(2)`, sockaddr-обёртки.
+
+## 2026-12-12 — POSIX read/write по сокетным fd
+
+- `unistd.c`: `read`/`write` распознают `ORB_SOCKET_FD_*`. TCP идёт через
+  `orb_socket_read`/`orb_socket_send` (короткие операции до 512 байт);
+  UDP — через `orb_socket_udp_recv`/`orb_socket_udp_send`.
+- UDP-read сначала проверяет `orb_socket_poll`: пустая очередь даёт
+  `EAGAIN`, нулевая датаграмма остаётся валидным `read == 0`.
+- `SOCKET_UDP_SEND` с нулевым `a4` использует peer, заданный
+  `udp_connect`; C-обёртка `orb_socket_udp_send(..., NULL)` — тот же путь
+  для POSIX `write` на подключённом сокете. Датаграмма >1472 байт даёт
+  `EMSGSIZE`, неподключённый UDP — `EBADF`.
+- `errno.h`: добавлены `EAGAIN`/`EWOULDBLOCK`, `ENOTCONN`, `EMSGSIZE`.
+- ✅ Host: `cargo test -p orbita-net` — 84; `check-c-sdk-open|cwd|unistd`
+  и `check-c-adapters.py` — 0. `unistd-host` проверяет TCP/UDP моки
+  read/write, `EAGAIN`, `EIO`, `EMSGSIZE`; `cwd-host` дополнен
+  заглушками сокетных адаптеров.
+- ✅ Гость C/C++ QEMU TCG: UDP bind→connect→`write`→poll→`read`→`close`;
+  TCP loopback listen→connect→poll→accept→`write`→poll→`read`→close.
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS
+  маркеры, `autorun3 std-demo exit=0 ring3`.
+- 🔄 Остаётся: блокирующий режим (сейчас `EAGAIN`), `accept(2)`,
+  `sockaddr`-обёртки.
+
+## 2026-12-12 — POSIX select(2)
+
+- Новые `<sys/select.h>` и `<sys/time.h>`: `fd_set` — компактный список
+  (`FD_SETSIZE` = 64), потому что сокетные fd лежат в высоком диапазоне;
+  `FD_ZERO`/`FD_SET`/`FD_CLR`/`FD_ISSET`, `struct timeval`.
+- `select.c` использует ту же проверку готовности, что `poll`: обычные
+  файлы всегда готовы, stdin — по `STDIN_PENDING`, сокеты — по
+  `orb_socket_poll`. Невалидный fd → `EBADF`; готовые наборы
+  переписываются; `nfds` валидируется, но не ограничивает список.
+- Таймаут миллисекундный: `NULL` — бесконечно, `{0,0}` — один опрос,
+  иначе цикл с `pause` до готовности/истечения.
+- ✅ Host: `check-c-sdk-open.sh` компилирует `select.c` и проверяет
+  файлы, stdin, сокетные наборы, `FD_CLR`, таймаут и `EBADF`;
+  `cargo test --workspace` — 0 failed; остальные C-скрипты и
+  `check-c-adapters.py` — 0.
+
+## 2026-12-13 — тригонометрические комплексные функции C SDK
+
+- `<complex.h>`/`complex.c`: добавлены `csin`, `ccos`, `ctan`, `csinh`,
+  `ccosh`, `ctanh`, обратные `casin`/`cacos`/`catan` и
+  `casinh`/`cacosh`/`catanh` по главным ветвям, а также `cproj`.
+- Формулы построены на вещественном ядре и `csqrt`/`clog`;
+  `ctan`/`ctanh` используют `cdiv`, поэтому фристендинг-линковка
+  не требует `__muldc3`.
+- ✅ Host: `check-c-sdk-complex.sh` — 151 776 компонентных сравнений
+  (прямые формулы, round-trip обратных функций, полюса/ветви),
+  остальные C-скрипты и `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`; гостевая проба проверяет `csin`/`ccos`/`ctan`/`csinh`,
+  `casin`/`catan`/`casinh`/`cacosh`/`catanh` и `cproj`.
+- 🔄 Остаётся: float/long double комплексные варианты и C++
+  `<complex>` (сейчас только C11 `double`).
+
+## 2026-12-13 — float/long double C complex и C++ `<complex>`
+
+- `complex.c`/`<complex.h>`: добавлены `float`- и `long double`-варианты
+  всех функций (`csinf`/`csinl`, `cacosf`/`cacosl`, `cprojf`/`cprojl`,
+  `caddf`/`caddl`, …). Float-версии округляются через double-ядро;
+  long double реализован на 80-битных x87-функциях с собственными
+  `ld_abs`/`ld_copysign`, чтобы не требовать compiler-rt и `hypotl`.
+- Новый `sdk/cxx/include/complex`: header-only `std::complex<T>` для
+  `float`/`double`/`long double` — арифметика и составные присваивания,
+  `real`/`imag`/`norm`/`abs`/`arg`/`conj`/`polar`,
+  `exp`/`log`/`sqrt`/`pow`, тригонометрические, гиперболические,
+  обратные функции и `proj`. Операции записаны по компонентам, поэтому
+  `__muldc3`/`__mulxc3` не нужны.
+- ✅ Host: `check-c-sdk-complex.sh` — 208 608 компонентных сравнений
+  (double/float/long double, прямые формулы и round-trip);
+  `check-cxx-stl.sh` — 0; `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 55 ok.
+- ✅ Гость C/C++ QEMU TCG: C-проба проверяет `csinf`/`ctanf`/`casinf`/
+  `cprojf`, `csinl`/`ccosl`/`casinl`/`casinhl`/`cprojl`; C++-проба —
+  `std::complex` для трёх типов. Маркеры `c-sdk complex` и
+  `cpp-sdk complex`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: `operator<<`/`operator>>` для `std::complex` и смешанные
+  `complex<T>`/`complex<U>` операции.
+
+## 2026-12-13 — complex stream I/O и `%L` в printf
+
+- `<complex>`: добавлены `operator<<`/`operator>>` в формате
+  `(real,imag)` для `float`/`double`/`long double`; извлечение читает
+  компоненты через `strtof`/`strtod`/`strtold` и учитывает `skipws`.
+- `<ostream>`: добавлен `operator<<(long double)`; `stdio_format.c`
+  получил модификатор `L` для `%Lf/%Le/%Lg` с точным 80-битным
+  разложением через `frexpl`/`ldexpl` и безопасным fallback вне
+  диапазона буферов.
+- ✅ Host: `check-cxx-stl.sh` — 0 (stream round-trip для трёх типов);
+  `check-c-sdk-stdio.sh` — 0 (66 840 сравнений + `%Lf/%Le/%Lg`);
+  `check-c-sdk-wchar-format.sh` — 0; `check-c-sdk-complex.sh` — 208 608
+  сравнений; `check-c-adapters.py` — 0; `cargo test --workspace` —
+  55 ok.
+- ✅ Гость C/C++ QEMU TCG: маркер
+  `cpp-sdk complex stream: output and input round-trip`,
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: смешанные `complex<T>`/`complex<U>` операции; `%L`
+  вне безопасного диапазона печатает через double-путь.
+
+## 2026-12-13 — смешанные `std::complex` операции
+
+- `<complex>`: добавлен шаблонный `operator=` из `complex<Other>`, а
+  `+`/`-`/`*`/`/` и `==`/`!=` принимают разные типы. Результат
+  повышается через `decltype(T() + U())` (`float`+`double` → `double`,
+  `double`+`long double` → `long double`).
+- Скалярные операции также шаблонные и учитывают тип скаляра
+  (`2 * complex<float>` → `complex<float>`, `2.5f + complex<double>` →
+  `complex<double>`); для неарифметических типов включён `enable_if`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (promotion, mixed assignment,
+  mixed division и скалярные случаи); `check-c-sdk-complex.sh` —
+  208 608 сравнений; `check-c-sdk-stdio.sh`/`check-c-sdk-wchar-format.sh`
+  — 0; `check-c-adapters.py` — 0; `cargo test --workspace` — 55 ok.
+- ✅ Гость C++ QEMU TCG:
+  `cpp-sdk complex mixed: promoted arithmetic and assignment`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `%L` вне безопасного диапазона печатает через
+  double-путь; полного набора locale facets и алгоритмов по-прежнему нет.
+
+## 2026-12-13 — C++ locale facets money/time/messages
+
+- `<locale>`: добавлены `moneypunct<char>` с pattern и специализациями
+  C/en/de, `money_get`/`money_put`, `time_get`/`time_put` и
+  `messages`; `use_facet`/`has_facet` знают новые фасеты.
+- `money_put` применяет `pos_format`/`neg_format`, группировку и
+  `frac_digits`; `money_get` разбирает знак, символ, группировку и
+  десятичный разделитель. `time_get` понимает ISO и локальные даты
+  (`m/d/Y`, `d.m.Y`), `time_put` использует `strftime`; `messages`
+  даёт встроенный каталог EN/DE.
+- ✅ Host: `check-cxx-stl.sh` — 0 (money put/get, time parse/format,
+  messages); `check-c-sdk-stdio.sh`/`check-c-sdk-wchar-format.sh` — 0;
+  `check-c-sdk-complex.sh` — 208 608; `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 55 ok.
+- ✅ Гость C++ QEMU TCG:
+  `cpp-sdk locale facets: money, time and messages`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `messages` не читает `.mo`, `money_get` не поддерживает
+  все pattern-перестановки, `std::locale("")` без системной базы.
+- ✅ Гость C/C++ QEMU TCG: UDP `select` write/read, TCP `select`
+  write/read, пустой таймаут; `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: блокирующий режим, `select` с большим `FD_SETSIZE` и
+  битовой картой.
+
+## 2026-12-12 — POSIX socket/bind/connect/listen/accept и sockaddr_in
+
+- Новые `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`:
+  `sockaddr_in`, `htons`/`htonl`/`ntohs`/`ntohl`, `inet_addr`/
+  `inet_aton`/`inet_ntoa`, `socket`/`bind`/`connect`/`listen`/`accept`,
+  `getsockname`/`getpeername`, `shutdown`.
+- `socket.c`: логическая таблица на 16 слотов
+  (`ORB_POSIX_SOCKET_FD_BASE`). `socket()` выдаёт fd до bind/connect;
+  UDP-bind, TCP-listen и TCP/UDP-connect создают kernel endpoint и
+  привязывают encoded token; `accept` заводит новый логический fd.
+  `orb_socket_fd_info` разрешает логические и прямые encoded fd, поэтому
+  `poll`/`select`/`read`/`write`/`close` работают единообразно.
+- Ограничения: `backlog` игнорируется, `accept` неблокирующий (`EAGAIN`),
+  TCP bind клиента до connect не переносится в kernel, sockopt
+  отсутствует, `inet_ntoa` не реентерабельна.
+- ✅ Host: `scripts/check-c-sdk-socket.sh` проверяет
+  `socket/bind/listen/connect/accept`, `getsockname`/`getpeername`,
+  `shutdown`, UDP bind/connect, `inet_addr`/`inet_ntoa`, ошибки;
+  `check-c-sdk-open|cwd|unistd` и `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX TCP loopback
+  socket→bind→listen→connect→poll→accept→write→read→shutdown→close и
+  POSIX UDP bind→connect→write→read→close;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: sockopt, неблокирующий/блокирующий режим через `fcntl`,
+  `SO_REUSEADDR`, IPv6.
+
+## 2026-12-12 — POSIX sendto/recvfrom и send/recv
+
+- `<sys/socket.h>`: `send`, `recv`, `sendto`, `recvfrom`,
+  `MSG_PEEK`/`MSG_DONTWAIT`/`MSG_NOSIGNAL`.
+- `socket.c`: UDP `sendto` конвертирует `sockaddr_in` в 6-байтовый
+  kernel-формат; `recvfrom` заполняет `src_addr` из source-байтов.
+  `MSG_PEEK` использует `SOCKET_UDP_PEEK`/peek-режим TCP. TCP `sendto`
+  с адресом → `EISCONN`, UDP без адреса на неподключённом сокете →
+  `EDESTADDRREQ`, датаграмма >1472 байт → `EMSGSIZE`, не-сокет →
+  `ENOTSOCK`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет `sendto`/`recvfrom`,
+  UDP source/destination, `MSG_PEEK`, `EAGAIN`, `EDESTADDRREQ`,
+  `EMSGSIZE`, `ENOTSOCK`, `send`/`recv`; остальные C-скрипты и
+  `check-c-adapters.py` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX UDP `bind→sendto→poll→recvfrom`
+  (проверка source `127.0.0.1:48002`), `sendto→MSG_PEEK→recvfrom`,
+  затем connect→`send`→`recv`; `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `MSG_OOB`/`MSG_WAITALL`, блокирующий режим, IPv6.
+
+## 2026-12-12 — setsockopt/getsockopt
+
+- `<sys/socket.h>`: `setsockopt`/`getsockopt`.
+- `socket.c`: `SOL_SOCKET` + `SO_REUSEADDR` хранится в логическом слоте
+  (kernel не использует; для прямых encoded fd — no-op); `SO_ERROR`
+  всегда 0, без асинхронных ошибок. Неизвестный уровень/опция →
+  `ENOPROTOOPT`, короткий буфер → `EINVAL`, не-сокет → `ENOTSOCK`.
+- ✅ Host: `check-c-sdk-socket.sh` проверяет установку/чтение
+  `SO_REUSEADDR`, `SO_ERROR`, ошибки `ENOPROTOOPT`/`EINVAL`/`ENOTSOCK`;
+  `check-c-sdk-open|cwd|unistd` и `check-c-adapters.py` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: POSIX listener `setsockopt(SO_REUSEADDR)` →
+  `getsockopt` (значение 1) → `getsockopt(SO_ERROR)` (0);
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Гость Rust std QEMU TCG (echo + DNS): TCP/UDP/TTL/multicast/DNS,
+  `autorun3 std-demo exit=0 ring3`, `std-libraries exit=0`.
+- 🔄 Остаётся: `SO_REUSEADDR` в kernel-стеке, `SO_RCVBUF`/`SO_SNDBUF`,
+  `MSG_OOB`/`MSG_WAITALL`, блокирующий режим, IPv6.
+
+## 2026-12-12 — POSIX blocking и проверка WHPX 🔄
+
+- В `open.c` и `unistd.c` добавлены сохранение флагов сокетов,
+  изменение O_NONBLOCK через F_GETFL/F_SETFL и очистка при close.
+  В `posix-fs-probe.h` поток-отправитель проверяет ожидание читающего
+  потока. В ring 0 тесты учитывают отсутствие дескрипторного ABI.
+  Проверка fstream обязательна в ring 3.
+- ✅ 684 теста workspace, 55 групп, обе release-сборки ядра и rustdoc.
+  Cargo test сообщает о двух неиспользуемых зависимостях.
+  На Windows прошли 8 групп C-адаптеров, проверка C++ STL через
+  clang++ и нативные тесты TCP и процессов.
+- ✅ `qemu-std-whpx.py --mixed` проверил C и C++ с аппаратным
+  ускорением. Проверка Rust std с обновлённым SSE-ядром также прошла
+  через WHPX. Прежняя сборка этого ядра отставала от ABI приложений.
+- 🔄 Время ожидания соединения пока не ограничено таймером TCP.
+  Следующие задачи — расширение sockopt и проверка прав uid/gid.
+
+## 2026-12-12 — проверка POSIX TCP в C и C++ 🔄
+
+- `sdk/c/socket.c`, `socket_wait.h`, `runtime.c`, `unistd.c`, `poll.c`
+  и `select.c` поддерживают срочные данные, снимок MSG_WAITALL с MSG_PEEK,
+  таймауты и [параметры сокета](../ports-c.md). Общий гостевой тест
+  `tests/ports/posix-fs-probe.h` проверяет короткую запись, просмотр
+  514 байт, EOF, таймаут, POLLPRI и обычное чтение при SO_OOBINLINE.
+- ✅ 690 тестов workspace, 13 пропущены. Восемь групп check-c-adapters,
+  обе release-сборки ядра, проверка SDK и rustdoc прошли.
+- ✅ `scripts/qemu-std-whpx.py` с WHPX, по одной загрузке без panic.
+  В смешанном образе 6 пакетов, C/C++ завершились с 23/27, оба маркера
+  ring 3 получены. В std-образе 8 пакетов, std-demo и std-libraries
+  завершились с 0, std-exit с 37. Явный DNS прошёл, lookup_host пропущен
+  со статусом −2.
+- 🔄 Остались ожидание без опроса, IPv6, дополнительные sockopt и
+  принудительная проверка доступа по uid/gid.
+
+## 2026-12-12 — RX IRQ e1000 и TCP 🔄
+
+- C11-планировщик в `sdk/c/threads.c` паркует ожидающие сеть потоки.
+  `socket.c` поддерживает TCP_NODELAY, SO_RCVBUF, SO_LINGER и ECONNRESET.
+- ✅ Восемь групп check-c-adapters. WHPX mixed проверил таймаут,
+  чтение от другого потока, короткую запись при окне 3 байта, RST,
+  отложенный UDP-ответ и возврат из IRQ в обеих программах.
+- 🔄 В poll/select со stdin сохраняется опрос. Отдельный SysV host-тест
+  потоков на Windows не запускался.
+
+## 2026-12-12 — C++ локаль и алгоритмы диапазонов
+
+- `sdk/cxx/include/locale`: `numpunct<char>`, `use_facet`/`has_facet`,
+  `locale::classic`, встроенные `C`, `en_US.UTF-8`, `de_DE.UTF-8`.
+  `ios_base::imbue`/`getloc`.
+- `ostream`: группировка тысяч для целых и дробной части `double`,
+  локальный десятичный разделитель; `0x`/знак/ширина сохранены.
+- `<algorithm>`: `all_of`/`any_of`/`none_of`, `find_if_not`, `copy_if`,
+  `copy_backward`, `move`/`move_backward`, `transform` (1/2), `replace*`,
+  `remove*`, `unique*`, `rotate`, `reverse_copy`, `upper_bound`,
+  `is_sorted*`, `generate*`, `for_each_n`, `swap_ranges`, `mismatch`,
+  `clamp`.
+- `sdk/cxx/src/new.cc`: добавлены `__cxa_pure_virtual`/
+  `__cxa_deleted_virtual` для freestanding-линковки abstract-классов.
+- ✅ Host: `scripts/check-cxx-stl.sh` — 0; probe проверяет `de_DE`
+  (`1.234.567 1.234,50`), `en_US` и classic, а также диапазонные
+  алгоритмы.
+- ✅ Гость C/C++ QEMU TCG: маркеры
+  `[app] cpp-sdk locale: grouping and decimal point` и
+  `[app] cpp-sdk algorithm: predicates, transform and ranges`,
+  `autorun3 cpp-hello exit=27 ring3`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `money`/`time`/`messages` facets, `locale("")` из
+  системной базы, полный `<algorithm>`, полная libstdc++-совместимость.
+
+## 2026-12-12 — uid/gid и проверка прав VFS
+
+- `Startup` получил `uid`/`gid` и saved id; ABI `PROCESS_UID` (100),
+  `PROCESS_GID` (101), `PROCESS_SET_IDENTITY` (102). Root может менять
+  effective identity, non-root — возвращаться к saved id.
+- C SDK: `getuid`/`geteuid`/`getgid`/`getegid`, `setuid`/`seteuid`/
+  `setgid`/`setegid`; `EACCES` и `ORB_FS_PERMISSION_DENIED`.
+- `orbita-fs::AccessRequest` и `MemoryVolume::check_access_path`/
+  `check_access_parent`/`check_create_path`/`check_owner_path`:
+  r/w/x по owner/group/other, execute на каждом компоненте, root bypass.
+- ABI проверяет права для open/read/write/execute, list, stat/exists,
+  create/append/truncate, mkdir, rename, symlink/link, unlink/rmdir;
+  `chmod` — owner/root, `chown` — root. Нарушение → `EACCES`.
+- ✅ Host: `orbita-fs` 44+2 теста, включая owner/group/traversal/create;
+  C-скрипты и `check-c-adapters.py` — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: root создаёт файлы/каталоги, `setegid(1234)`+
+  `seteuid(1234)`, проверяет разрешённые owner/group/read и запреты
+  write/traversal/create/unlink/chmod/chown, затем возвращает root;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- ✅ Rust std QEMU TCG (root): `std-demo exit=0`, `std-libraries exit=0`,
+  `std-exit exit=37`.
+- 🔄 Остаётся: capabilities, полная POSIX saved-id/real-id модель.
+
+## 2026-12-13 — POSIX access ACL
+
+- `orbita-fs`: `AclEntry` и теги USER_OBJ/USER/GROUP_OBJ/GROUP/MASK/
+  OTHER; `MemoryNode` хранит `Option<Vec<AclEntry>>`. `acl_path`/
+  `set_acl_path`/`clear_acl_path`; `require_access` при наличии ACL
+  выбирает owner, named user, group class с mask или other вместо
+  mode-битов.
+- ABI: `ACL_GET` (112) — запрос числа и упакованных 8-байтовых записей;
+  `ACL_SET` (113) — замена/очистка, owner/root.
+- C SDK: `<sys/acl.h>` и `acl.c` (`acl_init`, `acl_create_entry`,
+  `acl_get_entry`, tag/qualifier/permset, `acl_get_file`/`acl_set_file`).
+- ✅ Host: `check-c-sdk-acl.sh` — 0 (mock orb_acl_get/set, запись и
+  чтение ACL, named user, очистка); `cargo test -p orbita-fs` — 46+2 с
+  тестом `acl_entries_extend_and_replace_mode_checks`;
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root создаёт ACL с named user 1234 read на
+  0600-файл; под 1234 чтение разрешено, запись даёт `EACCES`; после
+  замены ACL на базовый чтение снова запрещено. `c-hello exit=23`,
+  `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities, default ACL, полная saved-id модель.
+
+## 2026-12-13 — повторная авторизация цели symlink
+
+- `MemoryVolume::check_access_path` теперь обходит путь компонент за
+  компонентом и при встрече symlink строит цель: абсолютная цель идёт
+  от корня, относительная — от каталога ссылки; остаток пути
+  дописывается, вложенные ссылки обрабатываются рекурсивно с лимитом 40.
+- Каждый каталог цели требует execute, конечный inode — запрошенные
+  r/w/x; root по-прежнему обходит проверки.
+- ✅ Host: `cargo test -p orbita-fs` — 45 + 2, новый тест
+  `symlink_targets_are_reauthorized_on_traversal` (absolute, relative,
+  directory target, root bypass и смена прав цели).
+- ✅ Гость C/C++ QEMU TCG: `posix-fs-probe.h` создаёт symlink на
+  root-owned 0600 файл, относительный symlink, symlink на 0700 каталог и
+  разрешённый symlink; под uid/gid 1234 первые три дают `EACCES`,
+  разрешённый открывается. `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- ✅ Host workspace: `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+
+## 2026-12-13 — default ACL и наследование
+
+- `MemoryNode` получил `default_acl`; `default_acl_path`/
+  `set_default_acl_path`/`clear_default_acl_path` работают только для
+  каталогов.
+- При создании файла/каталога access-ACL наследуется из default ACL
+  родителя с маскировкой USER_OBJ/GROUP_OBJ/MASK/OTHER по mode;
+  подкаталог также наследует default ACL.
+- ABI `ACL_GET_DEFAULT` (115) / `ACL_SET_DEFAULT` (116); C
+  `acl_get_file`/`acl_set_file` понимают `ACL_TYPE_DEFAULT`.
+- ✅ Host: `cargo test -p orbita-fs` — 47+2, тест
+  `default_acl_is_inherited_by_files_and_directories` (file, subdir,
+  clear); `check-c-sdk-acl.sh` — 0 (access+default);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит default ACL на каталог, создаёт
+  файл 0640; под uid 1234 чтение разрешено, запись `EACCES`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities, полная saved-id модель, наследование
+  default ACL для symlink/специальных файлов.
+
+## 2026-12-13 — файловые capabilities
+
+- `MemoryNode` хранит битмаск `capabilities`; `capabilities_path`/
+  `set_capabilities_path` в VFS. ABI `CAP_GET` (117) и `CAP_SET` (118),
+  чтение owner/root, запись только root.
+- C SDK: `<sys/capability.h>` и `cap.c` — `cap_get_file`/`cap_set_file`,
+  `cap_get_flag`/`cap_set_flag`, `cap_clear`, `cap_free`; флаги
+  EFFECTIVE/PERMITTED/INHERITABLE пока делят один битмаск.
+- ✅ Host: `check-c-sdk-cap.sh` — 0 (set/get/clear, флаги, EACCES);
+  `cargo test -p orbita-fs` — 48+2 с `file_capabilities_round_trip`;
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит `CAP_NET_RAW`/`CAP_DAC_OVERRIDE`,
+  читает их обратно, очищает; под uid 1234 `cap_get_file` даёт `EACCES`;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: применение file capabilities при exec, process
+  capabilities, полная saved-id модель.
+
+## 2026-12-13 — process capabilities и CAP_DAC_OVERRIDE
+
+- `Startup` получил `capabilities`; autorun копирует битмаск
+  исполняемого файла в процесс перед `exec_native`.
+- ABI `CAP_GET_PROC`/`CAP_SET_PROC` (119/120); C `cap_get_proc`/
+  `cap_set_proc`.
+- VFS: `check_access_path_with_caps` обходит DAC/ACL при
+  `CAP_DAC_OVERRIDE`; `check_owner_path_with_caps` обходит владельца при
+  `CAP_FOWNER`. ABI `authorize_path`/`authorize_parent`/
+  `authorize_create` и owner-checks используют process caps.
+- ✅ Host: `cargo test -p orbita-fs` — 49+2 с
+  `capability_bypasses_dac_and_owner_checks`; `check-c-sdk-cap.sh` — 0
+  (file + process set/get/clear); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root ставит process `CAP_DAC_OVERRIDE` и
+  читает root-owned 0600 файл под uid 1234; после очистки тот же
+  `open` даёт `EACCES`. `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: раздельные effective/permitted/inheritable наборы,
+  наследование при обычном `exec`, CAP_SETPCAP-проверки для
+  не-root, полная saved-id модель.
+
+## 2026-12-13 — расширенный C++ `<algorithm>`
+
+- Добавлены `partition`/`stable_partition`/`is_partitioned`/
+  `partition_point`, `adjacent_find`, `search`/`search_n`/`find_end`,
+  `lexicographical_compare`, predicate `equal`, `merge` (default и
+  comparator), `includes`, `set_union`/`set_intersection`/`set_difference`/
+  `set_symmetric_difference`, `stable_sort` (default и comparator),
+  comparator-перегрузки `min_element`/`max_element`/`lower_bound`/
+  `upper_bound`/`binary_search`/`is_sorted*`, comparator `clamp`, `iota`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (partition, stable partition, search,
+  merge, set operations, stable sort, comparator bounds, iota);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk algorithm extended: partition, search, merge and sets`,
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: heap-алгоритмы, random shuffle/sample, execution policy,
+  полный набор comparator-перегрузок для остальных алгоритмов.
+
+## 2026-12-13 — C++ heap algorithms
+
+- `<algorithm>`: `make_heap`, `push_heap`, `pop_heap`, `sort_heap`,
+  `is_heap`, `is_heap_until`, default и comparator-перегрузки.
+- ✅ Host: `check-cxx-stl.sh` — 0 (max/min heap, push/pop, sort_heap,
+  is_heap); `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk heap algorithm: make, push, pop and sort`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: random shuffle/sample, execution policy, полный набор
+  comparator-перегрузок для остальных алгоритмов.
+
+## 2026-12-13 — C++ shuffle и sample
+
+- `<algorithm>`: `shuffle` (Fisher-Yates over a caller-provided URBG) и
+  `sample` (reservoir sampling, random-access output). Генератор задаётся
+  пользователем; `std::random`-движки SDK пока не поставляет.
+- ✅ Host: `check-cxx-stl.sh` — 0 (детерминированный LCG, permutation
+  после shuffle, уникальные sampled-элементы, `n == size`); 
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random algorithms: shuffle and sample`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<random>` engines/distributions, execution policy,
+  comparator-перегрузки для остальных алгоритмов.
+
+## 2026-12-13 — C++ `<random>` engines и distributions
+
+- Новый `sdk/cxx/include/random`: `linear_congruential_engine`,
+  `minstd_rand0`, `minstd_rand`, `default_random_engine`,
+  `uniform_int_distribution`, `uniform_real_distribution`.
+- `uniform_int_distribution` использует rejection по диапазону
+  генератора; `uniform_real_distribution` масштабирует `[min,max]` в
+  `[a,b)`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (minstd seed values, discard,
+  determinism, dice range, unit interval); `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random engines: lcg and distributions`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: Mersenne Twister, seed_seq, distributions
+  normal/bernoulli/discrete, `random_device`, execution policy.
+
+
 - 2026-12-12: C SDK `time()` и `timespec_get(TIME_UTC)` над проверяемым `TIME_UNIX`; это не `CLOCK_REALTIME` и не полный POSIX. Контракт и тесты: [C SDK](../ports-c.md#локальное-время-и-ctime).
+
+
+## 2026-12-13 — C++ mt19937, seed_seq и распределения
+
+- `<random>`: `mersenne_twister_engine`, `mt19937`, `mt19937_64`,
+  `seed_seq`, `normal_distribution`, `bernoulli_distribution`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (mt19937 seed 5489, mt19937_64,
+  deterministic seed_seq, normal mean, bernoulli p=0/1);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random extended: mt19937, seed_seq and distributions`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: остальные distributions, `random_device`, execution
+  policy, полный набор comparator-перегрузок.
+
+## 2026-12-13 — C++ exponential/poisson/gamma и random_device
+
+- `<random>`: `exponential_distribution`, `poisson_distribution`,
+  `gamma_distribution` (Marsaglia-Tsang, alpha<1 через boost),
+  `random_device` на xorshift, засеянном `orb_std_millis`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (средние exponential/poisson/gamma,
+  random_device min/max и изменение значений); `cargo test --workspace`
+  — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random distributions: exponential, poisson and gamma`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: остальные distributions, криптостойкий random_device,
+  execution policy, comparator-перегрузки.
+
+## 2026-12-13 — C++ дополнительные random distributions
+
+- `<random>`: `lognormal_distribution`, `weibull_distribution`,
+  `extreme_value_distribution`, `cauchy_distribution`,
+  `chi_squared_distribution`, `student_t_distribution`,
+  `fisher_f_distribution`, `discrete_distribution`.
+- ✅ Host: `check-cxx-stl.sh` — 0 (средние lognormal/weibull/extreme/
+  chi2/student/fisher, discrete weights); `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random distributions: lognormal, weibull, chi2 and more`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: piecewise distributions, криптостойкий random_device,
+  execution policy, comparator-перегрузки.
+
+## 2026-12-13 — C++ piecewise distribution
+
+- `<random>`: `piecewise_constant_distribution` и
+  `piecewise_linear_distribution` (interval/weight конструкторы,
+  `intervals`, `densities`, inverse-CDF sampling).
+- ✅ Host: `check-cxx-stl.sh` — 0 (доли constant-интервалов и среднее
+  треугольного linear-распределения); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C++ QEMU TCG: маркер
+  `cpp-sdk random piecewise: constant and linear`;
+  `cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: криптостойкий random_device, execution policy,
+  оставшиеся distributions.
+
+## 2026-12-13 — POSIX real/effective/saved identity
+
+- `Startup` хранит `real_uid`/`real_gid` отдельно от effective и saved;
+  ABI 123 `PROCESS_CREDENTIALS`, 124/125 `PROCESS_SETRESUID/GID`.
+- C SDK: `getuid`/`getgid` — real, `geteuid`/`getegid` — effective,
+  `getresuid`/`getresgid`, `setresuid`/`setresgid`; `setuid`/`setgid`
+  меняют все три для root и effective для совпадения с real/saved;
+  непривилегированное изменение чужого id даёт `EPERM`.
+- ✅ Host: `check-c-sdk-unistd.sh` — 0 (real/effective/saved переходы,
+  EPERM, восстановление); `cargo test --workspace` — 55 ok;
+  `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: root задаёт `setresuid(0,1234,0)` и
+  `setresgid(0,1234,0)`, проверяет real/effective/saved, получает
+  `EPERM` на чужой id и возвращает effective root;
+  `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: capabilities-семантика, setuid-биты при exec, полная
+  POSIX saved-id модель для групп.
+
+## 2026-12-13 — Rust std threads/TLS и CPU count
+
+- Проверено, что `std::thread` и `thread_local!` уже работают поверх C11
+  threads/TSS; добавлен ABI `PROCESS_CPU_COUNT` (126) и C
+  `orb_cpu_count`, а `available_parallelism` теперь возвращает число
+  онлайн-CPU вместо константы 1.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG (`-smp 2`): маркер
+  `upstream std: thread preemption, TLS, condvar and join passed`,
+  `upstream std: available_parallelism=2`, `std-demo exit=0`,
+  `std-libraries exit=0`, `std-exit exit=37`.
+- ✅ C/C++ mixed smoke: `pack-all --mixed-smoke` — 0, `c-hello exit=23`.
+- 🔄 Остаётся: полноценный SMP-планировщик пользовательских потоков,
+  TLS destructor edge-cases, Rust std IPv6/resolver.
+
+## 2026-12-13 — setuid/setgid при exec
+
+- Manifest parser принимает необязательные `setuid=`/`setgid=`; kernel
+  при установке `.orbexec` выставляет владельца и биты 04000/02000.
+- `Startup::apply_setid` перед запуском меняет effective/saved uid/gid на
+  владельца файла, real id остаётся прежним.
+- Фикстура `setid-hello` проверяет real=0, effective/saved=1234.
+- ✅ Host: `cargo test -p orbita-process` — 12 ok (setid unit test);
+  `cargo test -p orbita-build` — 19 ok (manifest metadata);
+  `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0.
+- ✅ Гость C/C++ QEMU TCG: `setid exec: real=0 effective=1234 saved=1234`,
+  `autorun3 setid-hello exit=0`, `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: полная capability-семантика, setuid через обычный shell
+  `run` (сейчас основной путь — autorun/exec metadata).
+
+## 2026-12-13 — Rust std IPv6 UDP
+
+- `sys::net::connection::orbita`: `UdpSocket` распознаёт `SocketAddr::V6`,
+  кодирует 18-байтовый endpoint, использует `orb_socket6_udp_bind/connect/
+  sendto/recv/peek/udp_close`, а `recv_from` декодирует IPv6 source.
+- `SOCKET6_RECV/PEEK` теперь вызывают `tcp_progress`, поэтому loopback и
+  NDP-очередь продвигаются без отдельного poll.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 bind, send, recv and connect passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: Rust `TcpStream`/`TcpListener` IPv6, IPv6 мультикаст в Rust
+  API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 TCP
+
+- `TcpStream`/`TcpListener` распознают `SocketAddr::V6`, используют
+  `orb_socket6_tcp_connect/listen/accept/local/peer/read/send/shutdown`
+  и хранят family в `TcpHandle`; connect выбирает `::1` для loopback и
+  link-local для остальных адресов.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  kernel build — 0 ошибок; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TcpListener/TcpStream IPv6 loopback passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: IPv6 TCP link-local/NDP сценарий, IPv6 multicast в Rust
+  API, полный resolver.
+
+## 2026-12-13 — Rust std IPv6 multicast
+
+- `UdpSocket::join_multicast_v6`/`leave_multicast_v6` вызывают
+  `SOCKET6_JOIN_MULTICAST`/`LEAVE_MULTICAST`; гостевая проба берёт
+  link-local через `orb_ipv6_link_local`, вступает в `ff02::1234`,
+  отправляет и принимает multicast, затем выходит.
+- ✅ Host: `cargo test --workspace` — 55 ok; `check-c-adapters.py` — 0;
+  mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: MLDv2 source filters, IPv6 multicast routing, полный
+  resolver.
+
+## 2026-12-13 — Rust std link-local IPv6 TCP
+
+- Host-тест `tcp6_link_local_connect_and_accept` проверяет TCP6
+  listen/connect/accept на link-local адресе через loopback-путь стека.
+- Гостевая проба Rust std: listener на link-local:47450, client
+  connect на тот же адрес, exchange `ll6`/`ok6`, shutdown.
+- ✅ Host: `cargo test -p orbita-net` — 103; `cargo test --workspace` —
+  55 ok; `check-c-adapters.py` — 0; mixed pack — 0.
+- ✅ Гость Rust std QEMU TCG: маркер
+  `upstream std: TCP IPv6 link-local connect/accept passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: реальный NDP-обмен с соседом, полный resolver,
+  IPv6 extension headers.
+
+## 2026-12-14 — Rust std resolver config
+
+- `orbita-net::resolver::parse_resolv_conf` разбирает `/etc/resolv.conf`:
+  строки `nameserver`, комментарии, дубликаты, необязательный `:port`;
+  невалидные и IPv6-адреса пропускаются.
+- `SOCKET_RESOLVE` без явного сервера читает конфиг через ABI FS и
+  перебирает серверы по порядку; при отсутствии файла остаётся шлюз:53.
+- Гостевая проба пишет `/etc/resolv.conf` через `std::fs`, читает его
+  обратно и проверяет `lookup_host` через конфиг после явного сервера.
+- DNS-фикстура `scripts/orbita-test-dns.py` теперь отвечает на несколько
+  одинаковых запросов (явный сервер и конфиг в одном прогоне).
+- ✅ Host: `cargo test -p orbita-net` — 105 ok; `cargo test --workspace` —
+  0 failed; `check-c-adapters.py` — 0; kernel build — 0 ошибок.
+- ✅ Гость Rust std QEMU TCG: `upstream std: DNS name resolution passed`,
+  `upstream std: resolv.conf nameserver and lookup_host passed`,
+  `std-demo exit=0`, `std-libraries exit=0`, `std-exit exit=37`.
+- 🔄 Остаётся: `search`/`ndots`, AAAA через резолвер, ротация и
+  таймауты серверов, IPv6 nameserver.
+
+
+## 2026-12-14 — inttypes PRI/SCN macros
+
+- `sdk/c/include/inttypes.h` определяет полный набор `PRI*`/`SCN*`:
+ 8/16/32/64, LEAST, FAST, MAX, PTR; модификатор выбирается по
+ `__SIZEOF_INT__`/`__SIZEOF_LONG__`/`__SIZEOF_POINTER__`, а не
+ фиксированным `ll`.
+- Host-тест `tests/ports/inttypes-host.c` проверяет printf/scanf round-trip
+ для INT64_MIN/MAX, %x 64-бит, INT8/INT16, INT32/UINT32, intmax_t и
+ uintptr_t; добавлен в `check-c-adapters.py`.
+- Гостевая проба C/C++ пишет и разбирает `PRIx64`/`SCNx64`, проверяет
+ `SCNd32` и `PRIu8`, код отказа 169.
+- ✅ Host: `check-c-adapters.py` — 9 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: `int_fast8_t`/`int_fast16_t` для не-clang целей,
+ локализованные форматы не затрагиваются.
+
+
+## 2026-12-14 — C++ обёртки C-заголовков
+
+- Добавлены `<cstring>`, `<cctype>`, `<cwctype>`, `<cwchar>`,`n  `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cinttypes>`, `<climits>`,
+  `<cfloat>`, `<cstdarg>`, `<cerrno>`: using-объявления в 
+amespace std`n  поверх существующих C-заголовков SDK.
+- Host: `tests/ports/cxx-c-headers-host.cc` включает все обёртки и
+  проверяет `std::strlen`/`strcmp`/`malloc`/`isalpha`/`strtol`/
+  `abs`/`wcslen`/`iswalpha`/`div`; добавлен в check-cxx-stl.sh.
+- Гостевая C++-проба использует `std::strlen`, `std::isalpha`,
+  `std::malloc/free`, `std::snprintf`, `CHAR_BIT` и `FLT_RADIX`,
+  маркер `cpp-sdk C headers: ...`, код отказа 56.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `cpp-sdk C headers: ...`,
+  `c++-hello`/`cpp-hello exit=27`, `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: `<cmath>` с перегрузками float/long double, `<cassert>`,
+  `std::getc`/`std::putc` (в C-заголовке пока только fgetc/fputc).
+
+
+## 2026-12-14 — C assert и <cassert>
+
+- `sdk/c/include/assert.h`: `assert` через `orb_assert_fail`; с
+ `NDEBUG` выражение не вычисляется. `sdk/c/assert.c` формирует
+ сообщение без stdio (255 байт) и пишет его через `orb_stderr_write`,
+ затем `abort`; добавлен в `sdk/c/sources.txt`.
+- C++ обёртка `<cassert>` использует тот же заголовок.
+- Host: `tests/ports/assert-host.c` перехватывает `orb_stderr_write` и
+ `abort`, проверяет успешный и провальный пути; добавлен в
+ `check-c-adapters.py` (теперь 10 групп). Остальные host-тесты
+ линкуют `assert.c` с weak-заглушкой stderr.
+- Гостевая C/C++-проба выполняет `assert(guard == 1)` в начале,
+ проверяя линковку и успешный путь.
+- ✅ Host: `check-c-adapters.py` — 10 групп, 0; `check-cxx-stl.sh` — 0;
+ `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`; маркер `cpp-sdk C headers: ...`.
+- 🔄 Остаётся: проверка провального assert в госте (сейчас только host),
+ `<cassert>` без прочих C++ обёрток не тестируется отдельно.
+
+
+## 2026-12-14 — getopt/getopt_long
+
+- `sdk/c/getopt.c`: POSIX `getopt` и GNU `getopt_long` с общими
+ `optarg`/`optind`/`opterr`/`optopt`; короткие группы, `:` и
+ `::`, `--`, остановка на первой не-опции, длинные `--name`/
+ `--name=value` и однозначные префиксы.
+- Сообщения пишутся через `orb_stderr_write`; stdio не нужен.
+- Host: `tests/ports/getopt-host.c` проверяет короткие группы,
+ присоединённый/отсутствующий аргумент, необязательный `::`, длинные
+ опции, префиксы, `--` и ошибки; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба прогоняет `-ab -c value` и `--output=file`,
+ код отказа 170.
+- ✅ Host: `check-c-adapters.py` — 11 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: перестановка аргументов GNU, `getopt_long_only`,
+ локализованные сообщения.
+
+
+## 2026-12-14 — fnmatch
+
+- `sdk/c/fnmatch.c`: `*`, `?`, скобочные выражения с диапазонами и
+ `!`/`^`, POSIX-классы, экранирование, `FNM_PATHNAME`,
+ `FNM_NOESCAPE`, `FNM_PERIOD`, `FNM_LEADING_DIR`, `FNM_CASEFOLD`.
+ Коллационные символы и equivalence classes сравниваются как литералы.
+- Host: `tests/ports/fnmatch-host.c` — литералы, звёзды, диапазоны,
+ классы, экранирование, слэши, ведущая точка, leading dir и casefold;
+ case в `check-c-adapters.py`.
+- Гостевая C/C++-проба проверяет pathname-звёзды, `FNM_PERIOD`,
+ POSIX-класс и негативный диапазон, код отказа 171.
+- ✅ Host: `check-c-adapters.py` — 12 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `[.x.]`/`[=x=]`, Unicode/локаль, защита от
+ катастрофического бэктрекинга на больших шаблонах.
+
+
+## 2026-12-14 — sysconf, pathconf и gettimeofday
+
+- `sdk/c/sysconf.c`: `sysconf` (страница 4096, 16 потоков, тик 1000,
+ 32768 аргументов, CPU count из ABI, POSIX 200809L), `getpagesize`,
+ `pathconf`/`fpathconf` с фиксированными пределами.
+- `sdk/c/time_posix.c`: `gettimeofday` через clock_gettime(CLOCK_REALTIME),
+ `tv_usec=0` из-за секундного RTC; `struct timezone` принимается и
+ игнорируется.
+- Host: `tests/ports/sysconf-host.c` проверяет значения и `EINVAL`;
+ case в `check-c-adapters.py` (13 групп).
+- Гостевая C/C++-проба: `sysconf(_SC_PAGESIZE)`, CPU count,
+ `getpagesize`, `pathconf` и успешный `gettimeofday`, код 172.
+- ✅ Host: `check-c-adapters.py` — 13 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `clock()`/`CLOCKS_PER_SEC`, `times()`,
+ `sysconf(_SC_PHYS_PAGES)` без ABI памяти.
+
+
+## 2026-12-14 — realpath
+
+- `sdk/c/realpath.c`: нормализация `.`/`..`/повторных слэшей,
+ раскрытие symlink через `orb_std_readlink` (лимит 40), проверка каждого
+ компонента через `orb_std_stat`, буфер 4096 или `malloc`.
+- Ошибки: `EINVAL`/`ENOENT`/`ELOOP`/`ENAMETOOLONG`/`ENOTDIR`/
+ `ENOMEM`; завершающий слэш требует каталог.
+- Host: `tests/ports/realpath-host.c` с мок-деревом (относительные и
+ абсолютные ссылки, `..`, цикл, висячая ссылка, каталог) — case в
+ `check-c-adapters.py`.
+- Гостевая C/C++-проба: файл + ссылка, `realpath` через `..`,
+ heap-вариант и `ENOENT` на отсутствующий путь, код 173.
+- ✅ Host: `check-c-adapters.py` — 14 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `PATH_MAX` не превышается; проверка прав на
+ промежуточные каталоги выполняется ABI-вызовами, отдельной проверки нет.
+
+
+## 2026-12-14 — strptime
+
+- `sdk/c/strptime.c`: разбор C-локали для `%% %a %A %b %B %c %C %d
+ `%D %e %F %h %H %I %j %m %M %n %p %r %R %S %t %T %u %U %W %w
+ `%x %X %y %Y %z %Z`; сокращения месяцев/дней, 12-часовой формат,
+ POSIX-правило `%y`, пересчёт `tm_yday`/`tm_wday`.
+- Host: `tests/ports/strptime-host.c` — ISO, `%c`, `%D`, `%r`,
+ `%z`, `%Z`, сокращения, частичный разбор и ошибки; case в
+ `check-c-adapters.py` (15 групп).
+- Гостевая C/C++-проба разбирает `2024-02-29 23:59:58` и проверяет
+ поля, `tm_yday`/`tm_wday`, код 174.
+- ✅ Host: `check-c-adapters.py` — 15 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `%U`/`%W` не восстанавливают дату, `%Z` не
+ сохраняет зону, локализованные имена не поддерживаются.
+
+
+## 2026-12-14 — glob
+
+- `sdk/c/glob.c`: покомпонентное раскрытие через fnmatch и
+ `orb_std_list`; `GLOB_ERR`, `GLOB_MARK`, `GLOB_NOSORT`,
+ `GLOB_DOOFFS`, `GLOB_NOCHECK`, `GLOB_NOESCAPE`, `GLOB_PERIOD`,
+ `GLOB_APPEND`, сортировка, `globfree`.
+- Host: `tests/ports/glob-host.c` с мок-деревом — звёзды, скобки,
+ скрытые файлы, `GLOB_MARK`, `GLOB_DOOFFS`, `GLOB_APPEND`,
+ `GLOB_NOCHECK` и `GLOB_NOMATCH`; case в `check-c-adapters.py`.
+- Гостевая C/C++-проба создаёт два файла и проверяет `/home/glob-*.txt`
+ и `/home/glob-*`, код 175.
+- ✅ Host: `check-c-adapters.py` — 16 групп, 0; `cargo test --workspace` —
+ 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `GLOB_TILDE`, `GLOB_ONLYDIR`, вызов `errfunc`,
+ сортировка по локали.
+
+
+## 2026-12-14 — POSIX pthreads
+
+- `sdk/c/pthread.c` и `pthread.h`: create/join/detach/exit/self/equal,
+ mutex+attr (normal/recursive), cond+attr, once, key/TLS; `pthread_t` —
+ `thrd_t`, `void*` результат через реестр 32 контекстов.
+- `pthread_attr`: detach state и stack size (через
+ `orb_thrd_create_stack`). Ошибки — номера `errno`.
+- Гостевая C/C++-проба: поток инкрементирует счётчик, join возвращает
+ аргумент, once срабатывает один раз, mutex trylock даёт `EBUSY`,
+ cond init/signal/destroy, TLS set/get; код 176.
+- ✅ Host: `cargo test --workspace` — 0 failed; kernel build не менялся.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+ `boots=1`.
+- 🔄 Остаётся: `pthread_cancel`/`kill`, timedwait,
+ scheduling attributes, `fork`/сигналы; detached-контексты не
+ освобождаются.
+
+
+## 2026-12-14 — std::random_device с RDRAND
+
+- `sdk/cxx/include/random`: `random_device` проверяет CPUID bit 30 и
+ использует `rdrand` при наличии; `entropy()` — 32 или 0. Без
+ RDRAND остаётся прежний xorshift от `orb_std_millis`.
+- Гостевая C++-проба допускает entropy 0/32 и проверяет смену значений.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG (`qemu64` без RDRAND): `cpp-hello exit=27`,
+ `c-hello exit=23`, `boots=1`.
+- 🔄 Остаётся: проверка на CPU с RDRAND (WHPX) и CSPRNG для
+ криптографии.
+
+## 2026-12-14 — nl_langinfo
+
+- `sdk/c/langinfo.c` и `<langinfo.h>`: CODESET (ASCII), D_T_FMT/D_FMT/T_FMT/
+  T_FMT_AMPM, AM/PM, полные и краткие дни/месяцы, RADIXCHAR, THOUSEP,
+  YESEXPR/NOEXPR/YESSTR/NOSTR; неизвестный элемент — пустая строка.
+- Host: `tests/ports/langinfo-host.c` проверяет всю таблицу; case в
+  `check-c-adapters.py` (17 групп).
+- Гостевая C/C++-проба проверяет CODESET, D_T_FMT, DAY_1, ABMON_2,
+  RADIXCHAR/THOUSEP, код 177.
+- ✅ Host: `check-c-adapters.py` — 17 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: другие локали/кодировки, локализованные ERA/ALT_DIGITS.
+
+## 2026-12-14 — getaddrinfo/getnameinfo
+
+- `sdk/c/netdb.c` и `<netdb.h>`: `getaddrinfo`, `freeaddrinfo`,
+  `gai_strerror`, `getnameinfo`; числовой IPv4/IPv6, IPv4-имена через
+  `orb_socket_resolve`, `AI_PASSIVE/CANONNAME/NUMERICHOST/NUMERICSERV/V4MAPPED`,
+  `AF_UNSPEC`, `ai_socktype=0` → stream+datagram.
+- `inet_*` вынесены из `socket.c` в `sdk/c/inet.c`.
+- Host: `tests/ports/netdb-host.c` с мок-резолвером — numeric, wildcard,
+  DNS-имя, `AI_CANONNAME`, `AI_V4MAPPED`, ошибки, `getnameinfo` и
+  `freeaddrinfo`; case в `check-c-adapters.py` (18 групп).
+- Гостевая C/C++-проба: numeric `127.0.0.1:47321`, `orbita.test` через
+  `/etc/resolv.conf` (`10.0.2.2:5399`), `::1`, `getnameinfo`; код 178.
+- ✅ Host: `check-c-adapters.py` — 18 групп, 0; `cargo test --workspace` —
+  0 failed; `check-cxx-stl.sh` — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: AAAA/обратный DNS, `/etc/services`, несколько адресов на
+  имя, `AI_ALL`, `EAI_AGAIN`-таймауты.
+
+## 2026-12-14 — C++ <cmath>
+
+- `sdk/cxx/include/cmath`: перегрузки float/long double для
+  fabs/floor/ceil/trunc/round/sqrt/exp/log/тригонометрии, pow/atan2/fmod/
+  remainder/copysign/nextafter/fdim/fma, frexp/ldexp/scalbn/modf/remquo/
+  lgamma_r/ilogb, lrint/lround/llrint/llround, abs (int/long/long long/
+  float/double/long double).
+- Макросы классификации и сравнения заменены перегруженными функциями:
+  `isfinite(x)` и `std::isfinite(x)` оба компилируются; смешанные типы
+  приводятся к long double.
+- Host: `tests/ports/cxx-cmath-host.cc` (типы, значения, 1.5/2.5
+  округление, frexp/modf/remquo, NaN/INFINITY, сравнения); `check-cxx-stl.sh`
+  линкует SDK math-объекты.
+- Гостевая C++-проба: sqrt/pow/exp/log/floor/abs/fmin/hypot/lround/llrint/
+  isfinite/isnan/isgreater/frexp/modf, маркер `cpp-sdk cmath: ...`, код 57.
+- ✅ Host: `check-cxx-stl.sh` — 0; `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: маркер `cpp-sdk cmath: float and long double
+  overloads`, `c-hello exit=23`, `cpp-hello exit=27`, `boots=1`.
+- 🔄 Остаётся: long double для acosh/asinh/atanh/expm1/log1p/cbrt/hypot/
+  fmin/fmax считается в double; `std::abs` для unsigned не добавлен.
+
+## 2026-12-14 — POSIX signals
+
+- `sdk/c/signal.c` и `<signal.h>`: `sigset_t` + `sigemptyset/sigfillset/
+  sigaddset/sigdelset/sigismember/sigpending`, `sigaction` (`sa_mask`,
+  `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`), `sigprocmask`
+  (`SIG_BLOCK/SIG_UNBLOCK/SIG_SETMASK`), `kill` для self/pid 0, `raise`,
+  `signal`. Заблокированные сигналы копятся в pending и доставляются при
+  разблокировке; обработчик выполняется с автоблокировкой сигнала.
+- `SIGKILL`/`SIGSTOP` не перехватываются; `SIGCHLD`/`SIGWINCH` по
+  умолчанию игнорируются, остальные default → `abort()` (134).
+- Host: `tests/ports/signal-host.c` — наборы, установка/запрос действия,
+  raise/kill, маска+pending, реентерабельный raise, `SA_RESETHAND`,
+  `SIG_IGN`, ошибки; case в `check-c-adapters.py` (19 групп). Обновлён
+  `check-c-sdk-setjmp.sh` (errno/assert/getpid/abort).
+- Гостевая C/C++-проба: SIGUSR1 handler, raise/kill, блокировка SIGUSR2 и
+  pending, разблокировка, SIG_IGN, SIGCHLD default; код 179.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `cargo test --workspace` — 0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `boots=1`.
+- 🔄 Остаётся: асинхронная доставка/прерывание syscall, `sigsuspend`,
+  `sigwait`, `pthread_kill`, kill чужих pid, остановка/продолжение
+  процесса, `SA_SIGINFO`.
+
+## 2026-12-14 — полные capability sets
+
+- `orbita-fs`: `FileCapabilitySets { permitted, inheritable, effective }`
+  в inode, `capability_sets_path`/`set_capability_sets_path`; старые
+  8-битные методы оставлены для совместимости. Host-тест
+  `file_capability_sets_round_trip`.
+- `orbita-process::Startup`: `effective_capabilities` и
+  `inheritable_capabilities`, `apply_file_capabilities` с формулой
+  `(I & F.inh) | F.perm` и effective только при file-бите; host-тест.
+- ABI: CAP_GET_SETS/SET_SETS (129/130) и CAP_GET_PROC_SETS/
+  CAP_SET_PROC_SETS (131/132), 24 байта; старые 117–120 сохранены
+  (8 байт permitted/effective). CAP-ошибки теперь signed.
+- Kernel: install читает `caps=<hex>`, `caps_inheritable=<hex>`,
+  `caps_effective=1` из manifest; autorun применяет файловые наборы
+  через `apply_file_capabilities`. Packer прокидывает эти ключи.
+- SDK: новый `struct orb_cap { permitted, effective, inheritable }`,
+  `orb_cap_*_sets`; `cap_get_flag`/`cap_set_flag` работают с каждым
+  набором; file-effective виден как permitted в effective-маске.
+- Гостевая проба: file permitted/effective/inheritable round-trip,
+  очистка, process permitted+effective для CAP_DAC_OVERRIDE.
+- Новый фикстур `cap-exec` (`caps=2`, `caps_effective=1`) печатает
+  `cap-exec: file capabilities inherited as permitted and effective` и
+  завершается с 0 в ring0 и ring3 autorun.
+- ✅ Host: `cargo test -p orbita-fs -p orbita-process` — 0 failed;
+  `check-c-sdk-cap.sh` — 0; `cargo test --workspace` — 0 failed; kernel
+  build — 0 ошибок.
+- ✅ Гость C/C++ QEMU TCG: `autorun cap-exec exit=0`,
+  `autorun3 cap-exec exit=0 ring3`, `c-hello exit=23`,
+  `cpp-hello exit=27`, `setid-hello exit=0`, `boots=1`.
+- 🔄 Остаётся: bounding set, ambient caps, `prctl`/`capset` syscall ABI,
+  наследование через setuid-root, отдельные file permitted/inheritable
+  права по POSIX capabilities (сейчас одна effective-бита модель).
+
+## 2026-12-14 — pthread_cancel и cond_timedwait
+
+- `sdk/c/pthread.c`: реестр cancel-состояний (state/type/pending/cleanup),
+  `pthread_cancel`, `pthread_setcancelstate/type`, `pthread_testcancel`,
+  cleanup-обработчики с обратным порядком; отмена в
+  `pthread_cond_wait/timedwait` перезахватывает мьютекс.
+- `pthread_cond_t` получил clock и generation; wait/timedwait ждут смены
+  поколения шагом 1 мс, timedwait поддерживает REALTIME/MONOTONIC и
+  возвращает `ETIMEDOUT`.
+- Host: `tests/ports/pthread-cancel-host.c` + `scripts/check-c-sdk-pthread.sh`
+  (Linux; на Windows пропускается из-за SysV-переключателя), добавлен в CI.
+  Проверены отмена в цикле, отключённая отмена, cleanup push/pop,
+  timedwait по сигналу и по таймауту, condattr clock.
+- Гостевая C/C++-проба: те же сценарии с реальным таймером, код 180.
+- ✅ Host (Docker gcc:13, Linux): обычный и ASan/UBSan прогон — 0.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`.
+- 🔄 Остаётся: настоящая асинхронная отмена, `pthread_kill`, прерывание
+  блокирующих вводов/выводов, `pthread_cond_wait` без 1-мс опроса,
+  атрибуты планирования.
+
+## 2026-12-14 — асинхронные POSIX-сигналы
+
+- `sdk/c/signal.c`: `sigwait`/`sigwaitinfo` (забирают pending без
+  обработчика), `sigsuspend` (временная маска, доставка, `EINTR`),
+  `pthread_kill` (self — сразу, другой поток — pending),
+  `alarm`/SIGALRM с проверкой дедлайна в точках ожидания,
+  `orb_signal_poll` для доставки pending из pthread cond/testcancel.
+- `signal.h`: `siginfo_t`, `SI_*`, прототипы; `errno.h`: `EINTR`.
+- Host: `tests/ports/signal-host.c` дополнен sigwait/sigwaitinfo/
+  sigsuspend/pthread_kill/alarm; `check-c-sdk-setjmp.sh` получил mock
+  millis и sleep. Guest probe: sigwait worker + pthread_kill, SIGALRM +
+  sigsuspend, код 181.
+- ✅ Host: `check-c-adapters.py` — 19 групп, 0; `check-c-sdk-setjmp.sh` — 0;
+  `check-c-sdk-pthread.sh` (Linux Docker) — 0; `cargo test --workspace` —
+  0 failed.
+- ✅ Гость C/C++ QEMU TCG: `c-hello exit=23`, `cpp-hello exit=27`,
+  `cap-exec exit=0`, `boots=1`; SIGALRM-блок добавляет ~1 с.
+- 🔄 Остаётся: истинная асинхронная доставка по таймеру/IRQ, прерывание
+  блокирующих I/O, очередь сигналов на поток, `sigtimedwait`, остановка
+  и продолжение процесса.

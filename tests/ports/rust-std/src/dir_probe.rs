@@ -60,7 +60,6 @@ pub(crate) fn verify() -> io::Result<()> {
     assert_eq!(fs::read_dir("/missing-std-fixture").unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(fs::read_dir(copied).is_err());
     assert!(Path::new("/missing-std-fixture").canonicalize().is_err());
-
     let tree = "/home/dir-probe-tree";
     fs::create_dir(tree)?;
     assert!(fs::metadata(tree)?.is_dir());

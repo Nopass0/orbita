@@ -1,6 +1,10 @@
 //! TCP client and listener over the Orbita socket ABI.
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV6, TcpListener, TcpStream};
+
+#[path = "half_close.rs"]
+mod half_close;
+use half_close::verify_half_close;
 
 pub(crate) fn verify() {
     let mut stream = TcpStream::connect("10.0.2.2:47321").expect("host echo server");
@@ -13,6 +17,9 @@ pub(crate) fn verify() {
     // Numeric lookup only: a host name has no resolver and must fail fast.
     assert!(TcpStream::connect("orbita.invalid:80").is_err());
     println!("upstream std: TcpStream connect, write, read and shutdown passed");
+
+    verify_half_close();
+    println!("upstream std: TCP half-close, cloned endpoints and EOF passed");
 
     // The loopback interface exercises bind/listen/accept without a NIC.
     let listener = TcpListener::bind("127.0.0.1:47400").expect("bind loopback");
@@ -37,9 +44,20 @@ pub(crate) fn verify() {
     assert_eq!(server.local_addr().unwrap().port(), 47401);
     client.send_to(b"datagram", "127.0.0.1:47401").unwrap();
     let mut datagram = [0u8; 16];
+    let alias = server.try_clone().unwrap();
+    let (short, sender) = alias.peek_from(&mut datagram[..3]).unwrap();
+    assert_eq!(&datagram[..short], b"dat");
+    assert_eq!(sender.port(), 47402);
+    let full = server.peek(&mut datagram).unwrap();
+    assert_eq!(&datagram[..full], b"datagram");
     let (count, source) = server.recv_from(&mut datagram).unwrap();
     assert_eq!(&datagram[..count], b"datagram");
     assert_eq!(source.port(), 47402);
+    assert_eq!(sender, source);
+    alias.set_nonblocking(true).unwrap();
+    drop(alias);
+    assert_eq!(server.peek(&mut datagram).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    server.set_nonblocking(false).unwrap();
     server.send_to(b"reply", source).unwrap();
     let (count, source2) = client.recv_from(&mut datagram).unwrap();
     assert_eq!(&datagram[..count], b"reply");
@@ -49,6 +67,21 @@ pub(crate) fn verify() {
     client.send(b"connected").unwrap();
     let (count, _) = server.recv_from(&mut datagram).unwrap();
     assert_eq!(&datagram[..count], b"connected");
+    let sdk = orbita_sdk::sys::net::UdpSocket::bind("127.0.0.1:47403").unwrap();
+    sdk.connect("127.0.0.1:47402").unwrap();
+    sdk.send_to(b"other", "127.0.0.1:47402").unwrap();
+    server.send_to(b"", source).unwrap();
+    client.set_nonblocking(true).unwrap();
+    assert_eq!(client.peek(&mut datagram).unwrap(), 0);
+    assert_eq!(client.recv(&mut datagram).unwrap(), 0);
+    assert_eq!(client.recv(&mut datagram).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    server.send_to(b"other", "127.0.0.1:47403").unwrap();
+    client.send_to(b"sdk", "127.0.0.1:47403").unwrap();
+    assert_eq!(sdk.peek_from(&mut datagram).unwrap().0, 3);
+    let (len, sender) = sdk.recv_from(&mut datagram).unwrap();
+    assert_eq!(&datagram[..len], b"sdk");
+    assert_eq!(sender.port(), 47402);
+    assert_eq!(sdk.recv_from(&mut datagram), Err(orbita_sdk::sys::net::NetError::WouldBlock));
     println!("upstream std: UdpSocket bind, send_to, recv_from and connect passed");
 
     // Non-blocking, timeout and peek paths on the loopback listener.
@@ -102,15 +135,84 @@ pub(crate) fn verify() {
         fn orb_socket_resolve_at(name: *const u8, length: usize, address: u32, port: u16) -> i64;
         fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
     }
+    // AF_INET6 loopback uses the same Rust UdpSocket surface.
+    let server6 = UdpSocket::bind("[::1]:47420").expect("udp6 bind");
+    let client6 = UdpSocket::bind("[::1]:47421").expect("udp6 client bind");
+    assert_eq!(server6.local_addr().unwrap().port(), 47420);
+    client6.send_to(b"ipv6", "[::1]:47420").unwrap();
+    let mut datagram6 = [0u8; 16];
+    let (count6, source6) = server6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"ipv6");
+    assert_eq!(source6.port(), 47421);
+    server6.send_to(b"reply6", source6).unwrap();
+    let (count6, _) = client6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"reply6");
+    client6.connect("[::1]:47420").unwrap();
+    client6.send(b"connected6").unwrap();
+    let (count6, _) = server6.recv_from(&mut datagram6).unwrap();
+    assert_eq!(&datagram6[..count6], b"connected6");
+    println!("upstream std: UdpSocket IPv6 bind, send, recv and connect passed");
+
+    let listener6 = TcpListener::bind("[::1]:47430").expect("tcp6 bind");
+    assert_eq!(listener6.local_addr().unwrap().port(), 47430);
+    let mut client6 = TcpStream::connect("[::1]:47430").expect("tcp6 connect");
+    let (mut server6, peer6) = listener6.accept().expect("tcp6 accept");
+    assert!(peer6.is_ipv6());
+    client6.write_all(b"ping6").unwrap();
+    let mut exchange6 = [0u8; 5];
+    server6.read_exact(&mut exchange6).unwrap();
+    assert_eq!(&exchange6, b"ping6");
+    server6.write_all(b"pong6").unwrap();
+    client6.read_exact(&mut exchange6).unwrap();
+    assert_eq!(&exchange6, b"pong6");
+    server6.shutdown(Shutdown::Both).unwrap();
+    client6.shutdown(Shutdown::Both).unwrap();
+    println!("upstream std: TcpListener/TcpStream IPv6 loopback passed");
+
+    unsafe extern "C" {
+        fn orb_ipv6_link_local(address: *mut u8) -> i64;
+    }
+    let mut link_raw = [0u8; 16];
+    assert_eq!(unsafe { orb_ipv6_link_local(link_raw.as_mut_ptr()) }, 1);
+    let link = Ipv6Addr::from(link_raw);
+    let multicast_local = SocketAddr::V6(SocketAddrV6::new(link, 47440, 0, 0));
+    let multicast = UdpSocket::bind(multicast_local).expect("ipv6 multicast bind");
+    let group: Ipv6Addr = "ff02::1234".parse().unwrap();
+    multicast.join_multicast_v6(&group, 0).expect("join v6");
+    multicast.send_to(b"mcast6", (group, 47440)).unwrap();
+    let mut packet6 = [0u8; 16];
+    let (count6, source6) = multicast.recv_from(&mut packet6).unwrap();
+    assert_eq!(&packet6[..count6], b"mcast6");
+    assert!(source6.is_ipv6());
+    multicast.leave_multicast_v6(&group, 0).expect("leave v6");
+    println!("upstream std: UdpSocket IPv6 multicast join/send/recv/leave passed");
+
+    let link_listen = SocketAddr::V6(SocketAddrV6::new(link, 47450, 0, 0));
+    let link_listener = TcpListener::bind(link_listen).expect("link-local tcp bind");
+    let mut link_client = TcpStream::connect(link_listen).expect("link-local tcp connect");
+    let (mut link_server, link_peer) = link_listener.accept().expect("link-local accept");
+    assert!(link_peer.is_ipv6());
+    link_client.write_all(b"ll6").unwrap();
+    let mut link_exchange = [0u8; 3];
+    link_server.read_exact(&mut link_exchange).unwrap();
+    assert_eq!(&link_exchange, b"ll6");
+    link_server.write_all(b"ok6").unwrap();
+    let mut reply6 = [0u8; 3];
+    link_client.read_exact(&mut reply6).unwrap();
+    assert_eq!(&reply6, b"ok6");
+    link_server.shutdown(Shutdown::Both).unwrap();
+    link_client.shutdown(Shutdown::Both).unwrap();
+    println!("upstream std: TCP IPv6 link-local connect/accept passed");
     // Deterministic DNS check against the host responder on 10.0.2.2:5353.
     let resolved =
         unsafe { orb_socket_resolve_at(b"orbita.test".as_ptr(), 11, 0x0a00_0202, 5399) };
     assert_eq!(resolved, 0x0a00_0202);
     println!("upstream std: DNS name resolution passed");
+    std::fs::create_dir_all("/etc").unwrap();
+    std::fs::write("/etc/resolv.conf", b"nameserver 10.0.2.2:5399\n").unwrap();
+    let config = std::fs::read_to_string("/etc/resolv.conf").unwrap();
+    assert!(config.contains("10.0.2.2"));
     let via_std = unsafe { orb_socket_resolve(b"orbita.test".as_ptr(), 11) };
-    if via_std >= 0 {
-        println!("upstream std: DNS via lookup_host passed");
-    } else {
-        println!("upstream std: DNS via lookup_host skipped (status {via_std})");
-    }
+    assert_eq!(via_std, 0x0a00_0202);
+    println!("upstream std: resolv.conf nameserver and lookup_host passed");
 }

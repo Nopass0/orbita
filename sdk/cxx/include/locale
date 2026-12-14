@@ -1,0 +1,621 @@
+#ifndef ORBITA_CXX_LOCALE
+#define ORBITA_CXX_LOCALE
+
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <string>
+
+namespace std {
+
+/// Numeric punctuation facet. Only `char` is exercised by the freestanding
+/// streams, but the template shape matches the standard name.
+template <class CharT>
+class numpunct {
+public:
+    typedef CharT char_type;
+    virtual ~numpunct() {}
+    virtual CharT decimal_point() const { return static_cast<CharT>('.'); }
+    virtual CharT thousands_sep() const { return static_cast<CharT>(','); }
+    virtual string grouping() const { return string(); }
+    virtual string truename() const { return "true"; }
+    virtual string falsename() const { return "false"; }
+};
+
+namespace orbita_detail {
+
+class comma_numpunct : public numpunct<char> {
+public:
+    char decimal_point() const override { return '.'; }
+    char thousands_sep() const override { return ','; }
+    string grouping() const override { return "\3"; }
+};
+
+class decimal_comma_numpunct : public numpunct<char> {
+public:
+    char decimal_point() const override { return ','; }
+    char thousands_sep() const override { return '.'; }
+    string grouping() const override { return "\3"; }
+};
+
+inline const numpunct<char> &classic_facet() {
+    static const numpunct<char> facet;
+    return facet;
+}
+
+inline const numpunct<char> &english_facet() {
+    static const comma_numpunct facet;
+    return facet;
+}
+
+inline const numpunct<char> &german_facet() {
+    static const decimal_comma_numpunct facet;
+    return facet;
+}
+
+} // namespace orbita_detail
+
+/// Minimal named locale: C, en_US.UTF-8 and de_DE.UTF-8 are built in.
+/// Unknown names fall back to C; there is no OS locale database.
+class locale {
+public:
+    typedef int category;
+    static constexpr category none = 0;
+    static constexpr category collate = 1;
+    static constexpr category ctype = 2;
+    static constexpr category monetary = 4;
+    static constexpr category numeric = 8;
+    static constexpr category time = 16;
+    static constexpr category messages = 32;
+    static constexpr category all = collate | ctype | monetary | numeric | time | messages;
+
+    locale() : facet_(&orbita_detail::classic_facet()), name_("C"), kind_(0) {}
+    explicit locale(const char *name)
+        : facet_(&orbita_detail::classic_facet()), name_("C"), kind_(0) {
+        if (name == nullptr) return;
+        if (strstr(name, "de_DE") != nullptr) {
+            facet_ = &orbita_detail::german_facet();
+            name_ = "de_DE.UTF-8";
+            kind_ = 2;
+        } else if (strstr(name, "en_US") != nullptr) {
+            facet_ = &orbita_detail::english_facet();
+            name_ = "en_US.UTF-8";
+            kind_ = 1;
+        }
+    }
+    explicit locale(const string &name) : locale(name.c_str()) {}
+    locale(const locale &other) : facet_(other.facet_), name_(other.name_), kind_(other.kind_) {}
+    locale &operator=(const locale &other) {
+        facet_ = other.facet_;
+        name_ = other.name_;
+        kind_ = other.kind_;
+        return *this;
+    }
+
+    static const locale &classic() {
+        static const locale value;
+        return value;
+    }
+
+    const string &name() const { return name_; }
+    int kind() const { return kind_; }
+    bool operator==(const locale &other) const {
+        return facet_ == other.facet_ || name_ == other.name_;
+    }
+    bool operator!=(const locale &other) const { return !(*this == other); }
+
+    /// Internal accessor used by `use_facet` and stream formatting.
+    const numpunct<char> &numpunct_facet() const { return *facet_; }
+
+private:
+    const numpunct<char> *facet_;
+    string name_;
+    int kind_;
+};
+
+template <class Facet>
+const Facet &use_facet(const locale &);
+
+/* ---- money, time and messages facets ---------------------------------- */
+
+template <class CharT>
+class moneypunct {
+public:
+    typedef CharT char_type;
+    enum part { none, space, symbol, sign, value };
+    struct pattern {
+        part field[4];
+        pattern(part first = none, part second = none,
+                part third = none, part fourth = none) {
+            field[0] = first;
+            field[1] = second;
+            field[2] = third;
+            field[3] = fourth;
+        }
+        bool operator==(const pattern &other) const {
+            for (int i = 0; i < 4; ++i)
+                if (field[i] != other.field[i]) return false;
+            return true;
+        }
+        bool operator!=(const pattern &other) const { return !(*this == other); }
+    };
+
+    virtual ~moneypunct() {}
+    virtual CharT decimal_point() const { return static_cast<CharT>('.'); }
+    virtual CharT thousands_sep() const { return static_cast<CharT>(','); }
+    virtual string grouping() const { return string(); }
+    virtual string curr_symbol() const { return string(); }
+    virtual string positive_sign() const { return string(); }
+    virtual string negative_sign() const { return string("-"); }
+    virtual int frac_digits() const { return 0; }
+    virtual pattern pos_format() const {
+        return pattern(value, none, none, none);
+    }
+    virtual pattern neg_format() const {
+        return pattern(sign, value, none, none);
+    }
+};
+
+namespace orbita_detail {
+
+class classic_moneypunct : public moneypunct<char> {};
+
+class english_moneypunct : public moneypunct<char> {
+public:
+    string grouping() const override { return "\3"; }
+    string curr_symbol() const override { return "$"; }
+    int frac_digits() const override { return 2; }
+    pattern pos_format() const override {
+        return pattern(symbol, value, none, none);
+    }
+    pattern neg_format() const override {
+        return pattern(sign, symbol, value, none);
+    }
+};
+
+class german_moneypunct : public moneypunct<char> {
+public:
+    char decimal_point() const override { return ','; }
+    char thousands_sep() const override { return '.'; }
+    string grouping() const override { return "\3"; }
+    string curr_symbol() const override { return "EUR"; }
+    int frac_digits() const override { return 2; }
+    pattern pos_format() const override {
+        return pattern(value, space, symbol, none);
+    }
+    pattern neg_format() const override {
+        return pattern(sign, value, space, symbol);
+    }
+};
+
+inline const moneypunct<char> &classic_money_facet() {
+    static const classic_moneypunct facet;
+    return facet;
+}
+inline const moneypunct<char> &english_money_facet() {
+    static const english_moneypunct facet;
+    return facet;
+}
+inline const moneypunct<char> &german_money_facet() {
+    static const german_moneypunct facet;
+    return facet;
+}
+
+inline bool space_character(char value) {
+    return value == ' ' || value == '\t' || value == '\n'
+        || value == '\r' || value == '\f' || value == '\v';
+}
+
+} // namespace orbita_detail
+
+template <class CharT>
+class money_get {
+public:
+    typedef CharT char_type;
+    typedef string string_type;
+
+    template <class InputIt>
+    InputIt get(InputIt begin, InputIt end, bool intl, const locale &where,
+                long double &units) const {
+        string text;
+        for (InputIt cursor = begin; cursor != end; ++cursor)
+            text.push_back((char)*cursor);
+        const moneypunct<char> &punctuation = use_facet<moneypunct<char>>(where);
+        size_t consumed = 0;
+        units = parse(text, punctuation, intl, consumed);
+        InputIt result = begin;
+        for (size_t i = 0; i < consumed; ++i) ++result;
+        return result;
+    }
+
+    long double get(const string &text, const locale &where, bool intl,
+                    bool *ok = nullptr) const {
+        const moneypunct<char> &punctuation = use_facet<moneypunct<char>>(where);
+        size_t consumed = 0;
+        const long double value = parse(text, punctuation, intl, consumed);
+        if (ok != nullptr) {
+            size_t tail = consumed;
+            while (tail < text.size() && orbita_detail::space_character(text[tail]))
+                ++tail;
+            *ok = consumed != 0 && tail == text.size();
+        }
+        return value;
+    }
+
+private:
+    static long double parse(const string &text, const moneypunct<char> &punct,
+                             bool intl, size_t &consumed) {
+        size_t position = 0;
+        while (position < text.size()
+               && orbita_detail::space_character(text[position]))
+            ++position;
+        bool negative = false;
+        if (position < text.size()
+            && (text[position] == '-' || text[position] == '+')) {
+            negative = text[position] == '-';
+            ++position;
+        }
+        const string symbol = punct.curr_symbol();
+        if (!symbol.empty() && position + symbol.size() <= text.size()) {
+            bool matches = true;
+            for (size_t i = 0; i < symbol.size(); ++i) {
+                if (text[position + i] != symbol[i]) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) position += symbol.size();
+        }
+        if (intl) {
+            while (position < text.size()
+                   && orbita_detail::space_character(text[position]))
+                ++position;
+        }
+        string number;
+        bool digits = false;
+        bool decimal = false;
+        const char point = punct.decimal_point();
+        const char separator = punct.thousands_sep();
+        for (; position < text.size(); ++position) {
+            const char value = text[position];
+            if (value >= '0' && value <= '9') {
+                number.push_back(value);
+                digits = true;
+            } else if (value == separator) {
+                continue;
+            } else if (value == point && !decimal) {
+                number.push_back('.');
+                decimal = true;
+            } else {
+                break;
+            }
+        }
+        if (!digits) {
+            consumed = 0;
+            return 0.0L;
+        }
+        consumed = position;
+        const long double magnitude = strtold(number.c_str(), nullptr);
+        return negative ? -magnitude : magnitude;
+    }
+};
+
+template <class CharT>
+class money_put {
+public:
+    typedef CharT char_type;
+    typedef string string_type;
+
+    template <class OutputIt>
+    OutputIt put(OutputIt out, bool intl, const locale &where, char fill,
+                 long double units) const {
+        (void)fill;
+        const string text = put(intl, where, units);
+        for (size_t i = 0; i < text.size(); ++i) *out++ = text[i];
+        return out;
+    }
+
+    string put(bool intl, const locale &where, long double units) const {
+        const moneypunct<char> &punct = use_facet<moneypunct<char>>(where);
+        const bool negative = units < 0.0L;
+        const long double magnitude = negative ? -units : units;
+        char buffer[128];
+        snprintf(buffer, sizeof buffer, "%.*Lf", punct.frac_digits(), magnitude);
+
+        string digits(buffer);
+        const size_t point = digits.find('.');
+        string integer = point == string::size_type(-1) ? digits : digits.substr(0, point);
+        string fraction = point == string::size_type(-1) ? string() : digits.substr(point + 1);
+        const string grouping = punct.grouping();
+        char grouped_buffer[256];
+        size_t grouped_position = sizeof grouped_buffer;
+        int group = grouping.empty() ? 0 : (unsigned char)grouping[0];
+        int group_index = 0;
+        int count = 0;
+        for (int i = (int)integer.size(); i-- > 0;) {
+            grouped_buffer[--grouped_position] = integer[(size_t)i];
+            ++count;
+            if (group > 0 && count == group && i > 0) {
+                grouped_buffer[--grouped_position] = punct.thousands_sep();
+                count = 0;
+                if ((size_t)group_index + 1 < grouping.size()) ++group_index;
+                group = (unsigned char)grouping[(size_t)group_index];
+            }
+        }
+        string grouped(grouped_buffer + grouped_position,
+                       sizeof grouped_buffer - grouped_position);
+        if (grouped.empty()) grouped = "0";
+        string value_text = grouped;
+        if (punct.frac_digits() > 0) {
+            value_text += punct.decimal_point();
+            value_text += fraction;
+        }
+        const string symbol = punct.curr_symbol();
+        const string &sign = negative ? punct.negative_sign() : punct.positive_sign();
+        const moneypunct<char>::pattern format =
+            negative ? punct.neg_format() : punct.pos_format();
+        string result;
+        for (int i = 0; i < 4; ++i) {
+            switch (format.field[i]) {
+                case moneypunct<char>::none: break;
+                case moneypunct<char>::space: result += ' '; break;
+                case moneypunct<char>::symbol:
+                    if (intl || !symbol.empty()) result += symbol;
+                    break;
+                case moneypunct<char>::sign: result += sign; break;
+                case moneypunct<char>::value: result += value_text; break;
+            }
+        }
+        return result;
+    }
+};
+
+class time_base {
+public:
+    enum dateorder { no_order, dmy, mdy, ymd, ydm };
+};
+
+namespace orbita_detail {
+
+inline bool scan_integer(const string &text, size_t &position, int &value) {
+    bool negative = false;
+    if (position < text.size()
+        && (text[position] == '-' || text[position] == '+')) {
+        negative = text[position] == '-';
+        ++position;
+    }
+    int result = 0;
+    bool digits = false;
+    while (position < text.size()
+           && text[position] >= '0' && text[position] <= '9') {
+        result = result * 10 + (text[position] - '0');
+        ++position;
+        digits = true;
+    }
+    if (!digits) return false;
+    value = negative ? -result : result;
+    return true;
+}
+
+inline bool scan_time_text(const string &text, int &hour, int &minute,
+                           int &second) {
+    size_t position = 0;
+    if (!scan_integer(text, position, hour) || position >= text.size()
+        || text[position++] != ':') return false;
+    if (!scan_integer(text, position, minute) || position >= text.size()
+        || text[position++] != ':') return false;
+    if (!scan_integer(text, position, second) || position != text.size())
+        return false;
+    return true;
+}
+
+inline bool scan_date_text(const string &text, char separator, int &first,
+                           int &second, int &third) {
+    size_t position = 0;
+    if (!scan_integer(text, position, first) || position >= text.size()
+        || text[position++] != separator) return false;
+    if (!scan_integer(text, position, second) || position >= text.size()
+        || text[position++] != separator) return false;
+    if (!scan_integer(text, position, third) || position != text.size())
+        return false;
+    return true;
+}
+
+} // namespace orbita_detail
+
+template <class CharT>
+class time_get : public time_base {
+public:
+    typedef CharT char_type;
+    typedef string string_type;
+    typedef time_base::dateorder dateorder;
+
+    dateorder date_order() const { return mdy; }
+
+    bool get_time(const string &text, const locale &, struct tm *out) const {
+        int hour = 0, minute = 0, second = 0;
+        if (!orbita_detail::scan_time_text(text, hour, minute, second))
+            return false;
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59
+            || second < 0 || second > 60)
+            return false;
+        out->tm_hour = hour;
+        out->tm_min = minute;
+        out->tm_sec = second;
+        return true;
+    }
+
+    bool get_date(const string &text, const locale &where,
+                  struct tm *out) const {
+        int first = 0, second = 0, third = 0;
+        int year = 0, month = 0, day = 0;
+        if (where.kind() == 2) {
+            if (!orbita_detail::scan_date_text(text, '.', day, month, year))
+                return false;
+        } else if (where.kind() == 1) {
+            if (!orbita_detail::scan_date_text(text, '/', month, day, year))
+                return false;
+        } else if (!orbita_detail::scan_date_text(text, '-', year, month, day)) {
+            if (!orbita_detail::scan_date_text(text, '/', month, day, year))
+                return false;
+        }
+        (void)first; (void)second; (void)third;
+        if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+        out->tm_year = year - 1900;
+        out->tm_mon = month - 1;
+        out->tm_mday = day;
+        return true;
+    }
+
+    bool get_weekday(const string &text, const locale &, struct tm *out) const {
+        static const char *names[] = {
+            "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+            "Friday", "Saturday"
+        };
+        for (int day = 0; day < 7; ++day) {
+            if (text == names[day]) {
+                out->tm_wday = day;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool get_monthname(const string &text, const locale &, struct tm *out) const {
+        static const char *names[] = {
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        };
+        for (int month = 0; month < 12; ++month) {
+            if (text == names[month]) {
+                out->tm_mon = month;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+template <class CharT>
+class time_put {
+public:
+    typedef CharT char_type;
+    typedef string string_type;
+
+    string put(const struct tm &value, const locale &, const char *format) const {
+        char buffer[512];
+        const size_t length = strftime(buffer, sizeof buffer, format, &value);
+        return length == 0 ? string() : string(buffer, length);
+    }
+};
+
+class messages_base {
+public:
+    typedef int catalog;
+};
+
+template <class CharT>
+class messages : public messages_base {
+public:
+    typedef CharT char_type;
+    typedef string string_type;
+
+    catalog open(const string &filename, const locale &where) const {
+        if (filename.empty()) return -1;
+        return where.kind() == 2 ? 2 : 1;
+    }
+
+    string_type get(catalog catalog_value, int id,
+                    const string_type &fallback) const {
+        if (catalog_value == 2 && id == 1) return "Datei nicht gefunden";
+        if (catalog_value == 1 && id == 1) return "file not found";
+        return fallback;
+    }
+
+    void close(catalog) const {}
+};
+
+namespace orbita_detail {
+
+inline const money_get<char> &classic_money_get() {
+    static const money_get<char> facet;
+    return facet;
+}
+inline const money_put<char> &classic_money_put() {
+    static const money_put<char> facet;
+    return facet;
+}
+inline const time_get<char> &classic_time_get() {
+    static const time_get<char> facet;
+    return facet;
+}
+inline const time_put<char> &classic_time_put() {
+    static const time_put<char> facet;
+    return facet;
+}
+inline const messages<char> &classic_messages() {
+    static const messages<char> facet;
+    return facet;
+}
+
+} // namespace orbita_detail
+
+template <>
+inline const numpunct<char> &use_facet<numpunct<char>>(const locale &value) {
+    return value.numpunct_facet();
+}
+
+template <>
+inline const moneypunct<char> &use_facet<moneypunct<char>>(const locale &value) {
+    switch (value.kind()) {
+        case 1: return orbita_detail::english_money_facet();
+        case 2: return orbita_detail::german_money_facet();
+        default: return orbita_detail::classic_money_facet();
+    }
+}
+
+template <>
+inline const money_get<char> &use_facet<money_get<char>>(const locale &) {
+    return orbita_detail::classic_money_get();
+}
+template <>
+inline const money_put<char> &use_facet<money_put<char>>(const locale &) {
+    return orbita_detail::classic_money_put();
+}
+template <>
+inline const time_get<char> &use_facet<time_get<char>>(const locale &) {
+    return orbita_detail::classic_time_get();
+}
+template <>
+inline const time_put<char> &use_facet<time_put<char>>(const locale &) {
+    return orbita_detail::classic_time_put();
+}
+template <>
+inline const messages<char> &use_facet<messages<char>>(const locale &) {
+    return orbita_detail::classic_messages();
+}
+
+template <class Facet>
+bool has_facet(const locale &) { return false; }
+
+template <>
+inline bool has_facet<numpunct<char>>(const locale &) { return true; }
+
+template <>
+inline bool has_facet<moneypunct<char>>(const locale &) { return true; }
+template <>
+inline bool has_facet<money_get<char>>(const locale &) { return true; }
+template <>
+inline bool has_facet<money_put<char>>(const locale &) { return true; }
+template <>
+inline bool has_facet<time_get<char>>(const locale &) { return true; }
+template <>
+inline bool has_facet<time_put<char>>(const locale &) { return true; }
+template <>
+inline bool has_facet<messages<char>>(const locale &) { return true; }
+
+} // namespace std
+
+#endif

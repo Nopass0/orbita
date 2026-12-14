@@ -43,6 +43,13 @@ enum clock_mode { NORMAL_CLOCK, STOPPED_CLOCK, STEPPED_CLOCK, REVERSED_CLOCK, WR
 static enum clock_mode sleep_clock;
 static unsigned clock_reads;
 
+static int network_sleeps;
+int64_t orb_net_sleep(uint64_t deadline, int check_only) {
+    assert(deadline == 42 && !check_only);
+    ++network_sleeps;
+    return 1;
+}
+int64_t orb_park_network(uint64_t deadline);
 uint64_t orb_std_millis(void) {
     if (sleep_clock == STOPPED_CLOCK) return 7;
     if (sleep_clock == STEPPED_CLOCK) return 7 + clock_reads++;
@@ -131,6 +138,7 @@ static void destructor(void *value) {
 }
 
 int main(void) {
+    assert(orb_park_network(42) == 0 && network_sleeps == 1);
     thrd_t thread;
     int value = 0;
     assert(orb_test_thrd_create(&thread, body, &value) == thrd_success);

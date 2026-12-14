@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 from vm_icmp_evidence import ethernet_packets, wire_checksum_valid
+from vm_tcp_serial import MAX_SERIAL_BYTES, decode_serial, require_completed_serial, serial_markers_ready
 
 parser = argparse.ArgumentParser(description=__doc__)
 for option in ("qemu", "ovmf-code", "ovmf-vars", "efi", "headless-efi",
@@ -36,6 +37,22 @@ if any(x in str(out) for x in (",", "\r", "\n")):
 out.mkdir()
 code, var = args.ovmf_code, args.ovmf_vars
 roles = ("server", "client")
+SERVER_READY = (
+    "Orbita OS: VM link role=server ip=10.77.0.1/24 gateway=none dhcp=off",
+    "[app] orbita-vm tcp: server ready 10.77.0.1:47411",
+)
+SERVER_COMPLETE = (
+    *SERVER_READY,
+    "[app] orbita-vm tcp: server exact request and reply",
+    "Orbita OS: autorun3 vm-tcp-server exit=0 ring3",
+    "Orbita OS: headless runtime ready (no framebuffer)",
+)
+CLIENT_COMPLETE = (
+    "Orbita OS: VM link role=client ip=10.77.0.2/24 gateway=none dhcp=off",
+    "[app] orbita-vm tcp: client exact reply from 10.77.0.1:47411",
+    "Orbita OS: autorun3 vm-tcp-client exit=0 ring3",
+    "Orbita OS: gui first frame (software)",
+)
 jobs = {}
 files = {code, var}
 
@@ -81,14 +98,12 @@ def launch(pair, i, role, setup):
     with (p/"qemu.log").open("xb") as log:
         jobs[role] = subprocess.Popen(command, stdout=log, stderr=log, stdin=subprocess.DEVNULL, pass_fds=(fd,))
 
-def lines(role):
+def lines(role, *, stopped=False):
     f = out / role / "serial.log"
     if not f.exists():
         return []
     with f.open("rb") as s:
-        raw = s.read(1024 * 1024 + 1)
-    assert len(raw) <= 1024 * 1024
-    return [line.strip() for line in raw.decode("utf-8", "replace").split("\n")[:-1]]
+        return decode_serial(s.read(MAX_SERIAL_BYTES + 1), stopped=stopped)
 
 def wait(stage, role, markers, max_sec=95):
     t = time.monotonic() + max_sec
@@ -96,13 +111,7 @@ def wait(stage, role, markers, max_sec=95):
         for r, process in jobs.items():
             if process.poll() is not None:
                 raise RuntimeError(f"{r} exited early: {process.returncode}")
-        host = lines(role)
-        if any(any(fault in l for fault in ("Orbita OS panic", "PANIC:", "Exception Type", "!!! X64 Exception", f"autorun3 vm-tcp-{role} failed:")) for l in host):
-            raise RuntimeError(f"{role} fault or native launcher failure at {stage}")
-        if any(l.startswith(f"Orbita OS: autorun3 vm-tcp-{role} exit=") and " exit=0 ring3" not in l for l in host):
-            raise RuntimeError(f"{role}: native process returned nonzero at {stage}")
-        idx = [host.index(m) for m in markers if m in host]
-        if len(idx) == len(markers) and idx == sorted(set(idx)):
+        if serial_markers_ready(lines(role), role, markers):
             print(stage, flush=True)
             return
         time.sleep(.12)
@@ -140,14 +149,10 @@ try:
     pair = socket.socketpair()
     with pair[0], pair[1]:
         launch(pair, 0, "server", setup[0])
-        wait("SERVER_READY", "server", ["Orbita OS: VM link role=server ip=10.77.0.1/24 gateway=none dhcp=off",
-             "[app] orbita-vm tcp: server ready 10.77.0.1:47411"])
+        wait("SERVER_READY", "server", SERVER_READY)
         launch(pair, 1, "client", setup[1])
-        wait("CLIENT_EXIT0_FRAME", "client", ["Orbita OS: VM link role=client ip=10.77.0.2/24 gateway=none dhcp=off",
-             "[app] orbita-vm tcp: client exact reply from 10.77.0.1:47411", "Orbita OS: autorun3 vm-tcp-client exit=0 ring3",
-             "Orbita OS: gui first frame (software)"])
-        wait("SERVER_EXIT0_HEADLESS", "server", ["[app] orbita-vm tcp: server exact request and reply",
-             "Orbita OS: autorun3 vm-tcp-server exit=0 ring3", "Orbita OS: headless runtime ready (no framebuffer)"])
+        wait("CLIENT_EXIT0_FRAME", "client", CLIENT_COMPLETE)
+        wait("SERVER_EXIT0_HEADLESS", "server", SERVER_COMPLETE)
 finally:
     for proc in jobs.values():
         if proc.poll() is None:
@@ -160,10 +165,7 @@ finally:
             proc.wait()
     for f, result in initial.items():
         assert sha(f) == result, f
-for role in roles:
-    serial = lines(role)
-    other = "client" if role == "server" else "server"
-    assert not any(f"vm-tcp-{other}" in l or "dhcp bound ok" in l or "dhcp discover sent" in l for l in serial)
-    assert serial.count(f"Orbita OS: autorun3 vm-tcp-{role} exit=0 ring3") == 1
+for role, expected in (("server", SERVER_COMPLETE), ("client", CLIENT_COMPLETE)):
+    require_completed_serial(lines(role, stopped=True), role, expected)
     payloads(out / role / "link.pcap")
 print("VM_QEMU_NATIVE_TCP_EXACT_PASS")

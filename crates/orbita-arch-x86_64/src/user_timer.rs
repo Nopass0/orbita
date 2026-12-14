@@ -32,6 +32,36 @@ fn write_register(base: u64, offset: u64, value: u32) {
     unsafe { ((base + offset) as *mut u32).write_volatile(value) }
 }
 
+/// Sleep until an IRQ or a one-shot deadline, preserving the user timer mode.
+///
+/// # Safety
+/// Only the BSP with IF clear, a configured xAPIC and live IRQ handlers may
+/// call this. The caller must close the final readiness race before entry.
+pub unsafe fn sleep_irq(ticks: u32) {
+    let base = LAPIC.load(Ordering::Relaxed);
+    let vector = VECTOR.load(Ordering::Relaxed) as u32;
+    let periodic = END.load(Ordering::Acquire) != 0;
+    write_register(base, 0x320, vector | if ticks == 0 { 1 << 16 } else { 0 });
+    write_register(base, 0x380, ticks);
+    // STI blocks delivery until the following HLT has started.
+    unsafe { core::arch::asm!("sti", "hlt", "cli", options(nostack)) };
+    write_register(base, 0x320, vector | if periodic { 1 << 17 } else { 1 << 16 });
+    write_register(base, 0x380, if periodic { 1_000_000 } else { 0 });
+}
+
+/// Measure timer decay during boot before user timer registration.
+///
+/// # Safety
+/// Caller owns a configured BSP LAPIC with the timer masked.
+pub unsafe fn measure_ticks(delay: impl FnOnce()) -> u32 {
+    let base = LAPIC.load(Ordering::Relaxed);
+    write_register(base, 0x380, u32::MAX);
+    delay();
+    let left = unsafe { ((base + 0x390) as *const u32).read_volatile() };
+    write_register(base, 0x380, 0);
+    u32::MAX - left
+}
+
 /// Starts periodic delivery to a validated user entry on this BSP.
 /// Registration and teardown run with the application suspended.
 pub fn register(image: Range<u64>, begin: u64, end: u64, handler: u64) -> bool {

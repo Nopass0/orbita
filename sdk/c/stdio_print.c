@@ -22,9 +22,11 @@ int vfprintf(FILE *stream, const char *format, va_list args) {
         }
         va_list replay;
         va_copy(replay, args);
-        length = vsnprintf(heap, (size_t)length + 1, format, replay);
+        const int measured = length;
+        length = vsnprintf(heap, (size_t)measured + 1, format, replay);
         va_end(replay);
-        if (length < 0) {
+        if (length < 0 || length > measured) {
+            if (length > measured) errno = ERANGE;
             free(heap);
             return -1;
         }

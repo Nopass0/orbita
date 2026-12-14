@@ -1,0 +1,17 @@
+#ifndef ORBITA_CXX_CINTTYPES
+#define ORBITA_CXX_CINTTYPES
+
+#include <cstdint>
+#include <inttypes.h>
+
+namespace std {
+using ::imaxdiv_t;
+using ::imaxabs;
+using ::imaxdiv;
+using ::strtoimax;
+using ::strtoumax;
+using ::wcstoimax;
+using ::wcstoumax;
+} // namespace std
+
+#endif

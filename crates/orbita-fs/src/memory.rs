@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{
-    BlockDeviceGeometry, BlockSize, DirectoryCreateOptions, DirectoryCursor, DirectoryHandle,
+    AclEntry, BlockDeviceGeometry, BlockSize, DirectoryCreateOptions, DirectoryCursor, DirectoryHandle,
     DirectoryListing, DirectoryListingEntry, DirectoryOpenOptions, DirectoryRecord, FileCreateOptions,
     FileHandle, FileMode, FileOpenOptions, FileType, FilesystemVolume, FsCapabilities, FsChecksumPolicy,
     FsCompressionPolicy, FsError, FsLayout, FsObjectHandle, FsPartition, InodeId, InodeKind,
@@ -17,6 +17,7 @@ use crate::{
 enum MemoryNodeData {
     File(Vec<u8>),
     Directory(BTreeMap<String, InodeId>),
+    Symlink(String),
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,11 @@ struct MemoryNode {
     metadata: InodeMetadata,
     parent: Option<InodeId>,
     data: MemoryNodeData,
+    acl: Option<Vec<AclEntry>>,
+    default_acl: Option<Vec<AclEntry>>,
+    capabilities: u64,
+    inheritable_capabilities: u64,
+    capabilities_effective: bool,
 }
 
 impl MemoryNode {
@@ -35,12 +41,44 @@ impl MemoryNode {
                 file_type: FileType::Regular,
                 permissions,
                 mode,
+                uid: 0,
+                gid: 0,
                 size_bytes: 0,
                 blocks: 0,
                 generation: 0,
             },
             parent: Some(parent),
             data: MemoryNodeData::File(Vec::new()),
+            acl: None,
+            default_acl: None,
+            capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
+        }
+    }
+
+    fn symlink(inode: InodeId, parent: InodeId, target: String) -> Self {
+        let length = target.len() as u64;
+        Self {
+            metadata: InodeMetadata {
+                inode,
+                kind: InodeKind::Special,
+                file_type: FileType::Symlink,
+                permissions: InodePermissions(0o777),
+                mode: FileMode(0o120777),
+                uid: 0,
+                gid: 0,
+                size_bytes: length,
+                blocks: 0,
+                generation: 0,
+            },
+            parent: Some(parent),
+            data: MemoryNodeData::Symlink(target),
+            acl: None,
+            default_acl: None,
+            capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
         }
     }
 
@@ -57,14 +95,54 @@ impl MemoryNode {
                 file_type: FileType::Directory,
                 permissions,
                 mode,
+                uid: 0,
+                gid: 0,
                 size_bytes: 0,
                 blocks: 0,
                 generation: 0,
             },
             parent,
             data: MemoryNodeData::Directory(BTreeMap::new()),
+            acl: None,
+            default_acl: None,
+            capabilities: 0,
+            inheritable_capabilities: 0,
+            capabilities_effective: false,
         }
     }
+}
+
+/// Linux-compatible capability bit positions used by the VFS path checks.
+pub const CAP_DAC_OVERRIDE: u64 = 1 << 1;
+pub const CAP_FOWNER: u64 = 1 << 3;
+
+/// File capability sets stored on one inode.
+///
+/// `effective` is the file effective bit: when true, the permitted set also
+/// becomes effective after exec. The inheritable set participates in the
+/// exec-time intersection with the process inheritable set.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct FileCapabilitySets {
+    pub permitted: u64,
+    pub inheritable: u64,
+    pub effective: bool,
+}
+
+/// Permission bits requested by a VFS access check.#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct AccessRequest {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl AccessRequest {
+    pub const NONE: Self = Self { read: false, write: false, execute: false };
+    pub const EXECUTE: Self = Self { read: false, write: false, execute: true };
+    pub const READ: Self = Self { read: true, write: false, execute: false };
+    pub const WRITE: Self = Self { read: false, write: true, execute: false };
+    pub const READ_WRITE: Self = Self { read: true, write: true, execute: false };
+    pub const CREATE: Self = Self { read: false, write: true, execute: true };
+    pub const LIST: Self = Self { read: true, write: false, execute: true };
 }
 
 /// In-memory filesystem backend used for the early shell and UI bring-up path.
@@ -211,7 +289,7 @@ impl MemoryVolume {
         &mut self, path: &str, contents: &[u8],
     ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
-        let existing = self.lookup_child(parent, name)?;
+        let existing = self.lookup_child_following(parent, name, 0)?;
         let old_blocks = if let Some(inode) = existing {
             let node = self.node(inode)?;
             if !node.metadata.is_file() {
@@ -387,13 +465,49 @@ impl MemoryVolume {
         Ok(data)
     }
 
+    /// List a directory by inode. Path-based callers must not pass the inode
+    /// number through `inode_for_handle`: handle ids and inode ids are distinct
+    /// namespaces and may coincide numerically.
+    fn list_inode(
+        &self,
+        inode: InodeId,
+        cursor: DirectoryCursor,
+        limit: usize,
+    ) -> Result<DirectoryListing, FsError> {
+        let node = self.node(inode)?;
+        let MemoryNodeData::Directory(children) = &node.data else {
+            return Err(FsError::NotDirectory);
+        };
+
+        let mut listing = DirectoryListing::empty();
+        let start = cursor.0 as usize;
+        for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
+            let child = self.node(*child_inode)?;
+            listing.push(DirectoryListingEntry::new(
+                name.clone(),
+                *child_inode,
+                DirectoryRecord::new(
+                    file_type_tag(child.metadata.file_type),
+                    name.len() as u16,
+                    checksum_name(name),
+                ),
+                child.metadata,
+            ));
+            listing.total_entries = Some(children.len() as u64);
+            if index + 1 < children.len() {
+                listing.next_cursor = Some(DirectoryCursor((index + 1) as u64));
+            }
+        }
+        Ok(listing)
+    }
+
     pub fn list_path(&self, path: &str) -> Result<DirectoryListing, FsError> {
         let inode = self.resolve_path(path)?;
         let node = self.node(inode)?;
         if !node.metadata.is_directory() {
             return Err(FsError::NotDirectory);
         }
-        self.list_directory(DirectoryHandle(FsObjectHandle(inode.0)), DirectoryCursor(0), usize::MAX)
+        self.list_inode(inode, DirectoryCursor(0), usize::MAX)
     }
 
     pub fn remove_path(&mut self, path: &str) -> Result<(), FsError> {
@@ -415,6 +529,99 @@ impl MemoryVolume {
         )
     }
 
+    /// Create a symbolic link at `path` whose stored target is `target`.
+    /// The link itself occupies one special inode and does not require the
+    /// target to exist yet.
+    pub fn create_symlink_path(&mut self, path: &str, target: &str) -> Result<(), FsError> {
+        if target.is_empty() || target.len() > 4096 {
+            return Err(FsError::InvalidPath);
+        }
+        let (parent, name) = self.resolve_parent_path(path)?;
+        if self.lookup_child(parent, name)?.is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        let inode = self.allocate_inode();
+        let link = MemoryNode::symlink(inode, parent, target.to_string());
+        self.nodes.insert(inode, link);
+        let parent_node = self.node_mut(parent)?;
+        match &mut parent_node.data {
+            MemoryNodeData::Directory(children) => {
+                children.insert(name.to_string(), inode);
+            }
+            _ => return Err(FsError::NotDirectory),
+        }
+        Ok(())
+    }
+
+    /// Create a hard link. The source directory entry is linked without
+    /// following a final symlink; directories cannot be hard-linked.
+    pub fn create_hard_link_path(&mut self, old_path: &str, new_path: &str) -> Result<(), FsError> {
+        let (old_parent, old_name) = self.resolve_parent_path(old_path)?;
+        let inode = self.lookup_child(old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        if self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::IsDirectory);
+        }
+        let (new_parent, new_name) = self.resolve_parent_path(new_path)?;
+        if self.lookup_child(new_parent, new_name)?.is_some() {
+            return Err(FsError::AlreadyExists);
+        }
+        let parent_node = self.node_mut(new_parent)?;
+        match &mut parent_node.data {
+            MemoryNodeData::Directory(children) => {
+                children.insert(new_name.to_string(), inode);
+            }
+            _ => return Err(FsError::NotDirectory),
+        }
+        Ok(())
+    }
+
+    /// Read a symbolic link without following its final component.
+    pub fn read_link_path(&self, path: &str) -> Result<String, FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let inode = self.lookup_child(parent, name)?.ok_or(FsError::NotFound)?;
+        match &self.node(inode)?.data {
+            MemoryNodeData::Symlink(target) => Ok(target.clone()),
+            _ => Err(FsError::InvalidPath),
+        }
+    }
+
+    /// Resize a regular file selected by path, following symlinks.
+    pub fn truncate_path(&mut self, path: &str, size: u64) -> Result<(), FsError> {
+        let inode = self.resolve_regular_file(path)?;
+        self.truncate_inode(inode, size)
+    }
+
+    /// Flush a regular file selected by path, following symlinks.
+    pub fn flush_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_regular_file(path)?;
+        self.flush_inode(inode)
+    }
+
+    /// Resize a regular file selected by inode.
+    pub fn truncate_inode(&mut self, inode: InodeId, size: u64) -> Result<(), FsError> {
+        let handle = FileHandle(self.handle_for_inode(inode));
+        self.truncate_file(handle, size)
+    }
+
+    /// Flush a regular file selected by inode.
+    pub fn flush_inode(&mut self, inode: InodeId) -> Result<(), FsError> {
+        let handle = FileHandle(self.handle_for_inode(inode));
+        self.flush_file(handle)
+    }
+
+    /// Metadata for an inode already resolved by a session descriptor.
+    pub fn stat_inode(&self, inode: InodeId) -> Result<InodeMetadata, FsError> {
+        Ok(self.node(inode)?.metadata)
+    }
+
+    /// Change permissions of an inode already resolved by a descriptor.
+    pub fn set_permissions_inode(
+        &mut self, inode: InodeId, permissions: InodePermissions,
+    ) -> Result<(), FsError> {
+        self.node_mut(inode)?.metadata.permissions = permissions;
+        Ok(())
+    }
+
     /// Metadata for a path without opening a descriptor or reading file data.
     pub fn stat_path(&self, path: &str) -> Result<InodeMetadata, FsError> {
         let inode = self.resolve_path(path)?;
@@ -432,6 +639,282 @@ impl MemoryVolume {
         Ok(())
     }
 
+    /// Store an owner/group id on an inode already resolved by a descriptor.
+    ///
+    /// A value of `u32::MAX` leaves that field unchanged, matching the
+    /// POSIX `(uid_t)-1` / `(gid_t)-1` convention. OrbitaFS records
+    /// ownership but does not enforce permissions from it yet.
+    pub fn set_owner_inode(&mut self, inode: InodeId, uid: u32, gid: u32) -> Result<(), FsError> {
+        let metadata = &mut self.node_mut(inode)?.metadata;
+        if uid != u32::MAX {
+            metadata.uid = uid;
+        }
+        if gid != u32::MAX {
+            metadata.gid = gid;
+        }
+        Ok(())
+    }
+
+    /// Store owner/group ids on the inode a path resolves to.
+    pub fn set_owner_path(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.set_owner_inode(inode, uid, gid)
+    }
+
+    /// Return the stored access ACL for `path`, or `None` for a mode-only inode.
+    pub fn acl_path(&self, path: &str) -> Result<Option<Vec<AclEntry>>, FsError> {
+        let inode = self.resolve_path(path)?;
+        Ok(self.node(inode)?.acl.clone())
+    }
+
+    /// Replace the access ACL for `path`. The three base entries are required;
+    /// named user/group entries require an ACL_MASK entry.
+    pub fn set_acl_path(&mut self, path: &str, entries: &[AclEntry]) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        validate_acl(entries)?;
+        self.node_mut(inode)?.acl = Some(entries.to_vec());
+        Ok(())
+    }
+
+    /// Remove an extended access ACL, returning the inode to mode-bit checks.
+    pub fn clear_acl_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.acl = None;
+        Ok(())
+    }
+
+    /// Return the default ACL of a directory, if any.
+    pub fn default_acl_path(&self, path: &str) -> Result<Option<Vec<AclEntry>>, FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node(inode)?;
+        if !node.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        Ok(node.default_acl.clone())
+    }
+
+    /// Replace a directory default ACL.
+    pub fn set_default_acl_path(
+        &mut self, path: &str, entries: &[AclEntry],
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        if !self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        validate_acl(entries)?;
+        self.node_mut(inode)?.default_acl = Some(entries.to_vec());
+        Ok(())
+    }
+
+    /// Remove a directory default ACL.
+    pub fn clear_default_acl_path(&mut self, path: &str) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        if !self.node(inode)?.metadata.is_directory() {
+            return Err(FsError::NotDirectory);
+        }
+        self.node_mut(inode)?.default_acl = None;
+        Ok(())
+    }
+
+    /// Stored file-capability bitmask for `path`.
+    pub fn capabilities_path(&self, path: &str) -> Result<u64, FsError> {
+        self.capability_sets_path(path).map(|sets| sets.permitted)
+    }
+
+    /// Replace the stored file-capability bitmask.
+    pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        self.node_mut(inode)?.capabilities = bits;
+        Ok(())
+    }
+
+    /// Full file capability sets: permitted, inheritable and the effective bit.
+    pub fn capability_sets_path(&self, path: &str) -> Result<FileCapabilitySets, FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node(inode)?;
+        Ok(FileCapabilitySets {
+            permitted: node.capabilities,
+            inheritable: node.inheritable_capabilities,
+            effective: node.capabilities_effective,
+        })
+    }
+
+    /// Replace the full file capability sets.
+    pub fn set_capability_sets_path(
+        &mut self,
+        path: &str,
+        sets: FileCapabilitySets,
+    ) -> Result<(), FsError> {
+        let inode = self.resolve_path(path)?;
+        let node = self.node_mut(inode)?;
+        node.capabilities = sets.permitted;
+        node.inheritable_capabilities = sets.inheritable;
+        node.capabilities_effective = sets.effective;
+        Ok(())
+    }
+
+    /// Check permission bits along a path for one effective identity.
+    ///
+    /// Every parent must grant execute (traverse), the final inode must grant
+    /// the requested read/write/execute bits, and uid 0 bypasses the check.
+    /// Symbolic links are followed and their target path is authorized
+    /// independently: absolute targets start at the root, relative targets
+    /// start at the link's parent directory, and nested links recurse with
+    /// the same depth limit as the resolver.
+    pub fn check_access_path(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        self.check_access_path_inner(path, uid, gid, request, 0)
+    }
+
+    /// As [`Self::check_access_path`], but `CAP_DAC_OVERRIDE` bypasses the
+    /// owner/group/other and ACL checks.
+    pub fn check_access_path_with_caps(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest, caps: u64,
+    ) -> Result<(), FsError> {
+        if caps & CAP_DAC_OVERRIDE != 0 || uid == 0 {
+            return Ok(());
+        }
+        self.check_access_path(path, uid, gid, request)
+    }
+
+    /// As [`Self::check_owner_path`], but `CAP_FOWNER` bypasses ownership.
+    pub fn check_owner_path_with_caps(
+        &self, path: &str, uid: u32, caps: u64,
+    ) -> Result<(), FsError> {
+        if caps & CAP_FOWNER != 0 {
+            return Ok(());
+        }
+        self.check_owner_path(path, uid)
+    }
+
+    fn check_access_path_inner(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+        depth: u32,
+    ) -> Result<(), FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
+        }
+        let components = normalize_components(path)?;
+        let mut current = InodeId(self.superblock.root_inode);
+        if components.is_empty() {
+            return self.require_access(current, uid, gid, request);
+        }
+        for (index, component) in components.iter().enumerate() {
+            self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            let Some(child) = self.lookup_child(current, component)? else {
+                return Err(FsError::NotFound);
+            };
+            let target = match &self.node(child)?.data {
+                MemoryNodeData::Symlink(target) => Some(target.clone()),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let parent_path = self.path_for_inode(current)?;
+                let mut expanded = if target.starts_with('/') {
+                    target
+                } else if parent_path == "/" {
+                    alloc::format!("/{target}")
+                } else {
+                    alloc::format!("{parent_path}/{target}")
+                };
+                for rest in &components[index + 1..] {
+                    if !expanded.ends_with('/') {
+                        expanded.push('/');
+                    }
+                    expanded.push_str(rest);
+                }
+                return self.check_access_path_inner(
+                    &expanded, uid, gid, request, depth + 1,
+                );
+            }
+            current = child;
+        }
+        self.require_access(current, uid, gid, request)
+    }
+
+    /// Require write+execute on the parent directory of `path`.
+    pub fn check_access_parent(
+        &self, path: &str, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let (parent, _) = self.resolve_parent_path(path)?;
+        self.require_access(parent, uid, gid, request)
+    }
+
+    /// Require write on an existing path, or create rights on its parent.
+    pub fn check_create_path(&self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let components = normalize_components(path)?;
+        let mut current = InodeId(self.superblock.root_inode);
+        for (index, component) in components.iter().enumerate() {
+            self.require_access(current, uid, gid, AccessRequest::EXECUTE)?;
+            match self.lookup_child(current, component)? {
+                Some(child) => {
+                    current = child;
+                    if index + 1 == components.len() {
+                        self.require_access(current, uid, gid, AccessRequest::WRITE)?;
+                    }
+                }
+                None => {
+                    return self.require_access(current, uid, gid, AccessRequest::CREATE);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// True when the identity owns the inode a path resolves to, or is root.
+    pub fn check_owner_path(&self, path: &str, uid: u32) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let inode = self.resolve_path(path)?;
+        if self.node(inode)?.metadata.uid == uid {
+            Ok(())
+        } else {
+            Err(FsError::PermissionDenied)
+        }
+    }
+
+    fn require_access(
+        &self, inode: InodeId, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
+        if uid == 0 {
+            return Ok(());
+        }
+        let node = self.node(inode)?;
+        let metadata = node.metadata;
+        let bits = if let Some(entries) = node.acl.as_deref() {
+            acl_permissions(entries, metadata.uid, metadata.gid, uid, gid)
+        } else {
+            let shift = if metadata.uid == uid {
+                6
+            } else if metadata.gid == gid {
+                3
+            } else {
+                0
+            };
+            (((metadata.permissions.0 as u32) >> shift) & 7) as u8
+        };
+        let bits = bits as u32;
+        let allowed = (!request.read || bits & 4 != 0)
+            && (!request.write || bits & 2 != 0)
+            && (!request.execute || bits & 1 != 0);
+        if allowed {
+            Ok(())
+        } else {
+            Err(FsError::PermissionDenied)
+        }
+    }
+
     /// Check whether a path resolves to a file or directory without opening it.
     pub fn try_exists(&self, path: &str) -> Result<bool, FsError> {        if path.is_empty() {
             return Ok(false);
@@ -444,13 +927,51 @@ impl MemoryVolume {
     }
 
     fn resolve_path(&self, path: &str) -> Result<InodeId, FsError> {
+        self.resolve_path_depth(path, 0)
+    }
+
+    fn resolve_path_depth(&self, path: &str, depth: u32) -> Result<InodeId, FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
+        }
         if path == "/" || path.is_empty() {
             return Ok(InodeId(self.superblock.root_inode));
         }
 
+        let components = normalize_components(path)?;
         let mut current = InodeId(self.superblock.root_inode);
-        for component in normalize_components(path)? {
-            current = self.lookup_child(current, component)?.ok_or(FsError::NotFound)?;
+        for (index, component) in components.iter().enumerate() {
+            let child = self.lookup_child(current, component)?.ok_or(FsError::NotFound)?;
+            let target = match &self.node(child)?.data {
+                MemoryNodeData::Symlink(target) => Some(target.clone()),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let mut combined = String::new();
+                if target.starts_with('/') {
+                    combined.push_str(&target);
+                } else {
+                    combined.push('/');
+                    for (position, parent) in components[..index].iter().enumerate() {
+                        if position > 0 {
+                            combined.push('/');
+                        }
+                        combined.push_str(parent);
+                    }
+                    if !combined.ends_with('/') {
+                        combined.push('/');
+                    }
+                    combined.push_str(&target);
+                }
+                for rest in &components[index + 1..] {
+                    if !combined.ends_with('/') {
+                        combined.push('/');
+                    }
+                    combined.push_str(rest);
+                }
+                return self.resolve_path_depth(&combined, depth + 1);
+            }
+            current = child;
         }
         Ok(current)
     }
@@ -478,8 +999,63 @@ impl MemoryVolume {
         let node = self.node(parent)?;
         match &node.data {
             MemoryNodeData::Directory(children) => Ok(children.get(name).copied()),
-            MemoryNodeData::File(_) => Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => Err(FsError::NotDirectory),
         }
+    }
+
+    /// Look up one child and follow it when it is a symbolic link.
+    fn lookup_child_following(
+        &self, parent: InodeId, name: &str, depth: u32,
+    ) -> Result<Option<InodeId>, FsError> {
+        if depth > 40 {
+            return Err(FsError::Unsupported);
+        }
+        let Some(child) = self.lookup_child(parent, name)? else {
+            return Ok(None);
+        };
+        let target = match &self.node(child)?.data {
+            MemoryNodeData::Symlink(target) => Some(target.clone()),
+            _ => None,
+        };
+        let Some(target) = target else {
+            return Ok(Some(child));
+        };
+        let parent_path = self.path_for_inode(parent)?;
+        let combined = if target.starts_with('/') {
+            target
+        } else if parent_path == "/" {
+            alloc::format!("/{target}")
+        } else {
+            alloc::format!("{parent_path}/{target}")
+        };
+        self.resolve_path_depth(&combined, depth + 1).map(Some)
+    }
+
+    fn path_for_inode(&self, inode: InodeId) -> Result<String, FsError> {
+        if inode.0 == self.superblock.root_inode {
+            return Ok(String::from("/"));
+        }
+        let mut names = Vec::new();
+        let mut current = inode;
+        while current.0 != self.superblock.root_inode {
+            let node = self.node(current)?;
+            let parent = node.parent.ok_or(FsError::InvalidPath)?;
+            let parent_node = self.node(parent)?;
+            let MemoryNodeData::Directory(children) = &parent_node.data else {
+                return Err(FsError::NotDirectory);
+            };
+            let name = children.iter().find(|(_, child)| **child == current)
+                .map(|(name, _)| name.clone())
+                .ok_or(FsError::NotFound)?;
+            names.push(name);
+            current = parent;
+        }
+        let mut path = String::new();
+        for name in names.iter().rev() {
+            path.push('/');
+            path.push_str(name);
+        }
+        Ok(path)
     }
 
     fn node(&self, inode: InodeId) -> Result<&MemoryNode, FsError> {
@@ -648,14 +1224,22 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let inode = self.allocate_inode();
-        let file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
+        let inherited = self
+            .node(parent_inode)?
+            .default_acl
+            .as_ref()
+            .map(|entries| inherit_acl(entries, options.permissions.0));
+        let mut file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
+        file.acl = inherited;
         self.nodes.insert(inode, file);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
             MemoryNodeData::Directory(children) => {
                 children.insert(name.to_string(), inode);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
 
         let handle = FileHandle(self.handle_for_inode(inode));
@@ -685,14 +1269,21 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let inode = self.allocate_inode();
-        let directory = MemoryNode::directory(inode, Some(parent_inode), options.permissions, options.mode);
+        let inherited_default = self.node(parent_inode)?.default_acl.clone();
+        let mut directory = MemoryNode::directory(inode, Some(parent_inode), options.permissions, options.mode);
+        if let Some(entries) = &inherited_default {
+            directory.acl = Some(inherit_acl(entries, options.permissions.0));
+            directory.default_acl = Some(entries.clone());
+        }
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
             MemoryNodeData::Directory(children) => {
                 children.insert(name.to_string(), inode);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
 
         let handle = DirectoryHandle(self.handle_for_inode(inode));
@@ -717,7 +1308,7 @@ impl FilesystemVolume for MemoryVolume {
         options: FileOpenOptions,
     ) -> Result<OpenFileHandle, FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
-        let inode = match self.lookup_child(parent_inode, name)? {
+        let inode = match self.lookup_child_following(parent_inode, name, 0)? {
             Some(inode) => inode,
             None if options.create => {
                 return self.create_file(
@@ -760,7 +1351,7 @@ impl FilesystemVolume for MemoryVolume {
         options: DirectoryOpenOptions,
     ) -> Result<OpenDirectoryHandle, FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
-        let inode = match self.lookup_child(parent_inode, name)? {
+        let inode = match self.lookup_child_following(parent_inode, name, 0)? {
             Some(inode) => inode,
             None if options.create => {
                 return self.create_directory(
@@ -793,31 +1384,7 @@ impl FilesystemVolume for MemoryVolume {
         limit: usize,
     ) -> Result<DirectoryListing, FsError> {
         let inode = self.inode_for_handle(directory.0)?;
-        let node = self.node(inode)?;
-        let MemoryNodeData::Directory(children) = &node.data else {
-            return Err(FsError::NotDirectory);
-        };
-
-        let mut listing = DirectoryListing::empty();
-        let start = cursor.0 as usize;
-        for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
-            let child = self.node(*child_inode)?;
-            listing.push(DirectoryListingEntry::new(
-                name.clone(),
-                *child_inode,
-                DirectoryRecord::new(
-                    file_type_tag(child.metadata.file_type),
-                    name.len() as u16,
-                    checksum_name(name),
-                ),
-                child.metadata,
-            ));
-            listing.total_entries = Some(children.len() as u64);
-            if index + 1 < children.len() {
-                listing.next_cursor = Some(DirectoryCursor((index + 1) as u64));
-            }
-        }
-        Ok(listing)
+        self.list_inode(inode, cursor, limit)
     }
 
     fn read_file(
@@ -904,9 +1471,13 @@ impl FilesystemVolume for MemoryVolume {
             MemoryNodeData::Directory(children) => {
                 children.remove(name);
             }
-            MemoryNodeData::File(_) => return Err(FsError::NotDirectory),
+            MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => {
+                return Err(FsError::NotDirectory);
+            }
         }
-        self.nodes.remove(&child_inode);
+        if !inode_has_other_names(self, child_inode) {
+            self.nodes.remove(&child_inode);
+        }
         Ok(())
     }
 
@@ -959,6 +1530,13 @@ impl FilesystemVolume for MemoryVolume {
     }
 }
 
+fn inode_has_other_names(volume: &MemoryVolume, inode: InodeId) -> bool {
+    volume.nodes.values().any(|node| match &node.data {
+        MemoryNodeData::Directory(children) => children.values().any(|child| *child == inode),
+        MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => false,
+    })
+}
+
 fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
     let mut components = Vec::new();
     for component in path.split('/') {
@@ -973,6 +1551,117 @@ fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
         components.push(component);
     }
     Ok(components)
+}
+
+fn validate_acl(entries: &[AclEntry]) -> Result<(), FsError> {
+    let mut user_obj = None;
+    let mut group_obj = None;
+    let mut other = None;
+    let mut mask = None;
+    let mut named = false;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.permissions > 7 {
+            return Err(FsError::InvalidPath);
+        }
+        match entry.tag {
+            crate::ACL_USER_OBJ | crate::ACL_GROUP_OBJ | crate::ACL_OTHER
+            | crate::ACL_MASK => {
+                if entry.id != 0 {
+                    return Err(FsError::InvalidPath);
+                }
+                let slot = match entry.tag {
+                    crate::ACL_USER_OBJ => &mut user_obj,
+                    crate::ACL_GROUP_OBJ => &mut group_obj,
+                    crate::ACL_OTHER => &mut other,
+                    _ => &mut mask,
+                };
+                if slot.is_some() {
+                    return Err(FsError::InvalidPath);
+                }
+                *slot = Some(index);
+            }
+            crate::ACL_USER | crate::ACL_GROUP => {
+                named = true;
+                if entries[..index].iter().any(|other_entry| {
+                    other_entry.tag == entry.tag && other_entry.id == entry.id
+                }) {
+                    return Err(FsError::InvalidPath);
+                }
+            }
+            _ => return Err(FsError::InvalidPath),
+        }
+    }
+    if user_obj.is_none() || group_obj.is_none() || other.is_none() {
+        return Err(FsError::InvalidPath);
+    }
+    if named && mask.is_none() {
+        return Err(FsError::InvalidPath);
+    }
+    Ok(())
+}
+
+fn acl_permissions(
+    entries: &[AclEntry], owner: u32, group: u32, uid: u32, gid: u32,
+) -> u8 {
+    if uid == owner {
+        for entry in entries {
+            if entry.tag == crate::ACL_USER_OBJ {
+                return entry.permissions;
+            }
+        }
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_USER && entry.id == uid {
+            return entry.permissions;
+        }
+    }
+    let mut matched = false;
+    let mut permissions = 0u8;
+    if gid == group {
+        for entry in entries {
+            if entry.tag == crate::ACL_GROUP_OBJ {
+                permissions |= entry.permissions;
+                matched = true;
+            }
+        }
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_GROUP && entry.id == gid {
+            permissions |= entry.permissions;
+            matched = true;
+        }
+    }
+    if matched {
+        for entry in entries {
+            if entry.tag == crate::ACL_MASK {
+                return permissions & entry.permissions;
+            }
+        }
+        return permissions;
+    }
+    for entry in entries {
+        if entry.tag == crate::ACL_OTHER {
+            return entry.permissions;
+        }
+    }
+    0
+}
+
+fn inherit_acl(entries: &[AclEntry], mode: u16) -> Vec<AclEntry> {
+    let mut inherited = entries.to_vec();
+    let owner = ((mode >> 6) & 7) as u8;
+    let group = ((mode >> 3) & 7) as u8;
+    let other = (mode & 7) as u8;
+    for entry in &mut inherited {
+        match entry.tag {
+            crate::ACL_USER_OBJ => entry.permissions &= owner,
+            crate::ACL_GROUP_OBJ => entry.permissions &= group,
+            crate::ACL_MASK => entry.permissions &= group,
+            crate::ACL_OTHER => entry.permissions &= other,
+            _ => {}
+        }
+    }
+    inherited
 }
 
 fn validate_name(name: &str) -> Result<(), FsError> {
@@ -1008,6 +1697,84 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn list_path_uses_inode_namespace_not_handle_namespace() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/tree").unwrap();
+        let tree_inode = fs.stat_path("/tree").unwrap().inode;
+        fs.replace_file_path("/file", b"x").unwrap();
+        // Allocate enough handles that one numeric id equals the directory
+        // inode id. list_path must not resolve the inode through that table.
+        let mut handles = crate::process_files::ProcessFiles::new();
+        for _ in 0..tree_inode.0 {
+            handles.open(&fs, "/file").unwrap();
+        }
+        assert_eq!(fs.list_path("/tree").unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn nested_directory_stays_listable_after_child_write() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/tree").unwrap();
+        assert!(fs.stat_path("/home/tree").unwrap().is_directory());
+        fs.replace_file_path("/home/tree/child.txt", b"nested").unwrap();
+        assert!(fs.stat_path("/home/tree").unwrap().is_directory());
+        let listing = fs.list_path("/home/tree").unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].name, "child.txt");
+    }
+
+    #[test]
+    fn symbolic_links_resolve_relative_and_absolute_targets() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 200,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/dir").unwrap();
+        fs.replace_file_path("/home/target", b"payload").unwrap();
+        fs.create_symlink_path("/home/link", "target").unwrap();
+        assert_eq!(fs.read_link_path("/home/link").unwrap(), "target");
+        assert_eq!(fs.resolve_regular_file("/home/link").unwrap(),
+                   fs.resolve_regular_file("/home/target").unwrap());
+        assert_eq!(fs.stat_path("/home/link").unwrap().size_bytes, 7);
+        fs.create_symlink_path("/absolute", "/home/target").unwrap();
+        assert_eq!(fs.read_link_path("/absolute").unwrap(), "/home/target");
+        assert_eq!(fs.resolve_regular_file("/absolute").unwrap(),
+                   fs.resolve_regular_file("/home/target").unwrap());
+        fs.create_symlink_path("/home/dirlink", "dir").unwrap();
+        fs.replace_file_path("/home/dir/nested", b"nested").unwrap();
+        assert_eq!(fs.read_file_path("/home/dirlink/nested").unwrap(), b"nested");
+
+        fs.create_symlink_path("/dangling", "/home/missing").unwrap();
+        assert_eq!(fs.read_link_path("/dangling").unwrap(), "/home/missing");
+        assert_eq!(fs.stat_path("/dangling"), Err(FsError::NotFound));
+        assert_eq!(fs.read_link_path("/home/target"), Err(FsError::InvalidPath));
+        assert_eq!(fs.create_symlink_path("/home/link", "again"), Err(FsError::AlreadyExists));
+        fs.create_symlink_path("/cycle-a", "/cycle-b").unwrap();
+        fs.create_symlink_path("/cycle-b", "/cycle-a").unwrap();
+        assert_eq!(fs.stat_path("/cycle-a"), Err(FsError::Unsupported));
+
+        fs.create_symlink_path("/removable", "/home/target").unwrap();
+        fs.remove_path("/removable").unwrap();
+        assert!(fs.stat_path("/removable").is_err());
+        assert!(fs.stat_path("/home/target").is_ok());
+    }
+
+    #[test]
+    fn truncate_and_flush_use_the_resolved_regular_file() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/file", b"abcdef").unwrap();
+        fs.create_symlink_path("/work/link", "file").unwrap();
+        fs.truncate_path("/work/link", 3).unwrap();
+        assert_eq!(fs.read_file_path("/work/file").unwrap(), b"abc");
+        fs.truncate_path("/work/link", 5).unwrap();
+        assert_eq!(fs.read_file_path("/work/file").unwrap(), b"abc\0\0");
+        fs.flush_path("/work/link").unwrap();
+        assert_eq!(fs.truncate_path("/work", 0), Err(FsError::IsDirectory));
+    }
 
     #[test]
     fn file_ranges_are_bounded_and_follow_the_inode_not_the_path() {
@@ -1072,5 +1839,251 @@ mod replacement_tests {
         assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"important");
         fs.replace_file_path("/work/notes", b"x").unwrap();
         assert_eq!(fs.read_file_path("/work/notes").unwrap(), b"x");
+    }
+
+    #[test]
+    fn permission_bits_guard_files_traversal_and_create_rights() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/user").unwrap();
+        fs.replace_file_path("/home/user/file", b"x").unwrap();
+        fs.set_owner_path("/home/user", 1000, 1000).unwrap();
+        fs.set_permissions_path("/home/user", InodePermissions(0o700)).unwrap();
+        fs.set_owner_path("/home/user/file", 1000, 1000).unwrap();
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o600)).unwrap();
+
+        assert!(fs.check_access_path("/home/user/file", 1000, 1000,
+                                     AccessRequest::READ).is_ok());
+        assert!(fs.check_access_path("/home/user/file", 1000, 1000,
+                                     AccessRequest::WRITE).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+
+        fs.set_permissions_path("/home/user", InodePermissions(0o755)).unwrap();
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o644)).unwrap();
+        assert!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 2000,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/home/user/file", 0, 0,
+                                     AccessRequest::READ_WRITE).is_ok());
+
+        fs.set_owner_path("/home/user/file", 1000, 100).unwrap();
+        fs.set_permissions_path("/home/user/file", InodePermissions(0o640)).unwrap();
+        assert!(fs.check_access_path("/home/user/file", 2000, 100,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/home/user/file", 2000, 100,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+
+        assert_eq!(fs.check_access_parent("/home/user/new", 2000, 2000,
+                                          AccessRequest::CREATE),
+                   Err(FsError::PermissionDenied));
+        fs.set_permissions_path("/home/user", InodePermissions(0o757)).unwrap();
+        assert!(fs.check_access_parent("/home/user/new", 2000, 2000,
+                                       AccessRequest::CREATE).is_ok());
+        assert!(fs.check_create_path("/home/user/new/nested", 2000, 2000).is_ok());
+
+        assert!(fs.check_owner_path("/home/user/file", 1000).is_ok());
+        assert_eq!(fs.check_owner_path("/home/user/file", 2000),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_owner_path("/home/user/file", 0).is_ok());
+    }
+
+    #[test]
+    fn symlink_targets_are_reauthorized_on_traversal() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/secret").unwrap();
+        fs.create_dir_all("/public").unwrap();
+        fs.replace_file_path("/secret/data", b"x").unwrap();
+        fs.replace_file_path("/public/target", b"y").unwrap();
+        fs.replace_file_path("/public/closed", b"z").unwrap();
+        fs.set_owner_path("/secret", 1000, 1000).unwrap();
+        fs.set_permissions_path("/secret", InodePermissions(0o700)).unwrap();
+        fs.set_owner_path("/secret/data", 1000, 1000).unwrap();
+        fs.set_permissions_path("/secret/data", InodePermissions(0o600)).unwrap();
+        fs.set_owner_path("/public", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public", InodePermissions(0o755)).unwrap();
+        fs.set_owner_path("/public/target", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public/target", InodePermissions(0o644)).unwrap();
+        fs.set_owner_path("/public/closed", 1000, 1000).unwrap();
+        fs.set_permissions_path("/public/closed", InodePermissions(0o600)).unwrap();
+        fs.create_symlink_path("/public/link", "/secret/data").unwrap();
+        fs.create_symlink_path("/public/relative", "target").unwrap();
+        fs.create_symlink_path("/public/closed_link", "closed").unwrap();
+        fs.create_symlink_path("/public/dir", "/secret").unwrap();
+
+        assert_eq!(fs.check_access_path("/public/link", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/public/relative", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/public/closed_link", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert_eq!(fs.check_access_path("/public/dir/data", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/public/link", 0, 0,
+                                     AccessRequest::READ).is_ok());
+
+        fs.set_permissions_path("/public/closed", InodePermissions(0o644)).unwrap();
+        assert!(fs.check_access_path("/public/closed_link", 2000, 2000,
+                                     AccessRequest::READ).is_ok());
+    }
+
+    #[test]
+    fn acl_entries_extend_and_replace_mode_checks() {
+        use crate::{AclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/acl-file", b"x").unwrap();
+        fs.set_owner_path("/acl-file", 1000, 1000).unwrap();
+        fs.set_permissions_path("/acl-file", InodePermissions(0o600)).unwrap();
+
+        let entries = [
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_USER, 1234, 5),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_MASK, 0, 5),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        fs.set_acl_path("/acl-file", &entries).unwrap();
+        assert_eq!(fs.acl_path("/acl-file").unwrap(), Some(entries.to_vec()));
+        assert!(fs.check_access_path("/acl-file", 1234, 1234,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/acl-file", 1234, 1234,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+        assert_eq!(fs.check_access_path("/acl-file", 2000, 2000,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path("/acl-file", 1000, 1000,
+                                     AccessRequest::READ).is_ok());
+
+        let missing_mask = [
+            AclEntry::new(ACL_USER_OBJ, 0, 6),
+            AclEntry::new(ACL_USER, 1234, 4),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        assert_eq!(fs.set_acl_path("/acl-file", &missing_mask),
+                   Err(FsError::InvalidPath));
+
+        fs.clear_acl_path("/acl-file").unwrap();
+        assert_eq!(fs.acl_path("/acl-file").unwrap(), None);
+        assert_eq!(fs.check_access_path("/acl-file", 1234, 1234,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+    }
+
+    #[test]
+    fn default_acl_is_inherited_by_files_and_directories() {
+        use crate::{AclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 32,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/default").unwrap();
+        fs.set_owner_path("/default", 1000, 1000).unwrap();
+        fs.set_permissions_path("/default", InodePermissions(0o755)).unwrap();
+        let entries = [
+            AclEntry::new(ACL_USER_OBJ, 0, 7),
+            AclEntry::new(ACL_USER, 1234, 5),
+            AclEntry::new(ACL_GROUP_OBJ, 0, 0),
+            AclEntry::new(ACL_MASK, 0, 5),
+            AclEntry::new(ACL_OTHER, 0, 0),
+        ];
+        fs.set_default_acl_path("/default", &entries).unwrap();
+        assert_eq!(fs.default_acl_path("/default").unwrap(), Some(entries.to_vec()));
+
+        fs.create_file_path("/default/inherited", b"x").unwrap();
+        let inherited = fs.acl_path("/default/inherited").unwrap().unwrap();
+        assert!(inherited.iter().any(|entry| entry.tag == ACL_USER
+            && entry.id == 1234 && entry.permissions & 4 != 0));
+        assert!(fs.check_access_path("/default/inherited", 1234, 1234,
+                                     AccessRequest::READ).is_ok());
+        assert_eq!(fs.check_access_path("/default/inherited", 1234, 1234,
+                                        AccessRequest::WRITE),
+                   Err(FsError::PermissionDenied));
+
+        fs.create_dir_all("/default/sub").unwrap();
+        assert_eq!(fs.default_acl_path("/default/sub").unwrap(), Some(entries.to_vec()));
+        fs.create_file_path("/default/sub/deep", b"y").unwrap();
+        let sub_check = fs.check_access_path("/default/sub", 1234, 1234,
+                                             AccessRequest::EXECUTE);
+        let deep_check = fs.check_access_path("/default/sub/deep", 1234, 1234,
+                                              AccessRequest::READ);
+        assert!(sub_check.is_ok() && deep_check.is_ok(),
+                "sub={sub_check:?} deep={deep_check:?} sub_acl={:?} deep_acl={:?}",
+                fs.acl_path("/default/sub").unwrap(),
+                fs.acl_path("/default/sub/deep").unwrap());
+
+        fs.clear_default_acl_path("/default").unwrap();
+        assert_eq!(fs.default_acl_path("/default").unwrap(), None);
+        fs.create_file_path("/default/plain", b"z").unwrap();
+        assert_eq!(fs.acl_path("/default/plain").unwrap(), None);
+    }
+
+    #[test]
+    fn capability_bypasses_dac_and_owner_checks() {
+        use crate::{CAP_DAC_OVERRIDE, CAP_FOWNER};
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-target", b"x").unwrap();
+        fs.set_owner_path("/cap-target", 1000, 1000).unwrap();
+        fs.set_permissions_path("/cap-target", InodePermissions(0o600)).unwrap();
+        assert_eq!(fs.check_access_path("/cap-target", 1234, 1234,
+                                        AccessRequest::READ),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_access_path_with_caps("/cap-target", 1234, 1234,
+                                               AccessRequest::READ_WRITE,
+                                               CAP_DAC_OVERRIDE).is_ok());
+        assert_eq!(fs.check_owner_path("/cap-target", 1234),
+                   Err(FsError::PermissionDenied));
+        assert!(fs.check_owner_path_with_caps("/cap-target", 1234,
+                                              CAP_FOWNER).is_ok());
+    }
+
+    #[test]
+    fn file_capabilities_round_trip() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-file", b"x").unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), 0);
+        let bits = (1u64 << 1) | (1u64 << 13);
+        fs.set_capabilities_path("/cap-file", bits).unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), bits);
+        fs.set_capabilities_path("/cap-file", 0).unwrap();
+        assert_eq!(fs.capabilities_path("/cap-file").unwrap(), 0);
+    }
+
+    #[test]
+    fn file_capability_sets_round_trip() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/cap-sets", b"x").unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
+                   FileCapabilitySets::default());
+        let sets = FileCapabilitySets {
+            permitted: (1 << 1) | (1 << 13),
+            inheritable: 1 << 3,
+            effective: true,
+        };
+        fs.set_capability_sets_path("/cap-sets", sets).unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(), sets);
+        assert_eq!(fs.capabilities_path("/cap-sets").unwrap(), sets.permitted);
+        fs.set_capabilities_path("/cap-sets", 1 << 1).unwrap();
+        let updated = fs.capability_sets_path("/cap-sets").unwrap();
+        assert_eq!(updated.permitted, 1 << 1);
+        assert_eq!(updated.inheritable, sets.inheritable);
+        assert!(updated.effective);
+        fs.set_capability_sets_path("/cap-sets", FileCapabilitySets::default()).unwrap();
+        assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
+                   FileCapabilitySets::default());
     }
 }

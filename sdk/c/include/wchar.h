@@ -67,6 +67,11 @@ long double wcstold(const wchar_t *input, wchar_t **end);
  * collation. Readable input must reach its terminating zero unless the
  * supplied count ends comparison earlier. */
 size_t wcslen(const wchar_t *s);
+size_t wcsnlen(const wchar_t *s, size_t limit);
+wchar_t *wcsdup(const wchar_t *s);
+/* Return the first NUL written, or dst + count for a truncated copy. */
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src);
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t count);
 int wcscmp(const wchar_t *a, const wchar_t *b);
 int wcsncmp(const wchar_t *a, const wchar_t *b, size_t count);
 /* Fixed C-locale wide collation follows wcscmp ordering. */

@@ -28,11 +28,11 @@ pub mod xhci_layout;
 pub mod xhci_observation;
 
 pub use ahci::{AhciDisk, AhciError, StorageKind, set_debug_hook};
-pub use e1000::{E1000, E1000Error, E1000Stats};
+pub use e1000::{E1000, E1000Error, E1000Stats, RX_IRQ};
 pub use apic::{
     ApicId, ApicKind, CpuLocalId, InterruptBootstrap, InterruptController,
     InterruptDeliveryMode, IoApicInfo, IoApicRoute, LocalApicInfo, bootstrap_interrupts,
-    probe_io_apic, probe_local_apic,
+    probe_io_apic, probe_local_apic, route_net_irq,
 };
 pub use irq::{
     IRQ_BASE_VECTOR, IdtInstallReport, InterruptLine, IrqEdge, IrqPolarity, KEYBOARD_VECTOR,

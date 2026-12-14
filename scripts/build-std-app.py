@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,33 @@ def sources(cache):
     return source
 
 
+def check_layout(image):
+    """Verify that the linker emitted the exact layout recognized by the kernel."""
+    if len(image) < 64 or image[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("expected little-endian ELF64")
+    entry, table = struct.unpack_from("<QQ", image, 24)
+    stride, count = struct.unpack_from("<HH", image, 54)
+    if stride < 56 or table + count * stride > len(image):
+        raise ValueError("invalid program header table")
+    heaps = 0
+    executable = False
+    for index in range(count):
+        kind, flags, offset, va, addr, size, memory, _ = struct.unpack_from(
+            "<II6Q", image, table + index * stride)
+        if kind != 1:
+            continue
+        if va != addr or size > memory or offset + size > len(image):
+            raise ValueError("invalid load segment")
+        if (addr, size, memory, flags) == (0x10300000, 0, 0x400000, 6):
+            heaps += 1
+            continue
+        if addr < 0x10000000 or addr + memory > 0x10300000:
+            raise ValueError("application image overlaps reserved memory")
+        executable |= bool(flags & 1 and addr <= entry < addr + size)
+    if heaps != 1 or not executable:
+        raise ValueError("expected one std heap and a file-backed executable entry")
+
+
 def build(manifest, name, output):
     compiler = resolve_compiler(os.environ, sys.platform)
     cache = ROOT / "target/orbita-std"
@@ -100,7 +128,7 @@ def build(manifest, name, output):
     # The C CRT and SDK must use the guest target's x86-64 baseline.
     # Some host compilers default to AVX, which the guest does not enable.
     cc += ["-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone",
-           "-O2", "-ffreestanding", "-fno-stack-protector",
+           "-O2", "-DORBITA_STD_HEAP", "-ffreestanding", "-fno-stack-protector",
            "-ffunction-sections", "-fdata-sections", "-fno-pic", "-fno-pie",
            "-I", ROOT / "sdk/c/include", "-c"]
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
@@ -120,7 +148,7 @@ def build(manifest, name, output):
                    "--bin", name, "--target", TARGET, "--target-dir", target_dir,
                    "-Zjson-target-spec", "-Zbuild-std=std,panic_abort",
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
-                   "-Crelocation-model=static", "-Clink-arg=-T" + str(PORT / "app.ld"),
+                   "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
         # JSON events identify the artifact for this invocation even when other
         # packages share its binary name. Keep the final executable private.
@@ -137,6 +165,7 @@ def build(manifest, name, output):
                 raise ValueError("Cargo could not build the application")
         if not elf:
             raise ValueError("Cargo did not report a binary")
+        check_layout(elf.read_bytes())
         shutil.copyfile(elf, output)
 
 

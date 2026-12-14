@@ -50,7 +50,7 @@ fn main() {
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
             let mut bundles = Vec::new();
-            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
+            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles, "");
         }
         Some("pack-port") if args.len() == 2 => {
             let mut bundles = Vec::new();
@@ -220,10 +220,10 @@ fn wants_auto_run(dir: &Path) -> bool {
 }
 
 /// Serialize an ORBEXEC container (see `orbita-process/src/format.rs`).
-fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8]) -> Vec<u8> {
+fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], extra: &str) -> Vec<u8> {
     let privilege = if ring3 { "requires=ring3\n" } else { "" };
     let manifest = format!(
-        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n{privilege}",
+        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n{privilege}{extra}",
         if auto { "1" } else { "0" }
     );
     let mut out = Vec::with_capacity(24 + manifest.len() + elf.len());
@@ -263,28 +263,60 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
         eprintln!("pack-port: {}: {err}", path.display());
         std::process::exit(2);
     });
+    let mut identity = String::new();
+    if let Some(uid) = manifest.setuid {
+        identity.push_str(&format!("setuid={uid}\n"));
+    }
+    if let Some(gid) = manifest.setgid {
+        identity.push_str(&format!("setgid={gid}\n"));
+    }
+    if let Some(caps) = manifest.caps {
+        identity.push_str(&format!("caps={caps:x}\n"));
+    }
+    if let Some(inheritable) = manifest.caps_inheritable {
+        identity.push_str(&format!("caps_inheritable={inheritable:x}\n"));
+    }
+    if manifest.caps_effective {
+        identity.push_str("caps_effective=1\n");
+    }
     match manifest.language {
-        port_manifest::Language::C => pack_c_into(&manifest.name, &manifest.source, auto, collected),
+        port_manifest::Language::C => {
+            pack_c_into(&manifest.name, &manifest.source, auto, collected, &identity)
+        }
         port_manifest::Language::Cpp => {
             let elf_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
                 .unwrap_or_else(|err| {
                     eprintln!("pack-port (C++): {err}");
                     std::process::exit(1);
                 });
-            pack_elf(&manifest.name, &elf_path, auto, !auto, (!auto).then_some("orbita-pkg"), collected);
+            pack_elf_extra(
+                &manifest.name,
+                &elf_path,
+                auto,
+                !auto,
+                (!auto).then_some("orbita-pkg"),
+                collected,
+                &identity,
+            );
         }
     }
 }
 
 /// Build C source for Orbita, then pass its ELF to the common package writer.
 /// Only the repository's explicit test fixture calls this with automatic boot.
-fn pack_c_into(name: &str, source: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)>) {
+fn pack_c_into(
+    name: &str,
+    source: &Path,
+    auto: bool,
+    collected: &mut Vec<(String, Vec<u8>)>,
+    extra: &str,
+) {
     let elf_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
         eprintln!("pack-c: {err}");
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_elf(name, &elf_path, auto, !auto, output_subdir, collected);
+    pack_elf_extra(name, &elf_path, auto, !auto, output_subdir, collected, extra);
 }
 
 /// Read the linked ELF at `elf_path`, wrap it with package `name` and
@@ -298,6 +330,18 @@ fn pack_elf(
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
 ) {
+    pack_elf_extra(name, elf_path, auto, ring3, output_subdir, collected, "");
+}
+
+fn pack_elf_extra(
+    name: &str,
+    elf_path: &Path,
+    auto: bool,
+    ring3: bool,
+    output_subdir: Option<&str>,
+    collected: &mut Vec<(String, Vec<u8>)>,
+    extra: &str,
+) {
     let elf = fs::read(elf_path).unwrap_or_else(|err| {
         eprintln!("pack: cannot read {elf_path:?}: {err}");
         std::process::exit(1);
@@ -306,7 +350,7 @@ fn pack_elf(
         eprintln!("pack: {elf_path:?} is not an ELF image");
         std::process::exit(1);
     }
-    let bundle = build_orbexec(name, auto, ring3, &elf);
+    let bundle = build_orbexec(name, auto, ring3, &elf, extra);
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
@@ -411,7 +455,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::RustStd) => {
-            for name in ["std-demo", "std-abort", "std-exit"] {
+            for name in ["std-demo", "std-abort", "std-exit", "std-libraries"] {
                 pack_std(&root.join("tests/ports/rust-std"), name, true, Some("orbita-pkg"), &mut packed_files);
                 packed += 1;
             }
@@ -460,6 +504,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
                 packed += 1;
             }
             if matches!(kind, Smoke::Mixed) {
+                for manifest in ["tests/ports/c/setid.orbport",
+                                 "tests/ports/c/cap-exec.orbport"] {
+                    pack_port_into(&root.join(manifest), true, &mut packed_files);
+                    packed += 1;
+                }
                 "orbita-mixed-smoke-pkg.img"
             } else {
                 "orbita-fd-smoke-pkg.img"

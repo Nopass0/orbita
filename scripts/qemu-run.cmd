@@ -3,7 +3,7 @@ rem Запуск Orbita OS в QEMU (dm start / dm alias run / вручную).
 rem
 rem Сначала пересобирает образ (если не задано ORBITA_SKIP_BUILD=1), затем
 rem загружает ядро в QEMU:
-rem   * CPU: 4 ядра, WHPX (аппаратная виртуализация Windows), запасной — TCG;
+rem   * CPU: 4 ядра, WHPX (аппаратная виртуализация Windows) без автоматического перехода на TCG;
 rem   * память: 4 ГБ;
 rem   * GPU: virtio-vga-gl + virgl — интерфейс рисует РЕАЛЬНАЯ видеокарта
 rem     хоста; окно GTK+OpenGL, размер окна = разрешение ОС (меняется на лету);
@@ -45,7 +45,7 @@ for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
   set "RES_Y=%%b"
 )
 
-"%QEMU%" -name "Orbita OS" -machine q35 -accel %ORBITA_ACCEL% -accel tcg -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
+"%QEMU%" -name "Orbita OS" -machine q35 -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
   -rtc base=localtime ^
   -vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y% -display %ORBITA_DISPLAY% ^
   -device virtio-tablet-pci ^

@@ -19,6 +19,7 @@ rename=(-Dswprintf=orb_test_swprintf -Dvswprintf=orb_test_vswprintf
   -c "$root/sdk/c/wchar_format.c" -o "$out/wchar_format.o"
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dsnprintf=orb_wfmt_snprintf -Dvsnprintf=orb_wfmt_vsnprintf \
+  -Dfabsl=orb_test_fabsl -Dfrexpl=orb_test_frexpl -Dldexpl=orb_test_ldexpl \
   -c "$root/sdk/c/stdio_format.c" -o "$out/stdio_format.o"
 "$cc" "${flags[@]}" -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -D_CRT_STDIO_ISO_WIDE_SPECIFIERS \
   "$root/tests/ports/wchar-format-host.c" \

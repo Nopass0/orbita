@@ -14,7 +14,7 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU16, Ordering};
 use core::time::Duration;
 
 use alloc::string::String;
@@ -22,8 +22,12 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use orbita_abi::{AbiStatus, AbiStr, OrbAbi, ABI_VERSION};
-use orbita_fs::{FsError, MemoryVolume, ProcessFiles, ReadDescriptorError};
+use orbita_fs::{
+    AccessRequest, AclEntry, FsError, MemoryVolume, ProcessFiles, ReadDescriptorError,
+    CAP_DAC_OVERRIDE,
+};
 use orbita_process::native_lifetime::ExecutionGate;
+use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
 use orbita_std::format;
 
 /// Disable the firmware's NX policy: UEFI maps loader-data pages (where
@@ -45,7 +49,13 @@ pub(crate) fn disable_nx() {
 
 /// Fixed load base for native applications — must match the orbita-build
 /// linker script (`apps` are statically linked here, identity-mapped).
-pub(crate) const APP_LOAD_BASE: u64 = 0x1000_0000;
+pub(crate) const APP_LOAD_BASE: u64 = orbita_abi::APP_BASE;
+static APP_RESERVED: AtomicBool = AtomicBool::new(false);
+
+/// Publish the UEFI reservation before any legacy or ring-3 application runs.
+pub(crate) fn set_app_region_reserved(reserved: bool) {
+    APP_RESERVED.store(reserved, Ordering::Release);
+}
 
 /// OS summary line reported through `os_info` (boot init).
 pub(crate) fn set_os_summary(summary: String) {
@@ -57,13 +67,13 @@ pub(crate) fn set_os_summary(summary: String) {
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
 static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
-/// True while a synchronously spawned child owns the application image.
-static NESTED_CHILD: AtomicBool = AtomicBool::new(false);
-/// Captured stdout/stderr of the most recent child (stderr shares stdout).
+/// Output policies of currently nested synchronous launches, outermost first.
+static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
+/// Captured stdout/stderr of the most recent child.
 static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
-/// Advisory path locks for the running application (cleared per run).
-static FILE_LOCKS: Mutex<alloc::collections::BTreeMap<String, (bool, u32)>> =
-    Mutex::new(alloc::collections::BTreeMap::new());
+/// Locks remain visible while a parent is suspended inside spawn.
+static FILE_LOCKS: Mutex<orbita_process::locks::PathLocks> =
+    Mutex::new(orbita_process::locks::PathLocks::new());
 
 /// Decoded console input for the running application.
 struct ConsoleInput {
@@ -86,6 +96,10 @@ impl ConsoleInput {
         self.extended = false;
         self.head = 0;
         self.tail = 0;
+    }
+
+    fn len(&self) -> usize {
+        (self.tail + self.bytes.len() - self.head) % self.bytes.len()
     }
 
     fn push(&mut self, byte: u8) {
@@ -165,7 +179,11 @@ fn drain_console_input() {
 }
 struct StartupGuard;
 impl Drop for StartupGuard {
-    fn drop(&mut self) { STARTUP.lock().take(); }
+    fn drop(&mut self) {
+        if let Some(startup) = STARTUP.lock().take() {
+            FILE_LOCKS.lock().release_all(startup.pid);
+        }
+    }
 }
 static STDOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static OS_INFO: Mutex<String> = Mutex::new(String::new());
@@ -339,6 +357,7 @@ const PT_LOAD: u32 = 1;
 /// Errors from [`load_elf`].
 #[derive(Debug)]
 pub(crate) enum LoadError {
+    NoReservation,
     NotElf,
     UnsupportedElf,
     NoEntry,
@@ -369,6 +388,9 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
+    if !APP_RESERVED.load(Ordering::Acquire) {
+        return Err(LoadError::NoReservation);
+    }
     if image.len() < 64 || image[..4] != ELF_MAGIC {
         return Err(LoadError::NotElf);
     }
@@ -387,35 +409,44 @@ pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
     if entry == 0 {
         return Err(LoadError::NoEntry);
     }
-    // Security (stage-A portion 10): every address the loader writes or
-    // jumps to must stay inside the reserved app region, below the SDK
-    // heap base — a crafted ORBEXEC must not reach kernel memory through
-    // the loader.
-    if entry < APP_LOAD_BASE || entry >= orbita_abi::APP_IMAGE_LIMIT {
+    if phentsize < 56 || phnum == 0 {
+        return Err(LoadError::UnsupportedElf);
+    }
+    let table = image.get(phoff..).and_then(|tail| tail.get(..phnum * phentsize))
+        .ok_or(LoadError::UnsupportedElf)?;
+    let segments = table.chunks_exact(phentsize).filter(|ph| u32_at(ph, 0) == PT_LOAD);
+    let is_heap = |ph: &[u8]| orbita_abi::is_std_heap(
+        u64_at(ph, 24), u64_at(ph, 32), u64_at(ph, 40), u32_at(ph, 4),
+    );
+    let limit = if segments.clone().any(is_heap) {
+        orbita_abi::STD_HEAP_BASE
+    } else {
+        orbita_abi::APP_IMAGE_LIMIT
+    };
+    if !(APP_LOAD_BASE..limit).contains(&entry) {
         return Err(LoadError::EntryOutOfRange);
     }
 
-    for index in 0..phnum {
-        let ph = phoff + index * phentsize;
-        if ph + phentsize > image.len() {
+    // Check the whole layout before touching the previous application image.
+    for ph in segments.clone() {
+        let offset = u64_at(ph, 8);
+        let address = u64_at(ph, 24);
+        let file_size = u64_at(ph, 32);
+        let memory_size = u64_at(ph, 40);
+        if file_size > memory_size
+            || offset.checked_add(file_size).is_none_or(|end| end > image.len() as u64)
+        {
             return Err(LoadError::UnsupportedElf);
         }
-        if u32_at(image, ph) != PT_LOAD {
-            continue;
-        }
-        let p_offset = u64_at(image, ph + 8) as usize;
-        let p_paddr = u64_at(image, ph + 24);
-        let p_filesz = u64_at(image, ph + 32);
-        let p_memsz = u64_at(image, ph + 40);
-        if p_offset as u64 + p_filesz > image.len() as u64 {
-            return Err(LoadError::UnsupportedElf);
-        }
-        let Some(seg_end) = p_paddr.checked_add(p_memsz) else {
-            return Err(LoadError::SegmentOutOfRange);
-        };
-        if p_paddr < APP_LOAD_BASE || seg_end > orbita_abi::APP_IMAGE_LIMIT {
+        if !is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size) {
             return Err(LoadError::SegmentOutOfRange);
         }
+    }
+    for ph in segments {
+        let p_offset = u64_at(ph, 8) as usize;
+        let p_paddr = u64_at(ph, 24);
+        let p_filesz = u64_at(ph, 32);
+        let p_memsz = u64_at(ph, 40);
         // SAFETY: identity-mapped execution; destination addresses are
         // validated against the reserved region above.
         unsafe {
@@ -460,7 +491,8 @@ pub(crate) struct NativeRun {
 fn run_nested_child(
     fs: &mut MemoryVolume,
     payload: &[u8],
-    startup: orbita_process::startup::Startup,
+    startup: Startup,
+    io: ChildIo,
 ) -> Result<i32, String> {
     let _ = fs;
     // SAFETY: the region is mapped for the running address space.
@@ -471,14 +503,13 @@ fn run_nested_child(
         )
     }
     .to_vec();
+    let child_pid = startup.pid;
     let saved_startup = STARTUP.lock().take();
-    let saved_stdout = core::mem::take(&mut *STDOUT.lock());
     let saved_exit = REPORTED_EXIT.load(Ordering::Relaxed);
     let saved_user_rsp = orbita_arch_x86_64::syscall::syscall_user_rsp();
     let saved_descriptors = core::mem::replace(&mut *READ_DESCRIPTORS.lock(), ProcessFiles::new());
     *CHILD_OUTPUT.lock() = None;
-    FILE_LOCKS.lock().clear();
-    CONSOLE_INPUT.lock().clear();
+    CHILD_IO.lock().push(io);
 
     const CHILD_STACK: usize = 64 * 1024;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
@@ -492,28 +523,25 @@ fn run_nested_child(
             let entry = load_elf(payload)
                 .map_err(|err| format!("spawn: elf loader rejected image ({err:?})"))?;
             *STARTUP.lock() = Some(startup);
-            STDOUT.lock().clear();
-            REPORTED_EXIT.store(i32::MIN, Ordering::Relaxed);
+            REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
             // The parent's timer handler points into the image the child
             // replaces, so delivery must pause for the nested run.
             let timer = orbita_arch_x86_64::user_timer::suspend();
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
-            NESTED_CHILD.store(true, Ordering::Relaxed);
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
             let _code = unsafe {
                 orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
             };
-            NESTED_CHILD.store(false, Ordering::Relaxed);
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
             if let Some(registration) = timer {
                 orbita_arch_x86_64::user_timer::resume(registration);
             }
             let code = REPORTED_EXIT.load(Ordering::Relaxed);
-            if code == i32::MIN {
+            if code == NO_EXIT {
                 return Err(String::from("spawn: child did not report an exit code"));
             }
-            Ok(code)
+            Ok(code as i32)
         })();
         // SAFETY: the parent image was saved above and restored below.
         unsafe {
@@ -523,18 +551,14 @@ fn run_nested_child(
                 image.len(),
             );
         }
-        // Keep the child's text for the parent before restoring its buffer.
-        let mut captured = Vec::new();
-        for line in STDOUT.lock().iter() {
-            captured.extend_from_slice(line.as_bytes());
-        }
-        *CHILD_OUTPUT.lock() = Some((captured, Vec::new()));
         // SAFETY: paired with the allocation above.
         unsafe { alloc::alloc::dealloc(child_stack, layout) };
         result
     };
+    FILE_LOCKS.lock().release_all(child_pid);
     *STARTUP.lock() = saved_startup;
-    *STDOUT.lock() = saved_stdout;
+    let [stdout, stderr] = CHILD_IO.lock().pop().expect("paired child launch").buffers;
+    *CHILD_OUTPUT.lock() = Some((stdout, stderr));
     REPORTED_EXIT.store(saved_exit, Ordering::Relaxed);
     orbita_arch_x86_64::syscall::set_syscall_user_rsp(saved_user_rsp);
     *READ_DESCRIPTORS.lock() = saved_descriptors;
@@ -548,10 +572,10 @@ pub(crate) fn exec_native(
     ring3: bool,
     startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
-    FILE_LOCKS.lock().clear();
-    CONSOLE_INPUT.lock().clear();
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
+    CONSOLE_INPUT.lock().clear();
+    *CHILD_OUTPUT.lock() = None;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
 
     *STARTUP.lock() = Some(startup);
@@ -559,7 +583,7 @@ pub(crate) fn exec_native(
     ABI_FS.store(fs as *mut MemoryVolume, Ordering::Relaxed);
     *NET_INFO.lock() = net_info;
     STDOUT.lock().clear();
-    REPORTED_EXIT.store(i32::MIN, Ordering::Relaxed);
+    REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
 
     if ring3 {
         if !crate::paging_setup::app_region_is_user() {
@@ -594,15 +618,14 @@ pub(crate) fn exec_native(
             // "killed by signal 11" exit code, the kernel continues.
             REPORTED_EXIT.store(139, Ordering::Relaxed);
         }
-        let raw = code as u32 as i32;
-        if raw == u32::MAX as i32 && REPORTED_EXIT.load(Ordering::Relaxed) == i32::MIN {
+        if REPORTED_EXIT.load(Ordering::Relaxed) == NO_EXIT {
             ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
             return Err(String::from("run: ring3 process did not exit cleanly"));
         }
         let code = REPORTED_EXIT.load(Ordering::Relaxed);
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
         let lines = STDOUT.lock().drain(..).collect();
-        return Ok(NativeRun { code, stdout: lines });
+        return Ok(NativeRun { code: code as i32, stdout: lines });
     }
 
     // Ring-0 path: applications run on a dedicated kernel-heap stack (the
@@ -627,7 +650,7 @@ pub(crate) fn exec_native(
     let _rax_code: i32 = unsafe { call_with_stack(entry, &ABI_TABLE, stack_top as u64) };
     orbita_arch_x86_64::syscall::set_ring0_syscalls(false);
     let code = REPORTED_EXIT.load(Ordering::Relaxed);
-    if code == i32::MIN {
+    if code == NO_EXIT {
         unsafe { alloc::alloc::dealloc(stack, stack_layout) };
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
         return Err(String::from("run: application did not report an exit code"));
@@ -638,7 +661,7 @@ pub(crate) fn exec_native(
 
     ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
     let lines = STDOUT.lock().drain(..).collect();
-    Ok(NativeRun { code, stdout: lines })
+    Ok(NativeRun { code: code as i32, stdout: lines })
 }
 
 /// Calls `entry(arg)` on a fresh stack, restoring the original RSP after.
@@ -672,10 +695,12 @@ unsafe extern "C" fn call_with_stack(entry: u64, arg: *const OrbAbi, stack_top: 
     )
 }
 
-static REPORTED_EXIT: AtomicI32 = AtomicI32::new(i32::MIN);
+// All i32 values, including i32::MIN, are valid process exit codes.
+const NO_EXIT: i64 = i64::MIN;
+static REPORTED_EXIT: AtomicI64 = AtomicI64::new(NO_EXIT);
 
 extern "sysv64" fn abi_report_exit(code: i32) {
-    REPORTED_EXIT.store(code, Ordering::Relaxed);
+    REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +771,7 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
         poll(stack);
     }
     stack.tcp_pump();
+    stack.tcp_tick(abi_time_ms());
     let service = TCP_SERVICE.load(Ordering::Relaxed);
     if !service.is_null() {
         let service: fn(&mut orbita_net::NetworkStack) =
@@ -767,11 +793,10 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
 }
 
 /// The user load region (validated for every syscall argument).
-const USER_REGION: core::ops::Range<u64> = APP_LOAD_BASE..APP_LOAD_BASE + 0x10_0000;
+const USER_REGION: core::ops::Range<u64> = APP_LOAD_BASE..orbita_abi::APP_END;
 
-/// User stack top inside the region (256 KiB below the region end);
-/// `| 8` mimics the post-`call` RSP alignment a normal entry would see.
-const USER_STACK_TOP: u64 = APP_LOAD_BASE + 0x10_0000 - 0x1000 - 8;
+/// Reserve the top page and mimic the SysV post-call alignment.
+const USER_STACK_TOP: u64 = orbita_abi::APP_END - 0x1000 - 8;
 
 /// Checks the numeric range of a caller buffer before dereferencing it.
 /// In the trusted legacy path the caller owns a kernel-mapped buffer.
@@ -804,10 +829,76 @@ fn filesystem_status(error: FsError) -> AbiStatus {
     match error {
         FsError::NotFound => AbiStatus::NotFound,
         FsError::Unsupported => AbiStatus::Unsupported,
+        FsError::PermissionDenied => AbiStatus::PermissionDenied,
         FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
         | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
         _ => AbiStatus::IoError,
     }
+}
+
+fn user_endpoint6(pointer: u64) -> Option<(core::net::Ipv6Addr, u16)> {
+    if !user_range_ok(pointer, 18) {
+        return None;
+    }
+    // SAFETY: the whole 18-byte range belongs to the stopped guest.
+    let bytes = unsafe { core::slice::from_raw_parts(pointer as *const u8, 18) };
+    let mut address = [0u8; 16];
+    address.copy_from_slice(&bytes[..16]);
+    Some((
+        core::net::Ipv6Addr::from(address),
+        u16::from_be_bytes([bytes[16], bytes[17]]),
+    ))
+}
+
+fn write_endpoint6(pointer: u64, address: core::net::Ipv6Addr, port: u16) -> bool {
+    if pointer == 0 || !user_range_ok(pointer, 18) {
+        return false;
+    }
+    let mut bytes = [0u8; 18];
+    bytes[..16].copy_from_slice(&address.octets());
+    bytes[16..18].copy_from_slice(&port.to_be_bytes());
+    // SAFETY: the 18-byte output range was checked above.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), pointer as *mut u8, 18) };
+    true
+}
+
+fn current_identity() -> (u32, u32) {
+    STARTUP.lock().as_ref().map_or((0, 0), |start| (start.uid, start.gid))
+}
+
+fn current_capabilities() -> u64 {
+    STARTUP
+        .lock()
+        .as_ref()
+        .map_or(0, |start| start.effective_capabilities)
+}
+
+fn access_failure(result: Result<(), FsError>) -> Option<u64> {
+    result.err().map(|error| (-(filesystem_status(error) as i64)) as u64)
+}
+
+fn authorize_path(
+    fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
+) -> Option<u64> {
+    access_failure(fs.check_access_path_with_caps(
+        path, uid, gid, request, current_capabilities(),
+    ))
+}
+
+fn authorize_parent(
+    fs: &MemoryVolume, path: &str, uid: u32, gid: u32, request: AccessRequest,
+) -> Option<u64> {
+    if current_capabilities() & CAP_DAC_OVERRIDE != 0 {
+        return None;
+    }
+    access_failure(fs.check_access_parent(path, uid, gid, request))
+}
+
+fn authorize_create(fs: &MemoryVolume, path: &str, uid: u32, gid: u32) -> Option<u64> {
+    if current_capabilities() & CAP_DAC_OVERRIDE != 0 {
+        return None;
+    }
+    access_failure(fs.check_create_path(path, uid, gid))
 }
 
 /// Map descriptor failures onto the additive signed syscall status space.
@@ -840,7 +931,18 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     }
 
     let signed_fs_count = matches!(nr, op::FS_READ_SIGNED | op::FS_LIST_SIGNED);
-    let signed_result = signed_fs_count || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION);
+    let signed_result = signed_fs_count
+        || matches!(nr, op::SOCKET_SEND | op::SOCKET_TCP_CONTROL | op::SOCKET_WAIT | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE | op::SOCKET_SHUTDOWN | op::SOCKET_READ | op::FS_LOCK)
+        || matches!(nr, op::PROCESS_CREDENTIALS | op::PROCESS_SETRESUID | op::PROCESS_SETRESGID)
+        || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
+            | op::CAP_GET_SETS | op::CAP_SET_SETS
+            | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS)
+        || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
+        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
+            | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
+            | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
+            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP
+            | op::FS_CHOWN | op::FS_FD_CHOWN);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -861,16 +963,128 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     match nr {
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
-                APP_LOAD_BASE..orbita_abi::APP_IMAGE_LIMIT, req.a1, req.a2, req.a3,
+                APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
             ) { 0 } else { AbiStatus::InvalidArgument as u64 }
         }
         op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {
             orbita_arch_x86_64::user_timer::take_resume_pc()
         }
+        op::PROCESS_ID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.pid)),
+        op::PROCESS_UID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.uid)),
+        op::PROCESS_GID => STARTUP.lock().as_ref().map_or(0, |start| u64::from(start.gid)),
+        op::PROCESS_SET_IDENTITY => {
+            if req.a3 != 0 || req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let target_uid = (req.a1 != u32::MAX as u64).then_some(req.a1 as u32);
+            let target_gid = (req.a2 != u32::MAX as u64).then_some(req.a2 as u32);
+            if start.uid != 0 {
+                if let Some(uid) = target_uid {
+                    if uid != start.uid && uid != start.saved_uid {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+                if let Some(gid) = target_gid {
+                    if gid != start.gid && gid != start.saved_gid {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if let Some(uid) = target_uid {
+                start.uid = uid;
+            }
+            if let Some(gid) = target_gid {
+                start.gid = gid;
+            }
+            0
+        }
+        op::PROCESS_CREDENTIALS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let guard = STARTUP.lock();
+            let Some(start) = guard.as_ref() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 24) };
+            let values = [
+                start.uid, start.gid, start.real_uid, start.real_gid,
+                start.saved_uid, start.saved_gid,
+            ];
+            for (index, value) in values.iter().enumerate() {
+                out[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            0
+        }
+        op::PROCESS_SETRESUID => {
+            if req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64
+                || req.a3 > u32::MAX as u64
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let requested = [req.a1 as u32, req.a2 as u32, req.a3 as u32];
+            if start.uid != 0 {
+                for value in requested {
+                    if value != u32::MAX
+                        && value != start.uid && value != start.real_uid
+                        && value != start.saved_uid
+                    {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if requested[0] != u32::MAX { start.real_uid = requested[0]; }
+            if requested[1] != u32::MAX { start.uid = requested[1]; }
+            if requested[2] != u32::MAX { start.saved_uid = requested[2]; }
+            0
+        }
+        op::PROCESS_SETRESGID => {
+            if req.a4 != 0 || req.a1 > u32::MAX as u64 || req.a2 > u32::MAX as u64
+                || req.a3 > u32::MAX as u64
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let mut guard = STARTUP.lock();
+            let Some(start) = guard.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let requested = [req.a1 as u32, req.a2 as u32, req.a3 as u32];
+            if start.gid != 0 {
+                for value in requested {
+                    if value != u32::MAX
+                        && value != start.gid && value != start.real_gid
+                        && value != start.saved_gid
+                    {
+                        return count_error(AbiStatus::PermissionDenied);
+                    }
+                }
+            }
+            if requested[0] != u32::MAX { start.real_gid = requested[0]; }
+            if requested[1] != u32::MAX { start.gid = requested[1]; }
+            if requested[2] != u32::MAX { start.saved_gid = requested[2]; }
+            0
+        }
+        op::PROCESS_CPU_COUNT => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            u64::from(orbita_arch_x86_64::smp_ap::online_workers()) + 1
+        }
         op::PROCESS_START => {
             let guard = STARTUP.lock();
             let Some(start) = guard.as_ref() else { return u64::MAX };
-            let bytes = match req.a1 { 0 => &start.arguments, 1 => &start.environment, _ => return u64::MAX };
+            let bytes = match req.a1 { 0 => &start.arguments, 1 => &start.environment, 2 => &start.cwd, _ => return u64::MAX };
             if req.a2 == 0 && req.a3 == 0 { return bytes.len() as u64; }
             if req.a3 < bytes.len() as u64 || !user_range_ok(req.a2, bytes.len() as u64) {
                 return u64::MAX;
@@ -878,48 +1092,61 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a2 as *mut u8, bytes.len()) };
             bytes.len() as u64
         }
-        op::PROCESS_SPAWN => {
+        op::PROCESS_SPAWN | op::PROCESS_SPAWN_EX => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             }
             let Some(fs) = abi_fs() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
-            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
-            };
-            let arguments = if req.a3 == 0 && req.a4 == 0 {
-                ""
-            } else {
-                match unsafe { user_text(req.a3, req.a4) } {
-                    Some(text) => text,
-                    None => return (-(AbiStatus::InvalidArgument as i64)) as u64,
-                }
-            };
+            let invalid = (-(AbiStatus::InvalidArgument as i64)) as u64;
+            let extended = nr == op::PROCESS_SPAWN_EX;
+            if req.a2 == 0 || req.a2 > 4096 || req.a4 > LAUNCH_MAX as u64 {
+                return invalid;
+            }
+            // SAFETY: the parent is stopped until the synchronous call returns.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else { return invalid };
             let package = match fs.read_file_path(path) {
                 Ok(bytes) => bytes,
                 Err(_) => return (-(AbiStatus::NotFound as i64)) as u64,
             };
             let Ok(executable) = orbita_process::format::OrbExec::parse(&package) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+                return invalid;
             };
-            // Copy argv out of the user image before the child replaces it.
-            let mut fields = arguments.split('\0').filter(|field| !field.is_empty());
-            let _program = fields.next();
-            let args: Vec<&str> = fields.collect();
-            let environment = STARTUP
-                .lock()
-                .as_ref()
-                .map(|startup| startup.environment.clone())
-                .unwrap_or_default();
-            let Ok(startup) = orbita_process::startup::Startup::with_packed_environment(
-                executable.name(),
-                args.iter().copied(),
-                &environment,
-            ) else {
-                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            // All data must be owned before the child replaces the parent's image.
+            let (startup, io) = if extended {
+                if !user_range_ok(req.a3, req.a4) { return invalid; }
+                // SAFETY: bounded, checked user range in the suspended parent.
+                let packet = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
+                let Ok(launch) = Startup::decode_launch(packet) else { return invalid };
+                let Ok(cwd) = core::str::from_utf8(&launch.0.cwd) else { return invalid };
+                match fs.stat_path(cwd) {
+                    Ok(metadata) if metadata.is_directory() => {}
+                    Ok(_) => return invalid,
+                    Err(err) => return (-(filesystem_status(err) as i64)) as u64,
+                }
+                launch
+            } else {
+                if req.a4 > SECTION_MAX as u64 { return invalid; }
+                let arguments = if req.a4 == 0 {
+                    ""
+                } else {
+                    // SAFETY: the same stopped parent owns this argument list.
+                    let Some(args) = (unsafe { user_text(req.a3, req.a4) }) else { return invalid };
+                    args
+                };
+                let fields = arguments.split_terminator('\0').skip(1);
+                let guard = STARTUP.lock();
+                let Some(parent) = guard.as_ref() else { return invalid };
+                let Ok(mut start) = Startup::with_packed_environment(
+                    executable.name(), fields, &parent.environment,
+                ) else { return invalid };
+                start.cwd.clone_from(&parent.cwd);
+                (start, ChildIo::legacy())
             };
-            match run_nested_child(fs, executable.payload(), startup) {
+            let pid = u64::from(startup.pid);
+            match run_nested_child(fs, executable.payload(), startup, io) {
+                Ok(code) if extended => (pid << 32) | u64::from(code as u32),
                 Ok(code) => code as u64,
                 Err(_) => (-(AbiStatus::IoError as i64)) as u64,
             }
@@ -947,15 +1174,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             }
             crate::appearance::wire()
         }
-        op::STDOUT_WRITE => {
-            // SAFETY: the syscall keeps the current app stopped until return.
-            let Some(text) = (unsafe { user_text(req.a1, req.a2) }) else {
-                return AbiStatus::InvalidArgument as i64 as u64;
-            };
-            // A synchronously spawned child has no console of its own.
-            if !NESTED_CHILD.load(Ordering::Relaxed) {
-                orbita_platform::log_line_fmt(format_args!("[app] {text}"));
+        op::STDOUT_WRITE | op::STDERR_WRITE => {
+            if !user_range_ok(req.a1, req.a2) {
+                return AbiStatus::InvalidArgument as u64;
             }
+            // SAFETY: checked immutable guest bytes for this call only.
+            let bytes = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, req.a2 as usize) };
+            match ChildIo::route(&mut CHILD_IO.lock(), nr == op::STDERR_WRITE, bytes) {
+                Ok(false) => return 0,
+                Err(_) => return AbiStatus::IoError as u64,
+                Ok(true) => {}
+            }
+            let Ok(text) = core::str::from_utf8(bytes) else {
+                return AbiStatus::InvalidArgument as u64;
+            };
+            orbita_platform::log_line_fmt(format_args!("[app] {text}"));
             STDOUT.lock().push(String::from(text));
             0
         }
@@ -974,6 +1207,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             };
             let Some(volume) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, gid) = current_identity();
+            if let Err(FsError::PermissionDenied) = volume.check_access_path_with_caps(
+                path, uid, gid, AccessRequest::NONE, current_capabilities(),
+            ) {
+                return count_error(AbiStatus::PermissionDenied);
+            }
             volume.try_exists(path).map_or_else(
                 |error| count_error(read_descriptor_status(ReadDescriptorError::Filesystem(error))),
                 u64::from,
@@ -989,6 +1228,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
             match fs.stat_path(path) {
                 Ok(metadata) => {
                     let directory = metadata.is_directory();
@@ -996,6 +1239,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                         size: if directory { 0 } else { metadata.size_bytes },
                         kind: u32::from(directory),
                         mode: metadata.permissions.0 as u32,
+                        uid: metadata.uid,
+                        gid: metadata.gid,
                     };
                     // SAFETY: a3/a4 are a checked user range of exactly this type.
                     unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
@@ -1003,6 +1248,164 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
                 Err(error) => count_error(filesystem_status(error)),
             }
+        }
+        op::FS_SYMLINK => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: both paths are checked while the guest is stopped.
+            let (Some(path), Some(target)) = (unsafe { user_text(req.a1, req.a2) },
+                unsafe { user_text(req.a3, req.a4) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
+            match fs.create_symlink_path(path, target) {
+                Ok(()) => 0,
+                Err(error) => {
+                    orbita_platform::log_line_fmt(format_args!(
+                        "Orbita OS: symlink error {error:?} path={path} target={target}"
+                    ));
+                    count_error(filesystem_status(error))
+                }
+            }
+        }
+        op::FS_LINK => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: both paths are checked while the guest is stopped.
+            let (Some(old), Some(new_path)) = (unsafe { user_text(req.a1, req.a2) },
+                unsafe { user_text(req.a3, req.a4) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, old, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
+            if let Some(error) = authorize_parent(fs, new_path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
+            match fs.create_hard_link_path(old, new_path) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_READLINK => {
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::EXECUTE) {
+                return error;
+            }
+            let target = match fs.read_link_path(path) {
+                Ok(target) => target,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            if req.a3 == 0 {
+                if req.a4 != 0 {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                return target.len() as u64;
+            }
+            if target.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::BufferTooSmall);
+            }
+            // SAFETY: a validated user-range buffer of a4 bytes.
+            unsafe {
+                ptr::copy_nonoverlapping(target.as_ptr(), req.a3 as *mut u8, target.len())
+            };
+            target.len() as u64
+        }
+        op::FS_TRUNCATE => {
+            if req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::WRITE) {
+                return error;
+            }
+            match fs.truncate_path(path, req.a3) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_FSYNC => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the path is checked while the guest is stopped.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.flush_path(path) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_FD_TRUNCATE | op::FS_FD_FSYNC => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let result = if nr == op::FS_FD_TRUNCATE {
+                READ_DESCRIPTORS.lock().truncate(fs, req.a1, req.a2)
+            } else {
+                READ_DESCRIPTORS.lock().flush(fs, req.a1)
+            };
+            result.map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |()| 0,
+            )
+        }
+        op::FS_FD_STAT => {
+            if req.a4 != 0 || req.a2 == 0 || req.a3 != orbita_abi::FILE_STAT_SIZE
+                || !user_range_ok(req.a2, req.a3) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let metadata = match READ_DESCRIPTORS.lock().stat(fs, req.a1) {
+                Ok(metadata) => metadata,
+                Err(error) => return count_error(read_descriptor_status(error)),
+            };
+            let directory = metadata.is_directory();
+            let stat = orbita_abi::FileStat {
+                size: if directory { 0 } else { metadata.size_bytes },
+                kind: u32::from(directory),
+                mode: metadata.permissions.0 as u32,
+                uid: metadata.uid,
+                gid: metadata.gid,
+            };
+            // SAFETY: a2/a3 are a checked user range of exactly this type.
+            unsafe { ptr::write_unaligned(req.a2 as *mut orbita_abi::FileStat, stat) };
+            0
+        }
+        op::FS_FD_CHMOD => {
+            if req.a3 != 0 || req.a4 != 0 || req.a2 > 0o7777 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                let metadata = match READ_DESCRIPTORS.lock().stat(fs, req.a1) {
+                    Ok(metadata) => metadata,
+                    Err(error) => return count_error(read_descriptor_status(error)),
+                };
+                if metadata.uid != uid {
+                    return count_error(AbiStatus::PermissionDenied);
+                }
+            }
+            READ_DESCRIPTORS.lock().chmod(fs, req.a1, req.a2 as u32).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |()| 0,
+            )
         }
         op::FS_CHMOD => {
             if req.a4 != 0 || req.a3 > 0o7777 {
@@ -1013,10 +1416,47 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
             match fs.set_permissions_path(path, orbita_fs::InodePermissions(req.a3 as u16)) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
+        }
+        op::FS_CHOWN => {
+            if req.a3 > u32::MAX as u64 || req.a4 > u32::MAX as u64 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.set_owner_path(path, req.a3 as u32, req.a4 as u32) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_FD_CHOWN => {
+            if req.a2 > u32::MAX as u64 || req.a3 > u32::MAX as u64 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            READ_DESCRIPTORS.lock().chown(fs, req.a1, req.a2 as u32, req.a3 as u32)
+                .map_or_else(
+                    |error| count_error(read_descriptor_status(error)),
+                    |()| 0,
+                )
         }
         op::FS_LOCK => {
             if req.a4 != 0 {
@@ -1025,36 +1465,22 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let Some(pid) = STARTUP.lock().as_ref().map(|start| start.pid) else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
             let mut locks = FILE_LOCKS.lock();
             match req.a3 {
                 0 => {
-                    if let Some(entry) = locks.get_mut(path) {
-                        if entry.0 {
-                            entry.0 = false;
-                        } else if entry.1 > 0 {
-                            entry.1 -= 1;
-                        }
-                    }
+                    locks.unlock(pid, path);
                     0
                 }
-                1 => {
-                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
-                    if entry.0 || entry.1 > 0 {
-                        count_error(AbiStatus::Busy)
-                    } else {
-                        entry.0 = true;
-                        0
-                    }
-                }
-                2 => {
-                    let entry = locks.entry(String::from(path)).or_insert((false, 0));
-                    if entry.0 {
-                        count_error(AbiStatus::Busy)
-                    } else {
-                        entry.1 += 1;
-                        0
-                    }
-                }
+                1 | 2 if locks.acquire(pid, path, req.a3 == 2) => 0,
+                1 | 2 => count_error(AbiStatus::Busy),
                 _ => count_error(AbiStatus::InvalidArgument),
             }
         }
@@ -1067,6 +1493,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_create(fs, path, uid, gid) {
+                return error;
+            }
             match fs.create_dir_all(path) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1079,6 +1509,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 unsafe { user_text(req.a3, req.a4) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, old, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
+            if let Some(error) = authorize_parent(fs, new, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             match fs.rename_path(old, new) {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
@@ -1132,6 +1569,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                     return count_error(AbiStatus::InvalidArgument);
                 };
+                let (uid, gid) = current_identity();
+                let failure = if nr == op::FS_FD_APPEND {
+                    authorize_path(volume, path, uid, gid, AccessRequest::WRITE)
+                } else {
+                    authorize_create(volume, path, uid, gid)
+                };
+                if let Some(error) = failure {
+                    return error;
+                }
                 let mut table = READ_DESCRIPTORS.lock();
                 let result = match nr {
                     op::FS_FD_CREATE => table.create(volume, path),
@@ -1153,6 +1599,57 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             READ_DESCRIPTORS.lock().write(volume, req.a1, bytes).map_or_else(
                 |error| count_error(read_descriptor_status(error)),
                 |written| written as u64,
+            )
+        }
+        op::FS_FD_OPEN_WRITE => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 != 0 || req.a4 != 0 || !(1..=4096).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the synchronous guest cannot mutate its checked path.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::WRITE) {
+                return error;
+            }
+            READ_DESCRIPTORS.lock().open_write(fs, path).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |token| token,
+            )
+        }
+        op::FS_FD_OPEN_RDWR => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 != 0 || req.a4 != 0 || !(1..=4096).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the synchronous guest cannot mutate its checked path.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::READ_WRITE) {
+                return error;
+            }
+            READ_DESCRIPTORS.lock().open_readwrite(fs, path).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |token| token,
+            )
+        }
+        op::FS_FD_DUP => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            READ_DESCRIPTORS.lock().dup(req.a1, req.a2).map_or_else(
+                |error| count_error(read_descriptor_status(error)),
+                |token| token,
             )
         }
         op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK => {
@@ -1187,6 +1684,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                     return count_error(AbiStatus::InvalidArgument);
                 };
+                let (uid, gid) = current_identity();
+                if let Some(error) = authorize_path(volume, path, uid, gid, AccessRequest::READ) {
+                    return error;
+                }
                 return READ_DESCRIPTORS.lock().open(volume, path)
                     .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
             }
@@ -1213,6 +1714,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
+            let (uid, gid) = current_identity();
+            let request = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
+                AccessRequest::READ
+            } else {
+                AccessRequest::LIST
+            };
+            if let Some(error) = authorize_path(fs, path, uid, gid, request) {
+                return error;
+            }
             let result = if matches!(nr, op::FS_READ | op::FS_READ_SIGNED) {
                 fs.read_file_path(path)
             } else {
@@ -1237,6 +1747,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                         FsError::InvalidPath | FsError::InvalidName | FsError::NameTooLong
                         | FsError::IsDirectory | FsError::NotDirectory => AbiStatus::InvalidArgument,
                         FsError::Unsupported => AbiStatus::Unsupported,
+                        FsError::PermissionDenied => AbiStatus::PermissionDenied,
                         _ => AbiStatus::IoError,
                     };
                     return count_error(status);
@@ -1266,6 +1777,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return AbiStatus::InvalidArgument as i64 as u64;
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_create(fs, path, uid, gid) {
+                return error;
+            }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize) };
             match fs.replace_file_path(path, data) {
@@ -1281,6 +1796,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return AbiStatus::InvalidArgument as i64 as u64;
             };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_parent(fs, path, uid, gid, AccessRequest::CREATE) {
+                return error;
+            }
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
@@ -1310,7 +1829,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 (req.a1 >> 8) as u8,
                 req.a1 as u8,
             ]);
-            match stack.tcp_connect(ip, req.a2 as u16) {
+            stack.tcp_tick(abi_time_ms());
+            let ttl = match req.a3 {
+                0 => 64,
+                1..=255 => req.a3 as u8,
+                _ => return (-(AbiStatus::InvalidArgument as i64)) as u64,
+            };
+            match stack.tcp_connect_ttl(ip, req.a2 as u16, ttl) {
                 // Complete the handshake synchronously where possible
                 // (loopback resolves in one round).
                 Some(id) => {
@@ -1327,17 +1852,276 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
+        op::SOCKET6_TCP_CONNECT => {
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            if req.a4 != 0 || req.a3 > 255 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let (Some(local), Some(peer)) =
+                (user_endpoint6(req.a1), user_endpoint6(req.a2))
+            else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            let ttl = if req.a3 == 0 { 64 } else { req.a3 as u8 };
+            let Some(id) = stack.tcp6_connect(local.0, peer.0, peer.1) else {
+                return (-(AbiStatus::IoError as i64)) as u64;
+            };
+            for _ in 0..8 {
+                tcp_progress(stack);
+                if matches!(
+                    stack.tcp_state(id),
+                    orbita_net::tcp_state::TcpState::Established
+                        | orbita_net::tcp_state::TcpState::CloseWait
+                ) {
+                    break;
+                }
+            }
+            let _ = ttl;
+            id as u64
+        }
+        op::SOCKET6_TCP_LISTEN => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some((local, port)) = user_endpoint6(req.a1) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            stack.tcp6_listen_at(local, port).map_or(
+                (-(AbiStatus::InvalidArgument as i64)) as u64,
+                |id| id as u64,
+            )
+        }
+        op::SOCKET6_LOCAL | op::SOCKET6_PEER => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let result = if nr == op::SOCKET6_LOCAL {
+                stack.tcp6_local(req.a1 as usize)
+            } else {
+                stack.tcp6_peer(req.a1 as usize)
+            };
+            match result {
+                Some((address, port)) if write_endpoint6(req.a2, address, port) => 18,
+                Some(_) => count_error(AbiStatus::InvalidArgument),
+                None => count_error(AbiStatus::InvalidArgument),
+            }
+        }
+        op::SOCKET6_UDP_BIND => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            let Some((local, port)) = user_endpoint6(req.a1) else {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            };
+            stack.udp6_bind(local, port).map_or(
+                (-(AbiStatus::InvalidArgument as i64)) as u64,
+                |id| id as u64,
+            )
+        }
+        op::SOCKET6_UDP_CONNECT => {
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let Some((peer, port)) = user_endpoint6(req.a2) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if stack.udp6_connect(req.a1 as usize, peer, port) { 0 }
+            else { count_error(AbiStatus::InvalidArgument) }
+        }
+        op::SOCKET6_SENDTO => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 > 1472 || (req.a3 != 0 && !user_range_ok(req.a2, req.a3)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the nonempty payload range was checked above.
+            let payload = unsafe {
+                if req.a3 == 0 { &[] }
+                else { core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize) }
+            };
+            let Some((destination, port)) = user_endpoint6(req.a4) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if stack.udp6_send_to(req.a1 as usize, destination, port, payload) {
+                req.a3
+            } else {
+                count_error(AbiStatus::IoError)
+            }
+        }
+        op::SOCKET6_RECV | op::SOCKET6_PEEK => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 != 0 && !user_range_ok(req.a2, req.a3) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if req.a4 != 0 && !user_range_ok(req.a4, 18) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            tcp_progress(stack);
+            // SAFETY: an empty buffer uses an empty slice.
+            let buffer = if req.a3 == 0 {
+                &mut [][..]
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
+            };
+            let packet = if nr == op::SOCKET6_PEEK {
+                stack.udp6_peek(req.a1 as usize, buffer)
+            } else {
+                stack.udp6_recv(req.a1 as usize, buffer)
+            };
+            match packet {
+                Some((count, source, port)) => {
+                    if req.a4 != 0 && !write_endpoint6(req.a4, source, port) {
+                        return count_error(AbiStatus::InvalidArgument);
+                    }
+                    count as u64
+                }
+                None => u64::MAX,
+            }
+        }
+        op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST => {
+            if req.a2 == 0 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a2, 16)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 16-byte group was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a2 as *const u8, 16) };
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(raw);
+            let group = core::net::Ipv6Addr::from(octets);
+            let changed = if nr == op::SOCKET6_JOIN_MULTICAST {
+                stack.udp6_join_multicast(req.a1 as usize, group)
+            } else {
+                stack.udp6_leave_multicast(req.a1 as usize, group)
+            };
+            if changed { 0 } else { count_error(AbiStatus::InvalidArgument) }
+        }
+        op::SOCKET_SHUTDOWN => {
+            if !(1..=3).contains(&req.a2) || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let ok = stack.tcp_shutdown(req.a1 as usize, req.a2 & 1 != 0, req.a2 & 2 != 0);
+            tcp_progress(stack);
+            if ok { 0 } else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_TCP_CONTROL => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let id = req.a1 as usize;
+            if req.a4 != 0 { return count_error(AbiStatus::InvalidArgument); }
+            let ok = match req.a2 {
+                1 if req.a3 <= 1 => stack.tcp_nodelay(id, req.a3 != 0),
+                2 if (1..=65535).contains(&req.a3) => stack.tcp_receive_limit(id, req.a3 as u16),
+                3 if req.a3 == 0 => stack.tcp_abort(id),
+                4 if req.a3 == 0 => return stack.tcp_lingering(id) as u64,
+                _ => return count_error(AbiStatus::InvalidArgument),
+            };
+            if !ok { return count_error(AbiStatus::BadDescriptor); }
+            tcp_progress(stack);
+            0
+        }
+        op::SOCKET_WAIT => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 1 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let event = crate::net_irq::wait(stack, req.a1, req.a2 != 0);
+            if event > 0 { tcp_progress(stack); }
+            event as u64
+        }
+        op::SOCKET_TCP_KEEPALIVE => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 32767 || !(1..=32767).contains(&req.a3) || !(1..=127).contains(&req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            stack.tcp_tick(abi_time_ms());
+            if stack.tcp_keepalive(req.a1 as usize, req.a2 as u32, req.a3 as u32, req.a4 as u8) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_TCP_SNDBUF => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a3 != 0 || req.a4 != 0 || !(1..=65535).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if stack.tcp_set_send_limit(req.a1 as usize, req.a2 as usize) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_TCP_INLINE => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            if req.a2 > 1 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if stack.tcp_inline(req.a1 as usize, req.a2 != 0) { 0 }
+            else { count_error(AbiStatus::BadDescriptor) }
+        }
+        op::SOCKET_READ => {
+            let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
+            let id = req.a1 as usize;
+            let cap = match req.a4 {
+                0 | 1 => req.a3.min(512),
+                2 | 5 => req.a3,
+                3 | 4 => req.a3.min(1),
+                _ => return count_error(AbiStatus::InvalidArgument),
+            };
+            if cap != 0 && !user_range_ok(req.a2, cap) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if cap == 0 { return 0; }
+            tcp_progress(stack);
+            // SAFETY: the checked nonempty destination belongs to this caller.
+            let buf = unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, cap as usize) };
+            if stack.tcp_reset(id) { return count_error(AbiStatus::ConnectionReset); }
+            if stack.tcp_timed_out(id) { return (-(AbiStatus::TimedOut as i64)) as u64; }
+            if req.a4 == 3 || req.a4 == 4 {
+                return match stack.tcp_urgent(id, req.a4 == 4) {
+                    Some(byte) => { buf[0] = byte; 1 }
+                    None => count_error(AbiStatus::InvalidArgument),
+                };
+            }
+            if req.a4 == 2 && stack.tcp_peek_ready(id, buf.len()) == Some(false) {
+                return count_error(AbiStatus::Busy);
+            }
+            let count = if req.a4 != 0 { stack.tcp_peek(id, buf) } else { stack.tcp_read(id, buf) };
+            if count != 0 { return count as u64; }
+            match stack.tcp_eof(id) {
+                Some(true) => 0,
+                Some(false) => count_error(AbiStatus::Busy),
+                None => count_error(AbiStatus::BadDescriptor),
+            }
+        }
         op::SOCKET_SEND => {
             let Some(stack) = net_stack() else {
-                return AbiStatus::Unsupported as i64 as u64;
+                return count_error(AbiStatus::Unsupported);
             };
-            let (ptr, len) = (req.a2, req.a3.min(512) as usize);
+            tcp_progress(stack);
+            if stack.tcp_reset(req.a1 as usize) { return (-(AbiStatus::ConnectionReset as i64)) as u64; }
+            if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
+            if !stack.tcp_state(req.a1 as usize).can_send_data() {
+                return count_error(AbiStatus::BadDescriptor);
+            }
+            let space = stack.tcp_send_space(req.a1 as usize);
+            if req.a3 == 0 { return 0; }
+            if space == 0 { return count_error(AbiStatus::Busy); }
+            let (ptr, len) = (req.a2, (req.a3.min(512) as usize).min(space));
             if !user_range_ok(ptr, len as u64) {
-                return AbiStatus::InvalidArgument as i64 as u64;
+                return count_error(AbiStatus::InvalidArgument);
             }
             // SAFETY: validated user-range bytes.
             let data = unsafe { core::slice::from_raw_parts(ptr as *const u8, len) };
-            let sent = stack.tcp_send(req.a1 as usize, data);
+            if req.a4 > 1 { return count_error(AbiStatus::InvalidArgument); }
+            let sent = stack.tcp_send_flags(req.a1 as usize, data, req.a4 == 1 && req.a3 == len as u64);
             tcp_progress(stack);
             if sent { len as u64 } else { 0 }
         }
@@ -1376,7 +2160,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else {
                 return AbiStatus::Unsupported as i64 as u64;
             };
-            let ok = stack.tcp_close(req.a1 as usize);
+            let ok = stack.tcp_release(req.a1 as usize);
             tcp_progress(stack);
             ok as u8 as u64
         }
@@ -1390,6 +2174,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 orbita_net::tcp_state::TcpState::Established
                     | orbita_net::tcp_state::TcpState::CloseWait
             ) as u64
+        }
+        op::SOCKET_TCP_POLL | op::SOCKET_UDP_POLL => {
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let Some(stack) = net_stack() else {
+                return (-(AbiStatus::Unsupported as i64)) as u64;
+            };
+            tcp_progress(stack);
+            let ready = if nr == op::SOCKET_TCP_POLL {
+                if stack.tcp_reset(req.a1 as usize) { return (-(AbiStatus::ConnectionReset as i64)) as u64; }
+            if stack.tcp_timed_out(req.a1 as usize) { return (-(AbiStatus::TimedOut as i64)) as u64; }
+                stack.tcp_readiness(req.a1 as usize)
+            } else {
+                stack.udp_readiness(req.a1 as usize)
+            };
+            match ready {
+                Some(readiness) => u64::from(readiness.bits()),
+                None => (-(AbiStatus::BadDescriptor as i64)) as u64,
+            }
         }
         op::SOCKET_LISTEN => {
             let Some(stack) = net_stack() else {
@@ -1419,14 +2223,19 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             tcp_progress(stack);
             stack.tcp_accept(req.a1 as usize).map_or(0, |id| id as u64)
         }
-        op::SOCKET_PEER => {
+        op::SOCKET_PEER | op::SOCKET_LOCAL => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
             if req.a4 != 0 || req.a3 < 6 || !user_range_ok(req.a2, 6) {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
-            let Some((address, port)) = stack.tcp_peer(req.a1 as usize) else {
+            let address = if nr == op::SOCKET_LOCAL {
+                stack.tcp_local(req.a1 as usize)
+            } else {
+                stack.tcp_peer(req.a1 as usize)
+            };
+            let Some((address, port)) = address else {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             };
             let bytes = [
@@ -1459,33 +2268,65 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::InvalidArgument as i64)) as u64,
             }
         }
+        op::SOCKET_UDP_CONNECT => {
+            let Some(stack) = net_stack() else { return (-(AbiStatus::Unsupported as i64)) as u64 };
+            if req.a2 > u32::MAX as u64 || req.a3 > u16::MAX as u64 || req.a4 != 0 {
+                return (-(AbiStatus::InvalidArgument as i64)) as u64;
+            }
+            let address = orbita_net::Ipv4Address::new((req.a2 as u32).to_be_bytes());
+            if stack.udp_connect(req.a1 as usize, address, req.a3 as u16) {
+                0
+            } else {
+                (-(AbiStatus::InvalidArgument as i64)) as u64
+            }
+        }
         op::SOCKET_UDP_SEND => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
             if req.a3 > 1472
-                || !user_range_ok(req.a2, req.a3)
-                || !user_range_ok(req.a4, 6)
+                || (req.a3 != 0 && !user_range_ok(req.a2, req.a3))
+                || (req.a4 != 0 && !user_range_ok(req.a4, 6))
             {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
-            // SAFETY: both ranges were validated as user memory.
-            let (payload, destination) = unsafe {
+            // SAFETY: the nonempty payload range was validated above.
+            let payload = unsafe {
+                if req.a3 == 0 {
+                    &[]
+                } else {
+                    core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
+                }
+            };
+            // A zero destination means "use the connected UDP peer", which is
+            // what POSIX write(2) needs for a connected datagram socket.
+            let (address, port) = if req.a4 == 0 {
+                match stack.udp_peer(req.a1 as usize) {
+                    Some(peer) => peer,
+                    None => return (-(AbiStatus::BadDescriptor as i64)) as u64,
+                }
+            } else {
+                // SAFETY: a4 was validated as a six-byte user range.
+                let destination =
+                    unsafe { core::slice::from_raw_parts(req.a4 as *const u8, 6) };
                 (
-                    core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize),
-                    core::slice::from_raw_parts(req.a4 as *const u8, 6),
+                    orbita_net::Ipv4Address::new([
+                        destination[0],
+                        destination[1],
+                        destination[2],
+                        destination[3],
+                    ]),
+                    u16::from_be_bytes([destination[4], destination[5]]),
                 )
             };
-            let address =
-                orbita_net::Ipv4Address::new([destination[0], destination[1], destination[2], destination[3]]);
-            let port = u16::from_be_bytes([destination[4], destination[5]]);
             if stack.udp_send_to(req.a1 as usize, address, port, payload) {
+                tcp_progress(stack);
                 req.a3
             } else {
                 (-(AbiStatus::IoError as i64)) as u64
             }
         }
-        op::SOCKET_UDP_RECV => {
+        op::SOCKET_UDP_RECV | op::SOCKET_UDP_PEEK => {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
@@ -1501,7 +2342,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             } else {
                 unsafe { core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize) }
             };
-            match stack.udp_recv(req.a1 as usize, buffer) {
+            let packet = if nr == op::SOCKET_UDP_PEEK {
+                stack.udp_peek(req.a1 as usize, buffer)
+            } else {
+                stack.udp_recv(req.a1 as usize, buffer)
+            };
+            match packet {
                 Some((count, source, port)) => {
                     if req.a4 != 0 {
                         let bytes = [
@@ -1608,6 +2454,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if req.a3 != 0 || req.a4 != 0 || (req.a2 != 0 && !user_range_ok(req.a1, req.a2)) {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
+            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
+                return (-9i64) as u64;
+            }
             drain_console_input();
             let mut state = CONSOLE_INPUT.lock();
             let mut copied = 0usize;
@@ -1618,6 +2467,16 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 copied += 1;
             }
             copied as u64
+        }
+        op::STDIN_PENDING => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
+                return 0;
+            }
+            drain_console_input();
+            CONSOLE_INPUT.lock().len() as u64
         }
         op::SOCKET_RESOLVE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
@@ -1639,47 +2498,59 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             else {
                 return (-(AbiStatus::NotFound as i64)) as u64;
             };
-            // a3/a4 optionally override the gateway resolver for tests.
-            let server = if req.a3 != 0 {
-                orbita_net::Ipv4Address::new([
-                    (req.a3 >> 24) as u8,
-                    (req.a3 >> 16) as u8,
-                    (req.a3 >> 8) as u8,
-                    req.a3 as u8,
-                ])
-            } else {
+            // a3/a4 optionally override the resolver list for tests.
+            let mut servers = Vec::new();
+            if req.a3 != 0 {
+                servers.push((
+                    orbita_net::Ipv4Address::new([
+                        (req.a3 >> 24) as u8,
+                        (req.a3 >> 16) as u8,
+                        (req.a3 >> 8) as u8,
+                        req.a3 as u8,
+                    ]),
+                    if req.a4 != 0 { req.a4 as u16 } else { 53 },
+                ));
+            } else if let Some(fs) = abi_fs() {
+                if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
+                    if let Ok(text) = core::str::from_utf8(&text) {
+                        servers = orbita_net::resolver::parse_resolv_conf(text);
+                    }
+                }
+            }
+            if servers.is_empty() {
                 let Some(gateway) = interface.gateway else {
                     return (-(AbiStatus::NotFound as i64)) as u64;
                 };
-                gateway
-            };
-            let server_port = if req.a4 != 0 { req.a4 as u16 } else { 53 };
+                servers.push((gateway, 53));
+            }
             let local = interface.address;
-            let mut endpoint = None;
-            for port in 53000..53100u16 {
-                if let Some(id) = stack.udp_bind(local, port) {
-                    endpoint = Some(id);
-                    break;
-                }
-            }
-            let Some(endpoint) = endpoint else {
-                return (-(AbiStatus::IoError as i64)) as u64;
-            };
             static DNS_ID: AtomicU16 = AtomicU16::new(0x4200);
-            let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
-            if !stack.dns_send(endpoint, server, server_port, id, name) {
-                stack.udp_close(endpoint);
-                return (-(AbiStatus::IoError as i64)) as u64;
-            }
-            // The guest clock may be frozen, so bound the wait by polls.
-            for _ in 0..500_000 {
-                tcp_progress(stack);
-                if let Some(address) = stack.dns_take(endpoint, id) {
-                    stack.udp_close(endpoint);
-                    return u32::from_be_bytes(address.0) as u64;
+            for (server, server_port) in servers {
+                let mut endpoint = None;
+                for port in 53000..53100u16 {
+                    if let Some(id) = stack.udp_bind(local, port) {
+                        endpoint = Some(id);
+                        break;
+                    }
                 }
+                let Some(endpoint) = endpoint else {
+                    return (-(AbiStatus::IoError as i64)) as u64;
+                };
+                let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
+                if !stack.dns_send(endpoint, server, server_port, id, name) {
+                    stack.udp_close(endpoint);
+                    continue;
+                }
+                // The guest clock may be frozen, so bound the wait by polls.
+                for _ in 0..200_000 {
+                    tcp_progress(stack);
+                    if let Some(address) = stack.dns_take(endpoint, id) {
+                        stack.udp_close(endpoint);
+                        return u32::from_be_bytes(address.0) as u64;
+                    }
+                }
+                stack.udp_close(endpoint);
             }
-            stack.udp_close(endpoint);
             (-(AbiStatus::NotFound as i64)) as u64
         }
         op::SOCKET_PEEK => {
@@ -1698,9 +2569,394 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             stack.tcp_peek(req.a1 as usize, buffer) as u64
         }
+        op::ACL_GET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
+            let entries = match fs.acl_path(path) {
+                Ok(entries) => entries,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            let Some(entries) = entries else { return 0 };
+            if req.a3 == 0 || req.a4 == 0 {
+                return entries.len() as u64;
+            }
+            if entries.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4 * 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the destination buffer was range checked above.
+            let out = unsafe {
+                core::slice::from_raw_parts_mut(req.a3 as *mut u8, req.a4 as usize * 8)
+            };
+            for (index, entry) in entries.iter().enumerate() {
+                let base = index * 8;
+                out[base..base + 2].copy_from_slice(&entry.tag.to_le_bytes());
+                out[base + 2] = entry.permissions;
+                out[base + 3] = 0;
+                out[base + 4..base + 8].copy_from_slice(&entry.id.to_le_bytes());
+            }
+            entries.len() as u64
+        }
+        op::ACL_SET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 > 64 || (req.a4 != 0 && !user_range_ok(req.a3, req.a4 * 8)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
+            if req.a4 == 0 {
+                return match fs.clear_acl_path(path) {
+                    Ok(()) => 0,
+                    Err(error) => count_error(filesystem_status(error)),
+                };
+            }
+            // SAFETY: a nonempty entry array was range checked above.
+            let raw = unsafe {
+                core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize * 8)
+            };
+            let mut entries = [AclEntry::new(0, 0, 0); 64];
+            for index in 0..req.a4 as usize {
+                let base = index * 8;
+                entries[index] = AclEntry::new(
+                    u16::from_le_bytes([raw[base], raw[base + 1]]),
+                    u32::from_le_bytes([
+                        raw[base + 4], raw[base + 5], raw[base + 6], raw[base + 7],
+                    ]),
+                    raw[base + 2],
+                );
+            }
+            match fs.set_acl_path(path, &entries[..req.a4 as usize]) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::ACL_GET_DEFAULT => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, gid) = current_identity();
+            if let Some(error) = authorize_path(fs, path, uid, gid, AccessRequest::NONE) {
+                return error;
+            }
+            let entries = match fs.default_acl_path(path) {
+                Ok(entries) => entries,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            let Some(entries) = entries else { return 0 };
+            if req.a3 == 0 || req.a4 == 0 {
+                return entries.len() as u64;
+            }
+            if entries.len() as u64 > req.a4 || !user_range_ok(req.a3, req.a4 * 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the destination buffer was range checked above.
+            let out = unsafe {
+                core::slice::from_raw_parts_mut(req.a3 as *mut u8, req.a4 as usize * 8)
+            };
+            for (index, entry) in entries.iter().enumerate() {
+                let base = index * 8;
+                out[base..base + 2].copy_from_slice(&entry.tag.to_le_bytes());
+                out[base + 2] = entry.permissions;
+                out[base + 3] = 0;
+                out[base + 4..base + 8].copy_from_slice(&entry.id.to_le_bytes());
+            }
+            entries.len() as u64
+        }
+        op::ACL_SET_DEFAULT => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 > 64 || (req.a4 != 0 && !user_range_ok(req.a3, req.a4 * 8)) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
+            if req.a4 == 0 {
+                return match fs.clear_default_acl_path(path) {
+                    Ok(()) => 0,
+                    Err(error) => count_error(filesystem_status(error)),
+                };
+            }
+            // SAFETY: a nonempty entry array was range checked above.
+            let raw = unsafe {
+                core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize * 8)
+            };
+            let mut entries = [AclEntry::new(0, 0, 0); 64];
+            for index in 0..req.a4 as usize {
+                let base = index * 8;
+                entries[index] = AclEntry::new(
+                    u16::from_le_bytes([raw[base], raw[base + 1]]),
+                    u32::from_le_bytes([
+                        raw[base + 4], raw[base + 5], raw[base + 6], raw[base + 7],
+                    ]),
+                    raw[base + 2],
+                );
+            }
+            match fs.set_default_acl_path(path, &entries[..req.a4 as usize]) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::CAP_GET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 8 || !user_range_ok(req.a3, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
+            let bits = match fs.capabilities_path(path) {
+                Ok(bits) => bits,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 8) };
+            out.copy_from_slice(&bits.to_le_bytes());
+            8
+        }
+        op::CAP_SET => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 != 0 || !user_range_ok(req.a3, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 8-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, 8) };
+            let bits = u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            match fs.set_capabilities_path(path, bits) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::CAP_GET_SETS => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 24 || !user_range_ok(req.a3, 24) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let (uid, _) = current_identity();
+            if let Some(error) = access_failure(fs.check_owner_path_with_caps(path, uid, current_capabilities())) {
+                return error;
+            }
+            let sets = match fs.capability_sets_path(path) {
+                Ok(sets) => sets,
+                Err(error) => return count_error(filesystem_status(error)),
+            };
+            let effective = if sets.effective { sets.permitted } else { 0 };
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 24) };
+            out[0..8].copy_from_slice(&sets.permitted.to_le_bytes());
+            out[8..16].copy_from_slice(&effective.to_le_bytes());
+            out[16..24].copy_from_slice(&sets.inheritable.to_le_bytes());
+            24
+        }
+        op::CAP_SET_SETS => {
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            if req.a4 < 24 || !user_range_ok(req.a3, 24) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 && current_capabilities() & (1 << 31) == 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            // SAFETY: the 24-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a3 as *const u8, 24) };
+            let read = |at: usize| {
+                u64::from_le_bytes([
+                    raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                    raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+                ])
+            };
+            let sets = orbita_fs::FileCapabilitySets {
+                permitted: read(0),
+                inheritable: read(16),
+                effective: read(8) != 0,
+            };
+            match fs.set_capability_sets_path(path, sets) {
+                Ok(()) => 0,
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::CAP_GET_PROC => {
+            if req.a2 < 8 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 8)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 8) };
+            out.copy_from_slice(&current_capabilities().to_le_bytes());
+            8
+        }
+        op::CAP_SET_PROC => {
+            if req.a2 != 8 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 8)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (uid, _) = current_identity();
+            if uid != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            // SAFETY: the 8-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, 8) };
+            let bits = u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            if let Some(startup) = STARTUP.lock().as_mut() {
+                startup.capabilities = bits;
+                startup.effective_capabilities = bits;
+            }
+            0
+        }
+        op::CAP_GET_PROC_SETS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let (permitted, effective, inheritable) = STARTUP
+                .lock()
+                .as_ref()
+                .map_or((0, 0, 0), |start| {
+                    (start.capabilities, start.effective_capabilities,
+                     start.inheritable_capabilities)
+                });
+            // SAFETY: the 24-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 24) };
+            out[0..8].copy_from_slice(&permitted.to_le_bytes());
+            out[8..16].copy_from_slice(&effective.to_le_bytes());
+            out[16..24].copy_from_slice(&inheritable.to_le_bytes());
+            24
+        }
+        op::CAP_SET_PROC_SETS => {
+            if req.a2 < 24 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, 24)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the 24-byte input was range checked above.
+            let raw = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, 24) };
+            let read = |at: usize| {
+                u64::from_le_bytes([
+                    raw[at], raw[at + 1], raw[at + 2], raw[at + 3],
+                    raw[at + 4], raw[at + 5], raw[at + 6], raw[at + 7],
+                ])
+            };
+            let permitted = read(0);
+            let effective = read(8);
+            let inheritable = read(16);
+            if effective & !permitted != 0 {
+                return count_error(AbiStatus::PermissionDenied);
+            }
+            let (uid, _) = current_identity();
+            let mut startup = STARTUP.lock();
+            let Some(startup) = startup.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            if uid != 0 {
+                if permitted & !startup.capabilities != 0
+                    || inheritable & !(startup.inheritable_capabilities | permitted) != 0
+                {
+                    return count_error(AbiStatus::PermissionDenied);
+                }
+            }
+            startup.capabilities = permitted;
+            startup.effective_capabilities = effective;
+            startup.inheritable_capabilities = inheritable;
+            0
+        }
+        op::NET_IPV6_LINK_LOCAL => {
+            if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, req.a2)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let Some(address) = stack.ipv6_link_local() else {
+                return 0;
+            };
+            // SAFETY: the caller destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 16) };
+            out.copy_from_slice(&address.octets());
+            1
+        }
+        op::NET_IPV6_GLOBAL => {
+            if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
+                || !user_range_ok(req.a1, req.a2)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let Some(address) = stack.ipv6_global() else { return 0 };
+            // SAFETY: the caller destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 16) };
+            out.copy_from_slice(&address.octets());
+            1
+        }
+        op::NET_IPV6_ROUTER_SOLICIT => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(stack) = net_stack() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            if stack.router_solicit() { 1 } else { 0 }
+        }
         op::EXIT => {
             let code = req.a1 as u32 as i32;
-            REPORTED_EXIT.store(code, Ordering::Relaxed);
+            REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
             if RING3_EXEC.load(Ordering::Relaxed) {
                 orbita_platform::log_line_fmt(format_args!("[app] exit ring3 code={code}"));
                 orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);

@@ -3,6 +3,11 @@
 
 use crate::abi::{self, nr};
 
+/// Return the native identifier assigned to this application launch.
+pub fn id() -> u32 {
+    abi::call(nr::PROCESS_ID, 0, 0, 0, 0) as u32
+}
+
 /// Handle to the application's stdout stream.
 pub struct Stdout;
 
