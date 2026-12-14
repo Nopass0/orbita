@@ -384,6 +384,10 @@ jobs:
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json
+            target/terminal-preview-proof/serial.log
+            target/terminal-preview-proof/native-terminal-preview.ppm
+            target/terminal-preview-proof/native-terminal-preview-failure.ppm
+            target/terminal-preview-proof/workspace-result.json
             target/vm-static-link/*/serial.log
             target/vm-static-link/*/link.pcap
             target/appearance-proof/first.log
