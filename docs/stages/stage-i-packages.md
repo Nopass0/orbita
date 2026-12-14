@@ -2052,3 +2052,32 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Не подключено к ядру: переписывание syscall-шлюза под полный кадр
   (сейчас сохраняются только rcx/r11/rsp и XMM0–5), `PROCESS_FORK`,
   переключение CR3 на блокировках, гостевой probe parent+child.
+
+## 2026-12-14 — stage 2b: cooperative fork/wait/pipe across address spaces
+
+- Syscall gate (`orbita-arch-x86_64/src/syscall.rs`): captures a complete
+  `ResumeFrame` (all GPRs, rip/rsp/rflags, CR3, `fxsave64` at offset 160) at
+  every entry; the epilogue resumes a queued frame with `mov cr3` +
+  `fxrstor64` + `iretq` when the scheduler requests a switch. Shared kernel
+  stack stays valid because switching happens only after the dispatcher
+  returns.
+- `orbita-process::process_model`: `ProcessSlot::fpu`, `spawn_at` (root keeps
+  its startup pid), `fork_with_context`, `save_frame`, `has_live_child`.
+- New `orbita-kernel/src/scheduler.rs`: per-slot contexts, `begin_root`/
+  `end_root`, `PROCESS_FORK` (142) cloning the live USER PML4 into persistent
+  frames, cooperative blocking in `PIPE_READ`/`PIPE_WRITE` (`-BUSY`) and
+  `PROCESS_WAIT` (live child), non-root `EXIT` recording status/waking the
+  parent/switching, `reap` freeing cloned frames, per-slot `Startup` swap,
+  scheduler suspension inside synchronous `spawn_ex`.
+- SDK: `orb_process_fork` and POSIX `fork()` (`sdk/c/fork.c`).
+- Guest fixture `fork-probe` (`auto=1`, mixed smoke): two children, pipe
+  exchange (`fork-child`), `waitpid` statuses 7 and 9.
+- ✅ Host: `orbita-process` 30 ok; `orbita-arch-x86_64` 13 ok; workspace tests
+  0 failed; adapters 21/21; C++ 0.
+- ✅ Гость QEMU TCG (`target/mixed-fork3/serial.log`): `c-hello exit=23`,
+  `cpp-hello exit=27`, два `[app] child exit code=... (cooperative switch)`,
+  `[app] fork-probe: first=18 status=7 second=19 status=9 data=fork-child`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`.
+- 🔄 Ограничения: нет вытеснения по таймеру, `fork` копирует 8 MiB APP
+  (2055 кадров, без COW), синхронный `spawn_ex` остаётся эмуляцией,
+  нет групп процессов/сирот/сигналов при выходе.

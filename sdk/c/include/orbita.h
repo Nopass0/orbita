@@ -263,6 +263,9 @@ int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status);
  * persistent frames, verify byte equality and release the frames. Returns 1
  * on success, 0 when paging is unavailable or verification failed. */
 int64_t orb_process_clone_selftest(void);
+/* Fork the calling process (cooperative scheduler): returns the child pid in
+ * the parent and 0 in the child, or a negative orb_fs_status. */
+int64_t orb_process_fork(void);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);
