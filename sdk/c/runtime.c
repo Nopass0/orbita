@@ -977,6 +977,14 @@ int64_t orb_pipe_status(uint32_t id) {
     return (int64_t)orb_call(139, id, 0, 0, 0);
 }
 
+int64_t orb_process_clone_selftest(void) {
+    return (int64_t)orb_call(141, 0, 0, 0, 0);
+}
+
+int64_t orb_process_fork(void) {
+    return (int64_t)orb_call(142, 0, 0, 0, 0);
+}
+
 int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,

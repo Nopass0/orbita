@@ -60,6 +60,7 @@ impl ChildIo {
 }
 
 /// Immutable launch data for a single native address space.
+#[derive(Clone)]
 pub struct Startup {
     /// Nonzero native process identity, stable across child execution.
     pub pid: u32,

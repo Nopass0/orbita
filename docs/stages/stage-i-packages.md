@@ -2011,3 +2011,73 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Следующее: adapter `PersistentFrameMemory`, реальный clone текущего
   USER_PML4 при spawn, кооперативное переключение на блокирующих
   syscall, межпроцессные каналы/wait; затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2a: real USER PML4 clone in the live kernel
+
+- `CloneFrames` adapter over `orbita_mm::allocate_persistent_frame` and
+  identity-mapped `FrameMemory`; `IdentityAppMemory` copies the APP region.
+- ABI `PROCESS_CLONE_SELFTEST` (141): switches to the kernel CR3 when called
+  from ring 3, clones the current `USER_PML4` plus all 2048 app pages into
+  private frames, walks the new tables, compares every page byte-for-byte,
+  frees all 2055 allocated frames, and restores the user CR3.
+- Fixed a real kernel bug found by the probe: the generic cloner copied three
+  whole 4 KiB page tables into locals, overflowing the 16 KiB syscall stack.
+  Tables are now copied entry-by-entry and app bytes go straight into the
+  destination frame.
+- SDK `orb_process_clone_selftest`; guest probe code 185.
+- ✅ Host: `cargo test -p orbita-mm` — 26 ok; workspace tests 0 failed;
+  adapters 21/21; C++ 0.
+- ✅ Гость C/C++ QEMU TCG: ring0 и ring3 `c-hello exit=23`,
+  `cpp-hello exit=27`, `cap-exec exit=0`, клонирование 2048 страниц
+  проходит в обоих режимах, `boots=1`.
+- 🔄 Остаётся: собственно кооперативное переключение процессов
+  (сохранение контекста и выбор следующего слота на блокирующих
+  pipe/wait), межпроцессные каналы/wait с одновременными адресными
+  пространствами, затем вытеснение по таймеру.
+
+## 2026-12-14 — stage 2b model: fork/block/wake transitions
+
+- `orbita-process::process_model`: `SavedUserContext::restart_syscall`
+  (перемотка на 2 байта к `syscall` с тем же op/request), `fork_child`
+  (rax=0), `SlotState::Blocked`, `ProcessTable::fork_from_running`
+  (родитель получает pid, ребёнок — Ready с копией контекста и новым
+  PML4), `block` (Running→Blocked + выбор следующего ready), `wake`.
+- Host-тесты: fork-контексты и возвраты, блокировка родителя → ребёнок,
+  exit/reap/возврат родителя с перемотанным rip, инварианты block/wake.
+- Дизайн подключения к syscall-шлюзу зафиксирован в
+  `docs/process-scheduler.md` (полный user-кадр + `fxsave64`,
+  `resume_frame` через `iretq`, PROCESS_FORK, блокировки pipe/wait,
+  EXIT и per-slot Startup).
+- ✅ Host: `cargo test -p orbita-process` — 27 ok; workspace tests 0 failed.
+- 🔄 Не подключено к ядру: переписывание syscall-шлюза под полный кадр
+  (сейчас сохраняются только rcx/r11/rsp и XMM0–5), `PROCESS_FORK`,
+  переключение CR3 на блокировках, гостевой probe parent+child.
+
+## 2026-12-14 — stage 2b: cooperative fork/wait/pipe across address spaces
+
+- Syscall gate (`orbita-arch-x86_64/src/syscall.rs`): captures a complete
+  `ResumeFrame` (all GPRs, rip/rsp/rflags, CR3, `fxsave64` at offset 160) at
+  every entry; the epilogue resumes a queued frame with `mov cr3` +
+  `fxrstor64` + `iretq` when the scheduler requests a switch. Shared kernel
+  stack stays valid because switching happens only after the dispatcher
+  returns.
+- `orbita-process::process_model`: `ProcessSlot::fpu`, `spawn_at` (root keeps
+  its startup pid), `fork_with_context`, `save_frame`, `has_live_child`.
+- New `orbita-kernel/src/scheduler.rs`: per-slot contexts, `begin_root`/
+  `end_root`, `PROCESS_FORK` (142) cloning the live USER PML4 into persistent
+  frames, cooperative blocking in `PIPE_READ`/`PIPE_WRITE` (`-BUSY`) and
+  `PROCESS_WAIT` (live child), non-root `EXIT` recording status/waking the
+  parent/switching, `reap` freeing cloned frames, per-slot `Startup` swap,
+  scheduler suspension inside synchronous `spawn_ex`.
+- SDK: `orb_process_fork` and POSIX `fork()` (`sdk/c/fork.c`).
+- Guest fixture `fork-probe` (`auto=1`, mixed smoke): two children, pipe
+  exchange (`fork-child`), `waitpid` statuses 7 and 9.
+- ✅ Host: `orbita-process` 30 ok; `orbita-arch-x86_64` 13 ok; workspace tests
+  0 failed; adapters 21/21; C++ 0.
+- ✅ Гость QEMU TCG (`target/mixed-fork3/serial.log`): `c-hello exit=23`,
+  `cpp-hello exit=27`, два `[app] child exit code=... (cooperative switch)`,
+  `[app] fork-probe: first=18 status=7 second=19 status=9 data=fork-child`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`.
+- 🔄 Ограничения: нет вытеснения по таймеру, `fork` копирует 8 MiB APP
+  (2055 кадров, без COW), синхронный `spawn_ex` остаётся эмуляцией,
+  нет групп процессов/сирот/сигналов при выходе.

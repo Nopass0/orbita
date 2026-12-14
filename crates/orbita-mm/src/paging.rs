@@ -101,32 +101,39 @@ pub fn clone_user_address_space(
     if !layout.is_valid() {
         return None;
     }
-    let source_entries = *memory.frame(source_pml4)?;
-    let source_pdpt = source_entries[0] & ADDR_MASK;
+    let source_pdpt = memory.frame(source_pml4)?[0] & ADDR_MASK;
     if source_pdpt == 0 {
         return None;
     }
-    let source_pdpt_entries = *memory.frame(source_pdpt)?;
-    let source_pd = source_pdpt_entries[0] & ADDR_MASK;
+    let source_pd = memory.frame(source_pdpt)?[0] & ADDR_MASK;
     if source_pd == 0 {
         return None;
     }
-    let source_pd_entries = *memory.frame(source_pd)?;
 
     let new_pml4 = memory.alloc_frame()?;
     let new_pdpt = memory.alloc_frame()?;
     let new_pd = memory.alloc_frame()?;
 
-    memory.frame_mut(new_pml4)?[..].copy_from_slice(&source_entries[..]);
+    // Copy entry by entry: the kernel syscall stack is only 16 KiB, so whole
+    // 4 KiB tables must never be held in locals.
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pml4)?[index];
+        memory.frame_mut(new_pml4)?[index] = value;
+    }
     memory.frame_mut(new_pml4)?[0] = new_pdpt | PRESENT | WRITABLE | USER;
-    memory.frame_mut(new_pdpt)?[..].copy_from_slice(&source_pdpt_entries[..]);
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pdpt)?[index];
+        memory.frame_mut(new_pdpt)?[index] = value;
+    }
     memory.frame_mut(new_pdpt)?[0] = new_pd | PRESENT | WRITABLE | USER;
-    memory.frame_mut(new_pd)?[..].copy_from_slice(&source_pd_entries[..]);
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pd)?[index];
+        memory.frame_mut(new_pd)?[index] = value;
+    }
 
     let first_index = (layout.base / PAGE_SIZE_2M) as usize;
     let end = layout.base.checked_add(layout.size)?;
     let last_index = ((end - 1) / PAGE_SIZE_2M) as usize;
-    let mut buffer = [0u8; PAGE_SIZE];
 
     for index in first_index..=last_index {
         if index >= ENTRIES {
@@ -141,17 +148,17 @@ pub fn clone_user_address_space(
         let mut virt = copy_start;
         while virt < copy_end {
             let frame = memory.alloc_frame()?;
-            if !source.read(virt, &mut buffer) {
-                return None;
-            }
-            // SAFETY: frame_mut bounds the table to one 4 KiB frame; casting
-            // the entry array to bytes writes exactly PAGE_SIZE bytes.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    buffer.as_ptr(),
-                    memory.frame_mut(frame)?.as_mut_ptr() as *mut u8,
+            let destination = memory.frame_mut(frame)?;
+            // SAFETY: one frame is exactly PAGE_SIZE bytes; the cast keeps the
+            // borrow for the duration of the copy.
+            let bytes = unsafe {
+                core::slice::from_raw_parts_mut(
+                    destination.as_mut_ptr() as *mut u8,
                     PAGE_SIZE,
-                );
+                )
+            };
+            if !source.read(virt, bytes) {
+                return None;
             }
             let table_entry = ((virt - region_start) / PAGE_SIZE as u64) as usize;
             memory.frame_mut(table)?[table_entry] =

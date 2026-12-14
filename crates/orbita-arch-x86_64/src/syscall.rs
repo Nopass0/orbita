@@ -34,6 +34,72 @@ const EFER_SCE: u64 = 1;
 /// Flags cleared on syscall entry: IF + the always-1 bit.
 const SYSCALL_FLAG_MASK: u64 = 0x202;
 
+/// Complete ring-3 state used by the cooperative process scheduler.
+///
+/// The layout is the ABI between `orbita_resume_frame` (assembly) and Rust:
+/// `cr3` is loaded first, `fpu` (FXSAVE area, 16-byte aligned) is restored
+/// with `fxrstor64`, the 15 GPRs plus `rip`/`rflags`/`rsp` are loaded last,
+/// then `iretq` returns to ring 3. `resume_frame_offsets_are_stable` pins the
+/// offsets the assembly uses.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct ResumeFrame {
+    pub cr3: u64,
+    pub rax: u64,
+    pub rbx: u64,
+    pub rcx: u64,
+    pub rdx: u64,
+    pub rsi: u64,
+    pub rdi: u64,
+    pub rbp: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub r10: u64,
+    pub r11: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    /// Explicit padding so `fpu` stays 16-byte aligned.
+    pub pad: u64,
+    /// FXSAVE64 image captured at syscall entry (16-byte aligned by repr).
+    pub fpu: [u8; 512],
+}
+
+impl ResumeFrame {
+    pub const fn zeroed() -> Self {
+        Self {
+            cr3: 0,
+            rax: 0,
+            rbx: 0,
+            rcx: 0,
+            rdx: 0,
+            rsi: 0,
+            rdi: 0,
+            rbp: 0,
+            r8: 0,
+            r9: 0,
+            r10: 0,
+            r11: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+            rip: 0,
+            rflags: 0,
+            rsp: 0,
+            pad: 0,
+            fpu: [0; 512],
+        }
+    }
+}
+
+/// Offset of the FXSAVE area inside [`ResumeFrame`].
+pub const RESUME_FRAME_FPU_OFFSET: usize = 160;
+
 /// Test syscall: echoes `a1 + 1` back to ring 3.
 pub const SYSCALL_ECHO: u64 = 0x1000;
 /// Test syscall: finishes the ring-3 self-test, resumes the kernel.
@@ -73,6 +139,23 @@ orbita_ring3_context:
     .global orbita_syscall_kernel_stack_ptr
 orbita_syscall_kernel_stack_ptr:
     .quad orbita_syscall_kernel_stack_end
+    # Complete user frame captured at every syscall entry (ResumeFrame:
+    # 672 bytes, fpu area at offset 160 is 16-byte aligned).
+    .section .bss
+    .align 16
+    .global orbita_syscall_frame
+orbita_syscall_frame:
+    .zero 672
+    # Frame the cooperative scheduler wants to resume after the dispatcher
+    # returns; zero means "return to the current process".
+    .align 16
+    .global orbita_switch_frame
+orbita_switch_frame:
+    .zero 672
+    .align 8
+    .global orbita_switch_target
+orbita_switch_target:
+    .zero 8
     .section .text
 
     # Kill path for user-mode CPU faults (roadmap A.7): the fault handler
@@ -111,6 +194,30 @@ orbita_x86_64_ring3_kill_restore:
     .global orbita_x86_64_syscall_entry
 orbita_x86_64_syscall_entry:
     # rax = nr, rdi/rsi/rdx = args (SysV), rcx = user rip, r11 = user rflags.
+    # Capture the complete user frame first: the cooperative scheduler saves
+    # it into the process slot when the caller blocks or forks.
+    mov [rip + orbita_syscall_frame + 8], rax
+    mov [rip + orbita_syscall_frame + 16], rbx
+    mov [rip + orbita_syscall_frame + 24], rcx
+    mov [rip + orbita_syscall_frame + 32], rdx
+    mov [rip + orbita_syscall_frame + 40], rsi
+    mov [rip + orbita_syscall_frame + 48], rdi
+    mov [rip + orbita_syscall_frame + 56], rbp
+    mov [rip + orbita_syscall_frame + 64], r8
+    mov [rip + orbita_syscall_frame + 72], r9
+    mov [rip + orbita_syscall_frame + 80], r10
+    mov [rip + orbita_syscall_frame + 88], r11
+    mov [rip + orbita_syscall_frame + 96], r12
+    mov [rip + orbita_syscall_frame + 104], r13
+    mov [rip + orbita_syscall_frame + 112], r14
+    mov [rip + orbita_syscall_frame + 120], r15
+    mov [rip + orbita_syscall_frame + 128], rcx
+    mov [rip + orbita_syscall_frame + 136], r11
+    mov r10, rsp
+    mov [rip + orbita_syscall_frame + 144], r10
+    mov r10, cr3
+    mov [rip + orbita_syscall_frame + 0], r10
+    fxsave64 [rip + orbita_syscall_frame + 160]
     mov [rip + orbita_syscall_user_rsp], rsp
     mov rsp, [rip + orbita_syscall_kernel_stack_ptr]
     push rcx
@@ -140,6 +247,8 @@ orbita_x86_64_syscall_entry:
     add rsp, 128
     cmp byte ptr [rip + orbita_syscall_ring0], 0
     jne orbita_syscall_ring0_return
+    cmp qword ptr [rip + orbita_switch_target], 0
+    jne orbita_resume_frame
     cmp qword ptr [rip + orbita_ring3_finished], 0
     jne orbita_syscall_done_path
     pop r11
@@ -156,6 +265,38 @@ orbita_syscall_ring0_return:
     push r11
     popfq
     jmp rcx
+orbita_resume_frame:
+    # Cooperative switch: load the target CR3, restore FXSAVE64 and all GPRs,
+    # then `iretq` back to ring 3. `orbita_switch_target` points at a
+    # ResumeFrame filled by `request_switch` in Rust.
+    mov r10, [rip + orbita_switch_target]
+    mov qword ptr [rip + orbita_switch_target], 0
+    mov rax, [r10 + 0]
+    mov cr3, rax
+    fxrstor64 [r10 + 160]
+    # iretq frame: SS, RSP, RFLAGS, CS, RIP.
+    push 0x23
+    push qword ptr [r10 + 144]
+    push qword ptr [r10 + 136]
+    push 0x2B
+    push qword ptr [r10 + 128]
+    mov rax, [r10 + 8]
+    mov rbx, [r10 + 16]
+    mov rcx, [r10 + 24]
+    mov rdx, [r10 + 32]
+    mov rsi, [r10 + 40]
+    mov rdi, [r10 + 48]
+    mov rbp, [r10 + 56]
+    mov r8,  [r10 + 64]
+    mov r9,  [r10 + 72]
+    mov r11, [r10 + 88]
+    mov r12, [r10 + 96]
+    mov r13, [r10 + 104]
+    mov r14, [r10 + 112]
+    mov r15, [r10 + 120]
+    mov r10, [r10 + 80]
+    iretq
+
 orbita_syscall_done_path:
     # Ring-3 execution finished (EXIT syscall / self-test DONE): resume
     # the kernel context that entered ring 3. RDI/RSI and XMM6-15 are
@@ -244,6 +385,35 @@ unsafe extern "C" {
     static mut orbita_syscall_user_rsp: u64;
     /// Top of the kernel stack used by syscall entry.
     static mut orbita_syscall_kernel_stack_ptr: u64;
+    /// Complete user frame captured by the asm entry path.
+    static mut orbita_syscall_frame: ResumeFrame;
+    /// Frame to resume after the dispatcher returns (zero pointer = none).
+    static mut orbita_switch_target: u64;
+    /// Storage behind `orbita_switch_target`.
+    static mut orbita_switch_frame: ResumeFrame;
+}
+
+/// Complete user frame captured at syscall entry.
+pub fn captured_frame() -> ResumeFrame {
+    // SAFETY: single-CPU entry path; the asm writes the static before the
+    // dispatcher runs and interrupts stay disabled in the kernel.
+    unsafe { orbita_syscall_frame }
+}
+
+/// Asks the asm epilogue to resume `frame` instead of the current process.
+/// The frame is copied into static storage, so the caller keeps ownership of
+/// its buffers and locks.
+pub fn request_switch(frame: &ResumeFrame) {
+    // SAFETY: single-CPU kernel; interrupts are disabled until `iretq`.
+    unsafe {
+        orbita_switch_frame = *frame;
+        orbita_switch_target = core::ptr::addr_of!(orbita_switch_frame) as u64;
+    }
+}
+
+/// Whether a switch was requested for the current syscall.
+pub fn switch_pending() -> bool {
+    unsafe { orbita_switch_target != 0 }
 }
 
 /// Sentinel returned by [`enter_ring3`] when the process was killed by a
@@ -397,4 +567,45 @@ pub unsafe fn ring3_roundtrip(user_rip: u64, user_rsp: u64) -> u64 {
 /// Syscalls dispatched since boot (boot log telemetry).
 pub fn syscall_count() -> u64 {
     SYSCALL_COUNT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn resume_frame_offsets_are_stable() {
+        use core::mem::{align_of, offset_of, size_of};
+        assert_eq!(offset_of!(ResumeFrame, cr3), 0);
+        assert_eq!(offset_of!(ResumeFrame, rax), 8);
+        assert_eq!(offset_of!(ResumeFrame, rbp), 56);
+        assert_eq!(offset_of!(ResumeFrame, r15), 120);
+        assert_eq!(offset_of!(ResumeFrame, rip), 128);
+        assert_eq!(offset_of!(ResumeFrame, rflags), 136);
+        assert_eq!(offset_of!(ResumeFrame, rsp), 144);
+        assert_eq!(offset_of!(ResumeFrame, pad), 152);
+        assert_eq!(offset_of!(ResumeFrame, fpu), RESUME_FRAME_FPU_OFFSET);
+        assert_eq!(RESUME_FRAME_FPU_OFFSET, 160);
+        assert_eq!(offset_of!(ResumeFrame, fpu) % 16, 0);
+        assert_eq!(align_of::<ResumeFrame>(), 16);
+        assert_eq!(size_of::<ResumeFrame>(), 672);
+    }
+
+    #[test]
+    fn resume_frame_roundtrips_fields() {
+        let mut frame = ResumeFrame::zeroed();
+        frame.cr3 = 0x1234_5000;
+        frame.rip = 0x1000_0010;
+        frame.rsp = 0x1030_0000;
+        frame.rflags = 0x202;
+        frame.rax = 42;
+        frame.r15 = u64::MAX;
+        frame.fpu[0] = 0x7f;
+        assert_eq!(frame.cr3, 0x1234_5000);
+        assert_eq!(frame.rip, 0x1000_0010);
+        assert_eq!(frame.rsp, 0x1030_0000);
+        assert_eq!(frame.rax, 42);
+        assert_eq!(frame.r15, u64::MAX);
+        assert_eq!(frame.fpu[0], 0x7f);
+    }
 }
