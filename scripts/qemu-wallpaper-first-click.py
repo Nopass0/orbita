@@ -14,9 +14,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gui-smoke", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--preset", choices=("alpine", "cloud-castle", "glacier-arc"), default="alpine")
+    parser.add_argument("--preset", choices=("alpine", "cloud-castle", "glacier-arc", "umbra-station"), default="alpine")
+    parser.add_argument("--legacy-menu", action="store_true", help="use the menu geometry of EFI builds without umbra-station")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
+    if args.legacy_menu and args.preset == "umbra-station":
+        parser.error("the legacy menu has no umbra-station preset")
     out = args.output.resolve()
     serial = out / "serial.log"
     out.mkdir(parents=True, exist_ok=True)
@@ -30,7 +33,7 @@ def main():
         try:
             qmp = helper["Qmp"](proc.stdout, proc.stdin)
             helper["wait_ready"](serial, "software", 90)
-            result = trace(out, serial, helper, qmp, args.preset)
+            result = trace(out, serial, helper, qmp, args.preset, args.legacy_menu)
             (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result), flush=True)
         finally:
@@ -42,7 +45,7 @@ def main():
                 proc.wait()
 
 
-def trace(out, serial, helper, qmp, preset="alpine"):
+def trace(out, serial, helper, qmp, preset="alpine", legacy_menu=False):
     shot = out / "sample.ppm"
 
     def snap():
@@ -142,8 +145,12 @@ def trace(out, serial, helper, qmp, preset="alpine"):
     press_at(1095, 1034)
     report = {"settings_open_ms": measure(lambda: event(False),
             lambda f: difference(window(f), desktop) >= 0.65, "opened"), "rows": []}
+    # The appended item makes the upward-opening menu one row taller.
+    row_y = {"alpine": 364, "cloud-castle": 508, "glacier-arc": 544, "umbra-station": 580}[preset]
+    if legacy_menu:
+        row_y += 40
     for case, name, y, expected_before in [
-            (f"first-{preset}", preset, {"alpine": 404, "cloud-castle": 548, "glacier-arc": 584}[preset], False),
+            (f"first-{preset}", preset, row_y, False),
     ]:
         move_to(1196, 590)
         closed = settle()
