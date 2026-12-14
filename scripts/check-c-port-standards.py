@@ -46,12 +46,20 @@ def fixture(folder, name, language, standard, expects_modern):
         )
     elif expects_modern:
         body = (
+            "#include <new>\n"
             "constexpr int fixture_mode(int number) {\n"
             "    if consteval { return number + 1; }\n"
             "    else { return number - 1; }\n"
             "}\n"
             "static_assert(fixture_mode(41) == 42);\n"
-            f"{function} {{ volatile int input = 43; return fixture_mode(input) == 42 ? 0 : 1; }}\n"
+            f"{function} {{\n"
+            "    volatile int input = 43;\n"
+            "    auto *value = new (std::nothrow) int(fixture_mode(input));\n"
+            "    if (!value) return 2;\n"
+            "    const bool correct = *value == 42;\n"
+            "    delete value;\n"
+            "    return correct ? 0 : 1;\n"
+            "}\n"
         )
     (folder / f"fixture source.{ext}").write_text(
         f"#if !defined({macro}) || {comparison}\n"
@@ -73,6 +81,7 @@ def test(binary, base, cc, cxx):
     (root / "target/debug").mkdir(parents=True)
     (root / "Cargo.toml").write_text("[workspace]\n", encoding="ascii")
     shutil.copytree(REPO / "sdk/c", root / "sdk/c")
+    shutil.copytree(REPO / "sdk/cxx", root / "sdk/cxx")
     exe = root / "target/debug/orbita-build"
     shutil.copy2(binary, exe)
     env = {"PATH": os.defpath, "LC_ALL": "C", "HOME": str(base), "TMPDIR": str(base),
