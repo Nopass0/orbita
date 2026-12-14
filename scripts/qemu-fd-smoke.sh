@@ -212,9 +212,9 @@ if argv[2] == "1":
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
-if [[ "$(grep -cx 'FD_FIXTURE_DNS_ANSWER' "$out/peer.log")" != 2 ]]; then
-    cat "$out/peer.log" >&2
-    echo "Expected two separate C/C++ DNS transactions from the isolated guest" >&2
-    exit 1
+dns_profile=standard
+if [[ "${ORBITA_FD_DEFAULT_DNS_PROBE:-0}" == 1 ]]; then
+    dns_profile=default
 fi
+python3 -B "$here/check-fd-dns-fixture.py" "$dns_profile" "$out/peer.log"
 sha256sum -c "$out/sources.sha"

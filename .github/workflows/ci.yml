@@ -140,6 +140,12 @@ jobs:
         with:
           name: orbita-mixed-smoke-image
           path: target/orbita-mixed-smoke-pkg.img
+      - name: Package the isolated C and C++ default DNS fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --fd-default-dns-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-fd-default-dns-smoke-image
+          path: target/orbita-fd-default-dns-smoke-pkg.img
       - name: Package the ring-3 C and C++ termination fixtures
         run: cargo run --release --locked -p orbita-build -- pack-all --exit-smoke
       - uses: actions/upload-artifact@v4
@@ -232,6 +238,18 @@ jobs:
           ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
             mixed-input/orbita-mixed-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
             target/qemu-firmware/gui-vars.fd target/mixed-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-fd-default-dns-smoke-image
+          path: default-dns-input
+      - name: Verify C and C++ default DNS with an isolated fixture peer
+        timeout-minutes: 3
+        env:
+          ORBITA_FD_DEFAULT_DNS_PROBE: "1"
+        run: |
+          bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
+            default-dns-input/orbita-fd-default-dns-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/default-dns-proof
       - uses: actions/download-artifact@v4
         with:
           name: orbita-c-exit-image
@@ -353,6 +371,8 @@ jobs:
           path: |
             smoke.log
             target/std-smoke-proof/serial.log
+            target/default-dns-proof/serial.log
+            target/default-dns-proof/peer.log
             target/gui-workflow/serial.log
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
