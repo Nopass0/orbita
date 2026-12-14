@@ -212,9 +212,19 @@ if argv[2] == "1":
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
-if [[ "$(grep -cx 'FD_FIXTURE_DNS_ANSWER' "$out/peer.log")" != 2 ]]; then
+expected_total=2
+expected_standard=0
+expected_fixture=2
+if [[ "${ORBITA_FD_DEFAULT_DNS_PROBE:-0}" == 1 ]]; then
+    expected_total=4
+    expected_standard=1
+    expected_fixture=3
+fi
+if [[ "$(grep -cx 'FD_FIXTURE_DNS_ANSWER' "$out/peer.log" || true)" != "$expected_total" ||
+      "$(grep -cx 'FD_FIXTURE_DNS_PORT 53' "$out/peer.log" || true)" != "$expected_standard" ||
+      "$(grep -cx 'FD_FIXTURE_DNS_PORT 5399' "$out/peer.log" || true)" != "$expected_fixture" ]]; then
     cat "$out/peer.log" >&2
-    echo "Expected two separate C/C++ DNS transactions from the isolated guest" >&2
+    echo "Unexpected exact transaction count in isolated C/C++ DNS test" >&2
     exit 1
 fi
 sha256sum -c "$out/sources.sha"

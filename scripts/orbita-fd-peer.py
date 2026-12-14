@@ -1,6 +1,7 @@
 """A loopback-only QEMU Ethernet peer for the FD fixture. Never forwards packets."""
 from pathlib import Path
 import runpy
+import os
 import socket
 import struct
 import sys
@@ -9,6 +10,7 @@ GATEWAY = bytes((10, 0, 2, 2))
 MAC = bytes.fromhex("525400f10002")
 DNS = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))["reply"]
 MAX_FRAME = 1518
+CHECK_DEFAULT_DNS = os.environ.get('ORBITA_FD_DEFAULT_DNS_PROBE') == '1'
 
 def checksum(data):
     if len(data) % 2:
@@ -36,7 +38,8 @@ def answer(frame):
     if not 28 <= size <= len(data):
         return None
     source, port, length = struct.unpack_from("!HHH", data, 20)
-    if port != 5399 or length != size - 20:
+    # Standard gateway DNS for C SDK getaddrinfo and the older explicit test port.
+    if (port != 5399 and not (CHECK_DEFAULT_DNS and port == 53)) or length != size - 20:
         return None
     payload = DNS(data[28:size])
     if payload is None:
@@ -76,6 +79,7 @@ def serve(ready):
                         if transaction not in answered:
                             answered.add(transaction)
                             print("FD_FIXTURE_DNS_ANSWER", flush=True)
+                            print(f"FD_FIXTURE_DNS_PORT {int.from_bytes(response[34:36], 'big')}", flush=True)
 
 if __name__ == "__main__":
     serve(Path(sys.argv[1]))

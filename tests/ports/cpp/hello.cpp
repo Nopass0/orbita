@@ -32,6 +32,9 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#ifdef ORBITA_FD_DEFAULT_DNS_PROBE
+#include "../netdb-ring3-probe.h"
+#endif
 #include "../math-extra-probe.h"
 #include "../posix-fs-probe.h"
 #include "../assert-mode-probe.h"
@@ -185,6 +188,12 @@ extern "C" int orb_app_main(void) {
 
     static const char owned_ok[] = "cpp-sdk string: owned duplication, ENOMEM and heap recovery";
     if (!c_string_alloc_probe() || orb_stdout_ascii(owned_ok, sizeof owned_ok - 1) != 0) return 89;
+
+#ifdef ORBITA_FD_DEFAULT_DNS_PROBE
+    static const char fd_dns_ok[] = "cpp-sdk netdb: isolated named DNS and numeric service verified";
+    if (!fd_local_dns_contract() ||
+        orb_stdout_ascii(fd_dns_ok, sizeof fd_dns_ok - 1) != 0) return 338;
+#endif
 
     static const char monotonic_ok[] = "cpp-sdk time: monotonic milliseconds advanced";
     if (!time_monotonic_probe() ||
