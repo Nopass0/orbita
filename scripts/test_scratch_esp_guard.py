@@ -1,0 +1,198 @@
+"""Test a bounded byte copy into a disposable ESP fixture, never a device.
+
+The fixture uses fixed 128 MiB GPT geometry. The test does not create a
+bootable filesystem or install Orbita, and accepts no disk path as input.
+"""
+from hashlib import sha256
+import struct
+from uuid import UUID
+from zlib import crc32
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+SECTOR = 512
+IMAGE_SIZE = 128 * 1024 * 1024
+ESP_FIRST = 2048
+ESP_LAST = 133119  # inclusive
+START = ESP_FIRST * SECTOR
+END = (ESP_LAST + 1) * SECTOR
+BLOCK = 1024 * 1024
+TOTAL_LBAS = IMAGE_SIZE // SECTOR
+LAST_USABLE = TOTAL_LBAS - 34
+ENTRY_COUNT = 128
+ENTRY_SIZE = 128
+ESP_TYPE = UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
+DATA_TYPE = UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
+DISK_ID = UUID("7b3da1b3-3ada-4043-adc6-1bd0197c1fd3")
+
+
+def write_fixture_gpt(image):
+    """Create the fixed layout in a newly created, empty scratch file."""
+    if image.seek(0, 2) != 0:
+        raise ValueError("GPT fixture must be empty")
+    image.truncate(IMAGE_SIZE)
+    mbr = bytearray(SECTOR)
+    struct.pack_into("<B3sB3sII", mbr, 446, 0, b"\x00\x02\x00", 0xEE,
+                     b"\xff\xff\xff", 1, TOTAL_LBAS - 1)
+    mbr[510:] = b"\x55\xaa"
+    image.seek(0)
+    image.write(mbr)
+
+    entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
+    for i, (kind, first, last, name) in enumerate([
+        (ESP_TYPE, ESP_FIRST, ESP_LAST, "Orbita fixture ESP"),
+        (DATA_TYPE, ESP_LAST + 1, LAST_USABLE, "Orbita fixture data"),
+    ]):
+        offset = i * ENTRY_SIZE
+        struct.pack_into("<16s16sQQQ", entries, offset, kind.bytes_le,
+                         UUID(int=1 + i).bytes_le, first, last, 0)
+        label = name.encode("utf-16le")
+        entries[offset + 56:offset + 56 + len(label)] = label
+
+    entries_crc = crc32(entries)
+    for lba, alternate, entries_lba in [(1, TOTAL_LBAS - 1, 2),
+                                       (TOTAL_LBAS - 1, 1, TOTAL_LBAS - 33)]:
+        header = bytearray(SECTOR)
+        struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART",
+                         0x00010000, 92, 0, 0, lba, alternate, 34,
+                         LAST_USABLE, DISK_ID.bytes_le, entries_lba,
+                         ENTRY_COUNT, ENTRY_SIZE, entries_crc)
+        struct.pack_into("<I", header, 16, crc32(header[:92]))
+        image.seek(entries_lba * SECTOR)
+        image.write(entries)
+        image.seek(lba * SECTOR)
+        image.write(header)
+    image.flush()
+
+
+def read_fixture_tables(path):
+    """Check both GPT headers and arrays independently of the writer."""
+    tables = []
+    with path.open("rb") as image:
+        mbr = image.read(SECTOR)
+        if (mbr[510:] != b"\x55\xaa" or mbr[450] != 0xEE or
+                struct.unpack_from("<II", mbr, 454) != (1, TOTAL_LBAS - 1)):
+            raise ValueError("invalid protective MBR")
+        for pos in (1, TOTAL_LBAS - 1):
+            image.seek(pos * SECTOR)
+            header = image.read(SECTOR)
+            if len(header) != SECTOR or header[:8] != b"EFI PART":
+                raise ValueError("missing GPT header")
+            size, checksum = struct.unpack_from("<II", header, 12)
+            if size != 92 or crc32(header[:16] + bytes(4) + header[20:size]) != checksum:
+                raise ValueError("invalid GPT header checksum")
+            current, alternate, first, last = struct.unpack_from("<QQQQ", header, 24)
+            entry_lba, count, entry_size, checksum = struct.unpack_from("<QIII", header, 72)
+            expected_lba = 2 if pos == 1 else TOTAL_LBAS - 33
+            if (current, alternate, first, last, entry_lba, count, entry_size) != (
+                    pos, TOTAL_LBAS - pos if pos == 1 else 1, 34, LAST_USABLE,
+                    expected_lba, ENTRY_COUNT, ENTRY_SIZE):
+                raise ValueError("unexpected GPT geometry")
+            image.seek(entry_lba * SECTOR)
+            entries = image.read(count * entry_size)
+            if len(entries) != count * entry_size or crc32(entries) != checksum:
+                raise ValueError("invalid GPT table checksum")
+            tables.append(entries)
+    if tables[0] != tables[1]:
+        raise ValueError("GPT tables disagree")
+    return tables[0]
+
+
+def hash_range(path, lo, hi):
+    with path.open("rb") as handle:
+        handle.seek(lo)
+        total = hi - lo
+        digest = sha256()
+        while total:
+            chunk = handle.read(min(BLOCK, total))
+            if not chunk:
+                raise ValueError("short scratch image")
+            digest.update(chunk)
+            total -= len(chunk)
+        return digest.hexdigest()
+
+
+def copy_fixture_extent(image, payload):
+    """Copy exactly one in-memory scratch extent into an open fixture file."""
+    if len(payload) != END - START:
+        raise ValueError("unexpected scratch ESP payload length")
+    if image.seek(0, 2) != IMAGE_SIZE:
+        raise ValueError("unexpected scratch image size")
+    image.seek(START)
+    if image.write(payload) != END - START:
+        raise OSError("short scratch ESP write")
+    image.flush()
+
+
+class EspScratchGuard(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory(prefix="orbita-esp-test-")
+        self.addCleanup(root.cleanup)
+        directory = Path(root.name)
+        self.target, self.neighbor = directory / "target.img", directory / "neighbor.img"
+        self.neighbor.write_bytes(b"separate fixture")
+        with self.target.open("xb") as disk:
+            write_fixture_gpt(disk)
+            for offset, marker in (
+                (START - 16, b"before boundary"),
+                (END, b"after boundary"),
+                (END + 4096, b"data partition marker"),
+            ):
+                disk.seek(offset)
+                disk.write(marker)
+
+    def test_only_the_expected_extent_changes(self):
+        prefix = hash_range(self.target, 0, START)
+        suffix = hash_range(self.target, END, IMAGE_SIZE)
+        table = read_fixture_tables(self.target)
+        self.assertEqual(table[:16], ESP_TYPE.bytes_le)
+        self.assertEqual(struct.unpack_from("<QQ", table, 32), (ESP_FIRST, ESP_LAST))
+        self.assertEqual(table[ENTRY_SIZE:ENTRY_SIZE + 16], DATA_TYPE.bytes_le)
+        self.assertEqual(struct.unpack_from("<QQ", table, ENTRY_SIZE + 32),
+                         (ESP_LAST + 1, LAST_USABLE))
+        payload = b"F" * (END - START)
+        with self.target.open("r+b") as target:
+            copy_fixture_extent(target, payload)
+        self.assertEqual(hash_range(self.target, START, END), sha256(payload).hexdigest())
+        self.assertEqual(hash_range(self.target, 0, START), prefix)
+        self.assertEqual(hash_range(self.target, END, IMAGE_SIZE), suffix)
+        self.assertEqual(self.neighbor.read_bytes(), b"separate fixture")
+        self.assertEqual(read_fixture_tables(self.target), table)
+
+    def test_corrupt_primary_and_backup_tables_are_rejected(self):
+        for lba in (2, TOTAL_LBAS - 33):
+            with self.subTest(lba=lba), self.target.open("r+b") as target:
+                offset = lba * SECTOR + 32
+                target.seek(offset)
+                original = target.read(1)
+                target.seek(offset)
+                target.write(bytes([original[0] ^ 1]))
+                target.flush()
+                with self.assertRaisesRegex(ValueError, "table checksum"):
+                    read_fixture_tables(self.target)
+                target.seek(offset)
+                target.write(original)
+            read_fixture_tables(self.target)
+
+    def test_gpt_writer_rejects_a_nonempty_fixture(self):
+        with self.neighbor.open("r+b") as target:
+            with self.assertRaisesRegex(ValueError, "must be empty"):
+                write_fixture_gpt(target)
+        self.assertEqual(self.neighbor.read_bytes(), b"separate fixture")
+
+    def test_bad_payload_width_leaves_every_byte_intact(self):
+        original = hash_range(self.target, 0, IMAGE_SIZE)
+        for size in (END - START - 1, END - START + 1):
+            with self.subTest(size=size), self.target.open("r+b") as target:
+                with self.assertRaisesRegex(ValueError, "payload length"):
+                    copy_fixture_extent(target, b"!" * size)
+        self.assertEqual(hash_range(self.target, 0, IMAGE_SIZE), original)
+
+    def test_wrong_image_size_is_rejected_before_copy(self):
+        with self.target.open("r+b") as target:
+            target.truncate(IMAGE_SIZE - 1)
+            original = hash_range(self.target, 0, IMAGE_SIZE - 1)
+            with self.assertRaisesRegex(ValueError, "image size"):
+                copy_fixture_extent(target, b"!" * (END - START))
+        self.assertEqual(hash_range(self.target, 0, IMAGE_SIZE - 1), original)
