@@ -113,6 +113,30 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_reads_between_bytes_preserve_the_selected_rows() {
+        struct Intermittent<'a> {
+            bytes: &'a [u8],
+            interrupted: bool,
+        }
+        impl Read for Intermittent<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.interrupted = !self.interrupted;
+                if self.interrupted {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.bytes.read(&mut out[..1])
+            }
+        }
+        let source = Intermittent {
+            bytes: "old\r\nпоследняя строка\r\n🧪".as_bytes(),
+            interrupted: false,
+        };
+        let mut out = Vec::new();
+        preview_tail(source, &mut out, 1).unwrap();
+        assert_eq!(out, "последняя строка\n🧪\n".as_bytes());
+    }
+
+    #[test]
     fn split_controls_and_utf8_render_only_plain_rows() {
         struct Single<'a>(&'a [u8]);
         impl Read for Single<'_> {

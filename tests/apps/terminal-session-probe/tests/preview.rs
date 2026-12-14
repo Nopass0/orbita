@@ -143,3 +143,29 @@ fn explicit_help_is_success_on_stdout_and_malformed_help_is_usage_on_stderr() {
     assert!(malformed.stdout.is_empty());
     assert_eq!(malformed.stderr, expected);
 }
+
+#[test]
+fn tail_keeps_exactly_one_completed_row_plus_live_row_for_a_literal_path() {
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("Orbita literal tail {} {t}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let name = "--отчёт проверки.txt";
+    let fixture = "zero\r\none\r\nвторая\r\nконец";
+    fs::write(dir.join(name), fixture).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_terminal-session-probe"))
+        .current_dir(&dir)
+        .args(["preview-tail", "1", name])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, "вторая\nконец\n".as_bytes());
+    assert!(output.stderr.is_empty());
+    assert_eq!(fs::read(dir.join(name)).unwrap(), fixture.as_bytes());
+}
