@@ -38,11 +38,35 @@ pub struct SavedUserContext {
     pub rflags: u64,
 }
 
+impl SavedUserContext {
+    /// Prepares a cooperative re-execution of a blocking syscall: the saved
+    /// context resumes at the two-byte `syscall` instruction with the same
+    /// operation number and request pointer. The user wrapper is none the
+    /// wiser when the kernel retries the operation after a switch.
+    pub fn restart_syscall(
+        &mut self,
+        operation: u64,
+        request_pointer: u64,
+        rip_after_syscall: u64,
+    ) {
+        self.rax = operation;
+        self.rdi = request_pointer;
+        self.rip = rip_after_syscall.saturating_sub(2);
+    }
+
+    /// Child half of a fork: same registers and user stack, return value 0.
+    pub fn fork_child(mut self) -> Self {
+        self.rax = 0;
+        self
+    }
+}
+
 /// Slot state independent of the shell's line-oriented `ProcessState`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum SlotState {
     Ready,
     Running,
+    Blocked,
     Exited(i32),
 }
 
@@ -126,6 +150,54 @@ impl ProcessTable {
         self.spawn(Some(parent), pml4, kernel_stack_top, context)
     }
 
+    /// Cooperative fork of a running process: the parent keeps running with
+    /// the new pid in `rax`, while the child is ready with the same user
+    /// context (return value 0) in a separate address space.
+    pub fn fork_from_running(
+        &mut self,
+        parent: Pid,
+        child_pml4: u64,
+        child_stack_top: u64,
+    ) -> Option<Pid> {
+        let parent_context = {
+            let parent_slot = self.slot(parent)?;
+            if parent_slot.state != SlotState::Running || child_pml4 == 0 {
+                return None;
+            }
+            parent_slot.context
+        };
+        let child_pid = self.spawn(Some(parent), child_pml4, child_stack_top, parent_context.fork_child())?;
+        if let Some(parent_slot) = self.slot_mut(parent) {
+            parent_slot.context.rax = child_pid.0;
+        }
+        Some(child_pid)
+    }
+
+    /// Blocks `pid` until an external event wakes it, returning the next
+    /// ready process after `pid` (round-robin). The blocked slot keeps its
+    /// possibly rewound syscall context for restart on resume.
+    pub fn block(&mut self, pid: Pid) -> Option<Pid> {
+        if let Some(slot) = self.slot_mut(pid) {
+            if slot.state != SlotState::Running {
+                return None;
+            }
+            slot.state = SlotState::Blocked;
+        } else {
+            return None;
+        }
+        self.next_ready()
+    }
+
+    pub fn wake(&mut self, pid: Pid) -> bool {
+        match self.slot_mut(pid) {
+            Some(slot) if slot.state == SlotState::Blocked => {
+                slot.state = SlotState::Ready;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn slot(&self, pid: Pid) -> Option<&ProcessSlot> {
         self.slots.iter().find(|slot| slot.pid == pid)
     }
@@ -187,7 +259,7 @@ impl ProcessTable {
     pub fn live_count(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running))
+            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running | SlotState::Blocked))
             .count()
     }
 
@@ -270,5 +342,62 @@ mod tests {
         assert_eq!(table.reap(first), Some(3));
         let second = table.spawn(None, 0x3000, 0x9000, context(0)).unwrap();
         assert_eq!(table.slot(second).unwrap().pml4, 0x3000);
+    }
+
+    #[test]
+    fn fork_duplicates_context_and_sets_return_values() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x5000)).unwrap();
+        assert!(table.mark_running(parent));
+        let child = table.fork_from_running(parent, 0x8000, 0x7000).unwrap();
+        let parent_slot = table.slot(parent).unwrap();
+        let child_slot = table.slot(child).unwrap();
+        assert_eq!(parent_slot.context.rip, 0x5000);
+        assert_eq!(parent_slot.context.rsp, child_slot.context.rsp);
+        assert_eq!(parent_slot.context.rax, child.0);
+        assert_eq!(child_slot.context.rax, 0);
+        assert_eq!(child_slot.context.rip, 0x5000);
+        assert_eq!(child_slot.pml4, 0x8000);
+        assert_eq!(child_slot.state, SlotState::Ready);
+        assert_eq!(parent_slot.state, SlotState::Running);
+    }
+
+    #[test]
+    fn blocking_parent_yields_to_child_and_wake_resumes() {
+        let mut table = ProcessTable::new(4);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(0x6000)).unwrap();
+        assert!(table.mark_running(parent));
+        let child = table.fork_from_running(parent, 0x2000, 0x9000).unwrap();
+        let mut parent_context = table.context(parent).unwrap();
+        parent_context.restart_syscall(136, 0xdead_0000, 0x6000);
+        assert!(table.save_context(parent, parent_context));
+        assert_eq!(table.block(parent), Some(child));
+        assert_eq!(table.slot(parent).unwrap().state, SlotState::Blocked);
+        let restarted = table.context(parent).unwrap();
+        assert_eq!(restarted.rip, 0x6000 - 2);
+        assert_eq!(restarted.rax, 136);
+        assert_eq!(restarted.rdi, 0xdead_0000);
+        assert_eq!(table.next_ready(), Some(child));
+        assert!(table.mark_running(child));
+        assert!(table.exit(child, 7));
+        assert_eq!(table.reap(child), Some(7));
+        assert!(table.wake(parent));
+        assert_eq!(table.next_ready(), Some(parent));
+        assert_eq!(table.context(parent).unwrap().rip, 0x6000 - 2);
+    }
+
+    #[test]
+    fn block_requires_running_and_wake_requires_blocked() {
+        let mut table = ProcessTable::new(2);
+        let pid = table.spawn(None, 0x1000, 0x9000, context(0)).unwrap();
+        assert_eq!(table.block(pid), None);
+        assert!(!table.wake(pid));
+        assert!(table.mark_running(pid));
+        assert_eq!(table.block(pid), None);
+        assert_eq!(table.slot(pid).unwrap().state, SlotState::Blocked);
+        assert!(table.wake(pid));
+        assert!(!table.wake(pid));
+        assert!(table.exit(pid, 1));
+        assert_eq!(table.block(pid), None);
     }
 }
