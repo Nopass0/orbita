@@ -19,8 +19,28 @@ const MAX_ROW: usize = 256;
 /// assert_eq!(output, b"readyng\nnext\n");
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn preview(mut source: impl Read, mut output: impl Write) -> io::Result<()> {
-    let mut model = Scrollback::new(MAX_HISTORY, MAX_ROW).expect("valid preview limits");
+pub fn preview(source: impl Read, output: impl Write) -> io::Result<()> {
+    preview_tail(source, output, MAX_HISTORY)
+}
+
+/// Preview at most `history_rows` completed rows followed by the live row.
+///
+/// `source` and `output` use the same limits as [preview]. Valid history sizes
+/// are 1 to 64 inclusive. An invalid size returns `InvalidInput` before
+/// reading the source or writing output.
+///
+/// ```
+/// use terminal_session_probe::transcript::preview_tail;
+/// let mut output = Vec::new();
+/// preview_tail(&b"one\ntwo\nthree"[..], &mut output, 1)?;
+/// assert_eq!(output, b"two\nthree\n");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn preview_tail(mut source: impl Read, mut output: impl Write, history_rows: usize) -> io::Result<()> {
+    if !(1..=MAX_HISTORY).contains(&history_rows) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "history rows must be from 1 to 64"));
+    }
+    let mut model = Scrollback::new(history_rows, MAX_ROW).expect("valid preview limits");
     let mut remaining = MAX_INPUT;
     let mut buffer = [0; 257];
     loop {
@@ -70,6 +90,26 @@ mod tests {
         assert_eq!(preview(b"first\n".as_slice().chain(Broken), &mut out).unwrap_err().kind(),
             io::ErrorKind::Other);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn tail_retains_the_live_row_and_rejects_bad_history_before_reading() {
+        struct Unreadable;
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("invalid limit must not read")
+            }
+        }
+        let mut out = Vec::new();
+        for invalid in [0, 65, usize::MAX] {
+            assert_eq!(preview_tail(Unreadable, &mut out, invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert!(out.is_empty());
+        }
+        preview_tail("one\r\nдва\nthree\nfour".as_bytes(), &mut out, 2).unwrap();
+        assert_eq!(out, "два\nthree\nfour\n".as_bytes());
+        out.clear();
+        preview_tail(b"one\ntwo\n".as_slice(), &mut out, 1).unwrap();
+        assert_eq!(out, b"two\n");
     }
 
     #[test]

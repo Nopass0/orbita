@@ -502,7 +502,7 @@ def live_app_flow(args, capture, send):
 
 
 
-def terminal_package_result(view, name, evidence, exit_code):
+def terminal_package_result(view, name, evidence, exit_code, forbidden=()):
     """Accept only this invocation's complete ordered serial records."""
     if any(fault in view for fault in ("PANIC:", "Orbita OS panic", "Exception Type")):
         raise RuntimeError("guest failed while launching the native terminal probe")
@@ -519,7 +519,7 @@ def terminal_package_result(view, name, evidence, exit_code):
     positions = [lines.index(marker) for marker in evidence]
     if any(a >= b for a, b in zip(positions, [*positions[1:], end])):
         raise RuntimeError("native terminal: output was out of order")
-    if exit_code and "[app] zxorbita-workflow" in lines:
+    if any(marker in lines for marker in forbidden) or (exit_code and "[app] zxorbita-workflow" in lines):
         raise RuntimeError("native terminal: printed fixture content on error")
     return True
 
@@ -543,13 +543,13 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         capture(f"native-terminal-{label}-typed")
         send("ret")
 
-    def run(suffix, label, *evidence, exit_code=0):
+    def run(suffix, label, *evidence, exit_code=0, forbidden=()):
         start = args.serial.stat().st_size
         command(f"run {name}{suffix}", label)
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             view = args.serial.read_bytes()[start:].decode(errors="replace")
-            if terminal_package_result(view, name, evidence, exit_code):
+            if terminal_package_result(view, name, evidence, exit_code, forbidden):
                 capture(f"native-terminal-{label}")
                 return
             time.sleep(.25)
@@ -570,6 +570,11 @@ def terminal_package_flow(args, capture, send, *, preview_nested=False):
         run(" preview", "preview-usage",
             "[app] usage: terminal-session-probe [preview FILE]", exit_code=2)
         run(" preview a.txt", "preview-recovery", "[app] zxorbita-workflow")
+        run(" preview-tail 1 tail.txt", "preview-tail", "[app] recent", "[app] live",
+            forbidden=("[app] older",))
+        run(" preview-tail 0 tail.txt", "preview-tail-invalid",
+            "[app] terminal session probe: history rows must be from 1 to 64",
+            exit_code=2, forbidden=("[app] older", "[app] recent", "[app] live"))
     return True
 
 

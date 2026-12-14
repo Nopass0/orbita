@@ -103,6 +103,21 @@ fn preview_distinguishes_empty_output_missing_input_and_usage_errors() {
         assert_eq!(usage.stderr, b"usage: terminal-session-probe [preview FILE]\n");
     }
 
+    let tail = dir.join("tail with spaces.txt");
+    let fixture = "first\r\nвторая\nthird\nfourth";
+    fs::write(&tail, fixture).unwrap();
+    let result = invoke(&["preview-tail", "2", "tail with spaces.txt"]);
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(result.stdout, "вторая\nthird\nfourth\n".as_bytes());
+    assert!(result.stderr.is_empty());
+    for bad in ["0", "65", "not-a-number"] {
+        let result = invoke(&["preview-tail", bad, "missing.txt"]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, b"terminal session probe: history rows must be from 1 to 64\n");
+    }
+    assert_eq!(fs::read(&tail).unwrap(), fixture.as_bytes());
+
     assert!(fs::read(&empty).unwrap().is_empty());
     assert_eq!(fs::read(&controls).unwrap(), controls_input);
     assert!(!dir.join("нет журнала.txt").exists());

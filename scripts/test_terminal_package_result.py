@@ -34,6 +34,11 @@ class TerminalPackageResult(unittest.TestCase):
             with self.subTest(lines=lines), self.assertRaisesRegex(RuntimeError, reason):
                 self.check_records(*lines)
 
+    def test_trimmed_row_is_forbidden_even_on_success(self):
+        log = f"[app] older\n[app] recent\nOrbita OS: app {NAME} exited with code 0\n"
+        with self.assertRaisesRegex(RuntimeError, "fixture content"):
+            result(log, NAME, ("[app] recent",), 0, forbidden=("[app] older",))
+
     def test_success_and_usage_are_distinct(self):
         cases = (
             ("[app] zxorbita-workflow", 0),

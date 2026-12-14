@@ -141,6 +141,7 @@ fn main() {
             } else {
                 assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
                 assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+                assert!(fs.write_file(&mut image, &format!("{DIR}/tail.txt"), b"older\r\nrecent\r\nlive"));
             }
             image.0.sync_all().unwrap();
         }
