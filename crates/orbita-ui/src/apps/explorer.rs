@@ -297,69 +297,21 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.ui_with_design(cx, body, crate::design::DEFAULT_SIDEBAR_WIDTH, true);
+    }
+
+    /// Draws and handles input inside the Files `body` using the preferred
+    /// `sidebar_width` from the compiled layout. With `up_button == false`
+    /// only the parent-directory mouse target is hidden; Backspace still works.
+    pub(crate) fn ui_with_design(&mut self, cx: &mut AppCx, body: Rect, sidebar_width: u16, up_button: bool) {
         let t = cx.ui.theme;
-        let (side, rest) = body.split_left(212.0);
+        let (side, rest) = crate::shell::design_materials::split_sidebar(body, sidebar_width);
         let (main_area, status) = rest.split_bottom(30.0);
         let info_w = if main_area.w > 640.0 { 232.0 } else { 0.0 };
         let (main_area, info) = main_area.split_right(info_w);
 
-        // Боковая панель (`ob-window__side`, sunken 26%).
-        cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
-        let mut y = side.y + 8.0;
-        let sx = side.x + 12.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "БЫСТРЫЙ ДОСТУП", t.ink_muted);
-        y += 24.0;
-        let places = [
-            (Icon::IHome, "Домашняя", "/home/user"),
-            (Icon::IFolder, "Проекты", "/home/user/Проекты"),
-            (Icon::IDownload, "Загрузки", "/home/user/Загрузки"),
-            (Icon::IImage, "Изображения", "/home/user/Изображения"),
-            (Icon::IFile, "Документы", "/home/user/Документы"),
-            (Icon::IDrive, "Корень", "/"),
-        ];
-        let mut go_to = None;
-        for (i, (icon, label, path)) in places.iter().enumerate() {
-            let r = Rect::new(sx, y, side.w - 24.0, 34.0);
-            if cx.ui.nav_item(id2(cx.id("place"), i as u64), r, Some(*icon), label, self.path == *path).clicked {
-                go_to = Some(*path);
-            }
-            y += 36.0;
-        }
-        y += 8.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "ТЕГИ", t.ink_muted);
-        y += 24.0;
-        let mut tag_click = None;
-        for (i, (tag, c)) in [(Tag::Work, t.accent_text), (Tag::Archive, t.amb_teal)].iter().enumerate() {
-            let r = Rect::new(sx, y, side.w - 24.0, 32.0);
-            let id = id2(cx.id("tag"), i as u64);
-            let resp = cx.ui.interact(id, r);
-            let h = cx.ui.hover_t(id, resp.hovered);
-            if resp.clicked { tag_click = Some(*tag); }
-            let h = if self.tag == Some(*tag) { 1.0 } else { h };
-            cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
-            cx.ui.p.rect(Rect::new(r.x + 16.0, r.y + 12.0, 8.0, 8.0), 4.0, Paint::Solid(*c));
-            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, tag.title(), t.ink, 0.0);
-            y += 34.0;
-        }
-        if let Some(tag) = tag_click {
-            self.tag = if self.tag == Some(tag) { None } else { Some(tag) };
-            self.scroll = 0.0;
-            self.reload(cx.sys);
-        }
-        // Индикатор диска внизу.
-        let (used, total) = self.usage;
-        let dy = side.bottom() - 62.0;
-        if total > 0 {
-            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
-            let s = format!("занято {} из {}", format_size(used), format_size(total));
-            cx.ui.p.text_in(Rect::new(sx + 8.0, dy + 18.0, side.w - 40.0, 18.0), &text::BODY_SM, &s, t.ink_muted, 0.0);
-            let m = Rect::new(sx + 8.0, dy + 42.0, side.w - 40.0, 6.0);
-            cx.ui.p.rect(m, 3.0, Paint::Solid(t.stroke_default));
-            let frac = math::clamp(used as f32 / total as f32, 0.02, 1.0);
-            cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.0), 3.0, Paint::linear(90.0, t.amb_blue, t.amb_cyan));
-        }
-        if let Some(p) = go_to {
-            self.go(p, cx.sys);
+        if !side.is_empty() {
+            self.navigation_sidebar(cx, side, up_button);
         }
 
         // Клавиатура: стрелки, Enter, Backspace, Delete.
@@ -553,6 +505,75 @@ impl ExplorerApp {
             .unwrap_or_else(|| format!("{} объектов · {}", self.entries.len(), sel));
         cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &s, t.ink_muted, 0.0);
         cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &self.path, t.ink_faint, 1.0);
+    }
+
+    /// Draws quick places, tag controls and disk status for a visible split.
+    /// The caller does not invoke this when the design collapses navigation.
+    fn navigation_sidebar(&mut self, cx: &mut AppCx, side: Rect, up_button: bool) {
+        let t = cx.ui.theme;
+        let mut y = side.y + 8.0;
+        let sx = side.x + 12.0;
+        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "БЫСТРЫЙ ДОСТУП", t.ink_muted);
+        y += 24.0;
+        let places = [
+            (Icon::IHome, "Домашняя", "/home/user"),
+            (Icon::IFolder, "Проекты", "/home/user/Проекты"),
+            (Icon::IDownload, "Загрузки", "/home/user/Загрузки"),
+            (Icon::IImage, "Изображения", "/home/user/Изображения"),
+            (Icon::IFile, "Документы", "/home/user/Документы"),
+            (Icon::IDrive, "Корень", "/"),
+        ];
+        let mut go_to = None;
+        for (i, (icon, label, path)) in places.iter().enumerate() {
+            let r = Rect::new(sx, y, side.w - 24.0, 34.0);
+            if cx.ui.nav_item(id2(cx.id("place"), i as u64), r, Some(*icon), label, self.path == *path).clicked {
+                go_to = Some(*path);
+            }
+            y += 36.0;
+        }
+        y += 8.0;
+        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "ТЕГИ", t.ink_muted);
+        y += 24.0;
+        let mut tag_click = None;
+        for (i, (tag, c)) in [(Tag::Work, t.accent_text), (Tag::Archive, t.amb_teal)].iter().enumerate() {
+            let r = Rect::new(sx, y, side.w - 24.0, 32.0);
+            let id = id2(cx.id("tag"), i as u64);
+            let resp = cx.ui.interact(id, r);
+            let h = cx.ui.hover_t(id, resp.hovered);
+            if resp.clicked { tag_click = Some(*tag); }
+            let h = if self.tag == Some(*tag) { 1.0 } else { h };
+            cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
+            cx.ui.p.rect(Rect::new(r.x + 16.0, r.y + 12.0, 8.0, 8.0), 4.0, Paint::Solid(*c));
+            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, tag.title(), t.ink, 0.0);
+            y += 34.0;
+        }
+        if let Some(tag) = tag_click {
+            self.tag = if self.tag == Some(tag) { None } else { Some(tag) };
+            self.scroll = 0.0;
+            self.reload(cx.sys);
+        }
+        // Индикатор диска внизу.
+        let (used, total) = self.usage;
+        let dy = side.bottom() - 62.0;
+        let up = Rect::new(sx, y + 6.0, side.w - 24.0, 32.0);
+        if up_button && self.path != "/" && up.bottom() <= dy - 4.0
+            && cx.ui.nav_item(cx.id("go-parent"), up, Some(Icon::IChevU), "На уровень выше", false).clicked
+        {
+            let parent = parent_path(&self.path);
+            self.go(&parent, cx.sys);
+        }
+        if total > 0 {
+            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
+            let s = format!("занято {} из {}", format_size(used), format_size(total));
+            cx.ui.p.text_in(Rect::new(sx + 8.0, dy + 18.0, side.w - 40.0, 18.0), &text::BODY_SM, &s, t.ink_muted, 0.0);
+            let m = Rect::new(sx + 8.0, dy + 42.0, side.w - 40.0, 6.0);
+            cx.ui.p.rect(m, 3.0, Paint::Solid(t.stroke_default));
+            let frac = math::clamp(used as f32 / total as f32, 0.02, 1.0);
+            cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.0), 3.0, Paint::linear(90.0, t.amb_blue, t.amb_cyan));
+        }
+        if let Some(p) = go_to {
+            self.go(p, cx.sys);
+        }
     }
 
     fn delete_selected(&mut self, cx: &mut AppCx) {

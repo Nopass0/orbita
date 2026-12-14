@@ -89,6 +89,11 @@ pub trait SystemPort {
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
     /// Прочитать файл целиком.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
+    /// Returns at most `max` bytes, or `Ok(None)` if the file is missing.
+    /// Ports without a bounded reader do not load VFS overrides.
+    fn read_file_prefix(&mut self, _path: &str, _max: usize) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
     /// Записать файл целиком (создаёт при необходимости).
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// Удалить файл или пустой каталог.
@@ -311,6 +316,11 @@ mod shell_port {
 
         fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
             self.fs.read_file_path(path).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn read_file_prefix(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+            self.fs.read_file_prefix(path, max).map(|data| data.map(<[u8]>::to_vec))
+                .map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {

@@ -42,6 +42,7 @@ pub mod abi;
 pub mod anim;
 pub mod apps;
 pub mod color;
+pub mod design;
 pub mod geom;
 pub mod gfx;
 pub mod icons;

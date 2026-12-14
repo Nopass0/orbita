@@ -156,6 +156,13 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.fs).read_file_path(path).map_err(|e| format!("{e:?}")) }
     }
 
+    fn read_file_prefix(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+        // SAFETY: this port borrows the single-threaded VFS only for this call.
+        let fs = unsafe { &*self.k.fs };
+        fs.read_file_prefix(path, max).map(|data| data.map(<[u8]>::to_vec))
+            .map_err(|e| format!("{e:?}"))
+    }
+
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
         let fs = unsafe { &mut *self.k.fs };
         fs.replace_file_path(path, data).map_err(|e| format!("{e:?}"))

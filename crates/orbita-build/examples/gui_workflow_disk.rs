@@ -297,17 +297,35 @@ fn main() {
             assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
             std::io::stdout().lock().write_all(&png).unwrap();
         }
-        "verify" | "verify-editor" | "verify-explorer-pointer" => {
+        "verify" | "verify-editor" | "verify-explorer-pointer"
+        | "verify-editor-appearance" | "verify-appearance-workspace" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let expected: &[u8] = if matches!(action.as_str(),
+                "verify-editor-appearance" | "verify-appearance-workspace")
+            {
+                b"zxyorbita-workflow\r\n"
+            } else {
+                b"zxorbita-workflow\r\n"
+            };
             assert_eq!(
                 fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
-                Some(&b"zxorbita-workflow\r\n"[..]),
+                Some(expected),
                 "the editor did not save the expected file",
             );
-            if action == "verify-editor" {
+            if matches!(action.as_str(), "verify-editor" | "verify-editor-appearance") {
                 println!("Verified editor save: {DIR}/a.txt");
                 return;
+            }
+            if action == "verify-appearance-workspace" {
+                // 0 revision in persistence, both light/English flags, v1 tag.
+                // The live revision-2 announcement alone cannot prove this write.
+                let light_english_v1 = [0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x52, 0x4f];
+                assert_eq!(
+                    fs.read_file(&mut image, "/etc/orbita-appearance.dat").as_deref(),
+                    Some(light_english_v1.as_slice()),
+                    "the workspace did not persist the exact light/English appearance record",
+                );
             }
             if action == "verify-explorer-pointer" {
                 assert_eq!(
@@ -316,14 +334,14 @@ fn main() {
                 );
             }
             for (file, expected) in [
-                ("proof.txt", DIR),
-                ("loop.txt", "beta"),
-                ("copy.txt", "zxorbita-workflow\r\n"),
+                ("proof.txt", DIR.as_bytes()),
+                ("loop.txt", b"beta"),
+                ("copy.txt", expected),
             ] {
                 let got = fs
                     .read_file(&mut image, &format!("{DIR}/{file}"))
                     .unwrap_or_else(|| panic!("the script did not create {DIR}/{file}"));
-                assert_eq!(got, expected.as_bytes(), "wrong contents in {file}");
+                assert_eq!(got, expected, "wrong contents in {file}");
             }
             println!("Verified editor save and nested script output: {DIR}/proof.txt");
         }
