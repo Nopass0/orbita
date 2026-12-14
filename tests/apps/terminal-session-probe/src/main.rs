@@ -1,20 +1,30 @@
-//! Run the application-side text contract without a window or PTY.
-use terminal_session_probe::scrollback::Scrollback;
+//! Application entry point for the standalone text preview and self-test.
+use std::{fs::File, io, path::Path, process::ExitCode};
 
-/// Verify that a native guest applies the same bounded UTF-8 history model.
-fn main() -> std::process::ExitCode {
-    let mut model = Scrollback::new(2, 64).expect("known valid test limits");
-    for chunk in "obsolete\n\x1b[32mГотово\x1b[0m\r\n\x1b]0;title\x071%\r9%\n🧪 результат".as_bytes().chunks(2) {
-        model.push(chunk);
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next(), args.next()) {
+        (None, None, None) => terminal_session_probe::selfcheck::run(),
+        (Some(mode), Some(path), None) if mode == "preview" => {
+            match preview_file(Path::new(&path)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("terminal session probe: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: terminal-session-probe [preview FILE]");
+            ExitCode::from(2)
+        }
     }
-    model.finish();
-    if !model.lines().eq(["Готово", "9%"])
-        || !model.current().eq("🧪 результат".chars())
-    {
-        eprintln!("terminal session probe: incorrect text output");
-        return std::process::ExitCode::FAILURE;
+}
+
+fn preview_file(path: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular transcript file"));
     }
-    println!("terminal session probe: split UTF-8, bounded scrollback and CR updates verified");
-    println!("terminal session probe: fragmented CSI and OSC skipped in preview");
-    std::process::ExitCode::SUCCESS
+    let file = File::open(path)?;
+    terminal_session_probe::transcript::preview(file, io::stdout().lock())
 }

@@ -3,3 +3,8 @@
 mod control;
 pub mod output;
 pub mod scrollback;
+
+/// Packaged self-test for the terminal model.
+pub mod selfcheck;
+/// Bounded read-only preview of previously captured text.
+pub mod transcript;

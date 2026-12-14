@@ -502,35 +502,51 @@ def live_app_flow(args, capture, send):
 
 
 
-def terminal_package_flow(args, capture, send):
-    """Launch the actual packaged native text model from the guest shell."""
-    def command(line, label):
-        def ready():
-            wait_for_gui_cycles(args.serial, count=1)
+def terminal_package_flow(args, capture, send, *, preview_nested=False):
+    """Use genuine guest input and require fresh, exact native output and exit."""
+    name = "terminal-session-probe"
 
-        ready()
-        type_console_text(line, send, after_key=ready)
+    def command(line, label):
+        count = 0
+
+        def every_five():
+            nonlocal count
+            count += 1
+            if count % 5 == 0:
+                wait_for_gui_cycles(args.serial, count=1)
+
+        wait_for_gui_cycles(args.serial, count=1)
+        type_console_text(line, send, after_key=every_five)
+        wait_for_gui_cycles(args.serial, count=1)
         capture(f"native-terminal-{label}-typed")
         send("ret")
 
-    name = "terminal-session-probe"
-    marker = "[app] terminal session probe: split UTF-8, bounded scrollback and CR updates verified"
-    before = len(args.serial.read_bytes())
+    def run(suffix, label, evidence):
+        start = args.serial.stat().st_size
+        command(f"run {name}{suffix}", label)
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            view = args.serial.read_bytes()[start:].decode(errors="replace")
+            if any(fault in view for fault in ("PANIC:", "Orbita OS panic", "Exception Type")):
+                raise RuntimeError("guest failed while launching the native terminal probe")
+            lines = view.splitlines()
+            markers = [evidence, f"Orbita OS: app {name} exited with code 0"]
+            if all(lines.count(marker) == 1 for marker in markers) and lines.index(markers[0]) < lines.index(markers[1]):
+                capture(f"native-terminal-{label}")
+                return
+            time.sleep(.25)
+        capture(f"native-terminal-{label}-failure")
+        raise TimeoutError(f"native terminal {label}: missing exact output and successful exit")
+
     command(f"pkg install {name}", "install")
     wait_for_gui_cycles(args.serial, count=2)
     capture("native-terminal-installed")
-    command(f"run {name}", "launch")
-    deadline = time.monotonic() + 35
-    while time.monotonic() < deadline:
-        view = args.serial.read_bytes()[before:].decode(errors="replace")
-        if "PANIC:" in view or "Exception Type" in view:
-            raise RuntimeError("guest failed while launching the native terminal probe")
-        if marker in view and f"app {name} exited with code 0" in view:
-            capture("native-terminal-session-probe")
-            return True
-        time.sleep(.25)
-    capture("native-terminal-failure")
-    raise TimeoutError("native terminal package did not emit the exact success marker")
+    if not preview_nested:
+        run("", "selfcheck", "[app] terminal session probe: split UTF-8, bounded scrollback and CR updates verified")
+    else:
+        # The exact CRLF contents were independently verified on OrbitaFS.
+        run(" preview a.txt", "preview", "[app] zxorbita-workflow")
+    return True
 
 
 def main():
@@ -621,6 +637,8 @@ def main():
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]
+            if args.terminal_package:
+                result["native_terminal_file_preview"] = terminal_package_flow(args, capture, send, preview_nested=True)
             (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result))
             return
