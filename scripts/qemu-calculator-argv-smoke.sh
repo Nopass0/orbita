@@ -81,6 +81,11 @@ with (out / "qemu.log").open("wb") as errors:
             ('run calculator "0,1 + 0.2"', "calculator: 0.3", 0),
             ("run calculator", "calculator view smoke: reflow, verified hit and exact 0.3", 0),
         ] if mode == "absent" else [
+            ('run calculator --file "/home/user/total price.txt"', "calculator: 42", 0),
+            ("run calculator --file /home/user/missing.txt", "calculator: cannot read the input file", 2),
+            ("run calculator --file", "calculator: unsupported input", 2),
+            ("run calculator", "calculator: 0.3", 0),
+        ] if mode == "explicit-file" else [
             ("run calculator", "calculator: 1", 0) if mode == "at-limit" else
             ("run calculator", "calculator: expression must fit in 128 bytes", 2),
             ("run calculator 2+3", "calculator: 5", 0),
@@ -115,5 +120,6 @@ run bom-crlf
 run absent
 run at-limit
 run too-long
+run explicit-file
 sha256sum -c "$out/sources.sha"
 echo ORB_CALCULATOR_ARGV_PASS

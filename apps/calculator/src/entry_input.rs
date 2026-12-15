@@ -4,7 +4,7 @@ use calculator::{
     CalcError, Decimal,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
-use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}};
+use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}, path::Path};
 
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
@@ -60,9 +60,13 @@ fn calculate(bytes: &[u8]) -> Result<Decimal, InputError> {
 ///
 /// For example, a file containing `9*8+7` yields `calculator: 79` and status 0.
 pub(super) fn from_file() -> Option<i32> {
-    let file = match File::open(PATH) {
+    read_path(Path::new(PATH), true)
+}
+
+fn read_path(path: &Path, fallback_if_missing: bool) -> Option<i32> {
+    let file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) if fallback_if_missing && e.kind() == ErrorKind::NotFound => return None,
         Err(_) => return Some(report_read_error()),
     };
     Some(match read_expression(file) {
@@ -102,6 +106,7 @@ fn report(result: Result<Decimal, InputError>) -> i32 {
 #[derive(Debug, PartialEq)]
 enum Invocation {
     Help,
+    File(OsString),
     Expression(Result<Decimal, InputError>),
 }
 
@@ -109,7 +114,14 @@ const USAGE: &str = r#"calculator usage: run calculator "expression" or run calc
 
 fn invocation(mut args: impl Iterator<Item = OsString>) -> Option<Invocation> {
     let first = args.next()?;
-    if args.next().is_some() {
+    let next = args.next();
+    if first == "--file" {
+        return Some(match next {
+            Some(path) if !path.is_empty() && args.next().is_none() => Invocation::File(path),
+            _ => Invocation::Expression(Err(InputError::Unsupported)),
+        });
+    }
+    if next.is_some() {
         return Some(Invocation::Expression(Err(InputError::Unsupported)));
     }
     if matches!(first.to_str(), Some("--help" | "-h")) {
@@ -120,16 +132,18 @@ fn invocation(mut args: impl Iterator<Item = OsString>) -> Option<Invocation> {
         .and_then(|expression| calculate(expression.as_bytes()))))
 }
 
-/// Handles one expression or an exact help switch and returns its status.
+/// Handles an expression, a named file, or an exact help switch.
 /// No arguments alone request the legacy file fallback. An empty, invalid or
 /// excess argument is reported rather than silently substituting file contents.
 pub(super) fn from_args(args: impl Iterator<Item = OsString>) -> Option<i32> {
     invocation(args).map(|invocation| match invocation {
         Invocation::Help => {
             println!("{USAGE}");
+            println!(r#"Read a chosen file: run calculator --file "path"."#);
             println!("With no arguments, read {PATH} if it exists.");
             0
         }
+        Invocation::File(path) => read_path(Path::new(&path), false).unwrap_or(2),
         Invocation::Expression(result) => report(result),
     })
 }
@@ -143,7 +157,7 @@ mod tests {
         let args = |values: &[&str]| {
             invocation(values.iter().copied().map(OsString::from)).map(|invocation| match invocation {
                 Invocation::Expression(result) => result,
-                Invocation::Help => panic!("not an expression"),
+                Invocation::Help | Invocation::File(_) => panic!("not an expression"),
             })
         };
         assert_eq!(args(&[]), None);
@@ -165,6 +179,30 @@ mod tests {
         assert!(matches!(run(&["--help "]), Some(Invocation::Expression(_))));
         assert!(matches!(run(&["-2"]), Some(Invocation::Expression(Ok(_)))));
         assert_eq!(from_args([OsString::from("--help")].into_iter()), Some(0));
+    }
+
+    #[test]
+    fn explicit_file_uses_its_own_opaque_path_and_never_falls_back() {
+        let run = |values: &[&str]| invocation(values.iter().copied().map(OsString::from));
+        assert_eq!(run(&["--file", "total price.txt"]), Some(Invocation::File("total price.txt".into())));
+        for input in [&["--file"][..], &["--file", ""], &["--file", "one", "two"]] {
+            assert_eq!(run(input), Some(Invocation::Expression(Err(InputError::Unsupported))));
+        }
+        let found = std::env::temp_dir().join(format!(
+            "orbita calculator {} {}.txt", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let mut fixture = File::options().write(true).create_new(true).open(&found).unwrap();
+        std::io::Write::write_all(&mut fixture, b"\xef\xbb\xbf7*6\r\n").unwrap();
+        drop(fixture);
+        let args = [OsString::from("--file"), found.clone().into_os_string()];
+        let result = from_args(args.clone().into_iter());
+        let bytes = std::fs::read(&found).unwrap();
+        std::fs::remove_file(&found).unwrap();
+        assert_eq!(result, Some(0));
+        assert_eq!(bytes, b"\xef\xbb\xbf7*6\r\n");
+        assert_eq!(from_args(args.into_iter()), Some(2));
+        assert_eq!(read_path(&found, true), None);
     }
 
     #[cfg(unix)]
