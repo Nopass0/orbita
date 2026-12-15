@@ -985,6 +985,13 @@ int64_t orb_process_fork(void) {
     return (int64_t)orb_call(142, 0, 0, 0, 0);
 }
 
+int64_t orb_process_exec(const void *path, size_t path_len,
+                         const void *packet, size_t packet_len) {
+    if (path == NULL || packet == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(143, (uintptr_t)path, path_len,
+                             (uintptr_t)packet, packet_len);
+}
+
 int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,

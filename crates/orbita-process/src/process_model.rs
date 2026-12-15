@@ -59,6 +59,17 @@ impl SavedUserContext {
         self.rax = 0;
         self
     }
+
+    /// Fresh ring-3 state of a replaced process image (`execve`): zeroed
+    /// registers, new entry/stack, interrupts enabled.
+    pub fn exec_image(rip: u64, rsp: u64) -> Self {
+        Self {
+            rip,
+            rsp,
+            rflags: 0x202,
+            ..Self::default()
+        }
+    }
 }
 
 /// Slot state independent of the shell's line-oriented `ProcessState`.
@@ -521,5 +532,16 @@ mod tests {
         let child = table.fork_with_context(root, 0x8000, 0x9000, context(0x200)).unwrap();
         assert_eq!(child, Pid(8));
         assert!(table.has_live_child(root));
+    }
+
+    #[test]
+    fn exec_image_starts_with_clean_registers() {
+        let context = SavedUserContext::exec_image(0x1000_0100, 0x107f_f000);
+        assert_eq!(context.rip, 0x1000_0100);
+        assert_eq!(context.rsp, 0x107f_f000);
+        assert_eq!(context.rflags, 0x202);
+        assert_eq!(context.rax, 0);
+        assert_eq!(context.rdi, 0);
+        assert_eq!(context.r15, 0);
     }
 }

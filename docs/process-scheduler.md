@@ -60,7 +60,13 @@ sequenceDiagram
   `has_live_child`, `suspend`/`resume` для синхронного `spawn`.
 - `crates/orbita-kernel/src/abi.rs`: op `PROCESS_FORK`, блокировки pipe/wait,
   `EXIT` не-корневого процесса, `begin_root`/`end_root` вокруг ring 3.
-- SDK: `orb_process_fork`, POSIX `fork()` (`sdk/c/fork.c`).
+- POSIX `execve` (`PROCESS_EXEC`, 143): zeroes the APP region under the
+  process's CR3, loads the new ORBEXEC/ELF image, preserves pid/parent/open
+  pipes and uid/gid, re-applies file capabilities and set-id bits, resets
+  `SavedUserContext` via `SavedUserContext::exec_image`, and requests a
+  self-switch so the asm epilogue `iretq`s into the new entry.
+- SDK: `orb_process_fork`, POSIX `fork()` (`sdk/c/fork.c`),
+  `orb_process_exec`, POSIX `execve()` (`sdk/c/exec.c`).
 
 ## Гостевая проверка
 
@@ -72,8 +78,17 @@ sequenceDiagram
 `[app] fork-probe: first=18 status=7 second=19 status=9 data=fork-child`,
 `autorun3 fork-probe exit=0 ring3`.
 
+`tests/ports/c/exec-probe.c` (`auto=1`): ребёнок после `fork()` вызывает
+`execve("/apps/wait-child.orbpkg", argv, envp)`; образ заменяется на
+`wait-child`, который выходит с 42, а родитель получает `waitpid` со
+статусом 42 для того же pid. Лог QEMU:
+`[app] child exit code=42 (cooperative switch)`,
+`[app] exec-probe: child=19 status=42`, `autorun3 exec-probe exit=0 ring3`.
+
 ## Ограничения
 
+- `execve` сохраняет только argv/envp/cwd, uid/gid и capabilities; нет
+  `FD_CLOEXEC` и очистки блокировок открытых файлов.
 - Нет вытеснения по таймеру: процесс, не блокирующийся и не завершающийся,
   занимает CPU; таймерные upcall по-прежнему работают в одном адресном
   пространстве.

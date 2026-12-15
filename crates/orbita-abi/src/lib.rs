@@ -552,6 +552,11 @@ pub mod nr {
     /// child (which resumes at the same instruction in its own address
     /// space). All request arguments are zero. Stage-2 cooperative scheduler.
     pub const PROCESS_FORK: u64 = 142;
+    /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
+    /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
+    /// pid, parent, open pipes and identity; resets the user context to the
+    /// new ELF entry. Returns only on failure (negative status). Stage-2.
+    pub const PROCESS_EXEC: u64 = 143;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

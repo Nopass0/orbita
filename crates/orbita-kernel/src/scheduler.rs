@@ -136,12 +136,7 @@ fn free_frames(frames: &[u64]) {
 pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup) {
     let pid = Pid(u64::from(startup.pid));
     let mut table = ProcessTable::new(MAX_PROCESSES);
-    let context = SavedUserContext {
-        rip: entry,
-        rsp: user_rsp,
-        rflags: 0x202,
-        ..SavedUserContext::default()
-    };
+    let context = SavedUserContext::exec_image(entry, user_rsp);
     let kernel_stack_top = syscall::kernel_stack_top();
     if table
         .spawn_at(pid, None, pml4, kernel_stack_top, context)
@@ -307,6 +302,52 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     sched.startups.push((child, child_startup));
     sched.frames.push((child, frames.frames));
     Ok(child.0)
+}
+
+/// Replaces the current process's user context with a fresh image entry
+/// (POSIX `execve`): keeps pid, slot and CR3, resets GPRs/rip/rsp, installs
+/// the new `Startup` and queues a self-switch so the asm epilogue `iretq`s
+/// into the new ELF entry. The captured FXSAVE image is kept (valid MXCSR).
+pub(crate) fn exec_current(entry: u64, user_rsp: u64, mut startup: Startup) -> Result<(), AbiStatus> {
+    if suspended() {
+        return Err(AbiStatus::Unsupported);
+    }
+    let captured = syscall::captured_frame();
+    let mut guard = SCHEDULER.lock();
+    let Some(sched) = guard.as_mut() else {
+        return Err(AbiStatus::Unsupported);
+    };
+    let pid = sched.current;
+    let Some(slot) = sched.table.slot(pid) else {
+        return Err(AbiStatus::IoError);
+    };
+    if slot.state != SlotState::Running {
+        return Err(AbiStatus::IoError);
+    }
+    startup.pid = pid.0 as u32;
+    if let Some(existing) = sched
+        .startups
+        .iter_mut()
+        .find(|(slot, _)| *slot == pid)
+    {
+        existing.1 = startup.clone();
+    } else {
+        sched.startups.push((pid, startup.clone()));
+    }
+    let context = SavedUserContext {
+        rip: entry,
+        rsp: user_rsp,
+        rflags: 0x202,
+        ..SavedUserContext::default()
+    };
+    sched.table.save_frame(pid, context, captured.fpu);
+    let Some(slot) = sched.table.slot(pid) else {
+        return Err(AbiStatus::IoError);
+    };
+    let frame = frame_from_slot(slot.pml4, &slot.context, &slot.fpu);
+    syscall::request_switch(&frame);
+    crate::abi::install_startup(startup);
+    Ok(())
 }
 
 /// Terminates the current process. A child records its status for the

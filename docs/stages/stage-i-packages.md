@@ -2081,3 +2081,26 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Ограничения: нет вытеснения по таймеру, `fork` копирует 8 MiB APP
   (2055 кадров, без COW), синхронный `spawn_ex` остаётся эмуляцией,
   нет групп процессов/сирот/сигналов при выходе.
+
+## 2026-12-15 — stage 2c: POSIX execve on the cooperative scheduler
+
+- `PROCESS_EXEC` (143): replaces the calling ring-3 process image in place —
+  validates the package and launch packet, preserves pid/parent/identity,
+  re-applies file capabilities and set-id bits, zeroes the APP region under
+  the process CR3, loads the new ELF, resets the user context
+  (`SavedUserContext::exec_image`) and requests a self-switch (`iretq` into
+  the new entry through the existing resume-frame path).
+- `scheduler::exec_current`: updates the slot `Startup`, keeps the captured
+  valid FXSAVE64 image, reuses the slot CR3.
+- SDK: `orb_process_exec`, POSIX `execve()` (`sdk/c/exec.c`), `E2BIG`/`ENOEXEC`
+  in `errno.h`.
+- Guest fixture `exec-probe` (`auto=1`, mixed smoke): fork + execve of
+  `/apps/wait-child.orbpkg`, child exits 42, parent reaps status 42 from the
+  same pid.
+- ✅ Host: `orbita-process` tests; workspace 0 failed; adapters 21/21; C++ 0.
+- ✅ Гость QEMU TCG: `autorun3 exec-probe exit=0 ring3`,
+  `[app] child exit code=42 (cooperative switch)`,
+  `[app] exec-probe: child=19 status=42`; прежние `c-hello exit=23`,
+  `cpp-hello exit=27`, `fork-probe exit=0`, `boots=1`.
+- 🔄 Остаётся: вытеснение по таймеру, COW-форк, `FD_CLOEXEC`, группы
+  процессов/сигналы при выходе.

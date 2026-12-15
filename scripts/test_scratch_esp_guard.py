@@ -187,6 +187,98 @@ class EspScratchGuard(unittest.TestCase):
                 disk.seek(offset)
                 disk.write(marker)
 
+    def test_short_write_reports_failure_without_retries_or_outside_changes(self):
+        count = 2 * SECTOR
+        class ShortWriter:
+            def __init__(self, file):
+                self.file = file
+                self.writes = []
+                self.flushes = 0
+
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+
+            def write(self, data):
+                self.writes.append((self.file.tell(), len(data)))
+                return self.file.write(data[:count])
+
+            def flush(self):
+                self.flushes += 1
+                self.file.flush()
+
+        outside = (hash_range(self.target, 0, START),
+                   hash_range(self.target, END, IMAGE_SIZE))
+        remaining = hash_range(self.target, START + count, END)
+        tables = read_fixture_tables(self.target)
+        neighbor = self.neighbor.read_bytes()
+        with self.target.open("r+b", buffering=0) as file:
+            image = ShortWriter(file)
+            with self.assertRaisesRegex(OSError, "^short scratch ESP write$"):
+                copy_fixture_extent(image, b"p" * (END - START), plan_fixture_extent(image))
+            self.assertEqual(image.writes, [(START, END - START)])
+            self.assertEqual(image.flushes, 0)
+            file.seek(START)
+            self.assertEqual(file.read(count), b"p" * count)
+        self.assertEqual(hash_range(self.target, START + count, END), remaining)
+        self.assertEqual((hash_range(self.target, 0, START),
+                          hash_range(self.target, END, IMAGE_SIZE)), outside)
+        self.assertEqual(read_fixture_tables(self.target), tables)
+        self.assertEqual(self.neighbor.read_bytes(), neighbor)
+
+    def test_stale_plan_after_change_on_same_open_file_refuses_to_write(self):
+        neighbor = self.neighbor.read_bytes()
+        with self.target.open("r+b", buffering=0) as image:
+            plan = plan_fixture_extent(image)
+            image.seek(END + SECTOR)
+            image.write(b"another local fixture edit")
+            metadata = os.fstat(image.fileno())
+            os.utime(image.fileno(), ns=(metadata.st_atime_ns, plan.identity[3] + 2_000_000_000))
+            current = plan_fixture_extent(image)
+            self.assertEqual(current.identity[:3], plan.identity[:3])
+            self.assertNotEqual(current.identity[3], plan.identity[3])
+            self.assertEqual(current.partition_table_sha256, plan.partition_table_sha256)
+            after_edit = hash_range(self.target, 0, IMAGE_SIZE)
+            with self.assertRaisesRegex(ValueError, "^scratch image differs from the preview$"):
+                copy_fixture_extent(image, b"s" * (END - START), plan)
+        self.assertEqual(hash_range(self.target, 0, IMAGE_SIZE), after_edit)
+        self.assertEqual(self.neighbor.read_bytes(), neighbor)
+
+    def test_flush_error_is_reported_after_copy_without_claiming_rollback(self):
+        class FailingFlush:
+            def __init__(self, target):
+                self.target = target
+                self.writes = []
+                self.flushes = 0
+
+            def __getattr__(self, name):
+                return getattr(self.target, name)
+
+            def write(self, payload):
+                self.writes.append((self.target.tell(), len(payload)))
+                return self.target.write(payload)
+
+            def flush(self):
+                self.flushes += 1
+                raise OSError("fixture flush failed")
+
+        payload = b"f" * (END - START)
+        before = [hash_range(self.target, 0, START), hash_range(self.target, END, IMAGE_SIZE)]
+        tables = read_fixture_tables(self.target)
+        neighbor = self.neighbor.read_bytes()
+        with self.target.open("r+b", buffering=0) as target:
+            image = FailingFlush(target)
+            plan = plan_fixture_extent(image)
+            with self.assertRaisesRegex(OSError, "^fixture flush failed$"):
+                copy_fixture_extent(image, payload, plan)
+            self.assertEqual(image.writes, [(START, END - START)])
+            self.assertEqual(image.flushes, 1)
+            target.seek(START)
+            self.assertEqual(target.read(END - START), payload)
+        self.assertEqual([hash_range(self.target, 0, START),
+                          hash_range(self.target, END, IMAGE_SIZE)], before)
+        self.assertEqual(read_fixture_tables(self.target), tables)
+        self.assertEqual(self.neighbor.read_bytes(), neighbor)
+
     def test_only_the_expected_extent_changes(self):
         prefix = hash_range(self.target, 0, START)
         suffix = hash_range(self.target, END, IMAGE_SIZE)
