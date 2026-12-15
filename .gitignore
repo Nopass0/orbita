@@ -14,3 +14,7 @@ apps/*/target
 apps/**/target/
 tests/ports/rust-std/target/
 .zcode/
+
+# python caches
+__pycache__/
+*.pyc

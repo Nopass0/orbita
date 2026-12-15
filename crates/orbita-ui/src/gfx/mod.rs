@@ -102,12 +102,17 @@ pub struct Batch {
 
 /// Ordered dynamic preview and its WebGPU-compatible fallback instance.
 #[derive(Clone, Debug)]
-pub(crate) struct PreviewDraw {
-    pub(crate) position: usize,
-    pub(crate) image: alloc::sync::Arc<bitmap::BitmapWallpaper>,
-    pub(crate) identity: usize,
-    pub(crate) card: [i32; 4],
-    pub(crate) radius: u16,
+pub struct PreviewDraw {
+    /// Fallback instance index.
+    pub position: usize,
+    /// Immutable image.
+    pub image: alloc::sync::Arc<bitmap::BitmapWallpaper>,
+    /// Source content key.
+    pub identity: usize,
+    /// Device x, y, width and height.
+    pub card: [i32; 4],
+    /// Device corner radius.
+    pub radius: u16,
 }
 
 /// Готовый кадр.
@@ -121,7 +126,8 @@ pub struct Frame {
     pub clear: [f32; 4],
     /// Bitmap for the first static wallpaper batch; shared without pixel copies.
     pub bitmap_background: Option<alloc::sync::Arc<bitmap::BitmapWallpaper>>,
-    pub(crate) previews: alloc::vec::Vec<PreviewDraw>,
+    /// Ordered bitmap replacements for dynamic instances.
+    pub previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
     pub instances: alloc::vec::Vec<Instance>,
     /// Разбиение инстансов на пакеты.

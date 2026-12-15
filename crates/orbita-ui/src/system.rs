@@ -59,6 +59,10 @@ pub struct ExecOutput {
 /// Локальное время для часов верхней панели.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct WallClock {
+    /// Gregorian year of the local RTC.
+    pub year: i32,
+    /// Second of minute.
+    pub second: u8,
     /// Часы 0–23.
     pub hour: u8,
     /// Минуты.

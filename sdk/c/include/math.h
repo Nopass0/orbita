@@ -227,6 +227,15 @@ long double acosl(long double value);
 long double sinhl(long double value);
 long double coshl(long double value);
 long double tanhl(long double value);
+long double acoshl(long double value);
+long double asinhl(long double value);
+long double atanhl(long double value);
+long double expm1l(long double value);
+long double log1pl(long double value);
+long double cbrtl(long double value);
+long double hypotl(long double x, long double y);
+long double fminl(long double left, long double right);
+long double fmaxl(long double left, long double right);
 
 /* Extended decomposition, rounding, remainder, Gamma and error functions.
  * On the ELF target long double is the x87 80-bit format; the Gamma and

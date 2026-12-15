@@ -39,6 +39,8 @@ fn main() {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
+        Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
+        Some("pack-all") if args.get(1).map(String::as_str) == Some("--ui-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::Ui)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
@@ -58,7 +60,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
             std::process::exit(2);
         }
     }
@@ -76,6 +78,25 @@ fn workspace_root() -> PathBuf {
         }
     }
     panic!("workspace root not found");
+}
+
+fn new_ui(name: &str) {
+    assert!(c_port::valid_name(name) && name != "orbita-sdk" && name != "orbita-abi", "invalid app name");
+    let root = workspace_root();
+    let source = root.join("sdk/ui-template");
+    let dir = root.join("apps").join(name);
+    fs::create_dir(&dir).expect("create new app directory without replacing an existing app");
+    for sub in ["src", "assets", "ui"] {
+        fs::create_dir(dir.join(sub)).expect("create resource directory");
+    }
+    for path in ["src/main.rs", "assets/alpine.png", "ui/layout.html", "ui/style.css"] {
+        fs::copy(source.join(path), dir.join(path)).expect("copy starter resource");
+    }
+    for path in ["Cargo.toml", "Cargo.lock"] {
+        let template = fs::read_to_string(source.join(path)).expect("read manifest");
+        fs::write(dir.join(path), template.replace("orbit-note", name)).expect("write manifest");
+    }
+    println!("Created apps/{name}. Build with orbita-build pack-all and launch with bg {name}");
 }
 
 fn cmd_new(name: Option<&str>) {
@@ -386,7 +407,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
+enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
@@ -426,6 +447,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let image_name = match smoke {
         None => "orbita-pkg.img",
+        Some(Smoke::Ui) => {
+            pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
+            packed += 1;
+            "orbita-ui-smoke-pkg.img"
+        }
         Some(Smoke::RustStd) => {
             for name in ["std-demo", "std-abort", "std-exit", "std-libraries"] {
                 pack_std(&root.join("tests/ports/rust-std"), name, true, Some("orbita-pkg"), &mut packed_files);
@@ -493,7 +519,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;

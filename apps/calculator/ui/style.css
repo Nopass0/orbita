@@ -1,0 +1,28 @@
+#subtitle { color: #93a1b5; height: 14px; font-size: 11px; font-family: sans; text-align: left; padding: 2px; }
+#expression { color: #eef3fa; background: #182130; height: 20px; font-size: 13px; font-family: mono; text-align: right; padding: 8px; border-radius: 12px; transition-duration: 160ms; }
+#result { color: #eef3fa; background: #0e131b; height: 40px; font-size: 29px; font-family: mono; text-align: right; padding: 10px; border-radius: 20px; transition-duration: 180ms; }
+#status { color: #93a1b5; height: 14px; font-size: 11px; font-family: sans; text-align: left; padding: 2px; transition-duration: 140ms; }
+#key-clear { color: #ffd9de; background: #5a2630; height: 28px; font-size: 12px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-backspace { color: #dbe7f5; background: #223142; height: 28px; font-size: 11px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-open { color: #f5c77e; background: #28364a; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-close { color: #f5c77e; background: #28364a; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-7 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-8 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-9 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-divide { color: #f5c77e; background: #28364a; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-4 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-5 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-6 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-multiply { color: #f5c77e; background: #28364a; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-1 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-2 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-3 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-subtract { color: #f5c77e; background: #28364a; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-0 { color: #eef3fa; background: #1f2937; height: 28px; font-size: 14px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-comma { color: #dbe7f5; background: #223142; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-point { color: #dbe7f5; background: #223142; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-add { color: #f5c77e; background: #28364a; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-older { color: #dbe7f5; background: #223142; height: 28px; font-size: 11px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-newer { color: #dbe7f5; background: #223142; height: 28px; font-size: 11px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-copy { color: #dbe7f5; background: #223142; height: 28px; font-size: 11px; font-family: sans; border-radius: 10px; transition-duration: 140ms; }
+#key-submit { color: #1a1206; background: #f0a64a; height: 28px; font-size: 15px; font-family: sans; border-radius: 10px; transition-duration: 160ms; }

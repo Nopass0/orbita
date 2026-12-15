@@ -63,3 +63,4 @@ pipe.c
 wait.c
 fork.c
 exec.c
+prctl.c

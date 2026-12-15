@@ -20,9 +20,9 @@ use crate::system::{DirEntry, SystemPort, format_size, join_path, parent_path};
 use crate::tokens::{motion, radius, text};
 use crate::ui::{ButtonKind, ButtonSize, CursorKind, id2};
 
-mod actions;
+pub(crate) mod actions;
 mod location;
-mod tags;
+pub(crate) mod tags;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +56,7 @@ pub struct ExplorerApp {
     context: Target,
     tag: Option<Tag>,
     tags: Tags,
+    thumbnails: Vec<Option<Thumb>>,
     location: Option<Location>,
 }
 
@@ -111,6 +112,7 @@ impl ExplorerApp {
             context: Target::Background,
             tag: None,
             tags: Tags::default(),
+            thumbnails: Vec::new(),
             location: None,
         };
         e.reload(sys);
@@ -145,6 +147,12 @@ impl ExplorerApp {
                 self.error = Some(err);
             }
         }
+        let mut budget = 4 * 1024 * 1024;
+        self.thumbnails = self.entries.iter().map(|e| {
+            if e.is_dir || !image_path(&e.name) || e.size > budget { return None; }
+            budget -= e.size;
+            thumbnail(sys, &join_path(&self.path, &e.name))
+        }).collect();
         self.usage = sys.disk_usage();
         let index = previous.and_then(|n| self.entries.iter().position(|e| e.name == n));
         self.select_one(index);
@@ -196,6 +204,8 @@ impl ExplorerApp {
         let full = join_path(&self.path, &e.name);
         if e.is_dir {
             self.go(&full, cx.sys);
+        } else if image_path(&full) {
+            launch_image(cx.sys, &full, cx.requests);
         } else {
             cx.requests.push(Request::Open(AppKind::Editor, Some(full)));
         }
@@ -429,7 +439,7 @@ impl ExplorerApp {
                     let bg = t.stroke_subtle.mix(t.accent_soft, math::max(h, s));
                     cx.ui.p.rect_ex(r, Radii::all(radius::LG), Paint::Solid(bg), 1.5, t.accent_line.fade(s));
                     let ic = Rect::new(r.center().x - 24.0, r.y + 14.0, 48.0, 48.0);
-                    cx.ui.icon(file_icon(&e.name, e.is_dir), ic, t.ink);
+                    draw_file(cx.ui, e, ic, t.ink, self.thumbnails.get(i).and_then(Option::as_ref));
                     let st = if sel { text::BODY_SM.with_face(crate::gfx::text::Face::Sans600) } else { text::BODY_SM };
                     cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 8.0, r.w - 12.0, 18.0), &st, &e.name, t.ink, 0.5);
                     let meta = if e.is_dir { String::from("папка") } else { format_size(e.size) };
@@ -478,7 +488,7 @@ impl ExplorerApp {
                     cx.ui.p.rect(r, if sel { radius::LG } else { radius::SM }, Paint::Solid(bg));
                     let fg = if focus_sel { t.on_accent } else { t.ink };
                     let mg = if focus_sel { t.on_accent } else { t.ink_muted };
-                    cx.ui.icon(file_icon(&e.name, e.is_dir), Rect::new(r.x + 10.0, r.y + 6.0, 24.0, 24.0), fg);
+                    draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,self.thumbnails.get(i).and_then(Option::as_ref));
                     cx.ui.p.text_in(Rect::new(r.x + 44.0, r.y, (r.w - c2 - c3 - 58.0).max(0.0), r.h), &text::BODY_MD, &e.name, fg, 0.0);
                     if c2 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - c2 - 4.0, r.y, c2, r.h), &text::BODY_SM, kind_text(e), mg, 0.0); }
                     let size = if e.is_dir { String::from("—") } else { format_size(e.size) };
@@ -574,6 +584,7 @@ impl ExplorerApp {
         match target.choice(choice) {
             Some(Action::Open) => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
+                Target::File { path, .. } if image_path(&path) => launch_image(cx.sys, &path, cx.requests),
                 Target::File { path, .. } => cx.requests.push(Request::Open(AppKind::Editor, Some(path))),
                 Target::Background => {}
             },
@@ -638,5 +649,32 @@ impl ExplorerApp {
             }
             _ => {}
         }
+    }
+}
+
+pub(crate) type Thumb = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
+
+pub(crate) fn image_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "pnm" | "ppm" | "pgm" | "pbm" | "tga" | "qoi"))
+}
+
+pub(crate) fn thumbnail(sys: &mut dyn SystemPort, path: &str) -> Option<Thumb> {
+    let bytes = sys.read_file(path).ok()?;
+    let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(&bytes)?;
+    Some((crate::gfx::bitmap::crc32(&bytes) as usize, alloc::sync::Arc::new(image)))
+}
+
+fn draw_file(ui: &mut crate::ui::Ui, e: &DirEntry, r: Rect, ink: crate::Color, thumb: Option<&Thumb>) {
+    if let Some(photo) = thumb {
+        ui.p.bitmap_card(r, 5., ui.theme.surface_sunken, || Some(photo.clone()));
+    } else { ui.icon(file_icon(&e.name,e.is_dir),r,ink); }
+}
+
+pub(crate) fn launch_image(sys: &mut dyn SystemPort, path: &str, requests: &mut Vec<Request>) {
+    let Some(command) = script_command(path) else { return };
+    let output = sys.exec(&format!("bg images {}", &command[3..]));
+    if output.status != 0 {
+        requests.push(Request::Notify(Notice::new("Изображения", &output.lines.join(" "), Status::Warning)));
     }
 }

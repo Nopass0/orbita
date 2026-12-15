@@ -15,8 +15,12 @@ def main():
     parser.add_argument("--gui-smoke", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preset", choices=("alpine", "cloud-castle", "glacier-arc"), default="alpine")
+    parser.add_argument("--direct-card", action="store_true",
+                        help="use the current Appearance grid's Alpine card, not the older dropdown")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
+    if args.direct_card and args.preset != "alpine":
+        parser.error("--direct-card requires --preset alpine")
     out = args.output.resolve()
     serial = out / "serial.log"
     out.mkdir(parents=True, exist_ok=True)
@@ -30,7 +34,7 @@ def main():
         try:
             qmp = helper["Qmp"](proc.stdout, proc.stdin)
             helper["wait_ready"](serial, "software", 90)
-            result = trace(out, serial, helper, qmp, args.preset)
+            result = trace(out, serial, helper, qmp, args.preset, args.direct_card)
             (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result), flush=True)
         finally:
@@ -42,7 +46,7 @@ def main():
                 proc.wait()
 
 
-def trace(out, serial, helper, qmp, preset="alpine"):
+def trace(out, serial, helper, qmp, preset="alpine", direct_card=False):
     shot = out / "sample.ppm"
 
     def snap():
@@ -142,6 +146,25 @@ def trace(out, serial, helper, qmp, preset="alpine"):
     press_at(1095, 1034)
     report = {"settings_open_ms": measure(lambda: event(False),
             lambda f: difference(window(f), desktop) >= 0.65, "opened"), "rows": []}
+    if direct_card:
+        if preset != "alpine":
+            raise AssertionError("direct-card fixture is calibrated only for Alpine")
+        name = "alpine"
+        case = "first-alpine"
+        # From the actual 1920x1080 Settings frame: fourth tile of second row.
+        # This build uses visible wallpaper cards in lieu of the old dropdown.
+        move_to(1239, 453)
+        observed = settle()
+        before = score(observed, name)
+        assert before < 0.95, (case, before)
+        shutil.copyfile(shot, out / "before-alpine.ppm")
+        event(True)
+        tick()
+        row = wait_applied(name, menu(observed), before, case)
+        row.update(case=case, control="direct-card")
+        report["rows"].append(row)
+        print(json.dumps(row), flush=True)
+        return report
     for case, name, y, expected_before in [
             (f"first-{preset}", preset, {"alpine": 404, "cloud-castle": 548, "glacier-arc": 584}[preset], False),
     ]:

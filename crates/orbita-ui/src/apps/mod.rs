@@ -27,6 +27,7 @@ pub mod calculator;
 pub mod editor;
 pub mod explorer;
 pub mod monitor;
+pub mod native;
 pub mod settings;
 pub mod terminal;
 
@@ -47,6 +48,8 @@ pub enum AppKind {
     Settings,
     /// Оконный калькулятор.
     Calculator,
+    /// A live view supplied by a native process.
+    Native,
 }
 
 impl AppKind {
@@ -72,6 +75,7 @@ impl AppKind {
             AppKind::Monitor => "Монитор",
             AppKind::Settings => "Настройки",
             AppKind::Calculator => "Калькулятор",
+            AppKind::Native => "Приложение",
         }
     }
 
@@ -87,6 +91,7 @@ impl AppKind {
             Self::Monitor => "Monitor",
             Self::Settings => "Settings",
             Self::Calculator => "Calculator",
+            Self::Native => "Application",
         }
     }
 
@@ -100,6 +105,7 @@ impl AppKind {
             AppKind::Monitor => Icon::IDisplay,
             AppKind::Settings => Icon::ITune,
             AppKind::Calculator => Icon::IPlus,
+            AppKind::Native => Icon::IOrbit,
         }
     }
 
@@ -113,6 +119,7 @@ impl AppKind {
             AppKind::Monitor => "monitor",
             AppKind::Settings => "settings",
             AppKind::Calculator => "calculator",
+            AppKind::Native => "native",
         }
     }
 
@@ -138,6 +145,7 @@ impl AppKind {
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
             AppKind::Calculator => (380.0, 400.0),
+            AppKind::Native => (360.0, 420.0),
         }
     }
 }
@@ -167,7 +175,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Editor => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
         AppKind::Monitor => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
         AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
-        AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
+        AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
     };
     let shadow = if dock {
         Shadow::new(0.0, 2.0, 8.0, 0.0, Color::hex(0x00000033))
@@ -250,6 +258,8 @@ pub enum App {
     Settings(settings::SettingsApp),
     /// Оконный калькулятор.
     Calculator(calculator::CalculatorApp),
+    /// An external application window.
+    Native(native::NativeView),
 }
 
 impl App {
@@ -265,6 +275,7 @@ impl App {
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
+            AppKind::Native => App::Native(native::NativeView::default()),
         }
     }
 
@@ -278,6 +289,7 @@ impl App {
             App::Monitor(_) => AppKind::Monitor,
             App::Settings(_) => AppKind::Settings,
             App::Calculator(_) => AppKind::Calculator,
+            App::Native(_) => AppKind::Native,
         }
     }
 
@@ -290,6 +302,7 @@ impl App {
     pub fn title_in(&self, language: orbita_abi::appearance::Language) -> String {
         match self {
             App::Terminal(t) => t.title(),
+            App::Native(view) => view.title.clone(),
             App::Editor(e) => e.title_in(language),
             _ => String::from(self.kind().title_in(language)),
         }
@@ -338,6 +351,7 @@ impl App {
             App::Monitor(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),
             App::Calculator(a) => a.ui(cx, body),
+            App::Native(a) => a.draw(cx, body),
         }
     }
 

@@ -58,6 +58,30 @@ int cap_set_flag(cap_t capabilities, cap_flag_t flag, int count,
 int cap_clear(cap_t capabilities);
 void *cap_free(void *object);
 
+/* Bounding and ambient sets (Linux libcap/prctl-compatible shape). */
+int cap_get_bound(cap_value_t capability);
+int cap_drop_bound(cap_value_t capability);
+int cap_get_ambient(cap_value_t capability);
+int cap_set_ambient(cap_value_t capability, cap_flag_value_t value);
+int cap_reset_ambient(void);
+
+/* Linux-compatible capget/capset user structures (v3, two 32-bit words).
+ * pid 0 or the current pid selects the calling process. */
+#define _LINUX_CAPABILITY_VERSION_3 0x20080522u
+struct __user_cap_header_struct {
+    uint32_t version;
+    int pid;
+};
+struct __user_cap_data_struct {
+    uint32_t effective;
+    uint32_t permitted;
+    uint32_t inheritable;
+};
+int capget(struct __user_cap_header_struct *header,
+           struct __user_cap_data_struct *data);
+int capset(struct __user_cap_header_struct *header,
+           const struct __user_cap_data_struct *data);
+
 #ifdef __cplusplus
 }
 #endif

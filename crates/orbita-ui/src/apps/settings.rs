@@ -137,7 +137,7 @@ impl SettingsApp {
 
         let content = main.inset_xy(28.0, 16.0);
         let content_h = match self.section {
-            Section::Appearance => 640.0,
+            Section::Appearance => 1020.0,
             Section::Display => 560.0,
             _ => 520.0,
         };
@@ -190,19 +190,21 @@ impl SettingsApp {
         let t = cx.ui.theme;
         cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, Section::Appearance.title(cx.settings.language), t.ink);
         // Превью обоев — те же обои, уменьшенные трансформацией.
-        let mut x = a.x;
         let y = a.y + 46.0;
         let n = 4usize;
         let tw = math::min(150.0, (a.w - (n as f32 - 1.0) * 12.0) / n as f32);
         let th = tw * 10.0 / 16.0;
         let screen = cx.ui.screen();
-        let choices = [Wallpaper::WallA, Wallpaper::WallB, Wallpaper::Aurora, Wallpaper::Linear];
+        let choices = Wallpaper::ALL;
         for (i, wp) in choices.iter().enumerate() {
-            let r = Rect::new(x, y, tw, th);
+            let r = Rect::new(a.x + (i%n) as f32 * (tw+12.), y + (i/n) as f32 * (th+12.), tw, th);
             let id = id2(cx.id("wp"), i as u64);
             let resp = cx.ui.interact(id, r);
             let on = cx.settings.wallpaper == *wp;
             let h = cx.ui.hover_t(id, resp.hovered);
+            if wp.preview_png().is_some() {
+                cx.ui.p.wallpaper_preview(r, radius::MD, t.accent, *wp, &mut self.wallpaper_previews);
+            } else {
             cx.ui.push_clip(r, radius::MD);
             let k = tw / screen.w;
             cx.ui.p.push_transform(Vec2::ZERO, k, Vec2::new(r.x, r.y));
@@ -211,6 +213,7 @@ impl SettingsApp {
             wallpaper::draw(&mut cx.ui.p, &theme, *wp, full, false);
             cx.ui.p.pop_transform();
             cx.ui.pop_clip();
+            }
             if on {
                 cx.ui.p.stroke_rect(r.inset(-4.0), radius::MD + 4.0, 2.0, t.accent_line);
             } else if h > 0.01 {
@@ -222,10 +225,10 @@ impl SettingsApp {
             if resp.hovered {
                 cx.ui.cursor = CursorKind::Hand;
             }
-            x += tw + 12.0;
+            if resp.hovered { cx.ui.show_tooltip(wp.title(), r); }
         }
         // Группа 1: тема, акцент, обои.
-        let g1 = Rect::new(a.x, y + th + 24.0, a.w, 3.0 * 64.0 + 8.0);
+        let g1 = Rect::new(a.x, y + choices.len().div_ceil(n) as f32*(th+12.) + 12., a.w, 3.0 * 64.0 + 8.0);
         group(&mut cx.ui, g1);
         let mut ry = g1.y + 4.0;
         row_label(&mut cx.ui, g1, ry, "Тема", Some("Фон #1f1f1f или белый"));

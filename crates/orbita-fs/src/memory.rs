@@ -628,6 +628,20 @@ impl MemoryVolume {
         Ok(self.node(inode)?.metadata)
     }
 
+    /// Metadata for a path without following a final symbolic link.
+    ///
+    /// Intermediate components are resolved with symlink following as usual,
+    /// while the final component is not expanded. A trailing `/` requires the
+    /// path to resolve to a directory, so a symlink to a directory is followed
+    /// while a symlink to a non-directory returns [`FsError::NotDirectory`].
+    /// For a dangling symbolic link the metadata of the link itself is
+    /// returned: `file_type == FileType::Symlink` and `size_bytes` is the
+    /// length of the link target.
+    pub fn stat_path_nofollow(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let inode = self.resolve_path_nofollow(path)?;
+        Ok(self.node(inode)?.metadata)
+    }
+
     /// Replaces the permission bits of a path (session-local metadata).
     pub fn set_permissions_path(
         &mut self,
@@ -658,6 +672,19 @@ impl MemoryVolume {
     /// Store owner/group ids on the inode a path resolves to.
     pub fn set_owner_path(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.set_owner_inode(inode, uid, gid)
+    }
+
+    /// Store owner/group ids on the inode a path names without following a
+    /// final symbolic link.
+    ///
+    /// Intermediate components are resolved with symlink following as usual.
+    /// A trailing `/` requires the path to resolve to a directory, so a
+    /// symlink to a directory is followed while a symlink to a non-directory
+    /// returns [`FsError::NotDirectory`]. A value of `u32::MAX` leaves that
+    /// field unchanged, matching [`Self::set_owner_inode`].
+    pub fn set_owner_path_nofollow(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        let inode = self.resolve_path_nofollow(path)?;
         self.set_owner_inode(inode, uid, gid)
     }
 
@@ -928,6 +955,28 @@ impl MemoryVolume {
 
     fn resolve_path(&self, path: &str) -> Result<InodeId, FsError> {
         self.resolve_path_depth(path, 0)
+    }
+
+    /// Resolve a path without following its final symbolic link.
+    ///
+    /// An empty path and `/` resolve to the root inode. A trailing `/`
+    /// requests a directory: the path is resolved with symlink following and
+    /// rejected with [`FsError::NotDirectory`] when the result is not a
+    /// directory. Otherwise the parent is resolved with following and the
+    /// final name is looked up without expanding a symlink inode.
+    fn resolve_path_nofollow(&self, path: &str) -> Result<InodeId, FsError> {
+        if path.is_empty() || path == "/" {
+            return Ok(InodeId(self.superblock.root_inode));
+        }
+        if path.ends_with('/') {
+            let inode = self.resolve_path(path)?;
+            if !self.node(inode)?.metadata.is_directory() {
+                return Err(FsError::NotDirectory);
+            }
+            return Ok(inode);
+        }
+        let (parent, name) = self.resolve_parent_path(path)?;
+        self.lookup_child(parent, name)?.ok_or(FsError::NotFound)
     }
 
     fn resolve_path_depth(&self, path: &str, depth: u32) -> Result<InodeId, FsError> {
@@ -2085,5 +2134,184 @@ mod replacement_tests {
         fs.set_capability_sets_path("/cap-sets", FileCapabilitySets::default()).unwrap();
         assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
                    FileCapabilitySets::default());
+    }
+
+    #[test]
+    fn set_owner_nofollow_changes_symlink_not_target() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/target", b"payload").unwrap();
+        fs.create_symlink_path("/work/link", "target").unwrap();
+        fs.set_owner_path("/work/target", 1000, 1001).unwrap();
+
+        let root = InodeId(fs.superblock.root_inode);
+        assert_eq!(fs.resolve_path_nofollow("").unwrap(), root);
+        assert_eq!(fs.resolve_path_nofollow("/").unwrap(), root);
+
+        let link_inode = fs.resolve_path_nofollow("/work/link").unwrap();
+        let target_inode = fs.resolve_path_nofollow("/work/target").unwrap();
+        assert_ne!(link_inode, target_inode);
+        assert_eq!(fs.node(link_inode).unwrap().metadata.uid, 0);
+        assert_eq!(fs.node(link_inode).unwrap().metadata.gid, 0);
+        assert_eq!(fs.resolve_path_nofollow("/work/link").unwrap(), link_inode);
+        assert_eq!(fs.resolve_path("/work/link").unwrap(), target_inode);
+
+        fs.set_owner_path_nofollow("/work/link", 2000, 2001).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (2000, 2001));
+        let target_meta = fs.node(target_inode).unwrap().metadata;
+        assert_eq!((target_meta.uid, target_meta.gid), (1000, 1001));
+        let stat = fs.stat_path("/work/link").unwrap();
+        assert_eq!((stat.uid, stat.gid), (1000, 1001));
+
+        // u32::MAX keeps the existing field.
+        fs.set_owner_path_nofollow("/work/link", u32::MAX, 3000).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (2000, 3000));
+        fs.set_owner_path_nofollow("/work/link", 4000, u32::MAX).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (4000, 3000));
+    }
+
+    #[test]
+    fn set_owner_nofollow_handles_dangling_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_symlink_path("/dangling", "/missing").unwrap();
+        fs.set_owner_path_nofollow("/dangling", 1234, 5678).unwrap();
+        let inode = fs.resolve_path_nofollow("/dangling").unwrap();
+        let meta = fs.node(inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (1234, 5678));
+        assert_eq!(fs.set_owner_path("/dangling", 1, 2), Err(FsError::NotFound));
+        let meta = fs.node(inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (1234, 5678));
+    }
+
+    #[test]
+    fn set_owner_nofollow_follows_intermediate_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/real").unwrap();
+        fs.replace_file_path("/real/file", b"x").unwrap();
+        fs.create_symlink_path("/alias", "real").unwrap();
+        fs.set_owner_path_nofollow("/alias/file", 2100, 2200).unwrap();
+        let file_inode = fs.resolve_path_nofollow("/real/file").unwrap();
+        assert_eq!(fs.resolve_path_nofollow("/alias/file").unwrap(), file_inode);
+        let meta = fs.node(file_inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (2100, 2200));
+        assert_eq!((fs.stat_path("/alias/file").unwrap().uid,
+                    fs.stat_path("/alias/file").unwrap().gid), (2100, 2200));
+    }
+
+    #[test]
+    fn set_owner_nofollow_trailing_slash_requires_directory() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work/dir").unwrap();
+        fs.replace_file_path("/work/target", b"x").unwrap();
+        fs.create_symlink_path("/work/filelink", "target").unwrap();
+        fs.create_symlink_path("/work/dirlink", "dir").unwrap();
+        fs.set_owner_path_nofollow("/work/filelink", 1000, 1000).unwrap();
+        fs.set_owner_path_nofollow("/work/dirlink", 1000, 1000).unwrap();
+        fs.set_owner_path("/work/target", 111, 112).unwrap();
+        fs.set_owner_path("/work/dir", 222, 223).unwrap();
+
+        assert_eq!(fs.set_owner_path_nofollow("/work/filelink/", 9, 9),
+                   Err(FsError::NotDirectory));
+        assert_eq!(fs.set_owner_path_nofollow("/work/target/", 9, 9),
+                   Err(FsError::NotDirectory));
+        let filelink = fs.resolve_path_nofollow("/work/filelink").unwrap();
+        assert_eq!((fs.node(filelink).unwrap().metadata.uid,
+                    fs.node(filelink).unwrap().metadata.gid), (1000, 1000));
+        assert_eq!((fs.stat_path("/work/filelink").unwrap().uid,
+                    fs.stat_path("/work/filelink").unwrap().gid), (111, 112));
+
+        fs.set_owner_path_nofollow("/work/dirlink/", 3000, 3001).unwrap();
+        let dir_inode = fs.resolve_path("/work/dir").unwrap();
+        assert_eq!(fs.resolve_path_nofollow("/work/dirlink/").unwrap(), dir_inode);
+        let meta = fs.node(dir_inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (3000, 3001));
+        let dirlink = fs.resolve_path_nofollow("/work/dirlink").unwrap();
+        assert_eq!((fs.node(dirlink).unwrap().metadata.uid,
+                    fs.node(dirlink).unwrap().metadata.gid), (1000, 1000));
+    }
+
+    #[test]
+    fn stat_nofollow_reports_symlink_metadata() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/target", b"payload").unwrap();
+        fs.create_symlink_path("/work/link", "target").unwrap();
+        fs.set_owner_path("/work/target", 1000, 1001).unwrap();
+        fs.set_owner_path_nofollow("/work/link", 2000, 2001).unwrap();
+
+        let link = fs.stat_path_nofollow("/work/link").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!(link.size_bytes, "target".len() as u64);
+        assert_eq!((link.uid, link.gid), (2000, 2001));
+        assert!(!link.is_directory());
+
+        let target = fs.stat_path("/work/link").unwrap();
+        assert_eq!(target.file_type, FileType::Regular);
+        assert_eq!(target.size_bytes, 7);
+        assert_eq!((target.uid, target.gid), (1000, 1001));
+        assert_ne!(link.size_bytes, target.size_bytes);
+    }
+
+    #[test]
+    fn stat_nofollow_dangling_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_symlink_path("/dangling", "/missing").unwrap();
+        fs.set_owner_path_nofollow("/dangling", 1234, 5678).unwrap();
+
+        let link = fs.stat_path_nofollow("/dangling").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!(link.size_bytes, "/missing".len() as u64);
+        assert_eq!((link.uid, link.gid), (1234, 5678));
+        assert_eq!(fs.stat_path("/dangling"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn stat_nofollow_follows_intermediate_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/real").unwrap();
+        fs.replace_file_path("/real/file", b"xyz").unwrap();
+        fs.set_owner_path("/real/file", 2100, 2200).unwrap();
+        fs.create_symlink_path("/alias", "real").unwrap();
+
+        let via_alias = fs.stat_path_nofollow("/alias/file").unwrap();
+        let direct = fs.stat_path_nofollow("/real/file").unwrap();
+        assert_eq!(via_alias.file_type, FileType::Regular);
+        assert_eq!(via_alias.size_bytes, 3);
+        assert_eq!((via_alias.uid, via_alias.gid), (2100, 2200));
+        assert_eq!(via_alias.file_type, direct.file_type);
+        assert_eq!(via_alias.size_bytes, direct.size_bytes);
+        assert_eq!((via_alias.uid, via_alias.gid), (direct.uid, direct.gid));
+    }
+
+    #[test]
+    fn stat_nofollow_trailing_slash_requires_directory() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work/dir").unwrap();
+        fs.replace_file_path("/work/target", b"x").unwrap();
+        fs.create_symlink_path("/work/filelink", "target").unwrap();
+        fs.create_symlink_path("/work/dirlink", "dir").unwrap();
+        fs.set_owner_path("/work/dir", 222, 223).unwrap();
+        fs.set_owner_path_nofollow("/work/dirlink", 1000, 1000).unwrap();
+
+        assert_eq!(fs.stat_path_nofollow("/work/filelink/"),
+                   Err(FsError::NotDirectory));
+        let dir = fs.stat_path_nofollow("/work/dirlink/").unwrap();
+        assert_eq!(dir.file_type, FileType::Directory);
+        assert!(dir.is_directory());
+        assert_eq!((dir.uid, dir.gid), (222, 223));
+        let link = fs.stat_path_nofollow("/work/dirlink").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!((link.uid, link.gid), (1000, 1000));
     }
 }
