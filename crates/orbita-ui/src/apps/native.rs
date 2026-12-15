@@ -128,7 +128,12 @@ impl NativeView {
                 let (attrs, content) = rest.split_once('>')?;
                 match tag {
                     "button" => {
-                        let name = attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')?;
+                        // An unadorned button binds its id to an SDK listener.
+                        // onclick is a registered name, never an expression evaluator.
+                        let name = if attrs.is_empty() { id }
+                            else if let Some(value) = attrs.strip_prefix(" onclick=\"") {
+                                value.strip_suffix("()\"")?
+                            } else { attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')? };
                         node.action = Some(actions.iter().position(|a| *a == name)? as u64 + 1);
                     }
                     "p" | "h1" if attrs.is_empty() => {}
@@ -314,6 +319,16 @@ mod tests {
         8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 248, 207,
         192, 0, 0, 3, 1, 1, 0, 247, 3, 65, 67, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
+
+    #[test]
+    fn handlers_must_be_registered_by_name_or_button_id() {
+        for attrs in ["", " onclick=\"go()\"", " data-action=\"go\""] {
+            let html = alloc::format!("<button id=\"go\"{attrs}>Go</button>");
+            assert!(NativeView::parse(&packet(&html, "", &["go"])).is_some());
+            assert!(NativeView::parse(&packet(&html, "", &["other"])).is_none());
+        }
+        assert!(NativeView::parse(&packet(r#"<button id="go" onclick="go(1)">Go</button>"#, "", &["go"])).is_none());
+    }
 
     #[test]
     fn only_registered_actions_and_bounded_styles_are_accepted() {
