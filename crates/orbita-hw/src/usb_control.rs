@@ -107,6 +107,48 @@ impl ControlIdentity {
     }
 }
 
+/// Monotonic allocator for attachments managed by one USB host service.
+///
+/// Keep one instance across its controllers and reconnects, not one per slot.
+/// Do not reset it while earlier submissions can still be observed. This
+/// allocator does not prove physical connection or authorize controller I/O.
+#[derive(Debug)]
+pub struct ControlAttachments {
+    next: Option<NonZeroU64>,
+}
+
+impl ControlAttachments {
+    /// Create the allocator before this host service starts accepting devices.
+    pub const fn new() -> Self {
+        Self { next: Some(NonZeroU64::MIN) }
+    }
+
+    /// Open a software sequence for one newly attached device.
+    ///
+    /// Each call consumes an epoch even if the sequence is never used. Once
+    /// exhausted, returns `None` permanently instead of reusing an epoch.
+    ///
+    /// ```
+    /// use orbita_hw::usb_control::{ControlAttachments, SetupPacket};
+    /// let mut attachments = ControlAttachments::new();
+    /// let mut first = attachments.attach().unwrap();
+    /// let mut second = attachments.attach().unwrap();
+    /// let request = SetupPacket::read_device_prefix();
+    /// let (a, _) = first.begin(request).unwrap();
+    /// let (b, _) = second.begin(request).unwrap();
+    /// assert_ne!(a, b);
+    /// ```
+    pub fn attach(&mut self) -> Option<ControlSequence> {
+        let epoch = self.next?;
+        self.next = epoch.checked_add(1);
+        Some(ControlSequence::new(epoch))
+    }
+}
+
+impl Default for ControlAttachments {
+    fn default() -> Self { Self::new() }
+}
+
 /// Single software counter for requests during one attachment.
 #[derive(Debug)]
 pub struct ControlSequence {
@@ -116,7 +158,8 @@ pub struct ControlSequence {
 
 impl ControlSequence {
     /// Start at sequence 1. The future host must create exactly one counter
-    /// for each fresh attachment epoch and never reuse an old epoch.
+    /// for each fresh attachment epoch and never reuse an old epoch. If one
+    /// service owns allocation, prefer [ControlAttachments::attach].
     pub const fn new(attachment: NonZeroU64) -> Self {
         Self { attachment, next: Some(NonZeroU32::MIN) }
     }
@@ -529,4 +572,39 @@ mod tests {
         assert_eq!(read.finish(&bad_tail), Err(ConfigurationReadError::Descriptor(ConfigError::DescriptorLength)));
     }
 
+}
+
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn two_slots_and_reconnect_use_distinct_epochs() {
+        let mut service = ControlAttachments::new();
+        let mut slot_a = service.attach().unwrap();
+        let mut slot_b = service.attach().unwrap();
+        let request = SetupPacket::read_device_prefix();
+        let (a, _) = slot_a.begin(request).unwrap();
+        let (b, _) = slot_b.begin(request).unwrap();
+        assert_eq!((a.sequence, b.sequence), (NonZeroU32::MIN, NonZeroU32::MIN));
+        let mut reconnected = service.attach().unwrap();
+        let (c, mut pending) = reconnected.begin(request).unwrap();
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        assert_eq!(pending.complete(a, ControlStatus::Success, &[]), Err(ControlReplyError::Identity));
+        assert_eq!(pending.complete(c, ControlStatus::Success, &[1, 2]), Ok(&[1, 2][..]));
+    }
+
+    #[test]
+    fn abandoned_epoch_is_not_returned_and_exhaustion_is_permanent() {
+        let mut service = ControlAttachments { next: NonZeroU64::new(u64::MAX - 1) };
+        let abandoned = service.attach().unwrap();
+        assert_eq!(abandoned.attachment.get(), u64::MAX - 1);
+        let mut last = service.attach().unwrap();
+        assert_eq!(last.begin(SetupPacket::read_device_prefix()).unwrap().0.attachment.get(), u64::MAX);
+        assert!(service.attach().is_none());
+        assert!(service.attach().is_none());
+    }
 }
