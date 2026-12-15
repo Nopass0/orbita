@@ -5,7 +5,10 @@
 
 use core::num::NonZeroU8;
 
-use crate::usb_config::{CONFIG_HEADER_LEN, ConfigurationHeader};
+use crate::usb_config::{
+    BootKeyboardInterface, CONFIG_HEADER_LEN, ConfigError, ConfigurationHeader,
+    configuration_header, select_boot_keyboard,
+};
 
 /// The data stage expected by one of the supported control requests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,10 +91,69 @@ impl SetupPacket {
     }
 }
 
+/// A two-stage configuration read tied to one descriptor ordinal and prefix.
+///
+/// This value retains no device handle or response buffer. The caller still
+/// pairs each successful reply with its control transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfigurationRead {
+    index: u8,
+    prefix: [u8; CONFIG_HEADER_LEN],
+    header: ConfigurationHeader,
+}
+
+/// Why a two-stage configuration response could not be used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfigurationReadError {
+    /// The returned byte count differs from the requested count.
+    ReplyLength,
+    /// The second response does not repeat the complete first header.
+    HeaderMismatch,
+    /// The USB configuration descriptor did not validate.
+    Descriptor(ConfigError),
+}
+
+impl ConfigurationRead {
+    /// Validates the exact nine-byte reply to the first request at `index`.
+    /// Returns a length error if the reply is short or has trailing bytes.
+    pub fn from_header_reply(index: u8, reply: &[u8]) -> Result<Self, ConfigurationReadError> {
+        let prefix: [u8; CONFIG_HEADER_LEN] = reply
+            .try_into()
+            .map_err(|_| ConfigurationReadError::ReplyLength)?;
+        let header = configuration_header(&prefix).map_err(ConfigurationReadError::Descriptor)?;
+        Ok(Self { index, prefix, header })
+    }
+
+    /// Returns the second request, retaining the same ordinal and checked length.
+    pub const fn request(self) -> SetupPacket {
+        SetupPacket::read_configuration(self.index, self.header)
+    }
+
+    /// Checks the exact byte count and all nine header bytes before selection.
+    /// Returns `Ok(None)` if a valid configuration has no usable boot keyboard.
+    ///
+    /// ```
+    /// use orbita_hw::usb_control::{ConfigurationRead, DataStage};
+    /// let bytes = [9, 2, 25, 0, 1, 3, 0, 128, 50,
+    ///              9, 4, 0, 0, 1, 3, 1, 1, 0, 7, 5, 129, 3, 8, 0, 10];
+    /// let read = ConfigurationRead::from_header_reply(2, &bytes[..9]).unwrap();
+    /// assert_eq!(read.request().data_stage(), DataStage::In(25));
+    /// assert_eq!(read.finish(&bytes).unwrap().unwrap().configuration_value, 3);
+    /// ```
+    pub fn finish(self, reply: &[u8]) -> Result<Option<BootKeyboardInterface>, ConfigurationReadError> {
+        if reply.len() != usize::from(self.header.total_length()) {
+            return Err(ConfigurationReadError::ReplyLength);
+        }
+        if !reply.starts_with(&self.prefix) {
+            return Err(ConfigurationReadError::HeaderMismatch);
+        }
+        select_boot_keyboard(reply).map_err(ConfigurationReadError::Descriptor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usb_config::{ConfigError, configuration_header, select_boot_keyboard};
 
     #[test]
     fn encodes_wire_requests_without_confusing_ordinals_and_values() {
@@ -122,4 +184,43 @@ mod tests {
         zero[5] = 0;
         assert_eq!(configuration_header(&zero), Err(ConfigError::Header));
     }
+
+    const KEYBOARD: [u8; 25] = [
+        9, 2, 25, 0, 1, 7, 0, 128, 50,
+        9, 4, 0, 0, 1, 3, 1, 1, 0, 7, 5, 129, 3, 8, 0, 10,
+    ];
+
+    #[test]
+    fn keeps_ordinal_and_configuration_value_distinct_between_replies() {
+        let read = ConfigurationRead::from_header_reply(2, &KEYBOARD[..9]).unwrap();
+        assert_eq!(read.request().to_bytes(), [0x80, 6, 2, 2, 0, 0, 25, 0]);
+        let chosen = read.finish(&KEYBOARD).unwrap().unwrap();
+        assert_eq!(chosen.configuration_value, 7);
+        assert_eq!(chosen.endpoint_address, 0x81);
+        let mut non_keyboard = KEYBOARD;
+        non_keyboard[16] = 2;
+        assert_eq!(read.finish(&non_keyboard), Ok(None));
+    }
+
+    #[test]
+    fn requires_exact_lengths_and_the_same_complete_header() {
+        use ConfigurationReadError::{HeaderMismatch, ReplyLength};
+        for reply in [&KEYBOARD[..8], &KEYBOARD[..10]] {
+            assert_eq!(ConfigurationRead::from_header_reply(2, reply), Err(ReplyLength));
+        }
+        let read = ConfigurationRead::from_header_reply(2, &KEYBOARD[..9]).unwrap();
+        assert_eq!(read.finish(&KEYBOARD[..24]), Err(ReplyLength));
+        let mut long = [0; 26];
+        long[..25].copy_from_slice(&KEYBOARD);
+        assert_eq!(read.finish(&long), Err(ReplyLength));
+        for i in 0..9 {
+            let mut other = KEYBOARD;
+            other[i] ^= 1;
+            assert_eq!(read.finish(&other), Err(HeaderMismatch));
+        }
+        let mut bad_tail = KEYBOARD;
+        bad_tail[18] = 8;
+        assert_eq!(read.finish(&bad_tail), Err(ConfigurationReadError::Descriptor(ConfigError::DescriptorLength)));
+    }
+
 }
