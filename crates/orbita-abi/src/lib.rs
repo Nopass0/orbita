@@ -519,6 +519,44 @@ pub mod nr {
     /// Replace process capability sets; unprivileged callers cannot gain
     /// permitted capabilities and must keep effective ⊆ permitted.
     pub const CAP_SET_PROC_SETS: u64 = 132;
+    /// Resolve A and AAAA records: `a1`/`a2` = name, `a3` = output buffer,
+    /// `a4` = capacity. Records are `[family, length, address]` pairs; returns
+    /// the byte count or a negative status.
+    pub const SOCKET_RESOLVE_HOST: u64 = 133;
+    /// Reverse-resolve an IPv4 address (`a1` = host-order u32) into `a3`/`a4`
+    /// as a NUL-free name; returns the byte count.
+    pub const SOCKET_RESOLVE_PTR: u64 = 134;
+    /// Create a pipe; returns its id or a negative status.
+    pub const PIPE_CREATE: u64 = 135;
+    /// Read from a pipe: `a1` = id, `a2` = buffer, `a3` = capacity. Returns
+    /// bytes, 0 at EOF, or -BUSY when empty but the writer is open.
+    pub const PIPE_READ: u64 = 136;
+    /// Write to a pipe: `a1` = id, `a2` = data, `a3` = length. Returns the
+    /// partial byte count or -BUSY when full.
+    pub const PIPE_WRITE: u64 = 137;
+    /// Close one end: `a1` = id, `a2` = 0 reader or 1 writer.
+    pub const PIPE_CLOSE: u64 = 138;
+    /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
+    /// 8 reader closed. `a1` = id.
+    pub const PIPE_STATUS: u64 = 139;
+    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
+    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
+    /// status when no child matches.
+    pub const PROCESS_WAIT: u64 = 140;
+    /// Clone the caller's USER PML4 and app region into private persistent
+    /// frames, verify byte equality, release the frames, and return 1 on
+    /// success or 0 on failure. Stage-2 address-space enabler probe.
+    pub const PROCESS_CLONE_SELFTEST: u64 = 141;
+    /// Fork the calling process: clone its live USER PML4 and app pages into
+    /// persistent frames. Returns the child pid in the parent and 0 in the
+    /// child (which resumes at the same instruction in its own address
+    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    pub const PROCESS_FORK: u64 = 142;
+    /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
+    /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
+    /// pid, parent, open pipes and identity; resets the user context to the
+    /// new ELF entry. Returns only on failure (negative status). Stage-2.
+    pub const PROCESS_EXEC: u64 = 143;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

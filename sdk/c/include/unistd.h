@@ -17,6 +17,18 @@ extern "C" {
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
 
+/* Create a connected pipe. fds[0] reads, fds[1] writes; both are SDK
+ * descriptor tokens. pipe2 accepts 0, O_CLOEXEC (ignored) and O_NONBLOCK. */
+int pipe(int fds[2]);
+/* Fork the calling process (cooperative scheduler): the child resumes at the
+ * same point in a private copy of the address space with return value 0. */
+pid_t fork(void);
+/* Replace the process image with the Orbita package at path; argv/envp are
+ * NUL-terminated arrays copied into the child's startup sections. Keeps pid,
+ * parent and identity. Returns -1 with errno on failure. */
+int execve(const char *path, char *const argv[], char *const envp[]);
+int pipe2(int fds[2], int flags);
+
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2
