@@ -81,6 +81,18 @@ impl Px {
     }
 }
 
+/// Every possible byte normalized with the same IEEE-754 division as the
+/// scalar unpacker. One 1 KiB read-only table replaces three divisions.
+static CHANNEL_UNIT: [f32; 256] = {
+    let mut table = [0.0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    table
+};
+
 /// Читает цвет непрозрачной поверхности из машинного слова.
 /// Аргумент `v: u32` содержит RGB в младших трёх байтах; старший байт
 /// игнорируется. Возвращает `Px` с нормированными каналами и альфой 1.
@@ -88,9 +100,9 @@ impl Px {
 #[inline]
 fn unpack(v: u32) -> Px {
     Px {
-        r: ((v >> 16) & 0xff) as f32 / 255.0,
-        g: ((v >> 8) & 0xff) as f32 / 255.0,
-        b: (v & 0xff) as f32 / 255.0,
+        r: CHANNEL_UNIT[((v >> 16) & 0xff) as usize],
+        g: CHANNEL_UNIT[((v >> 8) & 0xff) as usize],
+        b: CHANNEL_UNIT[(v & 0xff) as usize],
         a: 1.0,
     }
 }
@@ -1792,6 +1804,20 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn unpack_preserves_exact_normalization_for_every_channel_byte() {
+        for r in 0..=255u32 {
+            let g = (r + 43) & 0xff;
+            let b = 255 - r;
+            let a = (r * 19) & 0xff;
+            let color = unpack(a << 24 | r << 16 | g << 8 | b);
+            assert_eq!(color.r.to_bits(), (r as f32 / 255.0).to_bits());
+            assert_eq!(color.g.to_bits(), (g as f32 / 255.0).to_bits());
+            assert_eq!(color.b.to_bits(), (b as f32 / 255.0).to_bits());
+            assert_eq!(color.a.to_bits(), 1.0f32.to_bits());
+        }
+    }
 
     #[test]
     fn same_settings_primitives_cover_partial_regions_like_full_draw() {
