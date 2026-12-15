@@ -782,7 +782,7 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,708 @@
+@@ -0,0 +1,735 @@
 +// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
@@ -1101,6 +1101,8 @@ index 0000000..898791b
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
++    fn orb_dns_resolve_host(name: *const u8, length: usize, out: *mut u8,
++                            capacity: usize) -> i64;
 +    fn orb_socket_set_ttl(token: u64, ttl: u32) -> i64;
 +    fn orb_socket_get_ttl(token: u64) -> i64;
 +    fn orb_socket_udp_set_ttl(token: u64, ttl: u32) -> i64;
@@ -1483,11 +1485,36 @@ index 0000000..898791b
 +    } else if let Ok(address) = host.parse::<Ipv6Addr>() {
 +        entries.push(SocketAddr::from((address, port)));
 +    } else {
-+        let resolved = unsafe { orb_socket_resolve(host.as_ptr(), host.len()) };
-+        if resolved < 0 {
++        let mut records = [0u8; 1024];
++        let used = unsafe {
++            orb_dns_resolve_host(host.as_ptr(), host.len(), records.as_mut_ptr(), records.len())
++        };
++        if used <= 0 {
 +            return Err(io::ErrorKind::NotFound.into());
 +        }
-+        entries.push(SocketAddr::from((Ipv4Addr::from(resolved as u32), port)));
++        let total = used as usize;
++        let mut offset = 0usize;
++        while offset + 2 <= total {
++            let family = records[offset];
++            let length = records[offset + 1] as usize;
++            if offset + 2 + length > total {
++                break;
++            }
++            let bytes = &records[offset + 2..offset + 2 + length];
++            if family == 4 && length == 4 {
++                let mut raw = [0u8; 4];
++                raw.copy_from_slice(bytes);
++                entries.push(SocketAddr::from((Ipv4Addr::from(raw), port)));
++            } else if family == 6 && length == 16 {
++                let mut raw = [0u8; 16];
++                raw.copy_from_slice(bytes);
++                entries.push(SocketAddr::from((Ipv6Addr::from(raw), port)));
++            }
++            offset += 2 + length;
++        }
++        if entries.is_empty() {
++            return Err(io::ErrorKind::NotFound.into());
++        }
 +    }
 +    Ok(LookupHost { entries: entries.into_iter() })
 +}

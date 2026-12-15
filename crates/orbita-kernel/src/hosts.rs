@@ -33,6 +33,7 @@ impl ProcessHost for ShellProcessHost<'_> {
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
 pub(crate) struct KernelShellHost<'a> {
+    pub(crate) background: Option<bool>,
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
     pub(crate) net_stack: &'a mut NetworkStack,
     pub(crate) live_nic: &'a mut Option<orbita_hw::E1000>,
@@ -40,6 +41,16 @@ pub(crate) struct KernelShellHost<'a> {
 }
 
 impl orbita_shell::ShellHost for KernelShellHost<'_> {
+    fn background(&mut self, enabled: bool) -> bool {
+        if let Some(flag) = &mut self.background {
+            *flag = enabled;
+            return true;
+        }
+        false
+    }
+
+    fn jobs(&self) -> String { crate::abi::job_status() }
+
     fn exec_app(
         &mut self,
         env: &mut orbita_shell::ShellEnvironment,
@@ -154,6 +165,10 @@ impl KernelShellHost<'_> {
         }
         let startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
             env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+        if self.background == Some(true) {
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup)
+                .map(|message| (0, message));
+        }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
         let output = run.stdout.join("\n");
         println!("Orbita OS: app {} exited with code {}", binary.name(), run.code);

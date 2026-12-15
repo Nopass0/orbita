@@ -166,8 +166,10 @@ Linux/Windows программы. Ниже — ограничения прямо
 ## Хост-инструмент (`orbita-build`)
 
 - `orbita-build new <name>` — скаффолд приложения (или `dm alias appnew`);
+- `orbita-build new-ui <name>` — скаффолд приложения с нативным окном рабочего
+  стола из `sdk/ui-template` (см. [нативные окна](native-desktop-views.md));
 - `orbita-build pack <dir>` / `pack-all` — сборка+упаковка+FAT-образ
-  (`dm alias pkgbuild`);
+  (`dm alias pkgbuild`); `pack-all --ui-smoke` добавляет `orbit-note`;
 - маркер `auto = true` в `[package.metadata.orbita]` включает автозапуск.
 
 ## Форматы

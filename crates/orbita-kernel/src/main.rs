@@ -711,16 +711,19 @@ fn kernel_main(
                             }
                             let net_info = net_stack.summary();
                             let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            if let Ok(sets) = shell_fs.capability_sets_path(&target) {
-                                startup.apply_file_capabilities(
-                                    sets.permitted, sets.inheritable, sets.effective,
-                                );
+                            let sets = shell_fs.capability_sets_path(&target).unwrap_or(
+                                orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                            );
+                            let metadata = shell_fs.stat_path(&target).ok();
+                            let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                            let privileged = mode & 0o6000 != 0
+                                || sets.permitted != 0 || sets.inheritable != 0;
+                            if let Some(metadata) = metadata {
+                                startup.apply_setid(metadata.uid, metadata.gid, mode);
                             }
-                            if let Ok(metadata) = shell_fs.stat_path(&target) {
-                                startup.apply_setid(
-                                    metadata.uid, metadata.gid, u32::from(metadata.permissions.0),
-                                );
-                            }
+                            startup.apply_exec_capabilities(
+                                sets.permitted, sets.inheritable, sets.effective, privileged,
+                            );
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
@@ -892,14 +895,19 @@ fn kernel_main(
                         }
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            if let Ok(sets) = shell_fs.capability_sets_path(&path) {
-                                startup.apply_file_capabilities(
-                                    sets.permitted, sets.inheritable, sets.effective,
-                                );
-                            }
-                        if let Ok(metadata) = shell_fs.stat_path(&path) {
-                            startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
+                        let sets = shell_fs.capability_sets_path(&path).unwrap_or(
+                            orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                        );
+                        let metadata = shell_fs.stat_path(&path).ok();
+                        let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                        let privileged = mode & 0o6000 != 0
+                            || sets.permitted != 0 || sets.inheritable != 0;
+                        if let Some(metadata) = metadata {
+                            startup.apply_setid(metadata.uid, metadata.gid, mode);
                         }
+                        startup.apply_exec_capabilities(
+                            sets.permitted, sets.inheritable, sets.effective, privileged,
+                        );
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
@@ -1087,6 +1095,8 @@ fn kernel_main(
     // DHCP one-shot flags (stage D.1): DISCOVER sent / lease logged.
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
+    let mut dhcp6_started = false;
+    let mut dhcp6_logged = false;
     let mut blink_scope: Option<RedrawScope> = None;
     let mut panels = PanelCache {
         total_text: String::new(),
@@ -1146,6 +1156,13 @@ fn kernel_main(
                         net_stack.dhcp.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
                 }
             }
+            if !dhcp6_started {
+                dhcp6_started = net_stack.dhcp6_start();
+                if dhcp6_started {
+                    println!("Orbita OS: dhcp6 solicit sent (txid=0x{:x})",
+                        net_stack.dhcp6.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
+                }
+            }
             nic.drain_rx_with(|frame| {
                 for event in net_stack.receive(frame) {
                     match event {
@@ -1169,9 +1186,18 @@ fn kernel_main(
                     .unwrap_or_default();
                 println!("Orbita OS: dhcp bound ok ({iface})");
             }
+            if net_stack.dhcp6_bound && !dhcp6_logged {
+                dhcp6_logged = true;
+                let global = net_stack
+                    .ipv6_global()
+                    .map(|address| format!("{address}"))
+                    .unwrap_or_default();
+                println!("Orbita OS: dhcp6 bound ok ({global})");
+            }
             while let Some(frame) = net_stack.take_tx_frame() {
                 nic.send(&frame);
             }
+            net_stack.tcp_tick(crate::abi::monotonic_ms());
         }
 
         // Drain the whole PS/2 queue each iteration so typed characters

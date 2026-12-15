@@ -33,7 +33,8 @@ enum orb_fs_status {
     ORB_FS_BUSY = 8,
     ORB_SOCKET_TIMEOUT = 10,
     ORB_SOCKET_RESET = 11,
-    ORB_FS_PERMISSION_DENIED = 12
+    ORB_FS_PERMISSION_DENIED = 12,
+    ORB_FS_INTERRUPTED = 13
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -143,6 +144,10 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
  * records ownership but does not enforce it. Returns zero or a negative
  * orb_fs_status. */
 int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group);
+/* As orb_std_chown, but does not follow a final symbolic link: the owner/group
+ * of the link itself are changed. Returns zero or a negative orb_fs_status
+ * (-ORB_FS_UNSUPPORTED on an older kernel). */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group);
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group);
 /* Change permission bits (masked to 0o7777). Returns zero or a negative
  * orb_fs_status. */
@@ -239,12 +244,20 @@ int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
 int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
 int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+int64_t orb_cap_get_bounding(uint64_t *bits);
+int64_t orb_cap_drop_bounding(int capability);
+int64_t orb_cap_get_ambient(uint64_t *bits);
+int64_t orb_cap_ambient_raise(int capability);
+int64_t orb_cap_ambient_lower(int capability);
+int64_t orb_cap_ambient_clear(void);
 
 /* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
  * answers return a raw name. Negative results use orb_fs_status. */
 int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
                              size_t capacity);
 int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity);
+/* IPv6 PTR lookup: address is 16 network-order bytes. */
+int64_t orb_dns_resolve_ptr6(const void *address, void *out, size_t capacity);
 
 /* Pipes: ids are kernel slots; POSIX descriptors encode the id plus a write
  * bit. Reads/writes may return -ORB_FS_BUSY when the peer side would block. */
@@ -256,14 +269,14 @@ int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity);
 int64_t orb_pipe_write(uint32_t id, const void *data, size_t length);
 int64_t orb_pipe_close(uint32_t id, int write_end);
 int64_t orb_pipe_status(uint32_t id);
-/* Reap a synchronously finished child; WNOHANG=1. Output is a POSIX wait
+/* Wait options: WNOHANG=1, WUNTRACED=2, WCONTINUED=8. Output is a POSIX wait
  * status. Returns the pid, 0 with WNOHANG, or a negative status. */
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status);
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status);
 /* Stage-2 enabler: clone the caller's user PML4 and app region into private
  * persistent frames, verify byte equality and release the frames. Returns 1
  * on success, 0 when paging is unavailable or verification failed. */
 int64_t orb_process_clone_selftest(void);
-/* Fork the calling process (cooperative scheduler): returns the child pid in
+/* Fork the calling process (copy-on-write): returns the child pid in
  * the parent and 0 in the child, or a negative orb_fs_status. */
 int64_t orb_process_fork(void);
 /* Replace the current process image (execve): path ptr/len + launch packet

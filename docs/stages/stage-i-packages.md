@@ -2104,3 +2104,430 @@ amespace std`n  поверх существующих C-заголовков SDK
   `cpp-hello exit=27`, `fork-probe exit=0`, `boots=1`.
 - 🔄 Остаётся: вытеснение по таймеру, COW-форк, `FD_CLOEXEC`, группы
   процессов/сигналы при выходе.
+
+## 2026-12-15 — этап 2d. Вытеснение процессов по таймеру BSP
+
+- ✅ В `orbita-arch-x86_64` обработчик LAPIC при входе из ring 3 сохраняет
+  GPR, аппаратный кадр, CR3 и FXSAVE64. После `scheduler::timer_tick`
+  общий эпилог восстанавливает выбранный процесс через `iretq`.
+  `ProcessTable::preempt` выбирает готовый слот по кругу и проверяет CR3.
+- ✅ `scheduler.rs` и `abi.rs` переносят `Startup` без аллокаций в IRQ.
+  Каждый процесс хранит регистрацию upcall и незавершённый возврат.
+  Ребёнок наследует снимок FPU при `fork`. Схема в `docs/process-scheduler.md`.
+- ✅ Два новых host-теста проверяют ротацию трёх процессов с сохранением
+  регистров и изоляцию ожидающего upcall. Workspace с doctest — 738 прошли,
+  13 проигнорированы, 0 ошибок. В host-сборке остались предупреждения
+  о неиспользуемом импорте и зависимостях. UEFI release без предупреждений.
+- ✅ QEMU TCG, штатный образ из 4 пакетов по текущему CI и mixed из 11.
+  В обоих случаях одна загрузка, нет паники, достигнут первый кадр GUI.
+  `tests/ports/c/fork-probe.c` получил `timer child=23 status=11 round=4`
+  через WNOHANG с проверкой XMM3. `fork-probe` и `exec-probe` вернули 0.
+  Проверки serial-лога из `scripts/qemu-fd-smoke.sh` прошли на Windows
+  с локальными DNS и echo, без запуска Linux-скрипта целиком.
+- 🔄 Ядро и вложенный `spawn_ex` не вытесняются. Квант задан в отсчётах
+  LAPIC. Следующий пункт — COW для страниц APP при `fork`.
+
+## 2026-12-15 — этап 2e. Fork с копированием при записи
+
+- ✅ `orbita-mm/src/paging/cow.rs` ведёт счётчики отображений физических
+  кадров. В `paging_setup.rs` область APP разбита на 2048 страниц по 4 КиБ.
+  `fork_current` выделяет только семь кадров таблиц. `reap` и `end_root`
+  освобождают динамические кадры после последней ссылки и восстанавливают
+  корневые отображения. Полная копия осталась в диагностической операции 141.
+- ✅ `orbita-arch-x86_64/src/lib.rs` и `scheduler::page_fault` обрабатывают
+  запись из ring 3 и ядра с CR0.WP, сохраняют регистры и FPU, выполняют
+  `invlpg` и повторяют инструкцию. После проверки ELF `execve` отображает
+  общую нулевую страницу. Перед созданием отображений проверяется запас
+  кадров для будущих копий. Схема в `docs/process-scheduler.md`.
+- ✅ Четыре новых host-теста COW охватывают вложенный fork, повторные записи,
+  фильтрацию ошибок, нехватку памяти, права, нулевой кадр и освобождение.
+  Дополнен тест доступной ёмкости аллокатора. Workspace с doctest — 742
+  прошли, 13 проигнорированы, 0 ошибок. Остались прежние предупреждения
+  host-сборки. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed (11 пакетов,
+  2 vCPU). Одна загрузка каждого гостя, без паники, ожидаемая проба #PF,
+  первый кадр GUI. На Windows прошла проверка serial-лога из
+  `scripts/qemu-fd-smoke.sh` с локальными DNS и echo. В `fork-probe.c`
+  три поколения, пять fork, 9 копий и 11 возвратов права записи без копии.
+  В `exec-probe` 67 копий и один возврат права записи. Обе программы
+  завершились с кодом 0 и `frames_restored=true`.
+- 🔄 Область действия — APP на BSP, без overcommit и межъядерного
+  сброса TLB. Далее группы процессов, сессии и обработка сирот.
+
+## 2026-12-15 — этап 2f. Группы, сессии, сироты и сигналы
+
+- ✅ `orbita-process/src/process_model/jobs.rs` хранит PGID, SID и маски
+  сигналов. `startup::allocate_pid` выдаёт PID для `fork` и `spawn_ex` из
+  единого счётчика. ABI 144–153 и C SDK реализуют `getppid`, `getpgid`,
+  `getpgrp`, `setpgid`, `setpgrp`, `getsid`, `setsid`, `kill` и `killpg`.
+  `waitpid` выбирает PID или группу и различает обычный выход и сигнал.
+- ✅ В `scheduler.rs` и `abi.rs` корень принимает живых сирот и статусы
+  завершившихся детей. После выхода корня остальные процессы продолжают
+  работу с PPID 0 под управлением ядра. Запуск возвращает исходный код
+  корня. Проверяются UID отправителя и получателя. Ядро применяет
+  `SIGKILL` без участия адресата, а перехваченные сигналы принимает SDK.
+- ✅ Уход ребёнка порождает `SIGCHLD`. `PipeEnds` учитывает копии концов
+  канала по PID. После последнего читателя C SDK генерирует `SIGPIPE`
+  с поддержкой обработчика, маски, игнорирования и завершения по умолчанию.
+  Условия и схема в `docs/process-scheduler.md`, справка в `docs/ports-c.md`
+  и `docs/scripting.md`.
+- ✅ Пять новых host-тестов в `jobs.rs`, дополнен `pipe-host.c`.
+  Workspace с doctest — 747 прошли, 13 проигнорированы, 0 ошибок.
+  Остались прежние host-предупреждения о неиспользуемом импорте и зависимостях.
+  Адаптеры C — 21/21. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed (11 пакетов,
+  2 vCPU), одна загрузка на образ, нет паники, достигнут первый кадр GUI.
+  На Windows с локальными DNS и echo прошли проверки serial-лога из
+  `scripts/qemu-fd-smoke.sh`, включая `groups sessions adoption kill SIGCHLD SIGPIPE ok`
+  и `orphan survived root exit`. Потомок завершился с 31, корень с 0,
+  `autorun3 fork-probe exit=0 ring3`, `frames_restored=true`.
+- 🔄 Область рассылки — активное семейство ring 3. Обработчики выполняются
+  в точках проверки SDK. Вложенный синхронный запуск не участвует
+  в рассылке. Далее `SIGSTOP`, `SIGCONT`, `WUNTRACED` и `WCONTINUED`.
+
+## 2026-12-15 — этап 2g. Остановка и продолжение процессов
+
+- ✅ В `process_model/jobs.rs` и `scheduler.rs` добавлены состояние
+  `Stopped`, самоостановка, групповые `SIGSTOP` и `SIGCONT`, сохранение
+  контекста и уведомления родителя. В ABI и C SDK реализованы
+  `WUNTRACED`, `WCONTINUED` и `SA_NOCLDSTOP`. Обновлены
+  `docs/process-scheduler.md`, `docs/ports-c.md` и `docs/scripting.md`.
+- ✅ Четыре новых host-теста в `jobs.rs`, расширен `wait-host.c`.
+  Workspace с doctest — 751 прошёл, 13 пропущены, 0 ошибок.
+  Сохранились host-предупреждения о неиспользуемом импорте и зависимостях.
+  Адаптеры C — 21/21. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed
+  (11 пакетов, 2 vCPU) дошли до первого кадра GUI за одну загрузку
+  без паники. На Windows прошла проверка serial-лога mixed из
+  `scripts/qemu-fd-smoke.sh`. В `fork-probe.c` проверены маски,
+  остановка при работе с каналом, продолжение, выход с 32 и отдельный
+  `SIGKILL` остановленного ребёнка. Маркер
+  `SIGSTOP SIGCONT WUNTRACED WCONTINUED ok`, итог `fork-probe exit=0 ring3`.
+- 🔄 Синхронный запуск ограничивает остановку всего семейства.
+  Далее — наследование дескрипторов и блокировок при `execve`, `FD_CLOEXEC`.
+
+## 2026-12-15 — native desktop views, bg/jobs, FD_CLOEXEC/FS_FD_FLAGS
+
+- ABI 154 `FS_FD_FLAGS` (CLOEXEC bit 19, shared pipe O_NONBLOCK bit 11) and
+  155–157 `VIEW_SHOW`/`VIEW_EVENT`/`VIEW_TEXT`.
+- `orbita-fs::ProcessFiles`: cloned descriptors share an `Arc<AtomicU64>`
+  cursor (dup + fork), per-descriptor `cloexec`, `flags()`, `exec()`; host
+  test `exec_retains_shared_offset_and_independent_descriptor_flags`.
+- `orbita-process::PipeEnds` per-owner CLOEXEC + shared nonblocking mode,
+  `PathLocks::release_matching`; `scheduler::exec_current` closes marked
+  descriptors/pipe ends and drops matching locks on exec.
+- SDK `orb_fd_flags`; `open`/`fcntl`/`pipe2` route `F_GETFD`/`F_SETFD`/
+  `F_GETFL`/`F_SETFL` and `O_CLOEXEC` through the kernel; `exec-probe` and
+  `wait-child` check kept/dropped/dup/pipe ends, shared cursor and released
+  locks — all pass in mixed QEMU.
+- Native desktop views: `start_background`/`poll_background`/`sync_window`
+  in `orbita-kernel/src/abi/background.rs`, scheduler `desktop_slice` +
+  `can_park`, desktop frame pacer/pointer loop, `AppKind::Native` and
+  `orbita-ui::apps::native::NativeView` retained scene (whitelisted OV01
+  layout/CSS, PNG resources ≤ 8/512px), `orbita_sdk::view::View`, shell
+  `bg`/`jobs`, `orbita-build new-ui`, `--ui-smoke`, `sdk/ui-template`.
+- Image preview fix: `bitmap_card` now accepts cards in the middle band of
+  rounded clips (`card_inside_rounded_clip`) and `NativeView` passes the
+  theme surface fallback so a transparent CSS background still emits the
+  preview instance.
+- ✅ Host: `cargo test --workspace --exclude orbita-kernel` 0 failed;
+  orbita-ui 183 ok (1 ignored), adapters 21/21, cxx 0; kernel default and
+  `--features desktop-job-smoke` build with 0 warnings.
+- ✅ Гость QEMU TCG: mixed image `autorun3 exec-probe exit=0 ring3` with
+  `exec-probe: FD_CLOEXEC shared offset pipe locks ok`; `fork-probe` all
+  markers (COW, groups/SIGCHLD/SIGPIPE, SIGSTOP/SIGCONT, orphan) exit=0;
+  desktop smoke: `view smoke ["orbit-note started pid=8"]`,
+  `desktop: native window opened`, QMP click → `desktop: label updated`,
+  screenshot 0 m → 100 m with alpine PNG (`docs/media/qemu-native-view.jpg`).
+- 🔄 Ограничения: одна фоновая задача, подмножество HTML/CSS, PNG-превью
+  только в software-рендерере, SDK-таблица дескрипторов после `execve`
+  пересоздаётся (сохраняются только явно переданные ABI-токены).
+
+## 2026-12-16 — resolver: EDNS0/TCP, search/ndots, IPv6 PTR, RFC 6724, cache и Rust std lookup_host
+
+- `orbita-net::resolver`: `ResolverConfig { servers, search, ndots }`,
+  `parse_config` для `nameserver`/`search`/`domain`/`options ndots:N`,
+  `search_candidates` с порядком по `ndots`, дедупликацией и trailing dot;
+  host-тесты.
+- `orbita-net::dns`: EDNS0 OPT (UDP payload 1232) в запросах,
+  `QueryOutcome { Records{used,ttl}, NoData, NxDomain, Truncated, Failed }`,
+  `parse_outcome` (флаг TC для TCP fallback, TTL ответа), IPv6-имя
+  `reverse_name_v6` (`.ip6.arpa`), `sort_encoded_addresses` — упрощённый
+  RFC 6724 (область действия, общий префикс с источником, стабильные tie);
+  host-тесты.
+- Ядро (`orbita-kernel/src/abi.rs`): `resolver_config`, кэш положительных
+  ответов (16 записей, TTL 1–300 с по `abi_time_ms`), `dns_query_records`
+  с разбором исходов и повтором по TCP при TC (`dns_tcp_query`),
+  `resolve_host_records` (FUSE A/AAAA, search/ndots, сортировка адресов).
+  ABI 158 `SOCKET_RESOLVE_PTR6` и IPv6-ветка `SOCKET_RESOLVE_PTR6`.
+- SDK: `orb_dns_resolve_ptr6` (`orbita.h`, `runtime.c`), `getnameinfo`
+  AF_INET6 делает PTR через 158 с `NI_NAMEREQD`/`NI_NUMERICHOST`;
+  `netdb-host.c` проверяет IPv6 PTR успех/числовой/NAMEREQD.
+- Fixture `scripts/orbita-test-dns.py` теперь UDP+TCP, отвечает на
+  `orbita.lab.test` (search), `absolute` (fallback после NXDOMAIN),
+  `order.test`/`ndots.test` (порядок ndots), `cache.test` (с
+  `cache-reset.test` для альтернирующего ответа), `tcp.test` (TC по UDP,
+  полный ответ по TCP), PTR для IPv4 и IPv6.
+- Гостевой C-пробник `posix-fs-probe.h`: `search`/`options ndots:1`,
+  AAAA для `orbita.test`, поиск `orbita` → 10.0.2.7/2001:db8::7,
+  fallback `absolute` → 10.0.2.8, `order.test` → .20, `cache.test` дважды
+  → .30, `ndots.test` при `ndots:2` → .23, IPv6 PTR `2001:db8::2` →
+  `orbita.test` (коды 198–206).
+- Rust std (`sdk/rust-std/platform.patch`): `lookup_host` декодирует
+  ответ `orb_dns_resolve_host` и возвращает IPv4+IPv6 `SocketAddr`;
+  `net_probe.rs` проверяет AAAA, `search`, fallback и TCP fallback;
+  `scripts/check-upstream-std.py` знает новый маркер.
+- ✅ Host: `cargo test -p orbita-net` — 110 ok; workspace tests 0 failed;
+  adapters 21/21; kernel build 0 warnings.
+- ✅ Гость QEMU TCG: mixed image — `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `exec-probe`/`fork-probe` exit=0, `boots=1`; std image —
+  `upstream std: lookup_host AAAA, search/ndots and TCP fallback passed`,
+  `autorun3 std-demo exit=0 ring3`, `check-upstream-std.py` — passed.
+- 🔄 Ограничения: нет DNSSEC/EDNS-опций (кроме OPT), отрицательного кэша,
+  IPv6 nameserver, `rotate`/`timeout`/`attempts`; RFC 6724 — подмножество
+  (scope + longest prefix, без label/rule 5/deprecated); кэш 16 записей;
+  `search` ≤ 6 доменов, `ndots` 0..15.
+
+## 2026-12-16 — long-double variants acoshl/asinhl/atanhl/expm1l/log1pl/cbrtl/hypotl/fminl/fmaxl и <cmath>
+
+- `sdk/c/math_long_double.c`: добавлены `acoshl`, `asinhl`, `atanhl`,
+  `expm1l`, `log1pl`, `cbrtl`, `hypotl`, `fminl`, `fmaxl` на x87
+  long double (`expm1l`/`log1pl` — ряды для малых аргументов,
+  `cbrtl` — начальное приближение `expl(logl/3)` + Ньютон,
+  `hypotl` — `frexpl`/`ldexpl` масштабирование без переполнения,
+  `fminl`/`fmaxl` — семантика NaN и знака нуля как у double-версий).
+- `sdk/c/include/math.h`: прототипы новых xl-функций.
+- `sdk/cxx/include/cmath`: long-double перегрузки `acosh`/`asinh`/`atanh`/
+  `expm1`/`log1p`/`cbrt`/`hypot`/`fmin`/`fmax` вызывают xl-функции вместо
+  приведения к double.
+- Тесты: `tests/ports/math-long-double-host.c` расширен до 30 функций и
+  5 025 входов (граница 8 ulp; на Linux gcc:13 фактически 3 ulp);
+  `tests/ports/cxx-cmath-host.cc` и гостевая `tests/ports/cxx-stl-probe.h`
+  проверяют значения, домены и (при `LDBL_MANT_DIG > DBL_MANT_DIG`)
+  точность `1+1e-18L`, недостижимую в double.
+- ✅ Host: `check-c-sdk-math-long-double.sh` (Docker gcc:13, Linux) —
+  `30 functions, worst 3 ulp over 5025 inputs`; `check-cxx-stl.sh`
+  (Windows clang и Docker gcc:13) — 0; workspace tests 0 failed.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `boots=1`.
+- 🔄 Остаётся: `std::abs` для unsigned в `<cmath>`; остальные пункты
+  цели (CSPRNG/Rust std, C++ STL исключения/RTTI/wstring, сигналы/IRQ,
+  capabilities, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — bounding/ambient capabilities, prctl и capget/capset
+
+- `orbita-process::startup::Startup`: поля `bounding_capabilities`
+  (по умолчанию `u64::MAX`) и `ambient_capabilities`; методы
+  `apply_exec_capabilities` (privileged-файл = setuid/setgid или
+  непустые file caps; формула
+  `ambient' = privileged ? 0 : ambient`,
+  `P' = (I & F.inh) | (F.perm & B) | A'`,
+  `E' = F.eff ? P' : A'`), `replace_capability_sets`,
+  `drop_bounding_capability` (uid 0 или `CAP_SETPCAP`; бит навсегда
+  удаляется из bounding и ambient), `ambient_raise`/`ambient_lower`/
+  `ambient_clear` и автоочистка ambient при удалении бита из P/I;
+  host-тесты на маскирование bounding, сохранение/очистку ambient и
+  инварианты.
+- ABI 159–164: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+  `CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+  `CAP_AMBIENT_CLEAR`; `CAP_SET_PROC_SETS`/`CAP_SET_PROC` используют
+  обновлённые инварианты; exec/autorun в `abi.rs`/`main.rs` применяют
+  bounding, ambient и признак privileged-файла.
+- SDK: `orb_cap_get_bounding`/`drop_bounding`/`get_ambient`/
+  `ambient_raise/lower/clear`; `sys/capability.h`/`cap.c` —
+  `cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`,
+  `cap_set_ambient`, `cap_reset_ambient`, `capget`/`capset`
+  (`_LINUX_CAPABILITY_VERSION_3`, 2×32-битных слова, pid self/0,
+  `EINVAL`/`ESRCH`); новый `sys/prctl.h`/`prctl.c` —
+  `PR_CAPBSET_READ`, `PR_CAPBSET_DROP`, `PR_CAP_AMBIENT`
+  (`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`), `EPERM`/`EINVAL`.
+- Тесты: host `scripts/check-c-sdk-cap.sh` (Docker gcc:13) проверяет
+  mock ABI, prctl, capget/capset, ошибки и границы; гостевая
+  `posix-fs-probe.h` (коды 207–218) — реальные bounding/ambient,
+  prctl, capget/capset в ring0 и ring3, включая сброс ambient при
+  drop bounding и `EPERM` на подъём ambient.
+- ✅ Host: `cargo test -p orbita-process` — 46 ok; workspace tests
+  0 failed; `check-c-sdk-cap.sh` (Docker gcc:13) — 0; kernel build —
+  0 ошибок/warnings.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 cap-exec exit=0 ring3`, `exec-probe`/`fork-probe` exit=0,
+  `boots=1`.
+- 🔄 Остаётся: асинхронные сигналы/прерывание I/O, `AT_SYMLINK_NOFOLLOW`
+  для chown, остальные пункты цели (Rust std CSPRNG/нативная сборка,
+  C++ STL исключения/RTTI/wstring, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — асинхронная доставка сигналов по таймеру/IRQ и прерывание блокирующего I/O
+
+- ABI 165–167: `PROCESS_SIGNAL_ENTRY` (asm-трамплин + отдельный стек
+  сигналов в APP-регионе), `PROCESS_SIGNAL_RETURN` (восстановление
+  прерванного `ResumeFrame` с FPU), `PROCESS_ALARM` (абсолютный срок
+  alarm в мс). Добавлен `AbiStatus::Interrupted` (13) и
+  `ORB_FS_INTERRUPTED = 13` в SDK.
+- `orbita-kernel/src/scheduler.rs`: `ProcessState` хранит
+  `signal_entry`/`signal_stack_top`/`async_frame`/`alarm_deadline_ms`;
+  `timer_tick` сканирует alarm всех процессов, будит/завершает
+  адресатов SIGALRM, а при доставляемом сигнале у текущего ring-3
+  процесса сохраняет кадр и переводит управление на трамплин
+  (`request_switch` → `iretq`). Периодический тик ставится на
+  `begin_root`; `fork` наследует trampoline/stack, но не alarm; `exec`
+  сбрасывает поля. Старый early-exit `set_tick(None)` из `terminate`
+  убран.
+- `abi.rs`: `PIPE_READ`/`PIPE_WRITE` при `Busy` и `PROCESS_WAIT` при
+  живом ребёнке возвращают `Interrupted`, если у процесса есть
+  доставляемый сигнал; `signal_pending_deliverable` и новые обработчики
+  165–167 подключены к `scheduler`.
+- SDK: `signal.c` — статический стек сигналов, asm-трамплин
+  `orb_signal_async_trampoline` → `orb_signal_async_dispatch` (poll +
+  `PROCESS_SIGNAL_RETURN`), учёт `interrupt_state` (EINTR/SA_RESTART),
+  `alarm()` дублирует срок в ядро, локальный fallback остаётся для
+  ring0/старых ядер; `pipe.c` и `wait.c` обрабатывают
+  `-ORB_FS_INTERRUPTED`/`Busy` с `poll` и `EINTR`/`SA_RESTART`.
+- Host-тесты: `tests/ports/signal-host.c` проверяет interrupt-state для
+  обработчиков с/без `SA_RESTART`; `pipe-host.c` — EINTR и перезапуск
+  чтения/записи; `wait-host.c` — EINTR и перезапуск `waitpid`;
+  `check-c-adapters.py` 21/21 и `check-c-sdk-setjmp.sh` (Docker gcc:13) — 0.
+- Гостевой `fork-probe.c` (mixed QEMU TCG): SIGALRM прерывает пустое
+  чтение канала с `EINTR`; с `SA_RESTART` чтение переживает SIGALRM и
+  читает байт от ребёнка; `waitpid` прерывается с `EINTR`; `kill` из
+  другого процесса прерывает блокирующее чтение; обработчик SIGALRM
+  срабатывает в чистом CPU-цикле ring 3. Маркер:
+  `fork-probe: async SIGALRM EINTR/SA_RESTART waitpid kill cpu-loop ok`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`; прежние `c-hello
+  exit=23`, `cpp-hello exit=27`, `exec-probe exit=0`.
+- 🔄 Ограничения: один асинхронный кадр на процесс (вложенная доставка
+  откладывается), `EINTR`/перезапуск только для блокирующих каналов и
+  `waitpid` (сокеты/`poll/select` кооперативны), нет per-thread
+  сигнальных очередей и отправителя в `siginfo_t`; вложенный `spawn`
+  приостанавливает таймерную доставку.
+
+## 2026-12-16 — IPv6 extension headers/fragments, DHCPv6, EDNS0/DNSSEC-структура, отрицательный кэш и IPv6 DNS
+
+- `crates/orbita-net/src/stack/v6.rs`: разбор цепочки extension headers
+  (`classify_payload`: Hop-by-Hop, Routing, Fragment, AH, Destination
+  Options, NEXT_NO_NEXT; лимит 8 заголовков), отклонение дублирующего
+  Hop-by-Hop и усечённых заголовков, проверка TLV-опций, отбрасывание
+  пакетов с hop limit 0 и NDP с hop limit != 255; сборка фрагментов
+  (`FragmentBuffer`, до 8 слотов, payload до 16384 байт, атомарные
+  фрагменты сразу, любое перекрытие фрагментов и неверный total
+  отклоняются по RFC 5722/8200); RA option 25
+  (RDNSS) наполняет `ipv6_dns` (`add_ipv6_dns`, максимум 3 адреса);
+  DHCPv6 Solicit/Advertise/Request/Reply поверх link-local multicast
+  `ff02::1:2`, `dhcp6_start`/`dhcp6_input`/`dhcp6_transmit`/`dhcp6_tick`,
+  настройка `ipv6_global` `/128` и `ipv6_dns`, `dns6_send_type_edns`.
+- `crates/orbita-net/src/dhcpv6.rs`: новый клиент `Dhcp6Client`
+  (DUID-LLT, Solicit с IA_NA/ORO/Rapid Commit, Information-Request,
+  Request/Renew/Rebind, разбор IA_NA/IAADDR, status codes, DNS servers
+  option 23, строгая проверка ClientID/ServerID/IAID и статусов).
+  Добавлены `retransmit`, `dhcp6_tick` (retransmit Solicit/Request с
+  backoff 1→2→4→8 с), перезапуск после NoAddrsAvail. Ограничения: нет
+  IA_PD/prefix delegation, Relay/Reconfigure, Confirm/Release/Decline и
+  отдельных таймеров T1/T2/SOL_MAX_RT; один IA_NA.
+- `crates/orbita-net/src/dns.rs`: `build_query_type_edns` (DO и raw
+  EDNS options), `parse_outcome_details` (OPT: udp size, extended RCODE,
+  version, DO, options; authority SOA negative TTL; структурная
+  проверка RRSIG и счётчик RRSIG/DNSKEY/DS/NSEC/NSEC3; битые OPT/SOA/
+  RRSIG отклоняются; `edns.version != 0` и ненулевой extended RCODE дают
+  `Failed`). Криптографической валидации DNSSEC нет.
+- `crates/orbita-net/src/resolver.rs`: `NameServer::V4/V6`, IPv6
+  `nameserver ::1` и `[addr]:port`, IPv4-формат сохранён;
+  `parse_resolv_conf` остаётся IPv4-only helper.
+- `crates/orbita-net/src/stack.rs`, `lib.rs`: `NetworkInterface::ipv6_dns`,
+  `NetworkStack::dhcp6`/`dhcp6_bound`, публичный модуль `dhcpv6`.
+- `crates/orbita-kernel/src/abi.rs`: положительный и отрицательный кэш
+  (16 записей, NxDomain/NoData с SOA TTL, clamp 1..300), запросы с DO и
+  COOKIE (EDNS option 10, 8 байт), IPv6 nameserver через UDP6, TCP
+  fallback для IPv4 и IPv6, порядок серверов resolv.conf → DHCPv6/RDNSS
+  IPv6 DNS → IPv4 gateway; `resolve_host_records` и ABI-резолв используют
+  общий путь.
+- `crates/orbita-kernel/src/main.rs`, `gui.rs`: автозапуск DHCPv6 рядом с
+  DHCPv4, `tcp_tick` с `dhcp6_tick` в основном цикле и логи
+  `dhcp6 solicit sent`/`dhcp6 bound ok`.
+- `tests/ports/posix-fs-probe.h`, `scripts/orbita-test-dns.py`: гостевой
+  пробник проверяет `dnssec-edns.test` (стенд требует DO+COOKIE и
+  отвечает A+RRSIG+OPT NSID), отрицательный кэш `negcache.test`/
+  `negdata.test` (SOA-backed NXDOMAIN/NODATA один раз, затем
+  положительный ответ), `neg-cache-reset.test`; коды возврата 219–222.
+- Host-тесты (`cargo test -p orbita-net` — 128 ok): в `dns.rs` —
+  `query_with_dnssec_do_and_edns_options`,
+  `response_parses_edns_options_dnssec_and_negative_ttl`,
+  `extended_rcode_edns_version_and_malformed_options_are_handled`,
+  `negative_ttl_edge_cases_and_small_buffer_are_not_nodata`; в `resolver.rs` —
+  `empty_and_ipv6_config_parsing`,
+  `parse_config_mixed_dedupe_limits_and_ndots_edges`; в `stack/v6.rs` —
+  `extension_header_chain_delivers_udp`,
+  `fragmented_udp6_is_reassembled_in_either_order`,
+  `malformed_or_excessive_extension_headers_are_rejected`,
+  `dhcpv6_exchange_configures_address_and_dns_over_ethernet`,
+  `router_advertisement_rdnss_populates_ipv6_dns`,
+  `dns6_query_roundtrip_uses_edns_and_parses_response`; в `dhcpv6.rs` —
+  `duid_and_solicit_layout`,
+  `solicit_advertise_request_reply_binds_address_and_dns`,
+  `rapid_commit_and_information_request_and_renew_work`,
+  `rebind_accepts_new_server_and_state_guards_hold`,
+  `rejects_mismatched_ids_wrong_iaid_invalid_addresses_and_malformed_options`,
+  `renew_rejects_wrong_server_and_missing_or_failed_lease`,
+  `information_request_clears_previous_lease`.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok; `python scripts/check-c-adapters.py` — 0; `python -m unittest
+  scripts/test_orbita_fd_peer.py` — 3 ok; `cargo build --release -p
+  orbita-kernel --target x86_64-unknown-uefi` — 0 ошибок/warnings.
+- Гостевой QEMU TCG (mixed image, `mixed-dns2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1`; новый пробник EDNS/DO+RRSIG/negative cache не сломал коды
+  возврата.
+- 🔄 Остаётся: криптографическая проверка DNSSEC/DoH, полный DHCPv6
+  (IA_PD, Relay, Reconfigure, Confirm/Release/Decline, таймеры T1/T2/
+  SOL_MAX_RT), router preference, полный RFC 6724, `rotate`/`timeout`/
+  `attempts`; IPv6 nameserver в гостевом QEMU-стенде не проверялся
+  (host-тест UDP6 есть); расширения IPv6 и DHCPv6 ограничены лимитами
+  стека. Полная POSIX/Rust std/C++ STL не заявляется.
+
+## 2026-12-16 — lchown/fchownat(AT_SYMLINK_NOFOLLOW) и C++ std::abs для unsigned 🔄
+
+- ABI 168: `FS_LCHOWN` (path ptr/len, uid, gid) меняет владельца пути, не
+  следуя по конечной символической ссылке. `orbita-fs::MemoryVolume::
+  set_owner_path_nofollow`/`resolve_path_nofollow`: промежуточные ссылки
+  разрешаются, конечная — нет; завершающий `/` требует каталог (`ENOTDIR`);
+  висячая ссылка обрабатывается по своему inode; `u32::MAX` оставляет поле
+  без изменений; root-only, как `chown`.
+- C SDK: `orb_std_lchown` вызывает op 168 (старое ядро →
+  `-ORB_FS_UNSUPPORTED`/`ENOTSUP`); публичные `chown` и `lchown` в
+  `<unistd.h>`; `fchownat(..., AT_SYMLINK_NOFOLLOW)` идёт через
+  `orb_std_lchown`, `AT_EMPTY_PATH` с пустым путём по-прежнему через
+  `fchown`, неизвестные флаги дают `EINVAL`.
+- C++: `<cstdlib>`/`<cmath>` получили перегрузки `std::abs` для
+  `unsigned int`/`unsigned long`/`unsigned long long` (возвращают
+  аргумент); `long`/`long long` перенесены в `<cstdlib>`; `<cmath>` и
+  `<cstdlib>` совместимы при совместном включении.
+- Host-тесты: `orbita-fs` `memory.rs` (владелец самой ссылки, неизменность
+  цели, промежуточная ссылка, завершающий слэш, висячая ссылка);
+  `tests/ports/cwd-host.c` и `scripts/check-c-sdk-cwd.sh` (lchown,
+  fchownat/AT_SYMLINK_NOFOLLOW, неизвестные флаги, старый ABI);
+  `tests/ports/cxx-cmath-host.cc`, `tests/ports/cxx-c-headers-host.cc`,
+  `tests/ports/cxx-stl-probe.h` (типы и значения `std::abs` для unsigned,
+  совместное включение `<cmath>`/`<cstdlib>`).
+- Гостевая проверка: `tests/ports/posix-fs-probe.h` вызывает
+  `fchownat(AT_SYMLINK_NOFOLLOW)` и `lchown` на ссылке, проверяет
+  неизменность цели через `stat`, затем `chown` меняет цель, а также
+  `EINVAL` для неизвестных флагов/`NULL` и `ENOENT` для висячей/удалённой
+  ссылки.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok (включая новые тесты `orbita-fs`); `python scripts/check-c-adapters.py` — 0;
+  Docker `gcc:13`: `check-c-sdk-cwd.sh`, `check-c-sdk-unistd.sh`,
+  `check-cxx-stl.sh` — 0; `cargo build --release -p orbita-kernel --target
+  x86_64-unknown-uefi` — 0 ошибок/warnings; mixed QEMU TCG
+  (`target/mixed-slice2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1` (новый гостевой блок nofollow-владения возвращает 223 при
+  ошибке; коды 23/27 подтверждают его прохождение).
+- 🔄 Ограничения: у `stat` в SDK нет `lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)`
+  (и `faccessat` с этим флагом даёт `ENOTSUP`), поэтому гостевая проба
+  видит только неизменность цели символьной ссылки; владелец самого
+  inode самой ссылки проверяется host-тестами VFS. `AT_SYMLINK_NOFOLLOW` для
+  chown больше не является заглушкой `ENOTSUP`, но полный POSIX и
+  остальные `*at`-флаги не заявлены.

@@ -14,7 +14,7 @@ cases = [
     ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat chmod "
      "remove rename access symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat "
      "renameat fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat "
-     "_exit sleep getpid isatty read write close lseek"),
+     "chown lchown _exit sleep getpid isatty read write close lseek"),
     ("unistd", ["unistd"], "read write close lseek access getpid isatty _exit sleep "
      "ftruncate fsync fdatasync fstat fchmod fchown"),
     ("stdio-read", ["stdio_read"], "stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc "
@@ -39,7 +39,7 @@ cases = [
      "orb_std_list orb_std_stat strnlen"),
     ("langinfo", ["langinfo", "string"], "strnlen"),
     ("netdb", ["netdb", "inet", "string", "errno"],
-     "orb_socket_resolve orb_dns_resolve_host orb_dns_resolve_ptr "
+     "orb_socket_resolve orb_dns_resolve_host orb_dns_resolve_ptr orb_dns_resolve_ptr6 "
      "orb_fs_read_into strnlen"),
     ("signal", ["signal", "errno"], "getpid abort signal raise thrd_sleep"),
     ("pipe", ["pipe", "errno"], "thrd_sleep"),

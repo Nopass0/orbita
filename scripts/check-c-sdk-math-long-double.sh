@@ -11,7 +11,8 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
 fi
 rename=()
 for name in fabsl floorl ceill truncl roundl sqrtl fmodl expl exp2l logl log2l \
-  log10l powl sinl cosl tanl atanl atan2l asinl acosl sinhl coshl tanhl; do
+  log10l powl sinl cosl tanl atanl atan2l asinl acosl sinhl coshl tanhl \
+  acoshl asinhl atanhl expm1l log1pl cbrtl hypotl fminl fmaxl; do
   rename+=("-D$name=orb_test_$name")
 done
 "$cc" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
