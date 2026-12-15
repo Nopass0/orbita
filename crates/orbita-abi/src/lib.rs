@@ -584,6 +584,10 @@ pub mod nr {
     pub const VIEW_EVENT: u64 = 156;
     /// Update one label (id pointer, length, text pointer, length).
     pub const VIEW_TEXT: u64 = 157;
+    /// Reverse-resolve an IPv6 address: `a1`/`a2` point to 16 bytes (a2 = 16),
+    /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
+    /// a negative status.
+    pub const SOCKET_RESOLVE_PTR6: u64 = 158;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

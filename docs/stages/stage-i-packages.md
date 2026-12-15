@@ -2242,3 +2242,49 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Ограничения: одна фоновая задача, подмножество HTML/CSS, PNG-превью
   только в software-рендерере, SDK-таблица дескрипторов после `execve`
   пересоздаётся (сохраняются только явно переданные ABI-токены).
+
+## 2026-12-16 — resolver: EDNS0/TCP, search/ndots, IPv6 PTR, RFC 6724, cache и Rust std lookup_host
+
+- `orbita-net::resolver`: `ResolverConfig { servers, search, ndots }`,
+  `parse_config` для `nameserver`/`search`/`domain`/`options ndots:N`,
+  `search_candidates` с порядком по `ndots`, дедупликацией и trailing dot;
+  host-тесты.
+- `orbita-net::dns`: EDNS0 OPT (UDP payload 1232) в запросах,
+  `QueryOutcome { Records{used,ttl}, NoData, NxDomain, Truncated, Failed }`,
+  `parse_outcome` (флаг TC для TCP fallback, TTL ответа), IPv6-имя
+  `reverse_name_v6` (`.ip6.arpa`), `sort_encoded_addresses` — упрощённый
+  RFC 6724 (область действия, общий префикс с источником, стабильные tie);
+  host-тесты.
+- Ядро (`orbita-kernel/src/abi.rs`): `resolver_config`, кэш положительных
+  ответов (16 записей, TTL 1–300 с по `abi_time_ms`), `dns_query_records`
+  с разбором исходов и повтором по TCP при TC (`dns_tcp_query`),
+  `resolve_host_records` (FUSE A/AAAA, search/ndots, сортировка адресов).
+  ABI 158 `SOCKET_RESOLVE_PTR6` и IPv6-ветка `SOCKET_RESOLVE_PTR6`.
+- SDK: `orb_dns_resolve_ptr6` (`orbita.h`, `runtime.c`), `getnameinfo`
+  AF_INET6 делает PTR через 158 с `NI_NAMEREQD`/`NI_NUMERICHOST`;
+  `netdb-host.c` проверяет IPv6 PTR успех/числовой/NAMEREQD.
+- Fixture `scripts/orbita-test-dns.py` теперь UDP+TCP, отвечает на
+  `orbita.lab.test` (search), `absolute` (fallback после NXDOMAIN),
+  `order.test`/`ndots.test` (порядок ndots), `cache.test` (с
+  `cache-reset.test` для альтернирующего ответа), `tcp.test` (TC по UDP,
+  полный ответ по TCP), PTR для IPv4 и IPv6.
+- Гостевой C-пробник `posix-fs-probe.h`: `search`/`options ndots:1`,
+  AAAA для `orbita.test`, поиск `orbita` → 10.0.2.7/2001:db8::7,
+  fallback `absolute` → 10.0.2.8, `order.test` → .20, `cache.test` дважды
+  → .30, `ndots.test` при `ndots:2` → .23, IPv6 PTR `2001:db8::2` →
+  `orbita.test` (коды 198–206).
+- Rust std (`sdk/rust-std/platform.patch`): `lookup_host` декодирует
+  ответ `orb_dns_resolve_host` и возвращает IPv4+IPv6 `SocketAddr`;
+  `net_probe.rs` проверяет AAAA, `search`, fallback и TCP fallback;
+  `scripts/check-upstream-std.py` знает новый маркер.
+- ✅ Host: `cargo test -p orbita-net` — 110 ok; workspace tests 0 failed;
+  adapters 21/21; kernel build 0 warnings.
+- ✅ Гость QEMU TCG: mixed image — `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `exec-probe`/`fork-probe` exit=0, `boots=1`; std image —
+  `upstream std: lookup_host AAAA, search/ndots and TCP fallback passed`,
+  `autorun3 std-demo exit=0 ring3`, `check-upstream-std.py` — passed.
+- 🔄 Ограничения: нет DNSSEC/EDNS-опций (кроме OPT), отрицательного кэша,
+  IPv6 nameserver, `rotate`/`timeout`/`attempts`; RFC 6724 — подмножество
+  (scope + longest prefix, без label/rule 5/deprecated); кэш 16 записей;
+  `search` ≤ 6 доменов, `ndots` 0..15.

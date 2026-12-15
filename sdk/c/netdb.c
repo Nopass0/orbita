@@ -1,9 +1,10 @@
 /* POSIX getaddrinfo/getnameinfo for the Orbita SDK.
  *
- * Host names come from DNS A/AAAA records (kernel resolver), reverse names
- * from PTR records and service names from /etc/services. Numeric IPv4/IPv6,
- * numeric services and the fixed flag set stay supported; there is no
- * DNSSEC, EDNS, TCP fallback or caching. */
+ * Host names come from DNS A/AAAA records (kernel resolver with EDNS0, TCP
+ * fallback, search/ndots, RFC 6724 ordering and a positive cache), reverse
+ * names from IPv4/IPv6 PTR records and service names from /etc/services.
+ * Numeric IPv4/IPv6, numeric services and the fixed flag set stay supported;
+ * there is no DNSSEC or negative caching here. */
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -460,6 +461,16 @@ static int reverse_host(uint32_t address, char *host, socklen_t host_length) {
     return 1;
 }
 
+static int reverse_host6(const struct in6_addr *address, char *host,
+                         socklen_t host_length) {
+    char buffer[256];
+    const int64_t length = orb_dns_resolve_ptr6(address->s6_addr, buffer, sizeof buffer);
+    if (length <= 0 || length >= (int64_t)host_length) return 0;
+    memcpy(host, buffer, (size_t)length);
+    host[length] = '\0';
+    return 1;
+}
+
 int getnameinfo(const struct sockaddr *address, socklen_t address_length,
                 char *host, socklen_t host_length,
                 char *service, socklen_t service_length, int flags) {
@@ -490,11 +501,14 @@ int getnameinfo(const struct sockaddr *address, socklen_t address_length,
             return EAI_FAIL;
         const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)address;
         if (host != NULL && host_length != 0) {
-            if ((flags & NI_NUMERICHOST) == 0) {
+            int named = 0;
+            if ((flags & NI_NUMERICHOST) == 0)
+                named = reverse_host6(&in6->sin6_addr, host, host_length);
+            if (!named) {
                 if ((flags & NI_NAMEREQD) != 0) return EAI_NONAME;
+                if (inet_ntop(AF_INET6, &in6->sin6_addr, host, host_length) == NULL)
+                    return EAI_OVERFLOW;
             }
-            if (inet_ntop(AF_INET6, &in6->sin6_addr, host, host_length) == NULL)
-                return EAI_OVERFLOW;
         }
         port = ntohs(in6->sin6_port);
     } else {

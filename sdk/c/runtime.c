@@ -963,6 +963,12 @@ int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity) {
     return (int64_t)orb_call(134, address, 0, (uintptr_t)out, capacity);
 }
 
+int64_t orb_dns_resolve_ptr6(const void *address, void *out, size_t capacity) {
+    if (address == NULL || out == NULL || capacity == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(158, (uintptr_t)address, 16, (uintptr_t)out, capacity);
+}
+
 int64_t orb_pipe_create(void) {
     return (int64_t)orb_call(135, 0, 0, 0, 0);
 }

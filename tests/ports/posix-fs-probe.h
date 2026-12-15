@@ -1310,7 +1310,10 @@ static int posix_fs_probe(void) {
     {
         struct addrinfo hints;
         struct addrinfo *list = NULL;
-        static const char resolver_line[] = "nameserver 10.0.2.2:5399\n";
+        static const char resolver_line[] =
+            "nameserver 10.0.2.2:5399\n"
+            "search lab.test\n"
+            "options ndots:1\n";
         mkdir("/etc", 0755);
         if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
                          resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
@@ -1333,8 +1336,105 @@ static int posix_fs_probe(void) {
             || strcmp(numeric, "10.0.2.2") != 0) return 178;
         freeaddrinfo(list);
         list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", "80", &hints, &list) != 0 || list == NULL)
+            return 198;
+        {
+            const struct sockaddr_in6 *answer6 =
+                (const struct sockaddr_in6 *)list->ai_addr;
+            if (answer6->sin6_family != AF_INET6 || ntohs(answer6->sin6_port) != 80
+                || answer6->sin6_addr.s6_addr[0] != 0x20
+                || answer6->sin6_addr.s6_addr[15] != 2) return 198;
+        }
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita", "80", &hints, &list) != 0 || list == NULL)
+            return 199;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.7") != 0) return 199;
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita", "80", &hints, &list) != 0 || list == NULL)
+            return 199;
+        {
+            const struct sockaddr_in6 *search6 =
+                (const struct sockaddr_in6 *)list->ai_addr;
+            if (search6->sin6_addr.s6_addr[0] != 0x20
+                || search6->sin6_addr.s6_addr[15] != 7) return 199;
+        }
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("absolute", "80", &hints, &list) != 0 || list == NULL)
+            return 200;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.8") != 0) return 200;
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("order.test", "80", &hints, &list) != 0 || list == NULL)
+            return 201;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.20") != 0) return 201;
+        freeaddrinfo(list);
+        list = NULL;
+        /* Reset the fixture's alternating answer (it always returns NXDOMAIN). */
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("cache-reset.test", "80", &hints, &list) != EAI_NONAME)
+            return 202;
+        for (int round = 0; round < 2; ++round) {
+            memset(&hints, 0, sizeof hints);
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo("cache.test", "80", &hints, &list) != 0 || list == NULL)
+                return 202;
+            address = (const struct sockaddr_in *)list->ai_addr;
+            if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+                || strcmp(numeric, "10.0.2.30") != 0) return 202;
+            freeaddrinfo(list);
+            list = NULL;
+        }
         if (getaddrinfo("::1", "53", NULL, &list) != 0 || list == NULL
             || list->ai_family != AF_INET6) return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        static const char ndots_line[] =
+            "nameserver 10.0.2.2:5399\n"
+            "search lab.test\n"
+            "options ndots:2\n";
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         ndots_line, sizeof ndots_line - 1) != ORB_FS_OK)
+            return 203;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("ndots.test", "80", &hints, &list) != 0 || list == NULL)
+            return 203;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.23") != 0) return 203;
+        freeaddrinfo(list);
+        list = NULL;
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
+            return 204;
         freeaddrinfo(list);
         struct sockaddr_in reverse;
         memset(&reverse, 0, sizeof reverse);
@@ -1394,6 +1494,22 @@ static int posix_fs_probe(void) {
             return 189;
         if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
             return 190;
+        struct sockaddr_in6 reverse6;
+        memset(&reverse6, 0, sizeof reverse6);
+        reverse6.sin6_family = AF_INET6;
+        reverse6.sin6_port = htons(47321);
+        if (inet_pton(AF_INET6, "2001:db8::2", &reverse6.sin6_addr) != 1)
+            return 205;
+        if (getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 205;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 205;
+        if (getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                        host, sizeof host, service, sizeof service,
+                        NI_NUMERICHOST | NI_NUMERICSERV) != 0
+            || strcmp(host, "2001:db8::2") != 0 || strcmp(service, "47321") != 0)
+            return 206;
     }
 
     {
