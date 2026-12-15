@@ -45,8 +45,9 @@ for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
   set "RES_Y=%%b"
 )
 
-"%QEMU%" -name "Orbita OS" -machine q35 -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
-  -rtc base=localtime ^
+if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
+"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
+  -rtc base=utc ^
   -vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y% -display %ORBITA_DISPLAY% ^
   -device virtio-tablet-pci ^
   -drive file=target/orbita-disk.img,format=raw,if=none,id=orbitadisk ^

@@ -96,6 +96,17 @@ impl Session {
         }
     }
 
+    /// Returns the number of stored successful calculations (at most
+    /// [`Self::history_capacity`]).
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Returns the maximum number of calculations kept in history.
+    pub fn history_capacity(&self) -> usize {
+        history::LIMIT
+    }
+
     /// Returns whether the older-history control can advance.
     pub fn has_older(&self) -> bool {
         self.history.has_older()
@@ -203,3 +214,30 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod extra_tests {
+    use super::{Action, Session};
+
+    #[test]
+    fn history_len_tracks_submits_and_survives_clear() {
+        let mut calc = Session::default();
+        assert_eq!(calc.history_len(), 0);
+        assert_eq!(calc.history_capacity(), 16);
+
+        calc.apply(Action::Text("1+1"));
+        calc.apply(Action::Submit);
+        assert_eq!(calc.history_len(), 1);
+
+        calc.apply(Action::Clear);
+        assert_eq!(calc.history_len(), 1);
+
+        calc.apply(Action::Text("2+2"));
+        calc.apply(Action::Submit);
+        assert_eq!(calc.history_len(), 2);
+
+        calc.apply(Action::Clear);
+        assert_eq!(calc.history_len(), 2);
+        assert_eq!(calc.history_capacity(), 16);
+    }
+}

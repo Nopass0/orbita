@@ -1,5 +1,6 @@
 
 mod entry_input;
+mod gui;
 mod session_smoke;
 mod view_smoke;
 
@@ -66,6 +67,11 @@ fn smoke() -> i32 {
     }
 }
 
+/// Launches the native GUI when a window is available; otherwise falls back to
+/// the CLI/input-file path and SDK smoke fixtures used by CI.
 fn main() -> std::process::ExitCode {
+    if let Some(code) = gui::run() {
+        return std::process::ExitCode::from(code as u8);
+    }
     std::process::ExitCode::from(entry_input::from_file().unwrap_or_else(smoke) as u8)
 }

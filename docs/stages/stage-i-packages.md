@@ -2555,9 +2555,77 @@ amespace std`n  поверх существующих C-заголовков SDK
   `scripts/check-c-adapters.py`.
 - Гостевой пробник: `tests/ports/posix-fs-probe.h` (новый код ошибки
   224).
-- Верификация: числа host-тестов и QEMU-маркеры допишет родитель после
-  прогона.
+- ✅ Верификация: `cargo test --workspace --exclude orbita-kernel` —
+  55 наборов ok; `scripts/check-c-adapters.py` — 0 ошибок; Docker-скрипты
+  `check-c-sdk-cwd.sh`/`unistd.sh`/`stat.sh` — exit 0; kernel
+  `x86_64-unknown-uefi` release — 0 warnings; смешанный QEMU
+  (`target/mixed-stat`): `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `autorun3 exec-probe exit=0 ring3`,
+  `autorun3 fork-probe exit=0 ring3`, `autorun3 cap-exec exit=0 ring3`,
+  `boots=1`, panic отсутствует.
 - 🔄 Ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по fd,
   нет полной POSIX ACL permission-проверки в `access`/`faccessat`,
   остальные `*at`-флаги не реализованы; старые ядра без ABI 169 дают
   `ENOTSUP`.
+
+## 2026-12-16 — NativeView строки/CSS/анимации и нативный GUI-калькулятор ✅
+
+- `orbita-ui::apps::native::NativeView` расширен: горизонтальные строки
+  `<row id="...">…</row>` (дети делят ширину поровну, gap 6 px), новые
+  CSS-свойства `text-align: left|center|right`, `padding: Npx`,
+  `font-family: mono|sans`; hover/press-анимации кнопок (масштаб и цвет) и
+  pop-анимация текста при `VIEW_TEXT` (цвет/масштаб) с длительностью из
+  `transition-duration`. Имена действий (`data-action`) допускают точку для
+  пространств имён вроде `calculator.clear` (id узлов — по-прежнему
+  `[A-Za-z0-9_-]`).
+- `apps/calculator`: нативное GUI-приложение на Rust `std` с зависимостью
+  `orbita-sdk`; `ui/layout.html` и `ui/style.css` (28 узлов,
+  24 кнопки-действия, дисплей выражения/результата, описание/статус/история),
+  `src/gui.rs` через `orbita_sdk::view::View`
+  (`VIEW_SHOW`/`VIEW_EVENT`/`VIEW_TEXT`), логика на `Session`/`controls`
+  (точная десятичная арифметика, история 16, копирование результата в
+  `/home/calculator-copy.txt`), fallback на CLI/входной файл и smoke при
+  отсутствии фонового окна (`run calculator`, `autorun3`).
+- Встроенное окно `AppKind::Calculator`
+  (`crates/orbita-ui/src/apps/calculator`) переписано: новый адаптивный UI,
+  описание, статус/история, клавиатура 4×6, анимации результата/статуса/
+  кнопок; поведение клавиатуры и буфера сохранено.
+- Ядро: feature `desktop-calculator-smoke` автозапускает
+  `bg /apps/calculator.orbpkg` и логирует `native calculator smoke`;
+  `crates/orbita-kernel/src/abi/background.rs` логирует
+  `desktop: label updated <id> <label>` при `desktop-job-smoke` и
+  `desktop-calculator-smoke`; скрипт `scripts/qemu-native-calculator.py`
+  кликает `(3+4)*2=` → `14`, очищает, вводит `0,1+0.2=` → `0.3` и нажимает
+  «Копия», проверяя `desktop: label updated result 14`,
+  `desktop: label updated result 0.3` и `скопировано: 0.3`.
+- Обновлены `docs/native-desktop-views.md`, `docs/base-apps.md`,
+  `docs/native-app-migration.md`, `docs/screenshots.md`; кадр —
+  `docs/media/qemu-native-calculator.jpg`.
+- ✅ Верификация: `cargo test --workspace --exclude orbita-kernel` —
+  зелёный (`orbita-ui` 192 passed, 1 ignored; native 6 тестов, calculator
+  16+13+4); `cargo kernel` и `cargo kernel --features
+  desktop-calculator-smoke` с `-D warnings` — 0 предупреждений;
+  `pack-all --ui-smoke` собрал 5 пакетов, включая `calculator.orbpkg`.
+  Гость QEMU TCG 1920×1080 (GOP software, virtio-tablet, QMP):
+  `Orbita OS: native calculator smoke ["calculator started pid=8"]`,
+  `desktop: native window opened`, `desktop: label updated expression (3+4)*2`,
+  `desktop: label updated result 14`, `desktop: label updated result 0.3`,
+  `desktop: label updated status История 2/16 · скопировано: 0.3`,
+  `boots=1`; `scripts/qemu-native-calculator.py` — `native calculator smoke
+  passed`.
+- 🔄 Ограничения: системный буфер через SDK недоступен (копирование пишет
+  `/home/calculator-copy.txt`); нативный пакет запускается через `bg`, а
+  встроенное окно `AppKind::Calculator` пока остаётся отдельным окном
+  `open calculator`; удаление встроенного окна — после паритета.
+
+### 2026-12-16 · 🔄 Rust std и ресурсы окон
+
+Включены about, files, monitor, settings и images. Поиск по имени
+поддерживает /apps/*.orbpkg. У шести приложений вместе с калькулятором
+прошло 67 тестов. Шаблон orbit-note собран в 45 667 байт. Образы с 9
+и 16 пакетами прошли QEMU, по одной загрузке без паник. В смешанном
+образе проверены также COW, exec и сценарии дескрипторов.
+Далее добавить проверки нативного UI в CI.
+
+В общем прогоне 815 тестов workspace прошли, 13 пропущены.
+[Схема и ограничения](../desktop-runtime.md) · [Проверка в QEMU](../screenshots.md).
