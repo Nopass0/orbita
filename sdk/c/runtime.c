@@ -325,6 +325,15 @@ int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t gro
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Stores owner/group ids on the path itself without following a final symlink. */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(168, (uintptr_t)path, len, owner, group);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
     if (token == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(92, token, owner, group, 0);

@@ -98,14 +98,30 @@ int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
     return chmod(path, mode);
 }
 
+int chown(const char *path, uid_t owner, gid_t group)
+{
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    const int64_t result = orb_std_chown(absolute, strlen(absolute), owner, group);
+    if (result == 0) return 0;
+    errno = orb_path_errno(result);
+    return -1;
+}
+
+int lchown(const char *path, uid_t owner, gid_t group)
+{
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    const int64_t result = orb_std_lchown(absolute, strlen(absolute), owner, group);
+    if (result == 0) return 0;
+    errno = orb_path_errno(result);
+    return -1;
+}
+
 int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags)
 {
     if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
         errno = EINVAL;
-        return -1;
-    }
-    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) {
-        errno = ENOTSUP;
         return -1;
     }
     if (path == NULL) {
@@ -122,7 +138,9 @@ int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags)
     if (require_cwd(dirfd) != 0) return -1;
     char absolute[ORB_PATH_MAX];
     if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
-    const int64_t result = orb_std_chown(absolute, strlen(absolute), owner, group);
+    const int64_t result = (flags & AT_SYMLINK_NOFOLLOW) != 0
+        ? orb_std_lchown(absolute, strlen(absolute), owner, group)
+        : orb_std_chown(absolute, strlen(absolute), owner, group);
     if (result == 0) return 0;
     errno = orb_path_errno(result);
     return -1;

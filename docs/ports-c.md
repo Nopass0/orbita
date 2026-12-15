@@ -720,7 +720,10 @@ UTF-8. Выбор других локалей не реализован. C++-о�
 `<cctype>`, `<cstring>`, `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cwchar>`,
 `<cinttypes>`, `<cstdarg>`, `<cerrno>`, `<climits>` и `<cfloat>` дают
 те же функции и типы в пространстве `std` через using-объявления.
-`std::cmath` с перегрузками `float`/`long double` пока отсутствует.
+Частичный `<cmath>` даёт `float`/`long double`-перегрузки математических
+функций; целочисленный `std::abs`, включая перегрузки для `unsigned int`/
+`unsigned long`/`unsigned long long`, живёт в `<cstdlib>`. Заголовки
+`<cmath>` и `<cstdlib>` можно включать совместно (см. ниже).
 [WG14, раздел 7.30](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=342).
 
 #### Запрос действующей локали и правила записи чисел
@@ -1379,8 +1382,9 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 (`FS_FD_CHMOD`) по токену без повторного разрешения пути. `readlink` обрезает результат до размера
 буфера по POSIX. `<fcntl.h>` предоставляет `mkdirat`, `unlinkat`,
 `renameat`, `fstatat`, `faccessat`, `symlinkat`, `readlinkat` с
-`AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` —
-`ENOTSUP`. `open`/`openat` принимают `O_RDONLY`, `O_WRONLY`, `O_RDWR`,
+`AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` у
+`fstatat`/`faccessat` — `ENOTSUP` (у `fchownat` он поддержан, см.
+ниже). `open`/`openat` принимают `O_RDONLY`, `O_WRONLY`, `O_RDWR`,
 `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_EXCL`, `O_CLOEXEC`; `O_DIRECTORY`
 даёт `ENOTSUP`, неизвестные биты — `EINVAL`. `O_RDWR` использует
 read/write-токен с общим курсором. Дескриптор — это токен ABI; `fcntl`
@@ -1576,10 +1580,23 @@ python scripts/qemu-std-whpx.py --mixed
 и требует маркер блокирующего обмена от каждого приложения в ring 3.
 
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
-меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
-(`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
-изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
-`AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`.
+меняет mode. `chown`/`fchown`/`lchown` и `fchownat` сохраняют uid/gid в
+inode (`FS_CHOWN`, `FS_FD_CHOWN`, `FS_LCHOWN` — ABI 168);
+`(uid_t)-1`/`(gid_t)-1` оставляют поле без изменений. `chown` идёт по
+конечной символической ссылке, а `lchown` и
+`fchownat(..., AT_SYMLINK_NOFOLLOW)` меняют владельца самой ссылки, не её
+цели: промежуточные ссылки разрешаются, конечная — нет; завершающий `/`
+требует каталог (`ENOTDIR`), висячая ссылка обрабатывается по своему
+inode. Изменение разрешено только root, как и у `chown`; остальным —
+`EACCES`. `AT_EMPTY_PATH` с пустым путём по-прежнему работает через
+`fchown` (по дескриптору), неизвестные флаги `fchownat` дают `EINVAL`.
+`orb_std_lchown` вызывает op 168; ядро без неё возвращает
+`-ORB_FS_UNSUPPORTED` (`ENOTSUP` в C-обёртке). В VFS владелец самой
+ссылки проверяется host-тестами (включая промежуточные ссылки,
+завершающий слэш и висячую ссылку), а гостевая проверка через `stat`
+видит только неизменность цели, потому что `stat` следует по ссылке;
+`lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)` в SDK всё ещё отсутствуют, как и
+полный POSIX.
 `getuid`/`getgid` возвращают real id, `geteuid`/`getegid` —
 effective; `getresuid`/`getresgid` и `setresuid`/`setresgid` работают
 с real/effective/saved набором. Root может менять любой id; непривилегированный
@@ -1830,7 +1847,12 @@ SOA-backed NXDOMAIN/NODATA, потом положительный ответ; `n
 `fabs`, округления, корня, `exp`/`log`, тригонометрии и гиперболических
 функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
 `fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
-`ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
+`ilogb` и целочисленного округления. Вещественные `abs` (`float`/`double`/
+`long double`) добавлены в `<cmath>`; целочисленный `std::abs` (`int`,
+`long`, `long long` и `unsigned int`/`unsigned long`/`unsigned long long`
+— последние три возвращают аргумент без изменений) определён в
+`<cstdlib>`, а `<cmath>` включает его. Совместное включение `<cmath>` и
+`<cstdlib>` в любом порядке компилируется без конфликтов перегрузок.
 Перегрузки `long double` для `acosh`, `asinh`, `atanh`, `expm1`, `log1p`,
 `cbrt`, `hypot`, `fmin` и `fmax` вызывают соответствующие x87-функции
 `acoshl`, `asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`,

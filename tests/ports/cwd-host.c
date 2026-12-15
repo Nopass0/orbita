@@ -193,15 +193,37 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
 static int last_kind;
 static uint32_t last_owner;
 static uint32_t last_group;
+static int last_lchown;
+static char last_owner_path[256];
+
+static void remember_owner_path(const void *path, size_t length) {
+    assert(length < sizeof last_owner_path);
+    memcpy(last_owner_path, path, length);
+    last_owner_path[length] = '\0';
+}
 
 int64_t orb_std_chown(const void *path, size_t length, uint32_t owner, uint32_t group) {
     if (path_kind(path, length) < 0) return -ORB_FS_NOT_FOUND;
+    last_lchown = 0;
+    remember_owner_path(path, length);
+    last_owner = owner;
+    last_group = group;
+    return 0;
+}
+
+int64_t orb_std_lchown(const void *path, size_t length, uint32_t owner, uint32_t group) {
+    static const char missing[] = "/home/user/missing.lnk";
+    if (length == sizeof missing - 1 && !memcmp(path, missing, length))
+        return -ORB_FS_NOT_FOUND;
+    last_lchown = 1;
+    remember_owner_path(path, length);
     last_owner = owner;
     last_group = group;
     return 0;
 }
 
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
+    last_lchown = 0;
     last_owner = owner;
     last_group = group;
     return token == last_fd_truncate ? 0 : -ORB_FS_BAD_DESCRIPTOR;
@@ -349,9 +371,29 @@ int main(void) {
     assert(fchmodat(AT_FDCWD, "file.txt", 0600, 0) == 0);
     assert(fchownat(AT_FDCWD, "file.txt", 123, 456, 0) == 0
            && last_owner == 123 && last_group == 456);
+    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, AT_SYMLINK_NOFOLLOW) == 0
+           && last_lchown == 1 && last_owner == 1 && last_group == 2
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(fchownat(AT_FDCWD, "file.txt", 3, 4, 0) == 0
+           && last_lchown == 0 && last_owner == 3 && last_group == 4
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(chown("file.txt", 5, 6) == 0 && last_lchown == 0
+           && last_owner == 5 && last_group == 6
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(lchown("link", 7, 8) == 0 && last_lchown == 1
+           && last_owner == 7 && last_group == 8
+           && !strcmp(last_owner_path, "/home/user/link"));
     error_slot = 0;
-    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, AT_SYMLINK_NOFOLLOW) == -1
-           && error_slot == ENOTSUP);
+    assert(fchownat(AT_FDCWD, "missing.lnk", 1, 2, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == ENOENT);
+    error_slot = 0;
+    assert(lchown(NULL, 1, 2) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(lchown("", 1, 2) == -1 && error_slot == ENOENT);
+    error_slot = 0;
+    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, 0x2000) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(fchownat(4, "file.txt", 1, 2, 0) == -1 && error_slot == EBADF);
     error_slot = 0;
     assert(fchownat(AT_FDCWD, "missing.txt", 1, 2, 0) == -1 && error_slot == ENOENT);
     error_slot = 0;

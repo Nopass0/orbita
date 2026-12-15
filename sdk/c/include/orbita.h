@@ -144,6 +144,10 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
  * records ownership but does not enforce it. Returns zero or a negative
  * orb_fs_status. */
 int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group);
+/* As orb_std_chown, but does not follow a final symbolic link: the owner/group
+ * of the link itself are changed. Returns zero or a negative orb_fs_status
+ * (-ORB_FS_UNSUPPORTED on an older kernel). */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group);
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group);
 /* Change permission bits (masked to 0o7777). Returns zero or a negative
  * orb_fs_status. */

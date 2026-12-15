@@ -2485,3 +2485,49 @@ amespace std`n  поверх существующих C-заголовков SDK
   `attempts`; IPv6 nameserver в гостевом QEMU-стенде не проверялся
   (host-тест UDP6 есть); расширения IPv6 и DHCPv6 ограничены лимитами
   стека. Полная POSIX/Rust std/C++ STL не заявляется.
+
+## 2026-12-16 — lchown/fchownat(AT_SYMLINK_NOFOLLOW) и C++ std::abs для unsigned 🔄
+
+- ABI 168: `FS_LCHOWN` (path ptr/len, uid, gid) меняет владельца пути, не
+  следуя по конечной символической ссылке. `orbita-fs::MemoryVolume::
+  set_owner_path_nofollow`/`resolve_path_nofollow`: промежуточные ссылки
+  разрешаются, конечная — нет; завершающий `/` требует каталог (`ENOTDIR`);
+  висячая ссылка обрабатывается по своему inode; `u32::MAX` оставляет поле
+  без изменений; root-only, как `chown`.
+- C SDK: `orb_std_lchown` вызывает op 168 (старое ядро →
+  `-ORB_FS_UNSUPPORTED`/`ENOTSUP`); публичные `chown` и `lchown` в
+  `<unistd.h>`; `fchownat(..., AT_SYMLINK_NOFOLLOW)` идёт через
+  `orb_std_lchown`, `AT_EMPTY_PATH` с пустым путём по-прежнему через
+  `fchown`, неизвестные флаги дают `EINVAL`.
+- C++: `<cstdlib>`/`<cmath>` получили перегрузки `std::abs` для
+  `unsigned int`/`unsigned long`/`unsigned long long` (возвращают
+  аргумент); `long`/`long long` перенесены в `<cstdlib>`; `<cmath>` и
+  `<cstdlib>` совместимы при совместном включении.
+- Host-тесты: `orbita-fs` `memory.rs` (владелец самой ссылки, неизменность
+  цели, промежуточная ссылка, завершающий слэш, висячая ссылка);
+  `tests/ports/cwd-host.c` и `scripts/check-c-sdk-cwd.sh` (lchown,
+  fchownat/AT_SYMLINK_NOFOLLOW, неизвестные флаги, старый ABI);
+  `tests/ports/cxx-cmath-host.cc`, `tests/ports/cxx-c-headers-host.cc`,
+  `tests/ports/cxx-stl-probe.h` (типы и значения `std::abs` для unsigned,
+  совместное включение `<cmath>`/`<cstdlib>`).
+- Гостевая проверка: `tests/ports/posix-fs-probe.h` вызывает
+  `fchownat(AT_SYMLINK_NOFOLLOW)` и `lchown` на ссылке, проверяет
+  неизменность цели через `stat`, затем `chown` меняет цель, а также
+  `EINVAL` для неизвестных флагов/`NULL` и `ENOENT` для висячей/удалённой
+  ссылки.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok (включая новые тесты `orbita-fs`); `python scripts/check-c-adapters.py` — 0;
+  Docker `gcc:13`: `check-c-sdk-cwd.sh`, `check-c-sdk-unistd.sh`,
+  `check-cxx-stl.sh` — 0; `cargo build --release -p orbita-kernel --target
+  x86_64-unknown-uefi` — 0 ошибок/warnings; mixed QEMU TCG
+  (`target/mixed-slice2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1` (новый гостевой блок nofollow-владения возвращает 223 при
+  ошибке; коды 23/27 подтверждают его прохождение).
+- 🔄 Ограничения: у `stat` в SDK нет `lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)`
+  (и `faccessat` с этим флагом даёт `ENOTSUP`), поэтому гостевая проба
+  видит только неизменность цели символьной ссылки; владелец самого
+  inode самой ссылки проверяется host-тестами VFS. `AT_SYMLINK_NOFOLLOW` для
+  chown больше не является заглушкой `ENOTSUP`, но полный POSIX и
+  остальные `*at`-флаги не заявлены.

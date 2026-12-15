@@ -619,6 +619,11 @@ pub mod nr {
     /// millisecond deadline (0 disarms). `a2`/`a3`/`a4` must be zero.
     /// Returns the previous deadline or a negative status.
     pub const PROCESS_ALARM: u64 = 167;
+    /// Store owner/group ids for a symbolic link without following it:
+    /// `a1`/`a2` = path ptr/len, `a3` = uid, `a4` = gid. `u32::MAX` leaves
+    /// that field unchanged. Unlike [`FS_CHOWN`], the final symlink itself is
+    /// updated instead of its target. Returns zero or a negated status.
+    pub const FS_LCHOWN: u64 = 168;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

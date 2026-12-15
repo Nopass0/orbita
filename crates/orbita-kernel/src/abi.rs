@@ -1780,7 +1780,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
             | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
-            | op::FS_CHOWN | op::FS_FD_CHOWN);
+            | op::FS_CHOWN | op::FS_FD_CHOWN | op::FS_LCHOWN);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -2274,7 +2274,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
-        op::FS_CHOWN => {
+        op::FS_CHOWN | op::FS_LCHOWN => {
             if req.a3 > u32::MAX as u64 || req.a4 > u32::MAX as u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
@@ -2287,7 +2287,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
-            match fs.set_owner_path(path, req.a3 as u32, req.a4 as u32) {
+            let result = if nr == op::FS_LCHOWN {
+                // LCHOWN changes the symlink itself, never its target.
+                fs.set_owner_path_nofollow(path, req.a3 as u32, req.a4 as u32)
+            } else {
+                fs.set_owner_path(path, req.a3 as u32, req.a4 as u32)
+            };
+            match result {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }

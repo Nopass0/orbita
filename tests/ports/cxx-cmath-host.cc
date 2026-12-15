@@ -13,6 +13,9 @@ static_assert(std::is_same<decltype(std::abs(1.0L)), long double>::value, "abs(l
 static_assert(std::is_same<decltype(std::abs(1)), int>::value, "abs(int)");
 static_assert(std::is_same<decltype(std::abs(1L)), long>::value, "abs(long)");
 static_assert(std::is_same<decltype(std::abs(1LL)), long long>::value, "abs(long long)");
+static_assert(std::is_same<decltype(std::abs(1u)), unsigned int>::value, "abs(unsigned int)");
+static_assert(std::is_same<decltype(std::abs(1UL)), unsigned long>::value, "abs(unsigned long)");
+static_assert(std::is_same<decltype(std::abs(1ULL)), unsigned long long>::value, "abs(unsigned long long)");
 static_assert(std::is_same<decltype(std::pow(1.0f, 2.0f)), float>::value, "pow(float)");
 static_assert(std::is_same<decltype(std::lround(1.0L)), long>::value, "lround(long double)");
 
@@ -42,6 +45,20 @@ int main() {
     assert(std::abs(-7) == 7);
     assert(std::abs(-7L) == 7L);
     assert(std::abs(-7LL) == 7LL);
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wabsolute-value"
+#endif
+    assert(std::abs(0u) == 0u);
+    assert(std::abs(123u) == 123u);
+    assert(std::abs(4294967295u) == 4294967295u);
+    assert(std::abs(0UL) == 0UL);
+    assert(std::abs(~0UL) == ~0UL);
+    assert(std::abs(0ULL) == 0ULL);
+    assert(std::abs(0xFFFFFFFFFFFFFFFFULL) == 0xFFFFFFFFFFFFFFFFULL);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     assert(std::fabs(-2.5) == 2.5);
 
     assert(std::fmin(1.0f, 2.0f) == 1.0f);

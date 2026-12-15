@@ -14,7 +14,7 @@ cases = [
     ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat chmod "
      "remove rename access symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat "
      "renameat fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat "
-     "_exit sleep getpid isatty read write close lseek"),
+     "chown lchown _exit sleep getpid isatty read write close lseek"),
     ("unistd", ["unistd"], "read write close lseek access getpid isatty _exit sleep "
      "ftruncate fsync fdatasync fstat fchmod fchown"),
     ("stdio-read", ["stdio_read"], "stdin stdout stderr fopen fclose fread fwrite fputc fputs fgetc "

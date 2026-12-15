@@ -26,7 +26,10 @@
    отсутствующего ключа. [PR #106](https://github.com/Nopass0/orbita/pull/106)
    добавил `abs`/`labs`/`llabs` и `div`/`ldiv`/`lldiv`: в гостевых
    C/C++ пакетах проверены модуль числа, частное, остаток и неизменный
-   `errno` на допустимых входах. Теперь есть `strtod`/`strtof`/`strtold`/
+   `errno` на допустимых входах. В C++ `<cstdlib>`/`<cmath>` добавлены
+   `std::abs` для `unsigned int`/`unsigned long`/`unsigned long long`
+   (возвращают аргумент); `long`/`long long` перенесены в `<cstdlib>`, оба
+   заголовка включаются совместно. Теперь есть `strtod`/`strtof`/`strtold`/
    `atof` с корректным однократным округлением и hex-формой, но пункт
    по-прежнему не зачтён: полный `<stdlib.h>` включает и другие функции.
 4. **Частично: память и жизненный цикл.** Порт Rust `std` использует
@@ -108,9 +111,13 @@
 `open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
 `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
 `F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
-файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `fchownat`/`fchown`
-с сохранением uid/gid и отражением в `st_uid`/`st_gid`, а также `*at`
-с `AT_FDCWD`. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
+файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `chown`/`fchown`/
+`lchown` и `fchownat` (включая `AT_SYMLINK_NOFOLLOW`: владелец меняется у
+самой символьной ссылки, промежуточные ссылки разрешаются, для висячей
+ссылки меняется её inode; ABI 168) с сохранением uid/gid и отражением в
+`st_uid`/`st_gid`, а также `*at` с `AT_FDCWD`. В C++ `<cstdlib>`/`<cmath>`
+дают `std::abs` для `unsigned int`/`unsigned long`/`unsigned long long`
+(возвращает аргумент) и совместно совместимы. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
 `select`, `close`, `read` и `write` работают с ними как с
 POSIX-дескрипторами (TCP — короткие чтения/записи до 512 байт, UDP —
 до 1472 байт и `EAGAIN` при пустой очереди в неблокирующем режиме). Есть POSIX-фасад
@@ -177,8 +184,11 @@ inheritable и file-effective бит: чтение owner/root, запись root
 набор поддерживается (`cap_set_ambient`, `prctl(PR_CAP_AMBIENT, ...)`,
 `cap_reset_ambient`) и сохраняется через непривилегированный exec;
 `capget`/`capset` работают с версией v3. Это не Linux-таблица
-дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
-не реализован.
+дескрипторов и не полный POSIX: `fstatat(AT_SYMLINK_NOFOLLOW)`/`lstat`
+в SDK пока отсутствуют (поэтому `AT_SYMLINK_NOFOLLOW` поддержан только у
+`fchownat`; `faccessat`/`fstatat` с этим флагом дают `ENOTSUP`), а
+проверка владельца самой ссылки доступна host-тестам VFS, не гостевому
+`stat`, который следует по ссылке.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил

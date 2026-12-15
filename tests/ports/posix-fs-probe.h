@@ -313,9 +313,38 @@ static int posix_fs_probe(void) {
     if (fchownat(AT_FDCWD, "/home", (uid_t)-1, 4321, 0) != 0) return 41;
     if (stat("/home", &owned) != 0 || owned.st_uid != 1234 || owned.st_gid != 4321)
         return 41;
+    static const char chown_target[] = "/home/posix-chown-target";
+    static const char chown_link[] = "/home/posix-chown-link";
+    static const char chown_link_text[] = "posix-chown-target";
+    unlink(chown_link);
+    unlink(chown_target);
+    if (orb_fs_write(chown_target, sizeof chown_target - 1, "x", 1) != ORB_FS_OK)
+        return 223;
+    if (symlink(chown_link_text, chown_link) != 0) return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-target", 111, 222, 0) != 0)
+        return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 333, 444,
+                 AT_SYMLINK_NOFOLLOW) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (lchown("/home/posix-chown-link", 555, 666) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (chown("/home/posix-chown-target", 777, 888) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 777 || owned.st_gid != 888) return 223;
     errno = 0;
-    if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 41;
+    if (lchown(NULL, 1, 2) != -1 || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2, 0x8000) != -1
+        || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-missing", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
+    if (unlink(chown_link) != 0 || unlink(chown_target) != 0) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
 
     /* Socket descriptors use the high fd range, so poll/close/read/write work
      * through the same POSIX calls as regular files. */
