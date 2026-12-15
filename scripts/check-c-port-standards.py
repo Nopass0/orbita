@@ -19,6 +19,7 @@ PORT_TEMPLATE = """format=1
 name={name}
 language={language}
 source=fixture source.{extension}
+source-extra=extra sources/companion.{extension}
 version=0.1.0
 target=x86_64-orbita
 license=MIT
@@ -93,6 +94,15 @@ def fixture(folder, name, language, standard, expects_modern):
             "    return drop_order == 321 ? 0 : 5;\n"
             "}\n"
         )
+    declaration = "int companion_answer(void)"
+    body = declaration + ";\n" + body.replace(function + " {", function + " {\n"
+        "    if (companion_answer() != 23) return 21;\n", 1)
+    companions = folder / "extra sources"
+    companions.mkdir()
+    (companions / f"companion.{ext}").write_text(
+        f"#if !defined({macro}) || {comparison}\n"
+        '#error "companion detected the wrong ISO dialect"\n#endif\n'
+        + declaration + " { return 23; }\n", encoding="ascii")
     (folder / f"fixture source.{ext}").write_text(
         f"#if !defined({macro}) || {comparison}\n"
         f'#error "fixture detected the wrong ISO dialect"\n#endif\n'
@@ -129,6 +139,10 @@ def check_driver_calls(calls, root, manifest, language, standard):
     app_driver, app_args = app_calls[0]
     dialect = lambda args: [arg for arg in args if arg.startswith("-std=")]
     exact = standard or ("c11" if language == "c" else "c++17")
+    companion = manifest.parent / "extra sources" / ("companion.c" if language == "c" else "companion.cc")
+    require(sum(args.count(str(companion)) for _, args in calls) == 1
+            and app_args.index(str(app)) < app_args.index(str(companion)),
+            f"{manifest.parent.name}: application sources were not used once in manifest order")
     require(app_driver == ("cc" if language == "c" else "cxx")
             and dialect(app_args) == [f"-std={exact}"],
             f"{manifest.parent.name}: wrong application driver or dialect")
@@ -214,6 +228,27 @@ def test(binary, base, cc, cxx):
         result = pack(manifest, {"CC": missing, "CXX": missing})
         require(result.returncode == 2 and "standard must be" in result.stderr,
                 f"{name}: not rejected by the manifest before compiling: {result.stderr}")
+
+    for name, declared in (
+        ("duplicate-source", "fixture source.c"),
+        ("wrong-companion-extension", "extra sources/companion.cpp"),
+        ("missing-companion", "extra sources/missing.c"),
+    ):
+        manifest = fixture(root / name, name, "c", None, False)
+        original = manifest.read_text(encoding="ascii")
+        manifest.write_text(original.replace("extra sources/companion.c", declared), encoding="ascii")
+        trace.write_text("", encoding="utf-8")
+        result = pack(manifest)
+        require(result.returncode != 0 and not trace.read_bytes(),
+                f"{name}: compiler ran for an invalid source list: {result.stderr}")
+    manifest = fixture(root / "too-many-sources", "too-many-sources", "c", None, False)
+    with manifest.open("a", encoding="ascii") as output:
+        for i in range(7):
+            output.write(f"source-extra=unit-{i}.c\n")
+    trace.write_text("", encoding="utf-8")
+    result = pack(manifest)
+    require(result.returncode == 2 and "eight source files" in result.stderr and not trace.read_bytes(),
+            f"oversized source list reached compilation: {result.stderr}")
 
     # Both would succeed if the runner silently fell back after modern compilation failed.
     for name, lang, standard in (("no-c-fallback", "c", "c23"),

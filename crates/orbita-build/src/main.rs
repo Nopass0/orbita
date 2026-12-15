@@ -275,10 +275,10 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     let root = workspace_root();
     let elf_path = match manifest.language {
         port_manifest::Language::C => {
-            c_port::build_c_port(&root, &manifest.name, &manifest.source, manifest.modern_standard)
+            c_port::build_c_port(&root, &manifest.name, &manifest.sources, manifest.modern_standard)
         }
         port_manifest::Language::Cpp => {
-            c_port::build_cpp_port(&root, &manifest.name, &manifest.source, manifest.modern_standard)
+            c_port::build_cpp_port(&root, &manifest.name, &manifest.sources, manifest.modern_standard)
         }
     }
     .unwrap_or_else(|err| {

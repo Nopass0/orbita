@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: usize = 4096;
+const MAX_SOURCES: usize = 8;
 const KEYS: [&str; 9] = [
     "format",
     "name",
@@ -24,11 +25,11 @@ pub(super) enum Language {
     Cpp,
 }
 
-/// A manifest accepted by a single-file freestanding backend.
+/// A manifest accepted by a bounded freestanding backend.
 #[derive(Debug)]
 pub(super) struct PortManifest {
     pub name: String,
-    pub source: PathBuf,
+    pub sources: Vec<PathBuf>,
     pub language: Language,
     pub modern_standard: bool,
     pub setuid: Option<u32>,
@@ -126,6 +127,12 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
     if permissions != "none" {
         return Err(invalid("v1 requires permissions=none"));
     }
+    source_path_syntax(source, language)?;
+    Ok((name, source, language, modern_standard))
+}
+
+/// Restricts every input translation unit to the declared language and a relative path.
+fn source_path_syntax(source: &str, language: Language) -> io::Result<()> {
     let extension_ok = match language {
         Language::C => source.ends_with(".c"),
         Language::Cpp => [".cc", ".cpp", ".cxx"].iter().any(|suffix| source.ends_with(suffix)),
@@ -141,7 +148,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
             "source must be a relative path with the declared language extension",
         ));
     }
-    Ok((name, source, language, modern_standard))
+    Ok(())
 }
 
 /// Checks the supported plain three-component unsigned version format.
@@ -156,11 +163,11 @@ fn version_ok(version: &str) -> bool {
         })
 }
 
-/// Reads a regular manifest at `path` and resolves its source next to it.
+/// Reads a regular manifest at `path` and resolves its sources next to it.
 ///
-/// The result contains a validated package name and an absolute regular
-/// source path. Invalid metadata, a symlink escape or an I/O failure
-/// returns an error before invoking the C compiler. This is not a sandbox
+/// Returns a validated package name and absolute regular source paths, in
+/// primary-first order. Invalid metadata, a path outside the manifest folder
+/// or an I/O failure is reported before invoking a compiler. This is not a sandbox
 /// for C source, compiler capabilities or headers.
 pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     if !path.metadata()?.is_file() {
@@ -170,7 +177,11 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     File::open(path)?
         .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
+    if text.len() > MAX_BYTES {
+        return Err(invalid("manifest exceeds 4096 bytes"));
+    }
     let mut required = String::new();
+    let mut extra_sources = Vec::new();
     let mut setuid = None;
     let mut setgid = None;
     let mut caps = None;
@@ -179,7 +190,12 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut auto_run = None;
     for raw in text.lines() {
         let line = raw.trim();
-        if let Some(value) = line.strip_prefix("setuid=") {
+        if let Some(value) = line.strip_prefix("source-extra=") {
+            if extra_sources.len() == MAX_SOURCES - 1 {
+                return Err(invalid("at most eight source files"));
+            }
+            extra_sources.push(value.trim());
+        } else if let Some(value) = line.strip_prefix("setuid=") {
             setuid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setuid"))?);
         } else if let Some(value) = line.strip_prefix("setgid=") {
             setgid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setgid"))?);
@@ -213,15 +229,21 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()?;
-    let source = folder.join(declared).canonicalize()?;
-    if !source.starts_with(&folder) || !source.is_file() {
-        return Err(invalid(
-            "source resolves outside its manifest directory or is not regular",
-        ));
+    let mut sources = Vec::with_capacity(1 + extra_sources.len());
+    for path in std::iter::once(declared).chain(extra_sources) {
+        source_path_syntax(path, language)?;
+        let source = folder.join(path).canonicalize()?;
+        if !source.starts_with(&folder) || !source.is_file() {
+            return Err(invalid("source resolves outside its manifest directory or is not regular"));
+        }
+        if sources.contains(&source) {
+            return Err(invalid("source file is listed more than once"));
+        }
+        sources.push(source);
     }
     Ok(PortManifest {
         name: name.into(),
-        source,
+        sources,
         language,
         modern_standard,
         setuid,
