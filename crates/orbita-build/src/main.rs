@@ -35,12 +35,13 @@ const DEFAULT_APP_VERSION: &str = "0.1.0";
 
 struct BundleMetadata<'a> {
     version: &'a str,
+    license: Option<&'a str>,
     extra: &'a str,
 }
 
 impl Default for BundleMetadata<'_> {
     fn default() -> Self {
-        Self { version: DEFAULT_APP_VERSION, extra: "" }
+        Self { version: DEFAULT_APP_VERSION, license: None, extra: "" }
     }
 }
 
@@ -226,12 +227,17 @@ fn wants_auto_run(dir: &Path) -> bool {
 
 /// Serialize an ORBEXEC container (see `orbita-process/src/format.rs`).
 fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], metadata: BundleMetadata<'_>) -> Vec<u8> {
-    let BundleMetadata { version, extra } = metadata;
+    let BundleMetadata { version, license, extra } = metadata;
     let privilege = if ring3 { "requires=ring3\n" } else { "" };
-    let manifest = format!(
+    let mut manifest = format!(
         "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion={version}\nauto={}\n{privilege}{extra}",
         if auto { "1" } else { "0" }
     );
+    if let Some(license) = license {
+        manifest.push_str("license=");
+        manifest.push_str(license);
+        manifest.push('\n');
+    }
     let mut out = Vec::with_capacity(24 + manifest.len() + elf.len());
     out.extend_from_slice(&ORBEXEC_MAGIC);
     out.extend_from_slice(&1u16.to_le_bytes()); // container version
@@ -306,7 +312,11 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
         !auto_run,
         (!auto_run).then_some("orbita-pkg"),
         collected,
-        BundleMetadata { version: &manifest.version, extra: &identity },
+        BundleMetadata {
+            version: &manifest.version,
+            license: Some(&manifest.license),
+            extra: &identity,
+        },
     );
 }
 
@@ -533,21 +543,24 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
 
 #[cfg(test)]
-mod bundle_version_tests {
+mod bundle_metadata_tests {
     use super::*;
 
     #[test]
-    fn manifest_records_one_package_version_without_rewriting_elf() {
+    fn manifest_records_declared_metadata_without_rewriting_elf() {
         let elf = b"ELF fixture payload";
-        for (metadata, expected) in [
-            (BundleMetadata::default(), "version=0.1.0"),
-            (BundleMetadata { version: "7.24.381", extra: "setuid=1234\n" }, "version=7.24.381"),
+        for (metadata, expected, license) in [
+            (BundleMetadata::default(), "version=0.1.0", None),
+            (BundleMetadata { version: "7.24.381", license: Some("BSD-2-Clause"), extra: "setuid=1234\n" },
+             "version=7.24.381", Some("license=BSD-2-Clause")),
         ] {
             let package = build_orbexec("hello-test", false, true, elf, metadata);
             let n = u32::from_le_bytes(package[16..20].try_into().unwrap()) as usize;
             let manifest = std::str::from_utf8(&package[24..24 + n]).unwrap();
             let rows: Vec<_> = manifest.lines().filter(|line| line.starts_with("version=")).collect();
             assert_eq!(rows, [expected]);
+            let licenses: Vec<_> = manifest.lines().filter(|line| line.starts_with("license=")).collect();
+            assert_eq!(licenses, license.into_iter().collect::<Vec<_>>());
             assert!(manifest.lines().any(|line| line == "requires=ring3"));
             assert_eq!(&package[24 + n..], elf);
         }

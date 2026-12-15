@@ -212,7 +212,10 @@ def test(binary, base, cc, cxx):
         path = root / "target/orbita-pkg" / f"{name}.orbpkg"
         expected[path] = path.read_bytes()
         CHECK_PACKAGE(expected[path], name.encode("ascii"))
-        print(f"{name}: static ELF, exact ORBEXEC metadata, auto=0")
+        _, fields, _ = split_bundle(expected[path])
+        require([row for row in fields if row.startswith(b"license=")] == [b"license=MIT"],
+                f"{name}: package does not carry exactly one declared MIT license")
+        print(f"{name}: static ELF, exact ORBEXEC metadata, auto=0, license=MIT")
         if standard is None:
             explicit = "c11" if lang == "c" else "c++17"
             original_manifest = manifest.read_bytes()
@@ -226,27 +229,29 @@ def test(binary, base, cc, cxx):
             manifest.write_bytes(original_manifest)
             print(f"{name}: omitted and explicit {explicit} defaults produce the same package")
 
-    # In both languages, change only the manifest version and leave the
+    # In both languages, change only the declared version and license and leave the
     # already-validated default fixture in place for the ordinary guest matrix.
-    for name, version in (("dialect-c23", "7.24.381"), ("dialect-cpp23", "10.2.4")):
+    for name, version, license_id in (("dialect-c23", "7.24.381", "BSD-2-Clause"),
+                                      ("dialect-cpp23", "10.2.4", "Apache-2.0")):
         manifest = root / name / "fixture.orbport"
         original = manifest.read_bytes()
         package = root / "target/orbita-pkg" / f"{name}.orbpkg"
         baseline = expected[package]
-        manifest.write_bytes(original.replace(b"version=0.1.0", f"version={version}".encode("ascii")))
+        manifest.write_bytes(original.replace(b"version=0.1.0", f"version={version}".encode("ascii"))
+                             .replace(b"license=MIT", f"license={license_id}".encode("ascii")))
         result = pack(manifest)
         require(result.returncode == 0, f"{name}: custom version: {result.stderr}")
         candidate = package.read_bytes()
         first, rows, elf = split_bundle(baseline)
         header, got, second_elf = split_bundle(candidate)
-        expected_rows = [f"version={version}".encode("ascii") if row == b"version=0.1.0" else row
+        expected_rows = [f"version={version}".encode("ascii") if row == b"version=0.1.0" else f"license={license_id}".encode("ascii") if row == b"license=MIT" else row
                          for row in rows]
         require(header == first and elf == second_elf and got == expected_rows,
-                f"{name}: version not retained or ELF/other manifest changed")
+                f"{name}: version/license not retained or ELF/other manifest changed")
         versioned[package.name] = candidate
         manifest.write_bytes(original)
         package.write_bytes(baseline)
-        print(f"{name}: version={version} retained exactly once; ELF and other manifest unchanged")
+        print(f"{name}: version={version}, license={license_id} retained once; ELF and other manifest unchanged")
 
     for name, lang, standard in (
         ("invalid-c", "c", "c++23"),

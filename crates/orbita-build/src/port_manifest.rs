@@ -32,6 +32,8 @@ pub(super) struct PortManifest {
     pub sources: Vec<PathBuf>,
     pub language: Language,
     pub version: String,
+    /// Declared source license identifier; not a compatibility or legal check.
+    pub license: String,
     pub modern_standard: bool,
     pub setuid: Option<u32>,
     pub setgid: Option<u32>,
@@ -68,7 +70,7 @@ impl Field<'_> {
 
 /// Parses a bounded UTF-8 manifest without opening its source.
 /// Only the whitelisted language standard is optional here.
-fn parse(text: &str) -> io::Result<(&str, &str, Language, bool, &str)> {
+fn parse(text: &str) -> io::Result<(&str, &str, Language, bool, &str, &str)> {
     if text.len() > MAX_BYTES {
         return Err(invalid("manifest exceeds 4096 bytes"));
     }
@@ -149,7 +151,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool, &str)> {
     source_path_syntax(source.value, language).map_err(|error| {
         io::Error::new(error.kind(), format!("line {}, source {:?}: {error}", source.line, source.value))
     })?;
-    Ok((name.value, source.value, language, modern_standard, version.value))
+    Ok((name.value, source.value, language, modern_standard, version.value, license.value))
 }
 
 /// Restricts every input translation unit to the declared language and a relative path.
@@ -253,7 +255,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
             required.push('\n');
         }
     }
-    let (name, declared, language, modern_standard, version) = parse(&required)?;
+    let (name, declared, language, modern_standard, version, license) = parse(&required)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -279,6 +281,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         sources,
         language,
         version: version.into(),
+        license: license.into(),
         modern_standard,
         setuid,
         setgid,
@@ -332,10 +335,10 @@ mod tests {
 
     #[test]
     fn parses_trusted_fixture_and_windows_line_endings() {
-        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c", Language::C, false, "0.1.0"));
+        assert_eq!(parse(GOOD).unwrap(), ("c-hello", "hello.c", Language::C, false, "0.1.0", "MIT"));
         assert_eq!(
             parse(&GOOD.replace('\n', "\r\n")).unwrap(),
-            ("c-hello", "hello.c", Language::C, false, "0.1.0")
+            ("c-hello", "hello.c", Language::C, false, "0.1.0", "MIT")
         );
     }
 
@@ -361,7 +364,7 @@ mod tests {
     #[test]
     fn cpp_requires_a_matching_extension() {
         let cpp = include_str!("../../../tests/ports/cpp/hello.orbport");
-        assert_eq!(parse(cpp).unwrap(), ("cpp-hello", "hello.cpp", Language::Cpp, false, "0.1.0"));
+        assert_eq!(parse(cpp).unwrap(), ("cpp-hello", "hello.cpp", Language::Cpp, false, "0.1.0", "MIT"));
         assert!(parse(&cpp.replace("hello.cpp", "hello.c")).is_err());
     }
 
