@@ -77,21 +77,39 @@ fn report(result: Result<Decimal, InputError>) -> i32 {
     }
 }
 
-fn calculate_args(mut args: impl Iterator<Item = OsString>) -> Option<Result<Decimal, InputError>> {
-    let first = args.next()?;
-    if args.next().is_some() {
-        return Some(Err(InputError::Unsupported));
-    }
-    Some(first.to_str()
-        .ok_or(InputError::InvalidUtf8)
-        .and_then(|expression| calculate(expression.as_bytes())))
+#[derive(Debug, PartialEq)]
+enum Invocation {
+    Help,
+    Expression(Result<Decimal, InputError>),
 }
 
-/// Evaluates exactly one supplied expression and reports its exit status.
-/// No arguments request the legacy file fallback. An empty, invalid or excess
-/// argument is reported rather than silently substituting file contents.
+const USAGE: &str = r#"calculator usage: run calculator "expression" or run calculator --help"#;
+
+fn invocation(mut args: impl Iterator<Item = OsString>) -> Option<Invocation> {
+    let first = args.next()?;
+    if args.next().is_some() {
+        return Some(Invocation::Expression(Err(InputError::Unsupported)));
+    }
+    if matches!(first.to_str(), Some("--help" | "-h")) {
+        return Some(Invocation::Help);
+    }
+    Some(Invocation::Expression(first.to_str()
+        .ok_or(InputError::InvalidUtf8)
+        .and_then(|expression| calculate(expression.as_bytes()))))
+}
+
+/// Handles one expression or an exact help switch and returns its status.
+/// No arguments alone request the legacy file fallback. An empty, invalid or
+/// excess argument is reported rather than silently substituting file contents.
 pub(super) fn from_args(args: impl Iterator<Item = OsString>) -> Option<i32> {
-    calculate_args(args).map(report)
+    invocation(args).map(|invocation| match invocation {
+        Invocation::Help => {
+            println!("{USAGE}");
+            println!("With no arguments, read {PATH} if it exists.");
+            0
+        }
+        Invocation::Expression(result) => report(result),
+    })
 }
 
 #[cfg(test)]
@@ -101,7 +119,10 @@ mod tests {
     #[test]
     fn argument_contract_preserves_a_single_quoted_expression_and_disallows_fallback() {
         let args = |values: &[&str]| {
-            calculate_args(values.iter().copied().map(OsString::from))
+            invocation(values.iter().copied().map(OsString::from)).map(|invocation| match invocation {
+                Invocation::Expression(result) => result,
+                Invocation::Help => panic!("not an expression"),
+            })
         };
         assert_eq!(args(&[]), None);
         assert_eq!(args(&["-(3 + 4) * 2"]).unwrap().unwrap().to_string(), "-14");
@@ -113,13 +134,24 @@ mod tests {
         assert_eq!(args(&[&too_long]), Some(Err(InputError::TooLong)));
     }
 
+    #[test]
+    fn help_is_exact_and_does_not_accept_an_extra_argument() {
+        let run = |values: &[&str]| invocation(values.iter().copied().map(OsString::from));
+        assert_eq!(run(&["--help"]), Some(Invocation::Help));
+        assert_eq!(run(&["-h"]), Some(Invocation::Help));
+        assert_eq!(run(&["--help", "1"]), Some(Invocation::Expression(Err(InputError::Unsupported))));
+        assert!(matches!(run(&["--help "]), Some(Invocation::Expression(_))));
+        assert!(matches!(run(&["-2"]), Some(Invocation::Expression(Ok(_)))));
+        assert_eq!(from_args([OsString::from("--help")].into_iter()), Some(0));
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_argument_is_not_read_lossily_or_substituted() {
         use std::os::unix::ffi::OsStringExt;
         assert_eq!(
-            calculate_args([OsString::from_vec(vec![0xff])].into_iter()),
-            Some(Err(InputError::InvalidUtf8))
+            invocation([OsString::from_vec(vec![0xff])].into_iter()),
+            Some(Invocation::Expression(Err(InputError::InvalidUtf8)))
         );
     }
 

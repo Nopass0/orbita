@@ -20,7 +20,7 @@ run() (
     "$verifier" seed "$mode" "$d/disk.img"
     # Boot autorun deliberately precedes disk-to-VFS import. Invoke the
     # normal terminal command afterwards so it sees the seeded input.
-    timeout --kill-after=5s 140s python3 - "$here" "$d" "$mode" "${qemu[@]}" -machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 \
+    timeout --kill-after=5s 220s python3 - "$here" "$d" "$mode" "${qemu[@]}" -machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 \
         -drive "file=$d/disk.img,format=raw,if=none,id=disk" -device ich9-ahci,id=orbita_ahci \
         -device ide-hd,drive=disk,bus=orbita_ahci.0 \
         -drive "file=$d/pkg.img,format=raw,if=none,id=pkg" -device ide-hd,drive=pkg,bus=orbita_ahci.1 \
@@ -67,13 +67,17 @@ with (out / "qemu.log").open("wb") as errors:
         time.sleep(1.6)
         key("ctrl", "alt", "t")
         command("pkg install calculator")
+        usage = 'calculator usage: run calculator "expression" or run calculator --help'
         cases = [
+            ("run calculator --help", usage, 0),
+            ("run calculator --help 2", "calculator: unsupported input", 2),
             ('run calculator "-(3 + 4) * 2"', "calculator: -14", 0),
             ("run calculator 1/0", "calculator: division by zero", 1),
             ("run calculator 1 2", "calculator: unsupported input", 2),
             ('run calculator ""', "calculator: expected a number", 1),
             ("run calculator", "calculator: 0.3", 0),
         ] if mode == "bom-crlf" else [
+            ("run calculator -h", usage, 0),
             ('run calculator "0,1 + 0.2"', "calculator: 0.3", 0),
             ("run calculator", "calculator view smoke: reflow, verified hit and exact 0.3", 0),
         ]
@@ -89,6 +93,7 @@ with (out / "qemu.log").open("wb") as errors:
                 qmp.call("screendump", filename=str(out / "failed-terminal.ppm"))
                 raise AssertionError(new)
             assert new.index(answer) < new.index(ended), new
+            assert new.count(f"[app] {usage}") == (1 if expected == usage else 0), new
             print(f"{invocation!r}: {expected}; exit {status}", flush=True)
         qmp.call("screendump", filename=str(out / "terminal.ppm"))
         qmp.call("quit")
