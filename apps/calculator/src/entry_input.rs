@@ -1,10 +1,10 @@
-//! Transitional Orbita SDK adapter until native processes receive argv/stdin.
+//! Bounded command-line and legacy file input for the console calculator.
 
 use calculator::{
     CalcError, Decimal,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
-use std::{fs::File, io::{ErrorKind, Read}};
+use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}};
 
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
@@ -67,15 +67,61 @@ pub(super) fn from_file() -> Option<i32> {
         Err(_) => { println!("calculator: cannot read the input file"); return Some(2); }
         Ok(_) => {}
     }
-    Some(match calculate(&bytes) {
+    Some(report(calculate(&bytes)))
+}
+
+fn report(result: Result<Decimal, InputError>) -> i32 {
+    match result {
         Ok(value) => { println!("calculator: {value}"); 0 }
         Err(error) => { let (label, status) = error.report(); println!("calculator: {label}"); status }
-    })
+    }
+}
+
+fn calculate_args(mut args: impl Iterator<Item = OsString>) -> Option<Result<Decimal, InputError>> {
+    let first = args.next()?;
+    if args.next().is_some() {
+        return Some(Err(InputError::Unsupported));
+    }
+    Some(first.to_str()
+        .ok_or(InputError::InvalidUtf8)
+        .and_then(|expression| calculate(expression.as_bytes())))
+}
+
+/// Evaluates exactly one supplied expression and reports its exit status.
+/// No arguments request the legacy file fallback. An empty, invalid or excess
+/// argument is reported rather than silently substituting file contents.
+pub(super) fn from_args(args: impl Iterator<Item = OsString>) -> Option<i32> {
+    calculate_args(args).map(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn argument_contract_preserves_a_single_quoted_expression_and_disallows_fallback() {
+        let args = |values: &[&str]| {
+            calculate_args(values.iter().copied().map(OsString::from))
+        };
+        assert_eq!(args(&[]), None);
+        assert_eq!(args(&["-(3 + 4) * 2"]).unwrap().unwrap().to_string(), "-14");
+        assert_eq!(args(&["0,1 + 0.2"]).unwrap().unwrap().to_string(), "0.3");
+        assert_eq!(args(&["", "1"]), Some(Err(InputError::Unsupported)));
+        assert_eq!(args(&[""]), Some(Err(InputError::Calculation(CalcError::ExpectedNumber))));
+        assert_eq!(args(&["1/0"]), Some(Err(InputError::Calculation(CalcError::DivisionByZero))));
+        let too_long = format!("1{}", " ".repeat(EXPRESSION_CAPACITY));
+        assert_eq!(args(&[&too_long]), Some(Err(InputError::TooLong)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_argument_is_not_read_lossily_or_substituted() {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            calculate_args([OsString::from_vec(vec![0xff])].into_iter()),
+            Some(Err(InputError::InvalidUtf8))
+        );
+    }
 
     #[test]
     fn accepts_one_leading_bom_and_crlf_without_changing_decimal_math() {
