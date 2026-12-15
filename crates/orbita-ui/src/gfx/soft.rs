@@ -939,6 +939,20 @@ impl SoftRenderer {
         self.build_blur();
     }
 
+    /// Key of the wallpaper and matching blur currently available for composition.
+    pub fn background_key(&self) -> u32 { self.cache_key }
+
+    /// Prepare a new compositor off the presentation path. No dynamic work or
+    /// framebuffer writes occur here. The first real frame repaints all pixels.
+    pub fn prepare_background(frame: &Frame, atlas: &Atlas) -> Option<Self> {
+        let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
+        let mut next = Self::new(frame.width, frame.height);
+        next.build_cache(frame,atlas,batch.start as usize,batch.end as usize);
+        next.cache_key = batch.cache_key;
+        next.force_full = true;
+        Some(next)
+    }
+
     /// Seed the static batch for the exact cache key and framebuffer dimensions.
     /// A later theme or size change follows the regular cache rebuild path.
     pub fn seed_static_cache(&mut self, key: u32, pixels: Vec<u32>) {
@@ -1845,6 +1859,22 @@ mod tests {
             }
         }
         assert!(samples >= 20, "Settings fixture must exercise several real primitives");
+    }
+
+    #[test]
+    fn prepared_cache_skips_rebuild_and_presents_full_frame() {
+        let mut painter = Painter::new();
+        painter.begin_frame(16, 16, 1.0, Color::BLACK);
+        painter.begin_cached(17);
+        painter.rect(painter.screen, 0.0, Paint::Solid(Color::WHITE));
+        painter.end_cached();
+        painter.end_frame();
+        let mut r = SoftRenderer::prepare_background(painter.frame(), &painter.fonts.atlas).unwrap();
+        assert_eq!(r.background_key(),17);
+        let mut out = [0;256];
+        let damage = r.render_with_cache_observer(painter.frame(), &painter.fonts.atlas, &mut out,16, |_| panic!());
+        assert_eq!(damage.len(),1);
+        assert_eq!(out[128+8],0xffffffff);
     }
 
     #[test]

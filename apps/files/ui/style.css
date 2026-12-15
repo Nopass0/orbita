@@ -1,0 +1,17 @@
+#title { color: #f5f7fb; height: 22px; font-size: 22px; font-family: sans; text-align: left; padding: 0px; }
+#subtitle { color: #93a1b5; height: 14px; font-size: 10px; font-family: sans; text-align: left; padding: 2px; }
+#path { color: #eef3fa; background: #182130; height: 18px; font-size: 10px; font-family: mono; text-align: left; border-radius: 10px; padding: 6px; transition-duration: 140ms; }
+#status { color: #93a1b5; height: 14px; font-size: 10px; font-family: sans; text-align: left; padding: 2px; transition-duration: 140ms; }
+#preview { color: #dbe7f5; background: #0e131b; height: 28px; font-size: 10px; font-family: mono; text-align: left; border-radius: 10px; padding: 6px; transition-duration: 140ms; }
+#entry0 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry1 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry2 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry3 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry4 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry5 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry6 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#entry7 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
+#key-home { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
+#key-up { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
+#key-root { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
+#key-refresh { color: #1a1206; background: #f0a64a; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }

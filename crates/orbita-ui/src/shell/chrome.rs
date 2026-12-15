@@ -28,7 +28,7 @@ const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "�
 ///
 /// ```
 /// use orbita_ui::system::WallClock;
-/// let s = orbita_ui::shell::chrome::clock_text(Some(WallClock { hour: 9, minute: 5, weekday: 3, day: 19, month: 11 }), 0.0);
+/// let s = orbita_ui::shell::chrome::clock_text(Some(WallClock { hour: 9, minute: 5, weekday: 3, day: 19, month: 11, ..Default::default() }), 0.0);
 /// assert_eq!(s, "Чт 19 ноя  09:05");
 /// ```
 pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
@@ -54,11 +54,17 @@ pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
 pub fn desktop_icons(d: &mut Desktop) {
     let t = d.ui.theme;
     let screen = d.ui.screen();
+    use crate::apps::explorer::{self, actions::{Target,Action,script_command},tags};
+    use crate::apps::Request;
+    use crate::system::parent_path;
+    let menu = id("desktop-file");
+    let mut x = 18.;
     let mut y = TOPBAR_H + 16.0;
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
     for i in 0..d.icons.len() {
-        let r = Rect::new(18.0, y, 92.0, 98.0);
+        if y+98. > screen.h-80. { x+=100.; y=TOPBAR_H+16.; }
+        let r = Rect::new(x, y, 92.0, 98.0);
         let rid = id2(id("dicon"), i as u64);
         let resp = d.ui.interact(rid, r);
         if let Some(m) = marquee_rect {
@@ -72,6 +78,15 @@ pub fn desktop_icons(d: &mut Desktop) {
                 open = Some((d.icons[i].path.clone(), d.icons[i].is_dir));
             }
         }
+        if resp.right_clicked {
+            let icon = &d.icons[i];
+            let target = Target::entry(icon.path.clone(), &crate::system::DirEntry {
+                name: icon.name.clone(), is_dir:icon.is_dir, size:0,
+            });
+            d.file_tags = tags::Tags::decode(&d.sys.read_file(tags::FILE).unwrap_or_default());
+            d.ui.open_popup(menu, d.ui.mouse, 254., target.items(&d.file_tags));
+            d.file_menu = Some(target);
+        }
         let sel = d.icons[i].selected;
         let h = d.ui.hover_t(rid, resp.hovered);
         let s = d.ui.anim(id2(rid, 1), if sel { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
@@ -84,7 +99,9 @@ pub fn desktop_icons(d: &mut Desktop) {
             d.ui.p.rect(r, radius::XL, Paint::Solid(t.glass_fill_strong.percent(0.7).fade(h)));
         }
         let icon_r = Rect::new(r.x + 18.0, r.y + 10.0, 56.0, 56.0);
-        d.ui.icon(d.icons[i].icon, icon_r, t.ink);
+        if let Some((_,photo)) = d.photos.iter().find(|(p,_)| *p == d.icons[i].path) {
+            d.ui.p.bitmap_card(icon_r,10.,t.surface_sunken,||Some(photo.clone()));
+        } else { d.ui.icon(d.icons[i].icon, icon_r, t.ink); }
         let name = d.icons[i].name.clone();
         let nw = math::min(d.ui.p.measure(&text::LABEL_SM, &name) + 16.0, 88.0);
         let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 6.0, nw, 16.0);
@@ -98,9 +115,38 @@ pub fn desktop_icons(d: &mut Desktop) {
         }
         y += 104.0;
     }
+    if let Some(index) = d.ui.take_popup_result(menu) {
+        if let Some(target) = d.file_menu.take() {
+            if let Some(path) = target.path() {
+                let directory = matches!(target,Target::Directory(_));
+                match target.choice(index) {
+                    Some(Action::Open) => open=Some((path.into(),directory)),
+                    Some(Action::Terminal) => { d.open(AppKind::Terminal,Some(path)); }
+                    Some(Action::Copy) => { let _ = d.ui.clipboard.set_text(path); }
+                    Some(Action::Run) => if let Some(line) = script_command(path) {
+                        d.requests.push(Request::RunInTerminal {cwd:parent_path(path),line});
+                    }
+                    Some(Action::Tag(tag)) => {
+                        if let Some(text) = core::mem::take(&mut d.file_tags).toggle_serialized(tag,path) {
+                            if let Err(e) = d.sys.write_file(tags::FILE,text.as_bytes()) {
+                                d.notify(Notice::new("Метки",&e,Status::Danger));
+                            }
+                        }
+                    }
+                    Some(Action::Delete) => match d.sys.remove(path) {
+                        Ok(()) => d.icons.retain(|i| i.path != path),
+                        Err(e) => d.notify(Notice::new("Удаление",&e,Status::Danger)),
+                    },
+                    _ => {}
+                }
+            }
+        }
+    }
     if let Some((path, is_dir)) = open {
         if is_dir {
             d.open(AppKind::Files, Some(&path));
+        } else if explorer::image_path(&path) {
+            explorer::launch_image(d.sys.as_mut(),&path,&mut d.requests);
         } else {
             d.open(AppKind::Editor, Some(&path));
         }
@@ -127,7 +173,7 @@ pub fn desktop_icons(d: &mut Desktop) {
             d.marquee = None;
         }
     }
-    if resp.right_clicked {
+    if resp.right_clicked && !d.ui.popup_open_for(menu) {
         let items = alloc::vec![
             MenuItem::new("Открыть терминал", Some(Icon::ITerminal)).kbd("Ctrl Alt T"),
             MenuItem::new("Открыть проводник", Some(Icon::IFolder)),
@@ -186,7 +232,8 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
 pub fn topbar(d: &mut Desktop) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
-    let bar = Rect::new(0.0, 0.0, screen.w, TOPBAR_H);
+    let bottom = d.settings.bottom;
+    let bar = Rect::new(0.0, if bottom { screen.h - TOPBAR_H } else { 0. }, screen.w, TOPBAR_H);
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
     let style = GlassStyle {
@@ -199,10 +246,10 @@ pub fn topbar(d: &mut Desktop) {
     };
     d.ui.p.push_opacity(k);
     d.ui.p.glass(bar, 0.0, &style, &[]);
-    d.ui.p.rect(Rect::new(0.0, TOPBAR_H - 1.0, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
+    d.ui.p.rect(Rect::new(0.0, if bottom { bar.y } else { TOPBAR_H - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
 
     let mut x = 12.0;
-    let cy = 5.0;
+    let cy = bar.y + 5.0;
     // Логотип — открывает лаунчер.
     let logo_r = Rect::new(x, cy, 34.0, 30.0);
     if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked {
@@ -215,6 +262,28 @@ pub fn topbar(d: &mut Desktop) {
     // Имя активного приложения (полужирное) и меню.
     let fi = d.focused_index();
     let language = d.settings.language;
+    if bottom {
+        let mut kinds = AppKind::DOCK.to_vec();
+        for window in &d.windows {
+            if !kinds.contains(&window.app.kind()) { kinds.push(window.app.kind()); }
+        }
+        for kind in kinds {
+            if x + 38. > screen.w * 0.5 - 80. { break; }
+            let r = Rect::new(x, cy, 34., 30.);
+            let active = fi.is_some_and(|i| d.windows[i].app.kind() == kind);
+            let resp = chip(d, id2(id("task"), id(kind.key())), r, active);
+            crate::apps::draw_app_icon(&mut d.ui, kind, r.center_box(25.,25.), false);
+            if let Some(window) = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind) {
+                let wid = window.id;
+                d.ui.p.rect(Rect::new(x+9.,bar.bottom()-3.,16.,2.),1.,Paint::Solid(t.accent));
+                if resp.clicked {
+                    if active && !window.minimized { d.set_minimized(wid,true); }
+                    else { d.set_minimized(wid,false); d.focus(wid); }
+                }
+            } else if resp.clicked && kind != AppKind::Native { d.open(kind,None); }
+            x += 38.;
+        }
+    } else {
     let app_name = fi.map(|i| d.windows[i].app.kind().title_in(language))
         .unwrap_or_else(|| language.text("Рабочий стол", "Desktop"));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
@@ -249,12 +318,14 @@ pub fn topbar(d: &mut Desktop) {
         x += w + 2.0;
     }
 
+    }
     // Часы по центру.
-    let clock = clock_text(d.sys.clock(), d.stats.uptime);
+    let clock = clock_text(d.sys.clock().map(|c| local_time(c,d.settings.utc_offset)), d.stats.uptime);
     let cw = d.ui.p.measure(&text::LABEL_MD, &clock) + 20.0;
     let cr = Rect::new((screen.w - cw) * 0.5, cy, cw, 30.0);
-    if chip(d, id("tb-clock"), cr, d.center_open).clicked {
-        d.center_open = !d.center_open;
+    if chip(d, id("tb-clock"), cr, d.calendar).clicked {
+        d.calendar = !d.calendar;
+        d.center_open = false;
     }
     d.ui.p.text_in(cr, &text::LABEL_MD, &clock, t.ink, 0.5);
 
@@ -277,7 +348,7 @@ pub fn topbar(d: &mut Desktop) {
                 d.close(wid);
             }
             rx -= 10.0;
-            d.ui.p.rect(Rect::new(rx, 10.0, 1.0, 20.0), 0.0, Paint::Solid(t.stroke_default));
+            d.ui.p.rect(Rect::new(rx, cy + 5.0, 1.0, 20.0), 0.0, Paint::Solid(t.stroke_default));
             rx -= 10.0;
         }
     }
@@ -328,7 +399,7 @@ pub fn topbar(d: &mut Desktop) {
         if can_save_layout {
             entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
         }
-        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, TOPBAR_H + 4.0), 220.0, entries);
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, if bottom { bar.y - 180. } else { TOPBAR_H + 4.0 }), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
         Some(index @ (0 | 1)) => {
@@ -371,6 +442,80 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.p.text_in(Rect::new(r.x + 18.0, r.y, w - 18.0, 30.0), &text::MONO_SM, &s, t.ink_muted, 0.0);
     }
     d.ui.p.pop_opacity();
+}
+
+fn month_days(year: i32, month: u8) -> u8 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31,
+    }
+}
+
+// RTC is UTC. The allowed offsets cross at most one day boundary.
+fn local_time(mut c: WallClock, offset: i16) -> WallClock {
+    let minutes = i32::from(c.hour)*60 + i32::from(c.minute) + i32::from(offset);
+    c.hour = (minutes.rem_euclid(1440) / 60) as u8;
+    c.minute = minutes.rem_euclid(60) as u8;
+    if minutes < 0 {
+        c.weekday = (c.weekday + 6) % 7;
+        if c.day <= 1 {
+            if c.month <= 1 { c.month = 12; c.year -= 1; } else { c.month -= 1; }
+            c.day = month_days(c.year,c.month);
+        } else { c.day -= 1; }
+    } else if minutes >= 1440 {
+        c.weekday = (c.weekday + 1) % 7;
+        c.day += 1;
+        if c.day > month_days(c.year,c.month) {
+            c.day = 1;
+            if c.month == 12 { c.month = 1; c.year += 1; } else { c.month += 1; }
+        }
+    }
+    c
+}
+
+#[test]
+fn timezone_rolls_date_and_weekday() {
+    let c = WallClock { year: 2024, month: 3, day: 1, weekday: 4, ..Default::default() };
+    let prev = local_time(c,-30);
+    assert_eq!((prev.day,prev.month,prev.weekday,prev.hour,prev.minute),(29,2,3,23,30));
+    let next = local_time(WallClock { month:12,day:31,..prev },60);
+    assert_eq!((next.year,next.month,next.day,next.hour),(2025,1,1,0));
+}
+
+pub(super) fn calendar(d: &mut Desktop) {
+    if !d.calendar { return; }
+    let Some(c) = d.sys.clock() else { return };
+    let c = local_time(c, d.settings.utc_offset);
+    let screen = d.ui.screen();
+    let r = Rect::new(screen.w * 0.5 - 154., if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
+    if d.ui.left_pressed() && !r.contains(d.ui.mouse) { d.calendar = false; return; }
+    d.ui.layer(60000, r);
+    let t = d.ui.theme;
+    let style = d.ui.menu_style();
+    let shadows = d.ui.menu_shadow();
+    d.ui.p.glass(r, 20., &style, &shadows);
+    let offset = d.settings.utc_offset;
+    let title = format!("{:02}:{:02}:{:02}   UTC{}{:02}:{:02}", c.hour, c.minute, c.second,
+        if offset < 0 { "−" } else { "+" }, offset.abs()/60, offset.abs()%60);
+    d.ui.p.text_in(Rect::new(r.x,r.y+10.,r.w,32.),&text::TITLE_SM,&title,t.ink,0.5);
+    let en = d.settings.language == orbita_abi::appearance::Language::English;
+    let months = if en { ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] } else { MONTHS };
+    let days = if en { ["Mo","Tu","We","Th","Fr","Sa","Su"] } else { WEEKDAYS };
+    let month = format!("{} {}", months[c.month.clamp(1,12) as usize - 1], c.year);
+    d.ui.p.text_in(Rect::new(r.x,r.y+40.,r.w,24.),&text::LABEL_MD,&month,t.ink_muted,0.5);
+    let cell = |i:usize| Rect::new(r.x+14.+(i%7) as f32*40.,r.y+69.+(i/7) as f32*31.,40.,30.);
+    for (i,day) in days.iter().enumerate() { d.ui.p.text_in(cell(i),&text::LABEL_SM,day,t.ink_muted,0.5); }
+    let start = (c.weekday as i32 + 1 - c.day as i32).rem_euclid(7) as usize;
+    for day in 1..=month_days(c.year,c.month) {
+        let rect = cell(6 + start + day as usize);
+        if day == c.day { d.ui.p.rect(rect.center_box(29.,29.),14.,Paint::Solid(t.accent)); }
+        d.ui.p.text_in(rect,&text::LABEL_MD,&format!("{day}"),if day == c.day {t.on_accent} else {t.ink},0.5);
+    }
+}
+
+#[test]
+fn calendar_handles_centuries() {
+    assert_eq!([month_days(1900,2),month_days(2000,2),month_days(2026,4)],[28,29,30]);
 }
 
 fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: bool) {
@@ -482,7 +627,28 @@ fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
     let rad = r.w * 0.3;
     d.ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
     d.ui.p.rect(r, rad, paint);
-    d.ui.p.noise(r, rad, 0.14);
+    // Small flat shapes avoid a full noise pass and stay sharp in list mode.
+    let unit = r.w / 32.;
+    let mut tile = |x:f32,y:f32,w:f32,h:f32,color| {
+        d.ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
+    };
+    if e.kind == AppKind::Calculator {
+        tile(8.,6.,16.,4.,Color::WHITE);
+        for col in [8.,14.,20.] {
+            for row in [13.,18.,23.] {
+                if col == 20. && row == 23. { continue; }
+                let tall = col == 20. && row == 18.;
+                tile(col,row,4.,if tall {8.} else {3.},if tall {t.amb_amber} else {Color::WHITE});
+            }
+        }
+        return;
+    }
+    if e.kind == AppKind::Monitor {
+        for (i,height) in [7.,14.,10.,18.].iter().copied().enumerate() {
+            tile(7.+5.*i as f32,25.-height,3.,height,Color::WHITE);
+        }
+        return;
+    }
     let g = r.w * 0.5;
     d.ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
 }
@@ -497,17 +663,24 @@ pub fn launcher(d: &mut Desktop) {
     let t = d.ui.theme;
     d.ui.layer(50_000, screen);
     d.ui.p.push_opacity(k);
-    d.ui.p.backdrop(screen, 0.0, blur::XL * math::max(d.ui.look.blur, 0.4), 1.5);
+
     let dim = match t.mode {
         ThemeMode::Dark => Color::hex(0x0b0f1c99),
         ThemeMode::Light => Color::hex(0xffffff59),
     };
     d.ui.p.rect(screen, 0.0, Paint::Solid(dim));
-    d.ui.p.noise(screen, 0.0, 0.05);
+
     d.ui.p.push_transform(screen.center(), 1.04 - 0.04 * k, Vec2::ZERO);
 
     // Поиск.
-    let sw = 420.0;
+    let list = d.settings.list_launcher;
+    let sw = (screen.w - 166.).max(120.).min(420.);
+    let panel_w = (screen.w - 32.).min(if list { 640. } else { 814. });
+    let panel = Rect::new((screen.w-panel_w)*0.5, TOPBAR_H + 16., panel_w, (screen.h - 92.).min(532.));
+    d.ui.p.rect_ex(panel, Radii::all(26.), Paint::Solid(t.surface_base), 1., t.stroke_subtle);
+    let toggle = Rect::new(panel.right()-56.,panel.y+24.,40.,42.);
+    if chip(d,id("launcher-variant"),toggle,list).clicked { d.settings.list_launcher = !list; }
+    d.ui.icon(if list { Icon::IGrid } else { Icon::IList }, toggle.center_box(18.,18.), t.ink);
     let sr = Rect::new((screen.w - sw) * 0.5, TOPBAR_H + 40.0, sw, 42.0);
     let sid = id("launcher-search");
     d.ui.p.rect(sr, radius::PILL, Paint::Solid(t.glass_fill_strong));
@@ -521,11 +694,11 @@ pub fn launcher(d: &mut Desktop) {
     d.launcher.search = search;
 
     // Сетка 6×2.
-    let cols = 6usize;
-    let cell_w = 128.0;
-    let cell_h = 120.0;
+    let cols = if list { 2 } else { ((panel.w-36.) / 114.).clamp(3.,6.) as usize };
+    let cell_w = (panel.w-36.) / cols as f32;
+    let cell_h = if list { 55. } else { 116. };
     let gx = (screen.w - cols as f32 * cell_w) * 0.5;
-    let gy = sr.bottom() + 56.0;
+    let gy = sr.bottom() + 28.0;
     let mut launched: Option<(AppKind, Option<&'static str>)> = None;
     let mut shown = 0usize;
     let mut first: Option<(AppKind, Option<&'static str>)> = None;
@@ -551,10 +724,12 @@ pub fn launcher(d: &mut Desktop) {
         if h > 0.01 {
             d.ui.p.rect_ex(cell, Radii::all(radius::LG), Paint::Solid(t.glass_fill_accent.fade(h)), 1.5, t.accent_line.fade(h));
         }
-        let ir = Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0);
+        let ir = if list { Rect::new(cell.x+10.,cell.y+7.,32.,32.) }
+            else { Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0) };
         launch_icon(d, e, ir);
-        let lr = Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0);
-        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, 0.5);
+        let lr = if list { Rect::new(ir.right()+13.,cell.y,cell.w-56.,cell.h) }
+            else { Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0) };
+        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
             launched = Some((e.kind, e.arg));
@@ -570,14 +745,6 @@ pub fn launcher(d: &mut Desktop) {
     if resp.clicked {
         launched = first;
     }
-    // Индикатор страниц.
-    let py = gy + shown.div_ceil(cols).max(2) as f32 * cell_h + 24.0;
-    for i in 0..3 {
-        let w = if i == 0 { 18.0 } else { 6.0 };
-        let x = screen.w * 0.5 - 22.0 + i as f32 * 14.0 + if i > 0 { 12.0 } else { 0.0 };
-        let c = if i == 0 { t.ink } else { t.ink_faint };
-        d.ui.p.rect(Rect::new(x, py, w, 6.0), 3.0, Paint::Solid(c));
-    }
     d.ui.p.pop_transform();
     d.ui.p.pop_opacity();
     // Клик мимо иконок закрывает лаунчер.
@@ -588,6 +755,18 @@ pub fn launcher(d: &mut Desktop) {
     if let Some((kind, arg)) = launched {
         d.launcher.open = false;
         d.ui.focus = None;
+        let package = match (kind,arg) {
+            (AppKind::About,None) => Some("about"),
+            (AppKind::Monitor,None) => Some("monitor"),
+            (AppKind::Calculator,None) => Some("calculator"),
+            (AppKind::Settings,None) => Some("settings"),
+            (AppKind::Files,Some("/home/user/Изображения")) => Some("images"),
+            _ => None,
+        };
+        if let Some(name) = package {
+            let output = d.sys.exec(&format!("bg {name}"));
+            if output.status == 0 { return; }
+        }
         d.open(kind, arg);
     }
 }
@@ -888,9 +1067,9 @@ pub fn toasts(d: &mut Desktop) {
 // ------------------------------------------------------------------ загрузчик
 
 /// Длительность анимации загрузки: заставка + растворение.
-pub const INTRO_HOLD: f64 = 1.4;
+pub const INTRO_HOLD: f64 = 0.18;
 /// Длительность растворения заставки в рабочий стол.
-pub const INTRO_FADE: f64 = 0.8;
+pub const INTRO_FADE: f64 = 0.28;
 
 /// Анимированный загрузчик: логотип Orbita на плавно переплетающихся
 /// ambient-градиентах, затем растворение в рабочий стол.
@@ -913,16 +1092,7 @@ pub fn intro(d: &mut Desktop) {
     d.ui.layer(90_000, if fade > 0.5 { screen } else { Rect::ZERO });
     d.ui.p.push_opacity(fade);
     d.ui.p.rect(screen, 0.0, Paint::Solid(th.surface_base));
-    // Четыре пятна медленно движутся по эллипсам с разными периодами.
     let ph = t as f32;
-    let blob = |p: &mut crate::gfx::Painter, cx: f32, cy: f32, r: f32, c: Color, k: f32| {
-        p.rect(screen, 0.0, Paint::blob(cx, cy, r, r * 1.2, c.percent(k), 0.75));
-    };
-    blob(&mut d.ui.p, 0.5 + 0.18 * math::sin(ph * 0.9), 1.05 + 0.06 * math::cos(ph * 0.7), 0.7, th.amb_blue, 0.6);
-    blob(&mut d.ui.p, 0.15 + 0.08 * math::cos(ph * 0.6), -0.05 + 0.08 * math::sin(ph * 0.8), 0.45, th.amb_indigo, 0.4);
-    blob(&mut d.ui.p, 0.9 + 0.07 * math::sin(ph * 0.75 + 1.0), 0.25 + 0.1 * math::cos(ph * 0.5), 0.4, th.amb_cyan, 0.28 * math::min(1.0, ph));
-    blob(&mut d.ui.p, 0.1 + 0.06 * math::sin(ph * 0.55 + 2.0), 0.9 + 0.05 * math::cos(ph * 0.65), 0.35, th.amb_teal, 0.22 * math::min(1.0, ph));
-    d.ui.p.noise(screen, 0.0, 0.05);
     // Логотип: лёгкое «дыхание», при растворении — увеличение.
     let c = screen.center();
     let breathe = 1.0 + 0.03 * math::sin(ph * 2.4);
@@ -941,17 +1111,37 @@ pub fn cursor(d: &mut Desktop) {
         return;
     }
     let accent = d.ui.look.accent_cursor;
+    let key = id("cursor-transition");
+    if d.last_cursor != d.ui.cursor {
+        d.last_cursor = d.ui.cursor;
+        d.ui.anims.start(key, 0.76, 1., 0.115, Ease::Out, d.ui.now);
+    }
+    let size = d.settings.cursor_size * d.ui.anims.get(key,d.ui.now).unwrap_or(1.);
+    if !d.ui.anims.finished(key, d.ui.now) { d.ui.anims.mark_active(); }
+    let m = d.ui.mouse;
+    d.ui.layer(u32::MAX, Rect::ZERO);
+    if matches!(d.ui.cursor, CursorKind::ResizeV | CursorKind::ResizeH | CursorKind::ResizeDown | CursorKind::ResizeUp) {
+        let axis = match d.ui.cursor {
+            CursorKind::ResizeV => Vec2::new(0.,1.), CursorKind::ResizeH => Vec2::new(1.,0.),
+            CursorKind::ResizeDown => Vec2::new(0.707,0.707), _ => Vec2::new(0.707,-0.707),
+        };
+        let normal = Vec2::new(-axis.y,axis.x);
+        let pt = |x:f32,y:f32| m.add(axis.scale(size*x)).add(normal.scale(size*y));
+        let points = [pt(-0.18,-0.16),pt(-0.36,0.),pt(-0.18,0.16),pt(-0.36,0.),pt(0.36,0.),pt(0.18,-0.16),pt(0.36,0.),pt(0.18,0.16)];
+        for (width,c) in [(4.5,Color::BLACK),(2.2,if accent {d.ui.theme.accent} else {Color::WHITE})] {
+            d.ui.p.polyline(&points,false,width,0.,Paint::Solid(c),Rect::new(m.x-size,m.y-size,size*2.,size*2.));
+        }
+        return;
+    }
     let (icon, hot) = match d.ui.cursor {
         CursorKind::Arrow => (if accent { Icon::CArrowA } else { Icon::CArrow }, Vec2::new(7.0, 4.0)),
         CursorKind::Hand => (if accent { Icon::CHandA } else { Icon::CHand }, Vec2::new(14.0, 4.0)),
         CursorKind::Text => (if accent { Icon::CTextA } else { Icon::CText }, Vec2::new(16.0, 16.0)),
         CursorKind::Move => (if accent { Icon::CMoveA } else { Icon::CMove }, Vec2::new(16.0, 16.0)),
-        CursorKind::ResizeH => (if accent { Icon::CRszA } else { Icon::CRsz }, Vec2::new(16.0, 16.0)),
+        CursorKind::ResizeH | CursorKind::ResizeV | CursorKind::ResizeDown | CursorKind::ResizeUp => unreachable!(),
         CursorKind::Busy => (if accent { Icon::CBusyA } else { Icon::CBusy }, Vec2::new(16.0, 16.0)),
     };
-    let size = 28.0;
     let k = size / 32.0;
-    let m = d.ui.mouse;
     let r = Rect::new(m.x - hot.x * k, m.y - hot.y * k, size, size);
     d.ui.layer(u32::MAX, Rect::ZERO);
     let theme = d.ui.theme;

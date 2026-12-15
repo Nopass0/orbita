@@ -629,6 +629,15 @@ pub mod nr {
     /// `a4` = [`crate::FILE_STAT_SIZE`]. For a symlink itself, `kind` is 2 and
     /// `size` is the length of its target. Returns zero or a negated status.
     pub const FS_LSTAT: u64 = 169;
+    /// Wait for a registered view action or window close. `a1` = timeout in
+    /// milliseconds: 0 waits until an action or close, 1..=60000 is the
+    /// maximum wait. `a2`/`a3`/`a4` must be zero. Returns as [`VIEW_EVENT`]:
+    /// 1..=N is the selected action index (from 1), 0 means the timeout
+    /// elapsed or no event has arrived yet, and `u64::MAX` means the window
+    /// is closed, the view is invalid, or the arguments are wrong.
+    pub const VIEW_WAIT: u64 = 170;
+    /// Request a whitelisted appearance preference after a desktop click.
+    pub const VIEW_PREFERENCE: u64 = 171;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

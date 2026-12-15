@@ -89,7 +89,22 @@ pub(crate) fn exchange_startup(next: Startup) -> Option<Startup> {
 /// Output policies of currently nested synchronous launches, outermost first.
 static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
 // Bound to the root execution gate, not a shared terminal queue.
-static ROOT_STDIN: Mutex<Option<LaunchStdin>> = Mutex::new(None);
+enum RootStdin {
+    Closed,
+    Finite(LaunchStdin),
+}
+
+impl RootStdin {
+    fn route(input: Option<&mut Self>, caller: Option<NonZeroU32>, child_closed: bool) -> Route<'_> {
+        match input {
+            Some(Self::Closed) => Route::Closed,
+            Some(Self::Finite(source)) => LaunchStdin::route(Some(source), caller, child_closed),
+            None => LaunchStdin::route(None, caller, child_closed),
+        }
+    }
+}
+
+static ROOT_STDIN: Mutex<Option<RootStdin>> = Mutex::new(None);
 // Existing Rust PAL already interprets the explicit closed-stdin status as EOF.
 const STDIN_CLOSED: i64 = -9;
 
@@ -617,17 +632,24 @@ fn run_nested_child(
     result
 }
 
-pub(crate) fn exec_native(
+enum NativeInput<'a> {
+    Console,
+    Closed,
+    Finite(&'a [u8]),
+}
+
+/// Boot autorun cannot wait for a desktop console that is not running yet.
+pub(crate) fn exec_native_boot(
     fs: &mut MemoryVolume,
     net_info: String,
     payload: &[u8],
     ring3: bool,
-    startup: orbita_process::startup::Startup,
+    startup: Startup,
 ) -> Result<NativeRun, String> {
-    exec_native_with_input(fs, net_info, payload, ring3, startup, None)
+    exec_native_with_source(fs, net_info, payload, ring3, startup, NativeInput::Closed)
 }
 
-/// A root launch may own finite stdin; None keeps the existing console path.
+/// A shell launch may own finite stdin; None uses the interactive console.
 pub(crate) fn exec_native_with_input(
     fs: &mut MemoryVolume,
     net_info: String,
@@ -636,23 +658,37 @@ pub(crate) fn exec_native_with_input(
     startup: Startup,
     input: Option<&[u8]>,
 ) -> Result<NativeRun, String> {
+    let input = input.map_or(NativeInput::Console, NativeInput::Finite);
+    exec_native_with_source(fs, net_info, payload, ring3, startup, input)
+}
+
+fn exec_native_with_source(
+    fs: &mut MemoryVolume,
+    net_info: String,
+    payload: &[u8],
+    ring3: bool,
+    startup: Startup,
+    input: NativeInput<'_>,
+) -> Result<NativeRun, String> {
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
-    let owned_stdin = if let Some(input) = input {
-        if !ring3 || input.len() > MAX_FINITE_STDIN {
-            return Err(String::from("run: finite stdin requires ring 3 and at most 64 KiB"));
+    let owned_stdin = match input {
+        NativeInput::Console => None,
+        NativeInput::Closed => Some(RootStdin::Closed),
+        NativeInput::Finite(input) => {
+            if !ring3 || input.len() > MAX_FINITE_STDIN {
+                return Err(String::from("run: finite stdin requires ring 3 and at most 64 KiB"));
+            }
+            let owner = NonZeroU32::new(startup.pid)
+                .ok_or_else(|| String::from("run: missing stdin owner"))?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(input.len())
+                .map_err(|_| String::from("run: cannot allocate finite stdin"))?;
+            bytes.extend_from_slice(input);
+            let source = FiniteStdin::new(bytes)
+                .map_err(|_| String::from("run: finite stdin exceeds 64 KiB"))?;
+            Some(RootStdin::Finite(LaunchStdin::new(owner, source)))
         }
-        let owner = NonZeroU32::new(startup.pid)
-            .ok_or_else(|| String::from("run: missing stdin owner"))?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(input.len())
-            .map_err(|_| String::from("run: cannot allocate finite stdin"))?;
-        bytes.extend_from_slice(input);
-        let source = FiniteStdin::new(bytes)
-            .map_err(|_| String::from("run: finite stdin exceeds 64 KiB"))?;
-        Some(LaunchStdin::new(owner, source))
-    } else {
-        None
     };
     CONSOLE_INPUT.lock().clear();
     *CHILD_OUTPUT.lock() = None;
@@ -1852,7 +1888,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
-        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT => background::view_request(nr, req),
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE => {
+            background::view_request(nr, req)
+        }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
                 APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
@@ -3412,7 +3450,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let caller = stdin_caller();
             {
                 let mut input = ROOT_STDIN.lock();
-                match LaunchStdin::route(input.as_mut(), caller, closed) {
+                match RootStdin::route(input.as_mut(), caller, closed) {
                     Route::Closed => return STDIN_CLOSED as u64,
                     Route::Finite(source) => return match source.take_with(req.a2 as usize, |bytes| {
                         // SAFETY: user_range_ok checked the full writable range;
@@ -3445,7 +3483,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let caller = stdin_caller();
             {
                 let mut input = ROOT_STDIN.lock();
-                match LaunchStdin::route(input.as_mut(), caller, closed) {
+                match RootStdin::route(input.as_mut(), caller, closed) {
                     Route::Closed => return 0,
                     Route::Finite(source) => return source.pending() as u64,
                     Route::Console => {}

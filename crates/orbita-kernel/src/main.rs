@@ -190,6 +190,7 @@ fn kernel_main(
     platform::log_line("Orbita OS: drawing framebuffer scene");
     // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
     gui::splash_begin(&mut framebuffer);
+    gui::splash_progress(&mut framebuffer, 8);
     let _ = &summary;
     platform::log_line("Orbita OS: framebuffer scene ready");
 
@@ -313,6 +314,7 @@ fn kernel_main(
         bind_report.records.len() - bind_report.bound()
     );
 
+    gui::splash_progress(&mut framebuffer, 32);
     // --- Network stack: loopback + the live e1000 NIC (QEMU user-net). ---
     let mut net_stack = NetworkStack::new();
     let mut live_nic = driver_manager
@@ -609,6 +611,7 @@ fn kernel_main(
     if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
+                gui::splash_progress(&mut framebuffer, 55);
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
                 if let Ok(entries) = fat.list_dir("/pkg") {
                     let _ = shell_fs.create_dir_all("/pkg");
@@ -724,7 +727,7 @@ fn kernel_main(
                             startup.apply_exec_capabilities(
                                 sets.permitted, sets.inheritable, sets.effective, privileged,
                             );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
+                        match abi::exec_native_boot(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
                                     binary.name(),
@@ -908,7 +911,7 @@ fn kernel_main(
                         startup.apply_exec_capabilities(
                             sets.permitted, sets.inheritable, sets.effective, privileged,
                         );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
+                        match abi::exec_native_boot(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
                                 binary.name(),
@@ -1067,6 +1070,7 @@ fn kernel_main(
         started_cpus,
     ));
     let mut keyboard = Ps2KeyboardDecoder::new();
+    gui::splash_progress(&mut framebuffer, 92);
     let mut workspace = DesktopWorkspaceState::new();
     if let Some((_, _, conf)) = persistent_fs.as_ref() {
         workspace.set_graphics_backend(config::preferred_graphics_backend(conf));
