@@ -96,6 +96,30 @@ impl ProcessFiles {
         Ok(self.install(slot, description, inode, Access::Write))
     }
 
+    /// Exclusively create a regular file and return a write descriptor at zero.
+    ///
+    /// If read_back is true, the descriptor also reads and seeks. An existing
+    /// entry of any type is rejected without reopening or truncating it. Slot
+    /// and token availability are checked before the filesystem can change.
+    pub fn create_new_regular(
+        &mut self, volume: &mut MemoryVolume, path: &str, read_back: bool,
+    ) -> Result<u64, ReadDescriptorError> {
+        self.create_new_regular_as(volume, path, read_back, (0, 0, 0))
+    }
+
+    /// Like [`Self::create_new_regular`], with trusted caller uid, gid and
+    /// effective capabilities for the parent traversal and new inode owner.
+    pub fn create_new_regular_as(
+        &mut self, volume: &mut MemoryVolume, path: &str, read_back: bool,
+        (uid, gid, caps): (u32, u32, u64),
+    ) -> Result<u64, ReadDescriptorError> {
+        let (slot, description) = self.free_slots()?;
+        let inode = volume.create_regular_file_exclusive(path, uid, gid, caps)
+            .map_err(ReadDescriptorError::Filesystem)?;
+        let access = if read_back { Access::ReadWrite } else { Access::Write };
+        Ok(self.install(slot, description, inode, access))
+    }
+
     /// Open an existing regular file for sequential writing at offset zero.
     /// Does not create or truncate it and does not use append semantics.
     pub fn open_write(
@@ -602,6 +626,61 @@ mod tests {
         files.next = SOCKET_FD_BASE;
         assert_eq!(files.open(&volume, "/file"), Err(ReadDescriptorError::Limit));
         assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn exclusive_create_never_reopens_an_existing_entry() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        volume.create_dir_all("/folder").unwrap();
+        volume.replace_file_path("/saved", b"unchanged").unwrap();
+        volume.create_symlink_path("/link", "/missing").unwrap();
+        for path in ["/folder", "/saved", "/link"] {
+            assert_eq!(files.create_new_regular(&mut volume, path, false),
+                Err(ReadDescriptorError::Filesystem(FsError::AlreadyExists)));
+        }
+        assert_eq!(files.next, 1);
+        assert_eq!(volume.read_file_path("/saved").unwrap(), b"unchanged");
+        assert_eq!(volume.read_link_path("/link").unwrap(), "/missing");
+        assert_eq!(volume.resolve_regular_file("/missing"), Err(FsError::NotFound));
+
+        let writer = files.create_new_regular(&mut volume, "/new", true).unwrap();
+        assert_eq!(writer, 1);
+        assert_eq!(files.write_position(writer), Ok(0));
+        files.write(&mut volume, writer, b"\x00\x7f\xff").unwrap();
+        assert_eq!(files.seek(&volume, writer, 0, 0), Ok(0));
+        assert_eq!(files.read(&volume, writer, 8).unwrap(), b"\x00\x7f\xff");
+        assert_eq!(files.create_new_regular(&mut volume, "/new", false),
+            Err(ReadDescriptorError::Filesystem(FsError::AlreadyExists)));
+        files.close(writer).unwrap();
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"\x00\x7f\xff");
+    }
+
+    #[test]
+    fn exclusive_creation_uses_parent_permissions_and_caller_ownership() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        volume.create_dir_all("/owned").unwrap();
+        volume.set_owner_path("/owned", 1000, 31).unwrap();
+        volume.set_permissions_path("/owned", InodePermissions(0o700)).unwrap();
+        let lack = files.create_new_regular_as(&mut volume, "/owned/record", false, (2000, 77, 0));
+        assert_eq!(lack, Err(ReadDescriptorError::Filesystem(FsError::PermissionDenied)));
+        assert_eq!(volume.resolve_regular_file("/owned/record"), Err(FsError::NotFound));
+        let token = files.create_new_regular_as(&mut volume, "/owned/record", true, (1000, 31, 0)).unwrap();
+        let metadata = volume.stat_path("/owned/record").unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (1000, 31));
+        assert_eq!(files.write_position(token), Ok(0));
+    }
+
+    #[test]
+    fn exclusive_create_does_not_allocate_when_descriptors_are_full() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        let first = files.create_new_regular(&mut volume, "/owned", false).unwrap();
+        assert_eq!(files.read(&volume, first, 1), Err(ReadDescriptorError::BadDescriptor));
+        for _ in 1..READ_DESCRIPTOR_LIMIT { files.open(&volume, "/owned").unwrap(); }
+        assert_eq!(files.create_new_regular(&mut volume, "/other", true), Err(ReadDescriptorError::Limit));
+        assert_eq!(volume.resolve_regular_file("/other"), Err(FsError::NotFound));
     }
 
     #[test]

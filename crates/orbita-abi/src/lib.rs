@@ -76,6 +76,8 @@ pub enum AbiStatus {
     ConnectionReset = 11,
     /// Permission bits or identity forbid the operation.
     PermissionDenied = 12,
+    /// The destination entry already exists.
+    AlreadyExists = 13,
 }
 
 /// The Orbita application ABI table.
@@ -557,6 +559,14 @@ pub mod nr {
     /// pid, parent, open pipes and identity; resets the user context to the
     /// new ELF entry. Returns only on failure (negative status). Stage-2.
     pub const PROCESS_EXEC: u64 = 143;
+    /// Capability query for exclusive descriptor creation; all arguments zero.
+    pub const FS_CREATE_NEW_CAPS: u64 = 144;
+    /// Cookie returned by kernels supporting exclusive descriptor creation.
+    pub const FS_CREATE_NEW_V1: u64 = 0x4f52_4243_4e00_0001;
+    /// Create only if the final entry is absent. a1/a2 = UTF-8 path/length,
+    /// a3 = 0 write-only or 1 read-write, a4 = 0. Returns a token or signed
+    /// status. Existing entries are never followed or replaced.
+    pub const FS_CREATE_NEW: u64 = 145;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
