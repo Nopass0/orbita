@@ -27,6 +27,7 @@
 pub const ABI_VERSION: u32 = 1;
 
 pub mod appearance;
+pub mod native_elf;
 pub mod keyboard_layout;
 
 /// Borrowed read-only byte string passed across the ABI.

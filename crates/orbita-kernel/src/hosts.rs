@@ -74,7 +74,12 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     fn install_manual(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), String> {
-        Self::parse_manual(name, bytes)?;
+        let image = Self::parse_manual(name, bytes)?;
+        // Leave the currently installed file intact unless the replacement
+        // passes the same bounds checks as the native loader. No load or
+        // execution happens as part of the preflight.
+        orbita_abi::native_elf::NativeImage::parse(image.payload())
+            .map_err(|error| format!("invalid native image ({error:?})"))?;
         self.package_store().ok_or_else(|| String::from("system volume unavailable"))?
             .save(name, bytes).map_err(|err| format!("system volume: {err:?}"))
     }
