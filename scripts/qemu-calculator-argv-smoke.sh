@@ -80,6 +80,10 @@ with (out / "qemu.log").open("wb") as errors:
             ("run calculator -h", usage, 0),
             ('run calculator "0,1 + 0.2"', "calculator: 0.3", 0),
             ("run calculator", "calculator view smoke: reflow, verified hit and exact 0.3", 0),
+        ] if mode == "absent" else [
+            ("run calculator", "calculator: 1", 0) if mode == "at-limit" else
+            ("run calculator", "calculator: expression must fit in 128 bytes", 2),
+            ("run calculator 2+3", "calculator: 5", 0),
         ]
         for invocation, expected, status in cases:
             start = len(lines())
@@ -109,5 +113,7 @@ PYTHON
 )
 run bom-crlf
 run absent
+run at-limit
+run too-long
 sha256sum -c "$out/sources.sha"
 echo ORB_CALCULATOR_ARGV_PASS

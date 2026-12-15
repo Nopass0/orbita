@@ -9,6 +9,8 @@ use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}};
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
 const UTF8_BOM: &[u8; 3] = b"\xef\xbb\xbf";
+// Include one byte to prove overflow without reading the rest of the file.
+const FILE_READ_CAPACITY: usize = EXPRESSION_CAPACITY + UTF8_BOM.len() + 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputError {
@@ -58,16 +60,36 @@ fn calculate(bytes: &[u8]) -> Result<Decimal, InputError> {
 ///
 /// For example, a file containing `9*8+7` yields `calculator: 79` and status 0.
 pub(super) fn from_file() -> Option<i32> {
-    let mut bytes = Vec::new();
-    // The extra byte distinguishes a complete maximum-length file from
-    // a longer file; the three BOM bytes do not consume expression capacity.
-    let bound = (EXPRESSION_CAPACITY + UTF8_BOM.len() + 1) as u64;
-    match File::open(PATH).and_then(|file| file.take(bound).read_to_end(&mut bytes)) {
+    let file = match File::open(PATH) {
+        Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
-        Err(_) => { println!("calculator: cannot read the input file"); return Some(2); }
-        Ok(_) => {}
+        Err(_) => return Some(report_read_error()),
+    };
+    Some(match read_expression(file) {
+        Ok(result) => report(result),
+        Err(_) => report_read_error(),
+    })
+}
+
+fn report_read_error() -> i32 {
+    println!("calculator: cannot read the input file");
+    2
+}
+
+/// Finish bounded input before evaluating it, so a valid prefix is never
+/// mistaken for the complete expression. Interrupted reads are retried.
+fn read_expression(mut source: impl Read) -> std::io::Result<Result<Decimal, InputError>> {
+    let mut bytes = [0u8; FILE_READ_CAPACITY];
+    let mut len = 0;
+    while len < bytes.len() {
+        match source.read(&mut bytes[len..]) {
+            Ok(0) => break,
+            Ok(count) => len += count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
-    Some(report(calculate(&bytes)))
+    Ok(calculate(&bytes[..len]))
 }
 
 fn report(result: Result<Decimal, InputError>) -> i32 {
@@ -163,6 +185,55 @@ mod tests {
         assert_eq!(calculate(b"1+\xef\xbb\xbf2"), Err(InputError::Unsupported));
         assert_eq!(calculate(b"\xef\xbb\xbf\xef\xbb\xbf2"), Err(InputError::Unsupported));
         assert_eq!(calculate(b"\xef\xbb2"), Err(InputError::InvalidUtf8));
+    }
+
+    #[test]
+    fn bounded_file_read_handles_short_reads_and_retries_interruptions() {
+        struct Chunks<'a> {
+            bytes: &'a [u8],
+            interrupt_once: bool,
+            offset: usize,
+        }
+        impl Read for Chunks<'_> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.interrupt_once) {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                let count = output.len().min(2).min(self.bytes.len() - self.offset);
+                output[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
+                self.offset += count;
+                Ok(count)
+            }
+        }
+        let mut data = UTF8_BOM.to_vec();
+        data.extend_from_slice(b"0,1+0.2");
+        data.resize(FILE_READ_CAPACITY - 1, b' ');
+        let mut source = Chunks { bytes: &data, interrupt_once: true, offset: 0 };
+        assert_eq!(read_expression(&mut source).unwrap().unwrap().to_string(), "0.3");
+        assert_eq!(source.offset, FILE_READ_CAPACITY - 1);
+        data.extend_from_slice(b" +99");
+        let mut source = Chunks { bytes: &data, interrupt_once: false, offset: 0 };
+        assert_eq!(read_expression(&mut source).unwrap(), Err(InputError::TooLong));
+        assert_eq!(source.offset, FILE_READ_CAPACITY);
+    }
+
+    #[test]
+    fn read_failure_does_not_evaluate_a_valid_prefix_or_trigger_fallback() {
+        let bad_tail = std::io::repeat(0).take(0);
+        let mut first = &b"1+2"[..];
+        let mut failed = false;
+        let reader = std::io::Read::chain(&mut first, ErrorAfterPrefix(&mut failed));
+        assert_eq!(read_expression(reader).unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert!(failed);
+        assert_eq!(read_expression(bad_tail).unwrap(), Err(InputError::Calculation(CalcError::ExpectedNumber)));
+
+        struct ErrorAfterPrefix<'a>(&'a mut bool);
+        impl Read for ErrorAfterPrefix<'_> {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                *self.0 = true;
+                Err(ErrorKind::PermissionDenied.into())
+            }
+        }
     }
 
     #[test]

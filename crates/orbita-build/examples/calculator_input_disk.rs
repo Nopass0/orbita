@@ -29,10 +29,11 @@ fn fixture(profile: &str) -> Vec<u8> {
     match profile {
         "plain" => b"0,1+0.2\n".to_vec(),
         "bom-crlf" => b"\xef\xbb\xbf0,1+0.2\r\n".to_vec(),
-        "too-long" => {
+        "at-limit" | "too-long" => {
             let mut bytes = BOM.to_vec();
             bytes.push(b'1');
-            bytes.resize(BOM.len() + 129, b' ');
+            let length = if profile == "at-limit" { 128 } else { 129 };
+            bytes.resize(BOM.len() + length, b' ');
             bytes
         }
         "mid-bom" => b"1+\xef\xbb\xbf2".to_vec(),
