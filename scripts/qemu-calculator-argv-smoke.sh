@@ -11,7 +11,7 @@ sha256sum "$efi" "$packages" "$code" "$vars" >"$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 run() (
-    local mode="bom-crlf" d="$out/arguments"
+    local mode="$1" d="$out/$1"
     mkdir -p "$d/esp/EFI/BOOT"
     cp "$efi" "$d/esp/EFI/BOOT/BOOTX64.EFI"
     cp "$packages" "$d/pkg.img"
@@ -20,7 +20,7 @@ run() (
     "$verifier" seed "$mode" "$d/disk.img"
     # Boot autorun deliberately precedes disk-to-VFS import. Invoke the
     # normal terminal command afterwards so it sees the seeded input.
-    timeout --kill-after=5s 140s python3 - "$here" "$d"         "${qemu[@]}" -machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 \
+    timeout --kill-after=5s 140s python3 - "$here" "$d" "$mode" "${qemu[@]}" -machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 \
         -drive "file=$d/disk.img,format=raw,if=none,id=disk" -device ich9-ahci,id=orbita_ahci \
         -device ide-hd,drive=disk,bus=orbita_ahci.0 \
         -drive "file=$d/pkg.img,format=raw,if=none,id=pkg" -device ide-hd,drive=pkg,bus=orbita_ahci.1 \
@@ -34,10 +34,11 @@ import sys
 import time
 
 here, out = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
 serial = out / "serial.log"
 gui = runpy.run_path(str(here / "gui-smoke.py"))
 with (out / "qemu.log").open("wb") as errors:
-    proc = subprocess.Popen(sys.argv[3:], stdin=subprocess.PIPE,
+    proc = subprocess.Popen(sys.argv[4:], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=errors)
     try:
         qmp = gui["Qmp"](proc.stdout, proc.stdin)
@@ -56,7 +57,8 @@ with (out / "qemu.log").open("wb") as errors:
             gui["wait_for_gui_cycles"](serial, count=1)
             special = {" ": ("spc",), '"': ("shift", "apostrophe"),
                        "(": ("shift", "9"), ")": ("shift", "0"), "+": ("shift", "equal"),
-                       "*": ("shift", "8"), "-": ("minus",), "/": ("slash",)}
+                       "*": ("shift", "8"), "-": ("minus",), "/": ("slash",),
+                       ",": ("comma",), ".": ("dot",)}
             for char in line:
                 key(*special.get(char, (char,)))
                 time.sleep(.23)
@@ -65,15 +67,20 @@ with (out / "qemu.log").open("wb") as errors:
         time.sleep(1.6)
         key("ctrl", "alt", "t")
         command("pkg install calculator")
-        for invocation, expected, status in [
-            ('run calculator "-(3 + 4) * 2"', "-14", 0),
-            ("run calculator 1/0", "division by zero", 1),
-            ("run calculator 1 2", "unsupported input", 2),
-            ("run calculator", "0.3", 0),
-        ]:
+        cases = [
+            ('run calculator "-(3 + 4) * 2"', "calculator: -14", 0),
+            ("run calculator 1/0", "calculator: division by zero", 1),
+            ("run calculator 1 2", "calculator: unsupported input", 2),
+            ('run calculator ""', "calculator: expected a number", 1),
+            ("run calculator", "calculator: 0.3", 0),
+        ] if mode == "bom-crlf" else [
+            ('run calculator "0,1 + 0.2"', "calculator: 0.3", 0),
+            ("run calculator", "calculator view smoke: reflow, verified hit and exact 0.3", 0),
+        ]
+        for invocation, expected, status in cases:
             start = len(lines())
             command(invocation)
-            answer = f"[app] calculator: {expected}"
+            answer = f"[app] {expected}"
             ended = f"Orbita OS: app calculator exited with code {status}"
             deadline = time.monotonic() + 18
             while ended not in (new := lines()[start:]) and time.monotonic() < deadline:
@@ -95,6 +102,7 @@ PYTHON
     cmp "$efi" "$d/esp/EFI/BOOT/BOOTX64.EFI"
     cmp "$packages" "$d/pkg.img"
 )
-run
+run bom-crlf
+run absent
 sha256sum -c "$out/sources.sha"
 echo ORB_CALCULATOR_ARGV_PASS

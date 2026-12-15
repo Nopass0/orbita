@@ -46,7 +46,7 @@ fn main() {
     let profile = args.next().expect("fixture name");
     let image = args.next().expect("image path");
     assert!(args.next().is_none(), "unexpected arguments");
-    let expected = fixture(&profile);
+    let expected = (profile != "absent").then(|| fixture(&profile));
     match action.as_str() {
         "seed" => {
             let mut disk = Image(OpenOptions::new().read(true).write(true).create_new(true)
@@ -54,13 +54,20 @@ fn main() {
             disk.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut disk, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
-            assert!(fs.write_file(&mut disk, PATH, &expected));
+            if let Some(expected) = expected {
+                assert!(fs.write_file(&mut disk, PATH, &expected));
+            }
             disk.0.sync_all().unwrap();
         }
         "verify" => {
             let mut disk = Image(File::open(image).expect("open fixture read-only"));
             let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
-            assert_eq!(fs.read_file_checked(&mut disk, PATH, expected.len()).unwrap(), expected);
+            if let Some(expected) = expected {
+                assert_eq!(fs.read_file_checked(&mut disk, PATH, expected.len()).unwrap(), expected);
+            } else {
+                assert!(fs.read_file(&mut disk, PATH).is_none());
+                assert!(!fs.list_dir("/home").unwrap().iter().any(|name| name == "calculator.txt"));
+            }
         }
         _ => panic!("expected seed or verify"),
     }
