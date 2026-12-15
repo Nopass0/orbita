@@ -285,6 +285,29 @@ def test(binary, base, cc, cxx):
     require(result.returncode == 2 and "eight source files" in result.stderr and not trace.read_bytes(),
             f"oversized source list reached compilation: {result.stderr}")
 
+    # Fixture metadata is single-valued; ambiguous declarations must not compile
+    # or replace the known-good package of the same name.
+    duplicate_target = fixture(root / "ambiguous-metadata", "dialect-c11", "c", None, False)
+    for key, first, second in (
+        ("setuid", "1234", "4321"),
+        ("setgid", "1234", "4321"),
+        ("caps", "0x0", "0x0"),
+        ("caps_inheritable", "0x0", "0x0"),
+        ("caps_effective", "0", "0"),
+        ("auto", "0", "1"),
+    ):
+        original = duplicate_target.read_bytes()
+        manifest_rows = original.decode("ascii").splitlines()
+        manifest_rows.extend((f"{key}={first}", f"  {key}= {second}"))
+        duplicate_target.write_bytes("\r\n".join(manifest_rows).encode("ascii"))
+        trace.write_text("", encoding="utf-8")
+        result = pack(duplicate_target)
+        label = (f"line {len(manifest_rows)}: repeated key {key}"
+                 f" (first declared at line {len(manifest_rows) - 1})")
+        require(result.returncode == 2 and label in result.stderr and not trace.read_bytes(),
+                f"{key}: ambiguous fixture metadata did not fail before compiling: {result.stderr}")
+        duplicate_target.write_bytes(original)
+
     # Both would succeed if the runner silently fell back after modern compilation failed.
     for name, lang, standard in (("no-c-fallback", "c", "c23"),
                                  ("no-cpp-fallback", "c++", "c++23")):

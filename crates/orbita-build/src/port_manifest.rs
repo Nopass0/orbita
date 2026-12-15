@@ -212,43 +212,65 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut caps_effective = false;
     let mut auto_run = None;
     let mut primary_line = 0;
+    let mut optional_lines = [0; 6];
     for (index, raw) in text.split_inclusive('\n').enumerate() {
         let line_number = index + 1;
-        let line = raw.trim();
-        if let Some((_, value)) = line.split_once('=').filter(|(key, _)| key.trim() == "source-extra") {
-            if extra_sources.len() == MAX_SOURCES - 1 {
-                return Err(invalid(format!("line {line_number}: at most eight source files")));
-            }
-            extra_sources.push((value.trim(), line_number));
-        } else if let Some(value) = line.strip_prefix("setuid=") {
-            setuid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setuid"))?);
-        } else if let Some(value) = line.strip_prefix("setgid=") {
-            setgid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setgid"))?);
-        } else if let Some(value) = line.strip_prefix("caps=") {
-            caps = Some(u64::from_str_radix(value.trim().trim_start_matches("0x"), 16)
-                .map_err(|_| invalid("invalid caps"))?);
-        } else if let Some(value) = line.strip_prefix("caps_inheritable=") {
-            caps_inheritable = Some(u64::from_str_radix(
-                value.trim().trim_start_matches("0x"), 16,
-            ).map_err(|_| invalid("invalid caps_inheritable"))?);
-        } else if let Some(value) = line.strip_prefix("auto=") {
-            auto_run = match value.trim() {
-                "0" => Some(false),
-                "1" => Some(true),
-                _ => return Err(invalid("auto must be 0 or 1")),
-            };
-        } else if let Some(value) = line.strip_prefix("caps_effective=") {
-            caps_effective = match value.trim() {
-                "0" => false,
-                "1" => true,
-                _ => return Err(invalid("caps_effective must be 0 or 1")),
-            };
-        } else {
-            if line.split_once('=').is_some_and(|(key, _)| key.trim() == "source") {
-                primary_line = line_number;
-            }
+        let assignment = raw.trim().split_once('=').map(|(k, v)| (k, v.trim()));
+        let Some((key, value)) = assignment else {
             required.push_str(raw);
             continue;
+        };
+        let key = if key.trim() == "source-extra" { "source-extra" } else { key };
+        let slot = match key {
+            "setuid" => Some(0),
+            "setgid" => Some(1),
+            "caps" => Some(2),
+            "caps_inheritable" => Some(3),
+            "auto" => Some(4),
+            "caps_effective" => Some(5),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            let first = optional_lines[slot];
+            if first != 0 {
+                return Err(invalid(format!(
+                    "line {line_number}: repeated key {key} (first declared at line {first})"
+                )));
+            }
+            optional_lines[slot] = line_number;
+        }
+        let bad_value = || invalid(format!("line {line_number}: invalid {key}"));
+        match key {
+            "source-extra" => {
+                if extra_sources.len() == MAX_SOURCES - 1 {
+                    return Err(invalid(format!("line {line_number}: at most eight source files")));
+                }
+                extra_sources.push((value, line_number));
+            }
+            "setuid" => setuid = Some(value.parse::<u32>().map_err(|_| bad_value())?),
+            "setgid" => setgid = Some(value.parse::<u32>().map_err(|_| bad_value())?),
+            "caps" => caps = Some(u64::from_str_radix(value.trim_start_matches("0x"), 16)
+                .map_err(|_| bad_value())?),
+            "caps_inheritable" => caps_inheritable = Some(u64::from_str_radix(
+                value.trim_start_matches("0x"), 16,
+            ).map_err(|_| bad_value())?),
+            "auto" => auto_run = Some(match value {
+                "0" => false,
+                "1" => true,
+                _ => return Err(bad_value()),
+            }),
+            "caps_effective" => caps_effective = match value {
+                "0" => false,
+                "1" => true,
+                _ => return Err(bad_value()),
+            },
+            _ => {
+                if key.trim() == "source" {
+                    primary_line = line_number;
+                }
+                required.push_str(raw);
+                continue;
+            }
         }
         // Keep the original line number without adding a byte at EOF.
         if raw.ends_with('\n') {
