@@ -66,7 +66,7 @@ pub(crate) fn set_os_summary(summary: String) {
 // --- ABI globals (valid for the duration of one application run) ----------
 
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
-static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
+pub(crate) static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
 
 /// Clone of the live `Startup` (pid/uid/cwd/capabilities) for the scheduler.
@@ -78,6 +78,12 @@ pub(crate) fn current_startup() -> Option<Startup> {
 pub(crate) fn install_startup(startup: Startup) {
     *STARTUP.lock() = Some(startup);
 }
+
+/// Move the live identity and cwd between slots without allocating in IRQ context.
+pub(crate) fn exchange_startup(next: Startup) -> Option<Startup> {
+    STARTUP.lock().replace(next)
+}
+
 /// Output policies of currently nested synchronous launches, outermost first.
 static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
 /// Captured stdout/stderr of the most recent child.
@@ -369,6 +375,7 @@ const PT_LOAD: u32 = 1;
 #[derive(Debug)]
 pub(crate) enum LoadError {
     NoReservation,
+    UnsupportedExec,
     NotElf,
     UnsupportedElf,
     NoEntry,
@@ -399,6 +406,10 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
+    load_elf_image(image, false)
+}
+
+fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
@@ -453,12 +464,18 @@ pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
             return Err(LoadError::SegmentOutOfRange);
         }
     }
+    if replace {
+        crate::scheduler::reset_image().map_err(|error| match error {
+            AbiStatus::Unsupported => LoadError::UnsupportedExec,
+            _ => LoadError::NoReservation,
+        })?;
+    }
     for ph in segments {
         let p_offset = u64_at(ph, 8) as usize;
         let p_paddr = u64_at(ph, 24);
         let p_filesz = u64_at(ph, 32);
         let p_memsz = u64_at(ph, 40);
-        // SAFETY: identity-mapped execution; destination addresses are
+        // SAFETY: APP is mapped in the active CR3. Destination addresses are
         // validated against the reserved region above.
         unsafe {
             ptr::copy_nonoverlapping(
@@ -538,7 +555,7 @@ fn run_nested_child(
             // The parent's timer handler points into the image the child
             // replaces, so delivery must pause for the nested run.
             let timer = orbita_arch_x86_64::user_timer::suspend();
-            crate::scheduler::suspend();
+            crate::scheduler::suspend(saved_startup.as_ref().map_or(0, |start| start.pid));
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
@@ -547,9 +564,7 @@ fn run_nested_child(
             };
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
             crate::scheduler::resume();
-            if let Some(registration) = timer {
-                orbita_arch_x86_64::user_timer::resume(registration);
-            }
+            orbita_arch_x86_64::user_timer::restore(timer);
             let code = REPORTED_EXIT.load(Ordering::Relaxed);
             if code == NO_EXIT {
                 return Err(String::from("spawn: child did not report an exit code"));
@@ -999,9 +1014,7 @@ const PIPE_CAPACITY: usize = 4096;
 
 struct KernelPipe {
     id: u32,
-    owner: u32,
-    reader_open: bool,
-    writer_open: bool,
+    ends: orbita_process::process_model::PipeEnds,
     data: Vec<u8>,
     read_position: usize,
     write_position: usize,
@@ -1009,6 +1022,7 @@ struct KernelPipe {
 }
 
 struct ChildRecord {
+    group: u32,
     pid: u32,
     parent: u32,
     status: u32,
@@ -1031,9 +1045,7 @@ fn pipe_create(owner: u32) -> Option<u32> {
     data.resize(PIPE_CAPACITY, 0);
     pipes.push(KernelPipe {
         id,
-        owner,
-        reader_open: true,
-        writer_open: true,
+        ends: orbita_process::process_model::PipeEnds::new(owner),
         data,
         read_position: 0,
         write_position: 0,
@@ -1042,17 +1054,25 @@ fn pipe_create(owner: u32) -> Option<u32> {
     Some(id)
 }
 
+pub(crate) fn live_pid() -> u32 {
+    STARTUP.lock().as_ref().map_or(0, |start| start.pid)
+}
+
+pub(crate) fn pipes_inherit(parent: u32, child: u32) {
+    for pipe in PIPES.lock().iter_mut() { pipe.ends.inherit(parent, child); }
+}
+
 fn pipe_read(id: u32, out: &mut [u8]) -> Result<usize, AbiStatus> {
     let mut pipes = PIPES.lock();
     let pipe = pipes
         .iter_mut()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
-    if !pipe.reader_open {
+    if !pipe.ends.owns(live_pid(), false) {
         return Err(AbiStatus::BadDescriptor);
     }
     if pipe.count == 0 {
-        return if pipe.writer_open { Err(AbiStatus::Busy) } else { Ok(0) };
+        return if pipe.ends.open(true) { Err(AbiStatus::Busy) } else { Ok(0) };
     }
     let take = pipe.count.min(out.len());
     for (index, byte) in out.iter_mut().take(take).enumerate() {
@@ -1069,10 +1089,10 @@ fn pipe_write(id: u32, data: &[u8]) -> Result<usize, AbiStatus> {
         .iter_mut()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
-    if !pipe.writer_open {
+    if !pipe.ends.owns(live_pid(), true) {
         return Err(AbiStatus::BadDescriptor);
     }
-    if !pipe.reader_open {
+    if !pipe.ends.open(false) {
         return Err(AbiStatus::NotFound);
     }
     let space = PIPE_CAPACITY - pipe.count;
@@ -1093,14 +1113,11 @@ fn pipe_close(id: u32, writer: bool) -> AbiStatus {
     let Some(index) = pipes.iter().position(|pipe| pipe.id == id) else {
         return AbiStatus::BadDescriptor;
     };
-    if writer {
-        pipes[index].writer_open = false;
-    } else {
-        pipes[index].reader_open = false;
-        pipes[index].count = 0;
-    }
-    if !pipes[index].reader_open && !pipes[index].writer_open {
-        pipes.remove(index);
+    let pipe = &mut pipes[index];
+    if !pipe.ends.close(live_pid(), writer) { return AbiStatus::BadDescriptor; }
+    if !pipe.ends.open(false) {
+        pipe.count = 0;
+        if !pipe.ends.open(true) { pipes.remove(index); }
     }
     AbiStatus::Ok
 }
@@ -1111,52 +1128,87 @@ fn pipe_status(id: u32) -> Result<u64, AbiStatus> {
         .iter()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
+    let pid = live_pid();
+    if !pipe.ends.owns(pid, false) && !pipe.ends.owns(pid, true) {
+        return Err(AbiStatus::BadDescriptor);
+    }
     let mut bits = 0u64;
     if pipe.count != 0 {
         bits |= 1;
     }
-    if pipe.count < PIPE_CAPACITY && pipe.reader_open {
+    if pipe.count < PIPE_CAPACITY && pipe.ends.open(false) {
         bits |= 2;
     }
-    if !pipe.writer_open {
+    if !pipe.ends.open(true) {
         bits |= 4;
     }
-    if !pipe.reader_open {
+    if !pipe.ends.open(false) {
         bits |= 8;
     }
     Ok(bits)
 }
 
-fn pipes_close_owner(owner: u32) {
-    PIPES.lock().retain(|pipe| pipe.owner != owner);
+/// Apply close-on-exec while the replacing process still owns the live table.
+pub(crate) fn exec_descriptors(owner: u32) {
+    READ_DESCRIPTORS.lock().exec(|inode| {
+        if let Some(fs) = abi_fs() {
+            FILE_LOCKS.lock().release_matching(owner, |path| {
+                fs.resolve_regular_file(path) == Ok(inode)
+            });
+        }
+    });
+    PIPES.lock().retain_mut(|pipe| {
+        pipe.ends.exec(owner);
+        pipe.ends.open(false) || pipe.ends.open(true)
+    });
 }
 
-fn children_forget(parent: u32) {
+pub(crate) fn release_process_resources(owner: u32) {
+    FILE_LOCKS.lock().release_all(owner);
+    pipes_close_owner(owner);
+}
+
+fn pipes_close_owner(owner: u32) {
+    PIPES.lock().retain_mut(|pipe| {
+        pipe.ends.close(owner, false);
+        pipe.ends.close(owner, true);
+        pipe.ends.open(false) || pipe.ends.open(true)
+    });
+}
+
+pub(crate) fn children_forget(parent: u32) {
     CHILDREN.lock().retain(|child| child.parent != parent);
 }
 
-pub(crate) fn record_child(pid: u32, parent: u32, code: i32) {
-    let mut children = CHILDREN.lock();
-    children.push(ChildRecord {
-        pid,
-        parent,
-        status: ((code as u32) & 0xff) << 8,
+/// Reassign already recorded statuses alongside the process table's live children.
+pub(crate) fn reparent_records(old: u32, adopter: Option<u32>) {
+    CHILDREN.lock().retain_mut(|child| {
+        if child.parent != old { return true; }
+        let Some(parent) = adopter else { return false };
+        child.parent = parent;
+        true
     });
 }
 
-fn take_child(parent: u32, wanted: i64, nohang: bool) -> Option<(u32, u32)> {
+pub(crate) fn record_child(pid: u32, parent: u32, group: u32, status: u32) {
+    CHILDREN.lock().push(ChildRecord { pid, parent, group, status });
+}
+
+fn take_child(parent: u32, wanted: i32) -> Option<(u32, u32)> {
+    use orbita_process::{Pid, process_model::matches_selector};
+    let group = Pid(crate::scheduler::current_group() as u64);
     let mut children = CHILDREN.lock();
     let index = children.iter().position(|child| {
-        child.parent == parent && (wanted < 0 || child.pid as i64 == wanted)
-    });
-    if let Some(index) = index {
-        let child = children.remove(index);
-        return Some((child.pid, child.status));
-    }
-    if nohang {
-        return Some((0, 0));
-    }
-    None
+        child.parent == parent && matches_selector(wanted, group, Pid(child.pid as u64), Pid(child.group as u64))
+    })?;
+    let child = children.remove(index);
+    Some((child.pid, child.status))
+}
+
+pub(crate) fn finish_native(code: i32) {
+    REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
+    orbita_platform::log_line_fmt(format_args!("[app] exit ring3 code={code}"));
+    orbita_arch_x86_64::syscall::finish_ring3(code as u64);
 }
 
 pub(crate) struct CloneFrames {
@@ -1200,7 +1252,7 @@ impl orbita_mm::paging::AppMemory for IdentityAppMemory {
         if virt == 0 || out.len() > 4096 {
             return false;
         }
-        // SAFETY: the APP region is identity mapped in the current user map.
+        // SAFETY: the APP region is readable in the current user map.
         unsafe {
             core::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), out.len());
         }
@@ -1259,12 +1311,12 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
-            | op::PROCESS_FORK | op::PROCESS_EXEC)
+            | op::PROCESS_FORK | op::PROCESS_EXEC | op::PROCESS_PPID..=op::PROCESS_SIGNAL_EXIT)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
-            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP
+            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
             | op::FS_CHOWN | op::FS_FD_CHOWN);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
@@ -1284,6 +1336,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT => background::view_request(nr, req),
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
                 APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
@@ -1473,7 +1526,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(code) => {
                     pipes_close_owner(pid as u32);
                     children_forget(pid as u32);
-                    record_child(pid as u32, parent_pid, code);
+                    record_child(pid as u32, parent_pid, crate::scheduler::current_group(), (code as u32 & 255) << 8);
+                    crate::scheduler::notify_child();
                     if extended {
                         (pid << 32) | u64::from(code as u32)
                     } else {
@@ -1974,6 +2028,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 |error| count_error(read_descriptor_status(error)),
                 |token| token,
             )
+        }
+        op::FS_FD_FLAGS => {
+            if req.a2 > 1 || req.a3 & !0x80800 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let set = (req.a2 == 1).then_some(req.a3);
+            if req.a1 & !0x08000007 == 0x30000000 {
+                let pid = live_pid();
+                return PIPES.lock().iter_mut()
+                    .find(|p| u64::from(p.id) == req.a1 & 7)
+                    .and_then(|p| p.ends.flags(pid, req.a1 & 0x08000000 != 0, set))
+                    .unwrap_or_else(|| count_error(AbiStatus::BadDescriptor));
+            }
+            READ_DESCRIPTORS.lock().flags(req.a1, set.map(|f| f & 0x80000 != 0))
+                .unwrap_or_else(|error| count_error(read_descriptor_status(error)))
         }
         op::FS_FD_DUP => {
             if req.a3 != 0 || req.a4 != 0 {
@@ -3326,7 +3395,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize)
             };
             match pipe_read(req.a1 as u32, buffer) {
-                Ok(count) => count as u64,
+                Ok(count) => {
+                    if count != 0 { crate::scheduler::pipe_progress(); }
+                    count as u64
+                }
                 Err(AbiStatus::Busy)
                     if RING3_EXEC.load(Ordering::Relaxed)
                         && crate::scheduler::block_current(nr, a1) =>
@@ -3344,7 +3416,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
             };
             match pipe_write(req.a1 as u32, data) {
-                Ok(count) => count as u64,
+                Ok(count) => {
+                    if count != 0 { crate::scheduler::pipe_progress(); }
+                    count as u64
+                }
                 Err(AbiStatus::Busy)
                     if RING3_EXEC.load(Ordering::Relaxed)
                         && crate::scheduler::block_current(nr, a1) =>
@@ -3359,7 +3434,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             match pipe_close(req.a1 as u32, req.a2 == 1) {
-                AbiStatus::Ok => 0,
+                AbiStatus::Ok => {
+                    crate::scheduler::pipe_progress();
+                    0
+                }
                 status => count_error(status),
             }
         }
@@ -3382,10 +3460,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(source) = crate::paging_setup::current_user_pml4() else {
                 return 0;
             };
-            let restore_user = RING3_EXEC.load(Ordering::Relaxed);
-            if restore_user {
-                crate::paging_setup::restore_kernel_address_space();
-            }
+            // In a fork descendant the current APP pages can be private.
+            // Keep the live CR3 for both the source read and the comparison.
+            let source = if RING3_EXEC.load(Ordering::Relaxed) {
+                orbita_arch_x86_64::cpu::read_cr3()
+            } else {
+                source
+            };
             let mut frames = CloneFrames { frames: Vec::new() };
             let layout = orbita_mm::paging::UserSpaceLayout {
                 base: crate::paging_setup::APP_REGION_BASE,
@@ -3432,40 +3513,33 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
             }
             frames.release();
-            if restore_user {
-                crate::paging_setup::enter_user_address_space();
-            }
             ok
         }
         op::PROCESS_WAIT => {
-            if req.a2 > 1 || req.a4 != 0 || !user_range_ok(req.a3, 4) {
+            use orbita_process::process_model::{WCONTINUED, WNOHANG, WUNTRACED};
+            if req.a2 & !u64::from(WNOHANG | WUNTRACED | WCONTINUED) != 0
+                || req.a4 != 0 || !user_range_ok(req.a3, 4)
+            {
                 return count_error(AbiStatus::InvalidArgument);
             }
-            let parent = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
-            match take_child(parent, req.a1 as i64, req.a2 == 1) {
-                Some((0, _)) => 0,
-                Some((pid, status)) => {
-                    crate::scheduler::reap(pid);
-                    // SAFETY: the 4-byte destination was range checked above.
-                    let out = unsafe {
-                        core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4)
-                    };
-                    out.copy_from_slice(&status.to_le_bytes());
-                    pid as u64
-                }
-                None => {
-                    // A fork child that is still runnable: block, let it run,
-                    // and retry this syscall once its status is recorded.
-                    if req.a2 == 0
-                        && RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::has_live_child()
-                        && crate::scheduler::block_current(nr, a1)
-                    {
-                        return 0;
-                    }
-                    count_error(AbiStatus::NotFound)
-                }
+            let selector = req.a1 as i32;
+            let options = req.a2 as u32;
+            let event = take_child(live_pid(), selector).inspect(|&(pid, _)| {
+                crate::scheduler::reap(pid);
+            }).or_else(|| crate::scheduler::take_change(selector, options));
+            if let Some((pid, status)) = event {
+                // No scheduler lock remains held: this copy may fault on COW.
+                let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4) };
+                out.copy_from_slice(&status.to_le_bytes());
+                return pid as u64;
             }
+            if !crate::scheduler::has_live_child(selector) {
+                return count_error(AbiStatus::NotFound);
+            }
+            if options & WNOHANG != 0 || crate::scheduler::block_current(nr, a1) {
+                return 0;
+            }
+            count_error(AbiStatus::Busy)
         }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
@@ -3508,23 +3582,32 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             if stack.router_solicit() { 1 } else { 0 }
         }
-        op::EXIT => {
-            let code = req.a1 as u32 as i32;
+        op::PROCESS_PPID..=op::PROCESS_MASK => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a4 != 0 && !(nr == op::PROCESS_POLICY && req.a4 == 1) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            crate::scheduler::control(nr, req.a1, req.a2, req.a3, req.a4).unwrap_or_else(count_error)
+        }
+        op::EXIT | op::PROCESS_SIGNAL_EXIT => {
+            let signal = if nr == op::PROCESS_SIGNAL_EXIT {
+                if !(1..32).contains(&req.a1) || !RING3_EXEC.load(Ordering::Relaxed) {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                req.a1 as u32
+            } else { 0 };
+            let code = if signal == 0 { req.a1 as i32 } else { 128 + signal as i32 };
             if RING3_EXEC.load(Ordering::Relaxed) {
-                match crate::scheduler::exit_current(code) {
+                match crate::scheduler::exit_current(code, signal) {
                     crate::scheduler::ExitOutcome::Switched => {
                         orbita_platform::log_line_fmt(format_args!(
                             "[app] child exit code={code} (cooperative switch)"
                         ));
                         return 0;
                     }
-                    crate::scheduler::ExitOutcome::Root => {
-                        REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
-                        orbita_platform::log_line_fmt(format_args!(
-                            "[app] exit ring3 code={code}"
-                        ));
-                        orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);
-                    }
+                    crate::scheduler::ExitOutcome::Root(result) => finish_native(result),
                 }
             } else {
                 REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
@@ -3595,14 +3678,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if let Ok(metadata) = fs.stat_path(path) {
                 startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
             }
-            // Replace the whole APP region so the old image cannot leak into
-            // the new process, then load the new ELF into the current CR3.
-            let base = crate::paging_setup::APP_REGION_BASE as *mut u8;
-            let size = crate::paging_setup::APP_REGION_SIZE;
-            // SAFETY: the APP region is mapped writable in this address space.
-            unsafe { ptr::write_bytes(base, 0, size) };
-            let entry = match load_elf(executable.payload()) {
+            // Validate before dropping old mappings, then load into zero-backed APP.
+            let entry = match load_elf_image(executable.payload(), true) {
                 Ok(entry) => entry,
+                Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),
             };
             REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
@@ -3645,3 +3724,7 @@ fn fill_text_buf(text: &str, req: &orbita_abi::SyscallReq) -> u64 {
 pub(crate) fn _unused_duration_helper(d: Duration) -> String {
     format!("{}ms", d.as_millis())
 }
+
+
+mod background;
+pub(crate) use background::{start_background, poll_background, job_status, sync_window};

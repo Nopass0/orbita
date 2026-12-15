@@ -27,6 +27,8 @@ static int partial_writes;
 static int busy_reads;
 static int busy_writes;
 static int sleep_calls;
+static int sigpipes;
+void orb_signal_broken_pipe(void) { ++sigpipes; }
 
 int orb_test_thrd_sleep(const struct timespec *duration, struct timespec *remaining) {
     (void)duration;
@@ -143,7 +145,9 @@ int main(void) {
     assert(orb_pipe_read_fd(fds[0], buffer, 1) == 1 && buffer[0] == 'y');
     assert(orb_pipe_write_fd(fds[1], "y", 1) == 1);
     orb_pipe_close_fd(fds[0]);
+    assert(sigpipes == 0);
     assert(orb_pipe_write_fd(fds[1], "z", 1) == -1 && errno == EPIPE);
+    assert(sigpipes == 1);
     orb_pipe_close_fd(fds[1]);
 
     create_fail = 1;

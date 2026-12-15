@@ -2105,6 +2105,144 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: вытеснение по таймеру, COW-форк, `FD_CLOEXEC`, группы
   процессов/сигналы при выходе.
 
+## 2026-12-15 — этап 2d. Вытеснение процессов по таймеру BSP
+
+- ✅ В `orbita-arch-x86_64` обработчик LAPIC при входе из ring 3 сохраняет
+  GPR, аппаратный кадр, CR3 и FXSAVE64. После `scheduler::timer_tick`
+  общий эпилог восстанавливает выбранный процесс через `iretq`.
+  `ProcessTable::preempt` выбирает готовый слот по кругу и проверяет CR3.
+- ✅ `scheduler.rs` и `abi.rs` переносят `Startup` без аллокаций в IRQ.
+  Каждый процесс хранит регистрацию upcall и незавершённый возврат.
+  Ребёнок наследует снимок FPU при `fork`. Схема в `docs/process-scheduler.md`.
+- ✅ Два новых host-теста проверяют ротацию трёх процессов с сохранением
+  регистров и изоляцию ожидающего upcall. Workspace с doctest — 738 прошли,
+  13 проигнорированы, 0 ошибок. В host-сборке остались предупреждения
+  о неиспользуемом импорте и зависимостях. UEFI release без предупреждений.
+- ✅ QEMU TCG, штатный образ из 4 пакетов по текущему CI и mixed из 11.
+  В обоих случаях одна загрузка, нет паники, достигнут первый кадр GUI.
+  `tests/ports/c/fork-probe.c` получил `timer child=23 status=11 round=4`
+  через WNOHANG с проверкой XMM3. `fork-probe` и `exec-probe` вернули 0.
+  Проверки serial-лога из `scripts/qemu-fd-smoke.sh` прошли на Windows
+  с локальными DNS и echo, без запуска Linux-скрипта целиком.
+- 🔄 Ядро и вложенный `spawn_ex` не вытесняются. Квант задан в отсчётах
+  LAPIC. Следующий пункт — COW для страниц APP при `fork`.
+
+## 2026-12-15 — этап 2e. Fork с копированием при записи
+
+- ✅ `orbita-mm/src/paging/cow.rs` ведёт счётчики отображений физических
+  кадров. В `paging_setup.rs` область APP разбита на 2048 страниц по 4 КиБ.
+  `fork_current` выделяет только семь кадров таблиц. `reap` и `end_root`
+  освобождают динамические кадры после последней ссылки и восстанавливают
+  корневые отображения. Полная копия осталась в диагностической операции 141.
+- ✅ `orbita-arch-x86_64/src/lib.rs` и `scheduler::page_fault` обрабатывают
+  запись из ring 3 и ядра с CR0.WP, сохраняют регистры и FPU, выполняют
+  `invlpg` и повторяют инструкцию. После проверки ELF `execve` отображает
+  общую нулевую страницу. Перед созданием отображений проверяется запас
+  кадров для будущих копий. Схема в `docs/process-scheduler.md`.
+- ✅ Четыре новых host-теста COW охватывают вложенный fork, повторные записи,
+  фильтрацию ошибок, нехватку памяти, права, нулевой кадр и освобождение.
+  Дополнен тест доступной ёмкости аллокатора. Workspace с doctest — 742
+  прошли, 13 проигнорированы, 0 ошибок. Остались прежние предупреждения
+  host-сборки. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed (11 пакетов,
+  2 vCPU). Одна загрузка каждого гостя, без паники, ожидаемая проба #PF,
+  первый кадр GUI. На Windows прошла проверка serial-лога из
+  `scripts/qemu-fd-smoke.sh` с локальными DNS и echo. В `fork-probe.c`
+  три поколения, пять fork, 9 копий и 11 возвратов права записи без копии.
+  В `exec-probe` 67 копий и один возврат права записи. Обе программы
+  завершились с кодом 0 и `frames_restored=true`.
+- 🔄 Область действия — APP на BSP, без overcommit и межъядерного
+  сброса TLB. Далее группы процессов, сессии и обработка сирот.
+
+## 2026-12-15 — этап 2f. Группы, сессии, сироты и сигналы
+
+- ✅ `orbita-process/src/process_model/jobs.rs` хранит PGID, SID и маски
+  сигналов. `startup::allocate_pid` выдаёт PID для `fork` и `spawn_ex` из
+  единого счётчика. ABI 144–153 и C SDK реализуют `getppid`, `getpgid`,
+  `getpgrp`, `setpgid`, `setpgrp`, `getsid`, `setsid`, `kill` и `killpg`.
+  `waitpid` выбирает PID или группу и различает обычный выход и сигнал.
+- ✅ В `scheduler.rs` и `abi.rs` корень принимает живых сирот и статусы
+  завершившихся детей. После выхода корня остальные процессы продолжают
+  работу с PPID 0 под управлением ядра. Запуск возвращает исходный код
+  корня. Проверяются UID отправителя и получателя. Ядро применяет
+  `SIGKILL` без участия адресата, а перехваченные сигналы принимает SDK.
+- ✅ Уход ребёнка порождает `SIGCHLD`. `PipeEnds` учитывает копии концов
+  канала по PID. После последнего читателя C SDK генерирует `SIGPIPE`
+  с поддержкой обработчика, маски, игнорирования и завершения по умолчанию.
+  Условия и схема в `docs/process-scheduler.md`, справка в `docs/ports-c.md`
+  и `docs/scripting.md`.
+- ✅ Пять новых host-тестов в `jobs.rs`, дополнен `pipe-host.c`.
+  Workspace с doctest — 747 прошли, 13 проигнорированы, 0 ошибок.
+  Остались прежние host-предупреждения о неиспользуемом импорте и зависимостях.
+  Адаптеры C — 21/21. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed (11 пакетов,
+  2 vCPU), одна загрузка на образ, нет паники, достигнут первый кадр GUI.
+  На Windows с локальными DNS и echo прошли проверки serial-лога из
+  `scripts/qemu-fd-smoke.sh`, включая `groups sessions adoption kill SIGCHLD SIGPIPE ok`
+  и `orphan survived root exit`. Потомок завершился с 31, корень с 0,
+  `autorun3 fork-probe exit=0 ring3`, `frames_restored=true`.
+- 🔄 Область рассылки — активное семейство ring 3. Обработчики выполняются
+  в точках проверки SDK. Вложенный синхронный запуск не участвует
+  в рассылке. Далее `SIGSTOP`, `SIGCONT`, `WUNTRACED` и `WCONTINUED`.
+
+## 2026-12-15 — этап 2g. Остановка и продолжение процессов
+
+- ✅ В `process_model/jobs.rs` и `scheduler.rs` добавлены состояние
+  `Stopped`, самоостановка, групповые `SIGSTOP` и `SIGCONT`, сохранение
+  контекста и уведомления родителя. В ABI и C SDK реализованы
+  `WUNTRACED`, `WCONTINUED` и `SA_NOCLDSTOP`. Обновлены
+  `docs/process-scheduler.md`, `docs/ports-c.md` и `docs/scripting.md`.
+- ✅ Четыре новых host-теста в `jobs.rs`, расширен `wait-host.c`.
+  Workspace с doctest — 751 прошёл, 13 пропущены, 0 ошибок.
+  Сохранились host-предупреждения о неиспользуемом импорте и зависимостях.
+  Адаптеры C — 21/21. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed
+  (11 пакетов, 2 vCPU) дошли до первого кадра GUI за одну загрузку
+  без паники. На Windows прошла проверка serial-лога mixed из
+  `scripts/qemu-fd-smoke.sh`. В `fork-probe.c` проверены маски,
+  остановка при работе с каналом, продолжение, выход с 32 и отдельный
+  `SIGKILL` остановленного ребёнка. Маркер
+  `SIGSTOP SIGCONT WUNTRACED WCONTINUED ok`, итог `fork-probe exit=0 ring3`.
+- 🔄 Синхронный запуск ограничивает остановку всего семейства.
+  Далее — наследование дескрипторов и блокировок при `execve`, `FD_CLOEXEC`.
+
+## 2026-12-15 — native desktop views, bg/jobs, FD_CLOEXEC/FS_FD_FLAGS
+
+- ABI 154 `FS_FD_FLAGS` (CLOEXEC bit 19, shared pipe O_NONBLOCK bit 11) and
+  155–157 `VIEW_SHOW`/`VIEW_EVENT`/`VIEW_TEXT`.
+- `orbita-fs::ProcessFiles`: cloned descriptors share an `Arc<AtomicU64>`
+  cursor (dup + fork), per-descriptor `cloexec`, `flags()`, `exec()`; host
+  test `exec_retains_shared_offset_and_independent_descriptor_flags`.
+- `orbita-process::PipeEnds` per-owner CLOEXEC + shared nonblocking mode,
+  `PathLocks::release_matching`; `scheduler::exec_current` closes marked
+  descriptors/pipe ends and drops matching locks on exec.
+- SDK `orb_fd_flags`; `open`/`fcntl`/`pipe2` route `F_GETFD`/`F_SETFD`/
+  `F_GETFL`/`F_SETFL` and `O_CLOEXEC` through the kernel; `exec-probe` and
+  `wait-child` check kept/dropped/dup/pipe ends, shared cursor and released
+  locks — all pass in mixed QEMU.
+- Native desktop views: `start_background`/`poll_background`/`sync_window`
+  in `orbita-kernel/src/abi/background.rs`, scheduler `desktop_slice` +
+  `can_park`, desktop frame pacer/pointer loop, `AppKind::Native` and
+  `orbita-ui::apps::native::NativeView` retained scene (whitelisted OV01
+  layout/CSS, PNG resources ≤ 8/512px), `orbita_sdk::view::View`, shell
+  `bg`/`jobs`, `orbita-build new-ui`, `--ui-smoke`, `sdk/ui-template`.
+- Image preview fix: `bitmap_card` now accepts cards in the middle band of
+  rounded clips (`card_inside_rounded_clip`) and `NativeView` passes the
+  theme surface fallback so a transparent CSS background still emits the
+  preview instance.
+- ✅ Host: `cargo test --workspace --exclude orbita-kernel` 0 failed;
+  orbita-ui 183 ok (1 ignored), adapters 21/21, cxx 0; kernel default and
+  `--features desktop-job-smoke` build with 0 warnings.
+- ✅ Гость QEMU TCG: mixed image `autorun3 exec-probe exit=0 ring3` with
+  `exec-probe: FD_CLOEXEC shared offset pipe locks ok`; `fork-probe` all
+  markers (COW, groups/SIGCHLD/SIGPIPE, SIGSTOP/SIGCONT, orphan) exit=0;
+  desktop smoke: `view smoke ["orbit-note started pid=8"]`,
+  `desktop: native window opened`, QMP click → `desktop: label updated`,
+  screenshot 0 m → 100 m with alpine PNG (`docs/media/qemu-native-view.jpg`).
+- 🔄 Ограничения: одна фоновая задача, подмножество HTML/CSS, PNG-превью
+  только в software-рендерере, SDK-таблица дескрипторов после `execve`
+  пересоздаётся (сохраняются только явно переданные ABI-токены).
+
 ## 2026-12-15 — проверка одиночных полей исходного порта
 
 - `orbita-build pack-port`: служебные поля тестовых манифестов

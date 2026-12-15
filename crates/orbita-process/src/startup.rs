@@ -4,6 +4,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
 
+/// Shared PID namespace for fork, exec launch packets and synchronous spawn.
+pub fn allocate_pid() -> Option<u32> {
+    NEXT_PID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        (id <= i32::MAX as u32).then_some(id + 1)
+    }).ok()
+}
+
 /// Maximum size of each packed string list.
 pub const SECTION_MAX: usize = 32768;
 /// Two string lists, a header and a UTF-8 absolute directory.
@@ -123,11 +130,7 @@ impl Startup {
             append(&mut environment, key, b'=')?;
             append(&mut environment, value, 0)?;
         }
-        let pid = NEXT_PID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-                (id <= i32::MAX as u32).then_some(id + 1)
-            })
-            .map_err(|_| "process id space exhausted")?;
+        let pid = allocate_pid().ok_or("process id space exhausted")?;
         Ok(Self {
             pid,
             uid: 0,

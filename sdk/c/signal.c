@@ -1,8 +1,9 @@
-/* Synchronous POSIX signal handling for the single-address-space SDK.
- *
- * There are no asynchronous interrupts: raise()/kill() run the action in the
- * caller's context. Blocked signals are kept pending and drained when the
- * mask changes. Default actions terminate through abort() except SIGCHLD. */
+/* Local handlers run at SDK checkpoints. Kernel routing and dispositions
+ * also cover blocked and CPU-bound targets in the same process family. */
+#include "job.h"
+#include "orbita.h"
+extern int64_t orb_process_control(unsigned, int32_t, uint32_t, uint32_t, uint32_t)
+    __attribute__((weak));
 #include "signal.h"
 
 #include "errno.h"
@@ -26,7 +27,7 @@ static int catchable(int signo) {
         case SIGHUP: case SIGINT: case SIGQUIT: case SIGILL: case SIGTRAP:
         case SIGABRT: case SIGBUS: case SIGFPE: case SIGUSR1: case SIGSEGV:
         case SIGUSR2: case SIGPIPE: case SIGALRM: case SIGTERM: case SIGCHLD:
-        case SIGWINCH:
+        case SIGCONT: case SIGWINCH:
             return 1;
         default:
             return 0;
@@ -34,11 +35,45 @@ static int catchable(int signo) {
 }
 
 static int default_ignored(int signo) {
-    return signo == SIGCHLD || signo == SIGWINCH;
+    return signo == SIGCHLD || signo == SIGWINCH || signo == SIGCONT;
 }
 
 static sigset_t bit_of(int signo) {
     return (sigset_t)1 << (signo - 1);
+}
+
+static void publish_policy(void) {
+    if (!orb_process_control) return;
+    uint32_t caught = 0, ignored = 0;
+    for (int n = 1; n < NSIG; ++n) {
+        if (handlers[n] == SIG_IGN) ignored |= bit_of(n);
+        else if (handlers[n] != SIG_DFL) caught |= bit_of(n);
+    }
+    orb_process_control(JOB_POLICY, (int32_t)blocked_mask, caught, ignored,
+                        handler_flags[SIGCHLD] & SA_NOCLDSTOP);
+}
+
+static void collect_signals(void) {
+    if (!orb_process_control) return;
+    const int64_t bits = orb_process_control(JOB_PENDING, 0, 0, 0, 0);
+    if (bits > 0) pending_mask |= (sigset_t)bits;
+}
+
+void orb_signal_start(void) {
+    if (!orb_process_control) return;
+    const int64_t blocked = orb_process_control(JOB_MASK, 0, 0, 0, 0);
+    const int64_t ignored = orb_process_control(JOB_MASK, 1, 0, 0, 0);
+    if (blocked >= 0) blocked_mask = (sigset_t)blocked;
+    if (ignored > 0) {
+        for (int n = 1; n < NSIG; ++n)
+            if ((sigset_t)ignored & bit_of(n)) handlers[n] = SIG_IGN;
+    }
+}
+
+void orb_signal_after_fork(void) {
+    alarm_deadline_ms = 0;
+    pending_mask = 0;
+    delivery_count = 0;
 }
 
 static void drain_pending(void);
@@ -48,21 +83,24 @@ static void deliver(int signo) {
     if (handler == SIG_IGN) return;
     if (handler == SIG_DFL || handler == NULL) {
         if (default_ignored(signo)) return;
+        if (orb_process_control) orb_process_control(JOB_SIGNAL_EXIT, signo, 0, 0, 0);
         abort();
     }
     const sigset_t saved = blocked_mask;
     if ((handler_flags[signo] & SA_NODEFER) == 0) {
         blocked_mask |= bit_of(signo);
     }
-    blocked_mask |= handler_masks[signo];
+    blocked_mask |= handler_masks[signo] & ~bit_of(SIGKILL) & ~bit_of(SIGSTOP);
     if ((handler_flags[signo] & SA_RESETHAND) != 0) {
         handlers[signo] = SIG_DFL;
         handler_masks[signo] = 0;
         handler_flags[signo] = 0;
     }
+    publish_policy();
     ++delivery_count;
     handler(signo);
     blocked_mask = saved;
+    publish_policy();
     drain_pending();
 }
 
@@ -77,6 +115,7 @@ static void drain_pending(void) {
 }
 
 static int queue_signal(int signo) {
+    if (handlers[signo] == SIG_IGN) return 0;
     const sigset_t bit = bit_of(signo);
     if ((blocked_mask & bit) != 0) {
         pending_mask |= bit;
@@ -135,6 +174,7 @@ int sigpending(sigset_t *set) {
         errno = EINVAL;
         return -1;
     }
+    collect_signals();
     *set = pending_mask;
     return 0;
 }
@@ -158,6 +198,8 @@ int sigaction(int signo, const struct sigaction *action,
         handlers[signo] = action->sa_handler;
         handler_masks[signo] = action->sa_mask;
         handler_flags[signo] = action->sa_flags;
+        if (handlers[signo] == SIG_IGN) pending_mask &= ~bit_of(signo);
+        publish_policy();
     }
     return 0;
 }
@@ -179,6 +221,8 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *old_set) {
         } else {
             blocked_mask = requested;
         }
+        publish_policy();
+        collect_signals();
         drain_pending();
     }
     return 0;
@@ -199,20 +243,18 @@ static void wait_tick(void) {
 /* Fires SIGALRM once the wall-clock deadline passes. Called from signal wait
  * points because Orbita has no asynchronous interrupt delivery. */
 void orb_signal_check_alarm(void) {
+    collect_signals();
     if (alarm_deadline_ms == 0) return;
     if (orb_std_millis() < alarm_deadline_ms) return;
     alarm_deadline_ms = 0;
     queue_signal(SIGALRM);
 }
 
-/* Deliver one pending signal that is not blocked. Used by pthread wait points
+/* Deliver pending signals that are not blocked. Used by pthread wait points
  * so signals sent with pthread_kill reach a running target thread. */
 void orb_signal_poll(void) {
     orb_signal_check_alarm();
-    const int signo = lowest_pending(pending_mask & ~blocked_mask);
-    if (signo == 0) return;
-    pending_mask &= ~bit_of(signo);
-    deliver(signo);
+    drain_pending();
 }
 
 int sigsuspend(const sigset_t *mask) {
@@ -222,6 +264,7 @@ int sigsuspend(const sigset_t *mask) {
     }
     const sigset_t saved = blocked_mask;
     blocked_mask = *mask & ~bit_of(SIGKILL) & ~bit_of(SIGSTOP);
+    publish_policy();
     const unsigned serial = delivery_count;
     for (;;) {
         orb_signal_check_alarm();
@@ -235,6 +278,7 @@ int sigsuspend(const sigset_t *mask) {
         wait_tick();
     }
     blocked_mask = saved;
+    publish_policy();
     errno = EINTR;
     return -1;
 }
@@ -320,14 +364,32 @@ int raise(int signo) {
 }
 
 int kill(pid_t pid, int signo) {
-    if (pid != 0 && pid != getpid()) {
-        errno = ESRCH;
-        return -1;
-    }
-    if (signo == 0) return 0;
-    if (!catchable(signo)) {
+    if (signo && !catchable(signo) && signo != SIGKILL && signo != SIGSTOP) {
         errno = EINVAL;
         return -1;
     }
-    return queue_signal(signo);
+    if (pid == getpid() && signo != SIGKILL && signo != SIGSTOP)
+        return signo ? queue_signal(signo) : 0;
+    if (!orb_process_control) {
+        errno = (signo == SIGKILL || signo == SIGSTOP) ? EINVAL : ESRCH;
+        return -1;
+    }
+    const int64_t result = orb_process_control(JOB_KILL, pid, (uint32_t)signo, 0, 0);
+    if (result == -ORB_FS_UNSUPPORTED && pid == 0 && signo != SIGKILL && signo != SIGSTOP)
+        return signo ? queue_signal(signo) : 0;
+    if (result < 0) {
+        errno = result == -ORB_FS_BUSY ? EAGAIN :
+                result == -ORB_FS_PERMISSION_DENIED ? EPERM :
+                result == -ORB_FS_INVALID_ARGUMENT ? EINVAL : ESRCH;
+        return -1;
+    }
+    if (signo) orb_signal_poll();
+    return 0;
 }
+
+int killpg(pid_t group, int signo) {
+    if (group < 0 || group == 1) { errno = EINVAL; return -1; }
+    return kill(-group, signo);
+}
+
+void orb_signal_broken_pipe(void) { queue_signal(SIGPIPE); }

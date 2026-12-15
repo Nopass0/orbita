@@ -1,4 +1,5 @@
 #include "orbita.h"
+#include "job.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -146,6 +147,10 @@ int64_t orb_fd_open_rw(const char *path, size_t path_len) {
 /* Duplicate a read/write token. The new token shares the open file
  * description, so both move the same cursor. `minimum` is a floor, matching
  * F_DUPFD's "lowest free descriptor at or above arg" request. */
+int64_t orb_fd_flags(uint64_t fd, int set, int flags) {
+    return (int64_t)orb_call(154, fd, set, flags & 0x80800, 0);
+}
+
 int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
     if (token == 0 || minimum > (uint64_t)INT64_MAX) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(90, token, minimum, 0, 0);
@@ -199,6 +204,9 @@ static void orb_run_cpp_initializers(void) {
 
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
+#ifdef ORBITA_C_START_ATEXIT
+    orb_signal_start();
+#endif
     orb_run_cpp_initializers();
     int code = orb_app_main();
 #ifdef ORBITA_C_START_ATEXIT
@@ -981,6 +989,10 @@ int64_t orb_process_clone_selftest(void) {
     return (int64_t)orb_call(141, 0, 0, 0, 0);
 }
 
+int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c, uint32_t flags) {
+    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, flags);
+}
+
 int64_t orb_process_fork(void) {
     return (int64_t)orb_call(142, 0, 0, 0, 0);
 }
@@ -992,9 +1004,9 @@ int64_t orb_process_exec(const void *path, size_t path_len,
                              (uintptr_t)packet, packet_len);
 }
 
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, (uint32_t)options,
                              (uintptr_t)status, 0);
 }
 
