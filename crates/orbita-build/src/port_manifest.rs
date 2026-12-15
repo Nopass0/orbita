@@ -193,7 +193,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut caps_effective = false;
     let mut auto_run = None;
     let mut primary_line = 0;
-    for (index, raw) in text.lines().enumerate() {
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
         let line_number = index + 1;
         let line = raw.trim();
         if let Some((_, value)) = line.split_once('=').filter(|(key, _)| key.trim() == "source-extra") {
@@ -229,9 +229,12 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
                 primary_line = line_number;
             }
             required.push_str(raw);
+            continue;
         }
-        // Preserve original diagnostic line numbers for fields parsed below.
-        required.push('\n');
+        // Keep the original line number without adding a byte at EOF.
+        if raw.ends_with('\n') {
+            required.push('\n');
+        }
     }
     let (name, declared, language, modern_standard) = parse(&required)?;
     let folder = path
@@ -403,6 +406,46 @@ mod tests {
             assert_eq!(error.kind(), kind, "added {malformed}: {error}");
             let detail = error.to_string();
             assert!(detail.contains(&format!("line {added_line}")) && detail.contains(label), "{detail}");
+        }
+    }
+
+    #[test]
+    fn honors_byte_limit_without_requiring_a_final_line_ending() {
+        let root = std::env::temp_dir().join(format!(
+            "orbita-manifest-byte-limit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("hello.c");
+        std::fs::write(&source, b"/* fixture */").unwrap();
+        let path = root.join("size.orbport");
+        for eol in ["\n", "\r\n"] {
+            for end in ["", eol] {
+                let mut manifest = GOOD.lines().collect::<Vec<_>>().join(eol);
+                manifest.push_str(eol);
+                manifest.push('#');
+                manifest.push_str(&"x".repeat(MAX_BYTES - manifest.len() - end.len()));
+                manifest.push_str(end);
+                assert_eq!(manifest.len(), MAX_BYTES);
+                std::fs::write(&path, &manifest).unwrap();
+                let result = read(&path).unwrap_or_else(|error| {
+                    panic!("size-valid manifest with delimiter {eol:?} and end {end:?}: {error}")
+                });
+                assert_eq!(result.sources, [source.canonicalize().unwrap()]);
+                manifest.push('x');
+                std::fs::write(&path, &manifest).unwrap();
+                let error = read(&path).expect_err("4097 bytes must still fail");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(error.to_string(), "manifest exceeds 4096 bytes");
+            }
         }
     }
 
