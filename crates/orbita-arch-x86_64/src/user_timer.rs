@@ -3,6 +3,11 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// Whether a BSP process quantum can interrupt a user program.
+pub fn available() -> bool {
+    LAPIC.load(Ordering::Acquire) != 0 && VECTOR.load(Ordering::Relaxed) != 0
+}
+
 const QUANTUM_TICKS: u32 = 1_000_000;
 
 pub(crate) static LAPIC: AtomicU64 = AtomicU64::new(0);

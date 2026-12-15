@@ -211,6 +211,7 @@ if argv[2] == "1":
         assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
     assert guest.count("[app] fork-probe: timer child=") == 1
     assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
+    assert guest.count("exec-probe: FD_CLOEXEC shared offset pipe locks ok") == 1
     assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
     assert guest.count("[app] fork-probe: COW three generations ok") == 1
     assert guest.count("[app] fork-probe: groups sessions adoption kill SIGCHLD SIGPIPE ok") == 1

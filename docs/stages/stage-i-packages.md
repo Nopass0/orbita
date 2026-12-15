@@ -2205,3 +2205,40 @@ amespace std`n  поверх существующих C-заголовков SDK
   `SIGSTOP SIGCONT WUNTRACED WCONTINUED ok`, итог `fork-probe exit=0 ring3`.
 - 🔄 Синхронный запуск ограничивает остановку всего семейства.
   Далее — наследование дескрипторов и блокировок при `execve`, `FD_CLOEXEC`.
+
+## 2026-12-15 — native desktop views, bg/jobs, FD_CLOEXEC/FS_FD_FLAGS
+
+- ABI 154 `FS_FD_FLAGS` (CLOEXEC bit 19, shared pipe O_NONBLOCK bit 11) and
+  155–157 `VIEW_SHOW`/`VIEW_EVENT`/`VIEW_TEXT`.
+- `orbita-fs::ProcessFiles`: cloned descriptors share an `Arc<AtomicU64>`
+  cursor (dup + fork), per-descriptor `cloexec`, `flags()`, `exec()`; host
+  test `exec_retains_shared_offset_and_independent_descriptor_flags`.
+- `orbita-process::PipeEnds` per-owner CLOEXEC + shared nonblocking mode,
+  `PathLocks::release_matching`; `scheduler::exec_current` closes marked
+  descriptors/pipe ends and drops matching locks on exec.
+- SDK `orb_fd_flags`; `open`/`fcntl`/`pipe2` route `F_GETFD`/`F_SETFD`/
+  `F_GETFL`/`F_SETFL` and `O_CLOEXEC` through the kernel; `exec-probe` and
+  `wait-child` check kept/dropped/dup/pipe ends, shared cursor and released
+  locks — all pass in mixed QEMU.
+- Native desktop views: `start_background`/`poll_background`/`sync_window`
+  in `orbita-kernel/src/abi/background.rs`, scheduler `desktop_slice` +
+  `can_park`, desktop frame pacer/pointer loop, `AppKind::Native` and
+  `orbita-ui::apps::native::NativeView` retained scene (whitelisted OV01
+  layout/CSS, PNG resources ≤ 8/512px), `orbita_sdk::view::View`, shell
+  `bg`/`jobs`, `orbita-build new-ui`, `--ui-smoke`, `sdk/ui-template`.
+- Image preview fix: `bitmap_card` now accepts cards in the middle band of
+  rounded clips (`card_inside_rounded_clip`) and `NativeView` passes the
+  theme surface fallback so a transparent CSS background still emits the
+  preview instance.
+- ✅ Host: `cargo test --workspace --exclude orbita-kernel` 0 failed;
+  orbita-ui 183 ok (1 ignored), adapters 21/21, cxx 0; kernel default and
+  `--features desktop-job-smoke` build with 0 warnings.
+- ✅ Гость QEMU TCG: mixed image `autorun3 exec-probe exit=0 ring3` with
+  `exec-probe: FD_CLOEXEC shared offset pipe locks ok`; `fork-probe` all
+  markers (COW, groups/SIGCHLD/SIGPIPE, SIGSTOP/SIGCONT, orphan) exit=0;
+  desktop smoke: `view smoke ["orbit-note started pid=8"]`,
+  `desktop: native window opened`, QMP click → `desktop: label updated`,
+  screenshot 0 m → 100 m with alpine PNG (`docs/media/qemu-native-view.jpg`).
+- 🔄 Ограничения: одна фоновая задача, подмножество HTML/CSS, PNG-превью
+  только в software-рендерере, SDK-таблица дескрипторов после `execve`
+  пересоздаётся (сохраняются только явно переданные ABI-токены).

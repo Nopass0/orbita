@@ -11,6 +11,8 @@
 extern void orb_signal_broken_pipe(void) __attribute__((weak));
 extern void orb_signal_poll(void) __attribute__((weak));
 
+extern int64_t orb_fd_flags(uint64_t, int, int) __attribute__((weak));
+
 #define PIPE_FD_LIMIT 16
 
 static unsigned short nonblocking;
@@ -33,7 +35,12 @@ static void pipe_set_nonblocking(uint32_t id, int enabled) {
     else nonblocking &= (unsigned short)~(1u << id);
 }
 
-static int pipe_is_nonblocking(uint32_t id) {
+static int pipe_is_nonblocking(int fd) {
+    if (orb_fd_flags) {
+        int64_t flags = orb_fd_flags(fd, 0, 0);
+        return flags >= 0 && (flags & O_NONBLOCK);
+    }
+    uint32_t id = pipe_id(fd);
     return id < PIPE_FD_LIMIT && (nonblocking & (1u << id)) != 0;
 }
 
@@ -49,6 +56,7 @@ void orb_pipe_wait(void) {
 
 static int pipe_status_errno(int64_t status) {
     switch (status) {
+        case -ORB_FS_BAD_DESCRIPTOR:
         case -ORB_FS_NOT_FOUND: return EBADF;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BUSY: return EAGAIN;
@@ -69,6 +77,13 @@ int pipe2(int fds[2], int flags) {
     const uint32_t id = (uint32_t)created;
     fds[0] = (int)(ORB_PIPE_FD_BASE | id);
     fds[1] = (int)(ORB_PIPE_FD_BASE | ORB_PIPE_FD_WRITE | id);
+    if (orb_fd_flags && (orb_fd_flags(fds[0], 1, flags) < 0 ||
+                         orb_fd_flags(fds[1], 1, flags) < 0)) {
+        orb_pipe_close(id, 0);
+        orb_pipe_close(id, 1);
+        errno = EIO;
+        return -1;
+    }
     pipe_set_nonblocking(id, (flags & O_NONBLOCK) != 0);
     return 0;
 }
@@ -93,7 +108,7 @@ ssize_t orb_pipe_read_fd(int fd, void *buffer, size_t count) {
         if (orb_signal_poll) orb_signal_poll();
         if (result >= 0) return (ssize_t)result;
         if (result == -ORB_FS_BUSY) {
-            if (pipe_is_nonblocking(id)) {
+            if (pipe_is_nonblocking(fd)) {
                 errno = EAGAIN;
                 return -1;
             }
@@ -126,7 +141,7 @@ ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count) {
             continue;
         }
         if (result == -ORB_FS_BUSY) {
-            if (pipe_is_nonblocking(id)) break;
+            if (pipe_is_nonblocking(fd)) break;
             pipe_wait_tick();
             continue;
         }

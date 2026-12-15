@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+desktop-job-smoke = []
 native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []

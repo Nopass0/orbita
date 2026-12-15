@@ -226,6 +226,9 @@ orbita_timer_preempt:
     cld
     sub rsp, 40         # Win64 shadow space + alignment
     call qword ptr [rip + {tick}]
+    # A desktop slice ended. Keep the queued user frame for the next entry.
+    cmp qword ptr [rip + orbita_ring3_finished], 0
+    jne orbita_syscall_done_path
     cmp qword ptr [rip + orbita_switch_target], 0
     jne orbita_resume_frame
     lea r10, [rip + orbita_syscall_frame]
@@ -378,6 +381,8 @@ orbita_x86_64_enter_ring3:
     movaps [r10 + 192], xmm13
     movaps [r10 + 208], xmm14
     movaps [r10 + 224], xmm15
+    cmp qword ptr [rip + orbita_switch_target], 0
+    jne orbita_resume_frame
     push 0x23           # user SS
     push rdx            # user RSP
     push 0x202          # RFLAGS: interrupts enabled

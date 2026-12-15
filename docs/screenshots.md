@@ -317,3 +317,15 @@ Software/GOP 1920×1080; редактор за меню сохраняет фо�
 
 ![Альпийское озеро после выбора в госте 1920×1080](media/qemu-wallpaper-restart-commit.webp)
 ![Тот же фон после загрузки гостя с GOP 832×624](media/qemu-wallpaper-restart-832.webp)
+
+### Нативное окно приложения, запущенного через `bg`
+
+QEMU q35/TCG, OVMF, Software/GOP 1920×1080, масштаб 1.0; ядро собрано с
+`--features desktop-job-smoke` и автозапускает `bg /apps/orbit-note.orbpkg`
+из образа `pack-all --ui-smoke`. Окно «Summit» строится по пакету `OV01`
+(`layout.html`, `style.css`, `alpine.png`), которое приложение публикует
+через `VIEW_SHOW`. QMP-клик по кнопке «+ 100 m» передаёт действие, и
+`VIEW_TEXT` обновляет подпись с `0 m` на `100 m` без перезапуска. Кадр
+снят QMP `screendump`, уменьшен до 1440×810 и сжат в JPEG.
+
+![Нативное окно Summit с подписью 100 m](media/qemu-native-view.jpg)

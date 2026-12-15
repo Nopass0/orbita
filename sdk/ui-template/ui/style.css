@@ -1,0 +1,5 @@
+#mountain { height: 112px; border-radius: 16px; }
+#caption { height: 22px; color: #418c91; font-size: 12px; }
+#altitude { height: 42px; font-size: 32px; }
+#up { height: 42px; background: #146963; color: #ffffff; border-radius: 12px; transition-duration: 180ms; }
+#reset { height: 36px; background: #d8ebe9; color: #124e4e; border-radius: 12px; transition-duration: 140ms; }

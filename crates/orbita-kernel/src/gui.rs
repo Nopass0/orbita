@@ -114,6 +114,7 @@ impl SystemPort for KernelPort {
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
             KernelShellHost {
+                background: Some(false),
                 process_engine: &mut *self.k.procs,
                 net_stack: &mut *self.k.net,
                 live_nic: &mut *self.k.nic,
@@ -762,6 +763,14 @@ pub(crate) fn run(
     let mut dhcp_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
+    let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut pointer = None;
+    let mut animating = true;
+    #[cfg(feature = "desktop-job-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
+        println!("Orbita OS: view smoke {:?}", result.lines);
+    }
 
     loop {
         service_network(&k, &mut dhcp_started, &mut dhcp_logged);
@@ -850,12 +859,28 @@ pub(crate) fn run(
             }
             continue;
         }
+        // No desktop borrow survives across the native quantum.
+        let completed = unsafe { crate::abi::poll_background(&mut *k.fs) };
+        let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
+        let state = (input.mouse, input.buttons.0, width, height);
+        let changed = window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
+            || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
+        pointer = Some(state);
+        if !pacer.due(now(), changed, animating) {
+            core::hint::spin_loop();
+            continue;
+        }
+        if let Some(line) = completed {
+            desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
+        }
+        input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
         desktop.frame(&input);
+        animating = desktop.animating();
         #[cfg(feature = "screenshot-notice-pilot")]
         if let Some(key) = screenshot_notice_pending.take() {
             use orbita_ui::shell::{Notice, Status};

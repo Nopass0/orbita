@@ -147,6 +147,10 @@ int64_t orb_fd_open_rw(const char *path, size_t path_len) {
 /* Duplicate a read/write token. The new token shares the open file
  * description, so both move the same cursor. `minimum` is a floor, matching
  * F_DUPFD's "lowest free descriptor at or above arg" request. */
+int64_t orb_fd_flags(uint64_t fd, int set, int flags) {
+    return (int64_t)orb_call(154, fd, set, flags & 0x80800, 0);
+}
+
 int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
     if (token == 0 || minimum > (uint64_t)INT64_MAX) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(90, token, minimum, 0, 0);

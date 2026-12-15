@@ -576,6 +576,14 @@ pub mod nr {
     pub const PROCESS_MASK: u64 = 152;
     /// Terminate self with signal a1 and report a POSIX signal wait status.
     pub const PROCESS_SIGNAL_EXIT: u64 = 153;
+    /// Query (a2=0) or update (a2=1, a3=flags) file/pipe a1. Bit 19 is CLOEXEC.
+    pub const FS_FD_FLAGS: u64 = 154;
+    /// Publish a versioned desktop view (packet pointer and byte length).
+    pub const VIEW_SHOW: u64 = 155;
+    /// Poll a registered action index, zero for pending and MAX for closed.
+    pub const VIEW_EVENT: u64 = 156;
+    /// Update one label (id pointer, length, text pointer, length).
+    pub const VIEW_TEXT: u64 = 157;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

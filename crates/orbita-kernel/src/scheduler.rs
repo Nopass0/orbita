@@ -44,6 +44,7 @@ struct ProcessState {
     pid: Pid,
     // The running process owns the live ABI startup instead.
     startup: Option<Startup>,
+    files: orbita_fs::ProcessFiles,
     timer: Option<user_timer::Registration>,
 }
 
@@ -133,6 +134,15 @@ fn frame_from_slot(cr3: u64, context: &SavedUserContext, fpu: &[u8; 512]) -> Res
     frame
 }
 
+static DESKTOP_SLICE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Enable desktop preemption even for a single native process.
+pub(crate) fn desktop_slice(active: bool) {
+    DESKTOP_SLICE.store(active, Ordering::Relaxed);
+    // SAFETY: BSP only. The callback saves a full frame with interrupts masked.
+    unsafe { user_timer::set_tick(active.then_some(timer_tick)) };
+}
+
 extern "win64" fn timer_tick() {
     if suspended() {
         return;
@@ -149,6 +159,12 @@ extern "win64" fn timer_tick() {
         frame.fpu,
     ) {
         switch_to(sched, next);
+    }
+    if DESKTOP_SLICE.load(Ordering::Relaxed) {
+        if !syscall::switch_pending() {
+            syscall::request_switch(&frame);
+        }
+        syscall::finish_ring3(0);
     }
 }
 
@@ -268,6 +284,7 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
     sched.states.push(ProcessState {
         pid,
         startup: None,
+        files: orbita_fs::ProcessFiles::new(),
         timer: None,
     });
     crate::abi::install_startup(startup);
@@ -442,6 +459,7 @@ fn switch_to(sched: &mut Scheduler, next: Pid) {
         .take()
         .expect("ready process without startup");
     let timer = incoming.timer.take();
+    let files = core::mem::take(&mut incoming.files);
     let outgoing = sched
         .states
         .iter_mut()
@@ -449,6 +467,7 @@ fn switch_to(sched: &mut Scheduler, next: Pid) {
         .unwrap();
     outgoing.startup = crate::abi::exchange_startup(startup);
     outgoing.timer = user_timer::snapshot();
+    outgoing.files = core::mem::replace(&mut *crate::abi::READ_DESCRIPTORS.lock(), files);
     user_timer::restore(timer);
     sched.current = next;
 }
@@ -521,6 +540,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     sched.states.push(ProcessState {
         pid: child,
         startup: Some(child_startup),
+        files: crate::abi::READ_DESCRIPTORS.lock().clone(),
         timer: user_timer::snapshot(),
     });
     // SAFETY: BSP syscall with IF masked. Only user IRQs call timer_tick.
@@ -557,6 +577,8 @@ pub(crate) fn exec_current(
     if slot.state != SlotState::Running {
         return Err(AbiStatus::IoError);
     }
+    crate::abi::exec_descriptors(pid.0 as u32);
+    sched.table.retry_blocked();
     sched.table.slot_mut(pid).unwrap().job.exec();
     startup.pid = pid.0 as u32;
     user_timer::restore(None);
@@ -600,7 +622,7 @@ fn terminate(s: &mut Scheduler, pid: Pid, code: i32, signal: u32) {
         s.table.slot_mut(parent).unwrap().job.send(17);
     }
     s.table.retry_blocked();
-    if s.table.live_count() <= 1 {
+    if s.table.live_count() <= 1 && !DESKTOP_SLICE.load(Ordering::Relaxed) {
         // SAFETY: BSP syscall with interrupts masked.
         unsafe { user_timer::set_tick(None) };
     }
@@ -763,4 +785,9 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64, flags: u64) -> Result<u64
         }
         _ => Err(AbiStatus::InvalidArgument),
     }
+}
+
+/// A window may suspend the family only if no other process needs the CPU.
+pub(crate) fn can_park() -> bool {
+    !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s| s.table.live_count() == 1)
 }

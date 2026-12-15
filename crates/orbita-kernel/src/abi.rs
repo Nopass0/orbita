@@ -66,7 +66,7 @@ pub(crate) fn set_os_summary(summary: String) {
 // --- ABI globals (valid for the duration of one application run) ----------
 
 static ABI_FS: AtomicPtr<MemoryVolume> = AtomicPtr::new(ptr::null_mut());
-static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
+pub(crate) static READ_DESCRIPTORS: Mutex<ProcessFiles> = Mutex::new(ProcessFiles::new());
 static STARTUP: Mutex<Option<orbita_process::startup::Startup>> = Mutex::new(None);
 
 /// Clone of the live `Startup` (pid/uid/cwd/capabilities) for the scheduler.
@@ -1148,6 +1148,21 @@ fn pipe_status(id: u32) -> Result<u64, AbiStatus> {
     Ok(bits)
 }
 
+/// Apply close-on-exec while the replacing process still owns the live table.
+pub(crate) fn exec_descriptors(owner: u32) {
+    READ_DESCRIPTORS.lock().exec(|inode| {
+        if let Some(fs) = abi_fs() {
+            FILE_LOCKS.lock().release_matching(owner, |path| {
+                fs.resolve_regular_file(path) == Ok(inode)
+            });
+        }
+    });
+    PIPES.lock().retain_mut(|pipe| {
+        pipe.ends.exec(owner);
+        pipe.ends.open(false) || pipe.ends.open(true)
+    });
+}
+
 pub(crate) fn release_process_resources(owner: u32) {
     FILE_LOCKS.lock().release_all(owner);
     pipes_close_owner(owner);
@@ -1301,7 +1316,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
-            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP
+            | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
             | op::FS_CHOWN | op::FS_FD_CHOWN);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
@@ -1321,6 +1336,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT => background::view_request(nr, req),
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
                 APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
@@ -2012,6 +2028,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 |error| count_error(read_descriptor_status(error)),
                 |token| token,
             )
+        }
+        op::FS_FD_FLAGS => {
+            if req.a2 > 1 || req.a3 & !0x80800 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let set = (req.a2 == 1).then_some(req.a3);
+            if req.a1 & !0x08000007 == 0x30000000 {
+                let pid = live_pid();
+                return PIPES.lock().iter_mut()
+                    .find(|p| u64::from(p.id) == req.a1 & 7)
+                    .and_then(|p| p.ends.flags(pid, req.a1 & 0x08000000 != 0, set))
+                    .unwrap_or_else(|| count_error(AbiStatus::BadDescriptor));
+            }
+            READ_DESCRIPTORS.lock().flags(req.a1, set.map(|f| f & 0x80000 != 0))
+                .unwrap_or_else(|error| count_error(read_descriptor_status(error)))
         }
         op::FS_FD_DUP => {
             if req.a3 != 0 || req.a4 != 0 {
@@ -3693,3 +3724,7 @@ fn fill_text_buf(text: &str, req: &orbita_abi::SyscallReq) -> u64 {
 pub(crate) fn _unused_duration_helper(d: Duration) -> String {
     format!("{}ms", d.as_millis())
 }
+
+
+mod background;
+pub(crate) use background::{start_background, poll_background, job_status, sync_window};

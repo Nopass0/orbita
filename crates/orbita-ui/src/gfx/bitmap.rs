@@ -200,7 +200,7 @@ impl BitmapWallpaper {
     ) -> bool {
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
-        if self.dimensions() != (96, 60) || !(1..=384).contains(&w)
+        if !(1..=384).contains(&w)
             || !(1..=240).contains(&h) || width > stride
             || stride.checked_mul(height).is_none_or(|n| n > target.len())
         {

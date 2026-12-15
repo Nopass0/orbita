@@ -300,24 +300,42 @@ impl ProcessTable {
 }
 
 /// Per-process ownership of inherited pipe endpoints.
-pub struct PipeEnds([Vec<u32>; 2]);
+pub struct PipeEnds([Vec<(u32, bool)>; 2], [bool; 2]);
 
 impl PipeEnds {
     /// Both ends initially belong to the creator.
     pub fn new(pid: u32) -> Self {
-        Self([alloc::vec![pid], alloc::vec![pid]])
+        Self([alloc::vec![(pid, false)], alloc::vec![(pid, false)]], [false; 2])
     }
+    /// Descriptor-local CLOEXEC and shared endpoint nonblocking mode.
+    pub fn flags(&mut self, pid: u32, writer: bool, set: Option<u64>) -> Option<u64> {
+        let i = writer as usize;
+        let owner = self.0[i].iter_mut().find(|o| o.0 == pid)?;
+        if let Some(flags) = set {
+            owner.1 = flags & 0x80000 != 0;
+            self.1[i] = flags & 0x800 != 0;
+        }
+        Some(i as u64 | (owner.1 as u64) << 19 | (self.1[i] as u64) << 11)
+    }
+
+    /// Remove only marked endpoints of the replacing process.
+    pub fn exec(&mut self, pid: u32) {
+        for owners in &mut self.0 {
+            owners.retain(|o| o.0 != pid || !o.1);
+        }
+    }
+
     /// Duplicate the parent's open endpoints only.
     pub fn inherit(&mut self, parent: u32, child: u32) {
         for owners in &mut self.0 {
-            if owners.contains(&parent) && !owners.contains(&child) {
-                owners.push(child);
+            if let Some(&(_, flag)) = owners.iter().find(|o| o.0 == parent) {
+                if !owners.iter().any(|o| o.0 == child) { owners.push((child, flag)); }
             }
         }
     }
     /// Whether this process can use the specified endpoint.
     pub fn owns(&self, pid: u32, writer: bool) -> bool {
-        self.0[writer as usize].contains(&pid)
+        self.0[writer as usize].iter().any(|o| o.0 == pid)
     }
     /// Whether any process still holds the specified endpoint.
     pub fn open(&self, writer: bool) -> bool {
@@ -326,7 +344,7 @@ impl PipeEnds {
     /// Close just the caller's copy.
     pub fn close(&mut self, pid: u32, writer: bool) -> bool {
         let owners = &mut self.0[writer as usize];
-        let Some(i) = owners.iter().position(|id| *id == pid) else {
+        let Some(i) = owners.iter().position(|o| o.0 == pid) else {
             return false;
         };
         owners.swap_remove(i);
@@ -343,6 +361,17 @@ mod tests {
         table
             .spawn(parent, 4096, 8192, SavedUserContext::default())
             .unwrap()
+    }
+
+    #[test]
+    fn pipe_exec_keeps_unmarked_child_and_parent_ends() {
+        let mut ends = PipeEnds::new(5);
+        ends.flags(5, true, Some(0x80800));
+        ends.inherit(5, 6);
+        assert_eq!(ends.flags(6, true, None), Some(0x80801));
+        ends.exec(6);
+        assert!(ends.owns(5, true) && ends.owns(6, false));
+        assert!(!ends.owns(6, true));
     }
 
     #[test]
