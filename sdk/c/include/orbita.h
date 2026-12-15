@@ -239,6 +239,12 @@ int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
 int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
 int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+int64_t orb_cap_get_bounding(uint64_t *bits);
+int64_t orb_cap_drop_bounding(int capability);
+int64_t orb_cap_get_ambient(uint64_t *bits);
+int64_t orb_cap_ambient_raise(int capability);
+int64_t orb_cap_ambient_lower(int capability);
+int64_t orb_cap_ambient_clear(void);
 
 /* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
  * answers return a raw name. Negative results use orb_fs_status. */

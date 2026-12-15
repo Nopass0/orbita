@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <sys/prctl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1139,6 +1140,82 @@ static int posix_fs_probe(void) {
         return 156;
     if (seteuid(0) != 0 || setegid(0) != 0) return 156;
     unlink("/home/cap-dac");
+
+    {
+        /* Bounding/ambient capability sets through libcap, prctl and capget/capset. */
+        const cap_value_t net_raw[] = {CAP_NET_RAW};
+        if (cap_get_bound(CAP_NET_RAW) != 1
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 1) return 207;
+        cap_t sets = cap_get_proc();
+        if (sets == NULL
+            || cap_set_flag(sets, CAP_PERMITTED, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_EFFECTIVE, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_INHERITABLE, 1, net_raw, CAP_SET) != 0
+            || cap_set_proc(sets) != 0) return 208;
+        cap_free(sets);
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 1)
+            return 209;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_CLEAR) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 210;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        struct __user_cap_header_struct header;
+        struct __user_cap_data_struct data[2];
+        memset(&header, 0, sizeof header);
+        memset(data, 0, sizeof data);
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 0;
+        if (capget(&header, data) != 0) return 212;
+        if ((data[0].permitted & (1u << CAP_NET_RAW)) == 0
+            || (data[0].effective & (1u << CAP_NET_RAW)) == 0
+            || (data[0].inheritable & (1u << CAP_NET_RAW)) == 0) return 212;
+        data[0].effective &= ~(1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 213;
+        sets = cap_get_proc();
+        cap_flag_value_t effective = CAP_SET;
+        if (sets == NULL
+            || cap_get_flag(sets, CAP_NET_RAW, CAP_EFFECTIVE, &effective) != 0
+            || effective != CAP_CLEAR) return 213;
+        cap_free(sets);
+        header.version = 1;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != EINVAL
+            || header.version != _LINUX_CAPABILITY_VERSION_3) return 214;
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 99999;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != ESRCH) return 214;
+        header.pid = 0;
+        data[0].effective |= (1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 215;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0) return 215;
+        if (cap_drop_bound(CAP_NET_RAW) != 0
+            || cap_get_bound(CAP_NET_RAW) != 0
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 0) return 216;
+        if (cap_get_ambient(CAP_NET_RAW) != 0) return 216;
+        errno = 0;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != -1 || errno != EPERM)
+            return 217;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 1, 0, 0) != -1
+            || errno != EINVAL) return 217;
+        if (prctl(PR_CAPBSET_DROP, CAP_SETFCAP, 0, 0, 0) != 0
+            || cap_get_bound(CAP_SETFCAP) != 0) return 217;
+        errno = 0;
+        if (cap_get_bound(64) != -1 || errno != EINVAL
+            || prctl(PR_CAPBSET_READ, 64, 0, 0, 0) != -1 || errno != EINVAL
+            || prctl(9999, 0, 0, 0, 0) != -1 || errno != EINVAL) return 218;
+        sets = cap_get_proc();
+        if (sets == NULL || cap_clear(sets) != 0 || cap_set_proc(sets) != 0)
+            return 218;
+        cap_free(sets);
+    }
 
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;

@@ -1583,14 +1583,36 @@ inheritable и один file-effective бит; чтение разрешено o
 (117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
 24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
 `CAP_SET_PROC` (119/120, 8-байтовый effective) и
-`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
-Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
-`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
-set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
-permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132), а также ABI 159–164
+для bounding/ambient: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+`CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+`CAP_AMBIENT_CLEAR`. При exec действует Linux-формула:
+`ambient' = privileged ? 0 : ambient`,
+`permitted = (inheritable & file.inheritable) | (file.permitted & bounding) | ambient'`,
+`effective = file_effective ? permitted : ambient'`, inheritable и
+bounding сохраняются. Privileged-файл — это setuid/setgid-бит или
+непустые файловые capabilities. Bounding set по умолчанию all-ones и
+уменьшается только через `CAP_DROP_BOUNDING`/`PR_CAPBSET_DROP` (uid 0
+или effective `CAP_SETPCAP`), без возможности вернуть бит; dropped бит
+также удаляется из ambient. Ambient-бит можно поднять только если он
+присутствует в permitted, inheritable и bounding (`PR_CAP_AMBIENT_RAISE`),
+опустить/очистить — в любой момент; удаление бита из permitted или
+inheritable автоматически чистит его в ambient. Непривилегированный
+`cap_set_proc` не может добавить permitted сверх текущего, новые
+permitted-биты обязаны входить в bounding, и effective ⊆ permitted.
 `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
 владельца. File-effective представлен как маска permitted в
 `cap_get_file`, что совпадает с поведением libcap.
+
+SDK `<sys/capability.h>`/`cap.c` дополнительно предоставляет
+`cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`, `cap_set_ambient`,
+`cap_reset_ambient`, а также Linux-совместимые `capget`/`capset`
+(`_LINUX_CAPABILITY_VERSION_3`, две 32-битные пары слов, pid 0 или
+текущий pid; неверная версия возвращает `EINVAL` и выставляет
+поддерживаемую версию, чужой pid — `ESRCH`). `<sys/prctl.h>`/`prctl.c`
+реализуют `PR_CAPBSET_READ`, `PR_CAPBSET_DROP` и `PR_CAP_AMBIENT`
+(`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`); ошибки capabilities отображаются
+в `EPERM`, неверный аргумент — в `EINVAL`.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,

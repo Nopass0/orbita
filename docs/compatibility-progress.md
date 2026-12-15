@@ -161,7 +161,10 @@ inheritable и file-effective бит: чтение owner/root, запись root
 включается только при file-effective бите, inheritable сохраняется;
 привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
 обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
-пока all-ones, ambient caps нет. Это не Linux-таблица
+уменьшается через `prctl(PR_CAPBSET_DROP)`/`cap_drop_bound`, ambient
+набор поддерживается (`cap_set_ambient`, `prctl(PR_CAP_AMBIENT, ...)`,
+`cap_reset_ambient`) и сохраняется через непривилегированный exec;
+`capget`/`capset` работают с версией v3. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)

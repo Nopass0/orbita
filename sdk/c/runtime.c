@@ -950,6 +950,35 @@ int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
 }
 
+int64_t orb_cap_get_bounding(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(159, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_drop_bounding(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(160, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_get_ambient(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(161, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_ambient_raise(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(162, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_lower(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(163, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_clear(void) {
+    return (int64_t)orb_call(164, 0, 0, 0, 0);
+}
+
 int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
                              size_t capacity) {
     if (name == NULL || length == 0 || (out == NULL && capacity != 0))

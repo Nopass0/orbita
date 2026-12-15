@@ -711,16 +711,19 @@ fn kernel_main(
                             }
                             let net_info = net_stack.summary();
                             let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            if let Ok(sets) = shell_fs.capability_sets_path(&target) {
-                                startup.apply_file_capabilities(
-                                    sets.permitted, sets.inheritable, sets.effective,
-                                );
+                            let sets = shell_fs.capability_sets_path(&target).unwrap_or(
+                                orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                            );
+                            let metadata = shell_fs.stat_path(&target).ok();
+                            let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                            let privileged = mode & 0o6000 != 0
+                                || sets.permitted != 0 || sets.inheritable != 0;
+                            if let Some(metadata) = metadata {
+                                startup.apply_setid(metadata.uid, metadata.gid, mode);
                             }
-                            if let Ok(metadata) = shell_fs.stat_path(&target) {
-                                startup.apply_setid(
-                                    metadata.uid, metadata.gid, u32::from(metadata.permissions.0),
-                                );
-                            }
+                            startup.apply_exec_capabilities(
+                                sets.permitted, sets.inheritable, sets.effective, privileged,
+                            );
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
@@ -892,14 +895,19 @@ fn kernel_main(
                         }
                         let net_info = net_stack.summary();
                         let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                            if let Ok(sets) = shell_fs.capability_sets_path(&path) {
-                                startup.apply_file_capabilities(
-                                    sets.permitted, sets.inheritable, sets.effective,
-                                );
-                            }
-                        if let Ok(metadata) = shell_fs.stat_path(&path) {
-                            startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
+                        let sets = shell_fs.capability_sets_path(&path).unwrap_or(
+                            orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                        );
+                        let metadata = shell_fs.stat_path(&path).ok();
+                        let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                        let privileged = mode & 0o6000 != 0
+                            || sets.permitted != 0 || sets.inheritable != 0;
+                        if let Some(metadata) = metadata {
+                            startup.apply_setid(metadata.uid, metadata.gid, mode);
                         }
+                        startup.apply_exec_capabilities(
+                            sets.permitted, sets.inheritable, sets.effective, privileged,
+                        );
                         match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",

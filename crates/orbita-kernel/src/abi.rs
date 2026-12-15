@@ -1529,6 +1529,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
             | op::CAP_GET_SETS | op::CAP_SET_SETS
             | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
+            | op::CAP_GET_BOUNDING | op::CAP_DROP_BOUNDING
+            | op::CAP_GET_AMBIENT | op::CAP_AMBIENT_RAISE
+            | op::CAP_AMBIENT_LOWER | op::CAP_AMBIENT_CLEAR
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR | op::SOCKET_RESOLVE_PTR6
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
@@ -3564,6 +3567,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if let Some(startup) = STARTUP.lock().as_mut() {
                 startup.capabilities = bits;
                 startup.effective_capabilities = bits;
+                startup.ambient_capabilities &= bits & startup.inheritable_capabilities;
             }
             0
         }
@@ -3604,24 +3608,71 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let permitted = read(0);
             let effective = read(8);
             let inheritable = read(16);
-            if effective & !permitted != 0 {
-                return count_error(AbiStatus::PermissionDenied);
+            let (uid, _) = current_identity();
+            let mut startup = STARTUP.lock();
+            let Some(startup) = startup.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            match startup.replace_capability_sets(permitted, effective, inheritable, uid == 0) {
+                Ok(()) => 0,
+                Err(orbita_process::startup::CapabilityError::Invalid) => {
+                    count_error(AbiStatus::InvalidArgument)
+                }
+                Err(orbita_process::startup::CapabilityError::PermissionDenied) => {
+                    count_error(AbiStatus::PermissionDenied)
+                }
+            }
+        }
+        op::CAP_GET_BOUNDING | op::CAP_GET_AMBIENT => {
+            if req.a2 < 8 || req.a3 != 0 || req.a4 != 0 || !user_range_ok(req.a1, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let bits = STARTUP.lock().as_ref().map_or(0, |start| {
+                if nr == op::CAP_GET_BOUNDING {
+                    start.bounding_capabilities
+                } else {
+                    start.ambient_capabilities
+                }
+            });
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 8) };
+            out.copy_from_slice(&bits.to_le_bytes());
+            8
+        }
+        op::CAP_DROP_BOUNDING | op::CAP_AMBIENT_RAISE | op::CAP_AMBIENT_LOWER => {
+            if req.a1 > 63 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
             }
             let (uid, _) = current_identity();
             let mut startup = STARTUP.lock();
             let Some(startup) = startup.as_mut() else {
                 return count_error(AbiStatus::Unsupported);
             };
-            if uid != 0 {
-                if permitted & !startup.capabilities != 0
-                    || inheritable & !(startup.inheritable_capabilities | permitted) != 0
-                {
-                    return count_error(AbiStatus::PermissionDenied);
+            let capability = req.a1 as u32;
+            let result = if nr == op::CAP_DROP_BOUNDING {
+                startup.drop_bounding_capability(capability, uid == 0)
+            } else if nr == op::CAP_AMBIENT_RAISE {
+                startup.ambient_raise(capability)
+            } else {
+                startup.ambient_lower(capability)
+            };
+            match result {
+                Ok(()) => 0,
+                Err(orbita_process::startup::CapabilityError::Invalid) => {
+                    count_error(AbiStatus::InvalidArgument)
+                }
+                Err(orbita_process::startup::CapabilityError::PermissionDenied) => {
+                    count_error(AbiStatus::PermissionDenied)
                 }
             }
-            startup.capabilities = permitted;
-            startup.effective_capabilities = effective;
-            startup.inheritable_capabilities = inheritable;
+        }
+        op::CAP_AMBIENT_CLEAR => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if let Some(startup) = STARTUP.lock().as_mut() {
+                startup.ambient_clear();
+            }
             0
         }
         op::PIPE_CREATE => {
@@ -3901,8 +3952,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(_) => return invalid,
                 Err(err) => return count_error(filesystem_status(err)),
             }
-            // POSIX exec preserves the process identity and permitted set
-            // base; per-file capabilities and set-id bits are re-applied.
+            // POSIX exec preserves identity, inheritable, bounding and
+            // ambient sets; per-file capabilities and set-id bits are
+            // re-applied with the privileged-file ambient rule.
             let current = STARTUP.lock().clone();
             if let Some(cur) = current {
                 startup.uid = cur.uid;
@@ -3914,17 +3966,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 startup.capabilities = 0;
                 startup.effective_capabilities = 0;
                 startup.inheritable_capabilities = cur.inheritable_capabilities;
+                startup.bounding_capabilities = cur.bounding_capabilities;
+                startup.ambient_capabilities = cur.ambient_capabilities;
             }
-            if let Ok(sets) = fs.capability_sets_path(path) {
-                startup.apply_file_capabilities(
-                    sets.permitted,
-                    sets.inheritable,
-                    sets.effective,
-                );
+            let sets = fs.capability_sets_path(path).unwrap_or(orbita_fs::FileCapabilitySets {
+                permitted: 0,
+                inheritable: 0,
+                effective: false,
+            });
+            let metadata = fs.stat_path(path).ok();
+            let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+            let privileged = mode & 0o6000 != 0 || sets.permitted != 0 || sets.inheritable != 0;
+            if let Some(metadata) = metadata {
+                startup.apply_setid(metadata.uid, metadata.gid, mode);
             }
-            if let Ok(metadata) = fs.stat_path(path) {
-                startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
-            }
+            startup.apply_exec_capabilities(
+                sets.permitted,
+                sets.inheritable,
+                sets.effective,
+                privileged,
+            );
             // Validate before dropping old mappings, then load into zero-backed APP.
             let entry = match load_elf_image(executable.payload(), true) {
                 Ok(entry) => entry,

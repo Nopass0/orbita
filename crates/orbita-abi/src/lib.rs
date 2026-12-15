@@ -588,6 +588,22 @@ pub mod nr {
     /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
     /// a negative status.
     pub const SOCKET_RESOLVE_PTR6: u64 = 158;
+    /// Read the process bounding-capability mask into 8 bytes at `a1`
+    /// (`a2` must be at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_BOUNDING: u64 = 159;
+    /// Drop capability number `a1` (0..63) from the bounding set irreversibly;
+    /// `a2`/`a3`/`a4` must be zero. Requires uid 0 or effective CAP_SETPCAP.
+    pub const CAP_DROP_BOUNDING: u64 = 160;
+    /// Read the process ambient-capability mask into 8 bytes at `a1`
+    /// (`a2` at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_AMBIENT: u64 = 161;
+    /// Add capability `a1` to the ambient set; it must be in permitted,
+    /// inheritable and bounding sets. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_RAISE: u64 = 162;
+    /// Remove capability `a1` from the ambient set. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_LOWER: u64 = 163;
+    /// Clear the whole ambient set. All request arguments must be zero.
+    pub const CAP_AMBIENT_CLEAR: u64 = 164;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

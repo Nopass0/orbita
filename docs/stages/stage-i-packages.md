@@ -2315,3 +2315,46 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: `std::abs` для unsigned в `<cmath>`; остальные пункты
   цели (CSPRNG/Rust std, C++ STL исключения/RTTI/wstring, сигналы/IRQ,
   capabilities, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — bounding/ambient capabilities, prctl и capget/capset
+
+- `orbita-process::startup::Startup`: поля `bounding_capabilities`
+  (по умолчанию `u64::MAX`) и `ambient_capabilities`; методы
+  `apply_exec_capabilities` (privileged-файл = setuid/setgid или
+  непустые file caps; формула
+  `ambient' = privileged ? 0 : ambient`,
+  `P' = (I & F.inh) | (F.perm & B) | A'`,
+  `E' = F.eff ? P' : A'`), `replace_capability_sets`,
+  `drop_bounding_capability` (uid 0 или `CAP_SETPCAP`; бит навсегда
+  удаляется из bounding и ambient), `ambient_raise`/`ambient_lower`/
+  `ambient_clear` и автоочистка ambient при удалении бита из P/I;
+  host-тесты на маскирование bounding, сохранение/очистку ambient и
+  инварианты.
+- ABI 159–164: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+  `CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+  `CAP_AMBIENT_CLEAR`; `CAP_SET_PROC_SETS`/`CAP_SET_PROC` используют
+  обновлённые инварианты; exec/autorun в `abi.rs`/`main.rs` применяют
+  bounding, ambient и признак privileged-файла.
+- SDK: `orb_cap_get_bounding`/`drop_bounding`/`get_ambient`/
+  `ambient_raise/lower/clear`; `sys/capability.h`/`cap.c` —
+  `cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`,
+  `cap_set_ambient`, `cap_reset_ambient`, `capget`/`capset`
+  (`_LINUX_CAPABILITY_VERSION_3`, 2×32-битных слова, pid self/0,
+  `EINVAL`/`ESRCH`); новый `sys/prctl.h`/`prctl.c` —
+  `PR_CAPBSET_READ`, `PR_CAPBSET_DROP`, `PR_CAP_AMBIENT`
+  (`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`), `EPERM`/`EINVAL`.
+- Тесты: host `scripts/check-c-sdk-cap.sh` (Docker gcc:13) проверяет
+  mock ABI, prctl, capget/capset, ошибки и границы; гостевая
+  `posix-fs-probe.h` (коды 207–218) — реальные bounding/ambient,
+  prctl, capget/capset в ring0 и ring3, включая сброс ambient при
+  drop bounding и `EPERM` на подъём ambient.
+- ✅ Host: `cargo test -p orbita-process` — 46 ok; workspace tests
+  0 failed; `check-c-sdk-cap.sh` (Docker gcc:13) — 0; kernel build —
+  0 ошибок/warnings.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 cap-exec exit=0 ring3`, `exec-probe`/`fork-probe` exit=0,
+  `boots=1`.
+- 🔄 Остаётся: асинхронные сигналы/прерывание I/O, `AT_SYMLINK_NOFOLLOW`
+  для chown, остальные пункты цели (Rust std CSPRNG/нативная сборка,
+  C++ STL исключения/RTTI/wstring, IPv6 extension headers/DHCPv6).
