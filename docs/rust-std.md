@@ -94,6 +94,52 @@ RAM-only там не меняются. Сохранение на диск пос
 проверен с пустым первым срезом, коротким чтением и EOF. PAL читает
 первый непустой срез обычной операцией; это не аппаратный scatter/gather.
 
+Отдельный пакет с обычным `fn main` проверил `BufReader<File>` с
+буфером на 4 байта: повторный `fill_buf`, `consume`, `seek_relative`
+внутри буфера и назад за его предел, затем `SeekFrom::End(-2)`.
+Логические позиции 2, 3, 5, 1, 10 и 12, NUL, байт FF, CRLF и
+повторный EOF совпали в госте. Исходные 12 байт сверили после
+остановки QEMU. Это кросс-сборка upstream Rust `std`, не сборка
+Cargo внутри Orbita и не гарантия записи при сбое питания.
+
+Другой пакет проверил текстовый ввод с буфером на 3 байта.
+`File::read_to_string` и `BufReader::read_line` вернули
+`InvalidData` для строки с недопустимым байтом FF. Уже прочитанная
+строка с CRLF и эмодзи осталась в `String`; следующий корректный ряд
+прочитан без замены символов, повторный EOF вернул 0. Исходные байты
+проверены отдельно на остановленном QEMU-диске.
+
+Двоичный пакет с обычным `fn main` проверил `BufRead::read_until`
+и `split` с буфером на 2 и 3 байта. Разделитель на границе буфера,
+пустые поля, NUL, байт FF, CRLF и последнее поле без разделителя
+прочитаны без преобразования в UTF-8. `read_until` дописывает в уже
+заполненный буфер, учитывает разделитель в числе прочитанных байтов
+и возвращает 0 при повторном EOF. `split` отдаёт поля без разделителей.
+Байты временного файла сверены после остановки гостя.
+
+
+Эти три проверки можно повторить вместе на одном чистом диске:
+источник [std-buffered-file](../tests/ports/std-buffered-file/src/main.rs)
+не требует внешних зависимостей и использует обычный `fn main`.
+
+```bash
+# На хосте с закреплённым nightly-2026-12-03 и rust-src:
+cargo run --locked --manifest-path tests/ports/std-buffered-file/Cargo.toml -- "$(mktemp -d)"
+cargo run --locked --release -p orbita-build -- pack-std tests/ports/std-buffered-file std-buffered-file
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+target/release/examples/gui_workflow_disk pack-std-buffered target/std-buffered-pkg.img
+python scripts/qemu-std-buffered-file.py --help
+```
+
+Передайте скрипту пути к QEMU, загрузочному ESP, UEFI OVMF и созданному
+образу `target/std-buffered-pkg.img`, а также путь `--verifier
+target/release/examples/gui_workflow_disk` и новый каталог `--output`.
+Скрипт проверяет три отметки штатного процесса, код 0 и исходные байты
+трёх файлов после остановки. Программа сначала проверяет отсутствие
+каждого файла на отдельном тестовом диске, затем вызывает `fs::write`.
+Это не гарантия атомарного создания: `OpenOptions::create_new(true)`
+в текущем порте не поддержан.
+
 Для последовательно пишущего или добавляющего дескриптора
 `File::stream_position` запрашивает его текущую позицию через существующую
 операцию ABI. Поддержка произвольного `seek` на запись не добавляется.
