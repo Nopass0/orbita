@@ -165,6 +165,13 @@ def check_driver_calls(calls, root, manifest, language, standard):
         require(len(calls) == 1, "unexpected compiler invocation for C app")
 
 
+def split_bundle(data):
+    global_header, metadata_size, elf_size = data[:16], int.from_bytes(data[16:20], "little"), int.from_bytes(data[20:24], "little")
+    end = 24 + metadata_size
+    require(len(data) == end + elf_size, "incorrect ORBEXEC lengths")
+    return global_header, data[24:end].splitlines(), data[end:]
+
+
 def test(binary, base, cc, cxx):
     # The packer discovers its workspace from its executable location.
     root = base / "private workspace"
@@ -186,6 +193,7 @@ def test(binary, base, cc, cxx):
                               timeout=60, check=False)
 
     expected = {}
+    versioned = {}
     for name, lang, standard, modern in (
         ("dialect-c11", "c", None, False),
         ("dialect-c23", "c", "c23", True),
@@ -217,6 +225,28 @@ def test(binary, base, cc, cxx):
             require(path.read_bytes() == expected[path], f"{name}: spelling the default changed package bytes")
             manifest.write_bytes(original_manifest)
             print(f"{name}: omitted and explicit {explicit} defaults produce the same package")
+
+    # In both languages, change only the manifest version and leave the
+    # already-validated default fixture in place for the ordinary guest matrix.
+    for name, version in (("dialect-c23", "7.24.381"), ("dialect-cpp23", "10.2.4")):
+        manifest = root / name / "fixture.orbport"
+        original = manifest.read_bytes()
+        package = root / "target/orbita-pkg" / f"{name}.orbpkg"
+        baseline = expected[package]
+        manifest.write_bytes(original.replace(b"version=0.1.0", f"version={version}".encode("ascii")))
+        result = pack(manifest)
+        require(result.returncode == 0, f"{name}: custom version: {result.stderr}")
+        candidate = package.read_bytes()
+        first, rows, elf = split_bundle(baseline)
+        header, got, second_elf = split_bundle(candidate)
+        expected_rows = [f"version={version}".encode("ascii") if row == b"version=0.1.0" else row
+                         for row in rows]
+        require(header == first and elf == second_elf and got == expected_rows,
+                f"{name}: version not retained or ELF/other manifest changed")
+        versioned[package.name] = candidate
+        manifest.write_bytes(original)
+        package.write_bytes(baseline)
+        print(f"{name}: version={version} retained exactly once; ELF and other manifest unchanged")
 
     for name, lang, standard in (
         ("invalid-c", "c", "c++23"),
@@ -262,13 +292,14 @@ def test(binary, base, cc, cxx):
             "a rejected build left an extra package")
     require(all(path.read_bytes() == content for path, content in expected.items()),
             "a rejected build changed an already validated package")
-    return {path.name: data for path, data in expected.items()}
+    return {path.name: data for path, data in expected.items()}, versioned
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="trusted native host orbita-build binary")
     parser.add_argument("--output", type=Path, help="new directory for the four validated packages")
+    parser.add_argument("--version-output", type=Path, help="new directory for the two versioned packages")
     args = parser.parse_args()
     cc = shutil.which("gcc")
     cxx = shutil.which("g++")
@@ -281,18 +312,20 @@ def main():
         second = root / "второе дерево исходников"
         first.mkdir()
         second.mkdir()
-        packages = test(binary, first, cc, cxx)
-        repeat = test(binary, second, cc, cxx)
+        packages, versioned = test(binary, first, cc, cxx)
+        repeat, repeated_versions = test(binary, second, cc, cxx)
+        require(versioned == repeated_versions, "versioned packages depend on source root")
         require(packages.keys() == repeat.keys(), "independent roots emitted different package names")
         for name, content in sorted(packages.items()):
             expected_hash, actual_hash = sha256(content).hexdigest(), sha256(repeat[name]).hexdigest()
             require(content == repeat[name], f"{name}: root changed bytes: {expected_hash} != {actual_hash}")
             print(f"{name}: two independent roots agree, sha256={expected_hash}")
-    if args.output:
-        args.output.mkdir()
-        for name, content in packages.items():
-            with (args.output / name).open("xb") as package:
-                package.write(content)
+    for output, images in ((args.output, packages), (args.version_output, versioned)):
+        if output:
+            output.mkdir()
+            for name, content in images.items():
+                with (output / name).open("xb") as package:
+                    package.write(content)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,18 @@ const APP_BASE: u64 = 0x1000_0000;
 /// ORBEXEC container constants (must match `orbita-process`).
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
+const DEFAULT_APP_VERSION: &str = "0.1.0";
+
+struct BundleMetadata<'a> {
+    version: &'a str,
+    extra: &'a str,
+}
+
+impl Default for BundleMetadata<'_> {
+    fn default() -> Self {
+        Self { version: DEFAULT_APP_VERSION, extra: "" }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,7 +55,7 @@ fn main() {
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
             let mut bundles = Vec::new();
-            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles, "");
+            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
         }
         Some("pack-port") if args.len() == 2 => {
             let mut bundles = Vec::new();
@@ -213,10 +225,11 @@ fn wants_auto_run(dir: &Path) -> bool {
 }
 
 /// Serialize an ORBEXEC container (see `orbita-process/src/format.rs`).
-fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], extra: &str) -> Vec<u8> {
+fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], metadata: BundleMetadata<'_>) -> Vec<u8> {
+    let BundleMetadata { version, extra } = metadata;
     let privilege = if ring3 { "requires=ring3\n" } else { "" };
     let manifest = format!(
-        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n{privilege}{extra}",
+        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion={version}\nauto={}\n{privilege}{extra}",
         if auto { "1" } else { "0" }
     );
     let mut out = Vec::with_capacity(24 + manifest.len() + elf.len());
@@ -293,7 +306,7 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
         !auto_run,
         (!auto_run).then_some("orbita-pkg"),
         collected,
-        &identity,
+        BundleMetadata { version: &manifest.version, extra: &identity },
     );
 }
 
@@ -304,14 +317,13 @@ fn pack_c_into(
     source: &Path,
     auto: bool,
     collected: &mut Vec<(String, Vec<u8>)>,
-    extra: &str,
 ) {
     let elf_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
         eprintln!("pack-c: {err}");
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_elf_extra(name, &elf_path, auto, !auto, output_subdir, collected, extra);
+    pack_elf_extra(name, &elf_path, auto, !auto, output_subdir, collected, BundleMetadata::default());
 }
 
 /// Read the linked ELF at `elf_path`, wrap it with package `name` and
@@ -325,7 +337,7 @@ fn pack_elf(
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
 ) {
-    pack_elf_extra(name, elf_path, auto, ring3, output_subdir, collected, "");
+    pack_elf_extra(name, elf_path, auto, ring3, output_subdir, collected, BundleMetadata::default());
 }
 
 fn pack_elf_extra(
@@ -335,7 +347,7 @@ fn pack_elf_extra(
     ring3: bool,
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
-    extra: &str,
+    metadata: BundleMetadata<'_>,
 ) {
     let elf = fs::read(elf_path).unwrap_or_else(|err| {
         eprintln!("pack: cannot read {elf_path:?}: {err}");
@@ -345,7 +357,7 @@ fn pack_elf_extra(
         eprintln!("pack: {elf_path:?} is not an ELF image");
         std::process::exit(1);
     }
-    let bundle = build_orbexec(name, auto, ring3, &elf, extra);
+    let bundle = build_orbexec(name, auto, ring3, &elf, metadata);
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
@@ -517,4 +529,27 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
         img_path.display(),
         image.len()
     );
+}
+
+
+#[cfg(test)]
+mod bundle_version_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_records_one_package_version_without_rewriting_elf() {
+        let elf = b"ELF fixture payload";
+        for (metadata, expected) in [
+            (BundleMetadata::default(), "version=0.1.0"),
+            (BundleMetadata { version: "7.24.381", extra: "setuid=1234\n" }, "version=7.24.381"),
+        ] {
+            let package = build_orbexec("hello-test", false, true, elf, metadata);
+            let n = u32::from_le_bytes(package[16..20].try_into().unwrap()) as usize;
+            let manifest = std::str::from_utf8(&package[24..24 + n]).unwrap();
+            let rows: Vec<_> = manifest.lines().filter(|line| line.starts_with("version=")).collect();
+            assert_eq!(rows, [expected]);
+            assert!(manifest.lines().any(|line| line == "requires=ring3"));
+            assert_eq!(&package[24 + n..], elf);
+        }
+    }
 }
