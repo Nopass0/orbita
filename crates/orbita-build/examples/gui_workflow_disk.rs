@@ -35,6 +35,46 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+
+        "seed-installed-info" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let one = b"pkg installed hello > /home/pkg-before\necho $? > /home/pkg-before-code\npkg install hello\npkg installed hello > /home/pkg-first\necho $? > /home/pkg-first-code\n";
+            let two = b"pkg installed hello > /home/pkg-cold\necho $? > /home/pkg-cold-code\nrun hello\npkg remove hello\npkg installed hello > /home/pkg-after\necho $? > /home/pkg-after-code\n";
+            for (name, data) in [("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/keep.txt", &b"unrelated\r\n"[..])] {
+                assert!(fs.write_file(&mut image, name, data));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "verify-installed-info-first" | "verify-installed-info-cold" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let name = PackageName::parse("hello").unwrap();
+            let bytes = ManualPackageStore::new(&mut fs, &mut image).load(name).unwrap();
+            let missing = b"pkg installed: `hello` not installed manually";
+            assert_eq!(fs.read_file(&mut image, "/home/pkg-before").as_deref(), Some(missing.as_slice()));
+            assert_eq!(fs.read_file(&mut image, "/home/pkg-before-code").as_deref(), Some(b"1".as_slice()));
+            assert_eq!(fs.read_file(&mut image, "/home/pkg-first-code").as_deref(), Some(b"0".as_slice()));
+            let first = fs.read_file(&mut image, "/home/pkg-first").unwrap();
+            if action == "verify-installed-info-first" {
+                let bytes = bytes.unwrap();
+                assert!(bytes.starts_with(b"ORBEXEC\0"));
+                let exact = format!("hello: installed (persistent)\nversion=0.1.0\nimage_bytes={}", bytes.len());
+                assert_eq!(first, exact.as_bytes());
+            } else {
+                assert!(bytes.is_none());
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-cold").unwrap(), first);
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-cold-code").as_deref(), Some(b"0".as_slice()));
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-after").as_deref(), Some(missing.as_slice()));
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-after-code").as_deref(), Some(b"1".as_slice()));
+            }
+            assert_eq!(fs.read_file(&mut image, "/home/keep.txt").as_deref(), Some(b"unrelated\r\n".as_slice()));
+            println!("Verified {action} on the stopped disk");
+        }
+
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
