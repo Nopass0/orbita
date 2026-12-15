@@ -59,6 +59,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
         return Err(invalid("manifest exceeds 4096 bytes"));
     }
     let mut values = [None; KEYS.len()];
+    let mut source_line = 0;
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -68,6 +69,7 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
             .split_once('=')
             .ok_or_else(|| invalid(format!("line {}: expected key=value", i + 1)))?;
         let key = key.trim();
+        if key == "source" { source_line = i + 1; }
         let j = KEYS
             .iter()
             .position(|&valid| valid == key)
@@ -127,7 +129,9 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
     if permissions != "none" {
         return Err(invalid("v1 requires permissions=none"));
     }
-    source_path_syntax(source, language)?;
+    source_path_syntax(source, language).map_err(|error| {
+        io::Error::new(error.kind(), format!("line {source_line}, source {source:?}: {error}"))
+    })?;
     Ok((name, source, language, modern_standard))
 }
 
@@ -188,13 +192,15 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut caps_inheritable = None;
     let mut caps_effective = false;
     let mut auto_run = None;
-    for raw in text.lines() {
+    let mut primary_line = 0;
+    for (index, raw) in text.lines().enumerate() {
+        let line_number = index + 1;
         let line = raw.trim();
         if let Some((_, value)) = line.split_once('=').filter(|(key, _)| key.trim() == "source-extra") {
             if extra_sources.len() == MAX_SOURCES - 1 {
-                return Err(invalid("at most eight source files"));
+                return Err(invalid(format!("line {line_number}: at most eight source files")));
             }
-            extra_sources.push(value.trim());
+            extra_sources.push((value.trim(), line_number));
         } else if let Some(value) = line.strip_prefix("setuid=") {
             setuid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setuid"))?);
         } else if let Some(value) = line.strip_prefix("setgid=") {
@@ -219,9 +225,13 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
                 _ => return Err(invalid("caps_effective must be 0 or 1")),
             };
         } else {
+            if line.split_once('=').is_some_and(|(key, _)| key.trim() == "source") {
+                primary_line = line_number;
+            }
             required.push_str(raw);
-            required.push('\n');
         }
+        // Preserve original diagnostic line numbers for fields parsed below.
+        required.push('\n');
     }
     let (name, declared, language, modern_standard) = parse(&required)?;
     let folder = path
@@ -230,14 +240,17 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()?;
     let mut sources = Vec::with_capacity(1 + extra_sources.len());
-    for path in std::iter::once(declared).chain(extra_sources) {
-        source_path_syntax(path, language)?;
-        let source = folder.join(path).canonicalize()?;
+    for (path, line) in std::iter::once((declared, primary_line)).chain(extra_sources) {
+        let annotate = |error: io::Error| {
+            io::Error::new(error.kind(), format!("line {line}, source {path:?}: {error}"))
+        };
+        source_path_syntax(path, language).map_err(annotate)?;
+        let source = folder.join(path).canonicalize().map_err(annotate)?;
         if !source.starts_with(&folder) || !source.is_file() {
-            return Err(invalid("source resolves outside its manifest directory or is not regular"));
+            return Err(annotate(invalid("source resolves outside its manifest directory or is not regular")));
         }
         if sources.contains(&source) {
-            return Err(invalid("source file is listed more than once"));
+            return Err(annotate(invalid("source file is listed more than once")));
         }
         sources.push(source);
     }
@@ -377,9 +390,19 @@ mod tests {
             read(&path).unwrap().sources,
             ["hello.c", "sub/second part.c", "third.c"].map(|file| root.join(file).canonicalize().unwrap()),
         );
-        for malformed in ["source-extra = hello.c", "source-extra = third.cpp", "source-extra ="] {
-            std::fs::write(&path, format!("{good}\n{malformed}\n")).unwrap();
-            assert!(read(&path).is_err(), "added {malformed}");
+        let added_line = good.lines().count() + 1;
+        for (malformed, kind, label) in [
+            ("source-extra = hello.c", io::ErrorKind::InvalidInput, "listed more than once"),
+            ("source-extra = missing aux.c", io::ErrorKind::NotFound, "missing aux.c"),
+            ("source-extra = third.cpp", io::ErrorKind::InvalidInput, "language extension"),
+            ("source-extra =", io::ErrorKind::InvalidInput, "language extension"),
+            ("old-option=1", io::ErrorKind::InvalidInput, "unknown key"),
+        ] {
+            std::fs::write(&path, format!("{good}{malformed}\r\n")).unwrap();
+            let error = read(&path).err().expect("reject invalid source manifest");
+            assert_eq!(error.kind(), kind, "added {malformed}: {error}");
+            let detail = error.to_string();
+            assert!(detail.contains(&format!("line {added_line}")) && detail.contains(label), "{detail}");
         }
     }
 
