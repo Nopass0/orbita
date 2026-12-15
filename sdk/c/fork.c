@@ -18,7 +18,7 @@ pid_t fork(void) {
 
 static pid_t job_call(unsigned op, pid_t pid, pid_t group) {
     if (pid < 0 || group < 0) { errno = EINVAL; return -1; }
-    const int64_t result = orb_process_control(op, pid, (uint32_t)group, 0);
+    const int64_t result = orb_process_control(op, pid, (uint32_t)group, 0, 0);
     if (result >= 0) return (pid_t)result;
     switch (-result) {
         case ORB_FS_NOT_FOUND: errno = ESRCH; break;

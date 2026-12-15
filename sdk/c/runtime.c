@@ -985,8 +985,8 @@ int64_t orb_process_clone_selftest(void) {
     return (int64_t)orb_call(141, 0, 0, 0, 0);
 }
 
-int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c) {
-    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, 0);
+int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c, uint32_t flags) {
+    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, flags);
 }
 
 int64_t orb_process_fork(void) {
@@ -1000,9 +1000,9 @@ int64_t orb_process_exec(const void *path, size_t path_len,
                              (uintptr_t)packet, packet_len);
 }
 
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, (uint32_t)options,
                              (uintptr_t)status, 0);
 }
 

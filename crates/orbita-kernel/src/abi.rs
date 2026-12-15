@@ -3485,30 +3485,30 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             ok
         }
         op::PROCESS_WAIT => {
-            if req.a2 > 1 || req.a4 != 0 || !user_range_ok(req.a3, 4) {
+            use orbita_process::process_model::{WCONTINUED, WNOHANG, WUNTRACED};
+            if req.a2 & !u64::from(WNOHANG | WUNTRACED | WCONTINUED) != 0
+                || req.a4 != 0 || !user_range_ok(req.a3, 4)
+            {
                 return count_error(AbiStatus::InvalidArgument);
             }
-            let parent = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
-            match take_child(parent, req.a1 as i32) {
-                Some((pid, status)) => {
-                    crate::scheduler::reap(pid);
-                    // SAFETY: the 4-byte destination was range checked above.
-                    let out = unsafe {
-                        core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4)
-                    };
-                    out.copy_from_slice(&status.to_le_bytes());
-                    pid as u64
-                }
-                None => {
-                    if !crate::scheduler::has_live_child(req.a1 as i32) {
-                        return count_error(AbiStatus::NotFound);
-                    }
-                    if req.a2 == 1 || crate::scheduler::block_current(nr, a1) {
-                        return 0;
-                    }
-                    count_error(AbiStatus::Busy)
-                }
+            let selector = req.a1 as i32;
+            let options = req.a2 as u32;
+            let event = take_child(live_pid(), selector).inspect(|&(pid, _)| {
+                crate::scheduler::reap(pid);
+            }).or_else(|| crate::scheduler::take_change(selector, options));
+            if let Some((pid, status)) = event {
+                // No scheduler lock remains held: this copy may fault on COW.
+                let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, 4) };
+                out.copy_from_slice(&status.to_le_bytes());
+                return pid as u64;
             }
+            if !crate::scheduler::has_live_child(selector) {
+                return count_error(AbiStatus::NotFound);
+            }
+            if options & WNOHANG != 0 || crate::scheduler::block_current(nr, a1) {
+                return 0;
+            }
+            count_error(AbiStatus::Busy)
         }
         op::NET_IPV6_LINK_LOCAL => {
             if req.a2 < 16 || req.a3 != 0 || req.a4 != 0
@@ -3552,10 +3552,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if stack.router_solicit() { 1 } else { 0 }
         }
         op::PROCESS_PPID..=op::PROCESS_MASK => {
-            if !RING3_EXEC.load(Ordering::Relaxed) || req.a4 != 0 {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
-            crate::scheduler::control(nr, req.a1, req.a2, req.a3).unwrap_or_else(count_error)
+            if req.a4 != 0 && !(nr == op::PROCESS_POLICY && req.a4 == 1) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            crate::scheduler::control(nr, req.a1, req.a2, req.a3, req.a4).unwrap_or_else(count_error)
         }
         op::EXIT | op::PROCESS_SIGNAL_EXIT => {
             let signal = if nr == op::PROCESS_SIGNAL_EXIT {

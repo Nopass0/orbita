@@ -2184,3 +2184,24 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Область рассылки — активное семейство ring 3. Обработчики выполняются
   в точках проверки SDK. Вложенный синхронный запуск не участвует
   в рассылке. Далее `SIGSTOP`, `SIGCONT`, `WUNTRACED` и `WCONTINUED`.
+
+## 2026-12-15 — этап 2g. Остановка и продолжение процессов
+
+- ✅ В `process_model/jobs.rs` и `scheduler.rs` добавлены состояние
+  `Stopped`, самоостановка, групповые `SIGSTOP` и `SIGCONT`, сохранение
+  контекста и уведомления родителя. В ABI и C SDK реализованы
+  `WUNTRACED`, `WCONTINUED` и `SA_NOCLDSTOP`. Обновлены
+  `docs/process-scheduler.md`, `docs/ports-c.md` и `docs/scripting.md`.
+- ✅ Четыре новых host-теста в `jobs.rs`, расширен `wait-host.c`.
+  Workspace с doctest — 751 прошёл, 13 пропущены, 0 ошибок.
+  Сохранились host-предупреждения о неиспользуемом импорте и зависимостях.
+  Адаптеры C — 21/21. UEFI release и rustdoc без предупреждений.
+- ✅ QEMU TCG, 512 МиБ, штатный образ (4 пакета, 4 vCPU) и mixed
+  (11 пакетов, 2 vCPU) дошли до первого кадра GUI за одну загрузку
+  без паники. На Windows прошла проверка serial-лога mixed из
+  `scripts/qemu-fd-smoke.sh`. В `fork-probe.c` проверены маски,
+  остановка при работе с каналом, продолжение, выход с 32 и отдельный
+  `SIGKILL` остановленного ребёнка. Маркер
+  `SIGSTOP SIGCONT WUNTRACED WCONTINUED ok`, итог `fork-probe exit=0 ring3`.
+- 🔄 Синхронный запуск ограничивает остановку всего семейства.
+  Далее — наследование дескрипторов и блокировок при `execve`, `FD_CLOEXEC`.

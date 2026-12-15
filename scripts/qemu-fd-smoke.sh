@@ -214,6 +214,7 @@ if argv[2] == "1":
     assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
     assert guest.count("[app] fork-probe: COW three generations ok") == 1
     assert guest.count("[app] fork-probe: groups sessions adoption kill SIGCHLD SIGPIPE ok") == 1
+    assert guest.count("[app] fork-probe: SIGSTOP SIGCONT WUNTRACED WCONTINUED ok") == 1
     assert guest.count("[app] fork-probe: orphan survived root exit") == 1
     assert guest.count("cow: fork tables=7 shared=2048") >= 6
     reports = [line.split() for line in guest.splitlines() if line.startswith("cow: copies=")]

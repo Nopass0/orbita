@@ -70,11 +70,16 @@ pub enum SlotState {
     Ready,
     Running,
     Blocked,
+    /// Descheduled by SIGSTOP until SIGCONT or termination.
+    Stopped,
     Exited(i32),
 }
 
 mod jobs;
-pub use jobs::{GroupError, Job, PipeEnds, SignalAction, matches_selector, may_signal};
+pub use jobs::{
+    GroupError, Job, PipeEnds, SignalAction, matches_selector, may_signal,
+    SIGSTOP, SIGCONT, WNOHANG, WUNTRACED, WCONTINUED,
+};
 
 /// One schedulable address space.
 #[derive(Debug, Clone)]
@@ -348,7 +353,7 @@ impl ProcessTable {
     pub fn live_count(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running | SlotState::Blocked))
+            .filter(|slot| !matches!(slot.state, SlotState::Exited(_)))
             .count()
     }
 

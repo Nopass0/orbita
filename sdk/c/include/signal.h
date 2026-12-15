@@ -32,6 +32,7 @@ typedef int sig_atomic_t;
 #define SIGALRM 14
 #define SIGTERM 15
 #define SIGCHLD 17
+#define SIGCONT 18
 #define SIGSTOP 19
 #define SIGWINCH 28
 #define NSIG 32
@@ -120,8 +121,8 @@ void (*signal(int signo, void (*handler)(int)))(int);
 /* Deliver signo synchronously to the calling process. A blocked signal is
  * recorded as pending. A handler runs with signo blocked; SIG_IGN does
  * nothing; the default action terminates the process, except for
- * SIGCHLD which is ignored by default. Returns zero on success or nonzero
- * for an unsupported signal. */
+ * SIGCHLD, SIGWINCH and SIGCONT. SIGSTOP and SIGKILL always use the kernel.
+ * Returns zero on success or nonzero for an unsupported signal. */
 int raise(int signo);
 
 /* Positive PID, zero for own group, -1 for peers, or a negative group ID.

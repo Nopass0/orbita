@@ -6,7 +6,7 @@ extern void orb_signal_poll(void) __attribute__((weak));
 #include "orbita.h"
 
 pid_t waitpid(pid_t pid, int *status, int options) {
-    if ((options & ~(WNOHANG | WUNTRACED)) != 0) {
+    if ((options & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0) {
         errno = EINVAL;
         return -1;
     }
@@ -14,7 +14,7 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     uint32_t raw = 0;
     int64_t result;
     do {
-        result = orb_process_wait((int32_t)pid, nohang, &raw);
+        result = orb_process_wait((int32_t)pid, options, &raw);
         if (orb_signal_poll) orb_signal_poll();
     } while (result == -ORB_FS_BUSY && !nohang);
     if (result > 0) {

@@ -19,7 +19,9 @@ use orbita_mm::paging::{
     UserSpaceLayout,
     cow::{CowRegion, Resolution},
 };
-use orbita_process::process_model::{GroupError, SignalAction, matches_selector, may_signal};
+use orbita_process::process_model::{
+    GroupError, SIGCONT, SIGSTOP, SignalAction, matches_selector, may_signal,
+};
 use orbita_process::startup::Startup;
 use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
@@ -305,6 +307,18 @@ pub(crate) fn current_group() -> u32 {
         .as_ref()
         .and_then(|s| s.table.slot(s.current))
         .map_or(0, |slot| slot.job.group.0 as u32)
+}
+
+/// Nonterminal child events never release the child's address space.
+pub(crate) fn take_change(selector: i32, options: u32) -> Option<(u32, u32)> {
+    if suspended() {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let s = guard.as_mut()?;
+    s.table
+        .take_change(s.current, selector, options)
+        .map(|(pid, status)| (pid.0 as u32, status))
 }
 
 /// Only a matching live child can make a blocking wait succeed.
@@ -593,7 +607,18 @@ fn terminate(s: &mut Scheduler, pid: Pid, code: i32, signal: u32) {
 }
 
 fn resume_after_exit(s: &mut Scheduler) -> ExitOutcome {
-    if let Some(next) = s.table.next_ready() {
+    // If the last runnable process exited, no external shell can resume
+    // the remaining stopped family. Have the kernel issue SIGCONT to one.
+    let next = s.table.next_ready().or_else(|| {
+        let stranded = s
+            .table
+            .records()
+            .find(|slot| slot.state == SlotState::Stopped)?
+            .pid;
+        s.table.signal(stranded, SIGCONT);
+        Some(stranded)
+    });
+    if let Some(next) = next {
         switch_to(s, next);
         ExitOutcome::Switched
     } else {
@@ -623,7 +648,7 @@ fn group_status(error: GroupError) -> AbiStatus {
 }
 
 /// Handle the ring-3 job-control operations. All lookups are family-local.
-pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64) -> Result<u64, AbiStatus> {
+pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64, flags: u64) -> Result<u64, AbiStatus> {
     if suspended() {
         // Nested spawn borrows the caller's CR3 and inherits its group/session.
         // Never let a nested request mutate the suspended parent's slot.
@@ -642,6 +667,7 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64) -> Result<u64, AbiStatus>
     let target = if a == 0 || suspended() { me } else { Pid(a) };
     let slot = s.table.slot(me).ok_or(AbiStatus::NotFound)?;
     let group = slot.job.group;
+    let session = slot.job.session;
     match nr {
         op::PROCESS_PPID => Ok(slot.parent.map_or(0, |pid| pid.0)),
         op::PROCESS_PGID | op::PROCESS_SID => {
@@ -667,22 +693,20 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64) -> Result<u64, AbiStatus>
             Ok(u64::from(if a == 0 { blocked } else { ignored }))
         }
         op::PROCESS_POLICY => {
-            s.table
-                .slot_mut(me)
-                .unwrap()
-                .job
-                .policy(a as u32, b as u32, c as u32);
+            let job = &mut s.table.slot_mut(me).unwrap().job;
+            job.policy(a as u32, b as u32, c as u32);
+            job.suppress_stop_notice(flags == 1);
             Ok(0)
         }
         op::PROCESS_KILL => {
-            if !matches!(b, 0..=15 | 17 | 28) || a != (a as i32 as i64 as u64) {
+            if !matches!(b, 0..=15 | 17..=19 | 28) || a != (a as i32 as i64 as u64) {
                 return Err(AbiStatus::InvalidArgument);
             }
             let selector = a as i32;
             let sender = crate::abi::current_startup().ok_or(AbiStatus::Unsupported)?;
             let mut matched = false;
-            let mut allowed = false;
-            let mut victims = Vec::new();
+            let mut targets = Vec::new();
+            let signo = b as u32;
             for state in &s.states {
                 let pid = state.pid;
                 let slot = s.table.slot(pid).unwrap();
@@ -695,33 +719,45 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64) -> Result<u64, AbiStatus>
                 matched = true;
                 let dest = state.startup.as_ref().unwrap_or(&sender);
                 if pid != me
+                    && !(signo == SIGCONT && slot.job.session == session)
                     && !may_signal(sender.real_uid, sender.uid, dest.real_uid, dest.saved_uid)
                 {
                     continue;
                 }
-                allowed = true;
-                match s.table.slot_mut(pid).unwrap().job.send(b as u32) {
-                    SignalAction::Terminate => victims.push(pid),
-                    SignalAction::Pending => {
-                        s.table.wake(pid);
-                    }
-                    SignalAction::Ignore => {}
-                }
+                targets.push(pid);
             }
             if !matched {
                 return Err(AbiStatus::NotFound);
             }
-            if !allowed {
+            if targets.is_empty() {
                 return Err(AbiStatus::PermissionDenied);
             }
-            let self_exit = victims.contains(&me);
-            for pid in victims {
-                terminate(s, pid, 128 + b as i32, b as u32);
+            if signo == SIGSTOP && !s.table.can_stop(&targets) {
+                return Err(AbiStatus::Busy);
+            }
+            let mut self_exit = false;
+            for pid in targets {
+                if s.table.signal(pid, signo) == SignalAction::Terminate {
+                    self_exit |= pid == me;
+                    terminate(s, pid, 128 + signo as i32, signo);
+                }
             }
             if self_exit {
                 if let ExitOutcome::Root(code) = resume_after_exit(s) {
                     crate::abi::finish_native(code);
                 }
+            } else if s.table.slot(me).unwrap().state == SlotState::Stopped {
+                // Resume after kill/raise, not at the syscall like a blocked read.
+                let frame = syscall::captured_frame();
+                let mut context = context_from_frame(&frame);
+                context.rax = 0;
+                s.table.save_frame(me, context, frame.fpu);
+                s.table.retry_blocked();
+                let next = s
+                    .table
+                    .next_ready()
+                    .expect("validated stop has a runnable peer");
+                switch_to(s, next);
             }
             Ok(0)
         }

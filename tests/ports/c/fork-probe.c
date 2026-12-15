@@ -6,6 +6,7 @@
  * both blocking paths and two address-space switches. */
 #include <stdio.h>
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -153,6 +154,81 @@ static int jobs_probe(void)
     return 0;
 }
 
+static volatile sig_atomic_t continued;
+static void on_continue(int sig)
+{
+    if (sig == SIGCONT) ++continued;
+}
+
+static int stop_probe(void)
+{
+    int gate[2], ack[2], status = 0;
+    char byte;
+    if (pipe(gate) || pipe(ack)) return 151;
+    const int initial = children;
+    const pid_t child = fork();
+    if (child < 0) return 152;
+    if (child == 0) {
+        close(gate[1]);
+        close(ack[0]);
+        sigset_t mask, pending;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGCONT);
+        sigaddset(&mask, SIGSTOP);
+        if (setpgid(0, 0) || signal(SIGCONT, on_continue) == SIG_ERR ||
+            sigprocmask(SIG_BLOCK, &mask, NULL) || raise(SIGSTOP)) _exit(153);
+        /* SIGCONT must resume the process even while its handler is blocked. */
+        if (continued || sigpending(&pending) || !sigismember(&pending, SIGCONT) ||
+            sigprocmask(SIG_UNBLOCK, &mask, NULL) || continued != 1) _exit(154);
+        if (signal(SIGCONT, SIG_IGN) == SIG_ERR || write(ack[1], "A", 1) != 1)
+            _exit(155);
+        if (read(gate[0], &byte, 1) != 1 || byte != 'G') _exit(156);
+        if (write(ack[1], "B", 1) != 1 || read(gate[0], &byte, 1) != 1)
+            _exit(157);
+        _exit(32);
+    }
+    close(gate[0]);
+    close(ack[1]);
+    if (waitpid(child, &status, WUNTRACED) != child ||
+        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP ||
+        WIFSIGNALED(status) || WIFEXITED(status) || children != initial + 1)
+        return 158;
+    if (kill(child, SIGSTOP) || waitpid(child, NULL, WUNTRACED | WNOHANG) ||
+        waitpid(child, NULL, WNOHANG) || killpg(child, SIGCONT)) return 159;
+    if (waitpid(-child, &status, WCONTINUED) != child ||
+        !WIFCONTINUED(status) || WIFSIGNALED(status) || WIFSTOPPED(status) ||
+        waitpid(child, NULL, WCONTINUED | WNOHANG) || children != initial + 2)
+        return 160;
+    if (read(ack[0], &byte, 1) != 1 || byte != 'A') return 161;
+    struct sigaction policy = { .sa_handler = notice, .sa_flags = SA_NOCLDSTOP };
+    if (sigaction(SIGCHLD, &policy, NULL) || killpg(child, SIGSTOP) ||
+        waitpid(child, NULL, WCONTINUED | WNOHANG) ||
+        waitpid(-child, &status, WUNTRACED | WNOHANG) != child ||
+        !WIFSTOPPED(status) || write(gate[1], "G", 1) != 1) return 162;
+    /* Pipe progress and timer ticks must not wake the stopped reader. */
+    struct pollfd check = { .fd = ack[0], .events = POLLIN };
+    if (poll(&check, 1, 40) != 0 || kill(child, SIGCONT) || kill(child, SIGCONT) ||
+        waitpid(child, NULL, WNOHANG) ||
+        waitpid(child, &status, WUNTRACED | WCONTINUED) != child ||
+        !WIFCONTINUED(status) || waitpid(child, NULL, WNOHANG | WCONTINUED) ||
+        children != initial + 2) return 163;
+    if (read(ack[0], &byte, 1) != 1 || byte != 'B' ||
+        write(gate[1], "X", 1) != 1 || waitpid(child, &status, 0) != child ||
+        !WIFEXITED(status) || WEXITSTATUS(status) != 32 || children != initial + 3)
+        return 164;
+    close(gate[1]);
+    close(ack[0]);
+
+    const pid_t victim = fork();
+    if (victim < 0) return 165;
+    if (!victim) { raise(SIGSTOP); _exit(33); }
+    if (waitpid(victim, &status, WUNTRACED) != victim || !WIFSTOPPED(status) ||
+        kill(victim, SIGKILL) || waitpid(victim, &status, 0) != victim ||
+        !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) return 166;
+    printf("fork-probe: SIGSTOP SIGCONT WUNTRACED WCONTINUED ok\n");
+    return 0;
+}
+
 int orb_app_main(void)
 {
     int fds[2];
@@ -215,6 +291,8 @@ int orb_app_main(void)
     if (cow) return cow;
     int jobs = jobs_probe();
     if (jobs) return jobs;
+    int stopped = stop_probe();
+    if (stopped) return stopped;
     printf("fork-probe: first=%d status=%d second=%d status=%d data=%s\n",
            (int)first, 7, (int)second, 9, buffer);
 

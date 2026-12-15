@@ -2,7 +2,7 @@
  * also cover blocked and CPU-bound targets in the same process family. */
 #include "job.h"
 #include "orbita.h"
-extern int64_t orb_process_control(unsigned, int32_t, uint32_t, uint32_t)
+extern int64_t orb_process_control(unsigned, int32_t, uint32_t, uint32_t, uint32_t)
     __attribute__((weak));
 #include "signal.h"
 
@@ -27,7 +27,7 @@ static int catchable(int signo) {
         case SIGHUP: case SIGINT: case SIGQUIT: case SIGILL: case SIGTRAP:
         case SIGABRT: case SIGBUS: case SIGFPE: case SIGUSR1: case SIGSEGV:
         case SIGUSR2: case SIGPIPE: case SIGALRM: case SIGTERM: case SIGCHLD:
-        case SIGWINCH:
+        case SIGCONT: case SIGWINCH:
             return 1;
         default:
             return 0;
@@ -35,7 +35,7 @@ static int catchable(int signo) {
 }
 
 static int default_ignored(int signo) {
-    return signo == SIGCHLD || signo == SIGWINCH;
+    return signo == SIGCHLD || signo == SIGWINCH || signo == SIGCONT;
 }
 
 static sigset_t bit_of(int signo) {
@@ -49,19 +49,20 @@ static void publish_policy(void) {
         if (handlers[n] == SIG_IGN) ignored |= bit_of(n);
         else if (handlers[n] != SIG_DFL) caught |= bit_of(n);
     }
-    orb_process_control(JOB_POLICY, (int32_t)blocked_mask, caught, ignored);
+    orb_process_control(JOB_POLICY, (int32_t)blocked_mask, caught, ignored,
+                        handler_flags[SIGCHLD] & SA_NOCLDSTOP);
 }
 
 static void collect_signals(void) {
     if (!orb_process_control) return;
-    const int64_t bits = orb_process_control(JOB_PENDING, 0, 0, 0);
+    const int64_t bits = orb_process_control(JOB_PENDING, 0, 0, 0, 0);
     if (bits > 0) pending_mask |= (sigset_t)bits;
 }
 
 void orb_signal_start(void) {
     if (!orb_process_control) return;
-    const int64_t blocked = orb_process_control(JOB_MASK, 0, 0, 0);
-    const int64_t ignored = orb_process_control(JOB_MASK, 1, 0, 0);
+    const int64_t blocked = orb_process_control(JOB_MASK, 0, 0, 0, 0);
+    const int64_t ignored = orb_process_control(JOB_MASK, 1, 0, 0, 0);
     if (blocked >= 0) blocked_mask = (sigset_t)blocked;
     if (ignored > 0) {
         for (int n = 1; n < NSIG; ++n)
@@ -82,14 +83,14 @@ static void deliver(int signo) {
     if (handler == SIG_IGN) return;
     if (handler == SIG_DFL || handler == NULL) {
         if (default_ignored(signo)) return;
-        if (orb_process_control) orb_process_control(JOB_SIGNAL_EXIT, signo, 0, 0);
+        if (orb_process_control) orb_process_control(JOB_SIGNAL_EXIT, signo, 0, 0, 0);
         abort();
     }
     const sigset_t saved = blocked_mask;
     if ((handler_flags[signo] & SA_NODEFER) == 0) {
         blocked_mask |= bit_of(signo);
     }
-    blocked_mask |= handler_masks[signo];
+    blocked_mask |= handler_masks[signo] & ~bit_of(SIGKILL) & ~bit_of(SIGSTOP);
     if ((handler_flags[signo] & SA_RESETHAND) != 0) {
         handlers[signo] = SIG_DFL;
         handler_masks[signo] = 0;
@@ -363,21 +364,22 @@ int raise(int signo) {
 }
 
 int kill(pid_t pid, int signo) {
-    if (signo && !catchable(signo) && signo != SIGKILL) {
+    if (signo && !catchable(signo) && signo != SIGKILL && signo != SIGSTOP) {
         errno = EINVAL;
         return -1;
     }
-    if (pid == getpid() && signo != SIGKILL)
+    if (pid == getpid() && signo != SIGKILL && signo != SIGSTOP)
         return signo ? queue_signal(signo) : 0;
     if (!orb_process_control) {
-        errno = signo == SIGKILL ? EINVAL : ESRCH;
+        errno = (signo == SIGKILL || signo == SIGSTOP) ? EINVAL : ESRCH;
         return -1;
     }
-    const int64_t result = orb_process_control(JOB_KILL, pid, (uint32_t)signo, 0);
-    if (result == -ORB_FS_UNSUPPORTED && pid == 0 && signo != SIGKILL)
+    const int64_t result = orb_process_control(JOB_KILL, pid, (uint32_t)signo, 0, 0);
+    if (result == -ORB_FS_UNSUPPORTED && pid == 0 && signo != SIGKILL && signo != SIGSTOP)
         return signo ? queue_signal(signo) : 0;
     if (result < 0) {
-        errno = result == -ORB_FS_PERMISSION_DENIED ? EPERM :
+        errno = result == -ORB_FS_BUSY ? EAGAIN :
+                result == -ORB_FS_PERMISSION_DENIED ? EPERM :
                 result == -ORB_FS_INVALID_ARGUMENT ? EINVAL : ESRCH;
         return -1;
     }

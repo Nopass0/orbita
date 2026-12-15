@@ -1,6 +1,17 @@
 //! Job control in a single native process family.
 use super::{Pid, ProcessTable, SlotState, Vec};
 
+/// Uncatchable process stop.
+pub const SIGSTOP: u32 = 19;
+/// Resume execution independently of the handler's disposition.
+pub const SIGCONT: u32 = 18;
+/// Return immediately if no event matches.
+pub const WNOHANG: u32 = 1;
+/// Report an unconsumed stop.
+pub const WUNTRACED: u32 = 2;
+/// Report an unconsumed continuation.
+pub const WCONTINUED: u32 = 8;
+
 /// Errors from process group and session changes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum GroupError {
@@ -24,6 +35,9 @@ pub struct Job {
     caught: u32,
     ignored: u32,
     pending: u32,
+    // One bounded notification per kind, independent of SIGCHLD delivery.
+    changes: u32,
+    suppress_stop_notice: bool,
 }
 
 /// Result of applying a signal to one selected process.
@@ -33,13 +47,16 @@ pub enum SignalAction {
     Ignore,
     /// Delivery awaits a user-space signal checkpoint.
     Pending,
+    /// The process can run again only after SIGCONT.
+    Stop,
     /// The kernel must terminate the process even if it never makes a syscall.
     Terminate,
 }
 
 const KILL: u32 = 1 << 8;
-const STOP: u32 = 1 << 18;
-const DEFAULT_IGNORE: u32 = (1 << 16) | (1 << 27);
+const STOP: u32 = 1 << (SIGSTOP - 1);
+const CONT: u32 = 1 << (SIGCONT - 1);
+const DEFAULT_IGNORE: u32 = (1 << 16) | CONT | (1 << 27);
 
 impl Job {
     pub(super) fn root(pid: Pid) -> Self {
@@ -51,6 +68,8 @@ impl Job {
             caught: 0,
             ignored: 0,
             pending: 0,
+            changes: 0,
+            suppress_stop_notice: false,
         }
     }
 
@@ -58,6 +77,7 @@ impl Job {
         Self {
             executed: false,
             pending: 0,
+            changes: 0,
             ..self
         }
     }
@@ -66,6 +86,7 @@ impl Job {
     pub fn exec(&mut self) {
         self.executed = true;
         self.caught = 0;
+        self.suppress_stop_notice = false;
     }
 
     /// Update SDK policy without allowing SIGKILL or SIGSTOP to be caught.
@@ -77,10 +98,19 @@ impl Job {
         self.pending &= !self.ignored;
     }
 
+    /// Set SA_NOCLDSTOP without suppressing waitpid events or exit signals.
+    pub fn suppress_stop_notice(&mut self, suppress: bool) {
+        self.suppress_stop_notice = suppress;
+    }
+
     /// Deliver or coalesce a validated standard signal.
     pub fn send(&mut self, signo: u32) -> SignalAction {
         if !(1..32).contains(&signo) {
             return SignalAction::Ignore;
+        }
+        if signo == SIGSTOP {
+            self.pending &= !CONT;
+            return SignalAction::Stop;
         }
         let bit = 1 << (signo - 1);
         if self.ignored & bit != 0 {
@@ -134,6 +164,83 @@ impl ProcessTable {
     /// Iterate records without exposing the backing vector.
     pub fn records(&self) -> impl Iterator<Item = &super::ProcessSlot> {
         self.slots.iter()
+    }
+
+    /// A closed launch family needs at least one peer to send a later
+    /// SIGCONT. Check all recipients before committing a group stop.
+    pub fn can_stop(&self, targets: &[Pid]) -> bool {
+        self.slots.iter().any(|slot| {
+            !targets.contains(&slot.pid)
+                && matches!(
+                    slot.state,
+                    SlotState::Ready | SlotState::Running | SlotState::Blocked
+                )
+        })
+    }
+
+    /// Apply a validated signal. A stopped slot retains its saved context.
+    /// A blocked syscall already points back to its retry instruction.
+    pub fn signal(&mut self, pid: Pid, signo: u32) -> SignalAction {
+        let Some(slot) = self.slot_mut(pid) else {
+            return SignalAction::Ignore;
+        };
+        if matches!(slot.state, SlotState::Exited(_)) {
+            return SignalAction::Ignore;
+        }
+        let action = slot.job.send(signo);
+        let change = match (signo, slot.state) {
+            (SIGSTOP, SlotState::Stopped) => return SignalAction::Ignore,
+            (SIGSTOP, _) => {
+                slot.state = SlotState::Stopped;
+                WUNTRACED
+            }
+            (SIGCONT, SlotState::Stopped) => {
+                slot.state = SlotState::Ready;
+                WCONTINUED
+            }
+            _ => {
+                if action == SignalAction::Pending {
+                    self.wake(pid);
+                }
+                return action;
+            }
+        };
+        slot.job.changes |= change;
+        if let Some(parent) = slot.parent {
+            if let Some(owner) = self.slot_mut(parent) {
+                if !owner.job.suppress_stop_notice {
+                    owner.job.send(17);
+                }
+            }
+            self.wake(parent);
+        }
+        action
+    }
+
+    /// Consume at most one selected transition without reaping a live slot.
+    /// If both kinds are pending, the most recent state identifies the newer one.
+    pub fn take_change(&mut self, parent: Pid, selector: i32, options: u32) -> Option<(Pid, u32)> {
+        let group = self.slot(parent)?.job.group;
+        for child in &mut self.slots {
+            let events = child.job.changes & options;
+            if events == 0
+                || child.parent != Some(parent)
+                || matches!(child.state, SlotState::Exited(_))
+                || !matches_selector(selector, group, child.pid, child.job.group)
+            {
+                continue;
+            }
+            let stop = events == WUNTRACED
+                || (events == (WUNTRACED | WCONTINUED) && child.state != SlotState::Stopped);
+            let (flag, status) = if stop {
+                (WUNTRACED, (SIGSTOP << 8) | 0x7f)
+            } else {
+                (WCONTINUED, 0xffff)
+            };
+            child.job.changes &= !flag;
+            return Some((child.pid, status));
+        }
+        None
     }
 
     /// Start a new session and process group unless already a group leader.
@@ -236,6 +343,110 @@ mod tests {
         table
             .spawn(parent, 4096, 8192, SavedUserContext::default())
             .unwrap()
+    }
+
+    #[test]
+    fn stop_prevents_timer_and_pipe_wakeup_and_preserves_retry_frame() {
+        let mut t = ProcessTable::new(3);
+        let parent = spawn(&mut t, None);
+        let child = spawn(&mut t, Some(parent));
+        t.mark_running(child);
+        let mut frame = SavedUserContext::default();
+        frame.restart_syscall(136, 0x1240, 0x9002);
+        t.save_frame(child, frame, [42; 512]);
+        assert_eq!(t.block(child), Some(parent));
+        t.mark_running(parent);
+        assert_eq!(t.signal(child, SIGSTOP), SignalAction::Stop);
+        assert_eq!(t.live_count(), 2);
+        assert!(!t.wake(child));
+        t.retry_blocked();
+        assert_eq!(t.next_ready(), None);
+        assert_eq!(t.signal(child, SIGCONT), SignalAction::Ignore);
+        assert_eq!(t.next_ready(), Some(child));
+        let slot = t.slot(child).unwrap();
+        assert_eq!(slot.context, frame);
+        assert_eq!(slot.fpu, [42; 512]);
+        assert_eq!(slot.state, SlotState::Ready);
+    }
+
+    #[test]
+    fn wait_changes_are_filtered_reported_once_and_never_reap() {
+        let mut t = ProcessTable::new(3);
+        let parent = spawn(&mut t, None);
+        let child = spawn(&mut t, Some(parent));
+        let other = spawn(&mut t, Some(parent));
+        t.setpgid(parent, child, child).unwrap();
+        t.signal(child, SIGSTOP);
+        t.signal(child, SIGSTOP);
+        assert_eq!(t.take_change(parent, -1, WNOHANG), None);
+        assert_eq!(t.take_change(parent, -1, WCONTINUED), None);
+        assert_eq!(t.take_change(parent, 0, WUNTRACED), None);
+        assert_eq!(t.take_change(other, -1, WUNTRACED), None);
+        assert_eq!(
+            t.take_change(parent, -(child.0 as i32), WUNTRACED),
+            Some((child, 0x137f))
+        );
+        assert_eq!(t.take_change(parent, -1, WUNTRACED), None);
+        assert_eq!(t.reap(child), None);
+        t.signal(child, SIGCONT);
+        t.signal(child, SIGCONT);
+        assert_eq!(
+            t.take_change(parent, child.0 as i32, WCONTINUED),
+            Some((child, 0xffff))
+        );
+        assert_eq!(t.take_change(parent, -1, WCONTINUED), None);
+        t.signal(child, SIGSTOP);
+        t.exit(child, 137);
+        assert_eq!(t.take_change(parent, -1, WUNTRACED), None);
+        assert_eq!(t.reap(child), Some(137));
+    }
+
+    #[test]
+    fn stop_and_continue_wake_parent_even_when_sigchld_is_suppressed() {
+        let mut t = ProcessTable::new(2);
+        let parent = spawn(&mut t, None);
+        let child = spawn(&mut t, Some(parent));
+        t.slot_mut(parent).unwrap().job.policy(0, 1 << 16, 0);
+        t.mark_running(parent);
+        t.block(parent);
+        t.mark_running(child);
+        assert!(t.can_stop(&[child]));
+        assert!(!t.can_stop(&[parent, child]));
+        t.signal(child, SIGSTOP);
+        assert_eq!(t.next_ready(), Some(parent));
+        assert_eq!(t.slot_mut(parent).unwrap().job.take_pending(), 1 << 16);
+        t.slot_mut(parent).unwrap().job.suppress_stop_notice(true);
+        t.mark_running(parent);
+        t.block(parent);
+        t.signal(child, SIGCONT);
+        assert_eq!(t.slot(parent).unwrap().state, SlotState::Ready);
+        assert_eq!(t.slot_mut(parent).unwrap().job.take_pending(), 0);
+        let both = WUNTRACED | WCONTINUED;
+        assert_eq!(t.take_change(parent, -1, both), Some((child, 0x137f)));
+        assert_eq!(t.take_change(parent, -1, both), Some((child, 0xffff)));
+    }
+
+    #[test]
+    fn continue_resumes_even_if_blocked_or_ignored_and_stop_discards_pending_cont() {
+        let mut t = ProcessTable::new(2);
+        let parent = spawn(&mut t, None);
+        let child = spawn(&mut t, Some(parent));
+        t.slot_mut(child)
+            .unwrap()
+            .job
+            .policy(STOP | CONT, STOP, STOP);
+        t.signal(child, SIGSTOP);
+        assert_eq!(t.signal(child, SIGCONT), SignalAction::Pending);
+        assert_eq!(t.slot(child).unwrap().state, SlotState::Ready);
+        assert!(!t.slot(child).unwrap().job.deliverable());
+        t.signal(child, SIGSTOP);
+        assert_eq!(t.slot_mut(child).unwrap().job.take_pending(), 0);
+        t.slot_mut(child).unwrap().job.policy(0, 0, CONT);
+        t.signal(child, SIGCONT);
+        assert_eq!(t.slot(child).unwrap().state, SlotState::Ready);
+        assert_eq!(t.slot_mut(child).unwrap().job.take_pending(), 0);
+        t.signal(child, SIGSTOP);
+        assert_eq!(t.signal(child, 9), SignalAction::Terminate);
     }
 
     #[test]

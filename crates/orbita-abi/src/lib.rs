@@ -539,9 +539,9 @@ pub mod nr {
     /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
     /// 8 reader closed. `a1` = id.
     pub const PIPE_STATUS: u64 = 139;
-    /// Reap a child: `a1` = PID (-1 any, 0 own group, <-1 group), `a2` = WNOHANG, `a3` =
-    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
-    /// status when no child matches.
+    /// Wait for PID/group selector `a1`. Options `a2` combine WNOHANG (1),
+    /// WUNTRACED (2) and WCONTINUED (8). Write a four-byte status to `a3`.
+    /// Only terminal statuses reap the child. Return PID, zero or a negative error.
     pub const PROCESS_WAIT: u64 = 140;
     /// Clone the caller's USER PML4 and app region into private persistent
     /// frames, verify byte equality, release the frames, and return 1 on
@@ -570,6 +570,7 @@ pub mod nr {
     /// Consume the caller's pending signal bits.
     pub const PROCESS_PENDING: u64 = 150;
     /// Synchronize blocked, caught and ignored bitsets (a1..a3).
+    /// Set a4 to 1 for SA_NOCLDSTOP.
     pub const PROCESS_POLICY: u64 = 151;
     /// Read blocked (a1=0) or ignored (a1=1) bits after exec.
     pub const PROCESS_MASK: u64 = 152;

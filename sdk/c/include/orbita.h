@@ -256,9 +256,9 @@ int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity);
 int64_t orb_pipe_write(uint32_t id, const void *data, size_t length);
 int64_t orb_pipe_close(uint32_t id, int write_end);
 int64_t orb_pipe_status(uint32_t id);
-/* Reap a fork or spawn child; WNOHANG=1. Output is a POSIX wait
+/* Wait options: WNOHANG=1, WUNTRACED=2, WCONTINUED=8. Output is a POSIX wait
  * status. Returns the pid, 0 with WNOHANG, or a negative status. */
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status);
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status);
 /* Stage-2 enabler: clone the caller's user PML4 and app region into private
  * persistent frames, verify byte equality and release the frames. Returns 1
  * on success, 0 when paging is unavailable or verification failed. */
