@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+extern int64_t orb_fd_flags(uint64_t, int, int) __attribute__((weak));
+
 struct open_entry {
     uint64_t token;
     int flags;
@@ -51,8 +53,11 @@ static int remember(uint64_t token, int flags, int fd_flags)
         }
     }
     if (slot == NULL) return -1;
+    if (orb_fd_flags && token < 0x40000000u &&
+        orb_fd_flags(token, 1, (flags & O_NONBLOCK) | (fd_flags ? O_CLOEXEC : 0)) < 0)
+        return -1;
     slot->token = token;
-    slot->flags = flags;
+    slot->flags = flags & ~O_CLOEXEC;
     slot->fd_flags = fd_flags;
     return 0;
 }
@@ -175,14 +180,33 @@ int fcntl(int descriptor, int command, ...)
         errno = EBADF;
         return -1;
     }
-    if (slot == NULL && socket_kind == 0 && !socket6) {
+    int lazy_mode = O_RDONLY;
+    if (orb_fd_flags && socket_kind == 0 && !socket6) {
+        const int64_t state = orb_fd_flags(descriptor, 0, 0);
+        if (state < 0) { errno = EBADF; return -1; }
+        if (command == F_GETFD) return (state & O_CLOEXEC) ? FD_CLOEXEC : 0;
+        if (command == F_SETFD) {
+            if (argument & ~FD_CLOEXEC) { errno = EINVAL; return -1; }
+            if (orb_fd_flags(descriptor, 1, (state & O_NONBLOCK) |
+                             (argument ? O_CLOEXEC : 0)) < 0) { errno = EBADF; return -1; }
+            return 0;
+        }
+        if (slot == NULL) lazy_mode = (int)state & ~O_CLOEXEC;
+        if ((descriptor & 0xf0000000u) == ORB_PIPE_FD_BASE) {
+            if (command == F_GETFL) return lazy_mode;
+            if (command == F_SETFL && !(argument & ~(O_NONBLOCK | O_ACCMODE)))
+                return orb_fd_flags(descriptor, 1, (state & O_CLOEXEC) | (argument & O_NONBLOCK)) < 0 ? -1 : 0;
+            errno = EINVAL;
+            return -1;
+        }
+    } else if (slot == NULL && socket_kind == 0 && !socket6) {
         struct orb_stat info;
         if (orb_fd_stat((uint64_t)descriptor, &info) != 0) {
             errno = EBADF;
             return -1;
         }
     }
-    const int lazy_flags = (socket_kind != 0 || socket6) ? O_RDWR : O_RDONLY;
+    const int lazy_flags = (socket_kind != 0 || socket6) ? O_RDWR : lazy_mode;
     switch (command) {
         case F_DUPFD:
         case F_DUPFD_CLOEXEC: {
@@ -190,7 +214,7 @@ int fcntl(int descriptor, int command, ...)
                 errno = EINVAL;
                 return -1;
             }
-            const int original_flags = slot == NULL ? O_RDONLY : slot->flags;
+            const int original_flags = slot == NULL ? lazy_flags : slot->flags;
             const int64_t duplicated = orb_fd_dup((uint64_t)descriptor,
                                                   (uint64_t)argument);
             if (duplicated <= 0) {

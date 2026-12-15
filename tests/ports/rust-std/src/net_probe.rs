@@ -209,10 +209,28 @@ pub(crate) fn verify() {
     assert_eq!(resolved, 0x0a00_0202);
     println!("upstream std: DNS name resolution passed");
     std::fs::create_dir_all("/etc").unwrap();
-    std::fs::write("/etc/resolv.conf", b"nameserver 10.0.2.2:5399\n").unwrap();
+    std::fs::write(
+        "/etc/resolv.conf",
+        b"nameserver 10.0.2.2:5399\nsearch lab.test\noptions ndots:1\n",
+    )
+    .unwrap();
     let config = std::fs::read_to_string("/etc/resolv.conf").unwrap();
     assert!(config.contains("10.0.2.2"));
     let via_std = unsafe { orb_socket_resolve(b"orbita.test".as_ptr(), 11) };
     assert_eq!(via_std, 0x0a00_0202);
     println!("upstream std: resolv.conf nameserver and lookup_host passed");
+    let looked: Vec<SocketAddr> = ("orbita.test", 80).to_socket_addrs().unwrap().collect();
+    assert!(looked.iter().any(|a| a.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2))));
+    assert!(looked.iter().any(|a| a.ip() == IpAddr::V6("2001:db8::2".parse::<Ipv6Addr>().unwrap())));
+    let searched: Vec<SocketAddr> = ("orbita", 80).to_socket_addrs().unwrap().collect();
+    assert!(searched.iter().any(|a| a.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 2, 7))));
+    assert!(searched.iter().any(|a| a.ip() == IpAddr::V6("2001:db8::7".parse::<Ipv6Addr>().unwrap())));
+    let absolute: Vec<SocketAddr> = ("absolute", 80).to_socket_addrs().unwrap().collect();
+    assert!(absolute.iter().any(|a| a.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 2, 8))));
+    let ordered: Vec<SocketAddr> = ("order.test", 80).to_socket_addrs().unwrap().collect();
+    assert!(ordered.iter().any(|a| a.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 2, 20))));
+    let tcp: Vec<SocketAddr> = ("tcp.test", 80).to_socket_addrs().unwrap().collect();
+    assert!(tcp.iter().any(|a| a.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 2, 40))));
+    assert!(tcp.iter().any(|a| a.ip() == IpAddr::V6("2001:db8::40".parse::<Ipv6Addr>().unwrap())));
+    println!("upstream std: lookup_host AAAA, search/ndots and TCP fallback passed");
 }

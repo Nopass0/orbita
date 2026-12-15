@@ -411,14 +411,19 @@ pub(crate) fn build_user_address_space(
         // PDPT: clone the first 512 GiB except the first 1 GiB.
         clone(user_pdpt, k_pdpt_frame);
         (*(user_pdpt as *mut [u64; ENTRIES]))[0] = user_pd | PRESENT | WRITABLE | USER;
-        // The entire reservation is aligned and contiguous. Keep the kernel's
-        // huge-page granularity and change only the four application leaves.
+        // Private bootstrap PTs let fork protect individual APP pages.
         clone(user_pd, k_pd_frame);
-        let pd = &mut *(user_pd as *mut [u64; ENTRIES]);
         for i in 0..APP_LEAVES {
-            pd[APP_PD_INDEX + i] = (APP_BASE + i as u64 * PAGE_SIZE_2M)
-                | PRESENT | WRITABLE | USER | orbita_mm::paging::HUGE;
+            let pt = memory.alloc_frame()?;
+            memory.frame_mut(user_pd)?[APP_PD_INDEX + i] = pt | PRESENT | WRITABLE | USER;
+            let base = APP_BASE + i as u64 * PAGE_SIZE_2M;
+            for (j, entry) in memory.frame_mut(pt)?.iter_mut().enumerate() {
+                *entry = (base + j as u64 * orbita_mm::PAGE_SIZE as u64)
+                    | PRESENT | WRITABLE | USER;
+            }
         }
+        // SAFETY: kernel CR3 is active and the BSP is still in boot setup.
+        orbita_arch_x86_64::cpu::install_page_handler(crate::scheduler::page_fault);
     }
 
     KERNEL_PML4.store(kernel_pml4, core::sync::atomic::Ordering::Relaxed);

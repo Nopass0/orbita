@@ -76,6 +76,8 @@ pub enum AbiStatus {
     ConnectionReset = 11,
     /// Permission bits or identity forbid the operation.
     PermissionDenied = 12,
+    /// A blocking operation was interrupted by a deliverable signal.
+    Interrupted = 13,
 }
 
 /// The Orbita application ABI table.
@@ -539,33 +541,105 @@ pub mod nr {
     /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
     /// 8 reader closed. `a1` = id.
     pub const PIPE_STATUS: u64 = 139;
-    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
-    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
-    /// status when no child matches.
+    /// Wait for PID/group selector `a1`. Options `a2` combine WNOHANG (1),
+    /// WUNTRACED (2) and WCONTINUED (8). Write a four-byte status to `a3`.
+    /// Only terminal statuses reap the child. Return PID, zero or a negative error.
     pub const PROCESS_WAIT: u64 = 140;
     /// Clone the caller's USER PML4 and app region into private persistent
     /// frames, verify byte equality, release the frames, and return 1 on
     /// success or 0 on failure. Stage-2 address-space enabler probe.
     pub const PROCESS_CLONE_SELFTEST: u64 = 141;
-    /// Fork the calling process: clone its live USER PML4 and app pages into
-    /// persistent frames. Returns the child pid in the parent and 0 in the
-    /// child (which resumes at the same instruction in its own address
-    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    /// Fork the caller with private page tables and copy-on-write APP pages.
+    /// Returns the new PID to the parent and zero to the child. No arguments.
     pub const PROCESS_FORK: u64 = 142;
     /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
     /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
     /// pid, parent, open pipes and identity; resets the user context to the
     /// new ELF entry. Returns only on failure (negative status). Stage-2.
     pub const PROCESS_EXEC: u64 = 143;
+    /// Parent PID of the current process, zero for the native root.
+    pub const PROCESS_PPID: u64 = 144;
+    /// Group of PID a1 (zero selects self).
+    pub const PROCESS_PGID: u64 = 145;
+    /// Session of PID a1 (zero selects self).
+    pub const PROCESS_SID: u64 = 146;
+    /// Move PID a1 to group a2. Zero group creates a group led by a1.
+    pub const PROCESS_SETPGID: u64 = 147;
+    /// Create a new session and group.
+    pub const PROCESS_SETSID: u64 = 148;
+    /// Send signal a2 to signed PID/group selector a1, zero probes permission.
+    pub const PROCESS_KILL: u64 = 149;
+    /// Consume the caller's pending signal bits.
+    pub const PROCESS_PENDING: u64 = 150;
+    /// Synchronize blocked, caught and ignored bitsets (a1..a3).
+    /// Set a4 to 1 for SA_NOCLDSTOP.
+    pub const PROCESS_POLICY: u64 = 151;
+    /// Read blocked (a1=0) or ignored (a1=1) bits after exec.
+    pub const PROCESS_MASK: u64 = 152;
+    /// Terminate self with signal a1 and report a POSIX signal wait status.
+    pub const PROCESS_SIGNAL_EXIT: u64 = 153;
+    /// Query (a2=0) or update (a2=1, a3=flags) file/pipe a1. Bit 19 is CLOEXEC.
+    pub const FS_FD_FLAGS: u64 = 154;
+    /// Publish a versioned desktop view (packet pointer and byte length).
+    pub const VIEW_SHOW: u64 = 155;
+    /// Poll a registered action index, zero for pending and MAX for closed.
+    pub const VIEW_EVENT: u64 = 156;
+    /// Update one label (id pointer, length, text pointer, length).
+    pub const VIEW_TEXT: u64 = 157;
+    /// Reverse-resolve an IPv6 address: `a1`/`a2` point to 16 bytes (a2 = 16),
+    /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
+    /// a negative status.
+    pub const SOCKET_RESOLVE_PTR6: u64 = 158;
+    /// Read the process bounding-capability mask into 8 bytes at `a1`
+    /// (`a2` must be at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_BOUNDING: u64 = 159;
+    /// Drop capability number `a1` (0..63) from the bounding set irreversibly;
+    /// `a2`/`a3`/`a4` must be zero. Requires uid 0 or effective CAP_SETPCAP.
+    pub const CAP_DROP_BOUNDING: u64 = 160;
+    /// Read the process ambient-capability mask into 8 bytes at `a1`
+    /// (`a2` at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_AMBIENT: u64 = 161;
+    /// Add capability `a1` to the ambient set; it must be in permitted,
+    /// inheritable and bounding sets. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_RAISE: u64 = 162;
+    /// Remove capability `a1` from the ambient set. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_LOWER: u64 = 163;
+    /// Clear the whole ambient set. All request arguments must be zero.
+    pub const CAP_AMBIENT_CLEAR: u64 = 164;
+    /// Register the current ring-3 process's asynchronous signal trampoline
+    /// address (`a1`) and dedicated user signal stack top (`a2`, 16-byte
+    /// aligned); `a3`/`a4` must be zero. Both addresses must lie in the APP
+    /// region. Returns 0 or a negative status.
+    pub const PROCESS_SIGNAL_ENTRY: u64 = 165;
+    /// Restore the user context saved when an asynchronous signal trampoline
+    /// was entered. All request arguments must be zero. Does not return to
+    /// the trampoline on success.
+    pub const PROCESS_SIGNAL_RETURN: u64 = 166;
+    /// Arm or disarm the per-process alarm: `a1` = absolute monotonic
+    /// millisecond deadline (0 disarms). `a2`/`a3`/`a4` must be zero.
+    /// Returns the previous deadline or a negative status.
+    pub const PROCESS_ALARM: u64 = 167;
+    /// Store owner/group ids for a symbolic link without following it:
+    /// `a1`/`a2` = path ptr/len, `a3` = uid, `a4` = gid. `u32::MAX` leaves
+    /// that field unchanged. Unlike [`FS_CHOWN`], the final symlink itself is
+    /// updated instead of its target. Returns zero or a negated status.
+    pub const FS_LCHOWN: u64 = 168;
+    /// Path metadata without following the final symbolic link:
+    /// `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`] ptr,
+    /// `a4` = [`crate::FILE_STAT_SIZE`]. For a symlink itself, `kind` is 2 and
+    /// `size` is the length of its target. Returns zero or a negated status.
+    pub const FS_LSTAT: u64 = 169;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FileStat {
-    /// Size of a regular file in bytes; zero for a directory.
+    /// Size of a regular file in bytes, or length of a symlink target;
+    /// zero for a directory.
     pub size: u64,
-    /// One for a directory, zero for a regular file.
+    /// 0 = regular file, 1 = directory, 2 = symlink (only from
+    /// [`nr::FS_LSTAT`]).
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,

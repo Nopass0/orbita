@@ -32,6 +32,18 @@ int main() {
     if (std::tolower('Q') != 'q' || std::toupper('q') != 'Q') return 3;
     if (std::strtol("2a", nullptr, 16) != 42 || std::atoll("-7") != -7) return 4;
     if (std::abs(-5) != 5 || std::labs(-6L) != 6L) return 4;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wabsolute-value"
+#endif
+    if (std::abs(123u) != 123u || std::abs(4294967295u) != 4294967295u) return 4;
+    if (std::abs(123UL) != 123UL || std::abs(~0UL) != ~0UL) return 4;
+    if (std::abs(123ULL) != 123ULL
+        || std::abs(0xFFFFFFFFFFFFFFFFULL) != 0xFFFFFFFFFFFFFFFFULL) return 4;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    if (std::abs(-5LL) != 5LL || std::labs(-6L) != 6L) return 4;
     if (std::wcslen(L"wide") != 4 || !std::iswalpha(L'A')) return 5;
     if (std::towupper(L'z') != L'Z') return 5;
     if (CHAR_BIT != 8 || FLT_RADIX != 2) return 6;
