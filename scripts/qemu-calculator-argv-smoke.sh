@@ -86,6 +86,13 @@ with (out / "qemu.log").open("wb") as errors:
             ("run calculator --file", "calculator: unsupported input", 2),
             ("run calculator", "calculator: 0.3", 0),
         ] if mode == "explicit-file" else [
+            ('cd "/home/user/sales desk"', None, None),
+            ('run calculator --file "total price.txt"', "calculator: 42", 0),
+            ("run calculator --file missing.txt", "calculator: cannot read the input file", 2),
+            ("cd /home/user", None, None),
+            ('run calculator --file "total price.txt"', "calculator: 16", 0),
+            ("run calculator", "calculator: 0.3", 0),
+        ] if mode == "relative-file" else [
             ("run calculator", "calculator: 1", 0) if mode == "at-limit" else
             ("run calculator", "calculator: expression must fit in 128 bytes", 2),
             ("run calculator 2+3", "calculator: 5", 0),
@@ -93,6 +100,10 @@ with (out / "qemu.log").open("wb") as errors:
         for invocation, expected, status in cases:
             start = len(lines())
             command(invocation)
+            if expected is None:
+                # The following package result proves the working directory:
+                # both folders contain the same literal name with different bytes.
+                continue
             answer = f"[app] {expected}"
             ended = f"Orbita OS: app calculator exited with code {status}"
             deadline = time.monotonic() + 18
@@ -121,5 +132,6 @@ run absent
 run at-limit
 run too-long
 run explicit-file
+run relative-file
 sha256sum -c "$out/sources.sha"
 echo ORB_CALCULATOR_ARGV_PASS

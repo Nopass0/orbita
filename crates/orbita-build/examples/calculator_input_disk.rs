@@ -10,6 +10,9 @@ use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
 const PATH: &str = "/home/calculator.txt";
 const EXPLICIT_PATH: &str = "/home/user/total price.txt";
 const EXPLICIT_BYTES: &[u8] = b"\xef\xbb\xbf7*6\r\n";
+const RELATIVE_NESTED: &str = "/home/user/sales desk/total price.txt";
+const RELATIVE_PARENT: &str = "/home/user/total price.txt";
+const PARENT_BYTES: &[u8] = b"4*4\n";
 const SECTORS: u32 = 32768;
 const BOM: &[u8; 3] = b"\xef\xbb\xbf";
 
@@ -29,7 +32,7 @@ impl SectorDevice for Image {
 
 fn fixture(profile: &str) -> Vec<u8> {
     match profile {
-        "plain" | "explicit-file" => b"0,1+0.2\n".to_vec(),
+        "plain" | "explicit-file" | "relative-file" => b"0,1+0.2\n".to_vec(),
         "bom-crlf" => b"\xef\xbb\xbf0,1+0.2\r\n".to_vec(),
         "at-limit" | "too-long" => {
             let mut bytes = BOM.to_vec();
@@ -63,6 +66,10 @@ fn main() {
             if profile == "explicit-file" {
                 assert!(fs.write_file(&mut disk, EXPLICIT_PATH, EXPLICIT_BYTES));
             }
+            if profile == "relative-file" {
+                assert!(fs.write_file(&mut disk, RELATIVE_NESTED, EXPLICIT_BYTES));
+                assert!(fs.write_file(&mut disk, RELATIVE_PARENT, PARENT_BYTES));
+            }
             disk.0.sync_all().unwrap();
         }
         "verify" => {
@@ -73,6 +80,11 @@ fn main() {
                 if profile == "explicit-file" {
                     assert_eq!(fs.read_file_checked(&mut disk, EXPLICIT_PATH, EXPLICIT_BYTES.len()).unwrap(), EXPLICIT_BYTES);
                     assert!(fs.read_file(&mut disk, "/home/user/missing.txt").is_none());
+                }
+                if profile == "relative-file" {
+                    assert_eq!(fs.read_file_checked(&mut disk, RELATIVE_NESTED, EXPLICIT_BYTES.len()).unwrap(), EXPLICIT_BYTES);
+                    assert_eq!(fs.read_file_checked(&mut disk, RELATIVE_PARENT, PARENT_BYTES.len()).unwrap(), PARENT_BYTES);
+                    assert!(fs.read_file(&mut disk, "/home/user/sales desk/missing.txt").is_none());
                 }
             } else {
                 assert!(fs.read_file(&mut disk, PATH).is_none());
