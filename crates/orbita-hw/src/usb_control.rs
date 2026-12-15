@@ -91,6 +91,79 @@ impl SetupPacket {
     }
 }
 
+const DEVICE_PREFIX_LEN: usize = 8;
+const DEVICE_DESCRIPTOR_LEN: usize = 18;
+
+/// First reply in a two-stage device-descriptor read. It owns only the bytes,
+/// not a device handle. The transport must correlate replies to one attachment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceRead([u8; DEVICE_PREFIX_LEN]);
+
+/// Why a device descriptor sequence was rejected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceReadError {
+    /// The reply was not the exact requested byte count.
+    ReplyLength,
+    /// The initial header did not describe an 18-byte device descriptor.
+    Header,
+    /// The complete reply did not repeat the original prefix.
+    PrefixMismatch,
+    /// No configuration descriptor is advertised.
+    NoConfigurations,
+}
+
+/// Only the validated count needed to select an in-range descriptor ordinal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceConfigurations(NonZeroU8);
+
+impl DeviceRead {
+    /// Accepts exactly the eight bytes returned for `read_device_prefix`.
+    pub fn from_prefix_reply(reply: &[u8]) -> Result<Self, DeviceReadError> {
+        let prefix: [u8; DEVICE_PREFIX_LEN] =
+            reply.try_into().map_err(|_| DeviceReadError::ReplyLength)?;
+        if prefix[0] != DEVICE_DESCRIPTOR_LEN as u8 || prefix[1] != 1 {
+            return Err(DeviceReadError::Header);
+        }
+        Ok(Self(prefix))
+    }
+
+    /// Returns the raw EP0 packet-size field without assuming a bus speed.
+    pub const fn raw_ep0_packet_size(self) -> u8 { self.0[7] }
+
+    /// Returns the standard second request for the full device descriptor.
+    pub const fn request(self) -> SetupPacket { SetupPacket::read_device() }
+
+    /// Requires the complete 18 bytes and the unchanged eight-byte prefix.
+    /// Returns only the nonzero number of configurations; no device settings change.
+    pub fn finish(self, reply: &[u8]) -> Result<DeviceConfigurations, DeviceReadError> {
+        if reply.len() != DEVICE_DESCRIPTOR_LEN {
+            return Err(DeviceReadError::ReplyLength);
+        }
+        if !reply.starts_with(&self.0) {
+            return Err(DeviceReadError::PrefixMismatch);
+        }
+        NonZeroU8::new(reply[17]).map(DeviceConfigurations)
+            .ok_or(DeviceReadError::NoConfigurations)
+    }
+}
+
+impl DeviceConfigurations {
+    /// Returns a header request only if the zero-based ordinal is advertised.
+    ///
+    /// ```
+    /// use orbita_hw::usb_control::DeviceRead;
+    /// let bytes = [18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    /// let device = DeviceRead::from_prefix_reply(&bytes[..8]).unwrap()
+    ///     .finish(&bytes).unwrap();
+    /// assert!(device.header_request(0).is_some());
+    /// assert!(device.header_request(1).is_none());
+    /// ```
+    pub const fn header_request(self, index: u8) -> Option<SetupPacket> {
+        if index < self.0.get() { Some(SetupPacket::read_configuration_header(index)) }
+        else { None }
+    }
+}
+
 /// A two-stage configuration read tied to one descriptor ordinal and prefix.
 ///
 /// This value retains no device handle or response buffer. The caller still
@@ -154,6 +227,41 @@ impl ConfigurationRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEVICE: [u8; DEVICE_DESCRIPTOR_LEN] =
+        [18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2];
+
+    #[test]
+    fn device_sequence_bounds_configuration_ordinals_before_the_first_header_request() {
+        let prefix = DeviceRead::from_prefix_reply(&DEVICE[..8]).unwrap();
+        assert_eq!(prefix.raw_ep0_packet_size(), 64);
+        assert_eq!(prefix.request().data_stage(), DataStage::In(18));
+        let all = prefix.finish(&DEVICE).unwrap();
+        for index in [0, 1] {
+            assert_eq!(all.header_request(index).unwrap().to_bytes(), [0x80, 6, index, 2, 0, 0, 9, 0]);
+        }
+        assert_eq!(all.header_request(2), None);
+        assert_eq!(all.header_request(u8::MAX), None);
+    }
+
+    #[test]
+    fn rejects_changed_device_prefix_and_nonexact_replies_without_producing_configuration_requests() {
+        use DeviceReadError::{Header, NoConfigurations, PrefixMismatch, ReplyLength};
+        assert_eq!(DeviceRead::from_prefix_reply(&DEVICE[..7]), Err(ReplyLength));
+        assert_eq!(DeviceRead::from_prefix_reply(&DEVICE[..9]), Err(ReplyLength));
+        let prefix = DeviceRead::from_prefix_reply(&DEVICE[..8]).unwrap();
+        let mut other = DEVICE;
+        other[1] = 2;
+        assert_eq!(DeviceRead::from_prefix_reply(&other[..8]), Err(Header));
+        other[1] = 1;
+        other[7] = 8;
+        assert_eq!(prefix.finish(&other), Err(PrefixMismatch));
+        assert_eq!(prefix.finish(&DEVICE[..17]), Err(ReplyLength));
+        assert_eq!(prefix.finish(&[0; 19]), Err(ReplyLength));
+        other = DEVICE;
+        other[17] = 0;
+        assert_eq!(prefix.finish(&other), Err(NoConfigurations));
+    }
 
     #[test]
     fn encodes_wire_requests_without_confusing_ordinals_and_values() {
