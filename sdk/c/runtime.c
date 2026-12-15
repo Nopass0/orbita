@@ -1039,6 +1039,18 @@ int64_t orb_process_exec(const void *path, size_t path_len,
                              (uintptr_t)packet, packet_len);
 }
 
+int64_t orb_process_signal_entry(uintptr_t entry, uintptr_t stack_top) {
+    return (int64_t)orb_call(165, (uint64_t)entry, (uint64_t)stack_top, 0, 0);
+}
+
+int64_t orb_process_signal_return(void) {
+    return (int64_t)orb_call(166, 0, 0, 0, 0);
+}
+
+int64_t orb_process_alarm(uint64_t deadline_ms) {
+    return (int64_t)orb_call(167, deadline_ms, 0, 0, 0);
+}
+
 int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, (uint32_t)options,

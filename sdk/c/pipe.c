@@ -10,6 +10,12 @@
 
 extern void orb_signal_broken_pipe(void) __attribute__((weak));
 extern void orb_signal_poll(void) __attribute__((weak));
+extern void orb_signal_reset_interrupt(void) __attribute__((weak));
+extern int orb_signal_take_interrupt(void) __attribute__((weak));
+
+static int pipe_take_signal(void) {
+    return orb_signal_take_interrupt ? orb_signal_take_interrupt() : 0;
+}
 
 extern int64_t orb_fd_flags(uint64_t, int, int) __attribute__((weak));
 
@@ -103,16 +109,27 @@ ssize_t orb_pipe_read_fd(int fd, void *buffer, size_t count) {
     }
     if (count == 0) return 0;
     const uint32_t id = pipe_id(fd);
+    if (orb_signal_reset_interrupt) orb_signal_reset_interrupt();
     for (;;) {
         const int64_t result = orb_pipe_read(id, buffer, count);
-        if (orb_signal_poll) orb_signal_poll();
         if (result >= 0) return (ssize_t)result;
+        if (orb_signal_poll) orb_signal_poll();
+        if (result == -ORB_FS_INTERRUPTED) {
+            if (pipe_take_signal() == 2) continue;
+            errno = EINTR;
+            return -1;
+        }
         if (result == -ORB_FS_BUSY) {
             if (pipe_is_nonblocking(fd)) {
                 errno = EAGAIN;
                 return -1;
             }
+            const int state = pipe_take_signal();
+            if (state == 1) { errno = EINTR; return -1; }
+            if (state == 2) continue;
             pipe_wait_tick();
+            if (orb_signal_poll) orb_signal_poll();
+            if (pipe_take_signal() == 1) { errno = EINTR; return -1; }
             continue;
         }
         errno = pipe_status_errno(result);
@@ -133,16 +150,36 @@ ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count) {
     const uint32_t id = pipe_id(fd);
     const unsigned char *bytes = buffer;
     size_t done = 0;
+    if (orb_signal_reset_interrupt) orb_signal_reset_interrupt();
     while (done < count) {
         const int64_t result = orb_pipe_write(id, bytes + done, count - done);
-        if (orb_signal_poll) orb_signal_poll();
         if (result > 0) {
             done += (size_t)result;
             continue;
         }
+        if (orb_signal_poll) orb_signal_poll();
+        if (result == -ORB_FS_INTERRUPTED) {
+            if (pipe_take_signal() == 2) continue;
+            if (done != 0) return (ssize_t)done;
+            errno = EINTR;
+            return -1;
+        }
         if (result == -ORB_FS_BUSY) {
             if (pipe_is_nonblocking(fd)) break;
+            const int state = pipe_take_signal();
+            if (state == 1) {
+                if (done != 0) return (ssize_t)done;
+                errno = EINTR;
+                return -1;
+            }
+            if (state == 2) continue;
             pipe_wait_tick();
+            if (orb_signal_poll) orb_signal_poll();
+            if (pipe_take_signal() == 1) {
+                if (done != 0) return (ssize_t)done;
+                errno = EINTR;
+                return -1;
+            }
             continue;
         }
         if (result == -ORB_FS_NOT_FOUND) {

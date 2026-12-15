@@ -9,8 +9,11 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#include <threads.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern uint64_t orb_std_millis(void);
 
 /* Force separate data pages for user and kernel writes. */
 static volatile unsigned char pages[3][4096] __attribute__((aligned(4096)));
@@ -229,6 +232,107 @@ static int stop_probe(void)
     return 0;
 }
 
+static volatile sig_atomic_t async_signals;
+static void on_async_signal(int signo)
+{
+    (void)signo;
+    ++async_signals;
+}
+
+static int async_signal_probe(void)
+{
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = on_async_signal;
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 250;
+    int fds[2];
+    if (pipe(fds) != 0) return 250;
+    async_signals = 0;
+    if (alarm(1) != 0) return 251;
+    char byte = 0;
+    errno = 0;
+    if (read(fds[0], &byte, 1) != -1 || errno != EINTR || async_signals != 1)
+        return 252;
+    (void)alarm(0);
+
+    /* SA_RESTART restarts the pipe read after SIGALRM until the child writes. */
+    action.sa_flags = SA_RESTART;
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 253;
+    async_signals = 0;
+    const pid_t writer = fork();
+    if (writer < 0) return 253;
+    if (!writer) {
+        sleep(2);
+        if (write(fds[1], "R", 1) != 1) _exit(41);
+        _exit(42);
+    }
+    if (alarm(1) != 0) return 254;
+    errno = 0;
+    const ssize_t restarted = read(fds[0], &byte, 1);
+    int status = 0;
+    if (restarted != 1 || byte != 'R' || async_signals != 1) return 255;
+    if (waitpid(writer, &status, 0) != writer || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 42) return 255;
+    (void)alarm(0);
+
+    /* waitpid is interrupted with EINTR when the handler lacks SA_RESTART. */
+    action.sa_flags = 0;
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 256;
+    async_signals = 0;
+    const pid_t slow = fork();
+    if (slow < 0) return 256;
+    if (!slow) {
+        sleep(2);
+        _exit(43);
+    }
+    if (alarm(1) != 0) return 257;
+    errno = 0;
+    if (waitpid(slow, &status, 0) != -1 || errno != EINTR || async_signals != 1)
+        return 258;
+    if (waitpid(slow, &status, 0) != slow || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 43) return 258;
+    (void)alarm(0);
+
+    /* Another process's kill interrupts a blocked read with EINTR. */
+    action.sa_handler = on_async_signal;
+    action.sa_flags = 0;
+    if (sigaction(SIGUSR1, &action, NULL) != 0) return 259;
+    async_signals = 0;
+    const pid_t root = getpid();
+    const pid_t killer = fork();
+    if (killer < 0) return 259;
+    if (!killer) {
+        struct timespec pause = {0, 100000000};
+        thrd_sleep(&pause, NULL);
+        if (kill(root, SIGUSR1) != 0) _exit(44);
+        _exit(45);
+    }
+    errno = 0;
+    if (read(fds[0], &byte, 1) != -1 || errno != EINTR || async_signals != 1)
+        return 260;
+    if (waitpid(killer, &status, 0) != killer || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 45) return 260;
+
+    /* The alarm handler runs asynchronously in a CPU-bound ring-3 loop. */
+    action.sa_handler = on_async_signal;
+    action.sa_flags = 0;
+    if (sigaction(SIGALRM, &action, NULL) != 0) return 261;
+    async_signals = 0;
+    const uint64_t started = orb_std_millis();
+    if (alarm(1) != 0) return 261;
+    unsigned long long spins = 0;
+    while (async_signals == 0) {
+        __asm__ volatile ("pause");
+        if ((++spins & 0x3ffffffULL) == 0 &&
+            orb_std_millis() - started > 4000) return 262;
+    }
+    (void)alarm(0);
+    close(fds[0]);
+    close(fds[1]);
+    printf("fork-probe: async SIGALRM EINTR/SA_RESTART waitpid kill cpu-loop ok\n");
+    return 0;
+}
+
 int orb_app_main(void)
 {
     int fds[2];
@@ -293,6 +397,8 @@ int orb_app_main(void)
     if (jobs) return jobs;
     int stopped = stop_probe();
     if (stopped) return stopped;
+    int async_status = async_signal_probe();
+    if (async_status) return async_status;
     printf("fork-probe: first=%d status=%d second=%d status=%d data=%s\n",
            (int)first, 7, (int)second, 9, buffer);
 

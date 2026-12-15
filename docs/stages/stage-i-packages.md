@@ -2358,3 +2358,47 @@ amespace std`n  поверх существующих C-заголовков SDK
 - 🔄 Остаётся: асинхронные сигналы/прерывание I/O, `AT_SYMLINK_NOFOLLOW`
   для chown, остальные пункты цели (Rust std CSPRNG/нативная сборка,
   C++ STL исключения/RTTI/wstring, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — асинхронная доставка сигналов по таймеру/IRQ и прерывание блокирующего I/O
+
+- ABI 165–167: `PROCESS_SIGNAL_ENTRY` (asm-трамплин + отдельный стек
+  сигналов в APP-регионе), `PROCESS_SIGNAL_RETURN` (восстановление
+  прерванного `ResumeFrame` с FPU), `PROCESS_ALARM` (абсолютный срок
+  alarm в мс). Добавлен `AbiStatus::Interrupted` (13) и
+  `ORB_FS_INTERRUPTED = 13` в SDK.
+- `orbita-kernel/src/scheduler.rs`: `ProcessState` хранит
+  `signal_entry`/`signal_stack_top`/`async_frame`/`alarm_deadline_ms`;
+  `timer_tick` сканирует alarm всех процессов, будит/завершает
+  адресатов SIGALRM, а при доставляемом сигнале у текущего ring-3
+  процесса сохраняет кадр и переводит управление на трамплин
+  (`request_switch` → `iretq`). Периодический тик ставится на
+  `begin_root`; `fork` наследует trampoline/stack, но не alarm; `exec`
+  сбрасывает поля. Старый early-exit `set_tick(None)` из `terminate`
+  убран.
+- `abi.rs`: `PIPE_READ`/`PIPE_WRITE` при `Busy` и `PROCESS_WAIT` при
+  живом ребёнке возвращают `Interrupted`, если у процесса есть
+  доставляемый сигнал; `signal_pending_deliverable` и новые обработчики
+  165–167 подключены к `scheduler`.
+- SDK: `signal.c` — статический стек сигналов, asm-трамплин
+  `orb_signal_async_trampoline` → `orb_signal_async_dispatch` (poll +
+  `PROCESS_SIGNAL_RETURN`), учёт `interrupt_state` (EINTR/SA_RESTART),
+  `alarm()` дублирует срок в ядро, локальный fallback остаётся для
+  ring0/старых ядер; `pipe.c` и `wait.c` обрабатывают
+  `-ORB_FS_INTERRUPTED`/`Busy` с `poll` и `EINTR`/`SA_RESTART`.
+- Host-тесты: `tests/ports/signal-host.c` проверяет interrupt-state для
+  обработчиков с/без `SA_RESTART`; `pipe-host.c` — EINTR и перезапуск
+  чтения/записи; `wait-host.c` — EINTR и перезапуск `waitpid`;
+  `check-c-adapters.py` 21/21 и `check-c-sdk-setjmp.sh` (Docker gcc:13) — 0.
+- Гостевой `fork-probe.c` (mixed QEMU TCG): SIGALRM прерывает пустое
+  чтение канала с `EINTR`; с `SA_RESTART` чтение переживает SIGALRM и
+  читает байт от ребёнка; `waitpid` прерывается с `EINTR`; `kill` из
+  другого процесса прерывает блокирующее чтение; обработчик SIGALRM
+  срабатывает в чистом CPU-цикле ring 3. Маркер:
+  `fork-probe: async SIGALRM EINTR/SA_RESTART waitpid kill cpu-loop ok`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`; прежние `c-hello
+  exit=23`, `cpp-hello exit=27`, `exec-probe exit=0`.
+- 🔄 Ограничения: один асинхронный кадр на процесс (вложенная доставка
+  откладывается), `EINTR`/перезапуск только для блокирующих каналов и
+  `waitpid` (сокеты/`poll/select` кооперативны), нет per-thread
+  сигнальных очередей и отправителя в `siginfo_t`; вложенный `spawn`
+  приостанавливает таймерную доставку.

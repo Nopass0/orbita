@@ -326,6 +326,11 @@ extern "sysv64" fn abi_time_ms() -> u64 {
     (crate::gui::now_s() * 1000.0) as u64
 }
 
+/// Monotonic millisecond clock shared with timer/alarm accounting.
+pub(crate) fn monotonic_ms() -> u64 {
+    abi_time_ms()
+}
+
 extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
     let text = OS_INFO.lock().clone();
     unsafe { *out_len = text.len() };
@@ -1532,6 +1537,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::CAP_GET_BOUNDING | op::CAP_DROP_BOUNDING
             | op::CAP_GET_AMBIENT | op::CAP_AMBIENT_RAISE
             | op::CAP_AMBIENT_LOWER | op::CAP_AMBIENT_CLEAR
+            | op::PROCESS_SIGNAL_ENTRY | op::PROCESS_SIGNAL_RETURN | op::PROCESS_ALARM
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR | op::SOCKET_RESOLVE_PTR6
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
@@ -3697,11 +3703,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     if count != 0 { crate::scheduler::pipe_progress(); }
                     count as u64
                 }
-                Err(AbiStatus::Busy)
-                    if RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::block_current(nr, a1) =>
-                {
-                    0
+                Err(AbiStatus::Busy) if RING3_EXEC.load(Ordering::Relaxed) => {
+                    if crate::scheduler::signal_pending_deliverable() {
+                        return count_error(AbiStatus::Interrupted);
+                    }
+                    if crate::scheduler::block_current(nr, a1) { 0 } else { count_error(AbiStatus::Busy) }
                 }
                 Err(status) => count_error(status),
             }
@@ -3718,11 +3724,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     if count != 0 { crate::scheduler::pipe_progress(); }
                     count as u64
                 }
-                Err(AbiStatus::Busy)
-                    if RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::block_current(nr, a1) =>
-                {
-                    0
+                Err(AbiStatus::Busy) if RING3_EXEC.load(Ordering::Relaxed) => {
+                    if crate::scheduler::signal_pending_deliverable() {
+                        return count_error(AbiStatus::Interrupted);
+                    }
+                    if crate::scheduler::block_current(nr, a1) { 0 } else { count_error(AbiStatus::Busy) }
                 }
                 Err(status) => count_error(status),
             }
@@ -3834,7 +3840,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if !crate::scheduler::has_live_child(selector) {
                 return count_error(AbiStatus::NotFound);
             }
-            if options & WNOHANG != 0 || crate::scheduler::block_current(nr, a1) {
+            if options & WNOHANG != 0 {
+                return 0;
+            }
+            if crate::scheduler::signal_pending_deliverable() {
+                return count_error(AbiStatus::Interrupted);
+            }
+            if crate::scheduler::block_current(nr, a1) {
                 return 0;
             }
             count_error(AbiStatus::Busy)
@@ -3879,6 +3891,42 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             if stack.router_solicit() { 1 } else { 0 }
+        }
+        op::PROCESS_SIGNAL_ENTRY => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::register_signal_entry(req.a1, req.a2) {
+                Ok(()) => 0,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PROCESS_SIGNAL_RETURN => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::signal_return() {
+                Ok(()) => 0,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PROCESS_ALARM => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::set_alarm(req.a1) {
+                Ok(previous) => previous,
+                Err(status) => count_error(status),
+            }
         }
         op::PROCESS_PPID..=op::PROCESS_MASK => {
             if !RING3_EXEC.load(Ordering::Relaxed) {

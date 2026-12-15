@@ -33,7 +33,8 @@ enum orb_fs_status {
     ORB_FS_BUSY = 8,
     ORB_SOCKET_TIMEOUT = 10,
     ORB_SOCKET_RESET = 11,
-    ORB_FS_PERMISSION_DENIED = 12
+    ORB_FS_PERMISSION_DENIED = 12,
+    ORB_FS_INTERRUPTED = 13
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
