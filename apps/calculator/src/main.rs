@@ -67,5 +67,8 @@ fn smoke() -> i32 {
 }
 
 fn main() -> std::process::ExitCode {
-    std::process::ExitCode::from(entry_input::from_file().unwrap_or_else(smoke) as u8)
+    let status = entry_input::from_args(std::env::args_os().skip(1))
+        .or_else(entry_input::from_file)
+        .unwrap_or_else(smoke);
+    std::process::ExitCode::from(status as u8)
 }
