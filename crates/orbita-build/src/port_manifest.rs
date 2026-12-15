@@ -52,6 +52,19 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
+/// An assignment on its original one-based line, before source resolution.
+#[derive(Clone, Copy)]
+struct Field<'a> {
+    value: &'a str,
+    line: usize,
+}
+
+impl Field<'_> {
+    fn error(self, key: &str, message: &str) -> io::Error {
+        invalid(format!("line {}, {key}: {message}", self.line))
+    }
+}
+
 /// Parses a bounded UTF-8 manifest without opening its source.
 /// Only the whitelisted language standard is optional here.
 fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
@@ -59,7 +72,6 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
         return Err(invalid("manifest exceeds 4096 bytes"));
     }
     let mut values = [None; KEYS.len()];
-    let mut source_line = 0;
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -69,12 +81,11 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
             .split_once('=')
             .ok_or_else(|| invalid(format!("line {}: expected key=value", i + 1)))?;
         let key = key.trim();
-        if key == "source" { source_line = i + 1; }
         let j = KEYS
             .iter()
             .position(|&valid| valid == key)
             .ok_or_else(|| invalid(format!("line {}: unknown key", i + 1)))?;
-        if values[j].replace(value.trim()).is_some() {
+        if values[j].replace(Field { value: value.trim(), line: i + 1 }).is_some() {
             return Err(invalid(format!("line {}: repeated key {key}", i + 1)));
         }
     }
@@ -96,43 +107,48 @@ fn parse(text: &str) -> io::Result<(&str, &str, Language, bool)> {
         format.unwrap(), name.unwrap(), language.unwrap(), source.unwrap(), version.unwrap(),
         target.unwrap(), license.unwrap(), permissions.unwrap(),
     );
-    if format != "1" {
-        return Err(invalid("expected format=1"));
+    if format.value != "1" {
+        return Err(format.error("format", "expected format=1"));
     }
-    if !super::c_port::valid_name(name) {
-        return Err(invalid("invalid package name"));
+    if !super::c_port::valid_name(name.value) {
+        return Err(name.error("name", "invalid package name"));
     }
-    let language = match language {
+    let language = match language.value {
         "c" => Language::C,
         "c++" => Language::Cpp,
-        _ => return Err(invalid("language must be c or c++")),
+        _ => return Err(language.error("language", "language must be c or c++")),
     };
-    let modern_standard = match (language, standard) {
-        (_, None) | (Language::C, Some("c11")) | (Language::Cpp, Some("c++17")) => false,
-        (Language::C, Some("c23")) | (Language::Cpp, Some("c++23")) => true,
-        _ => return Err(invalid("standard must be c11/c23 for C or c++17/c++23 for C++")),
+    let modern_standard = if let Some(standard) = standard {
+        match (language, standard.value) {
+            (Language::C, "c11") | (Language::Cpp, "c++17") => false,
+            (Language::C, "c23") | (Language::Cpp, "c++23") => true,
+            _ => return Err(standard.error("standard", "standard must be c11/c23 for C or c++17/c++23 for C++")),
+        }
+    } else {
+        false
     };
-    if target != "x86_64-orbita" {
-        return Err(invalid("expected target=x86_64-orbita"));
+    if target.value != "x86_64-orbita" {
+        return Err(target.error("target", "expected target=x86_64-orbita"));
     }
-    if !version_ok(version) {
-        return Err(invalid("version must be three numeric components"));
+    if !version_ok(version.value) {
+        return Err(version.error("version", "version must be three numeric components"));
     }
-    if license.is_empty()
-        || license.len() > 64
+    if license.value.is_empty()
+        || license.value.len() > 64
         || !license
+            .value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
     {
-        return Err(invalid("license must be a single SPDX-style identifier"));
+        return Err(license.error("license", "license must be a single SPDX-style identifier"));
     }
-    if permissions != "none" {
-        return Err(invalid("v1 requires permissions=none"));
+    if permissions.value != "none" {
+        return Err(permissions.error("permissions", "v1 requires permissions=none"));
     }
-    source_path_syntax(source, language).map_err(|error| {
-        io::Error::new(error.kind(), format!("line {source_line}, source {source:?}: {error}"))
+    source_path_syntax(source.value, language).map_err(|error| {
+        io::Error::new(error.kind(), format!("line {}, source {:?}: {error}", source.line, source.value))
     })?;
-    Ok((name, source, language, modern_standard))
+    Ok((name.value, source.value, language, modern_standard))
 }
 
 /// Restricts every input translation unit to the declared language and a relative path.
@@ -445,6 +461,41 @@ mod tests {
                 let error = read(&path).expect_err("4097 bytes must still fail");
                 assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
                 assert_eq!(error.to_string(), "manifest exceeds 4096 bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_errors_name_the_original_field_and_line() {
+        let root = std::env::temp_dir().join(format!(
+            "orbita-manifest-field-line-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("fields.orbport");
+        for (original, replacement, field) in [
+            ("language=c", "language=pascal", "language"),
+            ("version=0.1.0", "version=0.beta.0", "version"),
+            ("target=x86_64-orbita", "target=aarch64-orbita", "target"),
+            ("license=MIT", "license=MIT OR OTHER", "license"),
+            ("format=1", "format=2", "format"),
+            ("name=c-hello", "name=upper case", "name"),
+            ("# standard end", "standard=c++23", "standard"),
+        ] {
+            for eol in ["\n", "\r\n"] {
+                let good = format!("# test\nsource-extra=helper.c\n{GOOD}\n# standard end");
+                let changed = good.replace(original, replacement);
+                let line = changed.lines().position(|row| row == replacement).unwrap() + 1;
+                std::fs::write(&path, changed.lines().collect::<Vec<_>>().join(eol)).unwrap();
+                let error = read(&path).expect_err("bad metadata must fail before opening sources");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert!(error.to_string().starts_with(&format!("line {line}, {field}: ")), "{error}");
             }
         }
     }
