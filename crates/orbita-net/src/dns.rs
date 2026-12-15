@@ -36,12 +36,67 @@ fn encode_name(host: &str, out: &mut [u8]) -> Option<usize> {
 
 /// DNS query types supported by this client.
 pub const QTYPE_A: u16 = 1;
+pub const QTYPE_SOA: u16 = 6;
 pub const QTYPE_PTR: u16 = 12;
 pub const QTYPE_AAAA: u16 = 28;
+/// DNSSEC record types (parsed structurally, not cryptographically validated).
+pub const QTYPE_DS: u16 = 43;
+pub const QTYPE_RRSIG: u16 = 46;
+pub const QTYPE_NSEC: u16 = 47;
+pub const QTYPE_DNSKEY: u16 = 48;
+pub const QTYPE_NSEC3: u16 = 50;
 /// EDNS0 OPT pseudo-record type.
 pub const QTYPE_OPT: u16 = 41;
 /// UDP payload size advertised in the OPT record.
 pub const EDNS_UDP_SIZE: u16 = 1232;
+/// DNSSEC OK bit in the OPT TTL flags field.
+pub const EDNS_DO: u16 = 0x8000;
+/// EDNS option codes.
+pub const EDNS_OPTION_NSID: u16 = 3;
+pub const EDNS_OPTION_CLIENT_SUBNET: u16 = 8;
+pub const EDNS_OPTION_COOKIE: u16 = 10;
+pub const EDNS_OPTION_PADDING: u16 = 12;
+
+/// One decoded EDNS option (code + opaque payload).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdnsOption {
+    pub code: u16,
+    pub data: Vec<u8>,
+}
+
+/// Parsed EDNS0 OPT record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EdnsInfo {
+    pub udp_size: u16,
+    pub extended_rcode: u8,
+    pub version: u8,
+    pub dnssec_ok: bool,
+    pub options: Vec<EdnsOption>,
+}
+
+impl EdnsInfo {
+    /// Returns the payload of the first option with `code`, if present.
+    pub fn option(&self, code: u16) -> Option<&[u8]> {
+        self.options
+            .iter()
+            .find(|option| option.code == code)
+            .map(|option| option.data.as_slice())
+    }
+}
+
+/// Detailed response parsing result used for caching and diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseDetails {
+    pub outcome: QueryOutcome,
+    /// Negative cache TTL derived from an authority SOA (min of RR TTL and
+    /// SOA MINIMUM). Present only when such an SOA was parsed.
+    pub negative_ttl: Option<u32>,
+    /// Parsed EDNS0 OPT record, when the response carried one.
+    pub edns: Option<EdnsInfo>,
+    /// Number of structurally valid DNSSEC records (RRSIG/DNSKEY/DS/NSEC/
+    /// NSEC3) encountered. Cryptographic validation is not performed.
+    pub dnssec_records: usize,
+}
 
 /// Outcome of one matching DNS response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +121,19 @@ pub fn build_query(id: u16, host: &str, out: &mut [u8]) -> Option<usize> {
 /// Builds a query of `qtype` for `host` with an EDNS0 OPT record (UDP payload
 /// size 1232, version 0, no DNSSEC OK bit). Returns the packet length.
 pub fn build_query_type(id: u16, host: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
+    build_query_type_edns(id, host, qtype, false, &[], out)
+}
+
+/// Builds a query with an EDNS0 OPT record carrying the DNSSEC OK bit and
+/// the supplied raw options (`code`, payload). Returns the packet length.
+pub fn build_query_type_edns(
+    id: u16,
+    host: &str,
+    qtype: u16,
+    dnssec_ok: bool,
+    options: &[(u16, &[u8])],
+    out: &mut [u8],
+) -> Option<usize> {
     if out.len() < 17 {
         return None;
     }
@@ -82,15 +150,34 @@ pub fn build_query_type(id: u16, host: &str, qtype: u16, out: &mut [u8]) -> Opti
     out[tail..tail + 2].copy_from_slice(&qtype.to_be_bytes()); // QTYPE
     out[tail + 2..tail + 4].copy_from_slice(&1u16.to_be_bytes()); // QCLASS IN
     let opt = tail + 4;
-    if opt + 11 > out.len() {
+    let mut rdata_len = 0usize;
+    for (_, data) in options {
+        if data.len() > u16::MAX as usize {
+            return None;
+        }
+        rdata_len = rdata_len.checked_add(4 + data.len())?;
+    }
+    let packet_len = opt.checked_add(11)?.checked_add(rdata_len)?;
+    if rdata_len > u16::MAX as usize || packet_len > u16::MAX as usize || packet_len > out.len() {
         return None;
     }
     out[opt] = 0; // root name
     out[opt + 1..opt + 3].copy_from_slice(&QTYPE_OPT.to_be_bytes());
     out[opt + 3..opt + 5].copy_from_slice(&EDNS_UDP_SIZE.to_be_bytes());
-    out[opt + 5..opt + 9].fill(0); // extended RCODE/version/flags
-    out[opt + 9..opt + 11].copy_from_slice(&0u16.to_be_bytes());
-    Some(opt + 11)
+    // Extended RCODE 0, version 0, flags (DO bit).
+    out[opt + 5] = 0;
+    out[opt + 6] = 0;
+    let flags = if dnssec_ok { EDNS_DO } else { 0 };
+    out[opt + 7..opt + 9].copy_from_slice(&flags.to_be_bytes());
+    out[opt + 9..opt + 11].copy_from_slice(&(rdata_len as u16).to_be_bytes());
+    let mut at = opt + 11;
+    for (code, data) in options {
+        out[at..at + 2].copy_from_slice(&code.to_be_bytes());
+        out[at + 2..at + 4].copy_from_slice(&(data.len() as u16).to_be_bytes());
+        out[at + 4..at + 4 + data.len()].copy_from_slice(data);
+        at += 4 + data.len();
+    }
+    Some(at)
 }
 
 /// Reads a possibly compressed name and returns the end offset after the name.
@@ -207,11 +294,87 @@ fn decode_name(packet: &[u8], start: usize, out: &mut [u8]) -> Option<(usize, us
     Some((next?, written))
 }
 
-/// Parses a response into records and status:
-///   A/AAAA: [family, length, address bytes]
-///   PTR:    [0, length, name]
-/// Returns `None` for malformed packets or a mismatched ID/non-response.
-pub fn parse_outcome(id: u16, packet: &[u8], qtype: u16, out: &mut [u8]) -> Option<QueryOutcome> {
+fn parse_edns_options(data: &[u8]) -> Option<Vec<EdnsOption>> {
+    let mut options = Vec::new();
+    let mut at = 0usize;
+    while at < data.len() {
+        if at + 4 > data.len() {
+            return None;
+        }
+        let code = u16::from_be_bytes([data[at], data[at + 1]]);
+        let length = usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
+        at += 4;
+        if at + length > data.len() {
+            return None;
+        }
+        options.push(EdnsOption { code, data: data[at..at + length].to_vec() });
+        at += length;
+    }
+    Some(options)
+}
+
+fn parse_soa_minimum(packet: &[u8], start: usize, length: usize) -> Option<u32> {
+    let end = start.checked_add(length)?;
+    if end > packet.len() {
+        return None;
+    }
+    let mut scratch = [0u8; MAX_HOST];
+    let (after_mname, _) = decode_name(packet, start, &mut scratch)?;
+    if after_mname > end {
+        return None;
+    }
+    let (after_rname, _) = decode_name(packet, after_mname, &mut scratch)?;
+    if after_rname + 20 != end {
+        return None;
+    }
+    Some(u32::from_be_bytes([
+        packet[after_rname + 16],
+        packet[after_rname + 17],
+        packet[after_rname + 18],
+        packet[after_rname + 19],
+    ]))
+}
+
+fn valid_rrsig_rdata(packet: &[u8], start: usize, length: usize) -> bool {
+    let Some(end) = start.checked_add(length) else { return false };
+    if end > packet.len() || length < 20 {
+        return false;
+    }
+    // RFC 4034: the signer name is not compressed and must lie inside RDATA.
+    let mut at = start + 18;
+    loop {
+        if at >= end {
+            return false;
+        }
+        let label_len = packet[at];
+        if label_len == 0 {
+            at += 1;
+            break;
+        }
+        if label_len > 63 || label_len & 0xC0 != 0 {
+            return false;
+        }
+        at += 1 + usize::from(label_len);
+        if at > end {
+            return false;
+        }
+    }
+    end - at > 0
+}
+
+/// Parses a response into records and detailed metadata.
+///
+/// Record encoding in `out` is unchanged (`A`/`AAAA`: `[family, length,
+/// address]`; `PTR`: `[0, length, name]`). In addition, EDNS0 OPT records
+/// (extended RCODE, version, DO bit, options), the authority SOA negative
+/// TTL and structurally valid DNSSEC records are inspected. Malformed OPT,
+/// SOA or RRSIG data makes the packet invalid (`None`).
+pub fn parse_outcome_details(
+    id: u16,
+    packet: &[u8],
+    qtype: u16,
+    out: &mut [u8],
+) -> Option<ResponseDetails> {
     if packet.len() < 12 {
         return None;
     }
@@ -223,18 +386,19 @@ pub fn parse_outcome(id: u16, packet: &[u8], qtype: u16, out: &mut [u8]) -> Opti
         return None;
     }
     if flags & 0x0200 != 0 {
-        return Some(QueryOutcome::Truncated);
+        return Some(ResponseDetails {
+            outcome: QueryOutcome::Truncated,
+            negative_ttl: None,
+            edns: None,
+            dnssec_records: 0,
+        });
     }
-    let rcode = (flags & 0x000F) as u8;
-    if rcode == 3 {
-        return Some(QueryOutcome::NxDomain);
-    }
-    if rcode != 0 {
-        return Some(QueryOutcome::Failed);
-    }
+    let header_rcode = (flags & 0x000F) as u8;
     let questions = u16::from_be_bytes([packet[4], packet[5]]);
     let answers = u16::from_be_bytes([packet[6], packet[7]]);
-    let mut at = 12;
+    let authorities = u16::from_be_bytes([packet[8], packet[9]]);
+    let additionals = u16::from_be_bytes([packet[10], packet[11]]);
+    let mut at = 12usize;
     let mut scratch = [0u8; MAX_HOST];
     for _ in 0..questions {
         let (next, _) = decode_name(packet, at, &mut scratch)?;
@@ -243,64 +407,147 @@ pub fn parse_outcome(id: u16, packet: &[u8], qtype: u16, out: &mut [u8]) -> Opti
             return None;
         }
     }
-    let mut used = 0;
+    let section_count = usize::from(answers) + usize::from(authorities) + usize::from(additionals);
+    let mut used = 0usize;
     let mut min_ttl = u32::MAX;
-    for _ in 0..answers {
+    let mut matched_records = false;
+    let mut negative_ttl: Option<u32> = None;
+    let mut edns: Option<EdnsInfo> = None;
+    let mut dnssec_records = 0usize;
+    for index in 0..section_count {
+        let section = if index < usize::from(answers) {
+            0u8 // answer
+        } else if index < usize::from(answers) + usize::from(authorities) {
+            1u8 // authority
+        } else {
+            2u8 // additional
+        };
+        let name_start = at;
         let (mut next, _) = decode_name(packet, at, &mut scratch)?;
         let record = packet.get(next..next + 10)?;
         let kind = u16::from_be_bytes([record[0], record[1]]);
         let class = u16::from_be_bytes([record[2], record[3]]);
         let ttl = u32::from_be_bytes([record[4], record[5], record[6], record[7]]);
-        let length = u16::from_be_bytes([record[8], record[9]]) as usize;
+        let length = usize::from(u16::from_be_bytes([record[8], record[9]]));
         next += 10;
+        let rdata_start = next;
         let data = packet.get(next..next + length)?;
         next += length;
         at = next;
-        if class != 1 || kind != qtype {
+        match kind {
+            QTYPE_RRSIG => {
+                if !valid_rrsig_rdata(packet, rdata_start, length) {
+                    return None;
+                }
+                dnssec_records += 1;
+                continue;
+            }
+            QTYPE_DNSKEY | QTYPE_DS | QTYPE_NSEC | QTYPE_NSEC3 => {
+                dnssec_records += 1;
+                continue;
+            }
+            QTYPE_OPT => {
+                if section != 2 || class == 0 {
+                    return None;
+                }
+                if packet.get(name_start) != Some(&0) {
+                    return None;
+                }
+                if edns.is_some() {
+                    return None;
+                }
+                let extended_rcode = (ttl >> 24) as u8;
+                let version = ((ttl >> 16) & 0xFF) as u8;
+                let option_flags = (ttl & 0xFFFF) as u16;
+                let options = parse_edns_options(data)?;
+                edns = Some(EdnsInfo {
+                    udp_size: class,
+                    extended_rcode,
+                    version,
+                    dnssec_ok: option_flags & EDNS_DO != 0,
+                    options,
+                });
+                continue;
+            }
+            QTYPE_SOA if section == 1 && class == 1 => {
+                let minimum = parse_soa_minimum(packet, rdata_start, length)?;
+                let candidate = ttl.min(minimum);
+                negative_ttl = Some(match negative_ttl {
+                    Some(previous) => previous.min(candidate),
+                    None => candidate,
+                });
+                continue;
+            }
+            _ => {}
+        }
+        if section != 0 || class != 1 || kind != qtype {
             continue;
         }
         match qtype {
             QTYPE_A if length == 4 => {
+                matched_records = true;
+                min_ttl = min_ttl.min(ttl);
                 if used + 6 <= out.len() {
                     out[used] = 4;
                     out[used + 1] = 4;
                     out[used + 2..used + 6].copy_from_slice(data);
                     used += 6;
-                    min_ttl = min_ttl.min(ttl);
                 }
             }
             QTYPE_AAAA if length == 16 => {
+                matched_records = true;
+                min_ttl = min_ttl.min(ttl);
                 if used + 18 <= out.len() {
                     out[used] = 6;
                     out[used + 1] = 16;
                     out[used + 2..used + 18].copy_from_slice(data);
                     used += 18;
-                    min_ttl = min_ttl.min(ttl);
                 }
             }
             QTYPE_PTR => {
-                if let Some((_, name_length)) = decode_name(packet, next - length, &mut scratch) {
-                    if name_length < 256 && used + 2 + name_length <= out.len() {
-                        out[used] = 0;
-                        out[used + 1] = name_length as u8;
-                        out[used + 2..used + 2 + name_length]
-                            .copy_from_slice(&scratch[..name_length]);
-                        used += 2 + name_length;
+                if let Some((_, name_length)) = decode_name(packet, rdata_start, &mut scratch) {
+                    if name_length < 256 {
+                        matched_records = true;
                         min_ttl = min_ttl.min(ttl);
+                        if used + 2 + name_length <= out.len() {
+                            out[used] = 0;
+                            out[used + 1] = name_length as u8;
+                            out[used + 2..used + 2 + name_length]
+                                .copy_from_slice(&scratch[..name_length]);
+                            used += 2 + name_length;
+                        }
                     }
                 }
+            }
+            QTYPE_SOA => {
+                parse_soa_minimum(packet, rdata_start, length)?;
             }
             _ => {}
         }
     }
-    if used == 0 {
-        Some(QueryOutcome::NoData)
+    let extended_rcode = edns.as_ref().map_or(0u8, |info| info.extended_rcode);
+    let version = edns.as_ref().map_or(0u8, |info| info.version);
+    let full_rcode = (u16::from(extended_rcode) << 4) | u16::from(header_rcode);
+    let outcome = if version != 0 {
+        QueryOutcome::Failed
+    } else if full_rcode == 3 {
+        QueryOutcome::NxDomain
+    } else if full_rcode != 0 {
+        QueryOutcome::Failed
+    } else if used == 0 && !matched_records {
+        QueryOutcome::NoData
     } else {
-        Some(QueryOutcome::Records {
-            used,
-            ttl: min_ttl.min(300),
-        })
-    }
+        QueryOutcome::Records { used, ttl: min_ttl.min(300) }
+    };
+    Some(ResponseDetails { outcome, negative_ttl, edns, dnssec_records })
+}
+
+/// Parses a response into records and status:
+///   A/AAAA: [family, length, address bytes]
+///   PTR:    [0, length, name]
+/// Returns `None` for malformed packets or a mismatched ID/non-response.
+pub fn parse_outcome(id: u16, packet: &[u8], qtype: u16, out: &mut [u8]) -> Option<QueryOutcome> {
+    parse_outcome_details(id, packet, qtype, out).map(|details| details.outcome)
 }
 
 /// Compatibility wrapper that returns the encoded answer length for a
@@ -628,6 +875,205 @@ mod tests {
         let mut not_response = header(0x1234, 0x8100, 0, 0);
         not_response[2] = 0x01;
         assert_eq!(parse_outcome(0x1234, &not_response, QTYPE_A, &mut records), None);
+    }
+
+    fn question_bytes(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for label in name.split('.') {
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out
+    }
+
+    fn rr(name_ptr: &[u8], kind: u16, ttl: u32, rdata: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(name_ptr);
+        out.extend_from_slice(&kind.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&ttl.to_be_bytes());
+        out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        out.extend_from_slice(rdata);
+        out
+    }
+
+    fn opt_record(udp_size: u16, extended_rcode: u8, version: u8, flags: u16, rdata: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.push(0);
+        out.extend_from_slice(&QTYPE_OPT.to_be_bytes());
+        out.extend_from_slice(&udp_size.to_be_bytes());
+        out.push(extended_rcode);
+        out.push(version);
+        out.extend_from_slice(&flags.to_be_bytes());
+        out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        out.extend_from_slice(rdata);
+        out
+    }
+
+    #[test]
+    fn query_with_dnssec_do_and_edns_options() {
+        let cookie = [1, 2, 3, 4, 5, 6, 7, 8];
+        let options = [(EDNS_OPTION_COOKIE, &cookie[..]), (EDNS_OPTION_NSID, &[][..])];
+        let mut buffer = [0u8; 128];
+        let length = build_query_type_edns(0x1234, "orbita.test", QTYPE_AAAA, true, &options, &mut buffer)
+            .unwrap();
+        let opt = 29usize;
+        assert_eq!(buffer[opt], 0);
+        assert_eq!(&buffer[opt + 1..opt + 3], &QTYPE_OPT.to_be_bytes());
+        assert_eq!(&buffer[opt + 3..opt + 5], &EDNS_UDP_SIZE.to_be_bytes());
+        assert_eq!(&buffer[opt + 5..opt + 9], &[0, 0, 0x80, 0]);
+        let rdata_len = u16::from_be_bytes([buffer[opt + 9], buffer[opt + 10]]) as usize;
+        assert_eq!(rdata_len, 4 + 8 + 4);
+        assert_eq!(&buffer[opt + 11..opt + 15], &[0, 10, 0, 8]);
+        assert_eq!(&buffer[opt + 15..opt + 23], &cookie);
+        assert_eq!(&buffer[opt + 23..opt + 27], &[0, 3, 0, 0]);
+        assert_eq!(length, opt + 11 + rdata_len);
+        assert!(build_query_type_edns(1, "x.test", QTYPE_A, true, &options, &mut [0u8; 20]).is_none());
+    }
+
+    #[test]
+    fn response_parses_edns_options_dnssec_and_negative_ttl() {
+        let mut response = Vec::new();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 1, 0, 1]);
+        response.extend_from_slice(&question_bytes("orbita.test"));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_A, 60, &[10, 0, 2, 2]));
+        let mut rrsig = Vec::new();
+        rrsig.extend_from_slice(&QTYPE_A.to_be_bytes());
+        rrsig.push(8);
+        rrsig.push(2);
+        rrsig.extend_from_slice(&60u32.to_be_bytes());
+        rrsig.extend_from_slice(&100u32.to_be_bytes());
+        rrsig.extend_from_slice(&50u32.to_be_bytes());
+        rrsig.extend_from_slice(&0x1234u16.to_be_bytes());
+        rrsig.extend_from_slice(b"\x06orbita\x04test\x00");
+        rrsig.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_RRSIG, 60, &rrsig));
+        let mut soa = Vec::new();
+        soa.extend_from_slice(b"\x01a\x00\x01b\x00");
+        for value in [1u32, 2, 3, 4, 30] {
+            soa.extend_from_slice(&value.to_be_bytes());
+        }
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 120, &soa));
+        response.extend_from_slice(&opt_record(
+            1232,
+            0,
+            0,
+            EDNS_DO,
+            &[0, 3, 0, 3, b'a', b'b', b'c'],
+        ));
+        let mut records = [0u8; 64];
+        let details = parse_outcome_details(0x1234, &response, QTYPE_A, &mut records).unwrap();
+        assert_eq!(details.outcome, QueryOutcome::Records { used: 6, ttl: 60 });
+        assert_eq!(&records[..6], &[4, 4, 10, 0, 2, 2]);
+        assert_eq!(details.negative_ttl, Some(30));
+        assert_eq!(details.dnssec_records, 1);
+        let edns = details.edns.unwrap();
+        assert_eq!(edns.udp_size, 1232);
+        assert_eq!(edns.version, 0);
+        assert!(edns.dnssec_ok);
+        assert_eq!(edns.option(EDNS_OPTION_NSID), Some(b"abc".as_slice()));
+        assert_eq!(edns.option(EDNS_OPTION_COOKIE), None);
+        assert_eq!(parse_outcome(0x1234, &response, QTYPE_A, &mut records).unwrap(),
+            QueryOutcome::Records { used: 6, ttl: 60 });
+
+        let mut nx = Vec::new();
+        nx.extend_from_slice(&[0x12, 0x34, 0x81, 0x83, 0, 1, 0, 0, 0, 1, 0, 1]);
+        nx.extend_from_slice(&question_bytes("missing.test"));
+        nx.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 120, &soa));
+        nx.extend_from_slice(&opt_record(1232, 0, 0, 0, &[]));
+        let details = parse_outcome_details(0x1234, &nx, QTYPE_A, &mut records).unwrap();
+        assert_eq!(details.outcome, QueryOutcome::NxDomain);
+        assert_eq!(details.negative_ttl, Some(30));
+        assert!(details.edns.unwrap().options.is_empty());
+
+        let mut nodata = nx.clone();
+        nodata[3] = 0x80;
+        let details = parse_outcome_details(0x1234, &nodata, QTYPE_A, &mut records).unwrap();
+        assert_eq!(details.outcome, QueryOutcome::NoData);
+        assert_eq!(details.negative_ttl, Some(30));
+    }
+
+    #[test]
+    fn extended_rcode_edns_version_and_malformed_options_are_handled() {
+        let mut response = Vec::new();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 1]);
+        response.extend_from_slice(&question_bytes("orbita.test"));
+        response.extend_from_slice(&opt_record(1232, 1, 0, 0, &[]));
+        let mut records = [0u8; 16];
+        assert_eq!(parse_outcome(0x1234, &response, QTYPE_A, &mut records), Some(QueryOutcome::Failed));
+        response.truncate(12 + question_bytes("orbita.test").len());
+        response.extend_from_slice(&opt_record(1232, 0, 1, 0, &[]));
+        assert_eq!(parse_outcome(0x1234, &response, QTYPE_A, &mut records), Some(QueryOutcome::Failed));
+        response.truncate(12 + question_bytes("orbita.test").len());
+        response.extend_from_slice(&opt_record(1232, 0, 0, 0, &[0, 3, 0, 4, 1, 2]));
+        assert_eq!(parse_outcome(0x1234, &response, QTYPE_A, &mut records), None);
+        let mut bad_sig = Vec::new();
+        bad_sig.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+        bad_sig.extend_from_slice(&question_bytes("orbita.test"));
+        bad_sig.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_RRSIG, 60, &[0; 19]));
+        assert_eq!(parse_outcome_details(0x1234, &bad_sig, QTYPE_A, &mut records), None);
+        response.truncate(12 + question_bytes("orbita.test").len());
+        response.extend_from_slice(&opt_record(1232, 0, 0, 0, &[]));
+        response.extend_from_slice(&opt_record(1232, 0, 0, 0, &[]));
+        response[10] = 0;
+        response[11] = 2;
+        assert_eq!(parse_outcome(0x1234, &response, QTYPE_A, &mut records), None);
+    }
+
+    #[test]
+    fn negative_ttl_edge_cases_and_small_buffer_are_not_nodata() {
+        let mut soa_small = Vec::new();
+        soa_small.extend_from_slice(b"\x01a\x00\x01b\x00");
+        for value in [1u32, 2, 3, 4, 30] {
+            soa_small.extend_from_slice(&value.to_be_bytes());
+        }
+        let mut soa_large = Vec::new();
+        soa_large.extend_from_slice(b"\x01a\x00\x01b\x00");
+        for value in [1u32, 2, 3, 4, 50] {
+            soa_large.extend_from_slice(&value.to_be_bytes());
+        }
+        // NXDOMAIN with two authority SOAs: negative TTL is the minimum of
+        // each SOA's min(RR TTL, MINIMUM field).
+        let mut response = Vec::new();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x83, 0, 1, 0, 0, 0, 2, 0, 0]);
+        response.extend_from_slice(&question_bytes("missing.test"));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 100, &soa_small));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 10, &soa_large));
+        let mut records = [0u8; 64];
+        let details = parse_outcome_details(0x1234, &response, QTYPE_A, &mut records).unwrap();
+        assert_eq!(details.negative_ttl, Some(10)); // min(100,30) and min(10,50)
+        assert_eq!(details.outcome, QueryOutcome::NxDomain);
+
+        // SOA in the answer section is not a negative-cache hint.
+        response.clear();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+        response.extend_from_slice(&question_bytes("orbita.test"));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 60, &soa_small));
+        let details = parse_outcome_details(0x1234, &response, QTYPE_A, &mut records).unwrap();
+        assert_eq!(details.outcome, QueryOutcome::NoData);
+        assert_eq!(details.negative_ttl, None);
+
+        // Trailing bytes in SOA RDATA make the record malformed.
+        response.clear();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 1, 0, 0]);
+        response.extend_from_slice(&question_bytes("orbita.test"));
+        let mut trailing = soa_small.clone();
+        trailing.push(0);
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 60, &trailing));
+        assert_eq!(parse_outcome_details(0x1234, &response, QTYPE_A, &mut records), None);
+
+        // A matching record that does not fit a tiny output buffer is not NoData.
+        response.clear();
+        response.extend_from_slice(&[0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 1, 0, 0]);
+        response.extend_from_slice(&question_bytes("orbita.test"));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_A, 60, &[10, 0, 2, 2]));
+        response.extend_from_slice(&rr(&[0xC0, 0x0C], QTYPE_SOA, 120, &soa_small));
+        let mut tiny = [0u8; 2];
+        let details = parse_outcome_details(0x1234, &response, QTYPE_A, &mut tiny).unwrap();
+        assert_eq!(details.outcome, QueryOutcome::Records { used: 0, ttl: 60 });
     }
 
     #[test]

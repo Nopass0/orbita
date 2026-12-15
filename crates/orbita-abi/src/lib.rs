@@ -76,8 +76,10 @@ pub enum AbiStatus {
     ConnectionReset = 11,
     /// Permission bits or identity forbid the operation.
     PermissionDenied = 12,
+    /// A blocking operation was interrupted by a deliverable signal.
+    Interrupted = 13,
     /// The destination entry already exists.
-    AlreadyExists = 13,
+    AlreadyExists = 14,
 }
 
 /// The Orbita application ABI table.
@@ -590,23 +592,64 @@ pub mod nr {
     /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
     /// a negative status.
     pub const SOCKET_RESOLVE_PTR6: u64 = 158;
+    /// Read the process bounding-capability mask into 8 bytes at `a1`
+    /// (`a2` must be at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_BOUNDING: u64 = 159;
+    /// Drop capability number `a1` (0..63) from the bounding set irreversibly;
+    /// `a2`/`a3`/`a4` must be zero. Requires uid 0 or effective CAP_SETPCAP.
+    pub const CAP_DROP_BOUNDING: u64 = 160;
+    /// Read the process ambient-capability mask into 8 bytes at `a1`
+    /// (`a2` at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_AMBIENT: u64 = 161;
+    /// Add capability `a1` to the ambient set; it must be in permitted,
+    /// inheritable and bounding sets. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_RAISE: u64 = 162;
+    /// Remove capability `a1` from the ambient set. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_LOWER: u64 = 163;
+    /// Clear the whole ambient set. All request arguments must be zero.
+    pub const CAP_AMBIENT_CLEAR: u64 = 164;
+    /// Register the current ring-3 process's asynchronous signal trampoline
+    /// address (`a1`) and dedicated user signal stack top (`a2`, 16-byte
+    /// aligned); `a3`/`a4` must be zero. Both addresses must lie in the APP
+    /// region. Returns 0 or a negative status.
+    pub const PROCESS_SIGNAL_ENTRY: u64 = 165;
+    /// Restore the user context saved when an asynchronous signal trampoline
+    /// was entered. All request arguments must be zero. Does not return to
+    /// the trampoline on success.
+    pub const PROCESS_SIGNAL_RETURN: u64 = 166;
+    /// Arm or disarm the per-process alarm: `a1` = absolute monotonic
+    /// millisecond deadline (0 disarms). `a2`/`a3`/`a4` must be zero.
+    /// Returns the previous deadline or a negative status.
+    pub const PROCESS_ALARM: u64 = 167;
+    /// Store owner/group ids for a symbolic link without following it:
+    /// `a1`/`a2` = path ptr/len, `a3` = uid, `a4` = gid. `u32::MAX` leaves
+    /// that field unchanged. Unlike [`FS_CHOWN`], the final symlink itself is
+    /// updated instead of its target. Returns zero or a negated status.
+    pub const FS_LCHOWN: u64 = 168;
+    /// Path metadata without following the final symbolic link:
+    /// `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`] ptr,
+    /// `a4` = [`crate::FILE_STAT_SIZE`]. For a symlink itself, `kind` is 2 and
+    /// `size` is the length of its target. Returns zero or a negated status.
+    pub const FS_LSTAT: u64 = 169;
     /// Capability query for exclusive descriptor creation; all arguments zero.
-    pub const FS_CREATE_NEW_CAPS: u64 = 159;
+    pub const FS_CREATE_NEW_CAPS: u64 = 170;
     /// Cookie returned by kernels supporting exclusive descriptor creation.
-    pub const FS_CREATE_NEW_V1: u64 = 0x4f52_4243_4e00_0001;
+    pub const FS_CREATE_NEW_V2: u64 = 0x4f52_4243_4e00_0002;
     /// Create only if the final entry is absent. a1/a2 = UTF-8 path/length,
     /// a3 = 0 write-only or 1 read-write, a4 = 0. Returns a token or signed
     /// status. Existing entries are never followed or replaced.
-    pub const FS_CREATE_NEW: u64 = 160;
+    pub const FS_CREATE_NEW: u64 = 171;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FileStat {
-    /// Size of a regular file in bytes; zero for a directory.
+    /// Size of a regular file in bytes, or length of a symlink target;
+    /// zero for a directory.
     pub size: u64,
-    /// One for a directory, zero for a regular file.
+    /// 0 = regular file, 1 = directory, 2 = symlink (only from
+    /// [`nr::FS_LSTAT`]).
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,

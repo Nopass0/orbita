@@ -289,10 +289,10 @@ index 4f8dcce..b5573e7 100644
          use motor as imp;
 diff --git a/std/src/sys/fs/orbita.rs b/std/src/sys/fs/orbita.rs
 new file mode 100644
-index 0000000..8a985fb
+index 0000000..753ab0a
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,431 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -357,7 +357,8 @@ index 0000000..8a985fb
 +        7 => ResourceBusy,
 +        8 => ResourceBusy,
 +        12 => PermissionDenied,
-+        13 => AlreadyExists,
++        13 => Interrupted,
++        14 => AlreadyExists,
 +        _ => Other,
 +    }
 +    .into()

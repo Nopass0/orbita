@@ -25,19 +25,41 @@ static int checked(int64_t result) {
     return -1;
 }
 
+static int fill_stat(const struct orb_stat *info, struct stat *out, int allow_symlink) {
+    if (info->size > INT64_MAX) { errno = EOVERFLOW; return -1; }
+    mode_t type;
+    switch (info->kind) {
+        case 0: type = S_IFREG; break;
+        case 1: type = S_IFDIR; break;
+        case 2:
+            if (!allow_symlink) return checked(-ORB_FS_IO_ERROR);
+            type = S_IFLNK;
+            break;
+        default: return checked(-ORB_FS_IO_ERROR);
+    }
+    out->st_mode = type | (info->mode & 07777);
+    out->st_size = (off_t)info->size;
+    out->st_uid = info->uid;
+    out->st_gid = info->gid;
+    return 0;
+}
+
 int stat(const char *path, struct stat *out) {
     if (!path || !out) return checked(-ORB_FS_INVALID_ARGUMENT);
     char absolute[ORB_PATH_MAX];
     if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
     struct orb_stat info;
     if (checked(orb_std_stat(absolute, strlen(absolute), &info))) return -1;
-    if (info.size > INT64_MAX) { errno = EOVERFLOW; return -1; }
-    if (info.kind > 1) return checked(-ORB_FS_IO_ERROR);
-    out->st_mode = (info.kind ? S_IFDIR : S_IFREG) | (info.mode & 07777);
-    out->st_size = (off_t)info.size;
-    out->st_uid = info.uid;
-    out->st_gid = info.gid;
-    return 0;
+    return fill_stat(&info, out, 0);
+}
+
+int lstat(const char *path, struct stat *out) {
+    if (!path || !out) return checked(-ORB_FS_INVALID_ARGUMENT);
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+    struct orb_stat info;
+    if (checked(orb_std_lstat(absolute, strlen(absolute), &info))) return -1;
+    return fill_stat(&info, out, 1);
 }
 
 int chmod(const char *path, mode_t mode) {

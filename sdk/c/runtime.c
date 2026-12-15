@@ -310,6 +310,17 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Path metadata without following a final symbolic link. */
+int64_t orb_std_lstat(const void *path, size_t len, struct orb_stat *out) {
+    if (path == NULL || len == 0 || out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(169, (uintptr_t)path, len,
+                                             (uintptr_t)out, sizeof *out);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    /* An older kernel reports a positive Unsupported status for nr 169. */
+    return -ORB_FS_UNSUPPORTED;
+}
+
 /* Replaces the permission bits of a path. */
 int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
     if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
@@ -320,6 +331,15 @@ int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
 int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(91, (uintptr_t)path, len, owner, group);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Stores owner/group ids on the path itself without following a final symlink. */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(168, (uintptr_t)path, len, owner, group);
     if (result == 0) return 0;
     if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
@@ -872,16 +892,16 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
 
 /* Keep these private syscall numbers in sync with orbita_abi::nr. */
 enum {
-    ORB_STD_FD_CREATE_NEW_CAPS = 159,
-    ORB_STD_FD_CREATE_NEW = 160,
-    ORB_STD_FD_ALREADY_EXISTS = 13,
+    ORB_STD_FD_CREATE_NEW_CAPS = 170,
+    ORB_STD_FD_CREATE_NEW = 171,
+    ORB_STD_FD_ALREADY_EXISTS = 14,
 };
 
 /* Keep the entry points used by the pinned upstream Rust std. */
 int64_t orb_std_fd_create_new(const void *path, size_t len, uint32_t read_back) {
     if (path == NULL || len == 0 || len > 4096 || read_back > 1u)
         return -ORB_FS_INVALID_ARGUMENT;
-    if (orb_call(ORB_STD_FD_CREATE_NEW_CAPS, 0, 0, 0, 0) != UINT64_C(0x4f5242434e000001))
+    if (orb_call(ORB_STD_FD_CREATE_NEW_CAPS, 0, 0, 0, 0) != UINT64_C(0x4f5242434e000002))
         return -ORB_FS_UNSUPPORTED;
     int64_t token = (int64_t)orb_call(ORB_STD_FD_CREATE_NEW, (uintptr_t)path, len, read_back, 0);
     if (token > 0 || (token < 0 && token >= -ORB_STD_FD_ALREADY_EXISTS)) return token;
@@ -967,6 +987,35 @@ int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
 }
 
+int64_t orb_cap_get_bounding(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(159, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_drop_bounding(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(160, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_get_ambient(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(161, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_ambient_raise(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(162, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_lower(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(163, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_clear(void) {
+    return (int64_t)orb_call(164, 0, 0, 0, 0);
+}
+
 int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
                              size_t capacity) {
     if (name == NULL || length == 0 || (out == NULL && capacity != 0))
@@ -1025,6 +1074,18 @@ int64_t orb_process_exec(const void *path, size_t path_len,
     if (path == NULL || packet == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(143, (uintptr_t)path, path_len,
                              (uintptr_t)packet, packet_len);
+}
+
+int64_t orb_process_signal_entry(uintptr_t entry, uintptr_t stack_top) {
+    return (int64_t)orb_call(165, (uint64_t)entry, (uint64_t)stack_top, 0, 0);
+}
+
+int64_t orb_process_signal_return(void) {
+    return (int64_t)orb_call(166, 0, 0, 0, 0);
+}
+
+int64_t orb_process_alarm(uint64_t deadline_ms) {
+    return (int64_t)orb_call(167, deadline_ms, 0, 0, 0);
 }
 
 int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {

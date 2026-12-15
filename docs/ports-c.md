@@ -720,7 +720,10 @@ UTF-8. Выбор других локалей не реализован. C++-о�
 `<cctype>`, `<cstring>`, `<cstdio>`, `<cstdlib>`, `<ctime>`, `<cwchar>`,
 `<cinttypes>`, `<cstdarg>`, `<cerrno>`, `<climits>` и `<cfloat>` дают
 те же функции и типы в пространстве `std` через using-объявления.
-`std::cmath` с перегрузками `float`/`long double` пока отсутствует.
+Частичный `<cmath>` даёт `float`/`long double`-перегрузки математических
+функций; целочисленный `std::abs`, включая перегрузки для `unsigned int`/
+`unsigned long`/`unsigned long long`, живёт в `<cstdlib>`. Заголовки
+`<cmath>` и `<cstdlib>` можно включать совместно (см. ниже).
 [WG14, раздел 7.30](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n2310.pdf#page=342).
 
 #### Запрос действующей локали и правила записи чисел
@@ -1016,7 +1019,9 @@ SysV: сохраняются callee-saved регистры, указатель �
 `sigaction`, `sigprocmask`, `sigpending`, `signal`, `raise` и `kill`.
 `sigaction` хранит обработчик, `sa_mask` и флаги; `SA_NODEFER` отключает
 автоблокировку сигнала на время обработчика, `SA_RESETHAND` сбрасывает
-действие в `SIG_DFL`, `SA_RESTART`/`SA_NOCLDWAIT` принимаются без эффекта.
+действие в `SIG_DFL`, `SA_RESTART` управляет перезапуском блокирующего `read`/`write` на канале и
+`waitpid` после обработчика (без флага — `-1` с `EINTR`); `SA_NOCLDWAIT`
+принимается без эффекта.
 `sigprocmask` поддерживает `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`:
 заблокированный сигнал становится pending и доставляется при разблокировке;
 биты `SIGKILL` и `SIGSTOP` игнорируются. `kill(pid, sig)` адресует процесс
@@ -1035,15 +1040,26 @@ SysV: сохраняются callee-saved регистры, указатель �
 сигнала, запускает обработчик и возвращает `-1`/`EINTR`;
 `sigwait`/`sigwaitinfo` забирают сигнал из pending без вызова
 обработчика; `pthread_kill` для текущего потока доставляет сразу, для
-другого — оставляет pending; `alarm(seconds)` взводит SIGALRM и
-возвращает остаток прошлого таймера. Доставка всё равно кооперативная:
-обработчик выполняется при проверках в `waitpid`, `sleep`, чтении и записи
-каналов, а также в точках ожидания сигнала
-(`sigsuspend`/`sigwait`), `pthread_testcancel`, `pthread_cond_wait/
-timedwait` и при разблокировке маски. Настоящего асинхронного
-прерывания произвольного кода, прерывания блокирующих `read`/`write`,
-`sigwait`-очередей на поток и остановки процесса нет; `siginfo_t`
-содержит только signo/code и нулевого отправителя.
+другого — оставляет pending; `alarm(seconds)` взводит SIGALRM в ядре
+(ABI `PROCESS_ALARM`, 167) и возвращает остаток прошлого таймера.
+Доставка стала по-настоящему асинхронной: SDK регистрирует в ядре
+asm-трамплин и отдельный пользовательский стек сигналов (ABI
+`PROCESS_SIGNAL_ENTRY`, 165). Таймерный IRQ ядра (`timer_tick`)
+проверяет сроки alarm у всех процессов, будит заблокированных и, если
+у текущего процесса есть доставляемый сигнал, сохраняет прерванный
+`ResumeFrame` и переводит ring 3 на трамплин; диспетчер SDK забирает
+pending, вызывает обработчик и через `PROCESS_SIGNAL_RETURN` (166)
+восстанавливает прерванный контекст (включая FPU) без потерь. Поэтому
+обработчик выполняется и в чистом CPU-цикле без syscall, и во время
+блокирующего `read`/`write` канала или `waitpid`: ядро возвращает
+`-ORB_FS_INTERRUPTED` (13), SDK вызывает `orb_signal_poll()`, затем
+повторяет вызов при `SA_RESTART` либо возвращает `-1` с `EINTR`.
+Ограничения: прерывание с `EINTR`/перезапуском реализовано для
+блокирующих каналов (`read`/`write`) и `waitpid`; сокеты и `poll/select`
+остаются кооперативными; одновременно активен один асинхронный кадр на
+процесс (вложенная доставка из обработчика откладывается до возврата),
+`sigwait`-очередей на поток нет, `siginfo_t` содержит только signo/code
+и нулевого отправителя.
 
 
 ### Ядро `<math.h>`
@@ -1346,7 +1362,7 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 ### POSIX-адаптеры `<unistd.h>`
 
 
-`read`/`write`/`close`/`lseek` работают поверх дескрипторных токенов ABI: номера дескрипторов — это токены текущей сессии, а не таблица Linux. Ошибки приходят как -1 с `errno` (`EBADF`, `ENOENT`, `ENOTSUP`, `EMFILE`, `EBUSY`, `EINVAL`, `EIO`). `access` проверяет только существование: прав в ABI нет, поэтому `W_OK`/`R_OK`/`X_OK` принимаются, но не проверяются. `getpid` возвращает выданный ядром PID, `isatty` всегда 0 (терминального устройства в ABI нет), `_exit` завершает процесс, `sleep` крутится по монотонным миллисекундам с ограничением, если часы гостя не идут. Host-тест подменяет дескрипторную границу и проверяет каждый статус, сохранение `errno` при успехе и отказ для `NULL`.
+`read`/`write`/`close`/`lseek` работают поверх дескрипторных токенов ABI: номера дескрипторов — это токены текущей сессии, а не таблица Linux. Ошибки приходят как -1 с `errno` (`EBADF`, `ENOENT`, `ENOTSUP`, `EMFILE`, `EBUSY`, `EINVAL`, `EIO`). `access`/`faccessat` проверяют только существование (и разрешение пути через `lstat` при `AT_SYMLINK_NOFOLLOW`): полной POSIX ACL/permission-проверки прав в ABI нет, поэтому `W_OK`/`R_OK`/`X_OK` принимаются, но не проверяются. `getpid` возвращает выданный ядром PID, `isatty` всегда 0 (терминального устройства в ABI нет), `_exit` завершает процесс, `sleep` крутится по монотонным миллисекундам с ограничением, если часы гостя не идут. Host-тест подменяет дескрипторную границу и проверяет каждый статус, сохранение `errno` при успехе и отказ для `NULL`.
 
 `getcwd`/`chdir` хранят cwd процесса, начальное значение читается из
 `PROCESS_START` (секция 2). Относительные пути `fopen`, `stat`, `chmod`,
@@ -1366,8 +1382,16 @@ SDK для C++17 использует `__atomic_*` в обоих компиля�
 (`FS_FD_CHMOD`) по токену без повторного разрешения пути. `readlink` обрезает результат до размера
 буфера по POSIX. `<fcntl.h>` предоставляет `mkdirat`, `unlinkat`,
 `renameat`, `fstatat`, `faccessat`, `symlinkat`, `readlinkat` с
-`AT_FDCWD`; другие `dirfd` дают `EBADF`, `AT_SYMLINK_NOFOLLOW` —
-`ENOTSUP`. `open`/`openat` принимают `O_RDONLY`, `O_WRONLY`, `O_RDWR`,
+`AT_FDCWD`; другие `dirfd` дают `EBADF`. `fstatat(AT_FDCWD, path, &st,
+AT_SYMLINK_NOFOLLOW)` идёт через `lstat` (не следует по конечной ссылке),
+без флага — как `stat`. Неизвестные флаги `fstatat` дают `EINVAL`;
+`AT_EMPTY_PATH` с пустым путём сохраняет прежний `EBADF`, полноценный
+стат по fd не поддерживается. `faccessat` принимает `AT_EACCESS` и
+`AT_SYMLINK_NOFOLLOW`; с `AT_SYMLINK_NOFOLLOW` проверяется `lstat`
+(висячая ссылка успешна для `F_OK`, без флага — `ENOENT`), неизвестные
+флаги или режим — `EINVAL`, `dirfd != AT_FDCWD` — `EBADF`.
+`fchownat(..., AT_SYMLINK_NOFOLLOW)` поддержан (см. ниже).
+`open`/`openat` принимают `O_RDONLY`, `O_WRONLY`, `O_RDWR`,
 `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_EXCL`, `O_CLOEXEC`; `O_DIRECTORY`
 даёт `ENOTSUP`, неизвестные биты — `EINVAL`. `O_RDWR` использует
 read/write-токен с общим курсором. Дескриптор — это токен ABI; `fcntl`
@@ -1481,7 +1505,25 @@ link-local/on-link адрес разрешаются через NDP (NS/NA, со
 кеш и очередь до ответа). `orb_ipv6_router_solicit` посылает RS;
 полученный RA даёт global-адрес из prefix information, default router
 и его MAC, после чего non-link-local пакеты уходят через router (или
-on-link, если префикс совпал). Loopback `::1` работает без NDP.
+on-link, если префикс совпал). RA также разбирает RDNSS (option 25) и
+наполняет `NetworkInterface::ipv6_dns` (до трёх адресов, без дублей).
+Loopback `::1` работает без NDP.
+
+Входящие пакеты IPv6 проходят разбор цепочки extension headers
+(Hop-by-Hop, Routing, Fragment, AH, Destination Options; NEXT_NO_NEXT),
+с лимитом 8 заголовков, 16384 байт на fragment payload и 8 слотами
+сборки фрагментов; дублирующий Hop-by-Hop, усечённые заголовки и пакеты
+с hop limit 0, NDP с hop limit != 255 и любое перекрытие фрагментов
+(RFC 5722/8200) отбрасываются, атомарные фрагменты обрабатываются сразу.
+DHCPv6-клиент (`orbita-net::dhcpv6`: DUID-LLT, Solicit/Advertise/
+Request/Reply, IA_NA/IAADDR, option 23 DNS, Rapid Commit, строгая проверка
+ClientID/ServerID/IAID) стартует при загрузке рядом с DHCPv4
+(`dhcp6_start`/`dhcp6_bound`), шлёт запросы с link-local на `ff02::1:2`,
+ретранслирует Solicit/Request с backoff 1→2→4→8 с и после NoAddrsAvail
+начинает новый Solicit; настраивает `ipv6_global` как `/128` и дописывает
+полученные DNS в `ipv6_dns`. Ограничения DHCPv6: нет IA_PD,
+Relay/Reconfigure, Confirm/Release/Decline и отдельных таймеров
+T1/T2/SOL_MAX_RT (Renew/Rebind вызываются вручную), один IA_NA.
 IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
 `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
@@ -1545,10 +1587,24 @@ python scripts/qemu-std-whpx.py --mixed
 и требует маркер блокирующего обмена от каждого приложения в ring 3.
 
 `link`/`linkat` создают жёсткие ссылки на общий inode; `fchmodat`
-меняет mode. `fchownat`/`fchown` сохраняют uid/gid в inode
-(`FS_CHOWN`/`FS_FD_CHOWN`); `(uid_t)-1`/`(gid_t)-1` оставляют поле без
-изменений, `AT_EMPTY_PATH` с пустым путём работает через дескриптор, а
-`AT_SYMLINK_NOFOLLOW` даёт `ENOTSUP`.
+меняет mode. `chown`/`fchown`/`lchown` и `fchownat` сохраняют uid/gid в
+inode (`FS_CHOWN`, `FS_FD_CHOWN`, `FS_LCHOWN` — ABI 168);
+`(uid_t)-1`/`(gid_t)-1` оставляют поле без изменений. `chown` идёт по
+конечной символической ссылке, а `lchown` и
+`fchownat(..., AT_SYMLINK_NOFOLLOW)` меняют владельца самой ссылки, не её
+цели: промежуточные ссылки разрешаются, конечная — нет; завершающий `/`
+требует каталог (`ENOTDIR`), висячая ссылка обрабатывается по своему
+inode. Изменение разрешено только root, как и у `chown`; остальным —
+`EACCES`. `AT_EMPTY_PATH` с пустым путём по-прежнему работает через
+`fchown` (по дескриптору), неизвестные флаги `fchownat` дают `EINVAL`.
+`orb_std_lchown` вызывает op 168; ядро без неё возвращает
+`-ORB_FS_UNSUPPORTED` (`ENOTSUP` в C-обёртке). В VFS владелец самой
+ссылки проверяется host-тестами (включая промежуточные ссылки,
+завершающий слэш и висячую ссылку), а гостевая проверка через `stat`
+видит только неизменность цели, потому что `stat` следует по ссылке;
+`lstat` и `fstatat(AT_SYMLINK_NOFOLLOW)` (ABI 169 `FS_LSTAT`, см.
+ниже и раздел `<sys/stat.h>`) позволяют проверить владельца самой
+ссылки и в гостевом коде; полный POSIX не заявлен.
 `getuid`/`getgid` возвращают real id, `geteuid`/`getegid` —
 effective; `getresuid`/`getresgid` и `setresuid`/`setresgid` работают
 с real/effective/saved набором. Root может менять любой id; непривилегированный
@@ -1583,14 +1639,36 @@ inheritable и один file-effective бит; чтение разрешено o
 (117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
 24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
 `CAP_SET_PROC` (119/120, 8-байтовый effective) и
-`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
-Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
-`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
-set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
-permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132), а также ABI 159–164
+для bounding/ambient: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+`CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+`CAP_AMBIENT_CLEAR`. При exec действует Linux-формула:
+`ambient' = privileged ? 0 : ambient`,
+`permitted = (inheritable & file.inheritable) | (file.permitted & bounding) | ambient'`,
+`effective = file_effective ? permitted : ambient'`, inheritable и
+bounding сохраняются. Privileged-файл — это setuid/setgid-бит или
+непустые файловые capabilities. Bounding set по умолчанию all-ones и
+уменьшается только через `CAP_DROP_BOUNDING`/`PR_CAPBSET_DROP` (uid 0
+или effective `CAP_SETPCAP`), без возможности вернуть бит; dropped бит
+также удаляется из ambient. Ambient-бит можно поднять только если он
+присутствует в permitted, inheritable и bounding (`PR_CAP_AMBIENT_RAISE`),
+опустить/очистить — в любой момент; удаление бита из permitted или
+inheritable автоматически чистит его в ambient. Непривилегированный
+`cap_set_proc` не может добавить permitted сверх текущего, новые
+permitted-биты обязаны входить в bounding, и effective ⊆ permitted.
 `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
 владельца. File-effective представлен как маска permitted в
 `cap_get_file`, что совпадает с поведением libcap.
+
+SDK `<sys/capability.h>`/`cap.c` дополнительно предоставляет
+`cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`, `cap_set_ambient`,
+`cap_reset_ambient`, а также Linux-совместимые `capget`/`capset`
+(`_LINUX_CAPABILITY_VERSION_3`, две 32-битные пары слов, pid 0 или
+текущий pid; неверная версия возвращает `EINVAL` и выставляет
+поддерживаемую версию, чужой pid — `ESRCH`). `<sys/prctl.h>`/`prctl.c`
+реализуют `PR_CAPBSET_READ`, `PR_CAPBSET_DROP` и `PR_CAP_AMBIENT`
+(`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`); ошибки capabilities отображаются
+в `EPERM`, неверный аргумент — в `EINVAL`.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
@@ -1621,19 +1699,28 @@ Host-проверки адаптеров запускаются через `pyth
 с Clang. Для проверки в госте используйте образ `--mixed-smoke`.
 
 
-`read`/`write`/`close`/`lseek` работают поверх дескрипторных токенов ABI: номера дескрипторов — это токены текущей сессии, а не таблица Linux. Ошибки приходят как -1 с `errno` (`EBADF`, `ENOENT`, `ENOTSUP`, `EMFILE`, `EBUSY`, `EINVAL`, `EIO`). `access` проверяет только существование: прав в ABI нет, поэтому `W_OK`/`R_OK`/`X_OK` принимаются, но не проверяются. `getpid` возвращает 1 (одно приложение), `isatty` всегда 0 (терминального устройства в ABI нет), `_exit` завершает процесс, `sleep` крутится по монотонным миллисекундам с ограничением, если часы гостя не идут. Host-тест подменяет дескрипторную границу и проверяет каждый статус, сохранение `errno` при успехе и отказ для `NULL`.
+`read`/`write`/`close`/`lseek` работают поверх дескрипторных токенов ABI: номера дескрипторов — это токены текущей сессии, а не таблица Linux. Ошибки приходят как -1 с `errno` (`EBADF`, `ENOENT`, `ENOTSUP`, `EMFILE`, `EBUSY`, `EINVAL`, `EIO`). `access`/`faccessat` проверяют только существование (с `AT_SYMLINK_NOFOLLOW` — через `lstat`): полной POSIX ACL/permission-проверки прав в ABI нет, поэтому `W_OK`/`R_OK`/`X_OK` принимаются, но не проверяются. `getpid` возвращает 1 (одно приложение), `isatty` всегда 0 (терминального устройства в ABI нет), `_exit` завершает процесс, `sleep` крутится по монотонным миллисекундам с ограничением, если часы гостя не идут. Host-тест подменяет дескрипторную границу и проверяет каждый статус, сохранение `errno` при успехе и отказ для `NULL`.
 
 ### Метаданные файлов `<sys/stat.h>`
 
 `stat(path, &info)` возвращает обычный файл (`S_ISREG`, точный размер в
-байтах) или каталог (`S_ISDIR`, размер 0). `chmod(path, 0640)` меняет
-только биты метаданных в текущем сеансе; эти биты не являются проверкой
-прав доступа и их сохранение на физический диск не гарантируется.
-`chmod` отклоняет бит типа файла. Обе функции возвращают 0 при успехе
-без смены `errno`, а при отказе возвращают -1 с `errno`; `stat` при
-этом оставляет выходную структуру неизменной. Это структура SDK с
-`st_mode` и `st_size`, а не ABI Linux. Временных меток, идентификаторов
-владельца, `fstat`, `lstat` и символических ссылок в этом срезе нет.
+байтах), каталог (`S_ISDIR`, размер 0) или символьную ссылку,
+следуя по конечной ссылке; `lstat(path, &info)` (ABI 169 `FS_LSTAT`)
+не следует по конечной ссылке: для ссылки выставляется `S_IFLNK`
+(`S_ISLNK`), а `st_size` равен длине её цели. Промежуточные ссылки в
+пути разрешаются в обоих вызовах; завершающий `/` требует каталог
+(`ENOTDIR`); висячая конечная ссылка для `lstat` возвращает метаданные
+самой ссылки, для `stat` — `ENOENT`. `FileStat.kind` в ABI: 0 —
+regular, 1 — dir, 2 — symlink. `orb_std_lstat` на старом ядре без
+ABI 169 возвращает `-UNSUPPORTED` (`ENOTSUP`). `chmod(path, 0640)`
+меняет только биты метаданных в текущем сеансе; эти биты не являются
+проверкой прав доступа и их сохранение на физический диск не
+гарантируется. `chmod` отклоняет бит типа файла. Функции возвращают 0
+при успехе без смены `errno`, а при отказе возвращают -1 с `errno`;
+`stat`/`lstat` при этом оставляют выходную структуру неизменной. Это
+структура SDK с `st_mode` и `st_size`, а не ABI Linux. Временных меток,
+идентификаторов владельца и полноценного стата по дескриптору
+(`fstatat(AT_EMPTY_PATH)`) в этом срезе нет.
 
 ### Изменение путей через `<stdio.h>`
 
@@ -1708,13 +1795,18 @@ RDRAND значения предсказуемы. Проверка в госте
 через ABI `SOCKET_RESOLVE_HOST`: ядро читает `/etc/resolv.conf`
 (`nameserver`, `search`/`domain`, `options ndots:N`), строит кандидатов
 по `ndots` (при имени с точкой и `ndots=1` сначала абсолютное имя, иначе
-сначала суффиксы `search`), шлёт A и AAAA с EDNS0 OPT (UDP payload 1232),
-повторяет запрос по TCP при флаге TC, кэширует положительные ответы
-(до 16 записей, TTL ограничен 1–300 с) и сортирует адреса по
-упрощённому RFC 6724 (область действия, затем длина общего префикса с
-исходным адресом интерфейса; равные сохраняют порядок). IPv4-серверы
-пробуются по очереди; при недоступности `SOCKET_RESOLVE_HOST` остаётся
-fallback на старый `orb_socket_resolve` (A). Поддержаны
+сначала суффиксы `search`), шлёт A и AAAA через EDNS0 с битом DO и
+опцией COOKIE (option 10, 8 байт; `build_query_type_edns`), повторяет
+запрос по TCP при флаге TC (для IPv4 и IPv6), кэширует положительные
+ответы и SOA-backed отрицательные ответы NXDOMAIN/NODATA (16 записей,
+TTL ограничен 1–300 с) и сортирует адреса по упрощённому RFC 6724
+(область действия, затем длина общего префикса с исходным адресом
+интерфейса; равные сохраняют порядок). `NameServer` поддерживает IPv4 и
+IPv6: `nameserver ::1` и `[addr]:port`, прежний IPv4-формат с `:port`
+сохранён (`parse_resolv_conf` остаётся IPv4-only helper). Порядок
+серверов: `/etc/resolv.conf`, затем выученные DHCPv6/RDNSS IPv6 DNS,
+затем IPv4-шлюз интерфейса; при недоступности `SOCKET_RESOLVE_HOST`
+остаётся fallback на старый `orb_socket_resolve` (A). Поддержаны
 `AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
 `AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
 `AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` отдаёт
@@ -1736,17 +1828,35 @@ fallback на старый `orb_socket_resolve` (A). Поддержаны
 
 `inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
 `socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
-преобразования адресов. Ограничения resolver: нет DNSSEC и EDNS-опций
-(кроме OPT с размером UDP), отрицательного кэширования, IPv6 nameserver,
-DNSSEC/DoH, а сортировка RFC 6724 реализует только область действия и
-общий префикс с источником (без меток, правила интерфейса и deprecated);
-список `search` ограничен 6 доменами, `ndots` — 0..15.
+преобразования адресов. `parse_outcome_details` разбирает OPT (размер
+UDP, extended RCODE, версия, бит DO и опции), authority SOA для
+отрицательного TTL и структурно проверяет RRSIG, попутно считая
+RRSIG/DNSKEY/DS/NSEC/NSEC3; битые OPT, SOA или RRSIG отклоняются,
+`edns.version != 0` или ненулевой extended RCODE дают `Failed`.
+Криптографической проверки подписи DNSSEC нет — это только структурный
+разбор и передача DO/COOKIE.
+
+Ограничения resolver: нет криптографической валидации DNSSEC и DoH,
+`rotate`/`timeout`/`attempts` не разбираются; сортировка RFC 6724
+реализует только область действия и общий префикс с источником (без
+меток, правила интерфейса и deprecated); список `search` ограничен 6
+доменами, `ndots` — 0..15; кэш — 16 записей. IPv6 nameserver (UDP6 и
+TCP6 fallback) реализован в ядре; host-тесты покрывают разбор конфигурации
+и UDP6-запрос через `dns6_send_type_edns`, гостевой QEMU-стенд использует
+IPv4 nameserver.
 
 В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
 `orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
 который отвечает только на этот DNS-запрос; маршрутизации наружу,
 хостового DNS и перенаправления портов нет. Обе проверки обязательны
-как для C/C++-образа, так и для смешанного образа с Rust.
+как для C/C++-образа, так и для смешанного образа с Rust. Гостевой
+`posix-fs-probe.h` дополнительно проверяет `dnssec-edns.test` (стенд
+требует DO+COOKIE и отвечает A+RRSIG+OPT NSID, иначе NXDOMAIN) и
+отрицательный кэш `negcache.test`/`negdata.test` (стенд один раз отдаёт
+SOA-backed NXDOMAIN/NODATA, потом положительный ответ; `neg-cache-reset.test`
+сбрасывает состояние). Коды возврата пробника: 219 — DO/COOKIE или
+`dnssec-edns.test`, 220 — reset, 221 — `negcache.test`, 222 —
+`negdata.test`.
 
 ### `<cmath>` в C++
 
@@ -1754,7 +1864,12 @@ DNSSEC/DoH, а сортировка RFC 6724 реализует только о�
 `fabs`, округления, корня, `exp`/`log`, тригонометрии и гиперболических
 функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
 `fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
-`ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
+`ilogb` и целочисленного округления. Вещественные `abs` (`float`/`double`/
+`long double`) добавлены в `<cmath>`; целочисленный `std::abs` (`int`,
+`long`, `long long` и `unsigned int`/`unsigned long`/`unsigned long long`
+— последние три возвращают аргумент без изменений) определён в
+`<cstdlib>`, а `<cmath>` включает его. Совместное включение `<cmath>` и
+`<cstdlib>` в любом порядке компилируется без конфликтов перегрузок.
 Перегрузки `long double` для `acosh`, `asinh`, `atanh`, `expm1`, `log1p`,
 `cbrt`, `hypot`, `fmin` и `fmax` вызывают соответствующие x87-функции
 `acoshl`, `asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`,

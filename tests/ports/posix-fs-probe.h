@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <sys/prctl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -218,9 +219,15 @@ static int posix_fs_probe(void) {
     if (fstatat(AT_FDCWD, target, &info, 0) != 0 || !S_ISREG(info.st_mode)) return 17;
     errno = 0;
     if (fstatat(4, target, &info, 0) != -1 || errno != EBADF) return 18;
-    errno = 0;
-    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 19;
+    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISREG(info.st_mode)) return 19;
+    if (lstat(symlink_path, &info) != 0 || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, 0) != 0
+        || !S_ISREG(info.st_mode)) return 19;
     if (faccessat(AT_FDCWD, target, F_OK, 0) != 0) return 20;
     if (mkdirat(AT_FDCWD, "/home/posix-at-dir", 0700) != 0) return 21;
     if (unlinkat(AT_FDCWD, "/home/posix-at-dir", AT_REMOVEDIR) != 0) return 22;
@@ -229,6 +236,39 @@ static int posix_fs_probe(void) {
     if (symlinkat("posix-renamed.bin", AT_FDCWD, symlink_path) != 0) return 24;
     if (readlinkat(AT_FDCWD, symlink_path, readback, sizeof readback) != 17) return 25;
     if (unlink(symlink_path) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+
+    static const char dangling_link[] = "/home/posix-dangling";
+    static const char dangling_missing[] = "/home/posix-dangling-missing";
+    unlink(dangling_link);
+    if (symlink("posix-missing-target", dangling_link) != 0) return 224;
+    if (lstat(dangling_link, &info) != 0 || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (stat(dangling_link, &info) != -1 || errno != ENOENT) return 224;
+    if (fstatat(AT_FDCWD, dangling_link, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (fstatat(AT_FDCWD, dangling_link, &info, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+        return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK,
+                  AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0x8000) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, 0x40, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_missing, F_OK, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOENT) return 224;
+    errno = 0;
+    if (faccessat(4, dangling_link, F_OK, 0) != -1 || errno != EBADF)
+        return 224;
+    unlink(dangling_link);
 
     static const char opened_path[] = "/home/posix-open.bin";
     int descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -312,9 +352,38 @@ static int posix_fs_probe(void) {
     if (fchownat(AT_FDCWD, "/home", (uid_t)-1, 4321, 0) != 0) return 41;
     if (stat("/home", &owned) != 0 || owned.st_uid != 1234 || owned.st_gid != 4321)
         return 41;
+    static const char chown_target[] = "/home/posix-chown-target";
+    static const char chown_link[] = "/home/posix-chown-link";
+    static const char chown_link_text[] = "posix-chown-target";
+    unlink(chown_link);
+    unlink(chown_target);
+    if (orb_fs_write(chown_target, sizeof chown_target - 1, "x", 1) != ORB_FS_OK)
+        return 223;
+    if (symlink(chown_link_text, chown_link) != 0) return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-target", 111, 222, 0) != 0)
+        return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 333, 444,
+                 AT_SYMLINK_NOFOLLOW) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (lchown("/home/posix-chown-link", 555, 666) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (chown("/home/posix-chown-target", 777, 888) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 777 || owned.st_gid != 888) return 223;
     errno = 0;
-    if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 41;
+    if (lchown(NULL, 1, 2) != -1 || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2, 0x8000) != -1
+        || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-missing", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
+    if (unlink(chown_link) != 0 || unlink(chown_target) != 0) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
 
     /* Socket descriptors use the high fd range, so poll/close/read/write work
      * through the same POSIX calls as regular files. */
@@ -1140,6 +1209,82 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 156;
     unlink("/home/cap-dac");
 
+    {
+        /* Bounding/ambient capability sets through libcap, prctl and capget/capset. */
+        const cap_value_t net_raw[] = {CAP_NET_RAW};
+        if (cap_get_bound(CAP_NET_RAW) != 1
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 1) return 207;
+        cap_t sets = cap_get_proc();
+        if (sets == NULL
+            || cap_set_flag(sets, CAP_PERMITTED, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_EFFECTIVE, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_INHERITABLE, 1, net_raw, CAP_SET) != 0
+            || cap_set_proc(sets) != 0) return 208;
+        cap_free(sets);
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 1)
+            return 209;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_CLEAR) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 210;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        struct __user_cap_header_struct header;
+        struct __user_cap_data_struct data[2];
+        memset(&header, 0, sizeof header);
+        memset(data, 0, sizeof data);
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 0;
+        if (capget(&header, data) != 0) return 212;
+        if ((data[0].permitted & (1u << CAP_NET_RAW)) == 0
+            || (data[0].effective & (1u << CAP_NET_RAW)) == 0
+            || (data[0].inheritable & (1u << CAP_NET_RAW)) == 0) return 212;
+        data[0].effective &= ~(1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 213;
+        sets = cap_get_proc();
+        cap_flag_value_t effective = CAP_SET;
+        if (sets == NULL
+            || cap_get_flag(sets, CAP_NET_RAW, CAP_EFFECTIVE, &effective) != 0
+            || effective != CAP_CLEAR) return 213;
+        cap_free(sets);
+        header.version = 1;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != EINVAL
+            || header.version != _LINUX_CAPABILITY_VERSION_3) return 214;
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 99999;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != ESRCH) return 214;
+        header.pid = 0;
+        data[0].effective |= (1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 215;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0) return 215;
+        if (cap_drop_bound(CAP_NET_RAW) != 0
+            || cap_get_bound(CAP_NET_RAW) != 0
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 0) return 216;
+        if (cap_get_ambient(CAP_NET_RAW) != 0) return 216;
+        errno = 0;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != -1 || errno != EPERM)
+            return 217;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 1, 0, 0) != -1
+            || errno != EINVAL) return 217;
+        if (prctl(PR_CAPBSET_DROP, CAP_SETFCAP, 0, 0, 0) != 0
+            || cap_get_bound(CAP_SETFCAP) != 0) return 217;
+        errno = 0;
+        if (cap_get_bound(64) != -1 || errno != EINVAL
+            || prctl(PR_CAPBSET_READ, 64, 0, 0, 0) != -1 || errno != EINVAL
+            || prctl(9999, 0, 0, 0, 0) != -1 || errno != EINVAL) return 218;
+        sets = cap_get_proc();
+        if (sets == NULL || cap_clear(sets) != 0 || cap_set_proc(sets) != 0)
+            return 218;
+        cap_free(sets);
+    }
+
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;
     if (link6[0] != 0xfe || (link6[1] & 0xc0) != 0x80) return 141;
@@ -1415,6 +1560,30 @@ static int posix_fs_probe(void) {
             || list->ai_family != AF_INET6) return 178;
         freeaddrinfo(list);
         list = NULL;
+        /* EDNS0 DO + COOKIE query; the fixture requires both and answers
+         * with A + RRSIG + OPT (NSID) only when they are present. */
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("dnssec-edns.test", "80", &hints, &list) != 0
+            || list == NULL) return 219;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.55") != 0) return 219;
+        freeaddrinfo(list);
+        list = NULL;
+        /* Negative caching: the fixture returns SOA-backed NXDOMAIN/NODATA
+         * once, then a positive answer for every later query of that type,
+         * so the second lookup must be served from the kernel's negative
+         * cache. Reset both names on every probe run. */
+        if (getaddrinfo("neg-cache-reset.test", "80", &hints, &list) != EAI_NONAME
+            || list != NULL) return 220;
+        for (int round = 0; round < 2; ++round) {
+            if (getaddrinfo("negcache.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 221;
+            if (getaddrinfo("negdata.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 222;
+        }
         static const char ndots_line[] =
             "nameserver 10.0.2.2:5399\n"
             "search lab.test\n"
