@@ -310,6 +310,17 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Path metadata without following a final symbolic link. */
+int64_t orb_std_lstat(const void *path, size_t len, struct orb_stat *out) {
+    if (path == NULL || len == 0 || out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(169, (uintptr_t)path, len,
+                                             (uintptr_t)out, sizeof *out);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    /* An older kernel reports a positive Unsupported status for nr 169. */
+    return -ORB_FS_UNSUPPORTED;
+}
+
 /* Replaces the permission bits of a path. */
 int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
     if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;

@@ -11,7 +11,7 @@ cases = [
     ("open", ["open", "poll", "select"], "open openat fcntl poll select"),
     ("socket", ["socket", "socket6", "inet"], "socket bind connect listen accept getsockname getpeername "
      "shutdown inet_addr inet_aton inet_ntoa send sendto recv recvfrom getsockopt setsockopt"),
-    ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat chmod "
+    ("cwd", ["cwd", "paths", "unistd", "at_paths"], "getcwd chdir mkdir unlink rmdir stat lstat chmod "
      "remove rename access symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat "
      "renameat fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat "
      "chown lchown _exit sleep getpid isatty read write close lseek"),
@@ -22,7 +22,7 @@ cases = [
     ("time-monotonic", ["time_monotonic", "time_realtime"], "clock_gettime time timespec_get clock_getres"),
     ("dirent", ["dirent"], "orb_std_list opendir readdir closedir rewinddir telldir seekdir scandir alphasort"),
     ("adapters", ["paths", "startup", "string_alloc", "wchar"],
-     "stat chmod remove rename setenv unsetenv getenv reallocarray strdup strndup wcsdup "
+     "stat lstat chmod remove rename setenv unsetenv getenv reallocarray strdup strndup wcsdup "
      "btowc wctob wcslen wcscmp wcscoll wcsxfrm wcsncmp wcsspn wcscspn wcstok wcschr "
      "wcsrchr wcspbrk wcsstr wmemchr wmemcmp wcscpy wcsncpy wcscat wcsncat wmemcpy "
      "wmemmove wmemset wcsnlen wcpcpy wcpncpy"),

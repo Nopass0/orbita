@@ -624,15 +624,22 @@ pub mod nr {
     /// that field unchanged. Unlike [`FS_CHOWN`], the final symlink itself is
     /// updated instead of its target. Returns zero or a negated status.
     pub const FS_LCHOWN: u64 = 168;
+    /// Path metadata without following the final symbolic link:
+    /// `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`] ptr,
+    /// `a4` = [`crate::FILE_STAT_SIZE`]. For a symlink itself, `kind` is 2 and
+    /// `size` is the length of its target. Returns zero or a negated status.
+    pub const FS_LSTAT: u64 = 169;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FileStat {
-    /// Size of a regular file in bytes; zero for a directory.
+    /// Size of a regular file in bytes, or length of a symlink target;
+    /// zero for a directory.
     pub size: u64,
-    /// One for a directory, zero for a regular file.
+    /// 0 = regular file, 1 = directory, 2 = symlink (only from
+    /// [`nr::FS_LSTAT`]).
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,

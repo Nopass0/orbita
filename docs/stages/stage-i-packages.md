@@ -2531,3 +2531,33 @@ amespace std`n  поверх существующих C-заголовков SDK
   inode самой ссылки проверяется host-тестами VFS. `AT_SYMLINK_NOFOLLOW` для
   chown больше не является заглушкой `ENOTSUP`, но полный POSIX и
   остальные `*at`-флаги не заявлены.
+
+## 2026-12-16 — lstat/fstatat(AT_SYMLINK_NOFOLLOW)/faccessat и ABI 169 FS_LSTAT 🔄
+
+- ABI 169 `FS_LSTAT` (path ptr/len, `struct FileStat*`, размер) — как
+  `FS_STAT`, но не следует по конечной символической ссылке;
+  `FileStat.kind`: 0 regular, 1 dir, 2 symlink; размер ссылки = длина
+  цели. `orb_std_lstat` в SDK (старое ядро →
+  `-UNSUPPORTED`/`ENOTSUP`).
+- VFS `MemoryVolume::stat_path_nofollow`: промежуточные ссылки
+  разрешаются, конечная — нет; завершающий `/` требует каталог; висячая
+  ссылка возвращает метаданные самой ссылки.
+- C SDK: `<sys/stat.h>` получил `S_IFLNK`, `S_ISLNK` и `int lstat(...)`
+  (`lstat` не следует по конечной ссылке, `stat` следует).
+  `fstatat(AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW)` использует `lstat`;
+  неизвестные флаги → `EINVAL`; `AT_EMPTY_PATH` с пустым путём сохраняет
+  прежний `EBADF` (fd-стат не реализуем). `faccessat` принимает
+  `AT_EACCESS|AT_SYMLINK_NOFOLLOW`; с `NOFOLLOW` проверяет `lstat`
+  (висячая ссылка успешна для `F_OK`, без `NOFOLLOW` — `ENOENT`),
+  неверные флаги/режим → `EINVAL`, `dirfd != AT_FDCWD` → `EBADF`.
+- Host-тесты: `orbita-fs` `memory.rs`; `tests/ports/cwd-host.c`,
+  `tests/ports/stat-host.c`, `scripts/check-c-sdk-cwd.sh`,
+  `scripts/check-c-adapters.py`.
+- Гостевой пробник: `tests/ports/posix-fs-probe.h` (новый код ошибки
+  224).
+- Верификация: числа host-тестов и QEMU-маркеры допишет родитель после
+  прогона.
+- 🔄 Ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по fd,
+  нет полной POSIX ACL permission-проверки в `access`/`faccessat`,
+  остальные `*at`-флаги не реализованы; старые ядра без ABI 169 дают
+  `ENOTSUP`.

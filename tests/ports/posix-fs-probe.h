@@ -219,9 +219,15 @@ static int posix_fs_probe(void) {
     if (fstatat(AT_FDCWD, target, &info, 0) != 0 || !S_ISREG(info.st_mode)) return 17;
     errno = 0;
     if (fstatat(4, target, &info, 0) != -1 || errno != EBADF) return 18;
-    errno = 0;
-    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 19;
+    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISREG(info.st_mode)) return 19;
+    if (lstat(symlink_path, &info) != 0 || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, 0) != 0
+        || !S_ISREG(info.st_mode)) return 19;
     if (faccessat(AT_FDCWD, target, F_OK, 0) != 0) return 20;
     if (mkdirat(AT_FDCWD, "/home/posix-at-dir", 0700) != 0) return 21;
     if (unlinkat(AT_FDCWD, "/home/posix-at-dir", AT_REMOVEDIR) != 0) return 22;
@@ -230,6 +236,39 @@ static int posix_fs_probe(void) {
     if (symlinkat("posix-renamed.bin", AT_FDCWD, symlink_path) != 0) return 24;
     if (readlinkat(AT_FDCWD, symlink_path, readback, sizeof readback) != 17) return 25;
     if (unlink(symlink_path) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+
+    static const char dangling_link[] = "/home/posix-dangling";
+    static const char dangling_missing[] = "/home/posix-dangling-missing";
+    unlink(dangling_link);
+    if (symlink("posix-missing-target", dangling_link) != 0) return 224;
+    if (lstat(dangling_link, &info) != 0 || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (stat(dangling_link, &info) != -1 || errno != ENOENT) return 224;
+    if (fstatat(AT_FDCWD, dangling_link, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (fstatat(AT_FDCWD, dangling_link, &info, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+        return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK,
+                  AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0x8000) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, 0x40, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_missing, F_OK, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOENT) return 224;
+    errno = 0;
+    if (faccessat(4, dangling_link, F_OK, 0) != -1 || errno != EBADF)
+        return 224;
+    unlink(dangling_link);
 
     static const char opened_path[] = "/home/posix-open.bin";
     int descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);

@@ -128,10 +128,11 @@ int orb_std_delete(const void *path, size_t len);
  * wrapped negative status. */
 uint64_t orb_std_unix_time(void);
 
-/* Path metadata without opening a file. kind is zero for a regular file and
- * one for a directory; size is the file length in bytes (zero for a
- * directory); mode holds the permission bits. Returns zero, a negative
- * orb_fs_status, or -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+/* Path metadata without opening a file. kind is 0 for a regular file, 1 for
+ * a directory, or 2 for a symbolic link (FS_LSTAT); size is the file length
+ * in bytes (zero for a directory, the stored target length for a symlink);
+ * mode holds the permission bits. Returns zero, a negative orb_fs_status, or
+ * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
 struct orb_stat {
     uint64_t size;
     uint32_t kind;
@@ -139,7 +140,12 @@ struct orb_stat {
     uint32_t uid;
     uint32_t gid;
 };
+/* Follows a final symbolic link. */
 int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* As orb_std_stat, but does not follow a final symbolic link: a symlink is
+ * reported with kind == 2 and size equal to its target length. Returns -ORB_FS_UNSUPPORTED
+ * on an older kernel without FS_LSTAT. */
+int64_t orb_std_lstat(const void *path, size_t len, struct orb_stat *out);
 /* Store owner/group ids. u32::MAX leaves that field unchanged. The VFS
  * records ownership but does not enforce it. Returns zero or a negative
  * orb_fs_status. */

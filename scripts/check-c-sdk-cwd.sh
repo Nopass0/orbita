@@ -13,7 +13,7 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
   flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
 fi
 rename=()
-for name in getcwd chdir mkdir unlink rmdir stat chmod remove rename access \
+for name in getcwd chdir mkdir unlink rmdir stat lstat chmod remove rename access \
   symlink readlink truncate ftruncate fsync fdatasync mkdirat unlinkat renameat \
   fstatat faccessat symlinkat readlinkat link linkat fchmodat fchownat \
   chown lchown _exit sleep getpid isatty; do
