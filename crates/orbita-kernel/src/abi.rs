@@ -13,6 +13,7 @@
 //!    captured stdout lines.
 
 use core::alloc::Layout;
+use core::num::NonZeroU32;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU16, Ordering};
 use core::time::Duration;
@@ -27,6 +28,7 @@ use orbita_fs::{
     CAP_DAC_OVERRIDE,
 };
 use orbita_process::native_lifetime::ExecutionGate;
+use orbita_process::native_stdin::{FiniteStdin, LaunchStdin, MAX_FINITE_STDIN, ReadStep, Route};
 use orbita_mm::paging::FrameMemory as _;
 use orbita_process::startup::{ChildIo, Startup, LAUNCH_MAX, SECTION_MAX};
 use orbita_std::format;
@@ -80,6 +82,23 @@ pub(crate) fn install_startup(startup: Startup) {
 }
 /// Output policies of currently nested synchronous launches, outermost first.
 static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
+// Bound to the root execution gate, not a shared terminal queue.
+static ROOT_STDIN: Mutex<Option<LaunchStdin>> = Mutex::new(None);
+// Existing Rust PAL already interprets the explicit closed-stdin status as EOF.
+const STDIN_CLOSED: i64 = -9;
+
+struct RootStdinGuard;
+impl Drop for RootStdinGuard {
+    fn drop(&mut self) {
+        let owned = ROOT_STDIN.lock().take();
+        drop(owned);
+    }
+}
+
+fn stdin_caller() -> Option<NonZeroU32> {
+    STARTUP.lock().as_ref().and_then(|startup| NonZeroU32::new(startup.pid))
+}
+
 /// Captured stdout/stderr of the most recent child.
 static CHILD_OUTPUT: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
 /// Locks remain visible while a parent is suspended inside spawn.
@@ -585,11 +604,45 @@ pub(crate) fn exec_native(
     ring3: bool,
     startup: orbita_process::startup::Startup,
 ) -> Result<NativeRun, String> {
+    exec_native_with_input(fs, net_info, payload, ring3, startup, None)
+}
+
+/// A root launch may own finite stdin; None keeps the existing console path.
+pub(crate) fn exec_native_with_input(
+    fs: &mut MemoryVolume,
+    net_info: String,
+    payload: &[u8],
+    ring3: bool,
+    startup: Startup,
+    input: Option<&[u8]>,
+) -> Result<NativeRun, String> {
     let execution = NATIVE_EXECUTIONS.begin()
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
+    let owned_stdin = if let Some(input) = input {
+        if !ring3 || input.len() > MAX_FINITE_STDIN {
+            return Err(String::from("run: finite stdin requires ring 3 and at most 64 KiB"));
+        }
+        let owner = NonZeroU32::new(startup.pid)
+            .ok_or_else(|| String::from("run: missing stdin owner"))?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(input.len())
+            .map_err(|_| String::from("run: cannot allocate finite stdin"))?;
+        bytes.extend_from_slice(input);
+        let source = FiniteStdin::new(bytes)
+            .map_err(|_| String::from("run: finite stdin exceeds 64 KiB"))?;
+        Some(LaunchStdin::new(owner, source))
+    } else {
+        None
+    };
     CONSOLE_INPUT.lock().clear();
     *CHILD_OUTPUT.lock() = None;
     let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
+
+    // The execution gate is held until after this guard and STARTUP unwind.
+    let _stdin_guard = owned_stdin.map(|input| {
+        *ROOT_STDIN.lock() = Some(input);
+        RootStdinGuard
+    });
 
     let process_id = startup.pid;
     let scheduler_startup = startup.clone();
@@ -2786,8 +2839,23 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if req.a3 != 0 || req.a4 != 0 || (req.a2 != 0 && !user_range_ok(req.a1, req.a2)) {
                 return (-(AbiStatus::InvalidArgument as i64)) as u64;
             }
-            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
-                return (-9i64) as u64;
+            let closed = CHILD_IO.lock().iter().any(|child| child.null_stdin);
+            let caller = stdin_caller();
+            {
+                let mut input = ROOT_STDIN.lock();
+                match LaunchStdin::route(input.as_mut(), caller, closed) {
+                    Route::Closed => return STDIN_CLOSED as u64,
+                    Route::Finite(source) => return match source.take_with(req.a2 as usize, |bytes| {
+                        // SAFETY: user_range_ok checked the full writable range;
+                        // the source is owned by the kernel and cannot alias it.
+                        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a1 as *mut u8, bytes.len()) };
+                    }) {
+                        ReadStep::EmptyRequest => 0,
+                        ReadStep::Data(n) => n.get() as u64,
+                        ReadStep::End => STDIN_CLOSED as u64,
+                    },
+                    Route::Console => {}
+                }
             }
             drain_console_input();
             let mut state = CONSOLE_INPUT.lock();
@@ -2804,8 +2872,15 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
                 return AbiStatus::InvalidArgument as u64;
             }
-            if CHILD_IO.lock().iter().any(|child| child.null_stdin) {
-                return 0;
+            let closed = CHILD_IO.lock().iter().any(|child| child.null_stdin);
+            let caller = stdin_caller();
+            {
+                let mut input = ROOT_STDIN.lock();
+                match LaunchStdin::route(input.as_mut(), caller, closed) {
+                    Route::Closed => return 0,
+                    Route::Finite(source) => return source.pending() as u64,
+                    Route::Console => {}
+                }
             }
             drain_console_input();
             CONSOLE_INPUT.lock().len() as u64

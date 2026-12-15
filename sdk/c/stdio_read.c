@@ -124,11 +124,20 @@ int fflush(FILE *stream) {
 /* Read one nonempty descriptor chunk into writable memory. Zero result
  * means EOF or a new error; failed distinguishes the latter. */
 static size_t read_chunk(FILE *f, unsigned char *bytes, size_t chunk, int *failed) {
-    if (f->token == CONSOLE_TOKEN) {
-        f->end_of_file = 1;
-        return 0;
+    int64_t got;
+    if (f == &console_input) {
+        /* A live console has no data between polls; only its explicit
+         * closed status is EOF. Re-enter the syscall so input can arrive. */
+        do {
+            got = orb_stdin_read(bytes, chunk);
+#if defined(__x86_64__) || defined(__i386__)
+            if (got == 0) __asm__ volatile ("pause");
+#endif
+        } while (got == 0);
+        if (got == ORB_STDIN_CLOSED) got = 0;
+    } else {
+        got = orb_fd_read(f->token, bytes, chunk);
     }
-    const int64_t got = orb_fd_read(f->token, bytes, chunk);
     if (got < 0 || (uint64_t)got > chunk) {
         f->error = 1;
         *failed = 1;

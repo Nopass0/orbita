@@ -1,0 +1,30 @@
+use std::{env, fs, io::{self, Read}};
+fn main() -> io::Result<()> {
+    let mode = env::args().nth(1).unwrap();
+    if mode == "interactive" {
+        println!("ORB_ROOT_STDIN_TTY_READY");
+        let mut input = [0; 2];
+        io::stdin().lock().read_exact(&mut input)?;
+        assert_eq!(&input, b"q\n");
+        fs::write("/home/rust-tty.bin", input)?;
+        println!("ORB_ROOT_STDIN_RUST_PASS:interactive");
+        return Ok(());
+    }
+
+    let (expected, dest): (&[u8], &str) = match mode.as_str() {
+        "binary" => (&[0, 0x80, 13, 10, 0xff], "/home/rust-binary.bin"),
+        "empty" => (b"", "/home/rust-empty.bin"),
+        "pipeline" => (b"xyz", "/home/rust-pipe.bin"),
+        _ => panic!("unknown mode"),
+    };
+    let mut body = Vec::new();
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    assert_eq!(input.read(&mut [])?, 0);
+    input.read_to_end(&mut body)?;
+    assert_eq!(body, expected);
+    assert_eq!(input.read(&mut [0; 1])?, 0);
+    fs::write(dest, body)?;
+    println!("ORB_ROOT_STDIN_RUST_PASS:{mode}");
+    Ok(())
+}

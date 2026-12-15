@@ -362,8 +362,10 @@ int64_t orb_socket_join_multicast(uint64_t token, uint32_t group, uint32_t inter
 int64_t orb_socket_leave_multicast(uint64_t token, uint32_t group, uint32_t interface_address);
 int64_t orb_socket_set_multicast_loop(uint64_t token, uint32_t enabled);
 int64_t orb_socket_get_multicast_loop(uint64_t token);
-/* Console input: drains pending PS/2 keys into buffer (ASCII, Enter is \n,
- * backspace is 0x08) and returns the byte count, zero when pending, -9 on EOF. */
+/* Nonempty input read returns a byte count, zero while polling the
+ * interactive source, ORB_STDIN_CLOSED at EOF, or another negative status.
+ * A zero-capacity request does not consume input. */
+#define ORB_STDIN_CLOSED (-9)
 int64_t orb_stdin_read(void *buffer, size_t capacity);
 /* Pending console byte count without consuming input. */
 int64_t orb_stdin_pending(void);
