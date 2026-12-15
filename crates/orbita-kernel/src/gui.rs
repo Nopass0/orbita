@@ -601,11 +601,20 @@ impl KeyDecoder {
 // ------------------------------------------------------------------ сеть
 
 /// Один круг обслуживания сети (то же, что делал текстовый цикл).
-fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bool) {
+fn service_network(
+    k: &KernelRefs,
+    dhcp_started: &mut bool,
+    dhcp_logged: &mut bool,
+    dhcp6_started: &mut bool,
+    dhcp6_logged: &mut bool,
+) {
     let (net, nic) = unsafe { (&mut *k.net, &mut *k.nic) };
     let Some(nic) = nic.as_mut() else { return };
     if !*dhcp_started {
         *dhcp_started = net.dhcp_start();
+    }
+    if !*dhcp6_started {
+        *dhcp6_started = net.dhcp6_start();
     }
     nic.drain_rx_with(|frame| {
         let _ = net.receive(frame);
@@ -613,6 +622,10 @@ fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bo
     if net.dhcp_bound && !*dhcp_logged {
         *dhcp_logged = true;
         println!("Orbita OS: dhcp bound ok (gui)");
+    }
+    if net.dhcp6_bound && !*dhcp6_logged {
+        *dhcp6_logged = true;
+        println!("Orbita OS: dhcp6 bound ok (gui)");
     }
     net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
@@ -761,6 +774,8 @@ pub(crate) fn run(
     let mut last_sync = now();
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
+    let mut dhcp6_started = false;
+    let mut dhcp6_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
@@ -771,9 +786,20 @@ pub(crate) fn run(
         let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
         println!("Orbita OS: view smoke {:?}", result.lines);
     }
+    #[cfg(feature = "desktop-calculator-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/calculator.orbpkg");
+        println!("Orbita OS: native calculator smoke {:?}", result.lines);
+    }
 
     loop {
-        service_network(&k, &mut dhcp_started, &mut dhcp_logged);
+        service_network(
+            &k,
+            &mut dhcp_started,
+            &mut dhcp_logged,
+            &mut dhcp6_started,
+            &mut dhcp6_logged,
+        );
 
         // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
         if now() - last_display_check > 0.25 {

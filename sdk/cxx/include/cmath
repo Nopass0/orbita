@@ -84,8 +84,6 @@ inline bool isunordered(A l, B r) { return __builtin_isunordered((long double)l,
 namespace std {
 
 using ::abs;
-inline long abs(long value) { return ::labs(value); }
-inline long long abs(long long value) { return ::llabs(value); }
 inline float abs(float value) { return ::fabsf(value); }
 inline double abs(double value) { return ::fabs(value); }
 inline long double abs(long double value) { return ::fabsl(value); }

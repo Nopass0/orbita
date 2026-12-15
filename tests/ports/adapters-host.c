@@ -37,6 +37,11 @@ int64_t orb_std_stat(const void *p, size_t len, struct orb_stat *out) {
     *out = metadata;
     return 0;
 }
+int64_t orb_std_lstat(const void *p, size_t len, struct orb_stat *out) {
+    assert(p && len == 1);
+    *out = metadata;
+    return 0;
+}
 int64_t orb_std_chmod(const void *p, size_t len, uint32_t mode) {
     assert(p && len == 1 && mode == 0600);
     return -ORB_FS_UNSUPPORTED;

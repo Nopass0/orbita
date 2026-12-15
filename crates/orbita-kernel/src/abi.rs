@@ -954,57 +954,85 @@ fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
 }
 
 const DNS_CACHE_SLOTS: usize = 16;
+/// Fixed client cookie carried as an EDNS0 COOKIE option by kernel queries.
+static DNS_COOKIE: [u8; 8] = [0x4f, 0x52, 0x42, 0x49, 0x54, 0x41, 0x01, 0x00];
+static DNS_QUERY_ID: AtomicU16 = AtomicU16::new(0x4200);
+
+enum DnsCacheValue {
+    Records(Vec<u8>),
+    NoData,
+    NxDomain,
+}
 
 struct DnsCacheEntry {
     name: String,
     qtype: u16,
-    data: Vec<u8>,
+    value: DnsCacheValue,
     expires_ms: u64,
 }
 
 static DNS_CACHE: Mutex<Vec<DnsCacheEntry>> = Mutex::new(Vec::new());
 
-fn dns_cache_get(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
+fn dns_cache_get(
+    name: &str,
+    qtype: u16,
+    out: &mut [u8],
+) -> Option<orbita_net::dns::QueryOutcome> {
+    use orbita_net::dns::QueryOutcome;
     let now = abi_time_ms();
     let key = name.to_ascii_lowercase();
     let mut cache = DNS_CACHE.lock();
     cache.retain(|entry| entry.expires_ms > now);
     let entry = cache.iter().find(|entry| entry.qtype == qtype && entry.name == key)?;
-    if entry.data.len() > out.len() {
-        return None;
+    match &entry.value {
+        DnsCacheValue::Records(data) => {
+            if data.len() > out.len() {
+                return None;
+            }
+            out[..data.len()].copy_from_slice(data);
+            Some(QueryOutcome::Records { used: data.len(), ttl: 0 })
+        }
+        DnsCacheValue::NoData => Some(QueryOutcome::NoData),
+        DnsCacheValue::NxDomain => Some(QueryOutcome::NxDomain),
     }
-    out[..entry.data.len()].copy_from_slice(&entry.data);
-    Some(entry.data.len())
 }
 
-fn dns_cache_put(name: &str, qtype: u16, data: &[u8], ttl_seconds: u32) {
-    if data.is_empty() {
-        return;
-    }
+fn dns_cache_store(name: &str, qtype: u16, value: DnsCacheValue, ttl_seconds: u32) {
     let now = abi_time_ms();
     let ttl_ms = u64::from(ttl_seconds.clamp(1, 300)) * 1000;
     let key = name.to_ascii_lowercase();
     let mut cache = DNS_CACHE.lock();
     cache.retain(|entry| entry.expires_ms > now);
     if let Some(entry) = cache.iter_mut().find(|entry| entry.qtype == qtype && entry.name == key) {
-        entry.data.clear();
-        entry.data.extend_from_slice(data);
+        entry.value = value;
         entry.expires_ms = now + ttl_ms;
         return;
     }
     if cache.len() >= DNS_CACHE_SLOTS {
         cache.remove(0);
     }
-    cache.push(DnsCacheEntry {
-        name: key,
-        qtype,
-        data: data.to_vec(),
-        expires_ms: now + ttl_ms,
-    });
+    cache.push(DnsCacheEntry { name: key, qtype, value, expires_ms: now + ttl_ms });
 }
 
-/// Resolver configuration: /etc/resolv.conf, otherwise the interface gateway.
+fn dns_cache_put(name: &str, qtype: u16, data: &[u8], ttl_seconds: u32) {
+    if data.is_empty() {
+        return;
+    }
+    dns_cache_store(name, qtype, DnsCacheValue::Records(data.to_vec()), ttl_seconds);
+}
+
+fn dns_cache_put_negative(name: &str, qtype: u16, nxdomain: bool, ttl_seconds: u32) {
+    if ttl_seconds == 0 {
+        return;
+    }
+    let value = if nxdomain { DnsCacheValue::NxDomain } else { DnsCacheValue::NoData };
+    dns_cache_store(name, qtype, value, ttl_seconds);
+}
+
+/// Resolver configuration: /etc/resolv.conf, otherwise DNS servers learned
+/// from DHCPv6/RA RDNSS followed by the IPv4 interface gateway.
 fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::resolver::ResolverConfig {
+    use orbita_net::resolver::NameServer;
     let mut config = orbita_net::resolver::ResolverConfig { ndots: 1, ..Default::default() };
     if let Some(fs) = abi_fs() {
         if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
@@ -1014,14 +1042,22 @@ fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::reso
         }
     }
     if config.servers.is_empty() {
+        for address in &interface.ipv6_dns {
+            config.servers.push(NameServer::V6(*address, 53));
+        }
         if let Some(gateway) = interface.gateway {
-            config.servers.push((gateway, 53));
+            config.servers.push(NameServer::V4(gateway, 53));
         }
     }
     config
 }
 
-/// One DNS-over-TCP exchange after a truncated UDP reply.
+fn ipv6_link_local(address: &core::net::Ipv6Addr) -> bool {
+    let octets = address.octets();
+    octets[0] == 0xfe && octets[1] & 0xc0 == 0x80
+}
+
+/// One DNS-over-TCP exchange after a truncated IPv4 UDP reply.
 fn dns_tcp_query(
     stack: &mut orbita_net::NetworkStack,
     server: orbita_net::Ipv4Address,
@@ -1030,9 +1066,11 @@ fn dns_tcp_query(
     name: &str,
     qtype: u16,
     out: &mut [u8],
-) -> Option<orbita_net::dns::QueryOutcome> {
+) -> Option<orbita_net::dns::ResponseDetails> {
+    let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
     let mut query = [0u8; 512];
-    let query_len = orbita_net::dns::build_query_type(id, name, qtype, &mut query)?;
+    let query_len =
+        orbita_net::dns::build_query_type_edns(id, name, qtype, true, &options, &mut query)?;
     if query_len + 2 > 512 {
         return None;
     }
@@ -1073,7 +1111,7 @@ fn dns_tcp_query(
     }
     let mut received = [0u8; 1300];
     let mut have = 0usize;
-    let mut outcome = None;
+    let mut details = None;
     for _ in 0..200_000 {
         tcp_progress(stack);
         let count = stack.tcp_read(endpoint, &mut received[have..]);
@@ -1082,7 +1120,12 @@ fn dns_tcp_query(
             let body = u16::from_be_bytes([received[0], received[1]]) as usize;
             let want = 2 + body;
             if want <= received.len() && have >= want {
-                outcome = orbita_net::dns::parse_outcome(id, &received[2..want], qtype, out);
+                details = orbita_net::dns::parse_outcome_details(
+                    id,
+                    &received[2..want],
+                    qtype,
+                    out,
+                );
                 break;
             }
             if want > received.len() {
@@ -1098,80 +1141,264 @@ fn dns_tcp_query(
     }
     let _ = stack.tcp_release(endpoint);
     tcp_progress(stack);
-    outcome
+    details
 }
 
-/// Sends one DNS query of `qtype` and copies encoded records into `out`.
-/// Caches positive answers by lower-cased name and type, retries over TCP on
-/// a truncated UDP reply, and returns the parsed outcome.
-fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_net::dns::QueryOutcome> {
-    if let Some(used) = dns_cache_get(name, qtype, out) {
-        return Some(orbita_net::dns::QueryOutcome::Records { used, ttl: 0 });
-    }
-    let stack = net_stack()?;
-    let interface = stack
-        .interfaces
-        .iter()
-        .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
-    let config = resolver_config(interface);
-    if config.servers.is_empty() {
+/// One DNS-over-TCP exchange after a truncated IPv6 UDP reply.
+fn dns6_tcp_query(
+    stack: &mut orbita_net::NetworkStack,
+    local: core::net::Ipv6Addr,
+    server: core::net::Ipv6Addr,
+    server_port: u16,
+    id: u16,
+    name: &str,
+    qtype: u16,
+    out: &mut [u8],
+) -> Option<orbita_net::dns::ResponseDetails> {
+    let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
+    let mut query = [0u8; 512];
+    let query_len =
+        orbita_net::dns::build_query_type_edns(id, name, qtype, true, &options, &mut query)?;
+    if query_len + 2 > 512 {
         return None;
     }
-    static DNS_RECORD_ID: AtomicU16 = AtomicU16::new(0x5200);
-    let local = interface.address;
-    for (server, server_port) in config.servers {
-        let mut endpoint = None;
-        for port in 53100..53200u16 {
-            if let Some(id) = stack.udp_bind(local, port) {
-                endpoint = Some(id);
+    let endpoint = stack.tcp6_connect(local, server, server_port)?;
+    let mut established = false;
+    for _ in 0..100_000 {
+        tcp_progress(stack);
+        match stack.tcp_state(endpoint) {
+            orbita_net::tcp_state::TcpState::Established
+            | orbita_net::tcp_state::TcpState::CloseWait => {
+                established = true;
+                break;
+            }
+            orbita_net::tcp_state::TcpState::Closed => break,
+            _ => {}
+        }
+    }
+    if !established {
+        let _ = stack.tcp_release(endpoint);
+        tcp_progress(stack);
+        return None;
+    }
+    let mut wire = [0u8; 512];
+    wire[..2].copy_from_slice(&(query_len as u16).to_be_bytes());
+    wire[2..2 + query_len].copy_from_slice(&query[..query_len]);
+    let mut sent = false;
+    for _ in 0..10_000 {
+        if stack.tcp_send(endpoint, &wire[..2 + query_len]) {
+            sent = true;
+            break;
+        }
+        tcp_progress(stack);
+    }
+    if !sent {
+        let _ = stack.tcp_release(endpoint);
+        tcp_progress(stack);
+        return None;
+    }
+    let mut received = [0u8; 1300];
+    let mut have = 0usize;
+    let mut details = None;
+    for _ in 0..200_000 {
+        tcp_progress(stack);
+        let count = stack.tcp_read(endpoint, &mut received[have..]);
+        have += count;
+        if have >= 2 {
+            let body = u16::from_be_bytes([received[0], received[1]]) as usize;
+            let want = 2 + body;
+            if want <= received.len() && have >= want {
+                details = orbita_net::dns::parse_outcome_details(
+                    id,
+                    &received[2..want],
+                    qtype,
+                    out,
+                );
+                break;
+            }
+            if want > received.len() {
                 break;
             }
         }
-        let endpoint = endpoint?;
-        let id = DNS_RECORD_ID.fetch_add(1, Ordering::Relaxed);
-        if !stack.dns_send_type(endpoint, server, server_port, id, name, qtype) {
-            stack.udp_close(endpoint);
-            continue;
+        if matches!(stack.tcp_eof(endpoint), Some(true)) && count == 0 {
+            break;
         }
-        let mut response = [0u8; 1232];
-        let mut outcome = None;
-        for _ in 0..200_000 {
-            tcp_progress(stack);
-            while let Some((length, _, _)) = stack.udp_recv(endpoint, &mut response[..]) {
-                if let Some(parsed) = orbita_net::dns::parse_outcome(
-                    id,
-                    &response[..length],
-                    qtype,
-                    out,
-                ) {
-                    outcome = Some(parsed);
+        if stack.tcp_reset(endpoint) || stack.tcp_timed_out(endpoint) {
+            break;
+        }
+    }
+    let _ = stack.tcp_release(endpoint);
+    tcp_progress(stack);
+    details
+}
+
+/// Runs one query against a single configured name server (IPv4 or IPv6)
+/// with EDNS0 DO + COOKIE and TCP fallback on truncation.
+#[allow(clippy::too_many_arguments)]
+fn dns_query_one(
+    stack: &mut orbita_net::NetworkStack,
+    interface_addr: orbita_net::Ipv4Address,
+    interface_link: Option<core::net::Ipv6Addr>,
+    interface_global6: Option<core::net::Ipv6Addr>,
+    server: orbita_net::resolver::NameServer,
+    id: u16,
+    name: &str,
+    qtype: u16,
+    out: &mut [u8],
+) -> Option<orbita_net::dns::ResponseDetails> {
+    use orbita_net::dns::QueryOutcome;
+    use orbita_net::resolver::NameServer;
+    let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
+    match server {
+        NameServer::V4(server, server_port) => {
+            let mut endpoint = None;
+            for port in 53100..53200u16 {
+                if let Some(id) = stack.udp_bind(interface_addr, port) {
+                    endpoint = Some(id);
                     break;
                 }
             }
-            if outcome.is_some() {
-                break;
+            let endpoint = endpoint?;
+            if !stack.dns_send_type_edns(
+                endpoint, server, server_port, id, name, qtype, true, &options,
+            ) {
+                stack.udp_close(endpoint);
+                return None;
             }
+            let mut response = [0u8; 1232];
+            let mut details = None;
+            for _ in 0..200_000 {
+                tcp_progress(stack);
+                while let Some((length, _, _)) = stack.udp_recv(endpoint, &mut response[..]) {
+                    if let Some(parsed) = orbita_net::dns::parse_outcome_details(
+                        id,
+                        &response[..length],
+                        qtype,
+                        out,
+                    ) {
+                        details = Some(parsed);
+                        break;
+                    }
+                }
+                if details.is_some() {
+                    break;
+                }
+            }
+            stack.udp_close(endpoint);
+            if matches!(details.as_ref().map(|d| d.outcome), Some(QueryOutcome::Truncated)) {
+                details = dns_tcp_query(stack, server, server_port, id, name, qtype, out);
+            }
+            details
         }
-        stack.udp_close(endpoint);
-        if matches!(outcome, Some(orbita_net::dns::QueryOutcome::Truncated)) {
-            outcome = dns_tcp_query(stack, server, server_port, id, name, qtype, out);
+        NameServer::V6(server, server_port) => {
+            let local = if server.is_loopback() {
+                core::net::Ipv6Addr::LOCALHOST
+            } else if ipv6_link_local(&server) {
+                interface_link?
+            } else {
+                interface_global6?
+            };
+            let mut endpoint = None;
+            for port in 53100..53200u16 {
+                if let Some(id) = stack.udp6_bind(local, port) {
+                    endpoint = Some(id);
+                    break;
+                }
+            }
+            let endpoint = endpoint?;
+            if !stack.dns6_send_type_edns(
+                endpoint, server, server_port, id, name, qtype, true, &options,
+            ) {
+                stack.udp6_close(endpoint);
+                return None;
+            }
+            let mut response = [0u8; 1232];
+            let mut details = None;
+            for _ in 0..200_000 {
+                tcp_progress(stack);
+                while let Some((length, _, _)) = stack.udp6_recv(endpoint, &mut response[..]) {
+                    if let Some(parsed) = orbita_net::dns::parse_outcome_details(
+                        id,
+                        &response[..length],
+                        qtype,
+                        out,
+                    ) {
+                        details = Some(parsed);
+                        break;
+                    }
+                }
+                if details.is_some() {
+                    break;
+                }
+            }
+            stack.udp6_close(endpoint);
+            if matches!(details.as_ref().map(|d| d.outcome), Some(QueryOutcome::Truncated)) {
+                details = dns6_tcp_query(stack, local, server, server_port, id, name, qtype, out);
+            }
+            details
         }
-        match outcome {
-            Some(orbita_net::dns::QueryOutcome::Records { used, ttl }) => {
+    }
+}
+
+/// Sends one DNS query of `qtype` and copies encoded records into `out`.
+/// Caches positive answers and SOA-backed negative answers by lower-cased name
+/// and type, retries over TCP on truncation, and supports IPv4/IPv6 servers.
+fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_net::dns::QueryOutcome> {
+    use orbita_net::dns::QueryOutcome;
+    if let Some(cached) = dns_cache_get(name, qtype, out) {
+        return Some(cached);
+    }
+    let stack = net_stack()?;
+    let (interface_addr, interface_link, interface_global6, config) = {
+        let interface = stack
+            .interfaces
+            .iter()
+            .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
+        (
+            interface.address,
+            interface.link_local,
+            interface.ipv6_global.map(|(address, _)| address),
+            resolver_config(interface),
+        )
+    };
+    if config.servers.is_empty() {
+        return None;
+    }
+    for server in config.servers {
+        let id = DNS_QUERY_ID.fetch_add(1, Ordering::Relaxed);
+        let Some(details) = dns_query_one(
+            stack,
+            interface_addr,
+            interface_link,
+            interface_global6,
+            server,
+            id,
+            name,
+            qtype,
+            out,
+        ) else {
+            continue;
+        };
+        match details.outcome {
+            QueryOutcome::Records { used, ttl } => {
                 if used > 0 {
                     dns_cache_put(name, qtype, &out[..used], ttl);
                 }
-                return Some(orbita_net::dns::QueryOutcome::Records { used, ttl });
+                return Some(QueryOutcome::Records { used, ttl });
             }
-            Some(orbita_net::dns::QueryOutcome::NoData) => {
-                return Some(orbita_net::dns::QueryOutcome::NoData);
+            QueryOutcome::NoData => {
+                if let Some(ttl) = details.negative_ttl {
+                    dns_cache_put_negative(name, qtype, false, ttl);
+                }
+                return Some(QueryOutcome::NoData);
             }
-            Some(orbita_net::dns::QueryOutcome::NxDomain) => {
-                return Some(orbita_net::dns::QueryOutcome::NxDomain);
+            QueryOutcome::NxDomain => {
+                if let Some(ttl) = details.negative_ttl {
+                    dns_cache_put_negative(name, qtype, true, ttl);
+                }
+                return Some(QueryOutcome::NxDomain);
             }
-            Some(orbita_net::dns::QueryOutcome::Truncated)
-            | Some(orbita_net::dns::QueryOutcome::Failed)
-            | None => continue,
+            QueryOutcome::Truncated | QueryOutcome::Failed => continue,
         }
     }
     None
@@ -1182,11 +1409,18 @@ fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_ne
 fn resolve_host_records(name: &str, out: &mut [u8]) -> Option<usize> {
     use orbita_net::dns::QueryOutcome;
     let stack = net_stack()?;
-    let interface = stack
-        .interfaces
-        .iter()
-        .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
-    let config = resolver_config(interface);
+    let (interface_addr, interface_link, interface_global6, config) = {
+        let interface = stack
+            .interfaces
+            .iter()
+            .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
+        (
+            interface.address,
+            interface.link_local,
+            interface.ipv6_global.map(|(address, _)| address),
+            resolver_config(interface),
+        )
+    };
     let candidates = orbita_net::resolver::search_candidates(name, &config.search, config.ndots);
     if candidates.is_empty() {
         return None;
@@ -1215,12 +1449,11 @@ fn resolve_host_records(name: &str, out: &mut [u8]) -> Option<usize> {
             }
         }
         if total > 0 {
-            let source_v4 = (interface.address != orbita_net::Ipv4Address::ZERO)
-                .then_some(interface.address.0);
-            let source_v6 = interface
-                .ipv6_global
-                .map(|(address, _)| address.octets())
-                .or_else(|| interface.link_local.map(|address| address.octets()));
+            let source_v4 = (interface_addr != orbita_net::Ipv4Address::ZERO)
+                .then_some(interface_addr.0);
+            let source_v6 = interface_global6
+                .or(interface_link)
+                .map(|address| address.octets());
             let used = orbita_net::dns::sort_encoded_addresses(
                 source_v4,
                 source_v6,
@@ -1543,11 +1776,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
             | op::PROCESS_FORK | op::PROCESS_EXEC | op::PROCESS_PPID..=op::PROCESS_SIGNAL_EXIT)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
-        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
+        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_LSTAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
             | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
-            | op::FS_CHOWN | op::FS_FD_CHOWN);
+            | op::FS_CHOWN | op::FS_FD_CHOWN | op::FS_LCHOWN);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -1865,6 +2098,37 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
+        op::FS_LSTAT => {
+            if req.a3 == 0 || req.a4 != orbita_abi::FILE_STAT_SIZE
+                || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.stat_path_nofollow(path) {
+                Ok(metadata) => {
+                    let kind = if metadata.file_type == orbita_fs::FileType::Symlink {
+                        2
+                    } else {
+                        u32::from(metadata.is_directory())
+                    };
+                    let stat = orbita_abi::FileStat {
+                        size: if metadata.is_directory() { 0 } else { metadata.size_bytes },
+                        kind,
+                        mode: metadata.permissions.0 as u32,
+                        uid: metadata.uid,
+                        gid: metadata.gid,
+                    };
+                    // SAFETY: a3/a4 are a checked user range of exactly this type.
+                    unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
+                    0
+                }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
         op::FS_SYMLINK => {
             let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
             // SAFETY: both paths are checked while the guest is stopped.
@@ -2041,7 +2305,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Err(error) => count_error(filesystem_status(error)),
             }
         }
-        op::FS_CHOWN => {
+        op::FS_CHOWN | op::FS_LCHOWN => {
             if req.a3 > u32::MAX as u64 || req.a4 > u32::MAX as u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
@@ -2054,7 +2318,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
                 return count_error(AbiStatus::InvalidArgument);
             };
-            match fs.set_owner_path(path, req.a3 as u32, req.a4 as u32) {
+            let result = if nr == op::FS_LCHOWN {
+                // LCHOWN changes the symlink itself, never its target.
+                fs.set_owner_path_nofollow(path, req.a3 as u32, req.a4 as u32)
+            } else {
+                fs.set_owner_path(path, req.a3 as u32, req.a4 as u32)
+            };
+            match result {
                 Ok(()) => 0,
                 Err(error) => count_error(filesystem_status(error)),
             }
@@ -3122,67 +3392,61 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else {
                 return (-(AbiStatus::Unsupported as i64)) as u64;
             };
-            let Some(interface) = stack
-                .interfaces
-                .iter()
-                .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)
-            else {
-                return (-(AbiStatus::NotFound as i64)) as u64;
-            };
-            // a3/a4 optionally override the resolver list for tests.
-            let mut servers = Vec::new();
-            if req.a3 != 0 {
-                servers.push((
-                    orbita_net::Ipv4Address::new([
-                        (req.a3 >> 24) as u8,
-                        (req.a3 >> 16) as u8,
-                        (req.a3 >> 8) as u8,
-                        req.a3 as u8,
-                    ]),
-                    if req.a4 != 0 { req.a4 as u16 } else { 53 },
-                ));
-            } else if let Some(fs) = abi_fs() {
-                if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
-                    if let Ok(text) = core::str::from_utf8(&text) {
-                        servers = orbita_net::resolver::parse_resolv_conf(text);
-                    }
-                }
-            }
-            if servers.is_empty() {
-                let Some(gateway) = interface.gateway else {
+            let (interface_addr, interface_link, interface_global6) = {
+                let Some(interface) = stack.interfaces.iter().find(|interface| {
+                    interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up
+                }) else {
                     return (-(AbiStatus::NotFound as i64)) as u64;
                 };
-                servers.push((gateway, 53));
-            }
-            let local = interface.address;
-            static DNS_ID: AtomicU16 = AtomicU16::new(0x4200);
-            for (server, server_port) in servers {
-                let mut endpoint = None;
-                for port in 53000..53100u16 {
-                    if let Some(id) = stack.udp_bind(local, port) {
-                        endpoint = Some(id);
-                        break;
-                    }
+                (
+                    interface.address,
+                    interface.link_local,
+                    interface.ipv6_global.map(|(address, _)| address),
+                )
+            };
+            if req.a3 != 0 {
+                if req.a4 > u16::MAX as u64 {
+                    return (-(AbiStatus::InvalidArgument as i64)) as u64;
                 }
-                let Some(endpoint) = endpoint else {
-                    return (-(AbiStatus::IoError as i64)) as u64;
+                let server = orbita_net::resolver::NameServer::V4(
+                    orbita_net::Ipv4Address::new((req.a3 as u32).to_be_bytes()),
+                    if req.a4 != 0 { req.a4 as u16 } else { 53 },
+                );
+                let id = DNS_QUERY_ID.fetch_add(1, Ordering::Relaxed);
+                let mut records = [0u8; 64];
+                let Some(details) = dns_query_one(
+                    stack,
+                    interface_addr,
+                    interface_link,
+                    interface_global6,
+                    server,
+                    id,
+                    name,
+                    orbita_net::dns::QTYPE_A,
+                    &mut records,
+                ) else {
+                    return (-(AbiStatus::NotFound as i64)) as u64;
                 };
-                let id = DNS_ID.fetch_add(1, Ordering::Relaxed);
-                if !stack.dns_send(endpoint, server, server_port, id, name) {
-                    stack.udp_close(endpoint);
-                    continue;
-                }
-                // The guest clock may be frozen, so bound the wait by polls.
-                for _ in 0..200_000 {
-                    tcp_progress(stack);
-                    if let Some(address) = stack.dns_take(endpoint, id) {
-                        stack.udp_close(endpoint);
-                        return u32::from_be_bytes(address.0) as u64;
+                if let orbita_net::dns::QueryOutcome::Records { used, .. } = details.outcome {
+                    if used >= 6 && records[0] == 4 {
+                        return u32::from_be_bytes([
+                            records[2], records[3], records[4], records[5],
+                        ]) as u64;
                     }
                 }
-                stack.udp_close(endpoint);
+                return (-(AbiStatus::NotFound as i64)) as u64;
             }
-            (-(AbiStatus::NotFound as i64)) as u64
+            let mut records = alloc::vec![0u8; 512];
+            match dns_query_records(name, orbita_net::dns::QTYPE_A, &mut records) {
+                Some(orbita_net::dns::QueryOutcome::Records { used, .. })
+                    if used >= 6 && records[0] == 4 =>
+                {
+                    u32::from_be_bytes([
+                        records[2], records[3], records[4], records[5],
+                    ]) as u64
+                }
+                _ => (-(AbiStatus::NotFound as i64)) as u64,
+            }
         }
         op::SOCKET_RESOLVE_HOST => {
             let Some(name) = (unsafe { user_text(req.a1, req.a2) }) else {
