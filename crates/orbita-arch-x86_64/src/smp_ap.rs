@@ -168,8 +168,8 @@ pub fn apic_id() -> u32 {
     }
 }
 
-/// A kernel job runnable on any AP. It must touch only atomics and its own
-/// stack: APs share the BSP address space without kernel locks yet.
+/// Kernel job with interrupts masked. Use exclusively owned data or synchronized
+/// mailboxes. The heap is locked. Device drivers and user mappings stay on the BSP.
 pub type ApJob = fn();
 
 /// Cache-line padded per-CPU state (avoids false sharing between cores).
@@ -220,6 +220,12 @@ static NEXT_WORKER: AtomicUsize = AtomicUsize::new(0);
 static JOBS_DONE: AtomicU64 = AtomicU64::new(0);
 static AP_WORKERS: AtomicU32 = AtomicU32::new(0);
 
+/// Queue work on a specific online worker (zero-based) to isolate long jobs.
+pub fn submit_to(index: usize, job: ApJob) -> bool {
+    AP_STATE.iter().filter(|cpu| cpu.apic_id.load(Ordering::Acquire) != u32::MAX)
+        .nth(index).is_some_and(|cpu| cpu.push(job))
+}
+
 /// Distributes work round-robin over the online APs, skipping full queues.
 pub fn submit_job(job: ApJob) -> bool {
     let workers = online_workers() as usize;
@@ -241,7 +247,7 @@ pub fn online_workers() -> u32 {
     AP_WORKERS.load(Ordering::SeqCst)
 }
 
-const STACK_BYTES: usize = 16 * 1024;
+const STACK_BYTES: usize = 256 * 1024;
 
 /// Sends INIT-SIPI-SIPI to all APs and waits (bounded) for them to come
 /// online. Returns the number of online cores.

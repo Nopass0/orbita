@@ -1,0 +1,12 @@
+#title { color: #eef3fa; background: #141a24; height: 24px; font-size: 22px; font-family: sans; text-align: left; padding: 8px; border-radius: 10px; }
+#subtitle { color: #93a1b5; background: #141a24; height: 14px; font-size: 10px; font-family: sans; text-align: left; padding: 8px; border-radius: 10px; }
+#uptime { color: #eef3fa; background: #182130; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#cpu { color: #dbe7f5; background: #141a24; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#renderer { color: #dbe7f5; background: #182130; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#memory { color: #dbe7f5; background: #141a24; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#network { color: #dbe7f5; background: #182130; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#updates { color: #dbe7f5; background: #141a24; height: 20px; font-size: 11px; font-family: mono; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#status { color: #f0a64a; background: #182130; height: 20px; font-size: 10px; font-family: sans; text-align: left; padding: 8px; border-radius: 10px; transition-duration: 140ms; }
+#key-refresh { color: #1a1206; background: #f0a64a; height: 30px; font-size: 11px; font-family: sans; text-align: center; padding: 2px; border-radius: 10px; transition-duration: 140ms; }
+#key-toggle { color: #dbe7f5; background: #223142; height: 30px; font-size: 11px; font-family: sans; text-align: center; padding: 2px; border-radius: 10px; transition-duration: 140ms; }
+#key-save { color: #eef3fa; background: #28364a; height: 30px; font-size: 11px; font-family: sans; text-align: center; padding: 2px; border-radius: 10px; transition-duration: 140ms; }

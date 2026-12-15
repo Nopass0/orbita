@@ -73,7 +73,7 @@ cargo run --release --locked -p orbita-build -- pack-all --c-smoke
 и пишет отдельный `target/orbita-c-smoke-pkg.img`, не меняя
 обычный образ. Подмени им FAT-диск доставки на втором порту по
 [сценарию QEMU](../.github/workflows/ci.yml). В тестовом логе ожидаются
-`pkg delivery staged 5 bundle(s) from esp`, `c-sdk fs smoke: binary roundtrip, short buffer, empty and missing` и
+`pkg delivery staged 10 bundle(s) from esp`, `c-sdk fs smoke: binary roundtrip, short buffer, empty and missing` и
 `autorun3 c-hello exit=23 ring3`. Автозапуск проверяет также
 доверенный legacy-режим; для недоверенных пакетов его не применять.
 Обычная сборка содержит только штатные приложения.

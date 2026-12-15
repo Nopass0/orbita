@@ -77,6 +77,12 @@ pub enum CursorKind {
     Move,
     /// Изменение размера по горизонтали.
     ResizeH,
+    /// Vertical resize.
+    ResizeV,
+    /// Top-left to bottom-right.
+    ResizeDown,
+    /// Bottom-left to top-right.
+    ResizeUp,
     /// Ожидание.
     Busy,
 }

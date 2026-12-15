@@ -36,6 +36,7 @@ pub(crate) fn start_background(name: &str, net: String, payload: &[u8], startup:
     let pid = startup.pid;
     *BRIDGE.lock() = Some(Bridge {
         owner: pid, window: None, view: None, labels: Vec::new(), event: None, parked: None,
+        wake_ms: None, wake_pending: false, clicked: false, preference: None,
     });
     crate::scheduler::begin_root(root, entry, USER_STACK_TOP, startup);
     *JOB.lock() = Some(Job {
@@ -49,11 +50,14 @@ pub(crate) fn start_background(name: &str, net: String, payload: &[u8], startup:
 pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<String> {
     let mut job = JOB.lock().take()?;
     if let Some(bridge) = BRIDGE.lock().as_mut() {
-        if bridge.parked.is_some() && bridge.event.is_none() {
+        if bridge.parked.is_some() && bridge.event.is_none() && !bridge.wake_pending {
             *JOB.lock() = Some(job);
             return None;
         }
-        if let Some(frame) = bridge.parked.take() { syscall::request_switch(&frame); }
+        if let Some(frame) = bridge.parked.take() {
+            bridge.wake_pending = false;
+            syscall::request_switch(&frame);
+        }
     }
     ABI_FS.store(fs, Ordering::Relaxed);
     crate::paging_setup::enter_user_address_space();
@@ -94,6 +98,10 @@ struct Bridge {
     labels: Vec<(String, String)>,
     event: Option<u64>,
     parked: Option<syscall::ResumeFrame>,
+    wake_ms: Option<u64>,
+    wake_pending: bool,
+    clicked: bool,
+    preference: Option<String>,
 }
 static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
 
@@ -102,6 +110,18 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
     let mut guard = BRIDGE.lock();
     let Some(b) = guard.as_mut().filter(|b| b.owner == live_pid()) else { return u64::MAX };
     match op {
+        nr::VIEW_PREFERENCE if r.a2 <= 48 && b.clicked => {
+            // SAFETY: validated bounded user text, copied before returning.
+            let Some(setting) = (unsafe { user_text(r.a1, r.a2) }) else { return u64::MAX };
+            if !matches!(setting, "theme dark" | "theme light" | "panel bottom" | "panel dock"
+                | "launcher grid" | "launcher list" | "cursor accent" | "cursor white"
+                | "anim on" | "anim off" | "wallpaper" | "sound on" | "sound off") {
+                return u64::MAX;
+            }
+            b.clicked = false;
+            b.preference = Some(setting.into());
+            0
+        }
         nr::VIEW_SHOW if r.a2 <= 512 * 1024 && user_range_ok(r.a1, r.a2) => {
             // SAFETY: validated user memory, no user pointer retained.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
@@ -109,10 +129,31 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             b.view = Some(view);
             b.labels.clear();
             b.event = None;
+            b.wake_ms = None;
+            b.wake_pending = false;
             0
         }
         nr::VIEW_EVENT if b.window.is_some() || b.view.is_some() => {
-            if let Some(event) = b.event.take() { return event; }
+            if let Some(event) = b.event.take() {
+                b.wake_ms = None;
+                return event;
+            }
+            if crate::scheduler::can_park() {
+                let mut frame = syscall::captured_frame();
+                frame.rax = 0;
+                b.parked = Some(frame);
+                syscall::finish_ring3(0);
+            }
+            0
+        }
+        nr::VIEW_WAIT if (b.window.is_some() || b.view.is_some())
+            && r.a2 == 0 && r.a3 == 0 && r.a4 == 0 && r.a1 <= 60_000 => {
+            if let Some(event) = b.event.take() {
+                b.wake_ms = None;
+                return event;
+            }
+            b.wake_ms = (r.a1 > 0).then(|| super::abi_time_ms().saturating_add(r.a1));
+            b.wake_pending = false;
             if crate::scheduler::can_park() {
                 let mut frame = syscall::captured_frame();
                 frame.rax = 0;
@@ -148,16 +189,38 @@ pub(crate) fn sync_window(desktop: &mut Desktop, finished: bool) -> bool {
     let Some(id) = b.window else { return false };
     let Some(window) = desktop.windows.iter_mut().find(|w| w.id == id && !w.closing) else {
         b.event = Some(u64::MAX);
+        b.wake_ms = None;
         return true;
     };
+    if b.parked.is_some()
+        && b.event.is_none()
+        && b.wake_ms.is_some_and(|deadline| super::abi_time_ms() >= deadline)
+    {
+        b.wake_ms = None;
+        b.wake_pending = true;
+        return true;
+    }
     let App::Native(view) = &mut window.app else { return false };
-    let dirty = b.view.is_some() || !b.labels.is_empty();
+    let dirty = b.view.is_some() || !b.labels.is_empty() || b.preference.is_some();
+    if let Some(pref) = b.preference.take() {
+        let _ = Desktop::shell_command(&mut desktop.settings, &pref);
+        orbita_platform::log_line_fmt(format_args!("desktop: preference {pref}"));
+    }
     if let Some(update) = b.view.take() { *view = update; }
     for (key, label) in b.labels.drain(..) {
-        #[cfg(any(feature = "desktop-job-smoke", feature = "desktop-calculator-smoke"))]
+        #[cfg(any(
+            feature = "desktop-job-smoke",
+            feature = "desktop-calculator-smoke",
+            feature = "desktop-about-smoke",
+            feature = "desktop-monitor-smoke",
+            feature = "desktop-files-smoke",
+        ))]
         orbita_platform::log_line_fmt(format_args!("desktop: label updated {key} {label}"));
         view.text(&key, label);
     }
-    if b.event.is_none() { b.event = view.take_action(); }
+    if b.event.is_none() {
+        b.event = view.take_action();
+        if b.event.is_some() { b.wake_ms = None; b.clicked = true; }
+    }
     dirty
 }
