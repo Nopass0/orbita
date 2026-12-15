@@ -1,4 +1,5 @@
 #include "orbita.h"
+#include "job.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -199,6 +200,9 @@ static void orb_run_cpp_initializers(void) {
 
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
+#ifdef ORBITA_C_START_ATEXIT
+    orb_signal_start();
+#endif
     orb_run_cpp_initializers();
     int code = orb_app_main();
 #ifdef ORBITA_C_START_ATEXIT
@@ -979,6 +983,10 @@ int64_t orb_pipe_status(uint32_t id) {
 
 int64_t orb_process_clone_selftest(void) {
     return (int64_t)orb_call(141, 0, 0, 0, 0);
+}
+
+int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c) {
+    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, 0);
 }
 
 int64_t orb_process_fork(void) {

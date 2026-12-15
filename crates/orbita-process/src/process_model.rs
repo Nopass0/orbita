@@ -1,12 +1,4 @@
-//! Stage-1 process model enabler: per-process address-space, kernel-stack and
-//! saved-user-context records.
-//!
-//! This table does not schedule or switch anything yet. It is the host-tested
-//! bookkeeping a later cooperative/preemptive scheduler and `fork` need:
-//! each slot owns one PML4 frame, one kernel-stack top and one complete
-//! user context. Kernel code installs slots after the persistent frame
-//! allocator and the address-space cloner are wired in.
-
+//! Host-tested ring-3 scheduling, process relationships and signal state.
 use alloc::vec::Vec;
 
 use crate::exec::Pid;
@@ -81,11 +73,16 @@ pub enum SlotState {
     Exited(i32),
 }
 
+mod jobs;
+pub use jobs::{GroupError, Job, PipeEnds, SignalAction, matches_selector, may_signal};
+
 /// One schedulable address space.
 #[derive(Debug, Clone)]
 pub struct ProcessSlot {
     pub pid: Pid,
     pub parent: Option<Pid>,
+    /// Session, process group and signal state inherited on fork.
+    pub job: Job,
     /// Root of the process page tables (physical frame).
     pub pml4: u64,
     /// Top of the private kernel stack used for this process's syscalls.
@@ -137,21 +134,7 @@ impl ProcessTable {
         kernel_stack_top: u64,
         context: SavedUserContext,
     ) -> Option<Pid> {
-        if self.slots.len() >= self.capacity || pml4 == 0 || kernel_stack_top == 0 {
-            return None;
-        }
-        let pid = Pid(self.next_pid);
-        self.next_pid = self.next_pid.checked_add(1)?;
-        self.slots.push(ProcessSlot {
-            pid,
-            parent,
-            pml4,
-            kernel_stack_top,
-            context,
-            fpu: [0; 512],
-            state: SlotState::Ready,
-        });
-        Some(pid)
+        self.spawn_at(Pid(self.next_pid), parent, pml4, kernel_stack_top, context)
     }
 
     /// Registers a slot under a caller-chosen pid (the root process keeps the
@@ -174,7 +157,11 @@ impl ProcessTable {
         }
         let next_pid = pid.0.checked_add(1)?;
         self.next_pid = self.next_pid.max(next_pid);
+        let job = parent.and_then(|id| self.slot(id)).map_or_else(
+            || Job::root(pid), |slot| slot.job.inherit(),
+        );
         self.slots.push(ProcessSlot {
+            job,
             pid,
             parent,
             pml4,

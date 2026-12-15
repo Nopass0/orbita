@@ -555,7 +555,7 @@ fn run_nested_child(
             // The parent's timer handler points into the image the child
             // replaces, so delivery must pause for the nested run.
             let timer = orbita_arch_x86_64::user_timer::suspend();
-            crate::scheduler::suspend();
+            crate::scheduler::suspend(saved_startup.as_ref().map_or(0, |start| start.pid));
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
@@ -1014,9 +1014,7 @@ const PIPE_CAPACITY: usize = 4096;
 
 struct KernelPipe {
     id: u32,
-    owner: u32,
-    reader_open: bool,
-    writer_open: bool,
+    ends: orbita_process::process_model::PipeEnds,
     data: Vec<u8>,
     read_position: usize,
     write_position: usize,
@@ -1024,6 +1022,7 @@ struct KernelPipe {
 }
 
 struct ChildRecord {
+    group: u32,
     pid: u32,
     parent: u32,
     status: u32,
@@ -1046,9 +1045,7 @@ fn pipe_create(owner: u32) -> Option<u32> {
     data.resize(PIPE_CAPACITY, 0);
     pipes.push(KernelPipe {
         id,
-        owner,
-        reader_open: true,
-        writer_open: true,
+        ends: orbita_process::process_model::PipeEnds::new(owner),
         data,
         read_position: 0,
         write_position: 0,
@@ -1057,17 +1054,25 @@ fn pipe_create(owner: u32) -> Option<u32> {
     Some(id)
 }
 
+pub(crate) fn live_pid() -> u32 {
+    STARTUP.lock().as_ref().map_or(0, |start| start.pid)
+}
+
+pub(crate) fn pipes_inherit(parent: u32, child: u32) {
+    for pipe in PIPES.lock().iter_mut() { pipe.ends.inherit(parent, child); }
+}
+
 fn pipe_read(id: u32, out: &mut [u8]) -> Result<usize, AbiStatus> {
     let mut pipes = PIPES.lock();
     let pipe = pipes
         .iter_mut()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
-    if !pipe.reader_open {
+    if !pipe.ends.owns(live_pid(), false) {
         return Err(AbiStatus::BadDescriptor);
     }
     if pipe.count == 0 {
-        return if pipe.writer_open { Err(AbiStatus::Busy) } else { Ok(0) };
+        return if pipe.ends.open(true) { Err(AbiStatus::Busy) } else { Ok(0) };
     }
     let take = pipe.count.min(out.len());
     for (index, byte) in out.iter_mut().take(take).enumerate() {
@@ -1084,10 +1089,10 @@ fn pipe_write(id: u32, data: &[u8]) -> Result<usize, AbiStatus> {
         .iter_mut()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
-    if !pipe.writer_open {
+    if !pipe.ends.owns(live_pid(), true) {
         return Err(AbiStatus::BadDescriptor);
     }
-    if !pipe.reader_open {
+    if !pipe.ends.open(false) {
         return Err(AbiStatus::NotFound);
     }
     let space = PIPE_CAPACITY - pipe.count;
@@ -1108,14 +1113,11 @@ fn pipe_close(id: u32, writer: bool) -> AbiStatus {
     let Some(index) = pipes.iter().position(|pipe| pipe.id == id) else {
         return AbiStatus::BadDescriptor;
     };
-    if writer {
-        pipes[index].writer_open = false;
-    } else {
-        pipes[index].reader_open = false;
-        pipes[index].count = 0;
-    }
-    if !pipes[index].reader_open && !pipes[index].writer_open {
-        pipes.remove(index);
+    let pipe = &mut pipes[index];
+    if !pipe.ends.close(live_pid(), writer) { return AbiStatus::BadDescriptor; }
+    if !pipe.ends.open(false) {
+        pipe.count = 0;
+        if !pipe.ends.open(true) { pipes.remove(index); }
     }
     AbiStatus::Ok
 }
@@ -1126,52 +1128,72 @@ fn pipe_status(id: u32) -> Result<u64, AbiStatus> {
         .iter()
         .find(|pipe| pipe.id == id)
         .ok_or(AbiStatus::BadDescriptor)?;
+    let pid = live_pid();
+    if !pipe.ends.owns(pid, false) && !pipe.ends.owns(pid, true) {
+        return Err(AbiStatus::BadDescriptor);
+    }
     let mut bits = 0u64;
     if pipe.count != 0 {
         bits |= 1;
     }
-    if pipe.count < PIPE_CAPACITY && pipe.reader_open {
+    if pipe.count < PIPE_CAPACITY && pipe.ends.open(false) {
         bits |= 2;
     }
-    if !pipe.writer_open {
+    if !pipe.ends.open(true) {
         bits |= 4;
     }
-    if !pipe.reader_open {
+    if !pipe.ends.open(false) {
         bits |= 8;
     }
     Ok(bits)
 }
 
-fn pipes_close_owner(owner: u32) {
-    PIPES.lock().retain(|pipe| pipe.owner != owner);
+pub(crate) fn release_process_resources(owner: u32) {
+    FILE_LOCKS.lock().release_all(owner);
+    pipes_close_owner(owner);
 }
 
-fn children_forget(parent: u32) {
+fn pipes_close_owner(owner: u32) {
+    PIPES.lock().retain_mut(|pipe| {
+        pipe.ends.close(owner, false);
+        pipe.ends.close(owner, true);
+        pipe.ends.open(false) || pipe.ends.open(true)
+    });
+}
+
+pub(crate) fn children_forget(parent: u32) {
     CHILDREN.lock().retain(|child| child.parent != parent);
 }
 
-pub(crate) fn record_child(pid: u32, parent: u32, code: i32) {
-    let mut children = CHILDREN.lock();
-    children.push(ChildRecord {
-        pid,
-        parent,
-        status: ((code as u32) & 0xff) << 8,
+/// Reassign already recorded statuses alongside the process table's live children.
+pub(crate) fn reparent_records(old: u32, adopter: Option<u32>) {
+    CHILDREN.lock().retain_mut(|child| {
+        if child.parent != old { return true; }
+        let Some(parent) = adopter else { return false };
+        child.parent = parent;
+        true
     });
 }
 
-fn take_child(parent: u32, wanted: i64, nohang: bool) -> Option<(u32, u32)> {
+pub(crate) fn record_child(pid: u32, parent: u32, group: u32, status: u32) {
+    CHILDREN.lock().push(ChildRecord { pid, parent, group, status });
+}
+
+fn take_child(parent: u32, wanted: i32) -> Option<(u32, u32)> {
+    use orbita_process::{Pid, process_model::matches_selector};
+    let group = Pid(crate::scheduler::current_group() as u64);
     let mut children = CHILDREN.lock();
     let index = children.iter().position(|child| {
-        child.parent == parent && (wanted < 0 || child.pid as i64 == wanted)
-    });
-    if let Some(index) = index {
-        let child = children.remove(index);
-        return Some((child.pid, child.status));
-    }
-    if nohang {
-        return Some((0, 0));
-    }
-    None
+        child.parent == parent && matches_selector(wanted, group, Pid(child.pid as u64), Pid(child.group as u64))
+    })?;
+    let child = children.remove(index);
+    Some((child.pid, child.status))
+}
+
+pub(crate) fn finish_native(code: i32) {
+    REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
+    orbita_platform::log_line_fmt(format_args!("[app] exit ring3 code={code}"));
+    orbita_arch_x86_64::syscall::finish_ring3(code as u64);
 }
 
 pub(crate) struct CloneFrames {
@@ -1274,7 +1296,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
-            | op::PROCESS_FORK | op::PROCESS_EXEC)
+            | op::PROCESS_FORK | op::PROCESS_EXEC | op::PROCESS_PPID..=op::PROCESS_SIGNAL_EXIT)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -1488,7 +1510,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(code) => {
                     pipes_close_owner(pid as u32);
                     children_forget(pid as u32);
-                    record_child(pid as u32, parent_pid, code);
+                    record_child(pid as u32, parent_pid, crate::scheduler::current_group(), (code as u32 & 255) << 8);
+                    crate::scheduler::notify_child();
                     if extended {
                         (pid << 32) | u64::from(code as u32)
                     } else {
@@ -3341,7 +3364,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 core::slice::from_raw_parts_mut(req.a2 as *mut u8, req.a3 as usize)
             };
             match pipe_read(req.a1 as u32, buffer) {
-                Ok(count) => count as u64,
+                Ok(count) => {
+                    if count != 0 { crate::scheduler::pipe_progress(); }
+                    count as u64
+                }
                 Err(AbiStatus::Busy)
                     if RING3_EXEC.load(Ordering::Relaxed)
                         && crate::scheduler::block_current(nr, a1) =>
@@ -3359,7 +3385,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 core::slice::from_raw_parts(req.a2 as *const u8, req.a3 as usize)
             };
             match pipe_write(req.a1 as u32, data) {
-                Ok(count) => count as u64,
+                Ok(count) => {
+                    if count != 0 { crate::scheduler::pipe_progress(); }
+                    count as u64
+                }
                 Err(AbiStatus::Busy)
                     if RING3_EXEC.load(Ordering::Relaxed)
                         && crate::scheduler::block_current(nr, a1) =>
@@ -3374,7 +3403,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             match pipe_close(req.a1 as u32, req.a2 == 1) {
-                AbiStatus::Ok => 0,
+                AbiStatus::Ok => {
+                    crate::scheduler::pipe_progress();
+                    0
+                }
                 status => count_error(status),
             }
         }
@@ -3457,8 +3489,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::InvalidArgument);
             }
             let parent = STARTUP.lock().as_ref().map(|start| start.pid).unwrap_or(0);
-            match take_child(parent, req.a1 as i64, req.a2 == 1) {
-                Some((0, _)) => 0,
+            match take_child(parent, req.a1 as i32) {
                 Some((pid, status)) => {
                     crate::scheduler::reap(pid);
                     // SAFETY: the 4-byte destination was range checked above.
@@ -3469,16 +3500,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     pid as u64
                 }
                 None => {
-                    // A fork child that is still runnable: block, let it run,
-                    // and retry this syscall once its status is recorded.
-                    if req.a2 == 0
-                        && RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::has_live_child()
-                        && crate::scheduler::block_current(nr, a1)
-                    {
+                    if !crate::scheduler::has_live_child(req.a1 as i32) {
+                        return count_error(AbiStatus::NotFound);
+                    }
+                    if req.a2 == 1 || crate::scheduler::block_current(nr, a1) {
                         return 0;
                     }
-                    count_error(AbiStatus::NotFound)
+                    count_error(AbiStatus::Busy)
                 }
             }
         }
@@ -3523,23 +3551,29 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             if stack.router_solicit() { 1 } else { 0 }
         }
-        op::EXIT => {
-            let code = req.a1 as u32 as i32;
+        op::PROCESS_PPID..=op::PROCESS_MASK => {
+            if !RING3_EXEC.load(Ordering::Relaxed) || req.a4 != 0 {
+                return count_error(AbiStatus::Unsupported);
+            }
+            crate::scheduler::control(nr, req.a1, req.a2, req.a3).unwrap_or_else(count_error)
+        }
+        op::EXIT | op::PROCESS_SIGNAL_EXIT => {
+            let signal = if nr == op::PROCESS_SIGNAL_EXIT {
+                if !(1..32).contains(&req.a1) || !RING3_EXEC.load(Ordering::Relaxed) {
+                    return count_error(AbiStatus::InvalidArgument);
+                }
+                req.a1 as u32
+            } else { 0 };
+            let code = if signal == 0 { req.a1 as i32 } else { 128 + signal as i32 };
             if RING3_EXEC.load(Ordering::Relaxed) {
-                match crate::scheduler::exit_current(code) {
+                match crate::scheduler::exit_current(code, signal) {
                     crate::scheduler::ExitOutcome::Switched => {
                         orbita_platform::log_line_fmt(format_args!(
                             "[app] child exit code={code} (cooperative switch)"
                         ));
                         return 0;
                     }
-                    crate::scheduler::ExitOutcome::Root => {
-                        REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
-                        orbita_platform::log_line_fmt(format_args!(
-                            "[app] exit ring3 code={code}"
-                        ));
-                        orbita_arch_x86_64::syscall::finish_ring3(code as u64 as i64 as u64);
-                    }
+                    crate::scheduler::ExitOutcome::Root(result) => finish_native(result),
                 }
             } else {
                 REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);

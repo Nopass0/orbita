@@ -539,7 +539,7 @@ pub mod nr {
     /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
     /// 8 reader closed. `a1` = id.
     pub const PIPE_STATUS: u64 = 139;
-    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
+    /// Reap a child: `a1` = PID (-1 any, 0 own group, <-1 group), `a2` = WNOHANG, `a3` =
     /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
     /// status when no child matches.
     pub const PROCESS_WAIT: u64 = 140;
@@ -547,16 +547,34 @@ pub mod nr {
     /// frames, verify byte equality, release the frames, and return 1 on
     /// success or 0 on failure. Stage-2 address-space enabler probe.
     pub const PROCESS_CLONE_SELFTEST: u64 = 141;
-    /// Fork the calling process: clone its live USER PML4 and app pages into
-    /// persistent frames. Returns the child pid in the parent and 0 in the
-    /// child (which resumes at the same instruction in its own address
-    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    /// Fork the caller with private page tables and copy-on-write APP pages.
+    /// Returns the new PID to the parent and zero to the child. No arguments.
     pub const PROCESS_FORK: u64 = 142;
     /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
     /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
     /// pid, parent, open pipes and identity; resets the user context to the
     /// new ELF entry. Returns only on failure (negative status). Stage-2.
     pub const PROCESS_EXEC: u64 = 143;
+    /// Parent PID of the current process, zero for the native root.
+    pub const PROCESS_PPID: u64 = 144;
+    /// Group of PID a1 (zero selects self).
+    pub const PROCESS_PGID: u64 = 145;
+    /// Session of PID a1 (zero selects self).
+    pub const PROCESS_SID: u64 = 146;
+    /// Move PID a1 to group a2. Zero group creates a group led by a1.
+    pub const PROCESS_SETPGID: u64 = 147;
+    /// Create a new session and group.
+    pub const PROCESS_SETSID: u64 = 148;
+    /// Send signal a2 to signed PID/group selector a1, zero probes permission.
+    pub const PROCESS_KILL: u64 = 149;
+    /// Consume the caller's pending signal bits.
+    pub const PROCESS_PENDING: u64 = 150;
+    /// Synchronize blocked, caught and ignored bitsets (a1..a3).
+    pub const PROCESS_POLICY: u64 = 151;
+    /// Read blocked (a1=0) or ignored (a1=1) bits after exec.
+    pub const PROCESS_MASK: u64 = 152;
+    /// Terminate self with signal a1 and report a POSIX signal wait status.
+    pub const PROCESS_SIGNAL_EXIT: u64 = 153;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

@@ -12,13 +12,14 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
-use orbita_abi::AbiStatus;
+use orbita_abi::{AbiStatus, nr as op};
 use orbita_arch_x86_64::syscall::{self, ResumeFrame};
 use orbita_arch_x86_64::user_timer;
 use orbita_mm::paging::{
     UserSpaceLayout,
     cow::{CowRegion, Resolution},
 };
+use orbita_process::process_model::{GroupError, SignalAction, matches_selector, may_signal};
 use orbita_process::startup::Startup;
 use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
@@ -27,11 +28,12 @@ const MAX_PROCESSES: usize = 16;
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// >0 while a synchronous nested run owns the machine (no switching).
 static SUSPEND_DEPTH: AtomicU32 = AtomicU32::new(0);
+static NESTED_PARENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Result of terminating the current process.
 pub(crate) enum ExitOutcome {
     /// The scheduler does not own this process; unwind to the kernel caller.
-    Root,
+    Root(i32),
     /// Another process was scheduled; the asm epilogue resumes it.
     Switched,
 }
@@ -48,6 +50,8 @@ struct Scheduler {
     current: Pid,
     states: Vec<ProcessState>,
     root: u64,
+    leader: Pid,
+    root_result: Option<i32>,
     cow: CowRegion,
     copies: usize,
     promotions: usize,
@@ -63,12 +67,14 @@ struct ChildTables {
 }
 
 /// Suspends scheduling for a synchronous nested run.
-pub(crate) fn suspend() {
+pub(crate) fn suspend(parent: u32) {
+    NESTED_PARENTS.lock().push(parent);
     SUSPEND_DEPTH.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Ends a [`suspend`] section.
 pub(crate) fn resume() {
+    NESTED_PARENTS.lock().pop();
     SUSPEND_DEPTH.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -244,6 +250,8 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
         table,
         current: pid,
         root: pml4,
+        leader: pid,
+        root_result: None,
         cow: CowRegion::new(UserSpaceLayout {
             base: crate::paging_setup::APP_REGION_BASE,
             size: crate::paging_setup::APP_REGION_SIZE as u64,
@@ -270,6 +278,10 @@ pub(crate) fn end_root() {
     let Some(mut sched) = SCHEDULER.lock().take() else {
         return;
     };
+    for slot in sched.table.records() {
+        crate::abi::release_process_resources(slot.pid.0 as u32);
+        crate::abi::children_forget(slot.pid.0 as u32);
+    }
     for child in sched.frames.drain(..) {
         release_child(&mut sched.cow, child);
     }
@@ -286,15 +298,48 @@ pub(crate) fn end_root() {
     }
 }
 
-/// True when the current root owns a child that has not exited yet.
-pub(crate) fn has_live_child() -> bool {
+/// Group used for waitpid(0) and synchronous child records.
+pub(crate) fn current_group() -> u32 {
+    let guard = SCHEDULER.lock();
+    guard
+        .as_ref()
+        .and_then(|s| s.table.slot(s.current))
+        .map_or(0, |slot| slot.job.group.0 as u32)
+}
+
+/// Only a matching live child can make a blocking wait succeed.
+pub(crate) fn has_live_child(selector: i32) -> bool {
     if suspended() {
         return false;
     }
     let guard = SCHEDULER.lock();
-    guard
-        .as_ref()
-        .is_some_and(|sched| sched.table.has_live_child(sched.current))
+    let Some(s) = guard.as_ref() else {
+        return false;
+    };
+    let group = s.table.slot(s.current).unwrap().job.group;
+    s.table.records().any(|slot| {
+        slot.parent == Some(s.current)
+            && !matches!(slot.state, SlotState::Exited(_))
+            && matches_selector(selector, group, slot.pid, slot.job.group)
+    })
+}
+
+/// Recheck waiting syscalls after a pipe state transition.
+pub(crate) fn pipe_progress() {
+    if !suspended() {
+        if let Some(s) = SCHEDULER.lock().as_mut() {
+            s.table.retry_blocked();
+        }
+    }
+}
+
+/// Synchronous spawn has returned to its parent.
+pub(crate) fn notify_child() {
+    if !suspended() {
+        if let Some(s) = SCHEDULER.lock().as_mut() {
+            s.table.slot_mut(s.current).unwrap().job.send(17);
+        }
+    }
 }
 
 /// Releases a reaped child's address space and slot.
@@ -303,13 +348,37 @@ pub(crate) fn reap(pid: u32) {
     let Some(sched) = guard.as_mut() else {
         return;
     };
-    let pid = Pid(u64::from(pid));
+    release_zombie(sched, Pid(u64::from(pid)));
+}
+
+fn release_zombie(sched: &mut Scheduler, pid: Pid) {
+    if sched.current == pid || sched.table.reap(pid).is_none() {
+        return;
+    }
     if let Some(index) = sched.frames.iter().position(|child| child.pid == pid) {
         release_child(&mut sched.cow, sched.frames.remove(index));
     }
     sched.states.retain(|state| state.pid != pid);
-    if sched.current != pid {
-        let _ = sched.table.reap(pid);
+}
+
+/// Recycle kernel-adopted zombies before another fork needs their slots.
+/// The old CR3 must have been switched out before its tables can be freed.
+fn collect_orphans(sched: &mut Scheduler) {
+    if sched.root_result.is_none() {
+        return;
+    }
+    loop {
+        let dead = sched
+            .table
+            .records()
+            .find(|slot| {
+                slot.pid != sched.current
+                    && slot.parent.is_none()
+                    && matches!(slot.state, SlotState::Exited(_))
+            })
+            .map(|slot| slot.pid);
+        let Some(pid) = dead else { break };
+        release_zombie(sched, pid);
     }
 }
 
@@ -328,6 +397,9 @@ pub(crate) fn block_current(operation: u64, request_pointer: u64) -> bool {
     };
     let pid = sched.current;
     if sched.table.slot(pid).map(|slot| slot.state) != Some(SlotState::Running) {
+        return false;
+    }
+    if sched.table.slot(pid).unwrap().job.deliverable() {
         return false;
     }
     let mut context = context_from_frame(&frame);
@@ -382,6 +454,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     let Some(sched) = guard.as_mut() else {
         return Err(AbiStatus::Unsupported);
     };
+    collect_orphans(sched);
     let parent = sched.current;
     let Some((source_pml4, state)) = sched.table.slot(parent).map(|slot| (slot.pml4, slot.state))
     else {
@@ -396,6 +469,9 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     {
         return Err(AbiStatus::IoError);
     }
+    let child = Pid(u64::from(
+        orbita_process::startup::allocate_pid().ok_or(AbiStatus::IoError)?,
+    ));
     let mut frames = crate::abi::CloneFrames::new();
     let Some(child_pml4) = sched.cow.fork(&mut frames, source_pml4) else {
         frames.release();
@@ -404,12 +480,17 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     // SAFETY: reload the active map to evict writable parent translations.
     unsafe { crate::paging_setup::switch_cr3(source_pml4) };
     let kernel_stack_top = syscall::kernel_stack_top();
-    let Some(child) = sched.table.fork_with_context(
-        parent,
-        child_pml4,
-        kernel_stack_top,
-        context_from_frame(&frame),
-    ) else {
+    if sched
+        .table
+        .spawn_at(
+            child,
+            Some(parent),
+            child_pml4,
+            kernel_stack_top,
+            context_from_frame(&frame).fork_child(),
+        )
+        .is_none()
+    {
         sched.cow.release(&mut frames, child_pml4, free_frame);
         frames.release();
         return Err(AbiStatus::IoError);
@@ -421,6 +502,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     ));
     let mut child_startup = startup;
     child_startup.pid = child.0 as u32;
+    crate::abi::pipes_inherit(parent.0 as u32, child.0 as u32);
     sched.table.slot_mut(child).unwrap().fpu = frame.fpu;
     sched.states.push(ProcessState {
         pid: child,
@@ -461,6 +543,7 @@ pub(crate) fn exec_current(
     if slot.state != SlotState::Running {
         return Err(AbiStatus::IoError);
     }
+    sched.table.slot_mut(pid).unwrap().job.exec();
     startup.pid = pid.0 as u32;
     user_timer::restore(None);
     let context = SavedUserContext {
@@ -479,31 +562,169 @@ pub(crate) fn exec_current(
     Ok(())
 }
 
-/// Terminates the current process. A child records its status for the
-/// parent, wakes it, and schedules it; the root keeps the existing
-/// `finish_ring3` unwind.
-pub(crate) fn exit_current(code: i32) -> ExitOutcome {
-    if suspended() {
-        return ExitOutcome::Root;
+/// Record one exit. The launch root adopts descendants, including zombies.
+/// After the root exits the kernel owns the remaining family until it drains.
+fn terminate(s: &mut Scheduler, pid: Pid, code: i32, signal: u32) {
+    let slot = s.table.slot(pid).unwrap();
+    let parent = slot.parent;
+    let group = slot.job.group.0 as u32;
+    if pid == s.leader {
+        s.root_result = Some(code);
     }
-    let mut guard = SCHEDULER.lock();
-    let Some(sched) = guard.as_mut() else {
-        return ExitOutcome::Root;
-    };
-    let pid = sched.current;
-    let Some(parent) = sched.table.slot(pid).and_then(|slot| slot.parent) else {
-        return ExitOutcome::Root;
-    };
-    let _ = sched.table.exit(pid, code);
-    if sched.table.live_count() <= 1 {
-        // SAFETY: BSP syscall with IF masked, no peer can run.
+    let adopter = s.root_result.is_none().then_some(s.leader);
+    s.table.exit(pid, code);
+    s.table.reparent(pid, adopter);
+    crate::abi::reparent_records(pid.0 as u32, adopter.map(|id| id.0 as u32));
+    crate::abi::release_process_resources(pid.0 as u32);
+    if let Some(parent) = parent {
+        let status = if signal == 0 {
+            (code as u32 & 255) << 8
+        } else {
+            signal
+        };
+        crate::abi::record_child(pid.0 as u32, parent.0 as u32, group, status);
+        s.table.slot_mut(parent).unwrap().job.send(17);
+    }
+    s.table.retry_blocked();
+    if s.table.live_count() <= 1 {
+        // SAFETY: BSP syscall with interrupts masked.
         unsafe { user_timer::set_tick(None) };
     }
-    crate::abi::record_child(pid.0 as u32, parent.0 as u32, code);
-    let _ = sched.table.wake(parent);
-    let Some(next) = sched.table.next_ready() else {
-        return ExitOutcome::Root;
+}
+
+fn resume_after_exit(s: &mut Scheduler) -> ExitOutcome {
+    if let Some(next) = s.table.next_ready() {
+        switch_to(s, next);
+        ExitOutcome::Switched
+    } else {
+        ExitOutcome::Root(s.root_result.expect("last process without root status"))
+    }
+}
+
+/// Exit with a normal code or a terminating signal.
+pub(crate) fn exit_current(code: i32, signal: u32) -> ExitOutcome {
+    if suspended() {
+        return ExitOutcome::Root(code);
+    }
+    let mut guard = SCHEDULER.lock();
+    let Some(s) = guard.as_mut() else {
+        return ExitOutcome::Root(code);
     };
-    switch_to(sched, next);
-    ExitOutcome::Switched
+    terminate(s, s.current, code, signal);
+    resume_after_exit(s)
+}
+
+fn group_status(error: GroupError) -> AbiStatus {
+    match error {
+        GroupError::Missing => AbiStatus::NotFound,
+        GroupError::Forbidden => AbiStatus::PermissionDenied,
+        GroupError::Executed => AbiStatus::Busy,
+    }
+}
+
+/// Handle the ring-3 job-control operations. All lookups are family-local.
+pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64) -> Result<u64, AbiStatus> {
+    if suspended() {
+        // Nested spawn borrows the caller's CR3 and inherits its group/session.
+        // Never let a nested request mutate the suspended parent's slot.
+        if nr == op::PROCESS_PPID {
+            return Ok(NESTED_PARENTS.lock().last().copied().unwrap_or(0) as u64);
+        }
+        if !matches!(nr, op::PROCESS_PGID | op::PROCESS_SID)
+            || (a != 0 && a != u64::from(crate::abi::live_pid()))
+        {
+            return Err(AbiStatus::Unsupported);
+        }
+    }
+    let mut guard = SCHEDULER.lock();
+    let s = guard.as_mut().ok_or(AbiStatus::Unsupported)?;
+    let me = s.current;
+    let target = if a == 0 || suspended() { me } else { Pid(a) };
+    let slot = s.table.slot(me).ok_or(AbiStatus::NotFound)?;
+    let group = slot.job.group;
+    match nr {
+        op::PROCESS_PPID => Ok(slot.parent.map_or(0, |pid| pid.0)),
+        op::PROCESS_PGID | op::PROCESS_SID => {
+            let job = s.table.slot(target).ok_or(AbiStatus::NotFound)?.job;
+            Ok(if nr == op::PROCESS_PGID {
+                job.group.0
+            } else {
+                job.session.0
+            })
+        }
+        op::PROCESS_SETSID => s.table.setsid(me).map(|id| id.0).map_err(group_status),
+        op::PROCESS_SETPGID => {
+            if a > i32::MAX as u64 || b > i32::MAX as u64 {
+                return Err(AbiStatus::InvalidArgument);
+            }
+            let new = if b == 0 { target } else { Pid(b) };
+            s.table.setpgid(me, target, new).map_err(group_status)?;
+            Ok(0)
+        }
+        op::PROCESS_PENDING => Ok(s.table.slot_mut(me).unwrap().job.take_pending() as u64),
+        op::PROCESS_MASK => {
+            let (blocked, ignored) = slot.job.masks();
+            Ok(u64::from(if a == 0 { blocked } else { ignored }))
+        }
+        op::PROCESS_POLICY => {
+            s.table
+                .slot_mut(me)
+                .unwrap()
+                .job
+                .policy(a as u32, b as u32, c as u32);
+            Ok(0)
+        }
+        op::PROCESS_KILL => {
+            if !matches!(b, 0..=15 | 17 | 28) || a != (a as i32 as i64 as u64) {
+                return Err(AbiStatus::InvalidArgument);
+            }
+            let selector = a as i32;
+            let sender = crate::abi::current_startup().ok_or(AbiStatus::Unsupported)?;
+            let mut matched = false;
+            let mut allowed = false;
+            let mut victims = Vec::new();
+            for state in &s.states {
+                let pid = state.pid;
+                let slot = s.table.slot(pid).unwrap();
+                if matches!(slot.state, SlotState::Exited(_))
+                    || (selector == -1 && pid == me)
+                    || !matches_selector(selector, group, pid, slot.job.group)
+                {
+                    continue;
+                }
+                matched = true;
+                let dest = state.startup.as_ref().unwrap_or(&sender);
+                if pid != me
+                    && !may_signal(sender.real_uid, sender.uid, dest.real_uid, dest.saved_uid)
+                {
+                    continue;
+                }
+                allowed = true;
+                match s.table.slot_mut(pid).unwrap().job.send(b as u32) {
+                    SignalAction::Terminate => victims.push(pid),
+                    SignalAction::Pending => {
+                        s.table.wake(pid);
+                    }
+                    SignalAction::Ignore => {}
+                }
+            }
+            if !matched {
+                return Err(AbiStatus::NotFound);
+            }
+            if !allowed {
+                return Err(AbiStatus::PermissionDenied);
+            }
+            let self_exit = victims.contains(&me);
+            for pid in victims {
+                terminate(s, pid, 128 + b as i32, b as u32);
+            }
+            if self_exit {
+                if let ExitOutcome::Root(code) = resume_after_exit(s) {
+                    crate::abi::finish_native(code);
+                }
+            }
+            Ok(0)
+        }
+        _ => Err(AbiStatus::InvalidArgument),
+    }
 }

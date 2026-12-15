@@ -17,11 +17,9 @@ extern "C" {
 #define WIFSTOPPED(status) (((status) & 0xff) == 0x7f)
 #define WSTOPSIG(status) (((status) >> 8) & 0xff)
 
-/* Reap a child that has already finished. Children run synchronously, so a
- * successful spawn has already completed when the parent resumes; waitpid
- * reports its stored status. pid -1 waits for any child, pid > 0 for that
- * child. WNOHANG returns 0 when no matching child exists. Returns the pid,
- * 0 for WNOHANG, or -1 with ECHILD/EINVAL. */
+/* Positive PID selects one child, -1 any, zero the current group, and
+ * values below -1 the specified group. WNOHANG returns 0 for a live match.
+ * WUNTRACED is accepted but stop/continue events are not yet available. */
 pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
 

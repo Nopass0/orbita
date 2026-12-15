@@ -1,8 +1,5 @@
-/* POSIX pipe over the kernel pipe ABI.
- *
- * Both ends live in the caller's process. Reads and writes poll the kernel
- * buffer and sleep one millisecond when the peer cannot make progress, so a
- * reader in another SDK thread sees writes without blocking the scheduler. */
+/* Pipe endpoints are inherited at fork. A busy operation may switch to a
+ * ready process in the kernel, or retry here for a local SDK thread. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -10,6 +7,9 @@
 #include <unistd.h>
 
 #include "orbita.h"
+
+extern void orb_signal_broken_pipe(void) __attribute__((weak));
+extern void orb_signal_poll(void) __attribute__((weak));
 
 #define PIPE_FD_LIMIT 16
 
@@ -90,6 +90,7 @@ ssize_t orb_pipe_read_fd(int fd, void *buffer, size_t count) {
     const uint32_t id = pipe_id(fd);
     for (;;) {
         const int64_t result = orb_pipe_read(id, buffer, count);
+        if (orb_signal_poll) orb_signal_poll();
         if (result >= 0) return (ssize_t)result;
         if (result == -ORB_FS_BUSY) {
             if (pipe_is_nonblocking(id)) {
@@ -119,6 +120,7 @@ ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count) {
     size_t done = 0;
     while (done < count) {
         const int64_t result = orb_pipe_write(id, bytes + done, count - done);
+        if (orb_signal_poll) orb_signal_poll();
         if (result > 0) {
             done += (size_t)result;
             continue;
@@ -129,6 +131,7 @@ ssize_t orb_pipe_write_fd(int fd, const void *buffer, size_t count) {
             continue;
         }
         if (result == -ORB_FS_NOT_FOUND) {
+            if (orb_signal_broken_pipe) orb_signal_broken_pipe();
             errno = EPIPE;
             return done != 0 ? (ssize_t)done : -1;
         }
