@@ -109,48 +109,80 @@ impl ControlIdentity {
     }
 }
 
-/// Request bytes and the software identity expected on completion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Request and software identity awaiting at most one matching terminal result.
+#[derive(Debug)]
 pub struct PendingControl {
     identity: ControlIdentity,
-    setup: SetupPacket,
+    setup: Option<SetupPacket>,
 }
 
-/// Why a completed reply must not be passed to the descriptor reader.
+/// Transport result reported by the future host integration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlStatus {
+    /// The host verified successful completion of the status stage.
+    Success,
+    /// The host reported a terminal transport failure.
+    Failed,
+}
+
+/// Why a completion did not supply accepted data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlReplyError {
     /// The observation belongs to another attachment or request.
     Identity,
+    /// A matching terminal result was already handled.
+    AlreadyCompleted,
+    /// The host reported a terminal transport failure.
+    Status,
     /// The observation carried bytes beyond the request's expected data stage.
     DataLength,
 }
 
 impl PendingControl {
-    /// Records the request only. A caller must separately submit it and
-    /// verify a successful transport status stage before accepting bytes.
+    /// Records the request only; it does not submit a transfer.
     pub const fn new(identity: ControlIdentity, setup: SetupPacket) -> Self {
-        Self { identity, setup }
+        Self { identity, setup: Some(setup) }
     }
 
-    /// Borrows a matching reply without copying or changing it or the device.
-    /// A short IN reply is legal here; the descriptor parser decides if the
-    /// response suffices. A zero-length request cannot deliver data.
+    /// Handles one matching terminal result. An unrelated observation leaves
+    /// the request pending. Matching failure or excess data also consumes it;
+    /// a retry must use a fresh identity.
+    ///
+    /// Short successful IN data is accepted here; its parser decides whether
+    /// it suffices. The caller owns the status and bytes; this is not a
+    /// hardware acknowledgment or transfer submission.
     ///
     /// ```
     /// use core::num::{NonZeroU32, NonZeroU64};
-    /// use orbita_hw::usb_control::{ControlIdentity, PendingControl, SetupPacket};
+    /// use orbita_hw::usb_control::{
+    ///     ControlIdentity, ControlReplyError, ControlStatus, PendingControl, SetupPacket,
+    /// };
     /// let identity = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
-    /// let pending = PendingControl::new(identity, SetupPacket::read_device_prefix());
-    /// assert_eq!(pending.reply(identity, &[1; 8]).unwrap(), &[1; 8]);
-    /// assert!(pending.reply(identity, &[1; 9]).is_err());
+    /// let mut pending = PendingControl::new(identity, SetupPacket::read_device_prefix());
+    /// assert_eq!(pending.complete(identity, ControlStatus::Success, &[1; 8]).unwrap(), &[1; 8]);
+    /// assert_eq!(pending.complete(identity, ControlStatus::Success, &[1; 8]),
+    ///            Err(ControlReplyError::AlreadyCompleted));
     /// ```
-    pub fn reply(self, observed: ControlIdentity, bytes: &[u8]) -> Result<&[u8], ControlReplyError> {
-        if observed != self.identity { return Err(ControlReplyError::Identity); }
-        let maximum = match self.setup.data_stage() {
+    pub fn complete<'a>(
+        &mut self,
+        observed: ControlIdentity,
+        status: ControlStatus,
+        bytes: &'a [u8],
+    ) -> Result<&'a [u8], ControlReplyError> {
+        if observed != self.identity {
+            return Err(ControlReplyError::Identity);
+        }
+        let setup = self.setup.take().ok_or(ControlReplyError::AlreadyCompleted)?;
+        if status != ControlStatus::Success {
+            return Err(ControlReplyError::Status);
+        }
+        let maximum = match setup.data_stage() {
             DataStage::None => 0,
             DataStage::In(length) => usize::from(length),
         };
-        if bytes.len() > maximum { return Err(ControlReplyError::DataLength); }
+        if bytes.len() > maximum {
+            return Err(ControlReplyError::DataLength);
+        }
         Ok(bytes)
     }
 }
@@ -296,26 +328,48 @@ mod tests {
         [18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2];
 
     #[test]
-    fn a_reply_must_match_both_attachment_generation_and_transfer() {
+    fn only_matching_attachment_and_request_consume_a_terminal_result() {
         let identity = |epoch, sequence| ControlIdentity::new(
             NonZeroU64::new(epoch).unwrap(), NonZeroU32::new(sequence).unwrap(),
         );
         let expected = identity(6, 2);
-        let first = PendingControl::new(expected, SetupPacket::read_device_prefix());
-        assert_eq!(first.reply(identity(5, 2), &DEVICE[..8]), Err(ControlReplyError::Identity));
-        assert_eq!(first.reply(identity(6, 1), &DEVICE[..8]), Err(ControlReplyError::Identity));
-        assert_eq!(first.reply(expected, &DEVICE[..9]), Err(ControlReplyError::DataLength));
-        let short = first.reply(expected, &DEVICE[..7]).unwrap();
+        let mut pending = PendingControl::new(expected, SetupPacket::read_device_prefix());
+        assert_eq!(pending.complete(identity(5, 2), ControlStatus::Success, &DEVICE[..8]),
+            Err(ControlReplyError::Identity));
+        assert_eq!(pending.complete(identity(6, 1), ControlStatus::Failed, &[]),
+            Err(ControlReplyError::Identity));
+        let short = pending.complete(expected, ControlStatus::Success, &DEVICE[..7]).unwrap();
         assert_eq!(DeviceRead::from_prefix_reply(short), Err(DeviceReadError::ReplyLength));
-        assert!(DeviceRead::from_prefix_reply(first.reply(expected, &DEVICE[..8]).unwrap()).is_ok());
+        assert_eq!(pending.complete(expected, ControlStatus::Success, &DEVICE[..8]),
+            Err(ControlReplyError::AlreadyCompleted));
+    }
+
+    #[test]
+    fn matching_failure_or_overlong_data_consumes_that_request() {
+        let expected = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
+        for (status, error) in [
+            (ControlStatus::Failed, ControlReplyError::Status),
+            (ControlStatus::Success, ControlReplyError::DataLength),
+        ] {
+            let mut pending = PendingControl::new(expected, SetupPacket::read_device_prefix());
+            assert_eq!(pending.complete(expected, status, &DEVICE[..9]), Err(error));
+            assert_eq!(pending.complete(expected, ControlStatus::Success, &DEVICE[..8]),
+                Err(ControlReplyError::AlreadyCompleted));
+        }
     }
 
     #[test]
     fn a_request_without_data_accepts_only_empty_matching_reply() {
-        let expected = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
-        let pending = PendingControl::new(expected, SetupPacket::set_boot_protocol(0));
-        assert_eq!(pending.reply(expected, &[]), Ok([].as_slice()));
-        assert_eq!(pending.reply(expected, &[0]), Err(ControlReplyError::DataLength));
+        let first = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
+        let retry = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::new(2).unwrap());
+        let request = SetupPacket::set_boot_protocol(0);
+        let mut pending = PendingControl::new(first, request);
+        assert_eq!(pending.complete(first, ControlStatus::Success, &[0]),
+            Err(ControlReplyError::DataLength));
+        let mut pending = PendingControl::new(retry, request);
+        assert_eq!(pending.complete(first, ControlStatus::Success, &[]),
+            Err(ControlReplyError::Identity));
+        assert_eq!(pending.complete(retry, ControlStatus::Success, &[]), Ok([].as_slice()));
     }
 
     #[test]
