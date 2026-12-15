@@ -329,3 +329,22 @@ QEMU q35/TCG, OVMF, Software/GOP 1920×1080, масштаб 1.0; ядро соб
 снят QMP `screendump`, уменьшен до 1440×810 и сжат в JPEG.
 
 ![Нативное окно Summit с подписью 100 m](media/qemu-native-view.jpg)
+
+### Нативный калькулятор в QEMU (`bg calculator`)
+
+QEMU q35/TCG, OVMF, Software/GOP 1920×1080, `-device virtio-tablet-pci`,
+`-fw_cfg opt/ovmf/XResolution/YResolution` 1920×1080; ядро собрано с
+`--features desktop-calculator-smoke`, образ — `pack-all --ui-smoke`
+(пакет `calculator.orbpkg`, Rust `std` + `orbita-sdk::view::View`).
+Окно 360×420 строится по `apps/calculator/ui/layout.html` и
+`style.css`: 28 узлов, 24 кнопки, строка описания, выражение, результат и
+статус истории. Скрипт `scripts/qemu-native-calculator.py` кликами QMP
+вводит `(3+4)*2=` (результат `14`), очищает, затем `0,1+0.2=`
+(результат `0.3`) и нажимает «Копия»; в serial подтверждаются
+`desktop: native window opened`,
+`desktop: label updated result 14`,
+`desktop: label updated result 0.3` и строка
+`История 2/16 · скопировано: 0.3`. Кадр снят QMP `screendump`,
+уменьшен до 1440×810 и сохранён в JPEG.
+
+![Нативное окно калькулятора Orbita: 0,1+0.2 = 0.3 и статус скопировано](media/qemu-native-calculator.jpg)

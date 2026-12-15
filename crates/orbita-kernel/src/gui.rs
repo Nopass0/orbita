@@ -786,6 +786,11 @@ pub(crate) fn run(
         let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
         println!("Orbita OS: view smoke {:?}", result.lines);
     }
+    #[cfg(feature = "desktop-calculator-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/calculator.orbpkg");
+        println!("Orbita OS: native calculator smoke {:?}", result.lines);
+    }
 
     loop {
         service_network(
