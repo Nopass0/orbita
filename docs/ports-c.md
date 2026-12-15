@@ -1122,16 +1122,20 @@ ulp, и выполняет свыше 360 000 сравнений (на Windows-�
 
 `fabsl`, `floorl`, `ceill`, `truncl`, `roundl`, `sqrtl`, `fmodl`, `expl`,
 `exp2l`, `logl`, `log2l`, `log10l`, `powl`, `sinl`, `cosl`, `tanl`, `atanl`,
-`atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`, `tanhl` используют 80-битный
-x87-стек и те же инструкции (`fsqrt`, `fprem`, `fyl2x`, `f2xm1`, `fscale`,
-`fsin`/`fcos`/`fptan`/`fpatan`). На ELF-цели `long double` хранится в
-80-битном формате; `floorl`/`ceill`/`truncl` работают с полями мантиссы и
-порядка, а `roundl` округляет половину от нуля. На хосте, где
-`long double` равен `double` (Windows), эти функции используют двойную
-реализацию, поэтому дифференциальный тест проверяет общий контракт, а
-80-битная точность подтверждается гостевым сценарием (`1.0L/3.0L`
-отличается от `double`). Хостовый дифференциальный тест сравнивает
-23 функции на 5 025 входах с ошибкой не более 2 ulp.
+`atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`, `tanhl`, а также `acoshl`,
+`asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`, `fminl`, `fmaxl`
+используют 80-битный x87-стек и инструкции (`fsqrt`, `fprem`, `fyl2x`,
+`f2xm1`, `fscale`, `fsin`/`fcos`/`fptan`/`fpatan`) или устойчивые
+алгоритмы поверх них (ряды для `expm1l`/`log1pl`/`asinhl`, Ньютон для
+`cbrtl`, масштабирование `frexpl`/`ldexpl` для `hypotl`). На ELF-цели
+`long double` хранится в 80-битном формате; `floorl`/`ceill`/`truncl`
+работают с полями мантиссы и порядка, а `roundl` округляет половину от
+нуля. На хосте, где `long double` равен `double` (Windows), эти функции
+используют двойную реализацию, поэтому дифференциальный тест проверяет
+общий контракт, а 80-битная точность подтверждается гостевым сценарием
+(`1.0L/3.0L` отличается от `double` и `acoshl(1+1e-18L) > 1e-9L`).
+Хостовый дифференциальный тест сравнивает 30 функций на 5 025 входах с
+ошибкой не более 8 ulp (фактически до 3 ulp на Linux x86-64).
 Для `expl` аргумент приводится к малому диапазону с раздельными частями
 ln(2). В ELF-версии `powl` промежуточный остаток сохраняется до масштабирования
 на x87. Это проверяется хостовым дифференциальным тестом, а не замером скорости.
@@ -1751,9 +1755,11 @@ DNSSEC/DoH, а сортировка RFC 6724 реализует только о�
 функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
 `fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
 `ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
-Где у C SDK нет long-double варианта (`acosh`, `asinh`, `atanh`, `expm1`,
-`log1p`, `cbrt`, `hypot`, `fmin`, `fmax`), перегрузка считает в `double`
-и расширяет результат — точность ограничена `double`.
+Перегрузки `long double` для `acosh`, `asinh`, `atanh`, `expm1`, `log1p`,
+`cbrt`, `hypot`, `fmin` и `fmax` вызывают соответствующие x87-функции
+`acoshl`, `asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`,
+`fminl` и `fmaxl`; на ELF-цели сохраняется 80-битная точность (проверяется
+значением `1.0L + 1e-18L`, которое в `double` округляется до 1).
 
 Макросы `isfinite`/`isinf`/`isnan`/`signbit`/`fpclassify` и сравнения
 `isgreater`/`isless`/… заменены перегруженными функциями, поэтому

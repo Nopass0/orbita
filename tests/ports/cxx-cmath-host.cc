@@ -1,5 +1,6 @@
 /* Host check of the <cmath> overloads and classification replacements. */
 #include <cassert>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <type_traits>
@@ -53,6 +54,21 @@ int main() {
     assert(std::expm1(0.0L) == 0.0L);
     assert(std::log1p(0.0f) == 0.0f);
     assert(std::cbrt(27.0f) == 3.0f);
+    assert(std::acosh(2.0L) > 1.3169578969248167L && std::acosh(2.0L) < 1.3169578969248169L);
+    assert(std::asinh(1.0L) > 0.8813735870195429L && std::asinh(1.0L) < 0.8813735870195431L);
+    assert(std::atanh(0.5L) > 0.5493061443340548L && std::atanh(0.5L) < 0.5493061443340550L);
+    assert(std::expm1(1.0L) > 1.718281828459045L && std::expm1(1.0L) < 1.718281828459046L);
+    assert(std::log1p(1.0L) > 0.6931471805599452L && std::log1p(1.0L) < 0.6931471805599454L);
+    assert(std::cbrt(-8.0L) == -2.0L);
+    assert(std::fmin(1.0L, 2.0L) == 1.0L && std::fmax(1.0L, 2.0L) == 2.0L);
+    assert(std::hypot(5.0L, 12.0L) == 13.0L);
+#if LDBL_MANT_DIG > DBL_MANT_DIG
+    assert(std::acosh(1.0L + 1e-18L) > 1.0e-9L);
+    assert(std::asinh(1e-18L) > 0.99e-18L && std::asinh(1e-18L) < 1.01e-18L);
+    assert(std::atanh(1e-18L) > 0.99e-18L && std::atanh(1e-18L) < 1.01e-18L);
+    assert(std::expm1(1e-18L) > 0.99e-18L && std::expm1(1e-18L) < 1.01e-18L);
+    assert(std::log1p(1e-18L) > 0.99e-18L && std::log1p(1e-18L) < 1.01e-18L);
+#endif
 
     int exponent = 0;
     assert(std::frexp(8.0L, &exponent) == 0.5L && exponent == 4);

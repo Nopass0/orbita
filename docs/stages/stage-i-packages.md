@@ -2288,3 +2288,30 @@ amespace std`n  поверх существующих C-заголовков SDK
   IPv6 nameserver, `rotate`/`timeout`/`attempts`; RFC 6724 — подмножество
   (scope + longest prefix, без label/rule 5/deprecated); кэш 16 записей;
   `search` ≤ 6 доменов, `ndots` 0..15.
+
+## 2026-12-16 — long-double variants acoshl/asinhl/atanhl/expm1l/log1pl/cbrtl/hypotl/fminl/fmaxl и <cmath>
+
+- `sdk/c/math_long_double.c`: добавлены `acoshl`, `asinhl`, `atanhl`,
+  `expm1l`, `log1pl`, `cbrtl`, `hypotl`, `fminl`, `fmaxl` на x87
+  long double (`expm1l`/`log1pl` — ряды для малых аргументов,
+  `cbrtl` — начальное приближение `expl(logl/3)` + Ньютон,
+  `hypotl` — `frexpl`/`ldexpl` масштабирование без переполнения,
+  `fminl`/`fmaxl` — семантика NaN и знака нуля как у double-версий).
+- `sdk/c/include/math.h`: прототипы новых xl-функций.
+- `sdk/cxx/include/cmath`: long-double перегрузки `acosh`/`asinh`/`atanh`/
+  `expm1`/`log1p`/`cbrt`/`hypot`/`fmin`/`fmax` вызывают xl-функции вместо
+  приведения к double.
+- Тесты: `tests/ports/math-long-double-host.c` расширен до 30 функций и
+  5 025 входов (граница 8 ulp; на Linux gcc:13 фактически 3 ulp);
+  `tests/ports/cxx-cmath-host.cc` и гостевая `tests/ports/cxx-stl-probe.h`
+  проверяют значения, домены и (при `LDBL_MANT_DIG > DBL_MANT_DIG`)
+  точность `1+1e-18L`, недостижимую в double.
+- ✅ Host: `check-c-sdk-math-long-double.sh` (Docker gcc:13, Linux) —
+  `30 functions, worst 3 ulp over 5025 inputs`; `check-cxx-stl.sh`
+  (Windows clang и Docker gcc:13) — 0; workspace tests 0 failed.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `boots=1`.
+- 🔄 Остаётся: `std::abs` для unsigned в `<cmath>`; остальные пункты
+  цели (CSPRNG/Rust std, C++ STL исключения/RTTI/wstring, сигналы/IRQ,
+  capabilities, IPv6 extension headers/DHCPv6).
