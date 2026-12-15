@@ -4,8 +4,7 @@
 //! syscall dispatch or at a timer interrupt from user mode. A blocked
 //! syscall is rewound for retry. Timer frames resume at the exact user PC.
 //!
-//! Address spaces are private: `fork` clones the live USER PML4 and every app
-//! page into persistent frames, and reaping the child frees them again.
+//! Fork clones the page tables and shares APP data until the first write.
 //! A nested synchronous `spawn` (which runs inside a live parent syscall)
 //! suspends the scheduler so its emulated child never touches the table.
 
@@ -16,6 +15,10 @@ use spin::Mutex;
 use orbita_abi::AbiStatus;
 use orbita_arch_x86_64::syscall::{self, ResumeFrame};
 use orbita_arch_x86_64::user_timer;
+use orbita_mm::paging::{
+    UserSpaceLayout,
+    cow::{CowRegion, Resolution},
+};
 use orbita_process::startup::Startup;
 use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
@@ -44,8 +47,19 @@ struct Scheduler {
     table: ProcessTable,
     current: Pid,
     states: Vec<ProcessState>,
-    /// Cloned address-space frames owned by fork children, freed on reap.
-    frames: Vec<(Pid, Vec<u64>)>,
+    root: u64,
+    cow: CowRegion,
+    copies: usize,
+    promotions: usize,
+    /// Private page tables owned by fork children, freed on reap.
+    frames: Vec<ChildTables>,
+    baseline: u64,
+}
+
+struct ChildTables {
+    pid: Pid,
+    root: u64,
+    frames: crate::abi::CloneFrames,
 }
 
 /// Suspends scheduling for a synchronous nested run.
@@ -130,12 +144,85 @@ extern "win64" fn timer_tick() {
     }
 }
 
-fn free_frames(frames: &[u64]) {
-    for frame in frames {
-        orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
-            start: orbita_mm::PhysAddr(*frame),
-        });
+fn free_frame(frame: u64) {
+    orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
+        start: orbita_mm::PhysAddr(frame),
+    });
+}
+
+/// Recover protection faults on user pages, including kernel copyout.
+pub(crate) extern "win64" fn page_fault(address: u64, error: u64) -> bool {
+    if !(orbita_abi::APP_BASE..orbita_abi::APP_END).contains(&address) {
+        return false;
     }
+    let Some(mut guard) = SCHEDULER.try_lock() else {
+        return false;
+    };
+    let Some(sched) = guard.as_mut() else {
+        return false;
+    };
+    let cr3 = orbita_arch_x86_64::cpu::read_cr3();
+    if sched.table.slot(sched.current).map(|slot| slot.pml4) != Some(cr3) {
+        return false;
+    }
+    let result = sched.cow.resolve(
+        &mut crate::abi::CloneFrames::new(),
+        cr3,
+        address,
+        error,
+        |va| {
+            let frame = orbita_mm::allocate_persistent_frame()?.start.0;
+            // SAFETY: the old user translation is still readable. The new frame
+            // is identity mapped outside the reserved APP interval.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    va as *const u8,
+                    frame as *mut u8,
+                    orbita_mm::PAGE_SIZE,
+                );
+            }
+            Some(frame)
+        },
+    );
+    match result {
+        Some(Resolution::Copied) => sched.copies += 1,
+        Some(Resolution::Promoted) => sched.promotions += 1,
+        None => return false,
+    }
+    // SAFETY: BSP only, IF masked, this CR3 is still installed.
+    unsafe { core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
+    true
+}
+
+fn release_child(cow: &mut CowRegion, mut child: ChildTables) {
+    cow.release(&mut child.frames, child.root, free_frame);
+    child.frames.release();
+}
+
+/// Discard a validated exec image without copying its old contents on write.
+pub(crate) fn reset_image() -> Result<(), AbiStatus> {
+    if suspended() {
+        return Err(AbiStatus::Unsupported);
+    }
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut().ok_or(AbiStatus::Unsupported)?;
+    let cr3 = orbita_arch_x86_64::cpu::read_cr3();
+    if sched.table.slot(sched.current).map(|slot| slot.pml4) != Some(cr3) {
+        return Err(AbiStatus::IoError);
+    }
+    if orbita_mm::available_persistent_frames() < sched.cow.required_capacity(false) as u64 {
+        return Err(AbiStatus::IoError);
+    }
+    let zero = orbita_mm::allocate_persistent_frame().ok_or(AbiStatus::IoError)?;
+    sched.cow.reset_zeroed(
+        &mut crate::abi::CloneFrames::new(),
+        cr3,
+        zero.start.0,
+        free_frame,
+    );
+    // SAFETY: only APP leaves changed. No user pointers are live here.
+    unsafe { crate::paging_setup::switch_cr3(cr3) };
+    Ok(())
 }
 
 /// Registers the root process that is about to enter ring 3. `entry`/`user_rsp`
@@ -156,8 +243,17 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
     let mut sched = Scheduler {
         table,
         current: pid,
+        root: pml4,
+        cow: CowRegion::new(UserSpaceLayout {
+            base: crate::paging_setup::APP_REGION_BASE,
+            size: crate::paging_setup::APP_REGION_SIZE as u64,
+        })
+        .unwrap(),
+        copies: 0,
+        promotions: 0,
         states: Vec::new(),
         frames: Vec::new(),
+        baseline: orbita_mm::persistent_frame_stats().1,
     };
     sched.states.push(ProcessState {
         pid,
@@ -174,8 +270,19 @@ pub(crate) fn end_root() {
     let Some(mut sched) = SCHEDULER.lock().take() else {
         return;
     };
-    for (_, frames) in sched.frames.drain(..) {
-        free_frames(&frames);
+    for child in sched.frames.drain(..) {
+        release_child(&mut sched.cow, child);
+    }
+    sched
+        .cow
+        .release(&mut crate::abi::CloneFrames::new(), sched.root, free_frame);
+    if sched.copies != 0 || sched.promotions != 0 {
+        orbita_platform::log_line_fmt(format_args!(
+            "cow: copies={} promotions={} frames_restored={}",
+            sched.copies,
+            sched.promotions,
+            orbita_mm::persistent_frame_stats().1 == sched.baseline
+        ));
     }
 }
 
@@ -197,9 +304,8 @@ pub(crate) fn reap(pid: u32) {
         return;
     };
     let pid = Pid(u64::from(pid));
-    if let Some(index) = sched.frames.iter().position(|(owner, _)| *owner == pid) {
-        let (_, frames) = sched.frames.remove(index);
-        free_frames(&frames);
+    if let Some(index) = sched.frames.iter().position(|child| child.pid == pid) {
+        release_child(&mut sched.cow, sched.frames.remove(index));
     }
     sched.states.retain(|state| state.pid != pid);
     if sched.current != pid {
@@ -245,9 +351,16 @@ fn switch_to(sched: &mut Scheduler, next: Pid) {
     syscall::request_switch(&frame);
     let _ = sched.table.mark_running(next);
     let incoming = sched.states.iter_mut().find(|s| s.pid == next).unwrap();
-    let startup = incoming.startup.take().expect("ready process without startup");
+    let startup = incoming
+        .startup
+        .take()
+        .expect("ready process without startup");
     let timer = incoming.timer.take();
-    let outgoing = sched.states.iter_mut().find(|s| s.pid == sched.current).unwrap();
+    let outgoing = sched
+        .states
+        .iter_mut()
+        .find(|s| s.pid == sched.current)
+        .unwrap();
     outgoing.startup = crate::abi::exchange_startup(startup);
     outgoing.timer = user_timer::snapshot();
     user_timer::restore(timer);
@@ -270,35 +383,26 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         return Err(AbiStatus::Unsupported);
     };
     let parent = sched.current;
-    let Some((source_pml4, state)) = sched
-        .table
-        .slot(parent)
-        .map(|slot| (slot.pml4, slot.state))
+    let Some((source_pml4, state)) = sched.table.slot(parent).map(|slot| (slot.pml4, slot.state))
     else {
         return Err(AbiStatus::IoError);
     };
     if state != SlotState::Running {
         return Err(AbiStatus::IoError);
     }
-    let layout = orbita_mm::paging::UserSpaceLayout {
-        base: crate::paging_setup::APP_REGION_BASE,
-        size: crate::paging_setup::APP_REGION_SIZE as u64,
-    };
+    if sched.table.len() == sched.table.capacity()
+        || source_pml4 != frame.cr3
+        || orbita_mm::available_persistent_frames() < sched.cow.required_capacity(true) as u64
+    {
+        return Err(AbiStatus::IoError);
+    }
     let mut frames = crate::abi::CloneFrames::new();
-    crate::paging_setup::restore_kernel_address_space();
-    let cloned = orbita_mm::paging::clone_user_address_space(
-        &mut frames,
-        source_pml4,
-        layout,
-        &crate::abi::IdentityAppMemory,
-    );
-    // SAFETY: `source_pml4` is the caller's live user map; every kernel
-    // address stays translated by it (it is a clone of the kernel chain).
-    unsafe { crate::paging_setup::switch_cr3(source_pml4) };
-    let Some(child_pml4) = cloned else {
+    let Some(child_pml4) = sched.cow.fork(&mut frames, source_pml4) else {
         frames.release();
         return Err(AbiStatus::IoError);
     };
+    // SAFETY: reload the active map to evict writable parent translations.
+    unsafe { crate::paging_setup::switch_cr3(source_pml4) };
     let kernel_stack_top = syscall::kernel_stack_top();
     let Some(child) = sched.table.fork_with_context(
         parent,
@@ -306,9 +410,15 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         kernel_stack_top,
         context_from_frame(&frame),
     ) else {
+        sched.cow.release(&mut frames, child_pml4, free_frame);
         frames.release();
         return Err(AbiStatus::IoError);
     };
+    orbita_platform::log_line_fmt(format_args!(
+        "cow: fork tables={} shared={}",
+        frames.frames.len(),
+        crate::paging_setup::APP_REGION_PAGES
+    ));
     let mut child_startup = startup;
     child_startup.pid = child.0 as u32;
     sched.table.slot_mut(child).unwrap().fpu = frame.fpu;
@@ -319,7 +429,11 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     });
     // SAFETY: BSP syscall with IF masked. Only user IRQs call timer_tick.
     unsafe { user_timer::set_tick(Some(timer_tick)) };
-    sched.frames.push((child, frames.frames));
+    sched.frames.push(ChildTables {
+        pid: child,
+        root: child_pml4,
+        frames,
+    });
     Ok(child.0)
 }
 
@@ -327,7 +441,11 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
 /// (POSIX `execve`): keeps pid, slot and CR3, resets GPRs/rip/rsp, installs
 /// the new `Startup` and queues a self-switch so the asm epilogue `iretq`s
 /// into the new ELF entry. The captured FXSAVE image is kept (valid MXCSR).
-pub(crate) fn exec_current(entry: u64, user_rsp: u64, mut startup: Startup) -> Result<(), AbiStatus> {
+pub(crate) fn exec_current(
+    entry: u64,
+    user_rsp: u64,
+    mut startup: Startup,
+) -> Result<(), AbiStatus> {
     if suspended() {
         return Err(AbiStatus::Unsupported);
     }

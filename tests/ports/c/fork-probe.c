@@ -9,6 +9,48 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* Force separate data pages for user and kernel writes. */
+static volatile unsigned char pages[3][4096] __attribute__((aligned(4096)));
+
+static int cow_probe(void)
+{
+    int channel[2], status = 0;
+    if (pipe(channel)) return 202;
+    pages[0][17] = 31;
+    pages[1][0] = 32;
+    pages[2][0] = 33;
+    const pid_t child = fork();
+    if (child < 0) return 203;
+    if (!child) {
+        if (pages[0][17] != 31 || pages[1][0] != 32) _exit(204);
+        pages[0][17] = 41;
+        const pid_t grandchild = fork();
+        if (grandchild < 0) _exit(205);
+        if (!grandchild) {
+            if (pages[0][17] != 41 || pages[2][0] != 33) _exit(206);
+            pages[0][17] = 51;
+            pages[2][0] = 53;
+            _exit(12);
+        }
+        if (waitpid(grandchild, &status, 0) != grandchild ||
+            !WIFEXITED(status) || WEXITSTATUS(status) != 12 ||
+            pages[0][17] != 41 || pages[2][0] != 33) _exit(207);
+        if (write(channel[1], "K", 1) != 1) _exit(208);
+        _exit(13);
+    }
+    pages[0][17] = 61;
+    if (read(channel[0], (void *)pages[1], 1) != 1 || pages[1][0] != 'K')
+        return 209;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 13 || pages[0][17] != 61 || pages[2][0] != 33)
+        return 210;
+    pages[2][0] = 63; /* sole remaining owner */
+    close(channel[0]);
+    close(channel[1]);
+    printf("fork-probe: COW three generations ok\n");
+    return 0;
+}
+
 int orb_app_main(void)
 {
     int fds[2];
@@ -67,6 +109,8 @@ int orb_app_main(void)
     }
     if (WEXITSTATUS(status) != 11) return 201;
 
+    int cow = cow_probe();
+    if (cow) return cow;
     printf("fork-probe: first=%d status=%d second=%d status=%d data=%s\n",
            (int)first, 7, (int)second, 9, buffer);
     return 0;

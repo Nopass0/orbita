@@ -375,6 +375,7 @@ const PT_LOAD: u32 = 1;
 #[derive(Debug)]
 pub(crate) enum LoadError {
     NoReservation,
+    UnsupportedExec,
     NotElf,
     UnsupportedElf,
     NoEntry,
@@ -405,6 +406,10 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
+    load_elf_image(image, false)
+}
+
+fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
@@ -459,12 +464,18 @@ pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
             return Err(LoadError::SegmentOutOfRange);
         }
     }
+    if replace {
+        crate::scheduler::reset_image().map_err(|error| match error {
+            AbiStatus::Unsupported => LoadError::UnsupportedExec,
+            _ => LoadError::NoReservation,
+        })?;
+    }
     for ph in segments {
         let p_offset = u64_at(ph, 8) as usize;
         let p_paddr = u64_at(ph, 24);
         let p_filesz = u64_at(ph, 32);
         let p_memsz = u64_at(ph, 40);
-        // SAFETY: identity-mapped execution; destination addresses are
+        // SAFETY: APP is mapped in the active CR3. Destination addresses are
         // validated against the reserved region above.
         unsafe {
             ptr::copy_nonoverlapping(
@@ -1204,7 +1215,7 @@ impl orbita_mm::paging::AppMemory for IdentityAppMemory {
         if virt == 0 || out.len() > 4096 {
             return false;
         }
-        // SAFETY: the APP region is identity mapped in the current user map.
+        // SAFETY: the APP region is readable in the current user map.
         unsafe {
             core::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), out.len());
         }
@@ -3386,10 +3397,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(source) = crate::paging_setup::current_user_pml4() else {
                 return 0;
             };
-            let restore_user = RING3_EXEC.load(Ordering::Relaxed);
-            if restore_user {
-                crate::paging_setup::restore_kernel_address_space();
-            }
+            // In a fork descendant the current APP pages can be private.
+            // Keep the live CR3 for both the source read and the comparison.
+            let source = if RING3_EXEC.load(Ordering::Relaxed) {
+                orbita_arch_x86_64::cpu::read_cr3()
+            } else {
+                source
+            };
             let mut frames = CloneFrames { frames: Vec::new() };
             let layout = orbita_mm::paging::UserSpaceLayout {
                 base: crate::paging_setup::APP_REGION_BASE,
@@ -3436,9 +3450,6 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
             }
             frames.release();
-            if restore_user {
-                crate::paging_setup::enter_user_address_space();
-            }
             ok
         }
         op::PROCESS_WAIT => {
@@ -3599,14 +3610,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if let Ok(metadata) = fs.stat_path(path) {
                 startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
             }
-            // Replace the whole APP region so the old image cannot leak into
-            // the new process, then load the new ELF into the current CR3.
-            let base = crate::paging_setup::APP_REGION_BASE as *mut u8;
-            let size = crate::paging_setup::APP_REGION_SIZE;
-            // SAFETY: the APP region is mapped writable in this address space.
-            unsafe { ptr::write_bytes(base, 0, size) };
-            let entry = match load_elf(executable.payload()) {
+            // Validate before dropping old mappings, then load into zero-backed APP.
+            let entry = match load_elf_image(executable.payload(), true) {
                 Ok(entry) => entry,
+                Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),
             };
             REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);

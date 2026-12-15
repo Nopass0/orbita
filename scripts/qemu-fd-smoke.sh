@@ -212,7 +212,16 @@ if argv[2] == "1":
     assert guest.count("[app] fork-probe: timer child=") == 1
     assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
     assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
-    print("Verified timer preemption, fork/wait and exec in ring 3")
+    assert guest.count("[app] fork-probe: COW three generations ok") == 1
+    assert guest.count("cow: fork tables=7 shared=2048") >= 6
+    reports = [line.split() for line in guest.splitlines() if line.startswith("cow: copies=")]
+    assert len(reports) >= 2, reports
+    for report in reports:
+        stats = dict(item.split("=") for item in report[1:])
+        assert stats["frames_restored"] == "true", report
+        assert 0 < int(stats["copies"]) < 2048, report
+    assert any(int(row[2].split("=")[1]) > 0 for row in reports)
+    print("Verified timer preemption, COW isolation, frame reclamation and exec in ring 3")
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
