@@ -146,7 +146,7 @@ orbita_syscall_kernel_stack_ptr:
     .global orbita_syscall_frame
 orbita_syscall_frame:
     .zero 672
-    # Frame the cooperative scheduler wants to resume after the dispatcher
+    # Frame the process scheduler wants to resume after the dispatcher
     # returns; zero means "return to the current process".
     .align 16
     .global orbita_switch_frame
@@ -191,11 +191,7 @@ orbita_x86_64_ring3_kill_restore:
     mov rax, 0xCAFEF139
     ret
 
-    .global orbita_x86_64_syscall_entry
-orbita_x86_64_syscall_entry:
-    # rax = nr, rdi/rsi/rdx = args (SysV), rcx = user rip, r11 = user rflags.
-    # Capture the complete user frame first: the cooperative scheduler saves
-    # it into the process slot when the caller blocks or forks.
+    .macro capture_user_registers
     mov [rip + orbita_syscall_frame + 8], rax
     mov [rip + orbita_syscall_frame + 16], rbx
     mov [rip + orbita_syscall_frame + 24], rcx
@@ -211,13 +207,37 @@ orbita_x86_64_syscall_entry:
     mov [rip + orbita_syscall_frame + 104], r13
     mov [rip + orbita_syscall_frame + 112], r14
     mov [rip + orbita_syscall_frame + 120], r15
+    mov r10, cr3
+    mov [rip + orbita_syscall_frame], r10
+    fxsave64 [rip + orbita_syscall_frame + 160]
+    .endm
+
+    .global orbita_timer_preempt
+orbita_timer_preempt:
+    # Only CPL3 reaches here. Hardware pushed RIP, CS, flags, RSP, SS
+    # on the aligned TSS stack. RCX and R11 are ordinary user registers.
+    capture_user_registers
+    mov r10, [rsp]
+    mov [rip + orbita_syscall_frame + 128], r10
+    mov r10, [rsp + 16]
+    mov [rip + orbita_syscall_frame + 136], r10
+    mov r10, [rsp + 24]
+    mov [rip + orbita_syscall_frame + 144], r10
+    cld
+    sub rsp, 40         # Win64 shadow space + alignment
+    call qword ptr [rip + {tick}]
+    cmp qword ptr [rip + orbita_switch_target], 0
+    jne orbita_resume_frame
+    lea r10, [rip + orbita_syscall_frame]
+    jmp orbita_restore_user
+
+    .global orbita_x86_64_syscall_entry
+orbita_x86_64_syscall_entry:
+    capture_user_registers
     mov [rip + orbita_syscall_frame + 128], rcx
     mov [rip + orbita_syscall_frame + 136], r11
     mov r10, rsp
     mov [rip + orbita_syscall_frame + 144], r10
-    mov r10, cr3
-    mov [rip + orbita_syscall_frame + 0], r10
-    fxsave64 [rip + orbita_syscall_frame + 160]
     mov [rip + orbita_syscall_user_rsp], rsp
     mov rsp, [rip + orbita_syscall_kernel_stack_ptr]
     push rcx
@@ -266,13 +286,14 @@ orbita_syscall_ring0_return:
     popfq
     jmp rcx
 orbita_resume_frame:
-    # Cooperative switch: load the target CR3, restore FXSAVE64 and all GPRs,
+    # Process switch: load the target CR3, restore FXSAVE64 and all GPRs,
     # then `iretq` back to ring 3. `orbita_switch_target` points at a
     # ResumeFrame filled by `request_switch` in Rust.
     mov r10, [rip + orbita_switch_target]
     mov qword ptr [rip + orbita_switch_target], 0
     mov rax, [r10 + 0]
     mov cr3, rax
+orbita_restore_user:
     fxrstor64 [r10 + 160]
     # iretq frame: SS, RSP, RFLAGS, CS, RIP.
     push 0x23
@@ -369,6 +390,7 @@ orbita_ring3_context_halt:
     hlt
     jmp orbita_ring3_context_halt
     "#,
+    tick = sym crate::user_timer::TICK,
 );
 
 unsafe extern "C" {
@@ -393,7 +415,7 @@ unsafe extern "C" {
     static mut orbita_switch_frame: ResumeFrame;
 }
 
-/// Complete user frame captured at syscall entry.
+/// Complete user frame captured at syscall entry or a ring-3 timer IRQ.
 pub fn captured_frame() -> ResumeFrame {
     // SAFETY: single-CPU entry path; the asm writes the static before the
     // dispatcher runs and interrupts stay disabled in the kernel.

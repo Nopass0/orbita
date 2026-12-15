@@ -78,6 +78,12 @@ pub(crate) fn current_startup() -> Option<Startup> {
 pub(crate) fn install_startup(startup: Startup) {
     *STARTUP.lock() = Some(startup);
 }
+
+/// Move the live identity and cwd between slots without allocating in IRQ context.
+pub(crate) fn exchange_startup(next: Startup) -> Option<Startup> {
+    STARTUP.lock().replace(next)
+}
+
 /// Output policies of currently nested synchronous launches, outermost first.
 static CHILD_IO: Mutex<Vec<ChildIo>> = Mutex::new(Vec::new());
 /// Captured stdout/stderr of the most recent child.
@@ -547,9 +553,7 @@ fn run_nested_child(
             };
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
             crate::scheduler::resume();
-            if let Some(registration) = timer {
-                orbita_arch_x86_64::user_timer::resume(registration);
-            }
+            orbita_arch_x86_64::user_timer::restore(timer);
             let code = REPORTED_EXIT.load(Ordering::Relaxed);
             if code == NO_EXIT {
                 return Err(String::from("spawn: child did not report an exit code"));

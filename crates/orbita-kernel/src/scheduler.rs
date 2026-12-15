@@ -1,13 +1,8 @@
-//! Cooperative ring-3 process scheduler (stage 2b).
+//! BSP ring-3 process scheduler.
 //!
-//! One CPU, one shared kernel stack: switching happens only when the syscall
-//! dispatcher returns to the assembly epilogue. A process that blocks has its
-//! complete user frame (GPRs, `rip`/`rsp`/`rflags`, CR3, FXSAVE64 image)
-//! recorded in its [`ProcessSlot`] with the `syscall` instruction rewound, so
-//! the resumed process transparently retries the call. The `asm` epilogue
-//! then loads the next slot's frame and `iretq`s back to ring 3 — the original
-//! kernel stack frames are dead at that point, which is why a single kernel
-//! stack is enough.
+//! The shared kernel stack is safe because switching happens only after
+//! syscall dispatch or at a timer interrupt from user mode. A blocked
+//! syscall is rewound for retry. Timer frames resume at the exact user PC.
 //!
 //! Address spaces are private: `fork` clones the live USER PML4 and every app
 //! page into persistent frames, and reaping the child frees them again.
@@ -20,6 +15,7 @@ use spin::Mutex;
 
 use orbita_abi::AbiStatus;
 use orbita_arch_x86_64::syscall::{self, ResumeFrame};
+use orbita_arch_x86_64::user_timer;
 use orbita_process::startup::Startup;
 use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
@@ -37,10 +33,17 @@ pub(crate) enum ExitOutcome {
     Switched,
 }
 
+struct ProcessState {
+    pid: Pid,
+    // The running process owns the live ABI startup instead.
+    startup: Option<Startup>,
+    timer: Option<user_timer::Registration>,
+}
+
 struct Scheduler {
     table: ProcessTable,
     current: Pid,
-    startups: Vec<(Pid, Startup)>,
+    states: Vec<ProcessState>,
     /// Cloned address-space frames owned by fork children, freed on reap.
     frames: Vec<(Pid, Vec<u64>)>,
 }
@@ -108,17 +111,22 @@ fn frame_from_slot(cr3: u64, context: &SavedUserContext, fpu: &[u8; 512]) -> Res
     frame
 }
 
-fn startup_of(sched: &Scheduler, pid: Pid) -> Option<Startup> {
-    sched
-        .startups
-        .iter()
-        .find(|(slot, _)| *slot == pid)
-        .map(|(_, startup)| startup.clone())
-}
-
-fn install_startup(sched: &Scheduler, pid: Pid) {
-    if let Some(startup) = startup_of(sched, pid) {
-        crate::abi::install_startup(startup);
+extern "win64" fn timer_tick() {
+    if suspended() {
+        return;
+    }
+    let mut guard = SCHEDULER.lock();
+    let Some(sched) = guard.as_mut() else {
+        return;
+    };
+    let frame = syscall::captured_frame();
+    if let Some(next) = sched.table.preempt(
+        sched.current,
+        frame.cr3,
+        context_from_frame(&frame),
+        frame.fpu,
+    ) {
+        switch_to(sched, next);
     }
 }
 
@@ -148,10 +156,14 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
     let mut sched = Scheduler {
         table,
         current: pid,
-        startups: Vec::new(),
+        states: Vec::new(),
         frames: Vec::new(),
     };
-    sched.startups.push((pid, startup.clone()));
+    sched.states.push(ProcessState {
+        pid,
+        startup: None,
+        timer: None,
+    });
     crate::abi::install_startup(startup);
     *SCHEDULER.lock() = Some(sched);
 }
@@ -189,7 +201,7 @@ pub(crate) fn reap(pid: u32) {
         let (_, frames) = sched.frames.remove(index);
         free_frames(&frames);
     }
-    sched.startups.retain(|(owner, _)| *owner != pid);
+    sched.states.retain(|state| state.pid != pid);
     if sched.current != pid {
         let _ = sched.table.reap(pid);
     }
@@ -215,12 +227,6 @@ pub(crate) fn block_current(operation: u64, request_pointer: u64) -> bool {
     let mut context = context_from_frame(&frame);
     context.restart_syscall(operation, request_pointer, frame.rip);
     sched.table.save_frame(pid, context, frame.fpu);
-    // Persist cwd/uid/capability changes the process made while running.
-    if let Some(live) = crate::abi::current_startup() {
-        if let Some(entry) = sched.startups.iter_mut().find(|(slot, _)| *slot == pid) {
-            entry.1 = live;
-        }
-    }
     let Some(next) = sched.table.block(pid) else {
         // Nothing else is runnable: stay running and let the caller retry.
         let _ = sched.table.mark_running(pid);
@@ -238,8 +244,14 @@ fn switch_to(sched: &mut Scheduler, next: Pid) {
     let frame = frame_from_slot(slot.pml4, &slot.context, &slot.fpu);
     syscall::request_switch(&frame);
     let _ = sched.table.mark_running(next);
+    let incoming = sched.states.iter_mut().find(|s| s.pid == next).unwrap();
+    let startup = incoming.startup.take().expect("ready process without startup");
+    let timer = incoming.timer.take();
+    let outgoing = sched.states.iter_mut().find(|s| s.pid == sched.current).unwrap();
+    outgoing.startup = crate::abi::exchange_startup(startup);
+    outgoing.timer = user_timer::snapshot();
+    user_timer::restore(timer);
     sched.current = next;
-    install_startup(sched, next);
 }
 
 /// `fork`: clones the caller's live address space and queues the child with
@@ -299,7 +311,14 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     };
     let mut child_startup = startup;
     child_startup.pid = child.0 as u32;
-    sched.startups.push((child, child_startup));
+    sched.table.slot_mut(child).unwrap().fpu = frame.fpu;
+    sched.states.push(ProcessState {
+        pid: child,
+        startup: Some(child_startup),
+        timer: user_timer::snapshot(),
+    });
+    // SAFETY: BSP syscall with IF masked. Only user IRQs call timer_tick.
+    unsafe { user_timer::set_tick(Some(timer_tick)) };
     sched.frames.push((child, frames.frames));
     Ok(child.0)
 }
@@ -325,15 +344,7 @@ pub(crate) fn exec_current(entry: u64, user_rsp: u64, mut startup: Startup) -> R
         return Err(AbiStatus::IoError);
     }
     startup.pid = pid.0 as u32;
-    if let Some(existing) = sched
-        .startups
-        .iter_mut()
-        .find(|(slot, _)| *slot == pid)
-    {
-        existing.1 = startup.clone();
-    } else {
-        sched.startups.push((pid, startup.clone()));
-    }
+    user_timer::restore(None);
     let context = SavedUserContext {
         rip: entry,
         rsp: user_rsp,
@@ -366,6 +377,10 @@ pub(crate) fn exit_current(code: i32) -> ExitOutcome {
         return ExitOutcome::Root;
     };
     let _ = sched.table.exit(pid, code);
+    if sched.table.live_count() <= 1 {
+        // SAFETY: BSP syscall with IF masked, no peer can run.
+        unsafe { user_timer::set_tick(None) };
+    }
     crate::abi::record_child(pid.0 as u32, parent.0 as u32, code);
     let _ = sched.table.wake(parent);
     let Some(next) = sched.table.next_ready() else {

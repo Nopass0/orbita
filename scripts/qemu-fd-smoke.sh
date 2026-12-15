@@ -209,6 +209,10 @@ if argv[2] == "1":
         assert log.count(f"autorun candidate /pkg/{package}.orbpkg") == 1, package
     for package in ("calculator", "hello", "serde-smoke", "sysinfo"):
         assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
+    assert guest.count("[app] fork-probe: timer child=") == 1
+    assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
+    assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
+    print("Verified timer preemption, fork/wait and exec in ring 3")
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY

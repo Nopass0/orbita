@@ -256,6 +256,25 @@ impl ProcessTable {
         }
     }
 
+    /// Save an interrupted user frame and yield to a ready peer. The caller
+    /// commits the returned slot with mark_running before returning to user mode.
+    pub fn preempt(
+        &mut self,
+        pid: Pid,
+        cr3: u64,
+        context: SavedUserContext,
+        fpu: [u8; 512],
+    ) -> Option<Pid> {
+        let slot = self.slot(pid)?;
+        if slot.state != SlotState::Running || slot.pml4 != cr3 {
+            return None;
+        }
+        let next = self.next_ready()?;
+        self.save_frame(pid, context, fpu);
+        self.mark_ready(pid);
+        Some(next)
+    }
+
     /// Blocks `pid` until an external event wakes it, returning the next
     /// ready process after `pid` (round-robin). The blocked slot keeps its
     /// possibly rewound syscall context for restart on resume.
@@ -543,5 +562,30 @@ mod tests {
         assert_eq!(context.rax, 0);
         assert_eq!(context.rdi, 0);
         assert_eq!(context.r15, 0);
+    }
+
+    #[test]
+    fn timer_rotates_peers_and_preserves_interrupted_registers() {
+        let mut table = ProcessTable::new(3);
+        let a = table.spawn(None, 0x1000, 0x9000, context(1)).unwrap();
+        table.mark_running(a);
+        let mut live = context(123);
+        live.rcx = 7;
+        live.r11 = 42;
+        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), None);
+        assert_eq!(table.slot(a).unwrap().state, SlotState::Running);
+        let b = table.fork_with_context(a, 0x2000, 0x9000, live).unwrap();
+        let c = table.fork_with_context(a, 0x3000, 0x9000, live).unwrap();
+        assert_eq!(table.preempt(a, 0x2000, live, [9; 512]), None);
+        assert_eq!(table.preempt(b, 0x2000, live, [9; 512]), None);
+        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), Some(b));
+        let saved = table.slot(a).unwrap();
+        assert_eq!(saved.state, SlotState::Ready);
+        assert_eq!(saved.context, live);
+        assert_eq!(saved.fpu, [9; 512]);
+        table.mark_running(b);
+        assert_eq!(table.preempt(b, 0x2000, live, [8; 512]), Some(c));
+        table.mark_running(c);
+        assert_eq!(table.preempt(c, 0x3000, live, [7; 512]), Some(a));
     }
 }

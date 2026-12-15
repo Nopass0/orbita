@@ -56,14 +56,19 @@ pub mod cpu {
         jne 3f
         mov rax, [rsp + 8]
         cmp rax, [rip + {begin}]
-        jb 3f
+        jb 6f
         cmp rax, [rip + {end}]
-        jae 3f
+        jae 6f
         cmp qword ptr [rip + {resume}], 0
-        jne 3f
+        jne 6f
         mov [rip + {resume}], rax
         mov rax, [rip + {handler}]
         mov [rsp + 8], rax
+    6:
+        cmp qword ptr [rip + {tick}], 0
+        je 3f
+        pop rax
+        jmp orbita_timer_preempt
     3:
         pop rax
         iretq
@@ -103,6 +108,7 @@ pub mod cpu {
         cause = sym NET_CAUSE,
         events = sym NET_EVENTS,
         lapic = sym crate::user_timer::LAPIC,
+        tick = sym crate::user_timer::TICK,
         begin = sym crate::user_timer::BEGIN,
         end = sym crate::user_timer::END,
         resume = sym crate::user_timer::RESUME,
