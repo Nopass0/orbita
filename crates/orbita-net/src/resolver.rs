@@ -6,15 +6,23 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::Ipv4Address;
+
+/// One configured recursive name server in query order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameServer {
+    V4(Ipv4Address, u16),
+    V6(Ipv6Addr, u16),
+}
 
 /// Parsed `/etc/resolv.conf` subset used by the kernel resolver.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolverConfig {
-    /// IPv4 name servers in query order (with custom test ports).
-    pub servers: Vec<(Ipv4Address, u16)>,
+    /// Name servers in query order, including IPv6 literals and optional
+    /// bracketed/test `:port` suffixes.
+    pub servers: Vec<NameServer>,
     /// Search domains applied in order.
     pub search: Vec<String>,
     /// Minimum dot count before trying a name as absolute first (default 1).
@@ -46,20 +54,9 @@ pub fn parse_config(text: &str) -> ResolverConfig {
         match fields.next() {
             Some("nameserver") => {
                 let Some(spec) = fields.next() else { continue };
-                let (address_text, port) = match spec.rsplit_once(':') {
-                    Some((address, port)) => {
-                        let Ok(port) = port.parse::<u16>() else { continue };
-                        (address, port)
-                    }
-                    None => (spec, 53),
-                };
-                if port == 0 {
-                    continue;
-                }
-                let Ok(address) = address_text.parse::<Ipv4Addr>() else { continue };
-                let address = Ipv4Address::new(address.octets());
-                if !config.servers.iter().any(|(existing, _)| *existing == address) {
-                    config.servers.push((address, port));
+                let Some(server) = parse_nameserver(spec) else { continue };
+                if !config.servers.contains(&server) {
+                    config.servers.push(server);
                 }
             }
             Some("search") => {
@@ -96,10 +93,47 @@ pub fn parse_config(text: &str) -> ResolverConfig {
     config
 }
 
-/// Parse nameserver entries in order, dropping comments, duplicates and
-/// malformed addresses. IPv6 nameservers are ignored by this IPv4 resolver.
+fn parse_port(text: &str) -> Option<u16> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let port = text.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn parse_nameserver(spec: &str) -> Option<NameServer> {
+    if let Some(rest) = spec.strip_prefix('[') {
+        let (address, tail) = rest.split_once(']')?;
+        let port = if tail.is_empty() {
+            53
+        } else {
+            parse_port(tail.strip_prefix(':')?)?
+        };
+        let address = address.parse::<Ipv6Addr>().ok()?;
+        return Some(NameServer::V6(address, port));
+    }
+    if let Ok(address) = spec.parse::<Ipv6Addr>() {
+        return Some(NameServer::V6(address, 53));
+    }
+    let (address_text, port) = match spec.rsplit_once(':') {
+        Some((address, port)) => (address, parse_port(port)?),
+        None => (spec, 53),
+    };
+    let address = address_text.parse::<Ipv4Addr>().ok()?;
+    Some(NameServer::V4(Ipv4Address::new(address.octets()), port))
+}
+
+/// Parse IPv4 nameserver entries in order, dropping comments, duplicates and
+/// malformed addresses. Use [`parse_config`] for mixed IPv4/IPv6 servers.
 pub fn parse_resolv_conf(text: &str) -> Vec<(Ipv4Address, u16)> {
-    parse_config(text).servers
+    parse_config(text)
+        .servers
+        .into_iter()
+        .filter_map(|server| match server {
+            NameServer::V4(address, port) => Some((address, port)),
+            NameServer::V6(_, _) => None,
+        })
+        .collect()
 }
 
 /// Candidate names for a lookup following `ndots` and the `search` list.
@@ -160,13 +194,28 @@ mod tests {
         assert_eq!(servers[0].1, 53);
         assert_eq!(servers[1].0, Ipv4Address::new([10, 0, 2, 2]));
         assert_eq!(servers[1].1, 5399);
+        let config = parse_config(text);
+        assert_eq!(config.servers.len(), 2);
+        assert_eq!(config.servers[0], NameServer::V4(Ipv4Address::new([10, 0, 2, 3]), 53));
+        assert_eq!(config.servers[1], NameServer::V4(Ipv4Address::new([10, 0, 2, 2]), 5399));
     }
 
     #[test]
-    fn empty_or_ipv6_config_yields_no_servers() {
+    fn empty_and_ipv6_config_parsing() {
         assert!(parse_resolv_conf("").is_empty());
-        assert!(parse_resolv_conf("nameserver ::1\n").is_empty());
         assert!(parse_resolv_conf("nameserver 10.0.2.2:0\n").is_empty());
+        let config = parse_config(
+            "nameserver ::1\nnameserver [2001:db8::53]:5353\nnameserver [::1]:0\nnameserver [::1\nnameserver [::1]:bad\n",
+        );
+        assert_eq!(
+            config.servers,
+            alloc::vec![
+                NameServer::V6(Ipv6Addr::LOCALHOST, 53),
+                NameServer::V6("2001:db8::53".parse::<Ipv6Addr>().unwrap(), 5353)
+            ]
+        );
+        assert!(parse_config("nameserver ::1\n").servers
+            == alloc::vec![NameServer::V6(Ipv6Addr::LOCALHOST, 53)]);
     }
 
     #[test]
@@ -182,6 +231,39 @@ mod tests {
         assert_eq!(config.servers.len(), 1);
         assert_eq!(parse_config("options ndots:99\n").ndots, 1);
         assert!(parse_config("search ../bad ok.test\n").search == alloc::vec![String::from("ok.test")]);
+    }
+
+    #[test]
+    fn parse_config_mixed_dedupe_limits_and_ndots_edges() {
+        let config = parse_config(
+            "nameserver 10.0.2.3\nnameserver ::1\nnameserver 10.0.2.3\nnameserver [::1]\n\
+             nameserver 10.0.2.2:+53\nnameserver 10.0.2.2:5399\n",
+        );
+        assert_eq!(
+            config.servers,
+            alloc::vec![
+                NameServer::V4(Ipv4Address::new([10, 0, 2, 3]), 53),
+                NameServer::V6(Ipv6Addr::LOCALHOST, 53),
+                NameServer::V4(Ipv4Address::new([10, 0, 2, 2]), 5399),
+            ]
+        );
+        let v4 = parse_resolv_conf(
+            "nameserver ::1\nnameserver 10.0.2.3\nnameserver 10.0.2.3\nnameserver 10.0.2.4\n",
+        );
+        assert_eq!(
+            v4,
+            alloc::vec![
+                (Ipv4Address::new([10, 0, 2, 3]), 53),
+                (Ipv4Address::new([10, 0, 2, 4]), 53),
+            ]
+        );
+        let limited = parse_config("search a.test b.test c.test d.test e.test f.test g.test\n");
+        assert_eq!(limited.search.len(), 6);
+        assert_eq!(limited.search[5], String::from("f.test"));
+        assert_eq!(parse_config("domain only.test\n").search, alloc::vec![String::from("only.test")]);
+        assert_eq!(parse_config("options ndots:0\n").ndots, 0);
+        assert_eq!(parse_config("options ndots:15\n").ndots, 15);
+        assert_eq!(parse_config("options ndots:16\n").ndots, 1);
     }
 
     #[test]

@@ -1494,7 +1494,25 @@ link-local/on-link адрес разрешаются через NDP (NS/NA, со
 кеш и очередь до ответа). `orb_ipv6_router_solicit` посылает RS;
 полученный RA даёт global-адрес из prefix information, default router
 и его MAC, после чего non-link-local пакеты уходят через router (или
-on-link, если префикс совпал). Loopback `::1` работает без NDP.
+on-link, если префикс совпал). RA также разбирает RDNSS (option 25) и
+наполняет `NetworkInterface::ipv6_dns` (до трёх адресов, без дублей).
+Loopback `::1` работает без NDP.
+
+Входящие пакеты IPv6 проходят разбор цепочки extension headers
+(Hop-by-Hop, Routing, Fragment, AH, Destination Options; NEXT_NO_NEXT),
+с лимитом 8 заголовков, 16384 байт на fragment payload и 8 слотами
+сборки фрагментов; дублирующий Hop-by-Hop, усечённые заголовки и пакеты
+с hop limit 0, NDP с hop limit != 255 и любое перекрытие фрагментов
+(RFC 5722/8200) отбрасываются, атомарные фрагменты обрабатываются сразу.
+DHCPv6-клиент (`orbita-net::dhcpv6`: DUID-LLT, Solicit/Advertise/
+Request/Reply, IA_NA/IAADDR, option 23 DNS, Rapid Commit, строгая проверка
+ClientID/ServerID/IAID) стартует при загрузке рядом с DHCPv4
+(`dhcp6_start`/`dhcp6_bound`), шлёт запросы с link-local на `ff02::1:2`,
+ретранслирует Solicit/Request с backoff 1→2→4→8 с и после NoAddrsAvail
+начинает новый Solicit; настраивает `ipv6_global` как `/128` и дописывает
+полученные DNS в `ipv6_dns`. Ограничения DHCPv6: нет IA_PD,
+Relay/Reconfigure, Confirm/Release/Decline и отдельных таймеров
+T1/T2/SOL_MAX_RT (Renew/Rebind вызываются вручную), один IA_NA.
 IPv6-сокеты принимают
 `SO_REUSEADDR`, `SO_ERROR`, `SO_TYPE`, `SO_PROTOCOL`, `SO_DOMAIN`,
 `SO_ACCEPTCONN`, `SO_SNDBUF`/`SO_RCVBUF`, `SO_RCVTIMEO`/`SO_SNDTIMEO`,
@@ -1743,13 +1761,18 @@ RDRAND значения предсказуемы. Проверка в госте
 через ABI `SOCKET_RESOLVE_HOST`: ядро читает `/etc/resolv.conf`
 (`nameserver`, `search`/`domain`, `options ndots:N`), строит кандидатов
 по `ndots` (при имени с точкой и `ndots=1` сначала абсолютное имя, иначе
-сначала суффиксы `search`), шлёт A и AAAA с EDNS0 OPT (UDP payload 1232),
-повторяет запрос по TCP при флаге TC, кэширует положительные ответы
-(до 16 записей, TTL ограничен 1–300 с) и сортирует адреса по
-упрощённому RFC 6724 (область действия, затем длина общего префикса с
-исходным адресом интерфейса; равные сохраняют порядок). IPv4-серверы
-пробуются по очереди; при недоступности `SOCKET_RESOLVE_HOST` остаётся
-fallback на старый `orb_socket_resolve` (A). Поддержаны
+сначала суффиксы `search`), шлёт A и AAAA через EDNS0 с битом DO и
+опцией COOKIE (option 10, 8 байт; `build_query_type_edns`), повторяет
+запрос по TCP при флаге TC (для IPv4 и IPv6), кэширует положительные
+ответы и SOA-backed отрицательные ответы NXDOMAIN/NODATA (16 записей,
+TTL ограничен 1–300 с) и сортирует адреса по упрощённому RFC 6724
+(область действия, затем длина общего префикса с исходным адресом
+интерфейса; равные сохраняют порядок). `NameServer` поддерживает IPv4 и
+IPv6: `nameserver ::1` и `[addr]:port`, прежний IPv4-формат с `:port`
+сохранён (`parse_resolv_conf` остаётся IPv4-only helper). Порядок
+серверов: `/etc/resolv.conf`, затем выученные DHCPv6/RDNSS IPv6 DNS,
+затем IPv4-шлюз интерфейса; при недоступности `SOCKET_RESOLVE_HOST`
+остаётся fallback на старый `orb_socket_resolve` (A). Поддержаны
 `AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
 `AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
 `AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` отдаёт
@@ -1771,17 +1794,35 @@ fallback на старый `orb_socket_resolve` (A). Поддержаны
 
 `inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
 `socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
-преобразования адресов. Ограничения resolver: нет DNSSEC и EDNS-опций
-(кроме OPT с размером UDP), отрицательного кэширования, IPv6 nameserver,
-DNSSEC/DoH, а сортировка RFC 6724 реализует только область действия и
-общий префикс с источником (без меток, правила интерфейса и deprecated);
-список `search` ограничен 6 доменами, `ndots` — 0..15.
+преобразования адресов. `parse_outcome_details` разбирает OPT (размер
+UDP, extended RCODE, версия, бит DO и опции), authority SOA для
+отрицательного TTL и структурно проверяет RRSIG, попутно считая
+RRSIG/DNSKEY/DS/NSEC/NSEC3; битые OPT, SOA или RRSIG отклоняются,
+`edns.version != 0` или ненулевой extended RCODE дают `Failed`.
+Криптографической проверки подписи DNSSEC нет — это только структурный
+разбор и передача DO/COOKIE.
+
+Ограничения resolver: нет криптографической валидации DNSSEC и DoH,
+`rotate`/`timeout`/`attempts` не разбираются; сортировка RFC 6724
+реализует только область действия и общий префикс с источником (без
+меток, правила интерфейса и deprecated); список `search` ограничен 6
+доменами, `ndots` — 0..15; кэш — 16 записей. IPv6 nameserver (UDP6 и
+TCP6 fallback) реализован в ядре; host-тесты покрывают разбор конфигурации
+и UDP6-запрос через `dns6_send_type_edns`, гостевой QEMU-стенд использует
+IPv4 nameserver.
 
 В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
 `orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
 который отвечает только на этот DNS-запрос; маршрутизации наружу,
 хостового DNS и перенаправления портов нет. Обе проверки обязательны
-как для C/C++-образа, так и для смешанного образа с Rust.
+как для C/C++-образа, так и для смешанного образа с Rust. Гостевой
+`posix-fs-probe.h` дополнительно проверяет `dnssec-edns.test` (стенд
+требует DO+COOKIE и отвечает A+RRSIG+OPT NSID, иначе NXDOMAIN) и
+отрицательный кэш `negcache.test`/`negdata.test` (стенд один раз отдаёт
+SOA-backed NXDOMAIN/NODATA, потом положительный ответ; `neg-cache-reset.test`
+сбрасывает состояние). Коды возврата пробника: 219 — DO/COOKIE или
+`dnssec-edns.test`, 220 — reset, 221 — `negcache.test`, 222 —
+`negdata.test`.
 
 ### `<cmath>` в C++
 

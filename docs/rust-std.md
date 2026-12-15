@@ -116,7 +116,7 @@ ABI; на Live USB записи по-прежнему недоступны. Эт
 | Окружение и пути | argv/env приходят из PROCESS_START; set_var/remove_var меняют процесс-локальную таблицу поверх стартового окружения; current_dir/set_current_dir хранят cwd процесса, и относительные пути ФС разрешаются от него. |
 | Файлы | fs::write атомарно заменяет содержимое файла в RAM VFS; File::create и Write поддерживают последовательную запись, append без create открывает существующий файл; append с create также создаёт отсутствующий. File::open и Read используют дескриптор гостя, освобождаемый через Drop. Проверены read_exact, read_to_end, read_to_string, EOF и NotFound. Seek поддерживает смещения от начала, текущей позиции и конца файла, stream_position и rewind. Ошибка позиционирования сохраняет курсор. Гостевой `BufReader<File>` проверяет логический курсор внутри и вне буфера, CRLF, UTF-8 через границу буфера и EOF. Доступ по абсолютным путям. read_dir, metadata (точный размер, тип и mode через FS_STAT), copy, remove_file, remove_dir(_all), create_dir(_all), rename, canonicalize, set_permissions (FS_CHMOD, session-local) и advisory-блокировки (FS_LOCK) работают через ABI. `File::set_len` использует `FS_FD_TRUNCATE`, `sync_all`/`sync_data` — `FS_FD_FSYNC` (сброс RAM-тома, не физическая гарантия диска), `File::metadata`/`set_permissions` — `FS_FD_STAT`/`FS_FD_CHMOD` без повторного разрешения пути, `fs::read_link` и переход по ссылкам при открытии/записи — `FS_READLINK`/разрешение пути. Время файла, владение и `symlink::symlink` через `std::os::unix` не объявлены; создание ссылки проверено через ABI-адаптер `orb_std_symlink`. |
 | Синхронизация | Mutex, Once, RwLock, Condvar и парковка используют реализации libstd для futex. Ожидающий поток уступает CPU и проверяет условие при следующем запуске. `thread_local!` использует ключи C11 с деструкторами. |
-| Сеть | IPv4/IPv6 TCP-клиент и слушатель, IPv4/IPv6 UDP, DNS, TTL, nonblocking, peek, try_clone, таймауты чтения. `AF_INET6` использует 18-байтовые kernel endpoints, `::1` проходит через loopback. Серверы DNS читаются из `/etc/resolv.conf` (`nameserver`, опциональный `:port`). |
+| Сеть | IPv4/IPv6 TCP-клиент и слушатель, IPv4/IPv6 UDP, DNS, TTL, nonblocking, peek, try_clone, таймауты чтения. `AF_INET6` использует 18-байтовые kernel endpoints, `::1` проходит через loopback. Серверы DNS читаются из `/etc/resolv.conf` (`nameserver` IPv4/IPv6, `::1`, `[addr]:port`), затем берутся выученные DHCPv6/RDNSS IPv6 DNS и IPv4-шлюз. DNS шлёт EDNS0 DO+COOKIE, понимает OPT/SOA-отрицательный TTL и IPv6 nameserver; DNSSEC проверяется только структурно, без криптографии. |
 
 Математические методы Rust `std` (`f64::sin`, `exp`, `powf`, `acosh` и
 другие) линкуются с C-функциями SDK, а те на x87-инструкциях. Гостевая
@@ -155,17 +155,23 @@ IGMP, IPv6 TCP, ретрансляции TCP и управление окном 
 хранится как параметр, постановка байтов в очередь пока выполняется сразу.
 
 Резолвер берёт список серверов из `/etc/resolv.conf`: стандартные строки
-`nameserver` (комментарии и дубликаты отбрасываются), необязательный
-суффикс `:port` для тестового ответчика, а также `search`/`domain` и
-`options ndots:N`. Если файла нет или в нём нет пригодных IPv4-серверов,
-используется шлюз интерфейса на порту 53. `std::net::lookup_host`
-(и `ToSocketAddrs` для имён) вызывает расширенную ABI-операцию
-`SOCKET_RESOLVE_HOST`: она возвращает A и AAAA, применяет EDNS0,
-повторяет усечённый ответ по TCP, кэширует положительные ответы и
-сортирует адреса (упрощённый RFC 6724), а IPv4-серверы пробует по
-очереди. Ограничения: нет DNSSEC/EDNS-опций, IPv6 nameserver,
-отрицательного кэша и полного набора правил RFC 6724; `rotate`,
-`timeout` и `attempts` не разбираются.
+`nameserver` (комментарии и дубликаты отбрасываются), в том числе IPv6
+(`nameserver ::1` и `[addr]:port`), необязательный суффикс `:port` для
+IPv4, а также `search`/`domain` и `options ndots:N`. Если файла нет или
+в нём нет пригодных серверов, используются выученные DHCPv6/RDNSS
+IPv6-адреса DNS (`ipv6_dns`), затем шлюз интерфейса на порту 53.
+`std::net::lookup_host` (и `ToSocketAddrs` для имён) вызывает
+расширенную ABI-операцию `SOCKET_RESOLVE_HOST`: она возвращает A и
+AAAA, шлёт запросы с EDNS0 OPT (UDP payload 1232), битом DO и опцией
+COOKIE (8 байт), повторяет усечённый ответ по TCP (для IPv4 и IPv6),
+кэширует положительные ответы и SOA-backed отрицательные ответы
+(NXDOMAIN/NODATA, TTL из SOA с ограничением 1–300 с, 16 записей) и
+сортирует адреса (упрощённый RFC 6724); серверы пробуются по очереди.
+Разбор ответа извлекает OPT (размер UDP, extended RCODE, версия, DO,
+опции), authority SOA и структурно проверяет RRSIG/DNSKEY/DS/NSEC/NSEC3.
+Ограничения: криптографической валидации DNSSEC и DoH нет (только
+структурный разбор и передача DO/COOKIE), нет полного набора правил
+RFC 6724; `rotate`, `timeout` и `attempts` не разбираются.
 
 
 | Время | Instant читает миллисекунды TSC, откалиброванного по PIT при загрузке. SystemTime берёт секунды Unix из часов CMOS RTC через ABI-операцию `TIME_UNIX`; разрешение — одна секунда. |

@@ -128,10 +128,22 @@ IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 router advertisement обрабатываются: RA prefix information даёт
 global-адрес, lifetime — default router, non-link-local трафик идёт
 через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
-`orb_ipv6_router_solicit` отдают состояние в ABI. IPv6 multicast
-join/leave поддержан через `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` с
-MLD report/done и локальным loopback. Router preference,
-DHCPv6 и extension headers пока не реализованы.
+`orb_ipv6_router_solicit` отдают состояние в ABI; RA RDNSS (option 25)
+наполняет `ipv6_dns`.
+IPv6 multicast join/leave поддержан через `IPV6_JOIN_GROUP`/
+`IPV6_LEAVE_GROUP` с MLD report/done и локальным loopback. Входящие
+пакеты разбирают цепочку extension headers (Hop-by-Hop, Routing,
+Fragment, AH, Destination Options; лимит 8 заголовков) и собирают
+фрагменты (до 8 слотов, payload до 16384 байт), отбрасывая усечённые
+заголовки, дублирующий Hop-by-Hop и hop limit 0. DHCPv6-клиент
+(DUID-LLT, Solicit/Advertise/Request/Reply, IA_NA/IAADDR, option 23 DNS,
+link-local multicast `ff02::1:2`, строгая проверка ClientID/ServerID/IAID)
+запускается при загрузке рядом с DHCPv4 и задаёт `ipv6_global` (/128) и
+`ipv6_dns`; Solicit/Request ретранслируются с backoff 1–8 с, после
+NoAddrsAvail начинается новый Solicit. Ограничения: нет router preference,
+IA_PD/prefix delegation, Relay/Reconfigure, Confirm/Release/Decline и
+отдельных таймеров T1/T2/SOL_MAX_RT DHCPv6 (один IA_NA); собираются
+только фрагменты до лимитов стека.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
@@ -239,12 +251,21 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
 7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`,
    IPv4/IPv6 и DNS-клиент работают поверх ABI сокетов, включая nonblocking
    и таймауты чтения. Серверы DNS берутся из `/etc/resolv.conf`
-   (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
-   проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
-   фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
-   TCP, IGMP, IPv6 extension headers, DHCPv6 и DNSSEC/EDNS-опции остаются
-   открытыми; AAAA, IPv6 PTR, `search`/`ndots`, TCP fallback и кэш
-   подключены в резолвере и `lookup_host`.
+   (`nameserver` IPv4/IPv6, `::1`, `[addr]:port`), затем из выученных
+   DHCPv6/RDNSS IPv6 DNS, иначе — шлюз:53; гостевая проба проверяет
+   явный сервер, конфигурацию, EDNS0 DO+COOKIE, структурный DNSSEC и
+   отрицательный кэш. Проверены half-close TCP, фильтрация UDP,
+   локальный multicast IPv4/IPv6, разбор IPv6 extension headers,
+   сборка фрагментов, RA RDNSS и DHCPv6 в host-тестах. DNSSEC
+   проверяется только структурно (без криптографической валидации),
+   DHCPv6 покрывает ограниченный профиль без IA_PD/Relay; ретрансмиссия
+   Solicit/Request с backoff 1–8 с и перезапуск после NoAddrsAvail есть,
+   отдельных таймеров T1/T2/SOL_MAX_RT нет; гостевой DNS-стенд использует
+   IPv4 nameserver, IPv6 nameserver покрыт host-тестами resolver/стека;
+   полноценные таймеры TCP, IGMP и полный набор правил RFC 6724
+   остаются открытыми. AAAA, IPv6 PTR, `search`/`ndots`, TCP fallback
+   (IPv4 и IPv6), отрицательный кэш и EDNS-опции подключены в резолвере
+   и `lookup_host`.
 
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;

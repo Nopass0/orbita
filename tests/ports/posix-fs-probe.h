@@ -1492,6 +1492,30 @@ static int posix_fs_probe(void) {
             || list->ai_family != AF_INET6) return 178;
         freeaddrinfo(list);
         list = NULL;
+        /* EDNS0 DO + COOKIE query; the fixture requires both and answers
+         * with A + RRSIG + OPT (NSID) only when they are present. */
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("dnssec-edns.test", "80", &hints, &list) != 0
+            || list == NULL) return 219;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.55") != 0) return 219;
+        freeaddrinfo(list);
+        list = NULL;
+        /* Negative caching: the fixture returns SOA-backed NXDOMAIN/NODATA
+         * once, then a positive answer for every later query of that type,
+         * so the second lookup must be served from the kernel's negative
+         * cache. Reset both names on every probe run. */
+        if (getaddrinfo("neg-cache-reset.test", "80", &hints, &list) != EAI_NONAME
+            || list != NULL) return 220;
+        for (int round = 0; round < 2; ++round) {
+            if (getaddrinfo("negcache.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 221;
+            if (getaddrinfo("negdata.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 222;
+        }
         static const char ndots_line[] =
             "nameserver 10.0.2.2:5399\n"
             "search lab.test\n"

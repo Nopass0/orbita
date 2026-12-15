@@ -62,6 +62,8 @@ pub struct NetworkInterface {
     /// Default IPv6 router and its lifetime in seconds.
     pub ipv6_router: Option<Ipv6Addr>,
     pub ipv6_router_lifetime: u16,
+    /// Recursive DNS servers learned from RA RDNSS or DHCPv6.
+    pub ipv6_dns: Vec<Ipv6Addr>,
 }
 
 impl NetworkInterface {
@@ -78,6 +80,7 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv6_dns: Vec::new(),
         }
     }
 
@@ -99,6 +102,7 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv6_dns: Vec::new(),
         }
     }
 
@@ -200,6 +204,12 @@ pub struct NetworkStack {
     pub dhcp: Option<crate::dhcp::DhcpClient>,
     /// True after the DHCP lease configured an interface (marker).
     pub dhcp_bound: bool,
+    /// DHCPv6 client (stateful IA_NA + stateless DNS).
+    pub dhcp6: Option<crate::dhcpv6::Dhcp6Client>,
+    /// True after a DHCPv6 lease/configuration was applied.
+    pub dhcp6_bound: bool,
+    dhcp6_next_ms: u64,
+    dhcp6_interval_ms: u64,
     /// Explicit lab roles suppress automatic lease discovery.
     isolated_link: bool,
     /// Accepted child connections per listener, ready for `tcp_accept`.
@@ -226,6 +236,10 @@ impl NetworkStack {
             udp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
+            dhcp6: None,
+            dhcp6_bound: false,
+            dhcp6_next_ms: 0,
+            dhcp6_interval_ms: 0,
             isolated_link: false,
             tcp_accepted: Vec::new(),
             loopback_rx: Vec::new(),
@@ -249,7 +263,12 @@ impl NetworkStack {
     /// Returns false without changes if DHCP has started, a role is set,
     /// or there is not exactly one active Ethernet interface.
     pub fn configure_vm_link(&mut self, role: VmLinkRole) -> bool {
-        if self.isolated_link || self.dhcp.is_some() || self.dhcp_bound {
+        if self.isolated_link
+            || self.dhcp.is_some()
+            || self.dhcp_bound
+            || self.dhcp6.is_some()
+            || self.dhcp6_bound
+        {
             return false;
         }
         let mut ethernet = self.interfaces.iter_mut().filter(|i| i.kind == InterfaceKind::Ethernet);
@@ -1533,6 +1552,7 @@ impl NetworkStack {
                 }
             }
         }
+        self.dhcp6_tick(self.tcp_now);
     }
 
     /// Whether the connection exhausted its retransmission budget.
@@ -1798,8 +1818,26 @@ impl NetworkStack {
         host: &str,
         qtype: u16,
     ) -> bool {
+        self.dns_send_type_edns(endpoint, server, server_port, id, host, qtype, false, &[])
+    }
+
+    /// Sends one DNS query of `qtype` with EDNS0 DO bit and raw EDNS options.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dns_send_type_edns(
+        &mut self,
+        endpoint: usize,
+        server: Ipv4Address,
+        server_port: u16,
+        id: u16,
+        host: &str,
+        qtype: u16,
+        dnssec_ok: bool,
+        options: &[(u16, &[u8])],
+    ) -> bool {
         let mut packet = [0u8; 512];
-        let Some(length) = crate::dns::build_query_type(id, host, qtype, &mut packet) else {
+        let Some(length) =
+            crate::dns::build_query_type_edns(id, host, qtype, dnssec_ok, options, &mut packet)
+        else {
             return false;
         };
         self.udp_send_to(endpoint, server, server_port, &packet[..length])
@@ -2440,7 +2478,7 @@ mod tests {
         assert!(stack.dns_send(client, Ipv4Address::LOCALHOST, 47601, 0x4242, "orbita.test"));
         stack.tcp_pump();
         let mut query = [0u8; 512];
-        let (length, source, port) = stack.udp_recv(server, &mut query).unwrap();
+        let (_length, source, port) = stack.udp_recv(server, &mut query).unwrap();
         assert_eq!(port, 47600);
         assert_eq!(u16::from_be_bytes([query[0], query[1]]), 0x4242);
 

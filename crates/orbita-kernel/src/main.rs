@@ -1095,6 +1095,8 @@ fn kernel_main(
     // DHCP one-shot flags (stage D.1): DISCOVER sent / lease logged.
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
+    let mut dhcp6_started = false;
+    let mut dhcp6_logged = false;
     let mut blink_scope: Option<RedrawScope> = None;
     let mut panels = PanelCache {
         total_text: String::new(),
@@ -1154,6 +1156,13 @@ fn kernel_main(
                         net_stack.dhcp.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
                 }
             }
+            if !dhcp6_started {
+                dhcp6_started = net_stack.dhcp6_start();
+                if dhcp6_started {
+                    println!("Orbita OS: dhcp6 solicit sent (txid=0x{:x})",
+                        net_stack.dhcp6.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
+                }
+            }
             nic.drain_rx_with(|frame| {
                 for event in net_stack.receive(frame) {
                     match event {
@@ -1177,9 +1186,18 @@ fn kernel_main(
                     .unwrap_or_default();
                 println!("Orbita OS: dhcp bound ok ({iface})");
             }
+            if net_stack.dhcp6_bound && !dhcp6_logged {
+                dhcp6_logged = true;
+                let global = net_stack
+                    .ipv6_global()
+                    .map(|address| format!("{address}"))
+                    .unwrap_or_default();
+                println!("Orbita OS: dhcp6 bound ok ({global})");
+            }
             while let Some(frame) = net_stack.take_tx_frame() {
                 nic.send(&frame);
             }
+            net_stack.tcp_tick(crate::abi::monotonic_ms());
         }
 
         // Drain the whole PS/2 queue each iteration so typed characters

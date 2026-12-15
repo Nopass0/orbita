@@ -2402,3 +2402,86 @@ amespace std`n  поверх существующих C-заголовков SDK
   `waitpid` (сокеты/`poll/select` кооперативны), нет per-thread
   сигнальных очередей и отправителя в `siginfo_t`; вложенный `spawn`
   приостанавливает таймерную доставку.
+
+## 2026-12-16 — IPv6 extension headers/fragments, DHCPv6, EDNS0/DNSSEC-структура, отрицательный кэш и IPv6 DNS
+
+- `crates/orbita-net/src/stack/v6.rs`: разбор цепочки extension headers
+  (`classify_payload`: Hop-by-Hop, Routing, Fragment, AH, Destination
+  Options, NEXT_NO_NEXT; лимит 8 заголовков), отклонение дублирующего
+  Hop-by-Hop и усечённых заголовков, проверка TLV-опций, отбрасывание
+  пакетов с hop limit 0 и NDP с hop limit != 255; сборка фрагментов
+  (`FragmentBuffer`, до 8 слотов, payload до 16384 байт, атомарные
+  фрагменты сразу, любое перекрытие фрагментов и неверный total
+  отклоняются по RFC 5722/8200); RA option 25
+  (RDNSS) наполняет `ipv6_dns` (`add_ipv6_dns`, максимум 3 адреса);
+  DHCPv6 Solicit/Advertise/Request/Reply поверх link-local multicast
+  `ff02::1:2`, `dhcp6_start`/`dhcp6_input`/`dhcp6_transmit`/`dhcp6_tick`,
+  настройка `ipv6_global` `/128` и `ipv6_dns`, `dns6_send_type_edns`.
+- `crates/orbita-net/src/dhcpv6.rs`: новый клиент `Dhcp6Client`
+  (DUID-LLT, Solicit с IA_NA/ORO/Rapid Commit, Information-Request,
+  Request/Renew/Rebind, разбор IA_NA/IAADDR, status codes, DNS servers
+  option 23, строгая проверка ClientID/ServerID/IAID и статусов).
+  Добавлены `retransmit`, `dhcp6_tick` (retransmit Solicit/Request с
+  backoff 1→2→4→8 с), перезапуск после NoAddrsAvail. Ограничения: нет
+  IA_PD/prefix delegation, Relay/Reconfigure, Confirm/Release/Decline и
+  отдельных таймеров T1/T2/SOL_MAX_RT; один IA_NA.
+- `crates/orbita-net/src/dns.rs`: `build_query_type_edns` (DO и raw
+  EDNS options), `parse_outcome_details` (OPT: udp size, extended RCODE,
+  version, DO, options; authority SOA negative TTL; структурная
+  проверка RRSIG и счётчик RRSIG/DNSKEY/DS/NSEC/NSEC3; битые OPT/SOA/
+  RRSIG отклоняются; `edns.version != 0` и ненулевой extended RCODE дают
+  `Failed`). Криптографической валидации DNSSEC нет.
+- `crates/orbita-net/src/resolver.rs`: `NameServer::V4/V6`, IPv6
+  `nameserver ::1` и `[addr]:port`, IPv4-формат сохранён;
+  `parse_resolv_conf` остаётся IPv4-only helper.
+- `crates/orbita-net/src/stack.rs`, `lib.rs`: `NetworkInterface::ipv6_dns`,
+  `NetworkStack::dhcp6`/`dhcp6_bound`, публичный модуль `dhcpv6`.
+- `crates/orbita-kernel/src/abi.rs`: положительный и отрицательный кэш
+  (16 записей, NxDomain/NoData с SOA TTL, clamp 1..300), запросы с DO и
+  COOKIE (EDNS option 10, 8 байт), IPv6 nameserver через UDP6, TCP
+  fallback для IPv4 и IPv6, порядок серверов resolv.conf → DHCPv6/RDNSS
+  IPv6 DNS → IPv4 gateway; `resolve_host_records` и ABI-резолв используют
+  общий путь.
+- `crates/orbita-kernel/src/main.rs`, `gui.rs`: автозапуск DHCPv6 рядом с
+  DHCPv4, `tcp_tick` с `dhcp6_tick` в основном цикле и логи
+  `dhcp6 solicit sent`/`dhcp6 bound ok`.
+- `tests/ports/posix-fs-probe.h`, `scripts/orbita-test-dns.py`: гостевой
+  пробник проверяет `dnssec-edns.test` (стенд требует DO+COOKIE и
+  отвечает A+RRSIG+OPT NSID), отрицательный кэш `negcache.test`/
+  `negdata.test` (SOA-backed NXDOMAIN/NODATA один раз, затем
+  положительный ответ), `neg-cache-reset.test`; коды возврата 219–222.
+- Host-тесты (`cargo test -p orbita-net` — 128 ok): в `dns.rs` —
+  `query_with_dnssec_do_and_edns_options`,
+  `response_parses_edns_options_dnssec_and_negative_ttl`,
+  `extended_rcode_edns_version_and_malformed_options_are_handled`,
+  `negative_ttl_edge_cases_and_small_buffer_are_not_nodata`; в `resolver.rs` —
+  `empty_and_ipv6_config_parsing`,
+  `parse_config_mixed_dedupe_limits_and_ndots_edges`; в `stack/v6.rs` —
+  `extension_header_chain_delivers_udp`,
+  `fragmented_udp6_is_reassembled_in_either_order`,
+  `malformed_or_excessive_extension_headers_are_rejected`,
+  `dhcpv6_exchange_configures_address_and_dns_over_ethernet`,
+  `router_advertisement_rdnss_populates_ipv6_dns`,
+  `dns6_query_roundtrip_uses_edns_and_parses_response`; в `dhcpv6.rs` —
+  `duid_and_solicit_layout`,
+  `solicit_advertise_request_reply_binds_address_and_dns`,
+  `rapid_commit_and_information_request_and_renew_work`,
+  `rebind_accepts_new_server_and_state_guards_hold`,
+  `rejects_mismatched_ids_wrong_iaid_invalid_addresses_and_malformed_options`,
+  `renew_rejects_wrong_server_and_missing_or_failed_lease`,
+  `information_request_clears_previous_lease`.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok; `python scripts/check-c-adapters.py` — 0; `python -m unittest
+  scripts/test_orbita_fd_peer.py` — 3 ok; `cargo build --release -p
+  orbita-kernel --target x86_64-unknown-uefi` — 0 ошибок/warnings.
+- Гостевой QEMU TCG (mixed image, `mixed-dns2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1`; новый пробник EDNS/DO+RRSIG/negative cache не сломал коды
+  возврата.
+- 🔄 Остаётся: криптографическая проверка DNSSEC/DoH, полный DHCPv6
+  (IA_PD, Relay, Reconfigure, Confirm/Release/Decline, таймеры T1/T2/
+  SOL_MAX_RT), router preference, полный RFC 6724, `rotate`/`timeout`/
+  `attempts`; IPv6 nameserver в гостевом QEMU-стенде не проверялся
+  (host-тест UDP6 есть); расширения IPv6 и DHCPv6 ограничены лимитами
+  стека. Полная POSIX/Rust std/C++ STL не заявляется.
