@@ -59,6 +59,8 @@ pub struct ExecOutput {
 /// Локальное время для часов верхней панели.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct WallClock {
+    /// Calendar year used for the month length.
+    pub year: i32,
     /// Часы 0–23.
     pub hour: u8,
     /// Минуты.
