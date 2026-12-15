@@ -190,7 +190,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     let mut auto_run = None;
     for raw in text.lines() {
         let line = raw.trim();
-        if let Some(value) = line.strip_prefix("source-extra=") {
+        if let Some((_, value)) = line.split_once('=').filter(|(key, _)| key.trim() == "source-extra") {
             if extra_sources.len() == MAX_SOURCES - 1 {
                 return Err(invalid("at most eight source files"));
             }
@@ -347,6 +347,39 @@ mod tests {
             format!("{GOOD}\nstandard=c23\nstandard=c11"),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn source_extras_share_assignment_whitespace_and_preserve_order() {
+        let root = std::env::temp_dir().join(format!(
+            "orbita-manifest-sources-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("fixture.orbport");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for file in ["hello.c", "sub/second part.c", "third.c"] {
+            std::fs::write(root.join(file), b"/* manifest test */").unwrap();
+        }
+        let good = format!("{GOOD}\n  source-extra = sub/second part.c\nsource-extra=third.c\n")
+            .replace('\n', "\r\n");
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!(
+            read(&path).unwrap().sources,
+            ["hello.c", "sub/second part.c", "third.c"].map(|file| root.join(file).canonicalize().unwrap()),
+        );
+        for malformed in ["source-extra = hello.c", "source-extra = third.cpp", "source-extra ="] {
+            std::fs::write(&path, format!("{good}\n{malformed}\n")).unwrap();
+            assert!(read(&path).is_err(), "added {malformed}");
         }
     }
 
