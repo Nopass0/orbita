@@ -2,11 +2,14 @@
 """Exercise real host compiler modes and verify the emitted non-autorun packages."""
 
 import argparse
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -104,6 +107,50 @@ def fixture(folder, name, language, standard, expects_modern):
     return path
 
 
+def tracing_driver(base, name, compiler, log):
+    wrapper = base / name
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"with open({str(log)!r}, 'a', encoding='utf-8') as out:\n"
+        f"    json.dump([{name!r}, sys.argv[1:]], out)\n"
+        "    out.write('\\n')\n"
+        f"os.execv({compiler!r}, [{compiler!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    return str(wrapper)
+
+
+def check_driver_calls(calls, root, manifest, language, standard):
+    app = manifest.parent / ("fixture source.c" if language == "c" else "fixture source.cc")
+    app_calls = [(driver, args) for driver, args in calls if str(app) in args]
+    require(len(app_calls) == 1, f"{manifest.parent.name}: expected one app compiler")
+    app_driver, app_args = app_calls[0]
+    dialect = lambda args: [arg for arg in args if arg.startswith("-std=")]
+    exact = standard or ("c11" if language == "c" else "c++17")
+    require(app_driver == ("cc" if language == "c" else "cxx")
+            and dialect(app_args) == [f"-std={exact}"],
+            f"{manifest.parent.name}: wrong application driver or dialect")
+    if language == "c++":
+        sdk = (root / "sdk/c/sources.txt").read_text().splitlines() + ["exit_handlers.c"]
+        compiled = [arg for driver, args in calls if driver == "cc"
+                    and dialect(args) == ["-std=c11"] and "-c" in args
+                    for arg in args if arg in {str(root / "sdk/c" / unit) for unit in sdk}]
+        require(sorted(compiled) == sorted(str(root / "sdk/c" / unit) for unit in sdk),
+                f"{manifest.parent.name}: not all C SDK units were compiled once as C11")
+        runtime = str(root / "sdk/cxx/src/new.cc")
+        calls_runtime = [(driver, args) for driver, args in calls if runtime in args]
+        require(len(calls_runtime) == 1 and calls_runtime[0][0] == "cxx"
+                and "-c" in calls_runtime[0][1]
+                and dialect(calls_runtime[0][1]) == ["-std=c++17"],
+                f"{manifest.parent.name}: C++ SDK runtime did not remain C++17")
+        require(len(calls) == len(sdk) + 2, "unexpected compiler invocation")
+        print(f"{manifest.parent.name}: {len(sdk)} C11 SDK units, C++17 runtime, {exact} app")
+    else:
+        require(len(calls) == 1, "unexpected compiler invocation for C app")
+
+
 def test(binary, base, cc, cxx):
     # The packer discovers its workspace from its executable location.
     root = base / "private workspace"
@@ -113,8 +160,11 @@ def test(binary, base, cc, cxx):
     shutil.copytree(REPO / "sdk/cxx", root / "sdk/cxx")
     exe = root / "target/debug/orbita-build"
     shutil.copy2(binary, exe)
+    trace = base / "compiler argv.jsonl"
+    driver_c = tracing_driver(base, "cc", cc, trace)
+    driver_cpp = tracing_driver(base, "cxx", cxx, trace)
     env = {"PATH": os.defpath, "LC_ALL": "C", "HOME": str(base), "TMPDIR": str(base),
-           "CC": cc, "CXX": cxx}
+           "CC": driver_c, "CXX": driver_cpp}
 
     def pack(path, overrides=None):
         return subprocess.run([exe, "pack-port", path], cwd=root, text=True,
@@ -132,12 +182,27 @@ def test(binary, base, cc, cxx):
         if name == "dialect-cpp23":
             with manifest.open("a", encoding="ascii") as output:
                 output.write("auto=1\n")
+        trace.write_text("", encoding="utf-8")
         result = pack(manifest)
         require(result.returncode == 0, f"{name}: {result.stderr}")
+        calls = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        check_driver_calls(calls, root, manifest, lang, standard)
         path = root / "target/orbita-pkg" / f"{name}.orbpkg"
         expected[path] = path.read_bytes()
         CHECK_PACKAGE(expected[path], name.encode("ascii"))
         print(f"{name}: static ELF, exact ORBEXEC metadata, auto=0")
+        if standard is None:
+            explicit = "c11" if lang == "c" else "c++17"
+            original_manifest = manifest.read_bytes()
+            manifest.write_bytes(original_manifest + f"standard={explicit}\n".encode("ascii"))
+            trace.write_text("", encoding="utf-8")
+            result = pack(manifest)
+            require(result.returncode == 0, f"{name}: explicit default failed: {result.stderr}")
+            check_driver_calls([json.loads(line) for line in trace.read_text().splitlines()],
+                               root, manifest, lang, explicit)
+            require(path.read_bytes() == expected[path], f"{name}: spelling the default changed package bytes")
+            manifest.write_bytes(original_manifest)
+            print(f"{name}: omitted and explicit {explicit} defaults produce the same package")
 
     for name, lang, standard in (
         ("invalid-c", "c", "c++23"),
@@ -162,18 +227,37 @@ def test(binary, base, cc, cxx):
             "a rejected build left an extra package")
     require(all(path.read_bytes() == content for path, content in expected.items()),
             "a rejected build changed an already validated package")
+    return {path.name: data for path, data in expected.items()}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="trusted native host orbita-build binary")
+    parser.add_argument("--output", type=Path, help="new directory for the four validated packages")
     args = parser.parse_args()
     cc = shutil.which("gcc")
     cxx = shutil.which("g++")
     if not cc or not cxx:
         parser.error("GCC and G++ with C23/C++23 support are required")
+    binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="orbita-port-standards-") as tmp:
-        test(args.binary.resolve(strict=True), Path(tmp), cc, cxx)
+        root = Path(tmp)
+        first = root / "source tree one"
+        second = root / "второе дерево исходников"
+        first.mkdir()
+        second.mkdir()
+        packages = test(binary, first, cc, cxx)
+        repeat = test(binary, second, cc, cxx)
+        require(packages.keys() == repeat.keys(), "independent roots emitted different package names")
+        for name, content in sorted(packages.items()):
+            expected_hash, actual_hash = sha256(content).hexdigest(), sha256(repeat[name]).hexdigest()
+            require(content == repeat[name], f"{name}: root changed bytes: {expected_hash} != {actual_hash}")
+            print(f"{name}: two independent roots agree, sha256={expected_hash}")
+    if args.output:
+        args.output.mkdir()
+        for name, content in packages.items():
+            with (args.output / name).open("xb") as package:
+                package.write(content)
 
 
 if __name__ == "__main__":

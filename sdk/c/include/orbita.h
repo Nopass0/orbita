@@ -266,6 +266,11 @@ int64_t orb_process_clone_selftest(void);
 /* Fork the calling process (cooperative scheduler): returns the child pid in
  * the parent and 0 in the child, or a negative orb_fs_status. */
 int64_t orb_process_fork(void);
+/* Replace the current process image (execve): path ptr/len + launch packet
+ * ptr/len (PROCESS_SPAWN_EX format). Returns 0 on entry handoff or a negated
+ * orb_fs_status if the image could not be loaded. */
+int64_t orb_process_exec(const void *path, size_t path_len,
+                         const void *packet, size_t packet_len);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);

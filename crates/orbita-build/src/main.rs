@@ -480,7 +480,8 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
                 for manifest in ["tests/ports/c/setid.orbport",
                                  "tests/ports/c/cap-exec.orbport",
                                  "tests/ports/c/wait-child.orbport",
-                                 "tests/ports/c/fork-probe.orbport"] {
+                                 "tests/ports/c/fork-probe.orbport",
+                                 "tests/ports/c/exec-probe.orbport"] {
                     pack_port_into(&root.join(manifest), true, &mut packed_files);
                     packed += 1;
                 }

@@ -1259,7 +1259,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
-            | op::PROCESS_FORK)
+            | op::PROCESS_FORK | op::PROCESS_EXEC)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
         || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
@@ -3530,6 +3530,86 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 REPORTED_EXIT.store(i64::from(code), Ordering::Relaxed);
             }
             0
+        }
+        op::PROCESS_EXEC => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            let Some(fs) = abi_fs() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            let invalid = count_error(AbiStatus::InvalidArgument);
+            if req.a2 == 0 || req.a2 > 4096 || req.a4 > LAUNCH_MAX as u64 {
+                return invalid;
+            }
+            // SAFETY: bounded, checked user range in the running process.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return invalid;
+            };
+            let package = match fs.read_file_path(path) {
+                Ok(bytes) => bytes,
+                Err(_) => return count_error(AbiStatus::NotFound),
+            };
+            let Ok(executable) = orbita_process::format::OrbExec::parse(&package) else {
+                return invalid;
+            };
+            if !user_range_ok(req.a3, req.a4) {
+                return invalid;
+            }
+            // SAFETY: checked user range; decode copies into owned vectors.
+            let packet = unsafe {
+                core::slice::from_raw_parts(req.a3 as *const u8, req.a4 as usize)
+            };
+            let Ok((mut startup, _io)) = Startup::decode_launch(packet) else {
+                return invalid;
+            };
+            let Ok(cwd) = core::str::from_utf8(&startup.cwd) else {
+                return invalid;
+            };
+            match fs.stat_path(cwd) {
+                Ok(metadata) if metadata.is_directory() => {}
+                Ok(_) => return invalid,
+                Err(err) => return count_error(filesystem_status(err)),
+            }
+            // POSIX exec preserves the process identity and permitted set
+            // base; per-file capabilities and set-id bits are re-applied.
+            let current = STARTUP.lock().clone();
+            if let Some(cur) = current {
+                startup.uid = cur.uid;
+                startup.gid = cur.gid;
+                startup.real_uid = cur.real_uid;
+                startup.real_gid = cur.real_gid;
+                startup.saved_uid = cur.saved_uid;
+                startup.saved_gid = cur.saved_gid;
+                startup.capabilities = 0;
+                startup.effective_capabilities = 0;
+                startup.inheritable_capabilities = cur.inheritable_capabilities;
+            }
+            if let Ok(sets) = fs.capability_sets_path(path) {
+                startup.apply_file_capabilities(
+                    sets.permitted,
+                    sets.inheritable,
+                    sets.effective,
+                );
+            }
+            if let Ok(metadata) = fs.stat_path(path) {
+                startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
+            }
+            // Replace the whole APP region so the old image cannot leak into
+            // the new process, then load the new ELF into the current CR3.
+            let base = crate::paging_setup::APP_REGION_BASE as *mut u8;
+            let size = crate::paging_setup::APP_REGION_SIZE;
+            // SAFETY: the APP region is mapped writable in this address space.
+            unsafe { ptr::write_bytes(base, 0, size) };
+            let entry = match load_elf(executable.payload()) {
+                Ok(entry) => entry,
+                Err(_) => return count_error(AbiStatus::IoError),
+            };
+            REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
+            match crate::scheduler::exec_current(entry, USER_STACK_TOP, startup) {
+                Ok(()) => 0,
+                Err(status) => count_error(status),
+            }
         }
         op::PROCESS_FORK => {
             if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
