@@ -37,6 +37,7 @@ use crate::system::SystemPort;
 use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
+mod calendar;
 pub mod chrome;
 mod dock;
 mod window_controls;
@@ -269,6 +270,7 @@ pub struct Desktop {
     pub launcher: LauncherState,
     /// Центр управления открыт.
     pub center_open: bool,
+    calendar_open: bool,
     /// Все уведомления (центр управления).
     pub notices: Vec<Notice>,
     /// Активные тосты (номера уведомлений).
@@ -330,6 +332,7 @@ impl Desktop {
             focused: None,
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default() },
             center_open: false,
+            calendar_open: false,
             notices: Vec::new(),
             toasts: Vec::new(),
             next_notice: 1,
@@ -627,12 +630,14 @@ impl Desktop {
         self.draw_windows();
 
         // 4. Верхняя панель и док.
-        chrome::topbar(self);
+        let clock = self.sys.clock();
+        chrome::topbar(self, clock);
         chrome::dock(self);
 
         // 5. Оверлеи.
         chrome::launcher(self);
         chrome::control_center(self);
+        calendar::draw(self, clock);
         chrome::toasts(self);
         self.ui.draw_popup();
         self.ui.draw_tooltip();
@@ -704,6 +709,8 @@ impl Desktop {
                 Key::Escape => {
                     if self.launcher.open {
                         self.launcher.open = false;
+                    } else if self.calendar_open {
+                        self.calendar_open = false;
                     } else if self.center_open {
                         self.center_open = false;
                     }
@@ -746,6 +753,7 @@ impl Desktop {
     pub fn toggle_launcher(&mut self) {
         self.launcher.open = !self.launcher.open;
         self.center_open = false;
+        self.calendar_open = false;
         if self.launcher.open {
             self.launcher.search = crate::ui::TextEdit::default();
             self.ui.focus = Some(id("launcher-search"));

@@ -28,7 +28,7 @@ const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "�
 ///
 /// ```
 /// use orbita_ui::system::WallClock;
-/// let s = orbita_ui::shell::chrome::clock_text(Some(WallClock { hour: 9, minute: 5, weekday: 3, day: 19, month: 11 }), 0.0);
+/// let s = orbita_ui::shell::chrome::clock_text(Some(WallClock { year: 2026, hour: 9, minute: 5, weekday: 3, day: 19, month: 11 }), 0.0);
 /// assert_eq!(s, "Чт 19 ноя  09:05");
 /// ```
 pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
@@ -183,7 +183,7 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
 }
 
 /// Верхняя панель `ob-topbar` (v3): во всю ширину, 40px, плотное стекло.
-pub fn topbar(d: &mut Desktop) {
+pub fn topbar(d: &mut Desktop, wall_clock: Option<WallClock>) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
     let bar = Rect::new(0.0, 0.0, screen.w, TOPBAR_H);
@@ -250,11 +250,13 @@ pub fn topbar(d: &mut Desktop) {
     }
 
     // Часы по центру.
-    let clock = clock_text(d.sys.clock(), d.stats.uptime);
+    let clock = clock_text(wall_clock, d.stats.uptime);
     let cw = d.ui.p.measure(&text::LABEL_MD, &clock) + 20.0;
     let cr = Rect::new((screen.w - cw) * 0.5, cy, cw, 30.0);
-    if chip(d, id("tb-clock"), cr, d.center_open).clicked {
-        d.center_open = !d.center_open;
+    if chip(d, id("tb-clock"), cr, d.calendar_open).clicked {
+        d.calendar_open = !d.calendar_open;
+        d.center_open = false;
+        d.launcher.open = false;
     }
     d.ui.p.text_in(cr, &text::LABEL_MD, &clock, t.ink, 0.5);
 
@@ -285,6 +287,7 @@ pub fn topbar(d: &mut Desktop) {
     let bell = Rect::new(rx - 38.0, cy, 38.0, 30.0);
     if chip(d, id("tb-bell"), bell, d.center_open).clicked {
         d.center_open = !d.center_open;
+        d.calendar_open = false;
         d.launcher.open = false;
     }
     d.ui.icon(Icon::IBell, bell.center_box(18.0, 18.0), t.ink);
@@ -303,6 +306,7 @@ pub fn topbar(d: &mut Desktop) {
         let r = Rect::new(rx - 38.0, cy, 38.0, 30.0);
         if chip(d, id2(id("tb-tray"), n), r, false).clicked {
             d.center_open = !d.center_open;
+            d.calendar_open = false;
         }
         let c = if n == 2 && !d.settings.wifi { t.ink_faint } else { t.ink };
         d.ui.icon(icon, r.center_box(18.0, 18.0), c);

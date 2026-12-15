@@ -175,7 +175,7 @@ impl SystemPort for KernelPort {
     }
 
     fn clock(&self) -> Option<WallClock> {
-        Some(read_rtc())
+        read_rtc()
     }
 
     fn network(&self) -> String {
@@ -299,15 +299,17 @@ fn read_rtc_datetime() -> RtcDateTime {
 }
 
 /// Часы рабочего стола (день недели, день, месяц, часы и минуты).
-fn read_rtc() -> WallClock {
+fn read_rtc() -> Option<WallClock> {
     let t = read_rtc_datetime();
+    orbita_abi::unix_seconds_from_utc(t.year, t.month, t.day, t.hour, t.minute, t.second)?;
     let month = t.month.max(1) as i32;
     let day = t.day.max(1) as i32;
     // День недели по алгоритму Сакамото (0 = воскресенье).
     let t_table = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if month < 3 { t.year - 1 } else { t.year };
     let dow = (y + y / 4 - y / 100 + y / 400 + t_table[(month - 1) as usize % 12] + day) % 7;
-    WallClock { hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
+    Some(WallClock { year: t.year, hour: t.hour, minute: t.minute,
+        weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month })
 }
 
 /// Секунды Unix от часов CMOS или `None`, если поля RTC не образуют
