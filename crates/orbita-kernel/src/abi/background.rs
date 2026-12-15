@@ -154,9 +154,9 @@ pub(crate) fn sync_window(desktop: &mut Desktop, finished: bool) -> bool {
     let dirty = b.view.is_some() || !b.labels.is_empty();
     if let Some(update) = b.view.take() { *view = update; }
     for (key, label) in b.labels.drain(..) {
+        #[cfg(any(feature = "desktop-job-smoke", feature = "desktop-calculator-smoke"))]
+        orbita_platform::log_line_fmt(format_args!("desktop: label updated {key} {label}"));
         view.text(&key, label);
-        #[cfg(feature = "desktop-job-smoke")]
-        orbita_platform::log_line("desktop: label updated");
     }
     if b.event.is_none() { b.event = view.take_action(); }
     dirty

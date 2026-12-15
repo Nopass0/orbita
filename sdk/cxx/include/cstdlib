@@ -11,6 +11,11 @@ using ::ldiv_t;
 using ::lldiv_t;
 using ::abort;
 using ::abs;
+inline long abs(long value) { return ::labs(value); }
+inline long long abs(long long value) { return ::llabs(value); }
+inline unsigned int abs(unsigned int value) { return value; }
+inline unsigned long abs(unsigned long value) { return value; }
+inline unsigned long long abs(unsigned long long value) { return value; }
 using ::aligned_alloc;
 using ::atexit;
 using ::atof;

@@ -113,6 +113,15 @@ static const char *const files[] = {
     "/home/user/file.txt", "/tmp/file"
 };
 
+static char last_path[256];
+static char link_target[128];
+static char last_link[128];
+
+static int path_equals(const void *path, size_t length, const char *literal) {
+    const size_t literal_length = strlen(literal);
+    return length == literal_length && !memcmp(path, literal, length);
+}
+
 static int path_kind(const char *path, size_t length) {
     char buffer[256];
     if (length >= sizeof buffer) return -1;
@@ -126,10 +135,6 @@ static int path_kind(const char *path, size_t length) {
 }
 
 static void remember(const char *path, size_t length, int kind);
-
-static char last_path[256];
-static char link_target[128];
-static char last_link[128];
 int64_t orb_std_symlink(const void *target, size_t target_len,
                         const void *link, size_t link_len) {
     assert(target_len < sizeof link_target && link_len < sizeof last_link);
@@ -184,6 +189,14 @@ int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
 }
 
 int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
+    /* Following a dangling symlink fails with NOT_FOUND. */
+    if (path_equals(path, length, "/home/user/dangling"))
+        return -ORB_FS_NOT_FOUND;
+    /* Following a live symlink reports the metadata of its target file. */
+    if (path_equals(path, length, "/home/user/link") && link_target[0] != '\0') {
+        *out = (struct orb_stat){.size = 7, .kind = 0, .mode = 0755};
+        return 0;
+    }
     const int kind = path_kind(path, length);
     if (kind < 0) return -ORB_FS_NOT_FOUND;
     *out = (struct orb_stat){.size = kind ? 0 : 7, .kind = (uint32_t)kind, .mode = 0755};
@@ -193,15 +206,68 @@ int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
 static int last_kind;
 static uint32_t last_owner;
 static uint32_t last_group;
+static int last_lchown;
+static char last_owner_path[256];
+static int last_lstat;
+static char last_lstat_path[256];
+
+static void remember_lstat_path(const void *path, size_t length) {
+    assert(length < sizeof last_lstat_path);
+    memcpy(last_lstat_path, path, length);
+    last_lstat_path[length] = '\0';
+}
+
+int64_t orb_std_lstat(const void *path, size_t length, struct orb_stat *out) {
+    if (path_equals(path, length, "/home/user/link") && link_target[0] != '\0') {
+        last_lstat = 1;
+        remember_lstat_path(path, length);
+        *out = (struct orb_stat){.size = strlen(link_target), .kind = 2, .mode = 0777,
+                                 .uid = 21, .gid = 22};
+        return 0;
+    }
+    if (path_equals(path, length, "/home/user/dangling")) {
+        last_lstat = 1;
+        remember_lstat_path(path, length);
+        *out = (struct orb_stat){.size = sizeof("/home/user/missing") - 1, .kind = 2,
+                                 .mode = 0777, .uid = 21, .gid = 22};
+        return 0;
+    }
+    const int kind = path_kind(path, length);
+    if (kind < 0) return -ORB_FS_NOT_FOUND;
+    last_lstat = 1;
+    remember_lstat_path(path, length);
+    *out = (struct orb_stat){.size = kind ? 0 : 7, .kind = (uint32_t)kind, .mode = 0755};
+    return 0;
+}
+
+static void remember_owner_path(const void *path, size_t length) {
+    assert(length < sizeof last_owner_path);
+    memcpy(last_owner_path, path, length);
+    last_owner_path[length] = '\0';
+}
 
 int64_t orb_std_chown(const void *path, size_t length, uint32_t owner, uint32_t group) {
     if (path_kind(path, length) < 0) return -ORB_FS_NOT_FOUND;
+    last_lchown = 0;
+    remember_owner_path(path, length);
+    last_owner = owner;
+    last_group = group;
+    return 0;
+}
+
+int64_t orb_std_lchown(const void *path, size_t length, uint32_t owner, uint32_t group) {
+    static const char missing[] = "/home/user/missing.lnk";
+    if (length == sizeof missing - 1 && !memcmp(path, missing, length))
+        return -ORB_FS_NOT_FOUND;
+    last_lchown = 1;
+    remember_owner_path(path, length);
     last_owner = owner;
     last_group = group;
     return 0;
 }
 
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group) {
+    last_lchown = 0;
     last_owner = owner;
     last_group = group;
     return token == last_fd_truncate ? 0 : -ORB_FS_BAD_DESCRIPTOR;
@@ -328,9 +394,51 @@ int main(void) {
     assert(fstatat(AT_FDCWD, "file.txt", &at_info, 0) == 0 && S_ISREG(at_info.st_mode));
     error_slot = 0;
     assert(fstatat(4, "file.txt", &at_info, 0) == -1 && error_slot == EBADF);
+    assert(fstatat(AT_FDCWD, "file.txt", &at_info, AT_SYMLINK_NOFOLLOW) == 0
+           && S_ISREG(at_info.st_mode));
+    assert(lstat("file.txt", &at_info) == 0 && S_ISREG(at_info.st_mode)
+           && last_lstat == 1 && !strcmp(last_lstat_path, "/home/user/file.txt"));
+
+    struct stat link_info;
+    assert(lstat("link", &link_info) == 0 && S_ISLNK(link_info.st_mode)
+           && link_info.st_size == (off_t)strlen(link_target)
+           && (link_info.st_mode & 0777) == 0777
+           && link_info.st_uid == 21 && link_info.st_gid == 22
+           && last_lstat == 1 && !strcmp(last_lstat_path, "/home/user/link"));
+    assert(stat("link", &at_info) == 0 && S_ISREG(at_info.st_mode)
+           && at_info.st_size == 7 && (at_info.st_mode & 0777) == 0755);
+    assert(fstatat(AT_FDCWD, "link", &at_info, AT_SYMLINK_NOFOLLOW) == 0
+           && S_ISLNK(at_info.st_mode));
+    assert(fstatat(AT_FDCWD, "link", &at_info, 0) == 0
+           && S_ISREG(at_info.st_mode));
+
+    struct stat dangling_info;
+    assert(lstat("dangling", &dangling_info) == 0 && S_ISLNK(dangling_info.st_mode)
+           && dangling_info.st_size == 18
+           && dangling_info.st_uid == 21 && dangling_info.st_gid == 22);
     error_slot = 0;
-    assert(fstatat(AT_FDCWD, "file.txt", &at_info, AT_SYMLINK_NOFOLLOW) == -1
-           && error_slot == ENOTSUP);
+    assert(stat("dangling", &at_info) == -1 && error_slot == ENOENT);
+    assert(fstatat(AT_FDCWD, "dangling", &at_info, AT_SYMLINK_NOFOLLOW) == 0
+           && S_ISLNK(at_info.st_mode));
+    error_slot = 0;
+    assert(fstatat(AT_FDCWD, "dangling", &at_info, 0) == -1 && error_slot == ENOENT);
+
+    assert(faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "dangling", F_OK, 0) == -1 && error_slot == ENOENT);
+    assert(faccessat(AT_FDCWD, "dangling", F_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0);
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "missing", F_OK, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == ENOENT);
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "dangling", F_OK, 0x4000) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "dangling", 0x40, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == EINVAL);
+    error_slot = 0;
+    assert(faccessat(4, "dangling", F_OK, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == EBADF);
+
     assert(mkdirat(AT_FDCWD, "newdir", 0700) == 0);
     assert(unlinkat(AT_FDCWD, "file.txt", 0) == 0);
     assert(unlinkat(AT_FDCWD, "dir", AT_REMOVEDIR) == 0);
@@ -349,9 +457,29 @@ int main(void) {
     assert(fchmodat(AT_FDCWD, "file.txt", 0600, 0) == 0);
     assert(fchownat(AT_FDCWD, "file.txt", 123, 456, 0) == 0
            && last_owner == 123 && last_group == 456);
+    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, AT_SYMLINK_NOFOLLOW) == 0
+           && last_lchown == 1 && last_owner == 1 && last_group == 2
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(fchownat(AT_FDCWD, "file.txt", 3, 4, 0) == 0
+           && last_lchown == 0 && last_owner == 3 && last_group == 4
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(chown("file.txt", 5, 6) == 0 && last_lchown == 0
+           && last_owner == 5 && last_group == 6
+           && !strcmp(last_owner_path, "/home/user/file.txt"));
+    assert(lchown("link", 7, 8) == 0 && last_lchown == 1
+           && last_owner == 7 && last_group == 8
+           && !strcmp(last_owner_path, "/home/user/link"));
     error_slot = 0;
-    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, AT_SYMLINK_NOFOLLOW) == -1
-           && error_slot == ENOTSUP);
+    assert(fchownat(AT_FDCWD, "missing.lnk", 1, 2, AT_SYMLINK_NOFOLLOW) == -1
+           && error_slot == ENOENT);
+    error_slot = 0;
+    assert(lchown(NULL, 1, 2) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(lchown("", 1, 2) == -1 && error_slot == ENOENT);
+    error_slot = 0;
+    assert(fchownat(AT_FDCWD, "file.txt", 1, 2, 0x2000) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(fchownat(4, "file.txt", 1, 2, 0) == -1 && error_slot == EBADF);
     error_slot = 0;
     assert(fchownat(AT_FDCWD, "missing.txt", 1, 2, 0) == -1 && error_slot == ENOENT);
     error_slot = 0;

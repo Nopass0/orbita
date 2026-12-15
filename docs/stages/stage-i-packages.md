@@ -2402,3 +2402,218 @@ amespace std`n  поверх существующих C-заголовков SDK
   `waitpid` (сокеты/`poll/select` кооперативны), нет per-thread
   сигнальных очередей и отправителя в `siginfo_t`; вложенный `spawn`
   приостанавливает таймерную доставку.
+
+## 2026-12-16 — IPv6 extension headers/fragments, DHCPv6, EDNS0/DNSSEC-структура, отрицательный кэш и IPv6 DNS
+
+- `crates/orbita-net/src/stack/v6.rs`: разбор цепочки extension headers
+  (`classify_payload`: Hop-by-Hop, Routing, Fragment, AH, Destination
+  Options, NEXT_NO_NEXT; лимит 8 заголовков), отклонение дублирующего
+  Hop-by-Hop и усечённых заголовков, проверка TLV-опций, отбрасывание
+  пакетов с hop limit 0 и NDP с hop limit != 255; сборка фрагментов
+  (`FragmentBuffer`, до 8 слотов, payload до 16384 байт, атомарные
+  фрагменты сразу, любое перекрытие фрагментов и неверный total
+  отклоняются по RFC 5722/8200); RA option 25
+  (RDNSS) наполняет `ipv6_dns` (`add_ipv6_dns`, максимум 3 адреса);
+  DHCPv6 Solicit/Advertise/Request/Reply поверх link-local multicast
+  `ff02::1:2`, `dhcp6_start`/`dhcp6_input`/`dhcp6_transmit`/`dhcp6_tick`,
+  настройка `ipv6_global` `/128` и `ipv6_dns`, `dns6_send_type_edns`.
+- `crates/orbita-net/src/dhcpv6.rs`: новый клиент `Dhcp6Client`
+  (DUID-LLT, Solicit с IA_NA/ORO/Rapid Commit, Information-Request,
+  Request/Renew/Rebind, разбор IA_NA/IAADDR, status codes, DNS servers
+  option 23, строгая проверка ClientID/ServerID/IAID и статусов).
+  Добавлены `retransmit`, `dhcp6_tick` (retransmit Solicit/Request с
+  backoff 1→2→4→8 с), перезапуск после NoAddrsAvail. Ограничения: нет
+  IA_PD/prefix delegation, Relay/Reconfigure, Confirm/Release/Decline и
+  отдельных таймеров T1/T2/SOL_MAX_RT; один IA_NA.
+- `crates/orbita-net/src/dns.rs`: `build_query_type_edns` (DO и raw
+  EDNS options), `parse_outcome_details` (OPT: udp size, extended RCODE,
+  version, DO, options; authority SOA negative TTL; структурная
+  проверка RRSIG и счётчик RRSIG/DNSKEY/DS/NSEC/NSEC3; битые OPT/SOA/
+  RRSIG отклоняются; `edns.version != 0` и ненулевой extended RCODE дают
+  `Failed`). Криптографической валидации DNSSEC нет.
+- `crates/orbita-net/src/resolver.rs`: `NameServer::V4/V6`, IPv6
+  `nameserver ::1` и `[addr]:port`, IPv4-формат сохранён;
+  `parse_resolv_conf` остаётся IPv4-only helper.
+- `crates/orbita-net/src/stack.rs`, `lib.rs`: `NetworkInterface::ipv6_dns`,
+  `NetworkStack::dhcp6`/`dhcp6_bound`, публичный модуль `dhcpv6`.
+- `crates/orbita-kernel/src/abi.rs`: положительный и отрицательный кэш
+  (16 записей, NxDomain/NoData с SOA TTL, clamp 1..300), запросы с DO и
+  COOKIE (EDNS option 10, 8 байт), IPv6 nameserver через UDP6, TCP
+  fallback для IPv4 и IPv6, порядок серверов resolv.conf → DHCPv6/RDNSS
+  IPv6 DNS → IPv4 gateway; `resolve_host_records` и ABI-резолв используют
+  общий путь.
+- `crates/orbita-kernel/src/main.rs`, `gui.rs`: автозапуск DHCPv6 рядом с
+  DHCPv4, `tcp_tick` с `dhcp6_tick` в основном цикле и логи
+  `dhcp6 solicit sent`/`dhcp6 bound ok`.
+- `tests/ports/posix-fs-probe.h`, `scripts/orbita-test-dns.py`: гостевой
+  пробник проверяет `dnssec-edns.test` (стенд требует DO+COOKIE и
+  отвечает A+RRSIG+OPT NSID), отрицательный кэш `negcache.test`/
+  `negdata.test` (SOA-backed NXDOMAIN/NODATA один раз, затем
+  положительный ответ), `neg-cache-reset.test`; коды возврата 219–222.
+- Host-тесты (`cargo test -p orbita-net` — 128 ok): в `dns.rs` —
+  `query_with_dnssec_do_and_edns_options`,
+  `response_parses_edns_options_dnssec_and_negative_ttl`,
+  `extended_rcode_edns_version_and_malformed_options_are_handled`,
+  `negative_ttl_edge_cases_and_small_buffer_are_not_nodata`; в `resolver.rs` —
+  `empty_and_ipv6_config_parsing`,
+  `parse_config_mixed_dedupe_limits_and_ndots_edges`; в `stack/v6.rs` —
+  `extension_header_chain_delivers_udp`,
+  `fragmented_udp6_is_reassembled_in_either_order`,
+  `malformed_or_excessive_extension_headers_are_rejected`,
+  `dhcpv6_exchange_configures_address_and_dns_over_ethernet`,
+  `router_advertisement_rdnss_populates_ipv6_dns`,
+  `dns6_query_roundtrip_uses_edns_and_parses_response`; в `dhcpv6.rs` —
+  `duid_and_solicit_layout`,
+  `solicit_advertise_request_reply_binds_address_and_dns`,
+  `rapid_commit_and_information_request_and_renew_work`,
+  `rebind_accepts_new_server_and_state_guards_hold`,
+  `rejects_mismatched_ids_wrong_iaid_invalid_addresses_and_malformed_options`,
+  `renew_rejects_wrong_server_and_missing_or_failed_lease`,
+  `information_request_clears_previous_lease`.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok; `python scripts/check-c-adapters.py` — 0; `python -m unittest
+  scripts/test_orbita_fd_peer.py` — 3 ok; `cargo build --release -p
+  orbita-kernel --target x86_64-unknown-uefi` — 0 ошибок/warnings.
+- Гостевой QEMU TCG (mixed image, `mixed-dns2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1`; новый пробник EDNS/DO+RRSIG/negative cache не сломал коды
+  возврата.
+- 🔄 Остаётся: криптографическая проверка DNSSEC/DoH, полный DHCPv6
+  (IA_PD, Relay, Reconfigure, Confirm/Release/Decline, таймеры T1/T2/
+  SOL_MAX_RT), router preference, полный RFC 6724, `rotate`/`timeout`/
+  `attempts`; IPv6 nameserver в гостевом QEMU-стенде не проверялся
+  (host-тест UDP6 есть); расширения IPv6 и DHCPv6 ограничены лимитами
+  стека. Полная POSIX/Rust std/C++ STL не заявляется.
+
+## 2026-12-16 — lchown/fchownat(AT_SYMLINK_NOFOLLOW) и C++ std::abs для unsigned 🔄
+
+- ABI 168: `FS_LCHOWN` (path ptr/len, uid, gid) меняет владельца пути, не
+  следуя по конечной символической ссылке. `orbita-fs::MemoryVolume::
+  set_owner_path_nofollow`/`resolve_path_nofollow`: промежуточные ссылки
+  разрешаются, конечная — нет; завершающий `/` требует каталог (`ENOTDIR`);
+  висячая ссылка обрабатывается по своему inode; `u32::MAX` оставляет поле
+  без изменений; root-only, как `chown`.
+- C SDK: `orb_std_lchown` вызывает op 168 (старое ядро →
+  `-ORB_FS_UNSUPPORTED`/`ENOTSUP`); публичные `chown` и `lchown` в
+  `<unistd.h>`; `fchownat(..., AT_SYMLINK_NOFOLLOW)` идёт через
+  `orb_std_lchown`, `AT_EMPTY_PATH` с пустым путём по-прежнему через
+  `fchown`, неизвестные флаги дают `EINVAL`.
+- C++: `<cstdlib>`/`<cmath>` получили перегрузки `std::abs` для
+  `unsigned int`/`unsigned long`/`unsigned long long` (возвращают
+  аргумент); `long`/`long long` перенесены в `<cstdlib>`; `<cmath>` и
+  `<cstdlib>` совместимы при совместном включении.
+- Host-тесты: `orbita-fs` `memory.rs` (владелец самой ссылки, неизменность
+  цели, промежуточная ссылка, завершающий слэш, висячая ссылка);
+  `tests/ports/cwd-host.c` и `scripts/check-c-sdk-cwd.sh` (lchown,
+  fchownat/AT_SYMLINK_NOFOLLOW, неизвестные флаги, старый ABI);
+  `tests/ports/cxx-cmath-host.cc`, `tests/ports/cxx-c-headers-host.cc`,
+  `tests/ports/cxx-stl-probe.h` (типы и значения `std::abs` для unsigned,
+  совместное включение `<cmath>`/`<cstdlib>`).
+- Гостевая проверка: `tests/ports/posix-fs-probe.h` вызывает
+  `fchownat(AT_SYMLINK_NOFOLLOW)` и `lchown` на ссылке, проверяет
+  неизменность цели через `stat`, затем `chown` меняет цель, а также
+  `EINVAL` для неизвестных флагов/`NULL` и `ENOENT` для висячей/удалённой
+  ссылки.
+- Верификация: `cargo test --workspace --exclude orbita-kernel` — 55 наборов
+  ok (включая новые тесты `orbita-fs`); `python scripts/check-c-adapters.py` — 0;
+  Docker `gcc:13`: `check-c-sdk-cwd.sh`, `check-c-sdk-unistd.sh`,
+  `check-cxx-stl.sh` — 0; `cargo build --release -p orbita-kernel --target
+  x86_64-unknown-uefi` — 0 ошибок/warnings; mixed QEMU TCG
+  (`target/mixed-slice2`): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 exec-probe exit=0 ring3`, `autorun3 fork-probe exit=0 ring3`,
+  `boots=1` (новый гостевой блок nofollow-владения возвращает 223 при
+  ошибке; коды 23/27 подтверждают его прохождение).
+- 🔄 Ограничения: у `stat` в SDK нет `lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)`
+  (и `faccessat` с этим флагом даёт `ENOTSUP`), поэтому гостевая проба
+  видит только неизменность цели символьной ссылки; владелец самого
+  inode самой ссылки проверяется host-тестами VFS. `AT_SYMLINK_NOFOLLOW` для
+  chown больше не является заглушкой `ENOTSUP`, но полный POSIX и
+  остальные `*at`-флаги не заявлены.
+
+## 2026-12-16 — lstat/fstatat(AT_SYMLINK_NOFOLLOW)/faccessat и ABI 169 FS_LSTAT 🔄
+
+- ABI 169 `FS_LSTAT` (path ptr/len, `struct FileStat*`, размер) — как
+  `FS_STAT`, но не следует по конечной символической ссылке;
+  `FileStat.kind`: 0 regular, 1 dir, 2 symlink; размер ссылки = длина
+  цели. `orb_std_lstat` в SDK (старое ядро →
+  `-UNSUPPORTED`/`ENOTSUP`).
+- VFS `MemoryVolume::stat_path_nofollow`: промежуточные ссылки
+  разрешаются, конечная — нет; завершающий `/` требует каталог; висячая
+  ссылка возвращает метаданные самой ссылки.
+- C SDK: `<sys/stat.h>` получил `S_IFLNK`, `S_ISLNK` и `int lstat(...)`
+  (`lstat` не следует по конечной ссылке, `stat` следует).
+  `fstatat(AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW)` использует `lstat`;
+  неизвестные флаги → `EINVAL`; `AT_EMPTY_PATH` с пустым путём сохраняет
+  прежний `EBADF` (fd-стат не реализуем). `faccessat` принимает
+  `AT_EACCESS|AT_SYMLINK_NOFOLLOW`; с `NOFOLLOW` проверяет `lstat`
+  (висячая ссылка успешна для `F_OK`, без `NOFOLLOW` — `ENOENT`),
+  неверные флаги/режим → `EINVAL`, `dirfd != AT_FDCWD` → `EBADF`.
+- Host-тесты: `orbita-fs` `memory.rs`; `tests/ports/cwd-host.c`,
+  `tests/ports/stat-host.c`, `scripts/check-c-sdk-cwd.sh`,
+  `scripts/check-c-adapters.py`.
+- Гостевой пробник: `tests/ports/posix-fs-probe.h` (новый код ошибки
+  224).
+- ✅ Верификация: `cargo test --workspace --exclude orbita-kernel` —
+  55 наборов ok; `scripts/check-c-adapters.py` — 0 ошибок; Docker-скрипты
+  `check-c-sdk-cwd.sh`/`unistd.sh`/`stat.sh` — exit 0; kernel
+  `x86_64-unknown-uefi` release — 0 warnings; смешанный QEMU
+  (`target/mixed-stat`): `autorun3 c-hello exit=23 ring3`,
+  `autorun3 cpp-hello exit=27 ring3`, `autorun3 exec-probe exit=0 ring3`,
+  `autorun3 fork-probe exit=0 ring3`, `autorun3 cap-exec exit=0 ring3`,
+  `boots=1`, panic отсутствует.
+- 🔄 Ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по fd,
+  нет полной POSIX ACL permission-проверки в `access`/`faccessat`,
+  остальные `*at`-флаги не реализованы; старые ядра без ABI 169 дают
+  `ENOTSUP`.
+
+## 2026-12-16 — NativeView строки/CSS/анимации и нативный GUI-калькулятор ✅
+
+- `orbita-ui::apps::native::NativeView` расширен: горизонтальные строки
+  `<row id="...">…</row>` (дети делят ширину поровну, gap 6 px), новые
+  CSS-свойства `text-align: left|center|right`, `padding: Npx`,
+  `font-family: mono|sans`; hover/press-анимации кнопок (масштаб и цвет) и
+  pop-анимация текста при `VIEW_TEXT` (цвет/масштаб) с длительностью из
+  `transition-duration`. Имена действий (`data-action`) допускают точку для
+  пространств имён вроде `calculator.clear` (id узлов — по-прежнему
+  `[A-Za-z0-9_-]`).
+- `apps/calculator`: нативное GUI-приложение на Rust `std` с зависимостью
+  `orbita-sdk`; `ui/layout.html` и `ui/style.css` (28 узлов,
+  24 кнопки-действия, дисплей выражения/результата, описание/статус/история),
+  `src/gui.rs` через `orbita_sdk::view::View`
+  (`VIEW_SHOW`/`VIEW_EVENT`/`VIEW_TEXT`), логика на `Session`/`controls`
+  (точная десятичная арифметика, история 16, копирование результата в
+  `/home/calculator-copy.txt`), fallback на CLI/входной файл и smoke при
+  отсутствии фонового окна (`run calculator`, `autorun3`).
+- Встроенное окно `AppKind::Calculator`
+  (`crates/orbita-ui/src/apps/calculator`) переписано: новый адаптивный UI,
+  описание, статус/история, клавиатура 4×6, анимации результата/статуса/
+  кнопок; поведение клавиатуры и буфера сохранено.
+- Ядро: feature `desktop-calculator-smoke` автозапускает
+  `bg /apps/calculator.orbpkg` и логирует `native calculator smoke`;
+  `crates/orbita-kernel/src/abi/background.rs` логирует
+  `desktop: label updated <id> <label>` при `desktop-job-smoke` и
+  `desktop-calculator-smoke`; скрипт `scripts/qemu-native-calculator.py`
+  кликает `(3+4)*2=` → `14`, очищает, вводит `0,1+0.2=` → `0.3` и нажимает
+  «Копия», проверяя `desktop: label updated result 14`,
+  `desktop: label updated result 0.3` и `скопировано: 0.3`.
+- Обновлены `docs/native-desktop-views.md`, `docs/base-apps.md`,
+  `docs/native-app-migration.md`, `docs/screenshots.md`; кадр —
+  `docs/media/qemu-native-calculator.jpg`.
+- ✅ Верификация: `cargo test --workspace --exclude orbita-kernel` —
+  зелёный (`orbita-ui` 192 passed, 1 ignored; native 6 тестов, calculator
+  16+13+4); `cargo kernel` и `cargo kernel --features
+  desktop-calculator-smoke` с `-D warnings` — 0 предупреждений;
+  `pack-all --ui-smoke` собрал 5 пакетов, включая `calculator.orbpkg`.
+  Гость QEMU TCG 1920×1080 (GOP software, virtio-tablet, QMP):
+  `Orbita OS: native calculator smoke ["calculator started pid=8"]`,
+  `desktop: native window opened`, `desktop: label updated expression (3+4)*2`,
+  `desktop: label updated result 14`, `desktop: label updated result 0.3`,
+  `desktop: label updated status История 2/16 · скопировано: 0.3`,
+  `boots=1`; `scripts/qemu-native-calculator.py` — `native calculator smoke
+  passed`.
+- 🔄 Ограничения: системный буфер через SDK недоступен (копирование пишет
+  `/home/calculator-copy.txt`); нативный пакет запускается через `bg`, а
+  встроенное окно `AppKind::Calculator` пока остаётся отдельным окном
+  `open calculator`; удаление встроенного окна — после паритета.
