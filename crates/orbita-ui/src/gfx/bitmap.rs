@@ -45,6 +45,30 @@ impl BitmapWallpaper {
     /// Files up to 8 MiB, 1–1920 pixels wide, and 1–1080 high are accepted.
     /// Trailing bytes, corrupt chunks and extra inflated data are rejected.
     pub fn decode_png(png: &[u8]) -> Result<Self, PngError> {
+        Self::decode(png, false)
+    }
+
+    /// Decode a bounded image for file listings and reduce it to a fixed card.
+    pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Self> {
+        let source = if bytes.starts_with(&[255, 216]) {
+            use zune_core::{bytestream::ZCursor, options::DecoderOptions, colorspace::ColorSpace};
+            let options = DecoderOptions::default().set_max_width(1920).set_max_height(1080)
+                .jpeg_set_out_colorspace(ColorSpace::RGB);
+            let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+            let rgb = decoder.decode().ok()?;
+            let info = decoder.info()?;
+            let (width,height) = (info.width as usize, info.height as usize);
+            if width == 0 || height == 0 || rgb.len() != width * height * 3 { return None; }
+            let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
+            Self {width,height,pixels}
+        } else { Self::decode(bytes, true).ok()? };
+        let mut pixels = vec![0; 96 * 60];
+        source.fill_cover(&mut pixels,96,60);
+        Some(Self {width:96,height:60,pixels})
+    }
+
+    fn decode(png: &[u8], allow_alpha: bool) -> Result<Self, PngError> {
+        let mut channels = 3;
         if png.len() > MAX_PNG_BYTES {
             return Err(PngError::Limit);
         }
@@ -81,7 +105,8 @@ impl BitmapWallpaper {
                     if width == 0 || height == 0 || width > MAX_WIDTH || height > MAX_HEIGHT {
                         return Err(PngError::Limit);
                     }
-                    if body[8..] != [8, 2, 0, 0, 0] {
+                    if allow_alpha && body[8..] == [8, 6, 0, 0, 0] { channels = 4; }
+                    else if body[8..] != [8, 2, 0, 0, 0] {
                         return Err(PngError::Unsupported);
                     }
                     dims = Some((width, height));
@@ -110,7 +135,7 @@ impl BitmapWallpaper {
             return Err(PngError::Format);
         }
         let (width, height) = dims.ok_or(PngError::Format)?;
-        let stride = 1 + width * 3;
+        let stride = 1 + width * channels;
         let mut scanlines = vec![0; stride * height];
         let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
         let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
@@ -129,9 +154,9 @@ impl BitmapWallpaper {
             }
             let row = &mut current[1..stride];
             for x in 0..row.len() {
-                let left = if x >= 3 { row[x - 3] } else { 0 };
+                let left = if x >= channels { row[x - channels] } else { 0 };
                 let up = if y > 0 { prev[prev.len() - stride + 1 + x] } else { 0 };
-                let corner = if x >= 3 && y > 0 { prev[prev.len() - stride + 1 + x - 3] } else { 0 };
+                let corner = if x >= channels && y > 0 { prev[prev.len() - stride + 1 + x - channels] } else { 0 };
                 row[x] = row[x].wrapping_add(match filter {
                     0 => 0,
                     1 => left,
@@ -140,7 +165,12 @@ impl BitmapWallpaper {
                     _ => paeth(left, up, corner),
                 });
             }
-            pixels.extend(row.chunks_exact(3).map(|rgb| {
+            pixels.extend(row.chunks_exact(channels).map(|rgb| {
+                if channels == 4 {
+                    let a = u32::from(rgb[3]);
+                    let blend = |v:u8| ((u32::from(v) * a + 40 * (255 - a)) / 255) as u8;
+                    return u32::from_be_bytes([255,blend(rgb[0]),blend(rgb[1]),blend(rgb[2])]);
+                }
                 0xff00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
             }));
         }

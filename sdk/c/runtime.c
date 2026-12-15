@@ -892,8 +892,8 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
 
 /* Keep these private syscall numbers in sync with orbita_abi::nr. */
 enum {
-    ORB_STD_FD_CREATE_NEW_CAPS = 170,
-    ORB_STD_FD_CREATE_NEW = 171,
+    ORB_STD_FD_CREATE_NEW_CAPS = 172,
+    ORB_STD_FD_CREATE_NEW = 173,
     ORB_STD_FD_ALREADY_EXISTS = 14,
 };
 

@@ -167,6 +167,24 @@ impl Atlas {
         self.dirty.take()
     }
 
+    /// Keep an independently owned raster copy current using only changed rows.
+    pub fn sync_raster(&mut self, copy: &mut Option<Self>) {
+        let dirty = self.take_dirty();
+        let target = copy.get_or_insert_with(|| Self {
+            pixels: self.pixels.clone(), shelves: Vec::new(), next_y: 0,
+            dirty: None, generation: self.generation,
+        });
+        if target.generation != self.generation {
+            target.pixels.copy_from_slice(&self.pixels);
+            target.generation = self.generation;
+        } else if let Some([x, y, right, bottom]) = dirty {
+            for row in y..bottom {
+                let range = (row * ATLAS_SIZE + x) as usize..(row * ATLAS_SIZE + right) as usize;
+                target.pixels[range.clone()].copy_from_slice(&self.pixels[range]);
+            }
+        }
+    }
+
     /// Покрытие пикселя (для программного растеризатора).
     #[inline]
     pub fn sample(&self, x: u32, y: u32) -> u8 {
@@ -505,6 +523,20 @@ fn split_inclusive_lines(text: &str) -> Vec<(usize, &str)> {
 mod tests {
     use super::*;
     use crate::tokens::text;
+
+    #[test]
+    fn raster_snapshot_is_independent_and_catches_up() {
+        let mut atlas = Fonts::new().atlas;
+        let mut copy = None;
+        atlas.sync_raster(&mut copy);
+        let old = atlas.sample(1, 1);
+        atlas.pixels[ATLAS_SIZE as usize + 1] = !old;
+        atlas.mark_dirty(1, 1, 1, 1);
+        assert_eq!(copy.as_ref().unwrap().sample(1,1), old);
+        atlas.sync_raster(&mut copy);
+        assert_eq!(copy.unwrap().sample(1,1), !old);
+        assert!(atlas.take_dirty().is_none());
+    }
 
     #[test]
     fn cyrillic_glyphs_rasterize() {

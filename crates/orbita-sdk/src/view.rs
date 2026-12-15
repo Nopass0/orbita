@@ -12,6 +12,26 @@ fn field(packet: &mut Vec<u8>, bytes: &[u8]) {
     packet.extend_from_slice(bytes);
 }
 
+/// Result of waiting for a view action with an optional timeout.
+pub enum WaitEvent<'a> {
+    /// A registered action was selected by the desktop.
+    Action(&'a str),
+    /// No action arrived before the timeout.
+    Idle,
+    /// The window was closed or the view is no longer valid.
+    Closed,
+}
+
+/// Decode the raw [`nr::VIEW_WAIT`] return value against the registered actions.
+fn decode_wait<'a>(raw: u64, actions: &'a [&'a str]) -> WaitEvent<'a> {
+    if raw == u64::MAX { return WaitEvent::Closed; }
+    if raw == 0 { return WaitEvent::Idle; }
+    match actions.get((raw - 1) as usize).copied() {
+        Some(action) => WaitEvent::Action(action),
+        None => WaitEvent::Closed,
+    }
+}
+
 impl<'a> View<'a> {
     /// Publish a layout, stylesheet and named RGB PNG resources as one update.
     /// Invalid updates leave the last accepted view intact.
@@ -42,6 +62,13 @@ impl<'a> View<'a> {
         call(nr::VIEW_TEXT, id.as_ptr() as u64, id.len() as u64,
             value.as_ptr() as u64, value.len() as u64) == 0
     }
+
+    /// Wait up to `timeout_ms` milliseconds (0 waits indefinitely, capped at
+    /// 60_000) for a registered action, an idle timeout, or window close.
+    pub fn wait(&self, timeout_ms: u32) -> WaitEvent<'a> {
+        let raw = call(nr::VIEW_WAIT, timeout_ms.min(60_000) as u64, 0, 0, 0);
+        decode_wait(raw, self.actions)
+    }
 }
 
 #[cfg(test)]
@@ -51,5 +78,76 @@ mod tests {
         let mut data = alloc::vec::Vec::new();
         super::field(&mut data, "Я".as_bytes());
         assert_eq!(data, [2, 0, 0, 0, 208, 175]);
+    }
+
+    #[test]
+    fn decode_wait_maps_raw_values() {
+        use super::{decode_wait, WaitEvent};
+        let actions = ["ok", "cancel"];
+        assert!(matches!(decode_wait(0, &actions), WaitEvent::Idle));
+        assert!(matches!(decode_wait(u64::MAX, &actions), WaitEvent::Closed));
+        assert!(matches!(decode_wait(1, &actions), WaitEvent::Action("ok")));
+        assert!(matches!(decode_wait(2, &actions), WaitEvent::Action("cancel")));
+        assert!(matches!(decode_wait(3, &actions), WaitEvent::Closed));
+        assert!(matches!(decode_wait(1, &[]), WaitEvent::Closed));
+    }
+}
+
+
+/// A stateful component. Buttons bind to registered function names or ids.
+/// A render pass sends only changed labels.
+pub struct Component<'a, S> {
+    state: S,
+    listeners: Vec<(&'a str, fn(&mut S))>,
+}
+
+impl<'a, S> Component<'a, S> {
+    /// Own the initial application state.
+    pub fn new(state: S) -> Self { Self { state, listeners: Vec::new() } }
+
+    /// Bind a Rust listener by id or markup action name.
+    pub fn on_click(mut self, id: &'a str, listener: fn(&mut S)) -> Self {
+        if let Some(item) = self.listeners.iter_mut().find(|item| item.0 == id) {
+            item.1 = listener;
+        } else { self.listeners.push((id, listener)); }
+        self
+    }
+
+    /// Mount the view and derive labels from state after each input event.
+    pub fn run(mut self, title: &str, html: &str, css: &str, images: &[(&str, &[u8])],
+        render: impl Fn(&S) -> Vec<(&'a str, alloc::string::String)>) -> bool {
+        let ids: Vec<_> = self.listeners.iter().map(|l| l.0).collect();
+        let Some(view) = View::show(title, html, css, &ids, images) else { return false };
+        let mut previous = Vec::new();
+        loop {
+            let next = render(&self.state);
+            for (id, value) in &next {
+                if !previous.iter().any(|(old, text)| old == id && text == value) && !view.text(id, value) {
+                    return false;
+                }
+            }
+            previous = next;
+            let Some(action) = view.next_action() else { return true };
+            if let Some((_, handler)) = self.listeners.iter().find(|item| item.0 == action) {
+                handler(&mut self.state);
+            }
+        }
+    }
+}
+
+/// Request one desktop appearance change in response to a user click.
+/// The desktop accepts only a fixed set of preference values.
+pub fn preference(setting: &str) -> bool {
+    call(nr::VIEW_PREFERENCE, setting.as_ptr() as u64, setting.len() as u64, 0, 0) == 0
+}
+
+#[cfg(test)]
+mod component_tests {
+    #[test]
+    fn rebinding_replaces_the_listener() {
+        let mut c = super::Component::new(0).on_click("go", |s| *s += 1).on_click("go", |s| *s += 2);
+        assert_eq!(c.listeners.len(), 1);
+        (c.listeners[0].1)(&mut c.state);
+        assert_eq!(c.state, 2);
     }
 }

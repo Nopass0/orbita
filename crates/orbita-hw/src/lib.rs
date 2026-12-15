@@ -18,6 +18,7 @@ mod ps2;
 mod smp;
 mod timer;
 mod transport;
+pub mod audio;
 pub mod usb_config;
 pub mod usb_control;
 pub mod usb_hid;

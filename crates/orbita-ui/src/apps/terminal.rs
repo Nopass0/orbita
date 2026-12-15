@@ -390,20 +390,12 @@ impl TerminalApp {
         let input_len = prompt_text.chars().count() + edit.text.chars().count();
         let input_rows = input_len / cols + 1;
         let content_h = (rows.len() + input_rows + usize::from(mode.is_some())) as f32 * line_h;
-        if self.follow {
-            self.scroll = content_h;
-        }
         let max = math::max(0.0, content_h - area.h);
-        let before = self.scroll;
+        // Start at the last reachable row so the first wheel delta survives clamping.
+        if self.follow { self.scroll = max; }
         let id = cx.id("term-scroll");
         let off = cx.ui.scroll(id, area, content_h, &mut self.scroll);
-        if cx.ui.input.wheel.y < 0.0 {
-            self.follow = false;
-        }
-        if self.scroll >= max - 1.0 {
-            self.follow = true;
-        }
-        let _ = before;
+        self.follow = self.scroll >= max - 1.0;
         let plen = prompt_text.chars().count();
         if mode.is_none() && cx.focused && cx.ui.popup.is_none() {
             let select = cx.ui.interact(cx.id("term-select"), area);
@@ -573,6 +565,26 @@ mod tests {
     use super::*;
     use crate::shell::Settings;
     use crate::system::ShellPort;
+
+    #[test]
+    fn first_wheel_event_leaves_follow_mode() {
+        use crate::apps::{App, AppKind};
+        use crate::input::FrameInput;
+        let mut d = crate::Desktop::new(alloc::boxed::Box::new(ShellPort::demo("test","test")));
+        d.open(AppKind::Terminal,None);
+        let App::Terminal(term) = &mut d.windows[0].app else { panic!() };
+        for _ in 0..45 { term.run("echo scroll", &mut *d.sys, &mut d.settings, &mut Vec::new()); }
+        let mut input = FrameInput { width: 1024, height: 768, scale: 1., mouse: Some(Vec2::new(512.,384.)), ..Default::default() };
+        for time in [1.,2.,3.] { input.time = time; d.frame(&input); }
+        let App::Terminal(term) = &d.windows[0].app else { panic!() };
+        let bottom = term.scroll;
+        input.time = 4.;
+        input.wheel.y = -48.;
+        d.frame(&input);
+        let App::Terminal(term) = &d.windows[0].app else { panic!() };
+        assert_eq!(term.scroll,bottom-48.);
+        assert!(!term.follow);
+    }
 
     #[test]
     fn same_frame_text_and_enter_submit_the_complete_command() {
