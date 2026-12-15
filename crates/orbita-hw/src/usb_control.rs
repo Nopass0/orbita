@@ -3,7 +3,7 @@
 //! This owns only setup bytes. It does not enumerate, submit transfers,
 //! select controller slots, program DMA or deliver input.
 
-use core::num::NonZeroU8;
+use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 
 use crate::usb_config::{
     BootKeyboardInterface, CONFIG_HEADER_LEN, ConfigError, ConfigurationHeader,
@@ -88,6 +88,70 @@ impl SetupPacket {
             0 => DataStage::None,
             length => DataStage::In(length),
         }
+    }
+}
+
+/// Software identity for one outstanding control operation. The future
+/// transport must use a fresh attachment epoch on every attach and must
+/// never reuse a sequence within that epoch. This is not a wire field,
+/// controller slot, USB address, cancellation, or proof of completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlIdentity {
+    attachment: NonZeroU64,
+    sequence: NonZeroU32,
+}
+
+impl ControlIdentity {
+    /// Construct an opaque identity from a host-wide attachment epoch and
+    /// an operation sequence owned by that attachment.
+    pub const fn new(attachment: NonZeroU64, sequence: NonZeroU32) -> Self {
+        Self { attachment, sequence }
+    }
+}
+
+/// Request bytes and the software identity expected on completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingControl {
+    identity: ControlIdentity,
+    setup: SetupPacket,
+}
+
+/// Why a completed reply must not be passed to the descriptor reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlReplyError {
+    /// The observation belongs to another attachment or request.
+    Identity,
+    /// The observation carried bytes beyond the request's expected data stage.
+    DataLength,
+}
+
+impl PendingControl {
+    /// Records the request only. A caller must separately submit it and
+    /// verify a successful transport status stage before accepting bytes.
+    pub const fn new(identity: ControlIdentity, setup: SetupPacket) -> Self {
+        Self { identity, setup }
+    }
+
+    /// Borrows a matching reply without copying or changing it or the device.
+    /// A short IN reply is legal here; the descriptor parser decides if the
+    /// response suffices. A zero-length request cannot deliver data.
+    ///
+    /// ```
+    /// use core::num::{NonZeroU32, NonZeroU64};
+    /// use orbita_hw::usb_control::{ControlIdentity, PendingControl, SetupPacket};
+    /// let identity = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
+    /// let pending = PendingControl::new(identity, SetupPacket::read_device_prefix());
+    /// assert_eq!(pending.reply(identity, &[1; 8]).unwrap(), &[1; 8]);
+    /// assert!(pending.reply(identity, &[1; 9]).is_err());
+    /// ```
+    pub fn reply(self, observed: ControlIdentity, bytes: &[u8]) -> Result<&[u8], ControlReplyError> {
+        if observed != self.identity { return Err(ControlReplyError::Identity); }
+        let maximum = match self.setup.data_stage() {
+            DataStage::None => 0,
+            DataStage::In(length) => usize::from(length),
+        };
+        if bytes.len() > maximum { return Err(ControlReplyError::DataLength); }
+        Ok(bytes)
     }
 }
 
@@ -230,6 +294,29 @@ mod tests {
 
     const DEVICE: [u8; DEVICE_DESCRIPTOR_LEN] =
         [18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2];
+
+    #[test]
+    fn a_reply_must_match_both_attachment_generation_and_transfer() {
+        let identity = |epoch, sequence| ControlIdentity::new(
+            NonZeroU64::new(epoch).unwrap(), NonZeroU32::new(sequence).unwrap(),
+        );
+        let expected = identity(6, 2);
+        let first = PendingControl::new(expected, SetupPacket::read_device_prefix());
+        assert_eq!(first.reply(identity(5, 2), &DEVICE[..8]), Err(ControlReplyError::Identity));
+        assert_eq!(first.reply(identity(6, 1), &DEVICE[..8]), Err(ControlReplyError::Identity));
+        assert_eq!(first.reply(expected, &DEVICE[..9]), Err(ControlReplyError::DataLength));
+        let short = first.reply(expected, &DEVICE[..7]).unwrap();
+        assert_eq!(DeviceRead::from_prefix_reply(short), Err(DeviceReadError::ReplyLength));
+        assert!(DeviceRead::from_prefix_reply(first.reply(expected, &DEVICE[..8]).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_request_without_data_accepts_only_empty_matching_reply() {
+        let expected = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
+        let pending = PendingControl::new(expected, SetupPacket::set_boot_protocol(0));
+        assert_eq!(pending.reply(expected, &[]), Ok([].as_slice()));
+        assert_eq!(pending.reply(expected, &[0]), Err(ControlReplyError::DataLength));
+    }
 
     #[test]
     fn device_sequence_bounds_configuration_ordinals_before_the_first_header_request() {
