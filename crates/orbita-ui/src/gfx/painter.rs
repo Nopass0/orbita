@@ -430,26 +430,31 @@ impl Painter {
         &mut self, r: Rect, radius: f32, fallback: Color, wallpaper: crate::shell::Wallpaper,
         cache: &mut crate::shell::wallpaper::PreviewCache,
     ) {
+        self.bitmap_card(r, radius, fallback, || Some((wallpaper.index(), cache.get(wallpaper)?.clone())));
+    }
+
+    /// Draw a cached bitmap without adding a texture decode to the frame loop.
+    pub(crate) fn bitmap_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
         if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
             return;
         }
         let dev = self.map_rect(r);
-        let visible = self.clips.last().unwrap();
-        let inner = visible.rect.inset(visible.radius + 1.0);
+        let clip = *self.clips.last().unwrap();
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
             || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
-            || dev.x < inner.x || dev.y < inner.y || dev.right() > inner.right() || dev.bottom() > inner.bottom()
+            || !card_inside_rounded_clip(dev, clip.rect, clip.radius)
         {
             return;
         }
-        let Some(image) = cache.get(wallpaper).cloned() else { return };
+        let Some((identity, image)) = source() else { return };
         let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
             math::round(dev.w) as i32, math::round(dev.h) as i32];
         self.frame.previews.push(super::PreviewDraw {
             position, image, card, radius: math::round(radius * self.cur_k()) as u16,
-            identity: wallpaper.index(),
+            identity,
         });
     }
 
@@ -823,6 +828,20 @@ impl ToRadians for f32 {
     }
 }
 
+/// True when `card` lies inside `clip` without touching its rounded corners.
+/// A card that runs through the middle band between the corner rows/columns
+/// is safe even when it sits closer to the edge than `radius`.
+fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
+    if card.x < clip.x || card.y < clip.y
+        || card.right() > clip.right() || card.bottom() > clip.bottom()
+    {
+        return false;
+    }
+    let side_corner = card.x < clip.x + radius || card.right() > clip.right() - radius;
+    let end_corner = card.y < clip.y + radius || card.bottom() > clip.bottom() - radius;
+    !(side_corner && end_corner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,5 +892,15 @@ mod tests {
         let f = p.end_frame();
         assert_eq!(f.instances.len(), 1);
         assert!(f.segments.len() > 8);
+    }
+
+    #[test]
+    fn bitmap_card_avoids_only_real_rounded_corners() {
+        let clip = Rect::new(0.0, 0.0, 360.0, 420.0);
+        assert!(card_inside_rounded_clip(Rect::new(20.0, 66.0, 320.0, 112.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(4.0, 4.0, 40.0, 40.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(-1.0, 60.0, 40.0, 40.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(320.0, 380.0, 36.0, 36.0), clip, 24.0));
+        assert!(card_inside_rounded_clip(Rect::new(4.0, 120.0, 40.0, 40.0), clip, 24.0));
     }
 }

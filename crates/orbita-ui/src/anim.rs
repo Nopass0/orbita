@@ -372,3 +372,43 @@ mod tests {
         assert_eq!(a.to(7, 1.0, 1.0, Ease::Out, 0.01), 1.0);
     }
 }
+
+
+/// Input bypasses the animation budget. Idle frames still advance the clock,
+/// cursor blink and external state without rebuilding the scene on every poll.
+#[derive(Default)]
+pub struct FramePacer {
+    last: Option<f64>,
+    active_until: f64,
+}
+
+impl FramePacer {
+    /// Decide whether to compose at monotonic time in seconds.
+    pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
+        if input { self.active_until = now + 0.3; }
+        let period = if animating || now < self.active_until { 1.0 / 60.0 } else { 0.125 };
+        if !input && self.last.is_some_and(|last| now >= last && now - last < period) {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::FramePacer;
+
+    #[test]
+    fn idle_frames_skip_work_but_input_and_animation_do_not_wait_for_heartbeat() {
+        let mut clock = FramePacer::default();
+        assert!(clock.due(1.0, false, false));
+        assert!(!clock.due(1.1, false, false));
+        assert!(clock.due(1.101, true, false));
+        assert!(!clock.due(1.11, false, true));
+        assert!(clock.due(1.12, false, true));
+        assert!(clock.due(2.0, false, false));
+        assert!(!clock.due(2.05, false, false));
+        assert!(clock.due(2.06, false, true));
+    }
+}

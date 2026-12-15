@@ -55,6 +55,18 @@ int64_t orb_test_orb_dns_resolve_ptr(uint32_t address, void *out,
     return (int64_t)(sizeof name - 1);
 }
 
+int64_t orb_test_orb_dns_resolve_ptr6(const void *address, void *out,
+                                      size_t capacity) {
+    static const unsigned char expected[16] = {
+        0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    };
+    if (memcmp(address, expected, 16) != 0) return -2;
+    static const char name[] = "example.test";
+    if (capacity < sizeof name - 1) return -1;
+    memcpy(out, name, sizeof name - 1);
+    return (int64_t)(sizeof name - 1);
+}
+
 int64_t orb_test_orb_fs_read_into(const char *path, size_t path_length,
                                   void *out, size_t capacity) {
     (void)path_length;
@@ -268,6 +280,23 @@ static void full_resolver(void) {
     assert(getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
                        host, sizeof host, service, sizeof service, 0) == 0);
     assert(strcmp(host, "10.0.2.153") == 0);
+
+    struct sockaddr_in6 reverse6;
+    memset(&reverse6, 0, sizeof reverse6);
+    reverse6.sin6_family = AF_INET6;
+    reverse6.sin6_port = htons(47321);
+    assert(inet_pton(AF_INET6, "2001:db8::2", &reverse6.sin6_addr) == 1);
+    assert(getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                       host, sizeof host, service, sizeof service, 0) == 0);
+    assert(strcmp(host, "example.test") == 0 && strcmp(service, "orbita") == 0);
+    assert(getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                       host, sizeof host, service, sizeof service,
+                       NI_NUMERICHOST | NI_NUMERICSERV) == 0);
+    assert(strcmp(host, "2001:db8::2") == 0 && strcmp(service, "47321") == 0);
+    reverse6.sin6_addr.s6_addr[15] = 3;
+    assert(getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                       host, sizeof host, service, sizeof service,
+                       NI_NAMEREQD) == EAI_NONAME);
 }
 
 static void reverse_lookup(void) {

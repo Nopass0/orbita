@@ -239,8 +239,9 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
    (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
    проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
    фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
-   TCP, IGMP, IPv6 extension headers и расширенный resolver
-   (`search`/`ndots`, AAAA) остаются открытыми.
+   TCP, IGMP, IPv6 extension headers, DHCPv6 и DNSSEC/EDNS-опции остаются
+   открытыми; AAAA, IPv6 PTR, `search`/`ndots`, TCP fallback и кэш
+   подключены в резолвере и `lookup_host`.
 
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;

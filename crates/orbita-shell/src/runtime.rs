@@ -171,6 +171,10 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Select asynchronous launches for one command when the desktop owns a pump.
+    fn background(&mut self, _enabled: bool) -> bool { false }
+    /// Current native job or the most recently collected result.
+    fn jobs(&self) -> String { String::from("idle") }
     /// Return authoritative package names, or None in volatile mode.
     fn manual_packages(&mut self) -> Option<Vec<String>> { None }
     /// Validate and save a named delivery image to persistent storage.
@@ -384,7 +388,16 @@ impl ShellRuntime {
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
-            "run" => command_run(env, fs, host, &args),
+            "run" => command_run(env, fs, host, &args, false),
+            "jobs" => CommandResult::ok(host.jobs(), None),
+            "bg" => {
+                if !host.background(true) {
+                    return CommandResult::err("bg: desktop unavailable", None);
+                }
+                let result = command_run(env, fs, host, &args, true);
+                host.background(false);
+                result
+            }
             "ps" => command_ps(host),
             "which" | "type" => command_which(env, fs, &args),
             "motd" => command_cat(env, fs, &[String::from("/etc/motd")], ""),
@@ -479,7 +492,7 @@ fn help_text() -> CommandResult {
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
-            "run <app> [args]   ps                  # native Rust applications",
+            "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
         ]
@@ -1071,7 +1084,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "ps", "which", "type", "motd",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ps", "which", "type", "motd",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1293,6 +1306,7 @@ fn command_run(
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
+    background: bool,
 ) -> CommandResult {
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
@@ -1303,9 +1317,9 @@ fn command_run(
     let direct = resolve_path(env.cwd(), name);
     if let Some(key) = PackageName::parse(&stem) {
         match host.exec_manual(fs, key, env, &args[1..]) {
-            Ok(Some(execution)) => return run_result(&stem, Ok(execution)),
+            Ok(Some(execution)) => return run_result(background, &stem, Ok(execution)),
             Ok(None) => {}
-            Err(message) => return run_result(&stem, Err(message)),
+            Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
     let candidates = [
@@ -1315,7 +1329,7 @@ fn command_run(
     ];
     for candidate in &candidates {
         if fs.read_file_path(candidate).is_ok() {
-            return run_result(&stem, host.exec_app(env, fs, candidate, &args[1..]));
+            return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
     }
     CommandResult::err(
@@ -1324,8 +1338,9 @@ fn command_run(
     )
 }
 
-fn run_result(stem: &str, result: Result<(i32, String), String>) -> CommandResult {
+fn run_result(background: bool, stem: &str, result: Result<(i32, String), String>) -> CommandResult {
     match result {
+        Ok((0, message)) if background => CommandResult::ok(message, None),
         Ok((code, mut stdout)) => {
             if !stdout.is_empty() {
                 stdout.push('\n');
@@ -1769,6 +1784,15 @@ mod file_command_tests {
             if self.fail { return Err(String::from("test storage error")); }
             Ok(self.images.get(name.as_str()).map(|bytes| (0, String::from_utf8_lossy(bytes).into_owned())))
         }
+    }
+
+    #[test]
+    fn background_requires_a_pump_and_does_not_report_a_fake_exit() {
+        let (code, _) = run_with_host(&mut volume(), &mut NoopShellHost, "bg hello");
+        assert_ne!(code, 0);
+        let result = run_result(true, "hello", Ok((0, String::from("started"))));
+        assert_eq!(result.stdout, "started");
+        assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
     }
 
     #[test]

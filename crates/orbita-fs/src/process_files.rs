@@ -1,14 +1,16 @@
 //! Bounded, session-scoped regular-file cursors over the live in-memory volume.
 
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
 use crate::{FsError, InodeId, InodeMetadata, InodePermissions, MemoryVolume};
 
 /// Shared number of open descriptors in one execution session.
 /// The existing name preserves the C/Rust read descriptor limit.
 pub const READ_DESCRIPTOR_LIMIT: usize = 16;
 
-/// First token reserved by the C SDK for encoded socket descriptors.
+/// First token reserved by the C SDK for encoded pipe descriptors.
 /// File tokens stay below this bound so `poll` can tell the two apart.
-const SOCKET_FD_BASE: u64 = 0x4000_0000;
+const SOCKET_FD_BASE: u64 = 0x3000_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -21,10 +23,10 @@ enum Access {
 /// One open file description shared by every descriptor returned from
 /// [`ProcessFiles::dup`]. The cursor and access mode live here, so a
 /// duplicate observes and moves the same position, as POSIX requires.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Description {
     inode: InodeId,
-    offset: u64,
+    offset: Arc<AtomicU64>,
     access: Access,
     refs: u16,
 }
@@ -34,6 +36,7 @@ struct Description {
 struct Entry {
     token: u64,
     description: usize,
+    cloexec: bool,
 }
 
 /// Why a regular-file descriptor operation failed.
@@ -49,9 +52,8 @@ pub enum ReadDescriptorError {
 
 /// One active execution session's descriptors and a non-reused token source.
 ///
-/// The kernel currently runs one synchronous ring-3 guest at a time. It
-/// must clear this table whenever ownership of the active guest changes.
-/// The table is volume-local; clearing it does not reset token allocation.
+/// Fork clones the slots and shares cursors. The BSP serializes I/O.
+#[derive(Clone)]
 pub struct ProcessFiles {
     entries: [Option<Entry>; READ_DESCRIPTOR_LIMIT],
     descriptions: [Option<Description>; READ_DESCRIPTOR_LIMIT],
@@ -63,7 +65,7 @@ impl ProcessFiles {
     pub const fn new() -> Self {
         Self {
             entries: [None; READ_DESCRIPTOR_LIMIT],
-            descriptions: [None; READ_DESCRIPTOR_LIMIT],
+            descriptions: [const { None }; READ_DESCRIPTOR_LIMIT],
             next: 1,
         }
     }
@@ -203,7 +205,7 @@ impl ProcessFiles {
         }
         self.descriptions[description].as_mut()
             .ok_or(ReadDescriptorError::BadDescriptor)?.refs += 1;
-        self.entries[slot] = Some(Entry { token: next_token, description });
+        self.entries[slot] = Some(Entry { token: next_token, description, cloexec: false });
         self.next = next_token + 1;
         Ok(next_token)
     }
@@ -217,14 +219,14 @@ impl ProcessFiles {
 
     /// Read the shared cursor and access mode for a description index.
     fn description(&self, index: usize) -> Option<(InodeId, u64, Access)> {
-        self.descriptions.get(index).and_then(|slot| *slot)
-            .map(|description| (description.inode, description.offset, description.access))
+        self.descriptions.get(index).and_then(Option::as_ref)
+            .map(|description| (description.inode, description.offset.load(Ordering::Relaxed), description.access))
     }
 
     /// Store a new cursor for a description index.
     fn set_offset(&mut self, index: usize, offset: u64) {
         if let Some(description) = self.descriptions.get_mut(index).and_then(Option::as_mut) {
-            description.offset = offset;
+            description.offset.store(offset, Ordering::Relaxed);
         }
     }
 
@@ -250,8 +252,8 @@ impl ProcessFiles {
     ) -> u64 {
         let token = self.next;
         self.next += 1;
-        self.descriptions[description] = Some(Description { inode, offset, access, refs: 1 });
-        self.entries[slot] = Some(Entry { token, description });
+        self.descriptions[description] = Some(Description { inode, offset: Arc::new(AtomicU64::new(offset)), access, refs: 1 });
+        self.entries[slot] = Some(Entry { token, description, cloexec: false });
         token
     }
 
@@ -387,6 +389,25 @@ impl ProcessFiles {
             .map_err(ReadDescriptorError::Filesystem)
     }
 
+    /// Return close-on-exec and POSIX access flags, optionally updating the former.
+    pub fn flags(&mut self, token: u64, set: Option<bool>) -> Result<u64, ReadDescriptorError> {
+        let (i, d) = self.locate(token)?;
+        let entry = self.entries[i].as_mut().unwrap();
+        if let Some(value) = set { entry.cloexec = value; }
+        let mode = match self.descriptions[d].as_ref().unwrap().access {
+            Access::Read => 0, Access::Write => 1, Access::Append => 0x401, Access::ReadWrite => 2,
+        };
+        Ok(mode | if entry.cloexec { 0x80000 } else { 0 })
+    }
+
+    /// Close marked descriptors after successful image replacement.
+    pub fn exec(&mut self, mut closed: impl FnMut(InodeId)) {
+        for entry in self.entries.into_iter().flatten().filter(|e| e.cloexec) {
+            closed(self.descriptions[entry.description].as_ref().unwrap().inode);
+            let _ = self.close(entry.token);
+        }
+    }
+
     /// Close an open token and release its slot; repeated close is an error.
     /// The shared description survives while another duplicate still uses it.
     pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
@@ -416,6 +437,27 @@ impl Default for ProcessFiles {
 mod tests {
     use super::*;
     use crate::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn exec_retains_shared_offset_and_independent_descriptor_flags() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/source", b"abc").unwrap();
+        let mut parent = ProcessFiles::new();
+        let fd = parent.open_readwrite(&volume, "/source").unwrap();
+        parent.flags(fd, Some(true)).unwrap();
+        let mut child = parent.clone();
+        let copy = child.dup(fd, 0).unwrap();
+        assert_eq!(child.flags(copy, None), Ok(2));
+        let mut n = 0;
+        child.exec(|_| n += 1);
+        assert_eq!(n, 1);
+        assert_eq!(child.read(&volume, fd, 1), Err(ReadDescriptorError::BadDescriptor));
+        assert_eq!(child.read(&volume, copy, 1).unwrap(), b"a");
+        assert_eq!(parent.read(&volume, fd, 1).unwrap(), b"b");
+        assert_eq!(parent.flags(fd, Some(false)), Ok(2));
+        parent.exec(|_| panic!());
+    }
 
     #[test]
     fn descriptors_have_independent_positions_and_reset_without_reusing_tokens() {

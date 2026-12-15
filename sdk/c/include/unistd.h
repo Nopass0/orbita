@@ -72,6 +72,14 @@ int fdatasync(int descriptor);
 int fchown(int descriptor, uid_t owner, gid_t group);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
+/* Ring-3 process family. A zero target selects the caller. */
+pid_t getppid(void);
+pid_t getpgid(pid_t pid);
+pid_t getpgrp(void);
+int setpgid(pid_t pid, pid_t group);
+int setpgrp(void);
+pid_t getsid(pid_t pid);
+pid_t setsid(void);
 /* Effective identity. Root may change it with seteuid/setegid; a non-root
  * process may only repeat its current identity. */
 uid_t getuid(void);

@@ -541,32 +541,63 @@ pub mod nr {
     /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
     /// 8 reader closed. `a1` = id.
     pub const PIPE_STATUS: u64 = 139;
-    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
-    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
-    /// status when no child matches.
+    /// Wait for PID/group selector `a1`. Options `a2` combine WNOHANG (1),
+    /// WUNTRACED (2) and WCONTINUED (8). Write a four-byte status to `a3`.
+    /// Only terminal statuses reap the child. Return PID, zero or a negative error.
     pub const PROCESS_WAIT: u64 = 140;
     /// Clone the caller's USER PML4 and app region into private persistent
     /// frames, verify byte equality, release the frames, and return 1 on
     /// success or 0 on failure. Stage-2 address-space enabler probe.
     pub const PROCESS_CLONE_SELFTEST: u64 = 141;
-    /// Fork the calling process: clone its live USER PML4 and app pages into
-    /// persistent frames. Returns the child pid in the parent and 0 in the
-    /// child (which resumes at the same instruction in its own address
-    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    /// Fork the caller with private page tables and copy-on-write APP pages.
+    /// Returns the new PID to the parent and zero to the child. No arguments.
     pub const PROCESS_FORK: u64 = 142;
     /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
     /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
     /// pid, parent, open pipes and identity; resets the user context to the
     /// new ELF entry. Returns only on failure (negative status). Stage-2.
     pub const PROCESS_EXEC: u64 = 143;
+    /// Parent PID of the current process, zero for the native root.
+    pub const PROCESS_PPID: u64 = 144;
+    /// Group of PID a1 (zero selects self).
+    pub const PROCESS_PGID: u64 = 145;
+    /// Session of PID a1 (zero selects self).
+    pub const PROCESS_SID: u64 = 146;
+    /// Move PID a1 to group a2. Zero group creates a group led by a1.
+    pub const PROCESS_SETPGID: u64 = 147;
+    /// Create a new session and group.
+    pub const PROCESS_SETSID: u64 = 148;
+    /// Send signal a2 to signed PID/group selector a1, zero probes permission.
+    pub const PROCESS_KILL: u64 = 149;
+    /// Consume the caller's pending signal bits.
+    pub const PROCESS_PENDING: u64 = 150;
+    /// Synchronize blocked, caught and ignored bitsets (a1..a3).
+    /// Set a4 to 1 for SA_NOCLDSTOP.
+    pub const PROCESS_POLICY: u64 = 151;
+    /// Read blocked (a1=0) or ignored (a1=1) bits after exec.
+    pub const PROCESS_MASK: u64 = 152;
+    /// Terminate self with signal a1 and report a POSIX signal wait status.
+    pub const PROCESS_SIGNAL_EXIT: u64 = 153;
+    /// Query (a2=0) or update (a2=1, a3=flags) file/pipe a1. Bit 19 is CLOEXEC.
+    pub const FS_FD_FLAGS: u64 = 154;
+    /// Publish a versioned desktop view (packet pointer and byte length).
+    pub const VIEW_SHOW: u64 = 155;
+    /// Poll a registered action index, zero for pending and MAX for closed.
+    pub const VIEW_EVENT: u64 = 156;
+    /// Update one label (id pointer, length, text pointer, length).
+    pub const VIEW_TEXT: u64 = 157;
+    /// Reverse-resolve an IPv6 address: `a1`/`a2` point to 16 bytes (a2 = 16),
+    /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
+    /// a negative status.
+    pub const SOCKET_RESOLVE_PTR6: u64 = 158;
     /// Capability query for exclusive descriptor creation; all arguments zero.
-    pub const FS_CREATE_NEW_CAPS: u64 = 144;
+    pub const FS_CREATE_NEW_CAPS: u64 = 159;
     /// Cookie returned by kernels supporting exclusive descriptor creation.
     pub const FS_CREATE_NEW_V1: u64 = 0x4f52_4243_4e00_0001;
     /// Create only if the final entry is absent. a1/a2 = UTF-8 path/length,
     /// a3 = 0 write-only or 1 read-write, a4 = 0. Returns a token or signed
     /// status. Existing entries are never followed or replaced.
-    pub const FS_CREATE_NEW: u64 = 145;
+    pub const FS_CREATE_NEW: u64 = 160;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
