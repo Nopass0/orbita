@@ -1,4 +1,5 @@
 #include "orbita.h"
+#include "job.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -146,6 +147,10 @@ int64_t orb_fd_open_rw(const char *path, size_t path_len) {
 /* Duplicate a read/write token. The new token shares the open file
  * description, so both move the same cursor. `minimum` is a floor, matching
  * F_DUPFD's "lowest free descriptor at or above arg" request. */
+int64_t orb_fd_flags(uint64_t fd, int set, int flags) {
+    return (int64_t)orb_call(154, fd, set, flags & 0x80800, 0);
+}
+
 int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
     if (token == 0 || minimum > (uint64_t)INT64_MAX) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(90, token, minimum, 0, 0);
@@ -199,6 +204,9 @@ static void orb_run_cpp_initializers(void) {
 
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
+#ifdef ORBITA_C_START_ATEXIT
+    orb_signal_start();
+#endif
     orb_run_cpp_initializers();
     int code = orb_app_main();
 #ifdef ORBITA_C_START_ATEXIT
@@ -942,6 +950,35 @@ int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
 }
 
+int64_t orb_cap_get_bounding(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(159, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_drop_bounding(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(160, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_get_ambient(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(161, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_ambient_raise(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(162, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_lower(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(163, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_clear(void) {
+    return (int64_t)orb_call(164, 0, 0, 0, 0);
+}
+
 int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
                              size_t capacity) {
     if (name == NULL || length == 0 || (out == NULL && capacity != 0))
@@ -953,6 +990,12 @@ int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
 int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity) {
     if (out == NULL || capacity == 0) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(134, address, 0, (uintptr_t)out, capacity);
+}
+
+int64_t orb_dns_resolve_ptr6(const void *address, void *out, size_t capacity) {
+    if (address == NULL || out == NULL || capacity == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(158, (uintptr_t)address, 16, (uintptr_t)out, capacity);
 }
 
 int64_t orb_pipe_create(void) {
@@ -981,6 +1024,10 @@ int64_t orb_process_clone_selftest(void) {
     return (int64_t)orb_call(141, 0, 0, 0, 0);
 }
 
+int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c, uint32_t flags) {
+    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, flags);
+}
+
 int64_t orb_process_fork(void) {
     return (int64_t)orb_call(142, 0, 0, 0, 0);
 }
@@ -992,9 +1039,21 @@ int64_t orb_process_exec(const void *path, size_t path_len,
                              (uintptr_t)packet, packet_len);
 }
 
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+int64_t orb_process_signal_entry(uintptr_t entry, uintptr_t stack_top) {
+    return (int64_t)orb_call(165, (uint64_t)entry, (uint64_t)stack_top, 0, 0);
+}
+
+int64_t orb_process_signal_return(void) {
+    return (int64_t)orb_call(166, 0, 0, 0, 0);
+}
+
+int64_t orb_process_alarm(uint64_t deadline_ms) {
+    return (int64_t)orb_call(167, deadline_ms, 0, 0, 0);
+}
+
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, (uint32_t)options,
                              (uintptr_t)status, 0);
 }
 

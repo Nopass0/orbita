@@ -457,6 +457,8 @@ void _exit(int status)
 
 extern uint64_t orb_std_millis(void);
 
+extern void orb_signal_poll(void) __attribute__((weak));
+
 unsigned sleep(unsigned seconds)
 {
     if (seconds == 0) return 0;
@@ -474,6 +476,7 @@ unsigned sleep(unsigned seconds)
         const uint64_t elapsed = now - start;
         if (elapsed >= delay) return 0;
         if (now > last) {
+            if (orb_signal_poll) orb_signal_poll();
             last = now;
             stalled = 0;
         } else if (++stalled > 100000) {

@@ -56,14 +56,19 @@ pub mod cpu {
         jne 3f
         mov rax, [rsp + 8]
         cmp rax, [rip + {begin}]
-        jb 3f
+        jb 6f
         cmp rax, [rip + {end}]
-        jae 3f
+        jae 6f
         cmp qword ptr [rip + {resume}], 0
-        jne 3f
+        jne 6f
         mov [rip + {resume}], rax
         mov rax, [rip + {handler}]
         mov [rsp + 8], rax
+    6:
+        cmp qword ptr [rip + {tick}], 0
+        je 3f
+        pop rax
+        jmp orbita_timer_preempt
     3:
         pop rax
         iretq
@@ -93,6 +98,38 @@ pub mod cpu {
         iretq
 
     orbita_x86_64_page_fault_stub:
+        cmp qword ptr [rip + {page_handler}], 0
+        je 7f
+        # A recoverable fault can interrupt either ring, including a kernel
+        # copy to user memory. Preserve Win64 volatile GPRs and all FPU state.
+        push rax
+        push rcx
+        push rdx
+        push r8
+        push r9
+        push r10
+        push r11
+        sub rsp, 552
+        fxsave64 [rsp + 32]
+        cld
+        mov rcx, cr2
+        mov rdx, [rsp + 608]
+        call qword ptr [rip + {page_handler}]
+        test al, al
+        fxrstor64 [rsp + 32]
+        lea rsp, [rsp + 552]
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdx
+        pop rcx
+        pop rax
+        jz 7f
+        add rsp, 8          # discard hardware error code
+        iretq
+    7:
+        cld
         mov rcx, 14
         mov rdx, rsp
         sub rsp, 32
@@ -100,9 +137,11 @@ pub mod cpu {
         add rsp, 32
         iretq
     "#,
+        page_handler = sym PAGE_HANDLER,
         cause = sym NET_CAUSE,
         events = sym NET_EVENTS,
         lapic = sym crate::user_timer::LAPIC,
+        tick = sym crate::user_timer::TICK,
         begin = sym crate::user_timer::BEGIN,
         end = sym crate::user_timer::END,
         resume = sym crate::user_timer::RESUME,
@@ -110,6 +149,21 @@ pub mod cpu {
     );
 
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+    static PAGE_HANDLER: AtomicU64 = AtomicU64::new(0);
+
+    /// Enable supervisor write protection and install the BSP page-fault hook.
+    ///
+    /// # Safety
+    /// The callback must accept CR2 and the hardware error code, and return
+    /// true only after repairing and invalidating the faulting translation.
+    /// Install with interrupts disabled after switching to kernel page tables.
+    pub unsafe fn install_page_handler(handler: extern "win64" fn(u64, u64) -> bool) {
+        PAGE_HANDLER.store(handler as usize as u64, Ordering::Release);
+        unsafe {
+            asm!("mov rax, cr0", "bts rax, 16", "mov cr0, rax", out("rax") _, options(nostack));
+        }
+    }
 
     static NET_CAUSE: AtomicU64 = AtomicU64::new(0);
     static NET_EVENTS: AtomicU32 = AtomicU32::new(0);

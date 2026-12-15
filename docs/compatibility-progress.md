@@ -161,7 +161,10 @@ inheritable и file-effective бит: чтение owner/root, запись root
 включается только при file-effective бите, inheritable сохраняется;
 привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
 обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
-пока all-ones, ambient caps нет. Это не Linux-таблица
+уменьшается через `prctl(PR_CAPBSET_DROP)`/`cap_drop_bound`, ambient
+набор поддерживается (`cap_set_ambient`, `prctl(PR_CAP_AMBIENT, ...)`,
+`cap_reset_ambient`) и сохраняется через непривилегированный exec;
+`capget`/`capset` работают с версией v3. Это не Linux-таблица
 дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
 не реализован.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
@@ -239,8 +242,9 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
    (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
    проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
    фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
-   TCP, IGMP, IPv6 extension headers и расширенный resolver
-   (`search`/`ndots`, AAAA) остаются открытыми.
+   TCP, IGMP, IPv6 extension headers, DHCPv6 и DNSSEC/EDNS-опции остаются
+   открытыми; AAAA, IPv6 PTR, `search`/`ndots`, TCP fallback и кэш
+   подключены в резолвере и `lookup_host`.
 
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;

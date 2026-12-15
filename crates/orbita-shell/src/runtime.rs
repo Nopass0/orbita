@@ -173,6 +173,10 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Select asynchronous launches for one command when the desktop owns a pump.
+    fn background(&mut self, _enabled: bool) -> bool { false }
+    /// Current native job or the most recently collected result.
+    fn jobs(&self) -> String { String::from("idle") }
     /// Execute a direct image with launch-owned input. None means interactive
     /// input; Some, including an empty slice, must not fall back to a console.
     /// Hosts without finite input reject it before invoking the old executor.
@@ -357,6 +361,11 @@ impl ShellRuntime {
             }
         }
 
+        if command.name.as_ref().is_some_and(|n| n.word == "bg")
+            && (pipeline_input.is_some() || command.redirects.iter().any(|r| r.kind == RedirectKind::Input))
+        {
+            return CommandResult::err("bg: file and pipeline stdin are not supported", None);
+        }
         let is_native = command.name.as_ref().is_some_and(|n| n.word == "run");
         let (stdin, native_input) = if is_native {
             match read_native_stdin(env, fs, command, pipeline_input) {
@@ -413,7 +422,16 @@ impl ShellRuntime {
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
-            "run" => command_run(env, fs, host, &args, native_input.as_deref()),
+            "run" => command_run(env, fs, host, &args, false, native_input.as_deref()),
+            "jobs" => CommandResult::ok(host.jobs(), None),
+            "bg" => {
+                if !host.background(true) {
+                    return CommandResult::err("bg: desktop unavailable", None);
+                }
+                let result = command_run(env, fs, host, &args, true, None);
+                host.background(false);
+                result
+            }
             "ps" => command_ps(host),
             "which" | "type" => command_which(env, fs, &args),
             "motd" => command_cat(env, fs, &[String::from("/etc/motd")], ""),
@@ -508,7 +526,7 @@ fn help_text() -> CommandResult {
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
-            "run <app> [args]   ps                  # native Rust applications",
+            "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
         ]
@@ -1100,7 +1118,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "ps", "which", "type", "motd",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ps", "which", "type", "motd",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1322,6 +1340,7 @@ fn command_run(
     fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
+    background: bool,
     input: Option<&[u8]>,
 ) -> CommandResult {
     let Some(name) = args.first() else {
@@ -1333,9 +1352,9 @@ fn command_run(
     let direct = resolve_path(env.cwd(), name);
     if let Some(key) = PackageName::parse(&stem) {
         match host.exec_manual_with_input(fs, key, env, &args[1..], input) {
-            Ok(Some(execution)) => return run_result(&stem, Ok(execution)),
+            Ok(Some(execution)) => return run_result(background, &stem, Ok(execution)),
             Ok(None) => {}
-            Err(message) => return run_result(&stem, Err(message)),
+            Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
     let candidates = [
@@ -1345,7 +1364,7 @@ fn command_run(
     ];
     for candidate in &candidates {
         if fs.read_file_path(candidate).is_ok() {
-            return run_result(&stem, host.exec_app_with_input(env, fs, candidate, &args[1..], input));
+            return run_result(background, &stem, host.exec_app_with_input(env, fs, candidate, &args[1..], input));
         }
     }
     CommandResult::err(
@@ -1354,8 +1373,9 @@ fn command_run(
     )
 }
 
-fn run_result(stem: &str, result: Result<(i32, String), String>) -> CommandResult {
+fn run_result(background: bool, stem: &str, result: Result<(i32, String), String>) -> CommandResult {
     match result {
+        Ok((0, message)) if background => CommandResult::ok(message, None),
         Ok((code, mut stdout)) => {
             if !stdout.is_empty() {
                 stdout.push('\n');
@@ -1825,6 +1845,15 @@ mod file_command_tests {
     }
 
     #[test]
+    fn background_requires_a_pump_and_does_not_report_a_fake_exit() {
+        let (code, _) = run_with_host(&mut volume(), &mut NoopShellHost, "bg hello");
+        assert_ne!(code, 0);
+        let result = run_result(true, "hello", Ok((0, String::from("started"))));
+        assert_eq!(result.stdout, "started");
+        assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
+    }
+
+    #[test]
     fn manual_commands_ignore_stale_registry_and_preserve_volatile_packages() {
         let mut fs = volume();
         for dir in ["/pkg", "/apps", "/var/lib/orbita/pkg"] { fs.create_dir_all(dir).unwrap(); }
@@ -1864,9 +1893,15 @@ mod file_command_tests {
     #[derive(Default)]
     struct InputHost {
         calls: Vec<(String, Option<Vec<u8>>)>,
+        background_modes: Vec<bool>,
     }
 
     impl ShellHost for InputHost {
+        fn background(&mut self, enabled: bool) -> bool {
+            self.background_modes.push(enabled);
+            true
+        }
+
         fn exec_app(&mut self, _: &mut ShellEnvironment, _: &mut MemoryVolume, _: &str, _: &[String])
             -> Result<(i32, String), String> { panic!("must use explicit input-aware route") }
 
@@ -1889,6 +1924,27 @@ mod file_command_tests {
 
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
         fn ping(&mut self, _: &str) -> String { String::new() }
+    }
+
+    #[test]
+    fn background_launch_never_consumes_a_synchronous_stdin_source() {
+        let mut fs = volume();
+        fs.create_file_path("/work/input", b"owned input").unwrap();
+        let mut host = InputHost::default();
+        for cmd in ["bg managed < input", "echo ignored | bg managed", "echo | bg managed"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, cmd);
+            assert_ne!(code, 0, "{cmd}");
+            assert!(text.contains("bg: file and pipeline stdin are not supported"), "{text}");
+        }
+        assert!(host.calls.is_empty());
+        assert!(host.background_modes.is_empty());
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg managed").0, 0);
+        assert_eq!(host.background_modes, [true, false]);
+        assert_eq!(run_with_host(&mut fs, &mut host, "run managed < input").0, 0);
+        assert_eq!(host.calls, [
+            (String::from("managed"), None),
+            (String::from("managed"), Some(b"owned input".to_vec())),
+        ]);
     }
 
     #[test]
