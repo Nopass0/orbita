@@ -92,8 +92,8 @@ impl SetupPacket {
 }
 
 /// Software identity for one outstanding control operation. The future
-/// transport must use a fresh attachment epoch on every attach and must
-/// never reuse a sequence within that epoch. This is not a wire field,
+/// transport must keep it with the submitted operation. It comes from an
+/// attachment's [ControlSequence]. This is not a wire field,
 /// controller slot, USB address, cancellation, or proof of completion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ControlIdentity {
@@ -102,10 +102,36 @@ pub struct ControlIdentity {
 }
 
 impl ControlIdentity {
-    /// Construct an opaque identity from a host-wide attachment epoch and
-    /// an operation sequence owned by that attachment.
-    pub const fn new(attachment: NonZeroU64, sequence: NonZeroU32) -> Self {
+    const fn new(attachment: NonZeroU64, sequence: NonZeroU32) -> Self {
         Self { attachment, sequence }
+    }
+}
+
+/// Single software counter for requests during one attachment.
+#[derive(Debug)]
+pub struct ControlSequence {
+    attachment: NonZeroU64,
+    next: Option<NonZeroU32>,
+}
+
+impl ControlSequence {
+    /// Start at sequence 1. The future host must create exactly one counter
+    /// for each fresh attachment epoch and never reuse an old epoch.
+    pub const fn new(attachment: NonZeroU64) -> Self {
+        Self { attachment, next: Some(NonZeroU32::MIN) }
+    }
+
+    /// Reserve one sequence and return an opaque identity and its pending guard.
+    ///
+    /// The caller keeps the identity with the actual submission. A failed or
+    /// abandoned reservation is not returned to the counter. After the maximum
+    /// sequence is reserved, later requests return `None` without wrapping.
+    /// This function does not submit to a controller or change its state.
+    pub fn begin(&mut self, setup: SetupPacket) -> Option<(ControlIdentity, PendingControl)> {
+        let sequence = self.next?;
+        self.next = sequence.checked_add(1);
+        let identity = ControlIdentity::new(self.attachment, sequence);
+        Some((identity, PendingControl::new(identity, setup)))
     }
 }
 
@@ -139,8 +165,7 @@ pub enum ControlReplyError {
 }
 
 impl PendingControl {
-    /// Records the request only; it does not submit a transfer.
-    pub const fn new(identity: ControlIdentity, setup: SetupPacket) -> Self {
+    const fn new(identity: ControlIdentity, setup: SetupPacket) -> Self {
         Self { identity, setup: Some(setup) }
     }
 
@@ -153,12 +178,10 @@ impl PendingControl {
     /// hardware acknowledgment or transfer submission.
     ///
     /// ```
-    /// use core::num::{NonZeroU32, NonZeroU64};
-    /// use orbita_hw::usb_control::{
-    ///     ControlIdentity, ControlReplyError, ControlStatus, PendingControl, SetupPacket,
-    /// };
-    /// let identity = ControlIdentity::new(NonZeroU64::MIN, NonZeroU32::MIN);
-    /// let mut pending = PendingControl::new(identity, SetupPacket::read_device_prefix());
+    /// use core::num::NonZeroU64;
+    /// use orbita_hw::usb_control::{ControlReplyError, ControlSequence, ControlStatus, SetupPacket};
+    /// let mut control = ControlSequence::new(NonZeroU64::MIN);
+    /// let (identity, mut pending) = control.begin(SetupPacket::read_device_prefix()).unwrap();
     /// assert_eq!(pending.complete(identity, ControlStatus::Success, &[1; 8]).unwrap(), &[1; 8]);
     /// assert_eq!(pending.complete(identity, ControlStatus::Success, &[1; 8]),
     ///            Err(ControlReplyError::AlreadyCompleted));
@@ -326,6 +349,40 @@ mod tests {
 
     const DEVICE: [u8; DEVICE_DESCRIPTOR_LEN] =
         [18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2];
+
+    #[test]
+    fn attachment_counter_never_reuses_an_abandoned_reservation_or_wraps() {
+        let mut sequence = ControlSequence::new(NonZeroU64::MIN);
+        let request = SetupPacket::read_device_prefix();
+        let (abandoned, _) = sequence.begin(request).unwrap();
+        let (second, mut waiting) = sequence.begin(request).unwrap();
+        assert_eq!(abandoned.sequence.get(), 1);
+        assert_eq!(second.sequence.get(), 2);
+        assert_eq!(waiting.complete(abandoned, ControlStatus::Failed, &[]),
+            Err(ControlReplyError::Identity));
+        assert_eq!(waiting.complete(second, ControlStatus::Success, &DEVICE[..8]),
+            Ok(&DEVICE[..8]));
+
+        sequence.next = Some(NonZeroU32::MAX);
+        let (last, _) = sequence.begin(request).unwrap();
+        assert_eq!(last.sequence, NonZeroU32::MAX);
+        assert!(sequence.begin(request).is_none());
+        assert!(sequence.begin(request).is_none());
+    }
+
+    #[test]
+    fn newly_attached_counter_keeps_old_operations_distinct() {
+        let request = SetupPacket::set_boot_protocol(0);
+        let mut old = ControlSequence::new(NonZeroU64::MIN);
+        let mut replacement = ControlSequence::new(NonZeroU64::new(2).unwrap());
+        let (stale, _) = old.begin(request).unwrap();
+        let (current, mut pending) = replacement.begin(request).unwrap();
+        assert_eq!(stale.sequence, current.sequence);
+        assert_ne!(stale, current);
+        assert_eq!(pending.complete(stale, ControlStatus::Success, &[]),
+            Err(ControlReplyError::Identity));
+        assert_eq!(pending.complete(current, ControlStatus::Success, &[]), Ok([].as_slice()));
+    }
 
     #[test]
     fn only_matching_attachment_and_request_consume_a_terminal_result() {
