@@ -76,6 +76,8 @@ pub enum AbiStatus {
     ConnectionReset = 11,
     /// Permission bits or identity forbid the operation.
     PermissionDenied = 12,
+    /// A blocking operation was interrupted by a deliverable signal.
+    Interrupted = 13,
 }
 
 /// The Orbita application ABI table.
@@ -584,6 +586,39 @@ pub mod nr {
     pub const VIEW_EVENT: u64 = 156;
     /// Update one label (id pointer, length, text pointer, length).
     pub const VIEW_TEXT: u64 = 157;
+    /// Reverse-resolve an IPv6 address: `a1`/`a2` point to 16 bytes (a2 = 16),
+    /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
+    /// a negative status.
+    pub const SOCKET_RESOLVE_PTR6: u64 = 158;
+    /// Read the process bounding-capability mask into 8 bytes at `a1`
+    /// (`a2` must be at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_BOUNDING: u64 = 159;
+    /// Drop capability number `a1` (0..63) from the bounding set irreversibly;
+    /// `a2`/`a3`/`a4` must be zero. Requires uid 0 or effective CAP_SETPCAP.
+    pub const CAP_DROP_BOUNDING: u64 = 160;
+    /// Read the process ambient-capability mask into 8 bytes at `a1`
+    /// (`a2` at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_AMBIENT: u64 = 161;
+    /// Add capability `a1` to the ambient set; it must be in permitted,
+    /// inheritable and bounding sets. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_RAISE: u64 = 162;
+    /// Remove capability `a1` from the ambient set. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_LOWER: u64 = 163;
+    /// Clear the whole ambient set. All request arguments must be zero.
+    pub const CAP_AMBIENT_CLEAR: u64 = 164;
+    /// Register the current ring-3 process's asynchronous signal trampoline
+    /// address (`a1`) and dedicated user signal stack top (`a2`, 16-byte
+    /// aligned); `a3`/`a4` must be zero. Both addresses must lie in the APP
+    /// region. Returns 0 or a negative status.
+    pub const PROCESS_SIGNAL_ENTRY: u64 = 165;
+    /// Restore the user context saved when an asynchronous signal trampoline
+    /// was entered. All request arguments must be zero. Does not return to
+    /// the trampoline on success.
+    pub const PROCESS_SIGNAL_RETURN: u64 = 166;
+    /// Arm or disarm the per-process alarm: `a1` = absolute monotonic
+    /// millisecond deadline (0 disarms). `a2`/`a3`/`a4` must be zero.
+    /// Returns the previous deadline or a negative status.
+    pub const PROCESS_ALARM: u64 = 167;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

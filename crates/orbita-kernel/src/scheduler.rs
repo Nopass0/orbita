@@ -46,7 +46,16 @@ struct ProcessState {
     startup: Option<Startup>,
     files: orbita_fs::ProcessFiles,
     timer: Option<user_timer::Registration>,
+    /// User-space asynchronous signal trampoline and dedicated stack top.
+    signal_entry: u64,
+    signal_stack_top: u64,
+    /// Interrupted user frame while the trampoline/handlers are running.
+    async_frame: Option<ResumeFrame>,
+    /// Per-process alarm deadline in monotonic milliseconds (0 disarmed).
+    alarm_deadline_ms: u64,
 }
+
+const SIGALRM: u32 = 14;
 
 struct Scheduler {
     table: ProcessTable,
@@ -151,9 +160,82 @@ extern "win64" fn timer_tick() {
     let Some(sched) = guard.as_mut() else {
         return;
     };
+    // Fire expired per-process alarms even when the owner is blocked.
+    let now_ms = crate::abi::monotonic_ms();
+    let mut expired: Vec<Pid> = Vec::new();
+    for state in sched.states.iter_mut() {
+        if state.alarm_deadline_ms != 0 && now_ms >= state.alarm_deadline_ms {
+            state.alarm_deadline_ms = 0;
+            expired.push(state.pid);
+        }
+    }
+    let mut tick_finished = false;
+    for pid in expired {
+        match sched.table.signal(pid, SIGALRM) {
+            SignalAction::Terminate => {
+                let current = pid == sched.current;
+                terminate(sched, pid, 128 + SIGALRM as i32, SIGALRM);
+                if current {
+                    if let ExitOutcome::Root(code) = resume_after_exit(sched) {
+                        crate::abi::finish_native(code);
+                    }
+                    tick_finished = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if tick_finished {
+        return;
+    }
     let frame = syscall::captured_frame();
+    // Asynchronous delivery: redirect the interrupted user context to the
+    // SDK's signal trampoline on its dedicated stack; PROCESS_SIGNAL_RETURN
+    // restores the saved frame after the handlers finish.
+    let current = sched.current;
+    let deliverable = sched
+        .table
+        .slot(current)
+        .is_some_and(|slot| slot.state == SlotState::Running && slot.job.deliverable());
+    if deliverable {
+        let can_inject = sched
+            .states
+            .iter()
+            .find(|state| state.pid == current)
+            .is_some_and(|state| {
+                state.signal_entry != 0
+                    && state.signal_stack_top != 0
+                    && state.async_frame.is_none()
+            });
+        if can_inject {
+            if let Some(state) = sched.states.iter_mut().find(|state| state.pid == current) {
+                state.async_frame = Some(frame);
+                let mut modified = frame;
+                modified.rip = state.signal_entry;
+                modified.rsp = state.signal_stack_top;
+                modified.rax = 0;
+                modified.rbx = 0;
+                modified.rcx = 0;
+                modified.rdx = 0;
+                modified.rsi = 0;
+                modified.rdi = 0;
+                modified.rbp = 0;
+                modified.r8 = 0;
+                modified.r9 = 0;
+                modified.r10 = 0;
+                modified.r11 = 0;
+                modified.r12 = 0;
+                modified.r13 = 0;
+                modified.r14 = 0;
+                modified.r15 = 0;
+                syscall::request_switch(&modified);
+                return;
+            }
+        }
+    }
     if let Some(next) = sched.table.preempt(
-        sched.current,
+        current,
         frame.cr3,
         context_from_frame(&frame),
         frame.fpu,
@@ -166,6 +248,79 @@ extern "win64" fn timer_tick() {
         }
         syscall::finish_ring3(0);
     }
+}
+
+/// Whether the current process has a deliverable (unblocked, pending) signal.
+pub(crate) fn signal_pending_deliverable() -> bool {
+    if suspended() {
+        return false;
+    }
+    let guard = SCHEDULER.lock();
+    guard.as_ref().is_some_and(|sched| {
+        sched
+            .table
+            .slot(sched.current)
+            .is_some_and(|slot| slot.job.deliverable())
+    })
+}
+
+/// Register the current process's async signal trampoline and stack top.
+pub(crate) fn register_signal_entry(entry: u64, stack_top: u64) -> Result<(), AbiStatus> {
+    if suspended() {
+        return Err(AbiStatus::Unsupported);
+    }
+    let region = orbita_abi::APP_BASE..orbita_abi::APP_END;
+    if !region.contains(&entry)
+        || !region.contains(&stack_top)
+        || stack_top & 15 != 0
+        || stack_top < orbita_abi::APP_BASE + 4096
+    {
+        return Err(AbiStatus::InvalidArgument);
+    }
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut().ok_or(AbiStatus::Unsupported)?;
+    let state = sched
+        .states
+        .iter_mut()
+        .find(|state| state.pid == sched.current)
+        .ok_or(AbiStatus::Unsupported)?;
+    state.signal_entry = entry;
+    state.signal_stack_top = stack_top;
+    Ok(())
+}
+
+/// Restore the user frame saved while an async signal trampoline was active.
+pub(crate) fn signal_return() -> Result<(), AbiStatus> {
+    if suspended() {
+        return Err(AbiStatus::Unsupported);
+    }
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut().ok_or(AbiStatus::Unsupported)?;
+    let state = sched
+        .states
+        .iter_mut()
+        .find(|state| state.pid == sched.current)
+        .ok_or(AbiStatus::Unsupported)?;
+    let frame = state.async_frame.take().ok_or(AbiStatus::InvalidArgument)?;
+    syscall::request_switch(&frame);
+    Ok(())
+}
+
+/// Arm or disarm the current process's alarm deadline and return the old one.
+pub(crate) fn set_alarm(deadline_ms: u64) -> Result<u64, AbiStatus> {
+    if suspended() {
+        return Err(AbiStatus::Unsupported);
+    }
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut().ok_or(AbiStatus::Unsupported)?;
+    let state = sched
+        .states
+        .iter_mut()
+        .find(|state| state.pid == sched.current)
+        .ok_or(AbiStatus::Unsupported)?;
+    let previous = state.alarm_deadline_ms;
+    state.alarm_deadline_ms = deadline_ms;
+    Ok(previous)
 }
 
 fn free_frame(frame: u64) {
@@ -286,8 +441,15 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
         startup: None,
         files: orbita_fs::ProcessFiles::new(),
         timer: None,
+        signal_entry: 0,
+        signal_stack_top: 0,
+        async_frame: None,
+        alarm_deadline_ms: 0,
     });
     crate::abi::install_startup(startup);
+    // SAFETY: BSP syscall with IF masked; enables timer preemption and
+    // asynchronous signal delivery for this ring-3 root.
+    unsafe { user_timer::set_tick(Some(timer_tick)) };
     *SCHEDULER.lock() = Some(sched);
 }
 
@@ -297,6 +459,8 @@ pub(crate) fn end_root() {
     let Some(mut sched) = SCHEDULER.lock().take() else {
         return;
     };
+    // SAFETY: BSP syscall with IF masked; the root address space is leaving.
+    unsafe { user_timer::set_tick(None) };
     for slot in sched.table.records() {
         crate::abi::release_process_resources(slot.pid.0 as u32);
         crate::abi::children_forget(slot.pid.0 as u32);
@@ -537,11 +701,20 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     child_startup.pid = child.0 as u32;
     crate::abi::pipes_inherit(parent.0 as u32, child.0 as u32);
     sched.table.slot_mut(child).unwrap().fpu = frame.fpu;
+    let (parent_entry, parent_stack) = sched
+        .states
+        .iter()
+        .find(|state| state.pid == parent)
+        .map_or((0, 0), |state| (state.signal_entry, state.signal_stack_top));
     sched.states.push(ProcessState {
         pid: child,
         startup: Some(child_startup),
         files: crate::abi::READ_DESCRIPTORS.lock().clone(),
         timer: user_timer::snapshot(),
+        signal_entry: parent_entry,
+        signal_stack_top: parent_stack,
+        async_frame: None,
+        alarm_deadline_ms: 0,
     });
     // SAFETY: BSP syscall with IF masked. Only user IRQs call timer_tick.
     unsafe { user_timer::set_tick(Some(timer_tick)) };
@@ -580,6 +753,12 @@ pub(crate) fn exec_current(
     crate::abi::exec_descriptors(pid.0 as u32);
     sched.table.retry_blocked();
     sched.table.slot_mut(pid).unwrap().job.exec();
+    if let Some(state) = sched.states.iter_mut().find(|state| state.pid == pid) {
+        state.signal_entry = 0;
+        state.signal_stack_top = 0;
+        state.async_frame = None;
+        state.alarm_deadline_ms = 0;
+    }
     startup.pid = pid.0 as u32;
     user_timer::restore(None);
     let context = SavedUserContext {
@@ -622,10 +801,6 @@ fn terminate(s: &mut Scheduler, pid: Pid, code: i32, signal: u32) {
         s.table.slot_mut(parent).unwrap().job.send(17);
     }
     s.table.retry_blocked();
-    if s.table.live_count() <= 1 && !DESKTOP_SLICE.load(Ordering::Relaxed) {
-        // SAFETY: BSP syscall with interrupts masked.
-        unsafe { user_timer::set_tick(None) };
-    }
 }
 
 fn resume_after_exit(s: &mut Scheduler) -> ExitOutcome {

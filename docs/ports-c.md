@@ -1096,7 +1096,9 @@ SysV: сохраняются callee-saved регистры, указатель �
 `sigaction`, `sigprocmask`, `sigpending`, `signal`, `raise` и `kill`.
 `sigaction` хранит обработчик, `sa_mask` и флаги; `SA_NODEFER` отключает
 автоблокировку сигнала на время обработчика, `SA_RESETHAND` сбрасывает
-действие в `SIG_DFL`, `SA_RESTART`/`SA_NOCLDWAIT` принимаются без эффекта.
+действие в `SIG_DFL`, `SA_RESTART` управляет перезапуском блокирующего `read`/`write` на канале и
+`waitpid` после обработчика (без флага — `-1` с `EINTR`); `SA_NOCLDWAIT`
+принимается без эффекта.
 `sigprocmask` поддерживает `SIG_BLOCK`/`SIG_UNBLOCK`/`SIG_SETMASK`:
 заблокированный сигнал становится pending и доставляется при разблокировке;
 биты `SIGKILL` и `SIGSTOP` игнорируются. `kill(pid, sig)` адресует процесс
@@ -1115,15 +1117,26 @@ SysV: сохраняются callee-saved регистры, указатель �
 сигнала, запускает обработчик и возвращает `-1`/`EINTR`;
 `sigwait`/`sigwaitinfo` забирают сигнал из pending без вызова
 обработчика; `pthread_kill` для текущего потока доставляет сразу, для
-другого — оставляет pending; `alarm(seconds)` взводит SIGALRM и
-возвращает остаток прошлого таймера. Доставка всё равно кооперативная:
-обработчик выполняется при проверках в `waitpid`, `sleep`, чтении и записи
-каналов, а также в точках ожидания сигнала
-(`sigsuspend`/`sigwait`), `pthread_testcancel`, `pthread_cond_wait/
-timedwait` и при разблокировке маски. Настоящего асинхронного
-прерывания произвольного кода, прерывания блокирующих `read`/`write`,
-`sigwait`-очередей на поток и остановки процесса нет; `siginfo_t`
-содержит только signo/code и нулевого отправителя.
+другого — оставляет pending; `alarm(seconds)` взводит SIGALRM в ядре
+(ABI `PROCESS_ALARM`, 167) и возвращает остаток прошлого таймера.
+Доставка стала по-настоящему асинхронной: SDK регистрирует в ядре
+asm-трамплин и отдельный пользовательский стек сигналов (ABI
+`PROCESS_SIGNAL_ENTRY`, 165). Таймерный IRQ ядра (`timer_tick`)
+проверяет сроки alarm у всех процессов, будит заблокированных и, если
+у текущего процесса есть доставляемый сигнал, сохраняет прерванный
+`ResumeFrame` и переводит ring 3 на трамплин; диспетчер SDK забирает
+pending, вызывает обработчик и через `PROCESS_SIGNAL_RETURN` (166)
+восстанавливает прерванный контекст (включая FPU) без потерь. Поэтому
+обработчик выполняется и в чистом CPU-цикле без syscall, и во время
+блокирующего `read`/`write` канала или `waitpid`: ядро возвращает
+`-ORB_FS_INTERRUPTED` (13), SDK вызывает `orb_signal_poll()`, затем
+повторяет вызов при `SA_RESTART` либо возвращает `-1` с `EINTR`.
+Ограничения: прерывание с `EINTR`/перезапуском реализовано для
+блокирующих каналов (`read`/`write`) и `waitpid`; сокеты и `poll/select`
+остаются кооперативными; одновременно активен один асинхронный кадр на
+процесс (вложенная доставка из обработчика откладывается до возврата),
+`sigwait`-очередей на поток нет, `siginfo_t` содержит только signo/code
+и нулевого отправителя.
 
 
 ### Ядро `<math.h>`
@@ -1202,16 +1215,20 @@ ulp, и выполняет свыше 360 000 сравнений (на Windows-�
 
 `fabsl`, `floorl`, `ceill`, `truncl`, `roundl`, `sqrtl`, `fmodl`, `expl`,
 `exp2l`, `logl`, `log2l`, `log10l`, `powl`, `sinl`, `cosl`, `tanl`, `atanl`,
-`atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`, `tanhl` используют 80-битный
-x87-стек и те же инструкции (`fsqrt`, `fprem`, `fyl2x`, `f2xm1`, `fscale`,
-`fsin`/`fcos`/`fptan`/`fpatan`). На ELF-цели `long double` хранится в
-80-битном формате; `floorl`/`ceill`/`truncl` работают с полями мантиссы и
-порядка, а `roundl` округляет половину от нуля. На хосте, где
-`long double` равен `double` (Windows), эти функции используют двойную
-реализацию, поэтому дифференциальный тест проверяет общий контракт, а
-80-битная точность подтверждается гостевым сценарием (`1.0L/3.0L`
-отличается от `double`). Хостовый дифференциальный тест сравнивает
-23 функции на 5 025 входах с ошибкой не более 2 ulp.
+`atan2l`, `asinl`, `acosl`, `sinhl`, `coshl`, `tanhl`, а также `acoshl`,
+`asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`, `fminl`, `fmaxl`
+используют 80-битный x87-стек и инструкции (`fsqrt`, `fprem`, `fyl2x`,
+`f2xm1`, `fscale`, `fsin`/`fcos`/`fptan`/`fpatan`) или устойчивые
+алгоритмы поверх них (ряды для `expm1l`/`log1pl`/`asinhl`, Ньютон для
+`cbrtl`, масштабирование `frexpl`/`ldexpl` для `hypotl`). На ELF-цели
+`long double` хранится в 80-битном формате; `floorl`/`ceill`/`truncl`
+работают с полями мантиссы и порядка, а `roundl` округляет половину от
+нуля. На хосте, где `long double` равен `double` (Windows), эти функции
+используют двойную реализацию, поэтому дифференциальный тест проверяет
+общий контракт, а 80-битная точность подтверждается гостевым сценарием
+(`1.0L/3.0L` отличается от `double` и `acoshl(1+1e-18L) > 1e-9L`).
+Хостовый дифференциальный тест сравнивает 30 функций на 5 025 входах с
+ошибкой не более 8 ulp (фактически до 3 ulp на Linux x86-64).
 Для `expl` аргумент приводится к малому диапазону с раздельными частями
 ln(2). В ELF-версии `powl` промежуточный остаток сохраняется до масштабирования
 на x87. Это проверяется хостовым дифференциальным тестом, а не замером скорости.
@@ -1659,14 +1676,36 @@ inheritable и один file-effective бит; чтение разрешено o
 (117/118, 8-байтовый permitted), `CAP_GET_SETS`/`CAP_SET_SETS` (129/130,
 24 байта `{permitted, effective, inheritable}`), `CAP_GET_PROC`/
 `CAP_SET_PROC` (119/120, 8-байтовый effective) и
-`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132). При exec действует
-Linux-формула: `permitted = (inheritable & file.inheritable) | file.permitted`,
-`effective = file_eof ? permitted : 0`, inheritable сохраняется; bounding
-set пока all-ones. Непривилегированный `cap_set_proc` не может добавить
-permitted сверх текущего и обязан держать effective ⊆ permitted.
+`CAP_GET_PROC_SETS`/`CAP_SET_PROC_SETS` (131/132), а также ABI 159–164
+для bounding/ambient: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+`CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+`CAP_AMBIENT_CLEAR`. При exec действует Linux-формула:
+`ambient' = privileged ? 0 : ambient`,
+`permitted = (inheritable & file.inheritable) | (file.permitted & bounding) | ambient'`,
+`effective = file_effective ? permitted : ambient'`, inheritable и
+bounding сохраняются. Privileged-файл — это setuid/setgid-бит или
+непустые файловые capabilities. Bounding set по умолчанию all-ones и
+уменьшается только через `CAP_DROP_BOUNDING`/`PR_CAPBSET_DROP` (uid 0
+или effective `CAP_SETPCAP`), без возможности вернуть бит; dropped бит
+также удаляется из ambient. Ambient-бит можно поднять только если он
+присутствует в permitted, inheritable и bounding (`PR_CAP_AMBIENT_RAISE`),
+опустить/очистить — в любой момент; удаление бита из permitted или
+inheritable автоматически чистит его в ambient. Непривилегированный
+`cap_set_proc` не может добавить permitted сверх текущего, новые
+permitted-биты обязаны входить в bounding, и effective ⊆ permitted.
 `CAP_DAC_OVERRIDE` обходит DAC/ACL-проверки, `CAP_FOWNER` — проверку
 владельца. File-effective представлен как маска permitted в
 `cap_get_file`, что совпадает с поведением libcap.
+
+SDK `<sys/capability.h>`/`cap.c` дополнительно предоставляет
+`cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`, `cap_set_ambient`,
+`cap_reset_ambient`, а также Linux-совместимые `capget`/`capset`
+(`_LINUX_CAPABILITY_VERSION_3`, две 32-битные пары слов, pid 0 или
+текущий pid; неверная версия возвращает `EINVAL` и выставляет
+поддерживаемую версию, чужой pid — `ESRCH`). `<sys/prctl.h>`/`prctl.c`
+реализуют `PR_CAPBSET_READ`, `PR_CAPBSET_DROP` и `PR_CAP_AMBIENT`
+(`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`); ошибки capabilities отображаются
+в `EPERM`, неверный аргумент — в `EINVAL`.
 Host-тесты
 `scripts/check-c-sdk-cwd.sh`, `scripts/check-c-sdk-open.sh` и
 `scripts/check-c-sdk-socket.sh` проверяют нормализацию, смену каталога,
@@ -1781,9 +1820,16 @@ RDRAND значения предсказуемы. Проверка в госте
 
 `getaddrinfo` принимает числовой IPv4/IPv6, DNS-имя или `NULL` и строит
 список `sockaddr` в куче, освобождаемый `freeaddrinfo`. Имя разрешается
-через ABI `SOCKET_RESOLVE_HOST`, который спрашивает A и AAAA у
-настроенного resolver и возвращает все записи; при недоступности
-операции есть fallback на старый `orb_socket_resolve` (A). Поддержаны
+через ABI `SOCKET_RESOLVE_HOST`: ядро читает `/etc/resolv.conf`
+(`nameserver`, `search`/`domain`, `options ndots:N`), строит кандидатов
+по `ndots` (при имени с точкой и `ndots=1` сначала абсолютное имя, иначе
+сначала суффиксы `search`), шлёт A и AAAA с EDNS0 OPT (UDP payload 1232),
+повторяет запрос по TCP при флаге TC, кэширует положительные ответы
+(до 16 записей, TTL ограничен 1–300 с) и сортирует адреса по
+упрощённому RFC 6724 (область действия, затем длина общего префикса с
+исходным адресом интерфейса; равные сохраняют порядок). IPv4-серверы
+пробуются по очереди; при недоступности `SOCKET_RESOLVE_HOST` остаётся
+fallback на старый `orb_socket_resolve` (A). Поддержаны
 `AI_PASSIVE`, `AI_CANONNAME`, `AI_NUMERICHOST`, `AI_NUMERICSERV`,
 `AI_V4MAPPED` (только `AF_INET6`) и `AI_ADDRCONFIG` (игнорируется);
 `AI_ALL` и неизвестные биты дают `EAI_BADFLAGS`. `AF_UNSPEC` отдаёт
@@ -1795,17 +1841,21 @@ RDRAND значения предсказуемы. Проверка в госте
 `EAI_SERVICE`. IPv4-имя при `AF_INET6` без `AI_V4MAPPED` — `EAI_NONAME`.
 
 `getnameinfo` при отсутствии `NI_NUMERICHOST` делает PTR-запрос
-(`SOCKET_RESOLVE_PTR`, `a.b.c.d.in-addr.arpa`) и подставляет имя;
-`NI_NAMEREQD` превращает неудачу в `EAI_NONAME`, иначе печатается число.
-Для IPv6 обратный DNS не реализован. Сервис при отсутствии
+(`SOCKET_RESOLVE_PTR`, `a.b.c.d.in-addr.arpa`, а для IPv6 —
+`SOCKET_RESOLVE_PTR6`, нибблы в обратном порядке + `.ip6.arpa`) и
+подставляет имя; `NI_NAMEREQD` превращает неудачу в `EAI_NONAME`, иначе
+печатается число. Сервис при отсутствии
 `NI_NUMERICSERV` ищется в `/etc/services`, иначе печатается число.
 Маленький буфер даёт `EAI_OVERFLOW`, неизвестное семейство —
 `EAI_FAMILY`. `gai_strerror` возвращает статический текст.
 
 `inet_addr`/`inet_aton`/`inet_ntoa`/`inet_pton`/`inet_ntop` вынесены из
 `socket.c` в отдельный `inet.c`, чтобы `netdb` и тесты линковали только
-преобразования адресов. Ограничения: нет DNSSEC/EDNS/TCP-fallback,
-кэша, поиска по `search`/`ndots`, сортировки RFC 6724 и IPv6 PTR.
+преобразования адресов. Ограничения resolver: нет DNSSEC и EDNS-опций
+(кроме OPT с размером UDP), отрицательного кэширования, IPv6 nameserver,
+DNSSEC/DoH, а сортировка RFC 6724 реализует только область действия и
+общий префикс с источником (без меток, правила интерфейса и deprecated);
+список `search` ограничен 6 доменами, `ndots` — 0..15.
 
 В тесте `qemu-fd-smoke.sh` два нативных процесса проверяют имя
 `orbita.test` на одноразовом стенде. QEMU подключён к тестовому узлу,
@@ -1820,9 +1870,11 @@ RDRAND значения предсказуемы. Проверка в госте
 функций, `pow`, `atan2`, `fmod`, `remainder`, `copysign`, `nextafter`,
 `fdim`, `fma`, `frexp`/`ldexp`/`scalbn`, `modf`, `remquo`, `lgamma_r`,
 `ilogb`, целочисленного округления и `abs` (включая `long`/`long long`).
-Где у C SDK нет long-double варианта (`acosh`, `asinh`, `atanh`, `expm1`,
-`log1p`, `cbrt`, `hypot`, `fmin`, `fmax`), перегрузка считает в `double`
-и расширяет результат — точность ограничена `double`.
+Перегрузки `long double` для `acosh`, `asinh`, `atanh`, `expm1`, `log1p`,
+`cbrt`, `hypot`, `fmin` и `fmax` вызывают соответствующие x87-функции
+`acoshl`, `asinhl`, `atanhl`, `expm1l`, `log1pl`, `cbrtl`, `hypotl`,
+`fminl` и `fmaxl`; на ELF-цели сохраняется 80-битная точность (проверяется
+значением `1.0L + 1e-18L`, которое в `double` округляется до 1).
 
 Макросы `isfinite`/`isinf`/`isnan`/`signbit`/`fpclassify` и сравнения
 `isgreater`/`isless`/… заменены перегруженными функциями, поэтому

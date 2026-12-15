@@ -39,7 +39,7 @@ cases = [
      "orb_std_list orb_std_stat strnlen"),
     ("langinfo", ["langinfo", "string"], "strnlen"),
     ("netdb", ["netdb", "inet", "string", "errno"],
-     "orb_socket_resolve orb_dns_resolve_host orb_dns_resolve_ptr "
+     "orb_socket_resolve orb_dns_resolve_host orb_dns_resolve_ptr orb_dns_resolve_ptr6 "
      "orb_fs_read_into strnlen"),
     ("signal", ["signal", "errno"], "getpid abort signal raise thrd_sleep"),
     ("pipe", ["pipe", "errno"], "thrd_sleep"),

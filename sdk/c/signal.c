@@ -4,6 +4,9 @@
 #include "orbita.h"
 extern int64_t orb_process_control(unsigned, int32_t, uint32_t, uint32_t, uint32_t)
     __attribute__((weak));
+extern int64_t orb_process_signal_entry(uintptr_t, uintptr_t) __attribute__((weak));
+extern int64_t orb_process_signal_return(void) __attribute__((weak));
+extern int64_t orb_process_alarm(uint64_t) __attribute__((weak));
 #include "signal.h"
 
 #include "errno.h"
@@ -14,6 +17,20 @@ extern uint64_t orb_std_millis(void);
 extern thrd_t thrd_current(void) __attribute__((weak));
 
 static uint64_t alarm_deadline_ms;
+static int kernel_alarm_armed;
+static int interrupt_state; /* 0 none, 1 EINTR, 2 restart after handler */
+static int signal_entry_registered;
+static unsigned char signal_stack[16384] __attribute__((aligned(16)));
+
+extern void orb_signal_async_trampoline(void);
+__asm__(
+    ".text\n"
+    ".globl orb_signal_async_trampoline\n"
+    "orb_signal_async_trampoline:\n"
+    "  andq $-16, %rsp\n"
+    "  call orb_signal_async_dispatch\n"
+    "  ud2\n"
+);
 
 static void (*handlers[NSIG])(int);
 static sigset_t handler_masks[NSIG];
@@ -68,12 +85,19 @@ void orb_signal_start(void) {
         for (int n = 1; n < NSIG; ++n)
             if ((sigset_t)ignored & bit_of(n)) handlers[n] = SIG_IGN;
     }
+    if (orb_process_signal_entry && !signal_entry_registered) {
+        if (orb_process_signal_entry((uintptr_t)orb_signal_async_trampoline,
+                                     (uintptr_t)(signal_stack + sizeof signal_stack)) >= 0)
+            signal_entry_registered = 1;
+    }
 }
 
 void orb_signal_after_fork(void) {
     alarm_deadline_ms = 0;
+    kernel_alarm_armed = 0;
     pending_mask = 0;
     delivery_count = 0;
+    interrupt_state = 0;
 }
 
 static void drain_pending(void);
@@ -98,6 +122,12 @@ static void deliver(int signo) {
     }
     publish_policy();
     ++delivery_count;
+    const int restart = (handler_flags[signo] & SA_RESTART) != 0;
+    if (restart) {
+        if (interrupt_state == 0) interrupt_state = 2;
+    } else {
+        interrupt_state = 1;
+    }
     handler(signo);
     blocked_mask = saved;
     publish_policy();
@@ -244,10 +274,27 @@ static void wait_tick(void) {
  * points because Orbita has no asynchronous interrupt delivery. */
 void orb_signal_check_alarm(void) {
     collect_signals();
+    if (kernel_alarm_armed) return;
     if (alarm_deadline_ms == 0) return;
     if (orb_std_millis() < alarm_deadline_ms) return;
     alarm_deadline_ms = 0;
     queue_signal(SIGALRM);
+}
+
+void orb_signal_reset_interrupt(void) {
+    interrupt_state = 0;
+}
+
+int orb_signal_take_interrupt(void) {
+    const int state = interrupt_state;
+    interrupt_state = 0;
+    return state;
+}
+
+void orb_signal_async_dispatch(void) {
+    orb_signal_poll();
+    if (orb_process_signal_return) (void)orb_process_signal_return();
+    for (;;) __asm__ volatile("pause");
 }
 
 /* Deliver pending signals that are not blocked. Used by pthread wait points
@@ -341,6 +388,10 @@ unsigned int alarm(unsigned int seconds) {
         remaining = (unsigned int)((alarm_deadline_ms - now + 999) / 1000);
     }
     alarm_deadline_ms = seconds == 0 ? 0 : now + (uint64_t)seconds * 1000;
+    if (orb_process_alarm && orb_process_alarm(alarm_deadline_ms) >= 0)
+        kernel_alarm_armed = 1;
+    else
+        kernel_alarm_armed = 0;
     return remaining;
 }
 

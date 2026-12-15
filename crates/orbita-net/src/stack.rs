@@ -2445,12 +2445,14 @@ mod tests {
         assert_eq!(u16::from_be_bytes([query[0], query[1]]), 0x4242);
 
         let mut response = [0u8; 512];
-        response[..length].copy_from_slice(&query[..length]);
+        // Echo the question only and drop the query's EDNS OPT record.
+        let tail = 12 + 13 + 4;
+        response[..tail].copy_from_slice(&query[..tail]);
         response[2] = 0x81;
         response[3] = 0x80;
         response[6] = 0;
         response[7] = 1; // one answer
-        let tail = length;
+        response[10..12].fill(0);
         response[tail..tail + 2].copy_from_slice(&[0xC0, 0x0C]);
         response[tail + 2..tail + 4].copy_from_slice(&1u16.to_be_bytes());
         response[tail + 4..tail + 6].copy_from_slice(&1u16.to_be_bytes());

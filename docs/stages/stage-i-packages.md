@@ -2243,6 +2243,166 @@ amespace std`n  поверх существующих C-заголовков SDK
   только в software-рендерере, SDK-таблица дескрипторов после `execve`
   пересоздаётся (сохраняются только явно переданные ABI-токены).
 
+## 2026-12-16 — resolver: EDNS0/TCP, search/ndots, IPv6 PTR, RFC 6724, cache и Rust std lookup_host
+
+- `orbita-net::resolver`: `ResolverConfig { servers, search, ndots }`,
+  `parse_config` для `nameserver`/`search`/`domain`/`options ndots:N`,
+  `search_candidates` с порядком по `ndots`, дедупликацией и trailing dot;
+  host-тесты.
+- `orbita-net::dns`: EDNS0 OPT (UDP payload 1232) в запросах,
+  `QueryOutcome { Records{used,ttl}, NoData, NxDomain, Truncated, Failed }`,
+  `parse_outcome` (флаг TC для TCP fallback, TTL ответа), IPv6-имя
+  `reverse_name_v6` (`.ip6.arpa`), `sort_encoded_addresses` — упрощённый
+  RFC 6724 (область действия, общий префикс с источником, стабильные tie);
+  host-тесты.
+- Ядро (`orbita-kernel/src/abi.rs`): `resolver_config`, кэш положительных
+  ответов (16 записей, TTL 1–300 с по `abi_time_ms`), `dns_query_records`
+  с разбором исходов и повтором по TCP при TC (`dns_tcp_query`),
+  `resolve_host_records` (FUSE A/AAAA, search/ndots, сортировка адресов).
+  ABI 158 `SOCKET_RESOLVE_PTR6` и IPv6-ветка `SOCKET_RESOLVE_PTR6`.
+- SDK: `orb_dns_resolve_ptr6` (`orbita.h`, `runtime.c`), `getnameinfo`
+  AF_INET6 делает PTR через 158 с `NI_NAMEREQD`/`NI_NUMERICHOST`;
+  `netdb-host.c` проверяет IPv6 PTR успех/числовой/NAMEREQD.
+- Fixture `scripts/orbita-test-dns.py` теперь UDP+TCP, отвечает на
+  `orbita.lab.test` (search), `absolute` (fallback после NXDOMAIN),
+  `order.test`/`ndots.test` (порядок ndots), `cache.test` (с
+  `cache-reset.test` для альтернирующего ответа), `tcp.test` (TC по UDP,
+  полный ответ по TCP), PTR для IPv4 и IPv6.
+- Гостевой C-пробник `posix-fs-probe.h`: `search`/`options ndots:1`,
+  AAAA для `orbita.test`, поиск `orbita` → 10.0.2.7/2001:db8::7,
+  fallback `absolute` → 10.0.2.8, `order.test` → .20, `cache.test` дважды
+  → .30, `ndots.test` при `ndots:2` → .23, IPv6 PTR `2001:db8::2` →
+  `orbita.test` (коды 198–206).
+- Rust std (`sdk/rust-std/platform.patch`): `lookup_host` декодирует
+  ответ `orb_dns_resolve_host` и возвращает IPv4+IPv6 `SocketAddr`;
+  `net_probe.rs` проверяет AAAA, `search`, fallback и TCP fallback;
+  `scripts/check-upstream-std.py` знает новый маркер.
+- ✅ Host: `cargo test -p orbita-net` — 110 ok; workspace tests 0 failed;
+  adapters 21/21; kernel build 0 warnings.
+- ✅ Гость QEMU TCG: mixed image — `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `exec-probe`/`fork-probe` exit=0, `boots=1`; std image —
+  `upstream std: lookup_host AAAA, search/ndots and TCP fallback passed`,
+  `autorun3 std-demo exit=0 ring3`, `check-upstream-std.py` — passed.
+- 🔄 Ограничения: нет DNSSEC/EDNS-опций (кроме OPT), отрицательного кэша,
+  IPv6 nameserver, `rotate`/`timeout`/`attempts`; RFC 6724 — подмножество
+  (scope + longest prefix, без label/rule 5/deprecated); кэш 16 записей;
+  `search` ≤ 6 доменов, `ndots` 0..15.
+
+## 2026-12-16 — long-double variants acoshl/asinhl/atanhl/expm1l/log1pl/cbrtl/hypotl/fminl/fmaxl и <cmath>
+
+- `sdk/c/math_long_double.c`: добавлены `acoshl`, `asinhl`, `atanhl`,
+  `expm1l`, `log1pl`, `cbrtl`, `hypotl`, `fminl`, `fmaxl` на x87
+  long double (`expm1l`/`log1pl` — ряды для малых аргументов,
+  `cbrtl` — начальное приближение `expl(logl/3)` + Ньютон,
+  `hypotl` — `frexpl`/`ldexpl` масштабирование без переполнения,
+  `fminl`/`fmaxl` — семантика NaN и знака нуля как у double-версий).
+- `sdk/c/include/math.h`: прототипы новых xl-функций.
+- `sdk/cxx/include/cmath`: long-double перегрузки `acosh`/`asinh`/`atanh`/
+  `expm1`/`log1p`/`cbrt`/`hypot`/`fmin`/`fmax` вызывают xl-функции вместо
+  приведения к double.
+- Тесты: `tests/ports/math-long-double-host.c` расширен до 30 функций и
+  5 025 входов (граница 8 ulp; на Linux gcc:13 фактически 3 ulp);
+  `tests/ports/cxx-cmath-host.cc` и гостевая `tests/ports/cxx-stl-probe.h`
+  проверяют значения, домены и (при `LDBL_MANT_DIG > DBL_MANT_DIG`)
+  точность `1+1e-18L`, недостижимую в double.
+- ✅ Host: `check-c-sdk-math-long-double.sh` (Docker gcc:13, Linux) —
+  `30 functions, worst 3 ulp over 5025 inputs`; `check-cxx-stl.sh`
+  (Windows clang и Docker gcc:13) — 0; workspace tests 0 failed.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `boots=1`.
+- 🔄 Остаётся: `std::abs` для unsigned в `<cmath>`; остальные пункты
+  цели (CSPRNG/Rust std, C++ STL исключения/RTTI/wstring, сигналы/IRQ,
+  capabilities, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — bounding/ambient capabilities, prctl и capget/capset
+
+- `orbita-process::startup::Startup`: поля `bounding_capabilities`
+  (по умолчанию `u64::MAX`) и `ambient_capabilities`; методы
+  `apply_exec_capabilities` (privileged-файл = setuid/setgid или
+  непустые file caps; формула
+  `ambient' = privileged ? 0 : ambient`,
+  `P' = (I & F.inh) | (F.perm & B) | A'`,
+  `E' = F.eff ? P' : A'`), `replace_capability_sets`,
+  `drop_bounding_capability` (uid 0 или `CAP_SETPCAP`; бит навсегда
+  удаляется из bounding и ambient), `ambient_raise`/`ambient_lower`/
+  `ambient_clear` и автоочистка ambient при удалении бита из P/I;
+  host-тесты на маскирование bounding, сохранение/очистку ambient и
+  инварианты.
+- ABI 159–164: `CAP_GET_BOUNDING`, `CAP_DROP_BOUNDING`,
+  `CAP_GET_AMBIENT`, `CAP_AMBIENT_RAISE`, `CAP_AMBIENT_LOWER`,
+  `CAP_AMBIENT_CLEAR`; `CAP_SET_PROC_SETS`/`CAP_SET_PROC` используют
+  обновлённые инварианты; exec/autorun в `abi.rs`/`main.rs` применяют
+  bounding, ambient и признак privileged-файла.
+- SDK: `orb_cap_get_bounding`/`drop_bounding`/`get_ambient`/
+  `ambient_raise/lower/clear`; `sys/capability.h`/`cap.c` —
+  `cap_get_bound`, `cap_drop_bound`, `cap_get_ambient`,
+  `cap_set_ambient`, `cap_reset_ambient`, `capget`/`capset`
+  (`_LINUX_CAPABILITY_VERSION_3`, 2×32-битных слова, pid self/0,
+  `EINVAL`/`ESRCH`); новый `sys/prctl.h`/`prctl.c` —
+  `PR_CAPBSET_READ`, `PR_CAPBSET_DROP`, `PR_CAP_AMBIENT`
+  (`IS_SET`/`RAISE`/`LOWER`/`CLEAR_ALL`), `EPERM`/`EINVAL`.
+- Тесты: host `scripts/check-c-sdk-cap.sh` (Docker gcc:13) проверяет
+  mock ABI, prctl, capget/capset, ошибки и границы; гостевая
+  `posix-fs-probe.h` (коды 207–218) — реальные bounding/ambient,
+  prctl, capget/capset в ring0 и ring3, включая сброс ambient при
+  drop bounding и `EPERM` на подъём ambient.
+- ✅ Host: `cargo test -p orbita-process` — 46 ok; workspace tests
+  0 failed; `check-c-sdk-cap.sh` (Docker gcc:13) — 0; kernel build —
+  0 ошибок/warnings.
+- ✅ Гость QEMU TCG (mixed image): `autorun c-hello exit=23`,
+  `autorun3 c-hello exit=23 ring3`, `autorun3 cpp-hello exit=27 ring3`,
+  `autorun3 cap-exec exit=0 ring3`, `exec-probe`/`fork-probe` exit=0,
+  `boots=1`.
+- 🔄 Остаётся: асинхронные сигналы/прерывание I/O, `AT_SYMLINK_NOFOLLOW`
+  для chown, остальные пункты цели (Rust std CSPRNG/нативная сборка,
+  C++ STL исключения/RTTI/wstring, IPv6 extension headers/DHCPv6).
+
+## 2026-12-16 — асинхронная доставка сигналов по таймеру/IRQ и прерывание блокирующего I/O
+
+- ABI 165–167: `PROCESS_SIGNAL_ENTRY` (asm-трамплин + отдельный стек
+  сигналов в APP-регионе), `PROCESS_SIGNAL_RETURN` (восстановление
+  прерванного `ResumeFrame` с FPU), `PROCESS_ALARM` (абсолютный срок
+  alarm в мс). Добавлен `AbiStatus::Interrupted` (13) и
+  `ORB_FS_INTERRUPTED = 13` в SDK.
+- `orbita-kernel/src/scheduler.rs`: `ProcessState` хранит
+  `signal_entry`/`signal_stack_top`/`async_frame`/`alarm_deadline_ms`;
+  `timer_tick` сканирует alarm всех процессов, будит/завершает
+  адресатов SIGALRM, а при доставляемом сигнале у текущего ring-3
+  процесса сохраняет кадр и переводит управление на трамплин
+  (`request_switch` → `iretq`). Периодический тик ставится на
+  `begin_root`; `fork` наследует trampoline/stack, но не alarm; `exec`
+  сбрасывает поля. Старый early-exit `set_tick(None)` из `terminate`
+  убран.
+- `abi.rs`: `PIPE_READ`/`PIPE_WRITE` при `Busy` и `PROCESS_WAIT` при
+  живом ребёнке возвращают `Interrupted`, если у процесса есть
+  доставляемый сигнал; `signal_pending_deliverable` и новые обработчики
+  165–167 подключены к `scheduler`.
+- SDK: `signal.c` — статический стек сигналов, asm-трамплин
+  `orb_signal_async_trampoline` → `orb_signal_async_dispatch` (poll +
+  `PROCESS_SIGNAL_RETURN`), учёт `interrupt_state` (EINTR/SA_RESTART),
+  `alarm()` дублирует срок в ядро, локальный fallback остаётся для
+  ring0/старых ядер; `pipe.c` и `wait.c` обрабатывают
+  `-ORB_FS_INTERRUPTED`/`Busy` с `poll` и `EINTR`/`SA_RESTART`.
+- Host-тесты: `tests/ports/signal-host.c` проверяет interrupt-state для
+  обработчиков с/без `SA_RESTART`; `pipe-host.c` — EINTR и перезапуск
+  чтения/записи; `wait-host.c` — EINTR и перезапуск `waitpid`;
+  `check-c-adapters.py` 21/21 и `check-c-sdk-setjmp.sh` (Docker gcc:13) — 0.
+- Гостевой `fork-probe.c` (mixed QEMU TCG): SIGALRM прерывает пустое
+  чтение канала с `EINTR`; с `SA_RESTART` чтение переживает SIGALRM и
+  читает байт от ребёнка; `waitpid` прерывается с `EINTR`; `kill` из
+  другого процесса прерывает блокирующее чтение; обработчик SIGALRM
+  срабатывает в чистом CPU-цикле ring 3. Маркер:
+  `fork-probe: async SIGALRM EINTR/SA_RESTART waitpid kill cpu-loop ok`,
+  `autorun3 fork-probe exit=0 ring3`, `boots=1`; прежние `c-hello
+  exit=23`, `cpp-hello exit=27`, `exec-probe exit=0`.
+- 🔄 Ограничения: один асинхронный кадр на процесс (вложенная доставка
+  откладывается), `EINTR`/перезапуск только для блокирующих каналов и
+  `waitpid` (сокеты/`poll/select` кооперативны), нет per-thread
+  сигнальных очередей и отправителя в `siginfo_t`; вложенный `spawn`
+  приостанавливает таймерную доставку.
+
 ## 2026-12-15 — проверка одиночных полей исходного порта
 
 - `orbita-build pack-port`: служебные поля тестовых манифестов

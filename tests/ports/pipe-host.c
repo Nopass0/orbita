@@ -28,7 +28,17 @@ static int busy_reads;
 static int busy_writes;
 static int sleep_calls;
 static int sigpipes;
+static int interrupt_reads;
+static int interrupt_writes;
+static int interrupt_mode;
+static int interrupt_state;
 void orb_signal_broken_pipe(void) { ++sigpipes; }
+void orb_signal_reset_interrupt(void) { interrupt_state = 0; }
+int orb_signal_take_interrupt(void) {
+    const int state = interrupt_state;
+    interrupt_state = 0;
+    return state;
+}
 
 int orb_test_thrd_sleep(const struct timespec *duration, struct timespec *remaining) {
     (void)duration;
@@ -50,6 +60,11 @@ int64_t orb_pipe_create(void) {
 int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity) {
     assert(id == 3);
     if (!reader_open) return -ORB_FS_BAD_DESCRIPTOR;
+    if (interrupt_reads > 0) {
+        --interrupt_reads;
+        interrupt_state = interrupt_mode;
+        return -ORB_FS_INTERRUPTED;
+    }
     if (busy_reads > 0) {
         --busy_reads;
         return -ORB_FS_BUSY;
@@ -69,6 +84,11 @@ int64_t orb_pipe_write(uint32_t id, const void *data, size_t length) {
     assert(id == 3);
     if (!writer_open) return -ORB_FS_BAD_DESCRIPTOR;
     if (!reader_open) return -ORB_FS_NOT_FOUND;
+    if (interrupt_writes > 0) {
+        --interrupt_writes;
+        interrupt_state = interrupt_mode;
+        return -ORB_FS_INTERRUPTED;
+    }
     if (busy_writes > 0) {
         --busy_writes;
         return -ORB_FS_BUSY;
@@ -153,5 +173,26 @@ int main(void) {
     create_fail = 1;
     assert(pipe(fds) == -1 && errno == EMFILE);
     assert(pipe2(fds, 0x4000) == -1 && errno == EINVAL);
+
+    /* A deliverable signal without SA_RESTART maps to EINTR; SA_RESTART retries. */
+    create_fail = 0;
+    assert(pipe(fds) == 0);
+    interrupt_reads = 1;
+    interrupt_mode = 1;
+    errno = 0;
+    assert(orb_pipe_read_fd(fds[0], buffer, 1) == -1 && errno == EINTR);
+    assert(orb_pipe_write_fd(fds[1], "q", 1) == 1);
+    interrupt_reads = 1;
+    interrupt_mode = 2;
+    assert(orb_pipe_read_fd(fds[0], buffer, 1) == 1 && buffer[0] == 'q');
+    interrupt_writes = 1;
+    interrupt_mode = 1;
+    errno = 0;
+    assert(orb_pipe_write_fd(fds[1], "z", 1) == -1 && errno == EINTR);
+    interrupt_writes = 1;
+    interrupt_mode = 2;
+    assert(orb_pipe_write_fd(fds[1], "z", 1) == 1);
+    orb_pipe_close_fd(fds[0]);
+    orb_pipe_close_fd(fds[1]);
     return 0;
 }

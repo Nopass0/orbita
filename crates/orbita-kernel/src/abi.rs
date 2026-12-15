@@ -326,6 +326,11 @@ extern "sysv64" fn abi_time_ms() -> u64 {
     (crate::gui::now_s() * 1000.0) as u64
 }
 
+/// Monotonic millisecond clock shared with timer/alarm accounting.
+pub(crate) fn monotonic_ms() -> u64 {
+    abi_time_ms()
+}
+
 extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
     let text = OS_INFO.lock().clone();
     unsafe { *out_len = text.len() };
@@ -948,42 +953,173 @@ fn read_descriptor_status(error: ReadDescriptorError) -> AbiStatus {
     }
 }
 
-/// Resolver server list: /etc/resolv.conf, otherwise the interface gateway.
-fn resolver_servers(
-    interface: &orbita_net::NetworkInterface,
-) -> Vec<(orbita_net::Ipv4Address, u16)> {
-    let mut servers = Vec::new();
+const DNS_CACHE_SLOTS: usize = 16;
+
+struct DnsCacheEntry {
+    name: String,
+    qtype: u16,
+    data: Vec<u8>,
+    expires_ms: u64,
+}
+
+static DNS_CACHE: Mutex<Vec<DnsCacheEntry>> = Mutex::new(Vec::new());
+
+fn dns_cache_get(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
+    let now = abi_time_ms();
+    let key = name.to_ascii_lowercase();
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|entry| entry.expires_ms > now);
+    let entry = cache.iter().find(|entry| entry.qtype == qtype && entry.name == key)?;
+    if entry.data.len() > out.len() {
+        return None;
+    }
+    out[..entry.data.len()].copy_from_slice(&entry.data);
+    Some(entry.data.len())
+}
+
+fn dns_cache_put(name: &str, qtype: u16, data: &[u8], ttl_seconds: u32) {
+    if data.is_empty() {
+        return;
+    }
+    let now = abi_time_ms();
+    let ttl_ms = u64::from(ttl_seconds.clamp(1, 300)) * 1000;
+    let key = name.to_ascii_lowercase();
+    let mut cache = DNS_CACHE.lock();
+    cache.retain(|entry| entry.expires_ms > now);
+    if let Some(entry) = cache.iter_mut().find(|entry| entry.qtype == qtype && entry.name == key) {
+        entry.data.clear();
+        entry.data.extend_from_slice(data);
+        entry.expires_ms = now + ttl_ms;
+        return;
+    }
+    if cache.len() >= DNS_CACHE_SLOTS {
+        cache.remove(0);
+    }
+    cache.push(DnsCacheEntry {
+        name: key,
+        qtype,
+        data: data.to_vec(),
+        expires_ms: now + ttl_ms,
+    });
+}
+
+/// Resolver configuration: /etc/resolv.conf, otherwise the interface gateway.
+fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::resolver::ResolverConfig {
+    let mut config = orbita_net::resolver::ResolverConfig { ndots: 1, ..Default::default() };
     if let Some(fs) = abi_fs() {
         if let Ok(text) = fs.read_file_path("/etc/resolv.conf") {
             if let Ok(text) = core::str::from_utf8(&text) {
-                servers = orbita_net::resolver::parse_resolv_conf(text);
+                config = orbita_net::resolver::parse_config(text);
             }
         }
     }
-    if servers.is_empty() {
+    if config.servers.is_empty() {
         if let Some(gateway) = interface.gateway {
-            servers.push((gateway, 53));
+            config.servers.push((gateway, 53));
         }
     }
-    servers
+    config
+}
+
+/// One DNS-over-TCP exchange after a truncated UDP reply.
+fn dns_tcp_query(
+    stack: &mut orbita_net::NetworkStack,
+    server: orbita_net::Ipv4Address,
+    server_port: u16,
+    id: u16,
+    name: &str,
+    qtype: u16,
+    out: &mut [u8],
+) -> Option<orbita_net::dns::QueryOutcome> {
+    let mut query = [0u8; 512];
+    let query_len = orbita_net::dns::build_query_type(id, name, qtype, &mut query)?;
+    if query_len + 2 > 512 {
+        return None;
+    }
+    let endpoint = stack.tcp_connect_ttl(server, server_port, 64)?;
+    let mut established = false;
+    for _ in 0..100_000 {
+        tcp_progress(stack);
+        match stack.tcp_state(endpoint) {
+            orbita_net::tcp_state::TcpState::Established
+            | orbita_net::tcp_state::TcpState::CloseWait => {
+                established = true;
+                break;
+            }
+            orbita_net::tcp_state::TcpState::Closed => break,
+            _ => {}
+        }
+    }
+    if !established {
+        let _ = stack.tcp_release(endpoint);
+        tcp_progress(stack);
+        return None;
+    }
+    let mut wire = [0u8; 512];
+    wire[..2].copy_from_slice(&(query_len as u16).to_be_bytes());
+    wire[2..2 + query_len].copy_from_slice(&query[..query_len]);
+    let mut sent = false;
+    for _ in 0..10_000 {
+        if stack.tcp_send(endpoint, &wire[..2 + query_len]) {
+            sent = true;
+            break;
+        }
+        tcp_progress(stack);
+    }
+    if !sent {
+        let _ = stack.tcp_release(endpoint);
+        tcp_progress(stack);
+        return None;
+    }
+    let mut received = [0u8; 1300];
+    let mut have = 0usize;
+    let mut outcome = None;
+    for _ in 0..200_000 {
+        tcp_progress(stack);
+        let count = stack.tcp_read(endpoint, &mut received[have..]);
+        have += count;
+        if have >= 2 {
+            let body = u16::from_be_bytes([received[0], received[1]]) as usize;
+            let want = 2 + body;
+            if want <= received.len() && have >= want {
+                outcome = orbita_net::dns::parse_outcome(id, &received[2..want], qtype, out);
+                break;
+            }
+            if want > received.len() {
+                break;
+            }
+        }
+        if matches!(stack.tcp_eof(endpoint), Some(true)) && count == 0 {
+            break;
+        }
+        if stack.tcp_reset(endpoint) || stack.tcp_timed_out(endpoint) {
+            break;
+        }
+    }
+    let _ = stack.tcp_release(endpoint);
+    tcp_progress(stack);
+    outcome
 }
 
 /// Sends one DNS query of `qtype` and copies encoded records into `out`.
-/// Returns the encoded length, zero for a valid empty answer, or None when
-/// every configured server failed.
-fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
+/// Caches positive answers by lower-cased name and type, retries over TCP on
+/// a truncated UDP reply, and returns the parsed outcome.
+fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_net::dns::QueryOutcome> {
+    if let Some(used) = dns_cache_get(name, qtype, out) {
+        return Some(orbita_net::dns::QueryOutcome::Records { used, ttl: 0 });
+    }
     let stack = net_stack()?;
     let interface = stack
         .interfaces
         .iter()
         .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
-    let servers = resolver_servers(interface);
-    if servers.is_empty() {
+    let config = resolver_config(interface);
+    if config.servers.is_empty() {
         return None;
     }
     static DNS_RECORD_ID: AtomicU16 = AtomicU16::new(0x5200);
     let local = interface.address;
-    for (server, server_port) in servers {
+    for (server, server_port) in config.servers {
         let mut endpoint = None;
         for port in 53100..53200u16 {
             if let Some(id) = stack.udp_bind(local, port) {
@@ -997,14 +1133,104 @@ fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<usize> {
             stack.udp_close(endpoint);
             continue;
         }
+        let mut response = [0u8; 1232];
+        let mut outcome = None;
         for _ in 0..200_000 {
             tcp_progress(stack);
-            if let Some(used) = stack.dns_take_records(endpoint, id, qtype, out) {
-                stack.udp_close(endpoint);
-                return Some(used);
+            while let Some((length, _, _)) = stack.udp_recv(endpoint, &mut response[..]) {
+                if let Some(parsed) = orbita_net::dns::parse_outcome(
+                    id,
+                    &response[..length],
+                    qtype,
+                    out,
+                ) {
+                    outcome = Some(parsed);
+                    break;
+                }
+            }
+            if outcome.is_some() {
+                break;
             }
         }
         stack.udp_close(endpoint);
+        if matches!(outcome, Some(orbita_net::dns::QueryOutcome::Truncated)) {
+            outcome = dns_tcp_query(stack, server, server_port, id, name, qtype, out);
+        }
+        match outcome {
+            Some(orbita_net::dns::QueryOutcome::Records { used, ttl }) => {
+                if used > 0 {
+                    dns_cache_put(name, qtype, &out[..used], ttl);
+                }
+                return Some(orbita_net::dns::QueryOutcome::Records { used, ttl });
+            }
+            Some(orbita_net::dns::QueryOutcome::NoData) => {
+                return Some(orbita_net::dns::QueryOutcome::NoData);
+            }
+            Some(orbita_net::dns::QueryOutcome::NxDomain) => {
+                return Some(orbita_net::dns::QueryOutcome::NxDomain);
+            }
+            Some(orbita_net::dns::QueryOutcome::Truncated)
+            | Some(orbita_net::dns::QueryOutcome::Failed)
+            | None => continue,
+        }
+    }
+    None
+}
+
+/// Resolves a host name with search/ndots, both address families, RFC 6724
+/// ordering and caching. Returns the encoded record byte count.
+fn resolve_host_records(name: &str, out: &mut [u8]) -> Option<usize> {
+    use orbita_net::dns::QueryOutcome;
+    let stack = net_stack()?;
+    let interface = stack
+        .interfaces
+        .iter()
+        .find(|interface| interface.kind == orbita_net::InterfaceKind::Ethernet && interface.up)?;
+    let config = resolver_config(interface);
+    let candidates = orbita_net::resolver::search_candidates(name, &config.search, config.ndots);
+    if candidates.is_empty() {
+        return None;
+    }
+    for candidate in candidates {
+        let mut total = 0usize;
+        let mut nodata = false;
+        let mut failed = false;
+        for qtype in [orbita_net::dns::QTYPE_A, orbita_net::dns::QTYPE_AAAA] {
+            let mut part = [0u8; 1024];
+            match dns_query_records(&candidate, qtype, &mut part) {
+                Some(QueryOutcome::Records { used, .. }) => {
+                    if used > 0 && total + used <= out.len() {
+                        out[total..total + used].copy_from_slice(&part[..used]);
+                        total += used;
+                    }
+                }
+                Some(QueryOutcome::NoData) => nodata = true,
+                Some(QueryOutcome::NxDomain) => {}
+                Some(QueryOutcome::Truncated)
+                | Some(QueryOutcome::Failed)
+                | None => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if total > 0 {
+            let source_v4 = (interface.address != orbita_net::Ipv4Address::ZERO)
+                .then_some(interface.address.0);
+            let source_v6 = interface
+                .ipv6_global
+                .map(|(address, _)| address.octets())
+                .or_else(|| interface.link_local.map(|address| address.octets()));
+            let used = orbita_net::dns::sort_encoded_addresses(
+                source_v4,
+                source_v6,
+                &mut out[..total],
+            );
+            return Some(used);
+        }
+        if failed || nodata {
+            return None;
+        }
     }
     None
 }
@@ -1308,7 +1534,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         || matches!(nr, op::CAP_GET | op::CAP_SET | op::CAP_GET_PROC | op::CAP_SET_PROC
             | op::CAP_GET_SETS | op::CAP_SET_SETS
             | op::CAP_GET_PROC_SETS | op::CAP_SET_PROC_SETS
-            | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR
+            | op::CAP_GET_BOUNDING | op::CAP_DROP_BOUNDING
+            | op::CAP_GET_AMBIENT | op::CAP_AMBIENT_RAISE
+            | op::CAP_AMBIENT_LOWER | op::CAP_AMBIENT_CLEAR
+            | op::PROCESS_SIGNAL_ENTRY | op::PROCESS_SIGNAL_RETURN | op::PROCESS_ALARM
+            | op::SOCKET_RESOLVE_HOST | op::SOCKET_RESOLVE_PTR | op::SOCKET_RESOLVE_PTR6
             | op::PIPE_CREATE | op::PIPE_READ | op::PIPE_WRITE | op::PIPE_CLOSE
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
             | op::PROCESS_FORK | op::PROCESS_EXEC | op::PROCESS_PPID..=op::PROCESS_SIGNAL_EXIT)
@@ -2963,19 +3193,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             }
             let capacity = req.a4.min(1024) as usize;
             let mut records = alloc::vec![0u8; capacity];
-            let mut total = 0usize;
-            if let Some(used) = dns_query_records(name, orbita_net::dns::QTYPE_A, &mut records) {
-                total = used;
-            }
-            if total < records.len() {
-                if let Some(used) = dns_query_records(
-                    name,
-                    orbita_net::dns::QTYPE_AAAA,
-                    &mut records[total..],
-                ) {
-                    total += used;
-                }
-            }
+            let Some(total) = resolve_host_records(name, &mut records) else {
+                return count_error(AbiStatus::NotFound);
+            };
             if total == 0 {
                 return count_error(AbiStatus::NotFound);
             }
@@ -2998,11 +3218,47 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             };
             let capacity = req.a4.min(512) as usize;
             let mut records = alloc::vec![0u8; capacity];
-            let Some(used) = dns_query_records(
+            let Some(orbita_net::dns::QueryOutcome::Records { used, .. }) = dns_query_records(
                 reverse_name,
                 orbita_net::dns::QTYPE_PTR,
                 &mut records,
             ) else {
+                return count_error(AbiStatus::NotFound);
+            };
+            if used < 2 {
+                return count_error(AbiStatus::NotFound);
+            }
+            let name_len = records[1] as usize;
+            if used < 2 + name_len || name_len >= capacity {
+                return count_error(AbiStatus::NotFound);
+            }
+            // SAFETY: the destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a3 as *mut u8, capacity) };
+            out[..name_len].copy_from_slice(&records[2..2 + name_len]);
+            name_len as u64
+        }
+        op::SOCKET_RESOLVE_PTR6 => {
+            if req.a2 != 16 || req.a4 == 0 || req.a4 > 512
+                || !user_range_ok(req.a1, 16) || !user_range_ok(req.a3, req.a4)
+            {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            // SAFETY: the 16-byte input range was checked above.
+            let input = unsafe { core::slice::from_raw_parts(req.a1 as *const u8, 16) };
+            let mut address = [0u8; 16];
+            address.copy_from_slice(input);
+            let mut reverse = [0u8; 96];
+            let Some(reverse_len) = orbita_net::dns::reverse_name_v6(&address, &mut reverse) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let Ok(reverse_name) = core::str::from_utf8(&reverse[..reverse_len]) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let capacity = req.a4 as usize;
+            let mut records = alloc::vec![0u8; capacity];
+            let Some(orbita_net::dns::QueryOutcome::Records { used, .. }) =
+                dns_query_records(reverse_name, orbita_net::dns::QTYPE_PTR, &mut records)
+            else {
                 return count_error(AbiStatus::NotFound);
             };
             if used < 2 {
@@ -3317,6 +3573,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if let Some(startup) = STARTUP.lock().as_mut() {
                 startup.capabilities = bits;
                 startup.effective_capabilities = bits;
+                startup.ambient_capabilities &= bits & startup.inheritable_capabilities;
             }
             0
         }
@@ -3357,24 +3614,71 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let permitted = read(0);
             let effective = read(8);
             let inheritable = read(16);
-            if effective & !permitted != 0 {
-                return count_error(AbiStatus::PermissionDenied);
+            let (uid, _) = current_identity();
+            let mut startup = STARTUP.lock();
+            let Some(startup) = startup.as_mut() else {
+                return count_error(AbiStatus::Unsupported);
+            };
+            match startup.replace_capability_sets(permitted, effective, inheritable, uid == 0) {
+                Ok(()) => 0,
+                Err(orbita_process::startup::CapabilityError::Invalid) => {
+                    count_error(AbiStatus::InvalidArgument)
+                }
+                Err(orbita_process::startup::CapabilityError::PermissionDenied) => {
+                    count_error(AbiStatus::PermissionDenied)
+                }
+            }
+        }
+        op::CAP_GET_BOUNDING | op::CAP_GET_AMBIENT => {
+            if req.a2 < 8 || req.a3 != 0 || req.a4 != 0 || !user_range_ok(req.a1, 8) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let bits = STARTUP.lock().as_ref().map_or(0, |start| {
+                if nr == op::CAP_GET_BOUNDING {
+                    start.bounding_capabilities
+                } else {
+                    start.ambient_capabilities
+                }
+            });
+            // SAFETY: the 8-byte destination was range checked above.
+            let out = unsafe { core::slice::from_raw_parts_mut(req.a1 as *mut u8, 8) };
+            out.copy_from_slice(&bits.to_le_bytes());
+            8
+        }
+        op::CAP_DROP_BOUNDING | op::CAP_AMBIENT_RAISE | op::CAP_AMBIENT_LOWER => {
+            if req.a1 > 63 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
             }
             let (uid, _) = current_identity();
             let mut startup = STARTUP.lock();
             let Some(startup) = startup.as_mut() else {
                 return count_error(AbiStatus::Unsupported);
             };
-            if uid != 0 {
-                if permitted & !startup.capabilities != 0
-                    || inheritable & !(startup.inheritable_capabilities | permitted) != 0
-                {
-                    return count_error(AbiStatus::PermissionDenied);
+            let capability = req.a1 as u32;
+            let result = if nr == op::CAP_DROP_BOUNDING {
+                startup.drop_bounding_capability(capability, uid == 0)
+            } else if nr == op::CAP_AMBIENT_RAISE {
+                startup.ambient_raise(capability)
+            } else {
+                startup.ambient_lower(capability)
+            };
+            match result {
+                Ok(()) => 0,
+                Err(orbita_process::startup::CapabilityError::Invalid) => {
+                    count_error(AbiStatus::InvalidArgument)
+                }
+                Err(orbita_process::startup::CapabilityError::PermissionDenied) => {
+                    count_error(AbiStatus::PermissionDenied)
                 }
             }
-            startup.capabilities = permitted;
-            startup.effective_capabilities = effective;
-            startup.inheritable_capabilities = inheritable;
+        }
+        op::CAP_AMBIENT_CLEAR => {
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            if let Some(startup) = STARTUP.lock().as_mut() {
+                startup.ambient_clear();
+            }
             0
         }
         op::PIPE_CREATE => {
@@ -3399,11 +3703,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     if count != 0 { crate::scheduler::pipe_progress(); }
                     count as u64
                 }
-                Err(AbiStatus::Busy)
-                    if RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::block_current(nr, a1) =>
-                {
-                    0
+                Err(AbiStatus::Busy) if RING3_EXEC.load(Ordering::Relaxed) => {
+                    if crate::scheduler::signal_pending_deliverable() {
+                        return count_error(AbiStatus::Interrupted);
+                    }
+                    if crate::scheduler::block_current(nr, a1) { 0 } else { count_error(AbiStatus::Busy) }
                 }
                 Err(status) => count_error(status),
             }
@@ -3420,11 +3724,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     if count != 0 { crate::scheduler::pipe_progress(); }
                     count as u64
                 }
-                Err(AbiStatus::Busy)
-                    if RING3_EXEC.load(Ordering::Relaxed)
-                        && crate::scheduler::block_current(nr, a1) =>
-                {
-                    0
+                Err(AbiStatus::Busy) if RING3_EXEC.load(Ordering::Relaxed) => {
+                    if crate::scheduler::signal_pending_deliverable() {
+                        return count_error(AbiStatus::Interrupted);
+                    }
+                    if crate::scheduler::block_current(nr, a1) { 0 } else { count_error(AbiStatus::Busy) }
                 }
                 Err(status) => count_error(status),
             }
@@ -3536,7 +3840,13 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             if !crate::scheduler::has_live_child(selector) {
                 return count_error(AbiStatus::NotFound);
             }
-            if options & WNOHANG != 0 || crate::scheduler::block_current(nr, a1) {
+            if options & WNOHANG != 0 {
+                return 0;
+            }
+            if crate::scheduler::signal_pending_deliverable() {
+                return count_error(AbiStatus::Interrupted);
+            }
+            if crate::scheduler::block_current(nr, a1) {
                 return 0;
             }
             count_error(AbiStatus::Busy)
@@ -3581,6 +3891,42 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 return count_error(AbiStatus::Unsupported);
             };
             if stack.router_solicit() { 1 } else { 0 }
+        }
+        op::PROCESS_SIGNAL_ENTRY => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::register_signal_entry(req.a1, req.a2) {
+                Ok(()) => 0,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PROCESS_SIGNAL_RETURN => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a1 != 0 || req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::signal_return() {
+                Ok(()) => 0,
+                Err(status) => count_error(status),
+            }
+        }
+        op::PROCESS_ALARM => {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a2 != 0 || req.a3 != 0 || req.a4 != 0 {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            match crate::scheduler::set_alarm(req.a1) {
+                Ok(previous) => previous,
+                Err(status) => count_error(status),
+            }
         }
         op::PROCESS_PPID..=op::PROCESS_MASK => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
@@ -3654,8 +4000,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 Ok(_) => return invalid,
                 Err(err) => return count_error(filesystem_status(err)),
             }
-            // POSIX exec preserves the process identity and permitted set
-            // base; per-file capabilities and set-id bits are re-applied.
+            // POSIX exec preserves identity, inheritable, bounding and
+            // ambient sets; per-file capabilities and set-id bits are
+            // re-applied with the privileged-file ambient rule.
             let current = STARTUP.lock().clone();
             if let Some(cur) = current {
                 startup.uid = cur.uid;
@@ -3667,17 +4014,26 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 startup.capabilities = 0;
                 startup.effective_capabilities = 0;
                 startup.inheritable_capabilities = cur.inheritable_capabilities;
+                startup.bounding_capabilities = cur.bounding_capabilities;
+                startup.ambient_capabilities = cur.ambient_capabilities;
             }
-            if let Ok(sets) = fs.capability_sets_path(path) {
-                startup.apply_file_capabilities(
-                    sets.permitted,
-                    sets.inheritable,
-                    sets.effective,
-                );
+            let sets = fs.capability_sets_path(path).unwrap_or(orbita_fs::FileCapabilitySets {
+                permitted: 0,
+                inheritable: 0,
+                effective: false,
+            });
+            let metadata = fs.stat_path(path).ok();
+            let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+            let privileged = mode & 0o6000 != 0 || sets.permitted != 0 || sets.inheritable != 0;
+            if let Some(metadata) = metadata {
+                startup.apply_setid(metadata.uid, metadata.gid, mode);
             }
-            if let Ok(metadata) = fs.stat_path(path) {
-                startup.apply_setid(metadata.uid, metadata.gid, u32::from(metadata.permissions.0));
-            }
+            startup.apply_exec_capabilities(
+                sets.permitted,
+                sets.inheritable,
+                sets.effective,
+                privileged,
+            );
             // Validate before dropping old mappings, then load into zero-backed APP.
             let entry = match load_elf_image(executable.payload(), true) {
                 Ok(entry) => entry,
