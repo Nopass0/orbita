@@ -46,6 +46,27 @@ class LiveImageTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", header, 88)[0], zlib.crc32(table))
             self.assertEqual(table[:16], live.ESP_GUID.bytes_le)
 
+    def test_loader_larger_than_original_limit_uses_contiguous_esp_space(self):
+        source = sample_efi()
+        source.extend(bytes(18 * 1024 * 1024 - len(source) - 1))
+        source.append(0x42)
+        f = io.BytesIO()
+        live.write_image(f, source)
+        with f.getbuffer() as image:
+            base = (live.ESP_START + live.DATA) * live.S
+            start = base + 4 * live.S
+            self.assertTrue(image[start:start + len(source)] == source)
+            fat = (live.ESP_START + live.RESERVED) * live.S
+            clusters = (len(source) + live.S - 1) // live.S
+            self.assertEqual(struct.unpack_from("<I", image, fat + 4 * (5 + clusters))[0], live.EOC)
+            self.assertLess(start + len(source), (live.ESP_START + live.ESP_SECTORS) * live.S)
+
+    def test_loader_above_budget_is_rejected(self):
+        source = sample_efi()
+        source.extend(bytes(live.MAX_EFI_BYTES + 1 - len(source)))
+        with self.assertRaisesRegex(ValueError, r"exceeds the .* loader budget"):
+            live.write_image(io.BytesIO(), source)
+
     def test_contiguous_fat_loader_matches_source(self):
         source = sample_efi()
         f = io.BytesIO()

@@ -17,6 +17,9 @@ RESERVED = 32
 FAT_SECTORS = (ESP_SECTORS + 127) // 128
 DATA = RESERVED + 2 * FAT_SECTORS
 CLUSTERS = ESP_SECTORS - DATA
+# Four clusters hold the three directories and the README. Keep the
+# payload budget below the available ESP capacity for future growth.
+MAX_EFI_BYTES = min(32 * 1024 * 1024, (CLUSTERS - 4) * S)
 EOC = 0x0FFFFFFF
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 LIVE_MARKER = b"Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)"
@@ -25,7 +28,9 @@ README = b"Orbita OS Live\r\nx86-64 UEFI only. No installer. This session uses R
 
 def verify_loader(data):
     """Reject ordinary kernels and malformed/non-x64/non-application EFI files."""
-    if not 256 <= len(data) <= 16 * 1024 * 1024 or data[:2] != b"MZ" or LIVE_MARKER not in data:
+    if len(data) > MAX_EFI_BYTES:
+        raise ValueError(f"live EFI is {len(data)} bytes, exceeds the {MAX_EFI_BYTES}-byte loader budget")
+    if len(data) < 256 or data[:2] != b"MZ" or LIVE_MARKER not in data:
         raise ValueError("expected the disk-isolated live-usb EFI, not the standard kernel")
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if pe + 94 > len(data) or data[pe:pe + 4] != b"PE\0\0":
@@ -137,10 +142,17 @@ def main():
     args = parser.parse_args()
     if args.output.suffix != ".img":
         parser.error("output must be a new .img file")
-    if not args.efi.is_file() or args.efi.stat().st_size > 16 * 1024 * 1024:
-        parser.error("EFI must be a regular file no larger than 16 MiB")
-    loader = args.efi.read_bytes()
-    verify_loader(loader)
+    if not args.efi.is_file():
+        parser.error(f"EFI is missing or is not a regular file: {args.efi}")
+    size = args.efi.stat().st_size
+    if size > MAX_EFI_BYTES:
+        parser.error(f"live EFI is {size} bytes, exceeds the {MAX_EFI_BYTES}-byte loader budget")
+    with args.efi.open("rb") as source:
+        loader = source.read(MAX_EFI_BYTES + 1)
+    try:
+        verify_loader(loader)
+    except ValueError as err:
+        parser.error(str(err))
     with args.output.open("xb") as stream:
         if not stat.S_ISREG(args.output.stat().st_mode):
             raise ValueError("not a regular file")

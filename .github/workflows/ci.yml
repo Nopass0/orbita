@@ -447,6 +447,7 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: |
+          set -o pipefail
           python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
           ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
           mkdir live-output
