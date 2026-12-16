@@ -1,0 +1,338 @@
+#ifndef ORBITA_CXX_BITSET
+#define ORBITA_CXX_BITSET
+
+#include <cstddef>
+#include <stdlib.h>
+#include <string>
+
+namespace std {
+
+/* Fixed-size bit set.  Bit 0 is the least significant bit of the first word.
+ * String construction follows the usual std::bitset layout: the last
+ * character becomes bit 0, earlier characters map to higher bits, and only
+ * the last N characters are used when the source is longer than N.  A '1'
+ * sets a bit; every other character (including '0' and invalid characters)
+ * clears it, since exceptions are disabled in this freestanding build.
+ *
+ * to_ullong()/to_ulong() return the low 64/unsigned-long bits without
+ * aborting when higher bits are set. */
+template <decltype(sizeof(0)) N>
+class bitset {
+public:
+    typedef decltype(sizeof(0)) size_type;
+    typedef bool value_type;
+
+    class reference {
+        friend class bitset;
+
+        bitset *owner_;
+        size_type index_;
+
+        constexpr reference(bitset *owner, size_type index) noexcept
+            : owner_(owner), index_(index) {}
+
+    public:
+        reference(const reference &) = default;
+
+        constexpr reference &operator=(bool value) noexcept {
+            owner_->assign_bit_(index_, value);
+            return *this;
+        }
+        constexpr reference &operator=(const reference &other) noexcept {
+            owner_->assign_bit_(index_, static_cast<bool>(other));
+            return *this;
+        }
+        constexpr bool operator~() const noexcept { return !owner_->get_bit_(index_); }
+        constexpr operator bool() const noexcept { return owner_->get_bit_(index_); }
+        constexpr reference &flip() noexcept {
+            owner_->flip_bit_(index_);
+            return *this;
+        }
+    };
+
+private:
+    static constexpr size_type word_count_ =
+        (N + 63) / 64 ? (N + 63) / 64 : 1;
+    unsigned long long words_[(N + 63) / 64 ? (N + 63) / 64 : 1];
+
+    static constexpr unsigned long long tail_mask_() noexcept {
+        return N == 0 ? 0ULL
+             : (N % 64 == 0 ? ~0ULL : ((1ULL << (N % 64)) - 1ULL));
+    }
+
+    constexpr void trim_() noexcept { words_[word_count_ - 1] &= tail_mask_(); }
+
+    constexpr bool get_bit_(size_type pos) const noexcept {
+        return ((words_[pos / 64] >> (pos % 64)) & 1ULL) != 0;
+    }
+
+    constexpr void assign_bit_(size_type pos, bool value) noexcept {
+        const unsigned long long mask = 1ULL << (pos % 64);
+        if (value) words_[pos / 64] |= mask;
+        else words_[pos / 64] &= ~mask;
+    }
+
+    constexpr void flip_bit_(size_type pos) noexcept {
+        words_[pos / 64] ^= 1ULL << (pos % 64);
+    }
+
+    void assign_text_(const char *text, size_type length) noexcept {
+        const size_type used = length < N ? length : N;
+        for (size_type i = 0; i < used; ++i) {
+            if (text[length - 1 - i] == '1') assign_bit_(i, true);
+        }
+    }
+
+public:
+    constexpr bitset() noexcept : words_{} {}
+
+    constexpr bitset(unsigned long long value) noexcept : words_{} {
+        words_[0] = value;
+        trim_();
+    }
+
+    template <class Char>
+    constexpr bitset(const Char *text) noexcept : words_{} {
+        if (!text) return;
+        size_type length = 0;
+        while (text[length] != static_cast<Char>(0)) ++length;
+        const size_type used = length < N ? length : N;
+        for (size_type i = 0; i < used; ++i) {
+            if (text[length - 1 - i] == static_cast<Char>('1'))
+                assign_bit_(i, true);
+        }
+    }
+
+    bitset(const string &text) noexcept : words_{} {
+        assign_text_(text.data(), text.size());
+    }
+
+    constexpr bitset &operator&=(const bitset &other) noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] &= other.words_[i];
+        return *this;
+    }
+    constexpr bitset &operator|=(const bitset &other) noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] |= other.words_[i];
+        return *this;
+    }
+    constexpr bitset &operator^=(const bitset &other) noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] ^= other.words_[i];
+        return *this;
+    }
+
+    constexpr bitset &operator<<=(size_type pos) noexcept {
+        if (N == 0 || pos >= N) {
+            reset();
+            return *this;
+        }
+        if (pos == 0) return *this;
+
+        const size_type word_shift = pos / 64;
+        const size_type bit_shift = pos % 64;
+        if (bit_shift == 0) {
+            for (size_type i = word_count_; i-- > 0;) {
+                words_[i] = i >= word_shift ? words_[i - word_shift] : 0ULL;
+            }
+        } else {
+            for (size_type i = word_count_; i-- > 0;) {
+                unsigned long long value = 0;
+                if (i >= word_shift) {
+                    const size_type source = i - word_shift;
+                    value = words_[source] << bit_shift;
+                    if (source > 0)
+                        value |= words_[source - 1] >> (64 - bit_shift);
+                }
+                words_[i] = value;
+            }
+        }
+        trim_();
+        return *this;
+    }
+
+    constexpr bitset &operator>>=(size_type pos) noexcept {
+        if (N == 0 || pos >= N) {
+            reset();
+            return *this;
+        }
+        if (pos == 0) return *this;
+
+        const size_type word_shift = pos / 64;
+        const size_type bit_shift = pos % 64;
+        if (bit_shift == 0) {
+            for (size_type i = 0; i < word_count_; ++i) {
+                const size_type source = i + word_shift;
+                words_[i] = source < word_count_ ? words_[source] : 0ULL;
+            }
+        } else {
+            for (size_type i = 0; i < word_count_; ++i) {
+                const size_type source = i + word_shift;
+                unsigned long long value = 0;
+                if (source < word_count_) {
+                    value = words_[source] >> bit_shift;
+                    if (source + 1 < word_count_)
+                        value |= words_[source + 1] << (64 - bit_shift);
+                }
+                words_[i] = value;
+            }
+        }
+        trim_();
+        return *this;
+    }
+
+    constexpr bitset &set() noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] = ~0ULL;
+        trim_();
+        return *this;
+    }
+    bitset &set(size_type pos, bool value = true) {
+        if (pos >= N) abort();
+        assign_bit_(pos, value);
+        return *this;
+    }
+
+    constexpr bitset &reset() noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] = 0ULL;
+        return *this;
+    }
+    bitset &reset(size_type pos) {
+        if (pos >= N) abort();
+        assign_bit_(pos, false);
+        return *this;
+    }
+
+    constexpr bitset &flip() noexcept {
+        for (size_type i = 0; i < word_count_; ++i) words_[i] = ~words_[i];
+        trim_();
+        return *this;
+    }
+    bitset &flip(size_type pos) {
+        if (pos >= N) abort();
+        flip_bit_(pos);
+        return *this;
+    }
+
+    constexpr reference operator[](size_type pos) noexcept {
+        return reference(this, pos);
+    }
+    constexpr bool operator[](size_type pos) const noexcept {
+        return get_bit_(pos);
+    }
+
+    constexpr size_type count() const noexcept {
+        size_type total = 0;
+        for (size_type i = 0; i < word_count_; ++i) {
+            unsigned long long word = words_[i];
+            if (i + 1 == word_count_) word &= tail_mask_();
+            while (word) {
+                word &= word - 1;
+                ++total;
+            }
+        }
+        return total;
+    }
+
+    constexpr size_type size() const noexcept { return N; }
+
+    bool test(size_type pos) const {
+        if (pos >= N) abort();
+        return get_bit_(pos);
+    }
+
+    constexpr bool all() const noexcept {
+        if (N == 0) return true;
+        for (size_type i = 0; i + 1 < word_count_; ++i) {
+            if (words_[i] != ~0ULL) return false;
+        }
+        return (words_[word_count_ - 1] & tail_mask_()) == tail_mask_();
+    }
+
+    constexpr bool any() const noexcept {
+        for (size_type i = 0; i < word_count_; ++i) {
+            if (words_[i]) return true;
+        }
+        return false;
+    }
+
+    constexpr bool none() const noexcept { return !any(); }
+
+    constexpr bool operator==(const bitset &other) const noexcept {
+        for (size_type i = 0; i < word_count_; ++i) {
+            if (words_[i] != other.words_[i]) return false;
+        }
+        return true;
+    }
+    constexpr bool operator!=(const bitset &other) const noexcept {
+        return !(*this == other);
+    }
+
+    constexpr unsigned long long to_ullong() const noexcept { return words_[0]; }
+
+    constexpr unsigned long to_ulong() const noexcept {
+        const size_type bits = sizeof(unsigned long) * 8;
+        unsigned long result = 0;
+        const size_type limit = N < bits ? N : bits;
+        for (size_type i = 0; i < limit; ++i) {
+            if (get_bit_(i)) result |= 1UL << i;
+        }
+        return result;
+    }
+
+    string to_string(char zero = '0', char one = '1') const {
+        string result;
+        result.resize(N);
+        for (size_type i = 0; i < N; ++i) {
+            result[i] = get_bit_(N - 1 - i) ? one : zero;
+        }
+        return result;
+    }
+
+    constexpr bitset operator~() const noexcept {
+        bitset result(*this);
+        result.flip();
+        return result;
+    }
+};
+
+template <decltype(sizeof(0)) N>
+inline constexpr bitset<N> operator&(const bitset<N> &left,
+                           const bitset<N> &right) noexcept {
+    bitset<N> result(left);
+    result &= right;
+    return result;
+}
+
+template <decltype(sizeof(0)) N>
+inline constexpr bitset<N> operator|(const bitset<N> &left,
+                           const bitset<N> &right) noexcept {
+    bitset<N> result(left);
+    result |= right;
+    return result;
+}
+
+template <decltype(sizeof(0)) N>
+inline constexpr bitset<N> operator^(const bitset<N> &left,
+                           const bitset<N> &right) noexcept {
+    bitset<N> result(left);
+    result ^= right;
+    return result;
+}
+
+template <decltype(sizeof(0)) N>
+inline constexpr bitset<N> operator<<(const bitset<N> &value,
+                            decltype(sizeof(0)) pos) noexcept {
+    bitset<N> result(value);
+    result <<= pos;
+    return result;
+}
+
+template <decltype(sizeof(0)) N>
+inline constexpr bitset<N> operator>>(const bitset<N> &value,
+                            decltype(sizeof(0)) pos) noexcept {
+    bitset<N> result(value);
+    result >>= pos;
+    return result;
+}
+
+} // namespace std
+
+#endif
