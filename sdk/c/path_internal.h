@@ -19,4 +19,8 @@ const char *orb_process_cwd(void);
 /* Map an orb_fs_status value to the corresponding errno. */
 int orb_path_errno(int64_t status);
 
+/* Shared access(2)/faccessat(2) check: mode bits, extended ACL, root and
+ * effective CAP_DAC_OVERRIDE; uses real ids unless use_effective is set. */
+int orb_access_path(const char *path, int mode, int use_effective, int nofollow);
+
 #endif

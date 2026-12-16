@@ -1,0 +1,229 @@
+#ifndef ORBITA_CXX_DEQUE
+#define ORBITA_CXX_DEQUE
+
+#include <initializer_list>
+#include <new>
+#include <stdlib.h>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+/* Double-ended queue backed by a contiguous vector.  Front operations shift
+ * elements and therefore cost O(n); contiguous iterators and predictable
+ * freestanding behaviour are preferred over asymptotic optimality. */
+template <class Type>
+class deque {
+public:
+    typedef Type value_type;
+    typedef Type &reference;
+    typedef const Type &const_reference;
+    typedef Type *iterator;
+    typedef const Type *const_iterator;
+    typedef decltype(sizeof(0)) size_type;
+    typedef decltype(static_cast<Type *>(nullptr) - static_cast<Type *>(nullptr))
+        difference_type;
+
+    deque() = default;
+    explicit deque(size_type count) : values_(count) {}
+    deque(size_type count, const Type &value) : values_(count, value) {}
+    deque(initializer_list<Type> values) : values_(values) {}
+    deque(const deque &) = default;
+    deque(deque &&) noexcept = default;
+    ~deque() = default;
+
+    deque &operator=(const deque &) = default;
+    deque &operator=(deque &&) noexcept = default;
+    deque &operator=(initializer_list<Type> values) {
+        values_ = values;
+        return *this;
+    }
+
+    void push_back(const Type &value) { values_.push_back(value); }
+    void push_back(Type &&value) { values_.push_back(move(value)); }
+
+    void push_front(const Type &value) {
+        Type item(value);
+        values_.push_back(item);
+        for (size_type i = values_.size() - 1; i > 0; --i)
+            values_[i] = values_[i - 1];
+        values_[0] = item;
+    }
+    void push_front(Type &&value) {
+        Type item(move(value));
+        values_.push_back(move(item));
+        Type first(move(values_.back()));
+        for (size_type i = values_.size() - 1; i > 0; --i)
+            values_[i] = move(values_[i - 1]);
+        values_[0] = move(first);
+    }
+
+    template <class... Arguments>
+    reference emplace_back(Arguments &&...arguments) {
+        return values_.emplace_back(forward<Arguments>(arguments)...);
+    }
+    template <class... Arguments>
+    reference emplace_front(Arguments &&...arguments) {
+        Type item(forward<Arguments>(arguments)...);
+        push_front(move(item));
+        return values_.front();
+    }
+
+    void pop_back() {
+        if (values_.empty()) return;
+        values_.pop_back();
+    }
+    void pop_front() {
+        if (values_.empty()) return;
+        for (size_type i = 1; i < values_.size(); ++i)
+            values_[i - 1] = move(values_[i]);
+        values_.pop_back();
+    }
+
+    void clear() noexcept { values_.clear(); }
+
+    void resize(size_type count) { values_.resize(count); }
+    void resize(size_type count, const Type &value) {
+        Type item(value);
+        values_.resize(count, item);
+    }
+
+    void assign(size_type count, const Type &value) {
+        Type item(value);
+        values_.assign(count, item);
+    }
+
+    iterator insert(iterator position, const Type &value) {
+        return insert(static_cast<const_iterator>(position), value);
+    }
+    iterator insert(const_iterator position, const Type &value) {
+        const size_type index = index_of(position);
+        Type item(value);
+        values_.push_back(item);
+        for (size_type i = values_.size() - 1; i > index; --i)
+            values_[i] = values_[i - 1];
+        values_[index] = item;
+        return begin() + index;
+    }
+    iterator insert(iterator position, Type &&value) {
+        return insert(static_cast<const_iterator>(position), move(value));
+    }
+    iterator insert(const_iterator position, Type &&value) {
+        const size_type index = index_of(position);
+        Type item(move(value));
+        values_.push_back(move(item));
+        Type tail(move(values_.back()));
+        for (size_type i = values_.size() - 1; i > index; --i)
+            values_[i] = move(values_[i - 1]);
+        values_[index] = move(tail);
+        return begin() + index;
+    }
+    iterator insert(iterator position, size_type count, const Type &value) {
+        return insert(static_cast<const_iterator>(position), count, value);
+    }
+    iterator insert(const_iterator position, size_type count, const Type &value) {
+        const size_type index = index_of(position);
+        Type item(value);
+        for (size_type i = 0; i < count; ++i)
+            insert(begin() + index + i, item);
+        return begin() + index;
+    }
+    iterator insert(iterator position, initializer_list<Type> items) {
+        return insert(static_cast<const_iterator>(position), items);
+    }
+    iterator insert(const_iterator position, initializer_list<Type> items) {
+        const size_type index = index_of(position);
+        size_type offset = 0;
+        for (const Type *item = items.begin(); item != items.end(); ++item, ++offset)
+            insert(begin() + index + offset, *item);
+        return begin() + index;
+    }
+
+    iterator erase(iterator position) {
+        return erase(static_cast<const_iterator>(position));
+    }
+    iterator erase(const_iterator position) {
+        const size_type index = index_of(position);
+        if (index >= values_.size()) return end();
+        for (size_type i = index; i + 1 < values_.size(); ++i)
+            values_[i] = move(values_[i + 1]);
+        values_.pop_back();
+        return begin() + index;
+    }
+    iterator erase(iterator first, iterator last) {
+        return erase(static_cast<const_iterator>(first),
+                     static_cast<const_iterator>(last));
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        const size_type first_index = index_of(first);
+        size_type last_index = index_of(last);
+        if (last_index > values_.size()) last_index = values_.size();
+        if (first_index >= last_index) return begin() + first_index;
+        const size_type count = last_index - first_index;
+        for (size_type i = first_index; i + count < values_.size(); ++i)
+            values_[i] = move(values_[i + count]);
+        for (size_type i = 0; i < count; ++i)
+            values_.pop_back();
+        return begin() + first_index;
+    }
+
+    reference operator[](size_type index) { return values_[index]; }
+    const_reference operator[](size_type index) const { return values_[index]; }
+    reference at(size_type index) {
+        if (index >= values_.size()) abort();
+        return values_[index];
+    }
+    const_reference at(size_type index) const {
+        if (index >= values_.size()) abort();
+        return values_[index];
+    }
+    reference front() { return values_.front(); }
+    const_reference front() const { return values_.front(); }
+    reference back() { return values_.back(); }
+    const_reference back() const { return values_.back(); }
+    Type *data() noexcept { return values_.data(); }
+    const Type *data() const noexcept { return values_.data(); }
+
+    iterator begin() noexcept { return values_.begin(); }
+    const_iterator begin() const noexcept { return values_.begin(); }
+    const_iterator cbegin() const noexcept { return values_.begin(); }
+    iterator end() noexcept { return values_.end(); }
+    const_iterator end() const noexcept { return values_.end(); }
+    const_iterator cend() const noexcept { return values_.end(); }
+
+    size_type size() const noexcept { return values_.size(); }
+    size_type capacity() const noexcept { return values_.size(); }
+    bool empty() const noexcept { return values_.empty(); }
+    void shrink_to_fit() noexcept {}
+    void swap(deque &other) noexcept {
+        if (this != &other) std::swap(values_, other.values_);
+    }
+
+private:
+    size_type index_of(const_iterator position) const noexcept {
+        return static_cast<size_type>(position - cbegin());
+    }
+
+    vector<Type> values_;
+};
+
+template <class Type>
+void swap(deque<Type> &left, deque<Type> &right) noexcept {
+    left.swap(right);
+}
+
+template <class Type>
+bool operator==(const deque<Type> &left, const deque<Type> &right) {
+    if (left.size() != right.size()) return false;
+    for (typename deque<Type>::size_type i = 0; i < left.size(); ++i)
+        if (!(left[i] == right[i])) return false;
+    return true;
+}
+template <class Type>
+bool operator!=(const deque<Type> &left, const deque<Type> &right) {
+    return !(left == right);
+}
+
+} // namespace std
+
+#endif

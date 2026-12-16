@@ -79,8 +79,9 @@ int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
 uint32_t orb_process_id(void) { return 1; }
 uint32_t orb_process_uid(void) { return 0; }
 uint32_t orb_process_gid(void) { return 0; }
+static uint32_t host_credentials[6];
 int64_t orb_process_credentials(uint32_t out[6]) {
-    for (int i = 0; i < 6; ++i) out[i] = 0;
+    for (int i = 0; i < 6; ++i) out[i] = host_credentials[i];
     return 0;
 }
 int64_t orb_process_setresuid(uint32_t real, uint32_t effective, uint32_t saved) {
@@ -189,6 +190,11 @@ int64_t orb_fd_chmod(uint64_t token, uint32_t mode) {
 }
 
 int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
+    if (path_equals(path, length, "/home/user/perm")) {
+        *out = (struct orb_stat){.size = 7, .kind = 0, .mode = 0600,
+                                 .uid = 1000, .gid = 1000};
+        return 0;
+    }
     /* Following a dangling symlink fails with NOT_FOUND. */
     if (path_equals(path, length, "/home/user/dangling"))
         return -ORB_FS_NOT_FOUND;
@@ -486,5 +492,64 @@ int main(void) {
     assert(fchownat(AT_FDCWD, "", 1, 2, 0) == -1 && error_slot == ENOENT);
     assert(fchownat((int)last_fd_truncate, "", 9, 8, AT_EMPTY_PATH) == 0
            && last_owner == 9 && last_group == 8);
+
+    error_slot = 0;
+    assert(fstatat(AT_FDCWD, "", &at_info, 0) == -1 && error_slot == ENOENT);
+    assert(fstatat((int)last_fd_truncate, "", &at_info, AT_EMPTY_PATH) == 0
+           && S_ISREG(at_info.st_mode) && at_info.st_size == 2
+           && (at_info.st_mode & 0777) == 0644);
+    assert(fstatat((int)last_fd_truncate, "", &at_info,
+                   AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) == 0
+           && S_ISREG(at_info.st_mode));
+    error_slot = 0;
+    assert(fstatat((int)last_fd_truncate, NULL, &at_info, AT_EMPTY_PATH) == -1
+           && error_slot == EINVAL);
+    error_slot = 0;
+    assert(fstatat(26, "", &at_info, AT_EMPTY_PATH) == -1 && error_slot == EBADF);
+    error_slot = 0;
+    assert(fstatat(AT_FDCWD, "file.txt", &at_info, 0x8000) == -1
+           && error_slot == EINVAL);
+    assert(fchmodat((int)last_fd_truncate, "", 0600, AT_EMPTY_PATH) == 0);
+    error_slot = 0;
+    assert(fchmodat((int)last_fd_truncate, "", 0600, 0) == -1
+           && error_slot == ENOENT);
+    error_slot = 0;
+    assert(fchmodat(AT_FDCWD, "", 0600, AT_EMPTY_PATH) == -1
+           && error_slot == EBADF);
+    error_slot = 0;
+    assert(fchmodat((int)last_fd_truncate, NULL, 0600, AT_EMPTY_PATH) == -1
+           && error_slot == EINVAL);
+    error_slot = 0;
+    assert(fchmodat((int)last_fd_truncate, "file.txt", 0600, AT_EMPTY_PATH) == -1
+           && error_slot == EBADF);
+    error_slot = 0;
+    assert(fchmodat(AT_FDCWD, "file.txt", 0600, 0x8000) == -1
+           && error_slot == EINVAL);
+
+    /* faccessat checks mode/ACL with real ids by default and effective ids
+     * with AT_EACCESS. orb_acl_get falls back to mode bits in this host. */
+    host_credentials[0] = 1000;
+    host_credentials[1] = 1000;
+    host_credentials[2] = 0;
+    host_credentials[3] = 0;
+    assert(access("perm", R_OK) == 0);
+    assert(faccessat(AT_FDCWD, "perm", R_OK, 0) == 0);
+    assert(faccessat(AT_FDCWD, "perm", R_OK, AT_EACCESS) == 0);
+    assert(faccessat(AT_FDCWD, "perm", W_OK, AT_EACCESS) == 0);
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "perm", X_OK, AT_EACCESS) == -1
+           && error_slot == EACCES);
+    host_credentials[0] = 2000;
+    host_credentials[1] = 2000;
+    error_slot = 0;
+    assert(faccessat(AT_FDCWD, "perm", R_OK, AT_EACCESS) == -1
+           && error_slot == EACCES);
+    assert(faccessat(AT_FDCWD, "perm", F_OK, AT_EACCESS) == 0);
+    host_credentials[2] = 2000;
+    host_credentials[3] = 2000;
+    assert(faccessat(AT_FDCWD, "dangling", R_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    error_slot = 0;
+    assert(access("", F_OK) == -1 && error_slot == ENOENT);
+    for (int i = 0; i < 6; ++i) host_credentials[i] = 0;
     return 0;
 }

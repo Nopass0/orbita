@@ -48,8 +48,9 @@ ssize_t write(int descriptor, const void *buffer, size_t count);
 int close(int descriptor);
 /* Move a read descriptor. Returns the new offset or -1 with errno. */
 off_t lseek(int descriptor, off_t offset, int whence);
-/* Only F_OK is enforced: the ABI has no permission checks, so W_OK/R_OK/X_OK
- * are accepted and succeed when the path exists. Returns 0 or -1 with errno. */
+/* Check access rights to path. F_OK checks existence; R_OK/W_OK/X_OK also
+ * check owner/group/other mode bits, access ACL, real uid/gid, root and
+ * CAP_DAC_OVERRIDE. Returns 0 or -1 with errno. */
 int access(const char *path, int mode);
 /* Process-local cwd. chdir verifies that the target is a directory; getcwd
  * accepts a caller buffer or allocates when buffer is NULL. */
