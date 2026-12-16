@@ -135,6 +135,36 @@ fn main() -> io::Result<()> {
     assert_eq!(fs::read(OLD)?, replacement);
     println!("ORB_UPSTREAM_STD_CREATE_NEW_LIVE_RENAME_RESIZE_PASS");
 
+    // A read-only descriptor must neither resize the file nor move either
+    // cursor. After shrink-to-zero, the old writable cursor is still at 7.
+    let mut observer = fs::File::open(MOVED)?;
+    observer.seek(SeekFrom::Start(2))?;
+    for len in [0, 9] {
+        assert_eq!(observer.set_len(len).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(observer.stream_position()?, 2);
+        assert_eq!(live.stream_position()?, 7);
+        assert_eq!(fs::read(MOVED)?, [0, 0x7e, 0x81, 0, 0, 0, 0]);
+        assert_eq!(fs::read(OLD)?, replacement);
+    }
+    println!("ORB_UPSTREAM_STD_SET_LEN_READ_ONLY_PASS");
+
+    live.set_len(0)?;
+    assert_eq!(live.stream_position()?, 7);
+    assert_eq!(observer.stream_position()?, 2);
+    assert!(fs::read(MOVED)?.is_empty());
+    // An Orbita write cannot fill the gap itself. Explicitly extend first.
+    assert_eq!(live.write(&[0xa5, 0x5a]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(live.stream_position()?, 7);
+    assert!(fs::read(MOVED)?.is_empty());
+    live.set_len(7)?;
+    assert_eq!(live.stream_position()?, 7);
+    live.write_all(&[0xa5, 0x5a])?;
+    assert_eq!(live.stream_position()?, 9);
+    assert_eq!(fs::read(MOVED)?, [0, 0, 0, 0, 0, 0, 0, 0xa5, 0x5a]);
+    assert_eq!(fs::read(OLD)?, replacement);
+    println!("ORB_UPSTREAM_STD_SET_LEN_EXPLICIT_EXTEND_PASS");
+
+
     assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_RENAME_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_UTF8_PASS");

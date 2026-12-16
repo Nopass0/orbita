@@ -56,7 +56,7 @@ fn main() {
                 );
             }
             assert_eq!(fs.read_file(&mut image, "/home/проверка std/новое имя.bin").as_deref(),
-                Some(&[0, 0x7e, 0x81, 0, 0, 0, 0][..]));
+                Some(&[0, 0, 0, 0, 0, 0, 0, 0xa5, 0x5a][..]));
             assert!(fs.read_file(&mut image, "/home/create-new-invalid").is_none());
             assert!(fs.read_file(&mut image, "/home/create-new-append.bin").is_none());
             assert_eq!(fs.read_file(&mut image, "/home/keep-exclusive.txt").as_deref(), Some(&b"unchanged\r\n"[..]));
