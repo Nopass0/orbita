@@ -7,6 +7,23 @@ fn main() -> io::Result<()> {
     assert_eq!(OpenOptions::new().write(true).create(true).truncate(true)
         .create_new(true).open(path).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(path)?, payload);
+
+    // Combining exclusive creation with append is not covered by this ABI.
+    // The PAL must not fall back to the ordinary writable append path.
+    const UNSUPPORTED_APPEND: &str = "/home/create-new-append.bin";
+    assert!(!fs::exists(UNSUPPORTED_APPEND)?);
+    let mut append_only = OpenOptions::new();
+    append_only.append(true).create_new(true);
+    let mut read_append = OpenOptions::new();
+    read_append.read(true).append(true).create_new(true);
+    for options in [append_only, read_append] {
+        assert_eq!(options.open(UNSUPPORTED_APPEND).unwrap_err().kind(),
+            io::ErrorKind::Unsupported);
+        assert!(!fs::exists(UNSUPPORTED_APPEND)?);
+        assert_eq!(options.open(path).unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read(path)?, payload);
+    }
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_APPEND_BOUNDARY_PASS");
     let rw = "/home/create-new-rw.bin";
     let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(rw)?;
     assert_eq!(file.stream_position()?, 0);
