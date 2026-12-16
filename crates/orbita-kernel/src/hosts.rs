@@ -4,7 +4,7 @@ use crate::disk::AhciSectorDisk;
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages::{ManualPackageStore, PackageName, Removal, MAX_IMAGE_BYTES}};
 use orbita_net::{Ipv4Address, NetworkStack, StackEvent};
 use orbita_process::{ProcessEngine, ProcessHost};
-use orbita_shell::{ManualRemoval, ShellRuntime};
+use orbita_shell::{InstalledPackageInfo, ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
 
 /// The kernel side of the process API: the shell process consumes stdin
@@ -70,8 +70,27 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         self.package_store().map(|store| store.names())
     }
 
+    fn manual_info(&mut self, name: PackageName<'_>) -> Result<Option<InstalledPackageInfo>, String> {
+        let Some(mut store) = self.package_store() else {
+            return Err(String::from("persistent package storage unavailable"));
+        };
+        let Some(bytes) = store.load(name).map_err(|err| format!("system volume: {err:?}"))?
+            else { return Ok(None); };
+        let binary = Self::parse_manual(name, &bytes)?;
+        Ok(Some(InstalledPackageInfo {
+            image_bytes: bytes.len(),
+            version: binary.manifest().get("version").cloned(),
+            description: binary.manifest().get("description").cloned(),
+        }))
+    }
+
     fn install_manual(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), String> {
-        Self::parse_manual(name, bytes)?;
+        let image = Self::parse_manual(name, bytes)?;
+        // Leave the currently installed file intact unless the replacement
+        // passes the same bounds checks as the native loader. No load or
+        // execution happens as part of the preflight.
+        orbita_abi::native_elf::NativeImage::parse(image.payload())
+            .map_err(|error| format!("invalid native image ({error:?})"))?;
         self.package_store().ok_or_else(|| String::from("system volume unavailable"))?
             .save(name, bytes).map_err(|err| format!("system volume: {err:?}"))
     }

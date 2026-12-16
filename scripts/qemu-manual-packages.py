@@ -17,7 +17,7 @@ APP_CONTROL_OK = "terminal session probe: fragmented CSI and OSC skipped in prev
 APP_EXIT = f"app {NAME} exited with code 0"
 
 
-def run_boot(args, boot, disk):
+def run_boot(args, boot, disk, guest_action=None):
     folder = args.output / f"boot-{boot}"
     folder.mkdir()
     serial = folder / "serial.log"
@@ -61,6 +61,7 @@ def run_boot(args, boot, disk):
                 special = {
                     "$": ("shift", "4"), "?": ("shift", "slash"),
                     " ": ("spc",), "-": ("minus",), "/": ("slash",), ">": ("shift", "dot"),
+                    ".": ("dot",),
                 }
                 for char in line:
                     send(*special.get(char, (char,)), hold=155)
@@ -73,7 +74,9 @@ def run_boot(args, boot, disk):
             send("ctrl", "alt", "t")
             frame()
             frame()
-            if boot == 1:
+            if guest_action is not None:
+                guest_action(command, serial)
+            elif boot == 1:
                 command(f"pkg install {NAME}")
             elif boot == 2:
                 command(f"run {NAME}")

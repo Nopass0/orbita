@@ -160,6 +160,17 @@ pub enum ManualRemoval {
     ReclaimDeferred,
 }
 
+/// Metadata read from the authoritative installed package, not delivery media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledPackageInfo {
+    /// Size of the stored ORBEXEC container.
+    pub image_bytes: usize,
+    /// Optional version recorded in its manifest.
+    pub version: Option<String>,
+    /// Optional human-readable manifest description.
+    pub description: Option<String>,
+}
+
 /// Kernel-side services the shell can invoke.
 ///
 /// Implemented by the kernel terminal host: native application execution
@@ -177,6 +188,11 @@ pub trait ShellHost {
     fn jobs(&self) -> String { String::from("idle") }
     /// Return authoritative package names, or None in volatile mode.
     fn manual_packages(&mut self) -> Option<Vec<String>> { None }
+    /// Read metadata without starting the program or consulting delivery media.
+    /// A missing installed record is different from an unavailable store.
+    fn manual_info(&mut self, _name: PackageName<'_>) -> Result<Option<InstalledPackageInfo>, String> {
+        Err(String::from("persistent package storage unavailable"))
+    }
     /// Validate and save a named delivery image to persistent storage.
     fn install_manual(&mut self, _name: PackageName<'_>, _bytes: &[u8]) -> Result<(), String> {
         Err(String::from("manual package storage unavailable"))
@@ -491,7 +507,7 @@ fn help_text() -> CommandResult {
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
-            "pkg list | install <name> | remove <name> | info <name>",
+            "pkg list | install <name> | remove <name> | info <name> | installed <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
@@ -1117,14 +1133,18 @@ fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, mana
         (_, Some("remove")) | (_, Some("uninstall")) | ("pacman", Some("-R")) => "remove",
         (_, Some("list")) | ("pacman", Some("-Q")) | (_, Some("ls")) => "list",
         (_, Some("info")) | (_, Some("status")) | (_, Some("show")) => "info",
+        ("pkg", Some("installed")) => "installed",
         (_, Some("update")) | (_, Some("upgrade")) => "update",
         _ => {
-            let usage = format!("{manager}: usage {manager} <list|install|remove|info|update> [name]");
+            let usage = format!("{manager}: usage {manager} <list|install|remove|info|installed|update> [name]");
             return CommandResult::err(&usage, Some(String::from("pkg usage")));
         }
     };
     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
 
+    if action == "installed" {
+        return pkg_installed_info(host, &rest);
+    }
     let manual = host.manual_packages();
     match action {
         "list" => {
@@ -1236,6 +1256,37 @@ fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, mana
                 Some(String::from("ok")),
             )
         }
+    }
+}
+
+fn pkg_installed_info(host: &mut dyn ShellHost, args: &[String]) -> CommandResult {
+    let [name] = args else {
+        return CommandResult::err("pkg installed: expected one package name", Some(String::from("pkg failed")));
+    };
+    let stem = package_stem(name);
+    let Some(key) = PackageName::parse(&stem) else {
+        return CommandResult::err("pkg installed: invalid package name", Some(String::from("pkg failed")));
+    };
+    match host.manual_info(key) {
+        Ok(Some(info)) => {
+            // Manifest values are terminal text, never terminal controls.
+            let literal = |value: Option<&str>, max| {
+                value.filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+                    .map(String::from)
+            };
+            let version = literal(info.version.as_deref(), 64).unwrap_or_else(|| String::from("unknown"));
+            let mut lines = Vec::from([
+                format!("{stem}: installed (persistent)"),
+                format!("version={version}"),
+                format!("image_bytes={}", info.image_bytes),
+            ]);
+            if let Some(description) = literal(info.description.as_deref(), 256) {
+                lines.push(format!("description={description}"));
+            }
+            CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
+        }
+        Ok(None) => CommandResult::err(&format!("pkg installed: `{stem}` not installed manually"), Some(String::from("pkg failed"))),
+        Err(error) => CommandResult::err(&format!("pkg installed: `{stem}`: {error}"), Some(String::from("pkg failed"))),
     }
 }
 
@@ -1773,6 +1824,14 @@ mod file_command_tests {
         fn manual_packages(&mut self) -> Option<Vec<String>> {
             Some(self.images.keys().cloned().collect())
         }
+        fn manual_info(&mut self, name: PackageName<'_>) -> Result<Option<InstalledPackageInfo>, String> {
+            if self.fail { return Err(String::from("test storage error")); }
+            Ok(self.images.get(name.as_str()).map(|image| InstalledPackageInfo {
+                image_bytes: image.len(),
+                version: Some(String::from("1.7.0")),
+                description: Some(String::from("Package fixture")),
+            }))
+        }
         fn install_manual(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), String> {
             if self.fail { return Err(String::from("test storage error")); }
             self.images.insert(String::from(name.as_str()), bytes.to_vec());
@@ -1823,6 +1882,27 @@ mod file_command_tests {
         assert_eq!(run_with_host(&mut fs, &mut host, "pkg remove example").0, 0);
         assert_ne!(run_with_host(&mut fs, &mut host, "pkg remove example").0, 0);
         assert_eq!(fs.read_file_path("/apps/example.orbexec").unwrap(), b"volatile");
+    }
+
+    #[test]
+    fn installed_info_uses_the_store_without_delivery_fallback() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/demo.orbpkg", b"delivery only").unwrap();
+        let mut host = ManualTestHost::default();
+        assert_ne!(run_with_host(&mut fs, &mut host, "pkg installed demo").0, 0);
+        host.images.insert(String::from("demo"), b"installed".to_vec());
+        let (status, text) = run_with_host(&mut fs, &mut host, "pkg installed demo.orbpkg");
+        assert_eq!(status, 0);
+        assert!(text.contains("demo: installed (persistent)\nversion=1.7.0\nimage_bytes=9"));
+        assert!(text.contains("description=Package fixture"));
+        assert_ne!(run_with_host(&mut fs, &mut host, "pkg installed demo other").0, 0);
+        host.fail = true;
+        let (status, text) = run_with_host(&mut fs, &mut host, "pkg installed demo");
+        assert_ne!(status, 0);
+        assert!(text.contains("test storage error"));
+        assert_eq!(fs.read_file_path("/pkg/demo.orbpkg").unwrap(), b"delivery only");
+        assert_eq!(host.images["demo"], b"installed");
     }
 
     #[test]

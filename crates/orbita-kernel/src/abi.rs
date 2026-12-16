@@ -371,12 +371,7 @@ pub(crate) static ABI_TABLE: OrbAbi = OrbAbi {
 
 // --- ELF64 loader ----------------------------------------------------------
 
-const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
-const ET_EXEC: u16 = 2;
-const EM_X86_64: u16 = 0x3E;
-const PT_LOAD: u32 = 1;
-
-/// Errors from [`load_elf`].
+/// Errors from the native loader, preserving existing diagnostic names.
 #[derive(Debug)]
 pub(crate) enum LoadError {
     NoReservation,
@@ -384,32 +379,24 @@ pub(crate) enum LoadError {
     NotElf,
     UnsupportedElf,
     NoEntry,
-    /// Entry point outside the app load region.
     EntryOutOfRange,
-    /// A PT_LOAD segment outside the app region / past the SDK heap base
-    /// (the loader must never write outside the reserved region).
     SegmentOutOfRange,
 }
 
-fn u16_at(data: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([data[offset], data[offset + 1]])
+impl From<orbita_abi::native_elf::Error> for LoadError {
+    fn from(value: orbita_abi::native_elf::Error) -> Self {
+        use orbita_abi::native_elf::Error;
+        match value {
+            Error::NotElf => Self::NotElf,
+            Error::UnsupportedElf => Self::UnsupportedElf,
+            Error::NoEntry => Self::NoEntry,
+            Error::EntryOutOfRange => Self::EntryOutOfRange,
+            Error::SegmentOutOfRange => Self::SegmentOutOfRange,
+        }
+    }
 }
 
-fn u32_at(data: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
-}
-
-fn u64_at(data: &[u8], offset: usize) -> u64 {
-    let mut bytes = [0u8; 8];
-    bytes.copy_from_slice(&data[offset..offset + 8]);
-    u64::from_le_bytes(bytes)
-}
-
-/// Loads a statically linked ELF64 executable at its link-time addresses
-/// (identity mapping) and returns the entry point.
-///
-/// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
-/// default) which stays clear of the kernel image and its heap.
+/// Load a statically linked ELF in the reserved native app region.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
     load_elf_image(image, false)
 }
@@ -418,85 +405,27 @@ fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
-    if image.len() < 64 || image[..4] != ELF_MAGIC {
-        return Err(LoadError::NotElf);
-    }
-    if image[4] != 2 || image[5] != 1 {
-        return Err(LoadError::UnsupportedElf); // 64-bit little-endian only
-    }
-    let e_type = u16_at(image, 16);
-    let e_machine = u16_at(image, 18);
-    if e_type != ET_EXEC || e_machine != EM_X86_64 {
-        return Err(LoadError::UnsupportedElf);
-    }
-    let entry = u64_at(image, 24);
-    let phoff = u64_at(image, 32) as usize;
-    let phentsize = u16_at(image, 54) as usize;
-    let phnum = u16_at(image, 56) as usize;
-    if entry == 0 {
-        return Err(LoadError::NoEntry);
-    }
-    if phentsize < 56 || phnum == 0 {
-        return Err(LoadError::UnsupportedElf);
-    }
-    let table = image.get(phoff..).and_then(|tail| tail.get(..phnum * phentsize))
-        .ok_or(LoadError::UnsupportedElf)?;
-    let segments = table.chunks_exact(phentsize).filter(|ph| u32_at(ph, 0) == PT_LOAD);
-    let is_heap = |ph: &[u8]| orbita_abi::is_std_heap(
-        u64_at(ph, 24), u64_at(ph, 32), u64_at(ph, 40), u32_at(ph, 4),
-    );
-    let limit = if segments.clone().any(is_heap) {
-        orbita_abi::STD_HEAP_BASE
-    } else {
-        orbita_abi::APP_IMAGE_LIMIT
-    };
-    if !(APP_LOAD_BASE..limit).contains(&entry) {
-        return Err(LoadError::EntryOutOfRange);
-    }
-
-    // Check the whole layout before touching the previous application image.
-    for ph in segments.clone() {
-        let offset = u64_at(ph, 8);
-        let address = u64_at(ph, 24);
-        let file_size = u64_at(ph, 32);
-        let memory_size = u64_at(ph, 40);
-        if file_size > memory_size
-            || offset.checked_add(file_size).is_none_or(|end| end > image.len() as u64)
-        {
-            return Err(LoadError::UnsupportedElf);
-        }
-        if !is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size) {
-            return Err(LoadError::SegmentOutOfRange);
-        }
-    }
+    // Validate the complete new ELF before resetting a running image.
+    let layout = orbita_abi::native_elf::NativeImage::parse(image)?;
     if replace {
         crate::scheduler::reset_image().map_err(|error| match error {
             AbiStatus::Unsupported => LoadError::UnsupportedExec,
             _ => LoadError::NoReservation,
         })?;
     }
-    for ph in segments {
-        let p_offset = u64_at(ph, 8) as usize;
-        let p_paddr = u64_at(ph, 24);
-        let p_filesz = u64_at(ph, 32);
-        let p_memsz = u64_at(ph, 40);
-        // SAFETY: APP is mapped in the active CR3. Destination addresses are
-        // validated against the reserved region above.
+    for segment in layout.segments() {
+        // SAFETY: the loader owns an identity-mapped application reservation;
+        // the shared preflight validated every source and destination first.
         unsafe {
             ptr::copy_nonoverlapping(
-                image.as_ptr().add(p_offset),
-                p_paddr as *mut u8,
-                p_filesz as usize,
+                segment.bytes.as_ptr(), segment.address as *mut u8, segment.bytes.len(),
             );
-            // Zero the .bss tail beyond the file image.
             ptr::write_bytes(
-                (p_paddr + p_filesz) as *mut u8,
-                0,
-                (p_memsz - p_filesz) as usize,
+                (segment.address + segment.bytes.len() as u64) as *mut u8, 0, segment.zero_bytes,
             );
         }
     }
-    Ok(entry)
+    Ok(layout.entry())
 }
 
 /// Protects the single shared load region and ABI state from overlapping runs.
