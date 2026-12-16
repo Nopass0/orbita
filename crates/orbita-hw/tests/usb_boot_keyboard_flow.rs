@@ -158,3 +158,41 @@ fn retry_after_transport_failure_keeps_other_attachment_independent() {
     let selected = key_read.finish(key_bytes).unwrap().unwrap();
     assert_eq!((selected.configuration_value, selected.interface_number, selected.endpoint_address), (7, 1, 0x83));
 }
+
+#[test]
+fn two_boot_keyboards_remain_independent_after_one_disconnects() {
+    let mut attachments = ControlAttachments::new();
+    let mut left = attachments.attach().unwrap();
+    let mut right = attachments.attach().unwrap();
+    let mut second = KEYBOARD;
+    second[5] = 9;
+    second[29] = 0x84;
+    let mut decoders = [BootKeyboard::default(), BootKeyboard::default()];
+
+    for (sequence, descriptor, expected) in [
+        (&mut left, &KEYBOARD, (7, 0x83)),
+        (&mut right, &second, (9, 0x84)),
+    ] {
+        let setup = SetupPacket::read_configuration_header(0);
+        let header = complete(sequence, setup, &descriptor[..9]);
+        let read = ConfigurationRead::from_header_reply(0, header).unwrap();
+        let selected = read.finish(complete(sequence, read.request(), descriptor)).unwrap().unwrap();
+        assert_eq!((selected.configuration_value, selected.endpoint_address), expected);
+        let value = NonZeroU8::new(selected.configuration_value).unwrap();
+        assert!(complete(sequence, SetupPacket::set_configuration(value), &[]).is_empty());
+        assert!(complete(sequence, SetupPacket::set_boot_protocol(selected.interface_number), &[]).is_empty());
+    }
+
+    let reports = [[0, 0, 4, 0, 0, 0, 0, 0], [0, 0, 5, 0, 0, 0, 0, 0]];
+    let [a, b] = core::array::from_fn(|i| {
+        let report = decoders[i].update(&reports[i]).unwrap();
+        let [Transition::KeyPressed(key)] = report.transitions() else {
+            panic!("expected a single key press");
+        };
+        *key
+    });
+    assert_ne!(a, b);
+    assert_eq!(decoders[0].reset().as_slice(), &[Transition::KeyReleased(a)]);
+    assert!(decoders[1].update(&reports[1]).unwrap().transitions().is_empty());
+    assert_eq!(decoders[1].update(&[0; 8]).unwrap().transitions(), &[Transition::KeyReleased(b)]);
+}
