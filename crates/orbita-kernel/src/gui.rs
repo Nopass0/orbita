@@ -814,6 +814,16 @@ pub(crate) fn run(
         let result = desktop.sys.exec("bg /apps/files.orbpkg");
         println!("Orbita OS: native files smoke {:?}", result.lines);
     }
+    #[cfg(feature = "desktop-settings-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/settings.orbpkg");
+        println!("Orbita OS: native settings smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-images-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/images.orbpkg");
+        println!("Orbita OS: native images smoke {:?}", result.lines);
+    }
 
     loop {
         let enabled = desktop.settings.sounds && desktop.settings.volume > 0.;

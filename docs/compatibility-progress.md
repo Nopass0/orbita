@@ -116,7 +116,14 @@
 `lchown` и `fchownat` (включая `AT_SYMLINK_NOFOLLOW`: владелец меняется у
 самой символьной ссылки, промежуточные ссылки разрешаются, для висячей
 ссылки меняется её inode; ABI 168) с сохранением uid/gid и отражением в
-`st_uid`/`st_gid`, а также `*at` с `AT_FDCWD`. В C++ `<cstdlib>`/`<cmath>`
+`st_uid`/`st_gid`, а также `*at` с `AT_FDCWD`, `fstatat`/`fchmodat` с
+`AT_EMPTY_PATH` по дескриптору и проверка прав в `access`/`faccessat`
+(owner/group/other mode, ACL, real/effective id с `AT_EACCESS`, root и
+`CAP_DAC_OVERRIDE`). Host-проверки `check-c-sdk-unistd.sh`,
+`check-c-sdk-cwd.sh` и `check-c-adapters.py` зелёные; гостевой прогон
+`pack-all --mixed-smoke` в QEMU WHPX подтвердил новые проверки
+`posix_fs_probe` для C и C++ (`autorun3 c-hello exit=23 ring3`,
+`autorun3 cpp-hello exit=27 ring3`). В C++ `<cstdlib>`/`<cmath>`
 дают `std::abs` для `unsigned int`/`unsigned long`/`unsigned long long`
 (возвращает аргумент) и совместно совместимы. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
 `select`, `close`, `read` и `write` работают с ними как с
@@ -189,21 +196,24 @@ inheritable и file-effective бит: чтение owner/root, запись root
 `fstatat(AT_SYMLINK_NOFOLLOW)` добавлены в SDK (ABI 169 `FS_LSTAT`,
 `FileStat.kind` 0/1/2, `S_IFLNK`/`S_ISLNK`, размер ссылки — длина цели;
 `lstat` не следует по конечной ссылке, `stat` следует), `faccessat`
-принимает `AT_EACCESS`/`AT_SYMLINK_NOFOLLOW` и с `NOFOLLOW` проверяет
-`lstat` (висячая ссылка успешна для `F_OK`, без флага — `ENOENT`).
-Остаются ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по
-fd (пустой путь с `AT_EMPTY_PATH` по-прежнему `EBADF`), нет полной
-POSIX ACL permission-проверки в `access`/`faccessat` (проверяется
-существование), остальные `*at`-флаги не реализованы; проверка
-владельца самой ссылки теперь доступна и гостевому `lstat`.
+принимает `AT_EACCESS`/`AT_SYMLINK_NOFOLLOW`; `access` использует real
+uid/gid, `AT_EACCESS` — effective; проверяются owner/group/other биты,
+ACL через `orb_acl_get`, root и `CAP_DAC_OVERRIDE`; с `NOFOLLOW`
+используется `lstat` (висячая ссылка успешна для `F_OK`, без флага —
+`ENOENT`). `fstatat` и `fchmodat` поддерживают `AT_EMPTY_PATH` с пустым
+путём через `fstat`/`fchmod` по дескриптору. Остаются ограничения:
+дополнительные группы не перебираются (один gid); остальные `*at`-флаги
+не реализованы; `fchmodat(AT_SYMLINK_NOFOLLOW)` по-прежнему `ENOTSUP`;
+ACL — это Orbita VFS, не Linux ABI; проверка владельца самой ссылки
+доступна и гостевому `lstat`.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил
 дескрипторы только для чтения: порции, EOF и очистку после выхода.
 Низкоуровневый SDK для целого файла и дескрипторы не равны POSIX
 `open` или Linux ABI. Адаптеры `<unistd.h>` и `<dirent.h>` описаны в
-[истории портов](stages/stage-i-packages.md): `access` проверяет только
-существование, а поток каталога читает снимок списка без `.` и `..`.
+[истории портов](stages/stage-i-packages.md): `access` проверяет mode/ACL
+и real/effective id, а поток каталога читает снимок списка без `.` и `..`.
 Адаптер `sleep` возвращает округлённый вверх остаток, если счётчик
 остановился, и полный запрос при регрессии; прерывание сигналами не реализовано.
 Частичный C `stdio` описан отдельно в пункте 5.
@@ -307,6 +317,10 @@ Rust `Seek` и читающий C `fseek` проверяются отдельн�
 
 ## Стандартная библиотека C++ (0 из 8)
 
+> Цель — портировать upstream **libc++ (LLVM libc++)** поверх Orbita C SDK /
+> POSIX-слоя, а не развивать собственный freestanding STL. Существующие
+> заголовки `sdk/cxx/include` — временный слой и в шкалу не входят.
+
 1. Выбранная целевая реализация STL собирается и линкуется.
 2. Инициализация, завершение и аллокации C++.
 3. Контейнеры, строки, итераторы и алгоритмы в госте.
@@ -317,21 +331,24 @@ Rust `Seek` и читающий C `fseek` проверяются отдельн�
 8. Системная проверка стандартной библиотеки и независимой программы.
 
 Freestanding C++17, шаблоны и вызовы C SDK не засчитываются как
-поддержка стандартной библиотеки C++.
+поддержка стандартной библиотеки C++. **Целевая реализация STL изменена:
+нужно портировать настоящую libc++ (LLVM libc++), а не развивать
+собственный freestanding-набор.** Уже существующий срез в
+`sdk/cxx/include` остаётся временным и в шкалу не входит.
 
-Появился первый срез собственного freestanding STL в `sdk/cxx/include`
+Первый временный freestanding-срез STL в `sdk/cxx/include`
 (`<new>`, `<type_traits>`, `<utility>`, `<initializer_list>`, `<vector>`,
 `<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
 `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`,
 `<chrono>`, `<iostream>`, `<sstream>`, `<fstream>`, `<iomanip>`,
-`<locale>`, `<algorithm>`). Локали — встроенные `C`/`en_US`/`de_DE`
-с группировкой тысяч и десятичным разделителем. Хостовый probe и живой
-QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
-ring3`, маркеры `cpp-sdk stl`, `cpp-sdk locale` и
-`cpp-sdk algorithm`. Это всё ещё не выбранная libstdc++/libc++; нет
-исключений, RTTI, потоков и полного набора средств (`money`/`time`
-facets, полный `<algorithm>`), поэтому шкала остаётся **0/8**.
-Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
+`<locale>`, `<algorithm>`, `<complex>`, `<random>`, `<set>`, `<deque>`,
+`<list>`, `<queue>`, `<stack>`, `<bitset>`, `<numeric>`, `<iterator>`,
+`<limits>`, `<exception>`, `<stdexcept>`) компилируется и проходит
+хостовый probe и живой QEMU-прогон `cpp-hello` в ring 3
+(`autorun3 cpp-hello exit=27 ring3`), но это не выбранная libstdc++/libc++.
+Дальнейшие срезы C++ STL должны брать upstream libc++ и адаптировать его
+к Orbita C SDK/POSIX-слою; шкала остаётся **0/8**, пока не выполнены
+критерии ниже. Подробности и ограничения: [C++17 STL-подмножество](cxx-stl.md).
 
 ## Языки, модули и программы
 

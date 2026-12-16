@@ -58,6 +58,8 @@ sequenceDiagram
 | `VIEW_SHOW` (155) | `a1/a2` — указатель/длина пакета `OV01` (≤ 512 КиБ) | 0 или `u64::MAX`; при ошибке прежний вид сохраняется |
 | `VIEW_EVENT` (156) | — | индекс действия начиная с 1, 0 — нет события (повтор/парковка), `u64::MAX` — окно закрыто |
 | `VIEW_TEXT` (157) | `a1/a2` — id (≤ 48), `a3/a4` — текст (≤ 256) | 0 или `u64::MAX` |
+| `VIEW_WAIT` (170) | `a1` — таймаут мс (0 — бессрочно, ≤ 60000), `a2..a4` = 0 | как `VIEW_EVENT`: действие 1..N, 0 — таймаут/нет события, `u64::MAX` — закрыто/ошибка |
+| `VIEW_PREFERENCE` (171) | `a1/a2` — разрешённая настройка (≤ 48 байт), только после действия кнопки | 0 или `u64::MAX`; применяет фиксированный список настроек оформления |
 
 Пакет: сигнатура `OV01`, затем поля `u32le length + bytes`:
 
@@ -121,14 +123,24 @@ CSS — только селекторы `#id` для узлов и свойст�
 - `orbita_sdk::view::View::show(title, layout, css, actions, images)` —
   кодирует пакет и возвращает `Option<View>`; `next_action()` ждёт
   `VIEW_EVENT` и переводит индекс в имя действия (`None` при закрытии);
+  `wait(timeout_ms)` ждёт `VIEW_WAIT` и возвращает
+  `WaitEvent::{Action, Idle, Closed}` для периодического обновления;
   `text(id, value)` обновляет подпись на месте, не переразбирая макет и
   PNG-ресурсы.
+- Кнопка привязывает действие через `data-action="..."`,
+  `onclick="name()"` или совпадающий `id`; имя обязано быть в списке
+  зарегистрированных действий, произвольные выражения отклоняются.
+- `orbita_sdk::view::Component` хранит состояние и слушатели `on_click`,
+  перерисовывает только изменившиеся подписи и передаёт нажатия в
+  обработчики. `preference(setting)` отправляет `VIEW_PREFERENCE` после
+  пользовательского клика; ядро принимает только разрешённый список
+  настроек оформления.
 - Шаблон `sdk/ui-template` (`orbit-note`): обычный Cargo-проект с
   `orbita-sdk`, `ui/layout.html`, `ui/style.css` и `assets/alpine.png`
   (встраиваются `include_str!`/`include_bytes!`), манифест `auto = false`.
 - `orbita-build new-ui <name>` копирует шаблон в `apps/<name>` (заменяя имя
   пакета `orbit-note`); `orbita-build pack-all --ui-smoke` собирает образ
-  `orbita-ui-smoke-pkg.img` с `orbit-note`.
+  `orbita-ui-smoke-pkg.img` с пакетами приложений и `orbit-note`.
 
 ## Пример: нативный калькулятор (`apps/calculator`)
 
@@ -152,6 +164,13 @@ CSS — только селекторы `#id` для узлов и свойст�
 - Встроенное окно `AppKind::Calculator` в оболочке переписано под тот же
   адаптивный UI: описание, статус/история, клавиатура 4×6, анимации
   результата/статуса/кнопок; поведение клавиатуры и буфера сохранено.
+
+Другие пакеты того же типа: `apps/about` (сведения о системе и отчёт),
+`apps/monitor` (метрики с таймером `View::wait` и паузой), `apps/files`
+(навигация и предпросмотр файлов), `apps/settings` (переключение темы,
+панели, курсора, анимаций, звука и обоев через `VIEW_PREFERENCE`) и
+`apps/images` (декодирование изображений в адресном пространстве
+приложения и показ ограниченного RGB-кадра).
 
 ## Хост-проверка и гость
 
@@ -189,6 +208,17 @@ CSS — только селекторы `#id` для узлов и свойст�
   `desktop: label updated <id> <label>` в обеих smoke-фичах
   (`desktop-job-smoke` и `desktop-calculator-smoke`). Кадр —
   `docs/media/qemu-native-calculator.jpg`.
+- ✅ Гость (остальные нативные приложения): фичи `desktop-about-smoke`,
+  `desktop-monitor-smoke`, `desktop-files-smoke`, `desktop-settings-smoke`,
+  `desktop-images-smoke` и сценарии `scripts/qemu-native-app.py --app ...`
+  проверены в QEMU. `about` обновляет сведения и сохраняет отчёт,
+  `monitor` сам обновляется по `VIEW_WAIT` и переключает паузу/отчёт,
+  `files` переходит в `/home`, показывает предпросмотр и возвращается вверх,
+  `settings` применяет `theme light`/`theme dark`/`wallpaper` через
+  `VIEW_PREFERENCE`, `images` открывает окно ошибки для отсутствующего
+  файла и завершается кнопкой «Закрыть». Все шесть хостовых наборов и
+  шесть QEMU-сценариев добавлены в CI job `native-ui-smoke`; общий запуск —
+  `scripts/qemu-native-ui-smoke.sh`.
 - Смешанный C/C++/Rust-образ (`pack-all --mixed-smoke`, `scripts/qemu-fd-smoke.sh`
   и ручной прогон): `exec-probe: FD_CLOEXEC shared offset pipe locks ok`,
   `fork-probe` с COW, группами/сессиями, `SIGCHLD`/`SIGPIPE`,

@@ -1,0 +1,201 @@
+#ifndef ORBITA_CXX_QUEUE
+#define ORBITA_CXX_QUEUE
+
+#include <deque>
+#include <functional>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+namespace queue_detail {
+
+/* Detect whether Container exposes a matching emplace_back.  Containers
+ * without it fall back to push_back(Type(args...)). */
+template <class Container, class... Arguments>
+struct has_emplace_back {
+    template <class Candidate>
+    static auto test(int) -> decltype(
+        static_cast<void>(declval<Candidate &>().emplace_back(declval<Arguments>()...)),
+        true_type());
+    template <class Candidate>
+    static false_type test(...);
+    static constexpr bool value = decltype(test<Container>(0))::value;
+};
+
+} // namespace queue_detail
+
+template <class Type, class Container = deque<Type>>
+class queue {
+public:
+    typedef Container container_type;
+    typedef Type value_type;
+    typedef typename Container::size_type size_type;
+    typedef Type &reference;
+    typedef const Type &const_reference;
+
+    queue() : container_() {}
+    queue(const queue &other) : container_(other.container_) {}
+    queue(queue &&other) noexcept : container_(move(other.container_)) {}
+
+    bool empty() const { return container_.empty(); }
+    size_type size() const { return container_.size(); }
+
+    reference front() { return container_.front(); }
+    const_reference front() const { return container_.front(); }
+    reference back() { return container_.back(); }
+    const_reference back() const { return container_.back(); }
+
+    void push(const Type &value) { container_.push_back(value); }
+    void push(Type &&value) { container_.push_back(move(value)); }
+
+    template <class... Arguments>
+    reference emplace(Arguments &&...arguments) {
+        return emplace_back(forward<Arguments>(arguments)...);
+    }
+
+    void pop() { container_.pop_front(); }
+
+    void swap(queue &other) noexcept {
+        using std::swap;
+        swap(container_, other.container_);
+    }
+
+    bool operator==(const queue &other) const { return container_ == other.container_; }
+    bool operator!=(const queue &other) const { return !(*this == other); }
+
+protected:
+    Container container_;
+
+private:
+    template <class... Arguments>
+    reference emplace_back(Arguments &&...arguments) {
+        return emplace_dispatch(
+            integral_constant<queue_detail::has_emplace_back<Container, Arguments...>::value>(),
+            forward<Arguments>(arguments)...);
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(true_type, Arguments &&...arguments) {
+        container_.emplace_back(forward<Arguments>(arguments)...);
+        return container_.back();
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(false_type, Arguments &&...arguments) {
+        container_.push_back(Type(forward<Arguments>(arguments)...));
+        return container_.back();
+    }
+};
+
+template <class Type, class Container>
+void swap(queue<Type, Container> &left, queue<Type, Container> &right) noexcept {
+    left.swap(right);
+}
+
+/* Priority queue kept as a container sorted ascending under Compare.
+ * push/emplace inserts at the back and bubbles the new element left while
+ * Compare(element, previous) holds; top() is back() (largest for less,
+ * smallest for greater) and pop() removes back().  No <algorithm> needed. */
+template <class Type, class Container = vector<Type>, class Compare = less<Type>>
+class priority_queue {
+public:
+    typedef Container container_type;
+    typedef Compare value_compare;
+    typedef Type value_type;
+    typedef typename Container::size_type size_type;
+    typedef Type &reference;
+    typedef const Type &const_reference;
+
+    priority_queue() : compare_(), container_() {}
+    explicit priority_queue(const Compare &compare) : compare_(compare), container_() {}
+    priority_queue(const Compare &compare, const Container &container)
+        : compare_(compare), container_(container) {
+        arrange();
+    }
+    priority_queue(const Compare &compare, Container &&container)
+        : compare_(compare), container_(move(container)) {
+        arrange();
+    }
+
+    bool empty() const { return container_.empty(); }
+    size_type size() const { return container_.size(); }
+    const_reference top() const { return container_.back(); }
+
+    void push(const Type &value) {
+        container_.push_back(value);
+        bubble_up(container_.size() - 1);
+    }
+    void push(Type &&value) {
+        container_.push_back(move(value));
+        bubble_up(container_.size() - 1);
+    }
+
+    template <class... Arguments>
+    void emplace(Arguments &&...arguments) {
+        emplace_back(forward<Arguments>(arguments)...);
+        bubble_up(container_.size() - 1);
+    }
+
+    void pop() { container_.pop_back(); }
+
+    void swap(priority_queue &other) noexcept {
+        using std::swap;
+        swap(compare_, other.compare_);
+        swap(container_, other.container_);
+    }
+
+    bool operator==(const priority_queue &other) const {
+        return container_ == other.container_;
+    }
+    bool operator!=(const priority_queue &other) const { return !(*this == other); }
+
+protected:
+    Compare compare_;
+    Container container_;
+
+private:
+    void arrange() {
+        const size_type count = container_.size();
+        for (size_type i = 1; i < count; ++i) {
+            size_type index = i;
+            while (index > 0 && compare_(container_[index], container_[index - 1])) {
+                using std::swap;
+                swap(container_[index], container_[index - 1]);
+                --index;
+            }
+        }
+    }
+    void bubble_up(size_type index) {
+        while (index > 0 && compare_(container_[index], container_[index - 1])) {
+            using std::swap;
+            swap(container_[index], container_[index - 1]);
+            --index;
+        }
+    }
+    template <class... Arguments>
+    reference emplace_back(Arguments &&...arguments) {
+        return emplace_dispatch(
+            integral_constant<queue_detail::has_emplace_back<Container, Arguments...>::value>(),
+            forward<Arguments>(arguments)...);
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(true_type, Arguments &&...arguments) {
+        container_.emplace_back(forward<Arguments>(arguments)...);
+        return container_.back();
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(false_type, Arguments &&...arguments) {
+        container_.push_back(Type(forward<Arguments>(arguments)...));
+        return container_.back();
+    }
+};
+
+template <class Type, class Container, class Compare>
+void swap(priority_queue<Type, Container, Compare> &left,
+          priority_queue<Type, Container, Compare> &right) noexcept {
+    left.swap(right);
+}
+
+} // namespace std
+
+#endif
