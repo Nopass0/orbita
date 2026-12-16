@@ -131,6 +131,24 @@ Live USB режим не объявляется. Проверка прав ид�
 | Сеть | IPv4/IPv6 TCP-клиент и слушатель, IPv4/IPv6 UDP, DNS, TTL, nonblocking, peek, try_clone, таймауты чтения. `AF_INET6` использует 18-байтовые kernel endpoints, `::1` проходит через loopback. Серверы DNS читаются из `/etc/resolv.conf` (`nameserver` IPv4/IPv6, `::1`, `[addr]:port`), затем берутся выученные DHCPv6/RDNSS IPv6 DNS и IPv4-шлюз. DNS шлёт EDNS0 DO+COOKIE, понимает OPT/SOA-отрицательный TTL и IPv6 nameserver; DNSSEC проверяется только структурно, без криптографии. |
 Тест `std-exclusive` отдельно проверяет `File::set_len` после переименования: старый дескриптор сохраняет привязку к файлу и позицию, расширение заполняется нулями, файл по повторно занятому старому пути не меняется. Чтение без права записи не даёт изменить размер. После уменьшения до нуля сохранённая позиция может оказаться за EOF: запись оттуда возвращает `InvalidInput` без изменений; сначала нужно явно расширить файл через `set_len`.
 
+Отдельный гостевой тест не входит в `pack-all --std-smoke`. Для него
+соберите образ доставки с одним доверенным пакетом `std-exclusive` и
+верификатор диска; обычные образы и пакеты не меняются:
+
+```sh
+cargo +nightly-2026-12-03 run --locked --release -p orbita-build -- pack-all --std-exclusive-smoke
+cargo +nightly-2026-12-03 build --locked --release -p orbita-build --example gui_workflow_disk
+bash scripts/qemu-std-exclusive-smoke.sh \
+  /path/to/BOOTX64.EFI target/orbita-std-exclusive-smoke-pkg.img \
+  /path/to/OVMF_CODE.fd /path/to/OVMF_VARS.fd \
+  target/release/examples/gui_workflow_disk target/std-exclusive-proof
+```
+
+Этот Linux-сценарий запускает QEMU с TCG без сети и без доступа к
+физическому диску. Каталог отчёта должен быть новым. После успешного
+ring-3 выхода и записи VFS верификатор читает уже остановленный
+диск: сравнивает байты шести тестовых файлов и двух соседних файлов,
+а также проверяет, что непредусмотренные пути не появились.
 
 Математические методы Rust `std` (`f64::sin`, `exp`, `powf`, `acosh` и
 другие) линкуются с C-функциями SDK, а те на x87-инструкциях. Гостевая
