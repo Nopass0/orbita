@@ -44,10 +44,51 @@ fn main() {
             let one = b"pkg installed hello > /home/pkg-before\necho $? > /home/pkg-before-code\npkg install hello\npkg installed hello > /home/pkg-first\necho $? > /home/pkg-first-code\npkg install sysinfo\necho $? > /home/pkg-second-install-code\npkg installed sysinfo > /home/pkg-second-first\necho $? > /home/pkg-second-first-code\n";
             let two = b"pkg installed hello > /home/pkg-cold\necho $? > /home/pkg-cold-code\nrun hello\npkg remove hello\npkg installed hello > /home/pkg-after\necho $? > /home/pkg-after-code\npkg installed sysinfo > /home/pkg-second-cold\necho $? > /home/pkg-second-cold-code\n";
             let three = b"pkg installed hello > /home/pkg-reboot-after\necho $? > /home/pkg-reboot-after-code\npkg installed sysinfo > /home/pkg-second-reboot\necho $? > /home/pkg-second-reboot-code\nrun sysinfo\necho $? > /home/pkg-second-run-code\n";
-            for (name, data) in [("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/pkg-reboot.sh", &three[..]), ("/home/keep.txt", &b"unrelated\r\n"[..]), ("/home/sysinfo settings.txt", &b"units=bytes\r\n"[..])] {
+            let retry = b"pkg install hello > /home/pkg-retry\necho $? > /home/pkg-retry-code\npkg installed hello > /home/pkg-retry-info\necho $? > /home/pkg-retry-info-code\nrun hello\necho $? > /home/pkg-retry-run-code\n";
+            for (name, data) in [("/home/pkg-retry.sh", &retry[..]), ("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/pkg-reboot.sh", &three[..]), ("/home/keep.txt", &b"unrelated\r\n"[..]), ("/home/sysinfo settings.txt", &b"units=bytes\r\n"[..])] {
                 assert!(fs.write_file(&mut image, name, data));
             }
             image.0.sync_all().unwrap();
+        }
+        "verify-installed-info-retry" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let first = fs.read_file(&mut image, "/home/pkg-first").unwrap();
+            for (path, expected) in [
+                ("/home/pkg-retry", &b"pkg install: `hello` not in /pkg (NotFound)"[..]),
+                ("/home/pkg-retry-code", &b"1"[..]),
+                ("/home/pkg-retry-info", first.as_slice()),
+                ("/home/pkg-retry-info-code", &b"0"[..]),
+                ("/home/pkg-retry-run-code", &b"0"[..]),
+                ("/home/keep.txt", &b"unrelated\r\n"[..]),
+                ("/home/sysinfo settings.txt", &b"units=bytes\r\n"[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(expected), "{path}");
+            }
+            for (name, prefix) in [("hello", "HELLO"), ("sysinfo", "SYSINFO")] {
+                let expected = env::var(format!("ORB_RETRY_{prefix}_SNAPSHOT"))
+                    .expect("snapshot path from first stopped disk");
+                let before = std::fs::read(expected).unwrap();
+                let live = ManualPackageStore::new(&mut fs, &mut image)
+                    .load(PackageName::parse(name).unwrap()).unwrap().unwrap();
+                assert!(before.starts_with(b"ORBEXEC\0"));
+                assert_eq!(live, before, "retained package {name} bytes");
+            }
+        }
+        "copy-installed-info-snapshot" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, prefix) in [("hello", "HELLO"), ("sysinfo", "SYSINFO")] {
+                let target = env::var(format!("ORB_RETRY_{prefix}_SNAPSHOT"))
+                    .expect("snapshot destination");
+                let bytes = ManualPackageStore::new(&mut fs, &mut image)
+                    .load(PackageName::parse(name).unwrap()).unwrap().unwrap();
+                assert!(bytes.starts_with(b"ORBEXEC\0"));
+                let mut snapshot = OpenOptions::new().write(true).create_new(true).open(target).unwrap();
+                snapshot.write_all(&bytes).unwrap();
+            }
         }
         "verify-installed-info-first" | "verify-installed-info-cold" | "verify-installed-info-reboot" => {
             use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
