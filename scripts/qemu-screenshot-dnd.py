@@ -121,14 +121,18 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             q.call("send-key", keys=[{"type":"qcode","data":"esc"}], **{"hold-time":160})
             until(lambda: log().count("screenshot preview cancelled") ==
                   before.count("screenshot preview cancelled") + 1, "Escape cancelled the region")
+            baseline_region = roi(before_frame, 453, 366, 312, 214, step=1)
+            step()
+            held_region = roi(shot("cancel-button-still-down"), 453, 366, 312, 214, step=1)
+            assert delta(baseline_region, held_region) < .003, "Escape did not clear overlay before release"
             mouse(False)
             step()
             after = log()
             for mark in ("screenshot preview selected", "screenshot pilot copied PNG to memory",
                          "screenshot pilot clipboard notice queued", "screenshot pilot saved"):
                 assert after.count(mark) == before.count(mark), f"cancel emitted {mark}"
-            assert delta(roi(before_frame, 453, 366, 312, 214, step=1),
-                         roi(shot("cancel-restored"), 453, 366, 312, 214, step=1)) < .003, "overlay did not clear"
+            restored_region = roi(shot("cancel-restored"), 453, 366, 312, 214, step=1)
+            assert delta(baseline_region, restored_region) < .003, "release after Escape restored overlay"
 
         def capture(number):
             move(455, 368)
