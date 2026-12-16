@@ -17,9 +17,12 @@ p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--assert-cancel", action="store_true", help="verify Escape cancels a dragged region before copying")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
 p.add_argument("--assert-keyboard-open", action="store_true", help="verify Tab focus and release-only Enter in the center")
+p.add_argument("--assert-keyboard-save", action="store_true", help="verify separate Save focus and release-only write")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
+if a.assert_keyboard_save and not (a.assert_preview and a.assert_keyboard_open and a.save_verifier):
+    p.error("--assert-keyboard-save requires the paired Open and disk Save proofs")
 if a.assert_keyboard_open and not a.assert_preview:
     p.error("--assert-keyboard-open requires --assert-preview")
 if bool(a.save_verifier) != bool(a.save_disk):
@@ -295,7 +298,32 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             click(1868, 389 if paired_actions else 357)
             assert marker not in log(), "old notice saved another capture"
             previous = h["disk_sync_count"](serial)
-            click(1868, action_y)
+            if a.assert_keyboard_save:
+                key("tab", True)
+                step()
+                key("tab", False)
+                step()
+                opened = shot("keyboard-save-open-first")
+                def save_roi(raster):
+                    return roi(raster, 1824, action_y - 19, 88, 38, step=1)
+                key("tab", True)
+                step()
+                key("tab", False)
+                step()
+                focused_save = shot("keyboard-save-focus")
+                assert delta(save_roi(opened), save_roi(focused_save)) > .005, "no visible Save focus"
+                assert marker not in log(), "Tab saved the capture"
+                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
+                       **{"hold-time": 140})
+                step()
+                assert marker not in log(), "modified Enter saved the capture"
+                key("ret", True)
+                step()
+                assert marker not in log(), "Enter keydown saved the capture"
+                key("ret", False)
+                result["save_focused_separately_and_activated_on_release"] = True
+            else:
+                click(1868, action_y)
             until(lambda: log().count(marker) == 1, "explicit screenshot save")
             h["wait_for_disk_sync"](serial, previous)
             result["explicit_save"] = True
