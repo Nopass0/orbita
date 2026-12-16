@@ -43,6 +43,23 @@ fn main() -> io::Result<()> {
     drop(descriptors.pop());
     options.open(AFTER_RELEASE)?.write_all(&payload)?;
     assert_eq!(fs::read(AFTER_RELEASE)?, payload);
+    drop(descriptors);
+
+    const NESTED: &str = "/home/проверка std/новый файл.bin";
+    const SIBLING: &str = "/home/проверка std/сосед.txt";
+    // Autorun runs before the persistent volume is imported; the ordinary
+    // app lays out its own directory in the current guest filesystem.
+    fs::create_dir("/home/проверка std")?;
+    fs::write(SIBLING, b"preserved\r\n")?;
+    assert!(!fs::exists(NESTED)?);
+    let mut created = fs::File::create_new(NESTED)?;
+    assert!(fs::read(NESTED)?.is_empty());
+    created.write_all(&payload)?;
+    drop(created);
+    assert_eq!(fs::File::create_new(NESTED).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(NESTED)?, payload);
+    assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_UTF8_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_SLOT_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_PASS");
     Ok(())
