@@ -39,6 +39,7 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
 mod dock;
+mod notice_keyboard;
 mod window_controls;
 pub mod logo;
 pub mod wallpaper;
@@ -295,6 +296,7 @@ pub struct Desktop {
     pending_screenshot_save: Option<u64>,
     screenshot_notice_open: bool,
     pending_screenshot_open: Option<u64>,
+    notice_keyboard: notice_keyboard::State,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
     marquee: Option<Vec2>,
@@ -381,6 +383,7 @@ impl Desktop {
             pending_screenshot_save: None,
             screenshot_notice_open: false,
             pending_screenshot_open: None,
+            notice_keyboard: notice_keyboard::State::default(),
             icons,
             marquee: None,
             stats: Stats::default(),
@@ -517,7 +520,7 @@ impl Desktop {
         }
     }
 
-    /// Consume the ID from one explicit notification save click, if any.
+    /// Consume the ID from one explicit notification Save action, if any.
     /// The host must still resolve the ID against the current capture before saving.
     pub fn take_screenshot_notice_save(&mut self) -> Option<u64> {
         self.pending_screenshot_save.take()
@@ -637,6 +640,7 @@ impl Desktop {
         }
         self.ui.begin(input);
         self.ui.route_popup_keyboard();
+        notice_keyboard::route(self);
         let screen = self.ui.screen();
 
         if !self.welcomed {
@@ -1244,6 +1248,111 @@ mod focus_tests {
         desktop.pending_screenshot_open = Some(id);
         desktop.ui.clipboard.clear_png();
         assert_eq!(desktop.take_screenshot_notice_open(), None);
+    }
+
+    #[test]
+    fn notification_keyboard_opens_once_on_release_without_saving_or_retargeting() {
+        use crate::input::{KeyEvent, Modifiers};
+        use crate::screenshot::SoftwareFrame;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let capture = |d: &mut Desktop, rgb| {
+            let crop = SoftwareFrame::new(&[rgb], 1, 1, 1).unwrap()
+                .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+            d.ui.clipboard.set_capture_png_with_preview(&crop, (1, 1)).unwrap();
+            d.notify(Notice::new("Capture", "PNG", Status::Success)
+                .with_capture(d.ui.clipboard.capture_key().unwrap()));
+            d.notices[0].id
+        };
+        let route = |d: &mut Desktop, key, down, ctrl| {
+            d.ui.input.keys = alloc::vec![KeyEvent {
+                key, down, mods: Modifiers { ctrl, ..Default::default() },
+            }];
+            notice_keyboard::route(d);
+        };
+        desktop.center_open = true;
+        desktop.enable_screenshot_notice_open(true);
+        desktop.enable_screenshot_notice_save(true);
+        let first = capture(&mut desktop, 1);
+        route(&mut desktop, Key::Enter, true, false);
+        route(&mut desktop, Key::Enter, false, false);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        route(&mut desktop, Key::Tab, true, false);
+        assert_eq!(desktop.notice_keyboard.focused, Some((first, notice_keyboard::Action::Open)));
+        assert!(desktop.ui.input.keys.is_empty());
+        route(&mut desktop, Key::Enter, true, true);
+        route(&mut desktop, Key::Enter, false, true);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        route(&mut desktop, Key::Enter, true, false);
+        route(&mut desktop, Key::Enter, true, false);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        route(&mut desktop, Key::Enter, false, false);
+        assert_eq!(desktop.take_screenshot_notice_open(), Some(first));
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        assert_eq!(desktop.take_screenshot_notice_save(), None);
+        route(&mut desktop, Key::Enter, true, false);
+        let second = capture(&mut desktop, 2);
+        route(&mut desktop, Key::Enter, false, false);
+        assert_eq!(desktop.notice_keyboard.focused, None);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+        route(&mut desktop, Key::Tab, true, false);
+        assert_eq!(desktop.notice_keyboard.focused, Some((second, notice_keyboard::Action::Open)));
+        route(&mut desktop, Key::Escape, true, false);
+        assert_eq!(desktop.notice_keyboard.focused, None);
+        assert_eq!(desktop.take_screenshot_notice_open(), None);
+    }
+
+    #[test]
+    fn notification_keyboard_save_requires_its_own_focus_and_one_complete_enter() {
+        use crate::input::{KeyEvent, Modifiers};
+        use crate::screenshot::SoftwareFrame;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let crop = SoftwareFrame::new(&[0xff352914], 1, 1, 1).unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+        d.ui.clipboard.set_capture_png_with_preview(&crop, (1, 1)).unwrap();
+        d.notify(Notice::new("Capture", "PNG", Status::Success)
+            .with_capture(d.ui.clipboard.capture_key().unwrap()));
+        let id = d.notices[0].id;
+        d.center_open = true;
+        d.enable_screenshot_notice_open(true);
+        d.enable_screenshot_notice_save(true);
+        let key = |d: &mut Desktop, key, down, shift| {
+            d.ui.input.keys = alloc::vec![KeyEvent { key, down,
+                mods: Modifiers { shift, ..Default::default() } }];
+            notice_keyboard::route(d);
+        };
+        let open = Some((id, notice_keyboard::Action::Open));
+        let save = Some((id, notice_keyboard::Action::Save));
+        key(&mut d, Key::Tab, true, false);
+        key(&mut d, Key::Tab, true, false);
+        assert_eq!(d.notice_keyboard.focused, open, "held Tab must not focus Save");
+        key(&mut d, Key::Tab, false, false);
+        key(&mut d, Key::Tab, true, false);
+        key(&mut d, Key::Tab, false, false);
+        assert_eq!(d.notice_keyboard.focused, save);
+        key(&mut d, Key::Enter, true, true);
+        key(&mut d, Key::Enter, true, false); // repeat after Shift is released
+        key(&mut d, Key::Enter, false, false);
+        assert_eq!(d.take_screenshot_notice_save(), None);
+        key(&mut d, Key::Enter, true, false);
+        assert_eq!(d.take_screenshot_notice_save(), None, "holding Enter cannot save");
+        key(&mut d, Key::Enter, false, false);
+        key(&mut d, Key::Enter, false, false);
+        assert_eq!(d.take_screenshot_notice_save(), Some(id));
+        assert_eq!(d.take_screenshot_notice_save(), None);
+        assert_eq!(d.take_screenshot_notice_open(), None);
+        key(&mut d, Key::Enter, true, false);
+        key(&mut d, Key::Tab, true, true);
+        key(&mut d, Key::Tab, false, true);
+        assert_eq!(d.notice_keyboard.focused, open);
+        key(&mut d, Key::Enter, false, false);
+        assert_eq!(d.take_screenshot_notice_save(), None);
+        assert_eq!(d.take_screenshot_notice_open(), None);
+        key(&mut d, Key::Tab, true, false);
+        key(&mut d, Key::Tab, false, false);
+        key(&mut d, Key::Enter, true, false);
+        d.enable_screenshot_notice_save(false);
+        key(&mut d, Key::Enter, false, false);
+        assert_eq!(d.take_screenshot_notice_save(), None);
     }
 
     #[test]

@@ -14,10 +14,17 @@ p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
 p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
+p.add_argument("--assert-cancel", action="store_true", help="verify Escape cancels a dragged region before copying")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
+p.add_argument("--assert-keyboard-open", action="store_true", help="verify Tab focus and release-only Enter in the center")
+p.add_argument("--assert-keyboard-save", action="store_true", help="verify separate Save focus and release-only write")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
+if a.assert_keyboard_save and not (a.assert_preview and a.assert_keyboard_open and a.save_verifier):
+    p.error("--assert-keyboard-save requires the paired Open and disk Save proofs")
+if a.assert_keyboard_open and not a.assert_preview:
+    p.error("--assert-keyboard-open requires --assert-preview")
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
 if a.save_verifier and a.assert_live_readonly:
@@ -98,12 +105,45 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         def toast(frame):
             return roi(frame, 1580, 55, 310, 60)
 
+        def arm():
+            before = log().count("screenshot preview armed")
+            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
+                   **{"hold-time":140})
+            until(lambda: log().count("screenshot preview armed") == before + 1, "selection armed")
+
+        if a.assert_cancel:
+            move(455, 368)
+            step()
+            before = log()
+            before_frame = shot("cancel-baseline")
+            arm()
+            mouse(True)
+            step()
+            move(762, 575)
+            step()
+            selecting = shot("cancel-dragging")
+            assert delta(roi(before_frame, 453, 366, 312, 214, step=1),
+                         roi(selecting, 453, 366, 312, 214, step=1)) > .003, "no drag overlay"
+            q.call("send-key", keys=[{"type":"qcode","data":"esc"}], **{"hold-time":160})
+            until(lambda: log().count("screenshot preview cancelled") ==
+                  before.count("screenshot preview cancelled") + 1, "Escape cancelled the region")
+            baseline_region = roi(before_frame, 453, 366, 312, 214, step=1)
+            step()
+            held_region = roi(shot("cancel-button-still-down"), 453, 366, 312, 214, step=1)
+            assert delta(baseline_region, held_region) < .003, "Escape did not clear overlay before release"
+            mouse(False)
+            step()
+            after = log()
+            for mark in ("screenshot preview selected", "screenshot pilot copied PNG to memory",
+                         "screenshot pilot clipboard notice queued", "screenshot pilot saved"):
+                assert after.count(mark) == before.count(mark), f"cancel emitted {mark}"
+            restored_region = roi(shot("cancel-restored"), 453, 366, 312, 214, step=1)
+            assert delta(baseline_region, restored_region) < .003, "release after Escape restored overlay"
+
         def capture(number):
             move(455, 368)
             step()
-            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
-                   **{"hold-time":140})
-            until(lambda: log().count("screenshot preview armed")==number, "selection armed")
+            arm()
             if (a.save_verifier or a.assert_preview) and number == 2:
                 shot("frozen-second")
             mouse(True)
@@ -148,6 +188,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "quiet_toast_region_change":quiet_delta,
             "regular_toast_region_change":ordinary_delta,
             "copied":2,
+            "escape_cancelled_without_copy": a.assert_cancel,
             "require_manual_history_check":True,
         }
         paired_actions = bool(a.assert_preview and a.save_verifier)
@@ -157,7 +198,27 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             # With both pilots, Open is the left action and Save the right.
             open_x = 1760 if a.save_verifier else 1868
             before_open = shot("before-open")
-            click(open_x, action_y)
+            if a.assert_keyboard_open:
+                q.call("send-key", keys=[{"type": "qcode", "data": "ret"}], **{"hold-time": 140})
+                step()
+                assert log().count("screenshot viewer opened") == 0, "Enter before Tab opened a viewer"
+                q.call("send-key", keys=[{"type": "qcode", "data": "tab"}], **{"hold-time": 140})
+                step()
+                focused = shot("keyboard-open-focus")
+                def action_roi(raster):
+                    return roi(raster, open_x - 50, action_y - 22, 100, 44, step=1)
+                assert delta(action_roi(before_open), action_roi(focused)) > .005, "no visible Open focus"
+                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
+                       **{"hold-time": 140})
+                step()
+                assert log().count("screenshot viewer opened") == 0, "modified Enter opened a viewer"
+                key("ret", True)
+                step()
+                assert log().count("screenshot viewer opened") == 0, "Enter keydown opened a viewer"
+                key("ret", False)
+                result["open_focused_by_tab_and_activated_on_release"] = True
+            else:
+                click(open_x, action_y)
             until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
             viewed = shot("viewer-open")
             size = re.findall(r"screenshot viewer opened (\d+)x(\d+)", log())[-1]
@@ -237,7 +298,32 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             click(1868, 389 if paired_actions else 357)
             assert marker not in log(), "old notice saved another capture"
             previous = h["disk_sync_count"](serial)
-            click(1868, action_y)
+            if a.assert_keyboard_save:
+                key("tab", True)
+                step()
+                key("tab", False)
+                step()
+                opened = shot("keyboard-save-open-first")
+                def save_roi(raster):
+                    return roi(raster, 1824, action_y - 19, 88, 38, step=1)
+                key("tab", True)
+                step()
+                key("tab", False)
+                step()
+                focused_save = shot("keyboard-save-focus")
+                assert delta(save_roi(opened), save_roi(focused_save)) > .005, "no visible Save focus"
+                assert marker not in log(), "Tab saved the capture"
+                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
+                       **{"hold-time": 140})
+                step()
+                assert marker not in log(), "modified Enter saved the capture"
+                key("ret", True)
+                step()
+                assert marker not in log(), "Enter keydown saved the capture"
+                key("ret", False)
+                result["save_focused_separately_and_activated_on_release"] = True
+            else:
+                click(1868, action_y)
             until(lambda: log().count(marker) == 1, "explicit screenshot save")
             h["wait_for_disk_sync"](serial, previous)
             result["explicit_save"] = True
