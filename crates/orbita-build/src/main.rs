@@ -7,7 +7,7 @@
 //!                                    container wrapping the ELF) into
 //!                                    `target/orbita-pkg/`
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
-//! - `orbita-build check-port <manifest.orbport>` — verify without a compiler
+//! - `orbita-build check-port <manifest.orbport> [--json]` — verify without a compiler
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
@@ -61,7 +61,12 @@ fn main() {
             let mut bundles = Vec::new();
             pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
         }
-        Some("check-port") if args.len() == 2 => check_port(Path::new(&args[1])),
+        Some("check-port") if args.len() == 2 && args[1] != "--json" => {
+            check_port(Path::new(&args[1]), false);
+        }
+        Some("check-port") if args.len() == 3 && args[1] != "--json" && args[2] == "--json" => {
+            check_port(Path::new(&args[1]), true);
+        }
         Some("pack-port") if args.len() == 2 => {
             let mut bundles = Vec::new();
             pack_port_into(Path::new(&args[1]), false, &mut bundles);
@@ -75,7 +80,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | check-port <manifest.orbport> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | check-port <manifest.orbport> [--json] | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
             std::process::exit(2);
         }
     }
@@ -292,17 +297,30 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
 
 /// Reports validated source declarations, without starting the compiler,
 /// probing guest compatibility, or writing a package.
-fn check_port(path: &Path) {
+fn check_port(path: &Path, json: bool) {
     let manifest = port_manifest::read(path).unwrap_or_else(|err| {
         eprintln!("check-port: {}: {err}", path.display());
         std::process::exit(2);
     });
-    let standard = match (manifest.language, manifest.modern_standard) {
-        (port_manifest::Language::C, false) => "c11",
-        (port_manifest::Language::C, true) => "c23",
-        (port_manifest::Language::Cpp, false) => "c++17",
-        (port_manifest::Language::Cpp, true) => "c++23",
+    let (language, standard) = match (manifest.language, manifest.modern_standard) {
+        (port_manifest::Language::C, false) => ("c", "c11"),
+        (port_manifest::Language::C, true) => ("c", "c23"),
+        (port_manifest::Language::Cpp, false) => ("c++", "c++17"),
+        (port_manifest::Language::Cpp, true) => ("c++", "c++23"),
     };
+    if json {
+        // The manifest parser bounds these identifiers to JSON-safe ASCII.
+        // Do not add unescaped free text or filesystem paths here.
+        println!(
+            concat!(
+                r#"{{"schema":1,"validation_only":true,"name":"{}","target":"x86_64-orbita","#,
+                r#""language":"{}","standard":"{}","sources":{},"version":"{}","license":"{}"}}"#,
+            ),
+            manifest.name, language, standard, manifest.sources.len(), manifest.version,
+            manifest.license,
+        );
+        return;
+    }
     println!(
         "manifest ok: name={} target=x86_64-orbita standard={} sources={} version={} license={}",
         manifest.name, standard, manifest.sources.len(), manifest.version, manifest.license,

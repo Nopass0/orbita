@@ -17,3 +17,15 @@ cargo run --release --locked -p orbita-build -- check-port tests/ports/c/hello.o
 
 Когда проверка прошла и нужный компилятор установлен, используйте
 `pack-port` с тем же манифестом. См. [формат и границы SDK](ports-c.md).
+
+Для скриптов добавьте `--json` после пути:
+
+```sh
+cargo run --release --locked -p orbita-build -- check-port tests/ports/c/hello.orbport --json
+```
+
+При успехе stdout содержит один JSON-объект: `schema: 1`,
+`validation_only: true`, `name`, `target`, `language`, `standard`,
+`sources` (число файлов), `version` и `license`. Пути к файлам не входят
+в результат. При ошибке stdout пуст, диагностическое сообщение пишется в
+stderr, код выхода 2. Обычный текстовый вывод без флага не меняется.

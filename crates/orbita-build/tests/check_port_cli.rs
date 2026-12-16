@@ -19,6 +19,10 @@ impl Fixture {
     }
 
     fn run(&self, filename: &Path) -> Output {
+        self.with_flags(filename, &[])
+    }
+
+    fn with_flags(&self, filename: &Path, flags: &[&str]) -> Output {
         let missing_compiler = self.0.join("unused compiler");
         Command::new(env!("CARGO_BIN_EXE_orbita-build"))
             .current_dir(&self.0)
@@ -26,6 +30,7 @@ impl Fixture {
             .env("CXX", &missing_compiler)
             .arg("check-port")
             .arg(filename)
+            .args(flags)
             .output()
             .unwrap()
     }
@@ -119,4 +124,44 @@ fn resolves_sources_beside_manifest_and_preserves_existing_bytes() {
     assert!(String::from_utf8(out.stderr).unwrap().contains("line 4"));
     assert_eq!(fs::read(fixture.0.join(in_cwd)).unwrap(), b"wrong directory\r\n");
     assert_eq!(fs::read(&existing).unwrap(), b"existing output\r\n");
+}
+
+#[test]
+fn json_reports_metadata_without_paths_or_build_outputs() {
+    let fixture = Fixture::new();
+    let manifest = Path::new("порт.orbport");
+    let source = fixture.0.join("код с пробелом.cpp");
+    let input = concat!(
+        "format=1\r\nname=fixture\r\nlanguage=c++\r\n",
+        "source=код с пробелом.cpp\r\nversion=2.3.4\r\n",
+        "target=x86_64-orbita\r\nlicense=GPL-2.0+\r\npermissions=none\r\nstandard=c++23\r\n"
+    ).as_bytes();
+    fs::write(fixture.0.join(manifest), input).unwrap();
+    fs::write(&source, b"#error not compiled\r\n").unwrap();
+    let valid = fixture.with_flags(manifest, &["--json"]);
+    assert!(valid.status.success(), "{valid:?}");
+    assert!(valid.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(valid.stdout).unwrap().lines().collect::<Vec<_>>(),
+        [concat!(
+            r#"{"schema":1,"validation_only":true,"name":"fixture","target":"x86_64-orbita","#,
+            r#""language":"c++","standard":"c++23","sources":1,"version":"2.3.4","license":"GPL-2.0+"}"#,
+        )],
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"#error not compiled\r\n");
+    assert_eq!(fs::read(fixture.0.join(manifest)).unwrap(), input);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
+
+    for flags in [&["--unknown"][..], &["--json", "--json"][..]] {
+        let invalid = fixture.with_flags(manifest, flags);
+        assert_eq!(invalid.status.code(), Some(2));
+        assert!(invalid.stdout.is_empty());
+        assert!(String::from_utf8(invalid.stderr).unwrap().contains("usage:"));
+    }
+    fs::remove_file(&source).unwrap();
+    let invalid = fixture.with_flags(manifest, &["--json"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8(invalid.stderr).unwrap().contains("line 4"));
+    assert!(!fixture.0.join("target").exists());
 }
