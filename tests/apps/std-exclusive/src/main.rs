@@ -117,6 +117,24 @@ fn main() -> io::Result<()> {
     assert_eq!(fs::read(OLD)?, replacement);
     println!("ORB_UPSTREAM_STD_CREATE_NEW_LIVE_RENAME_WRITE_PASS");
 
+    // Resizing that same live descriptor must not retarget the recreated path,
+    // change this cursor, or expose discarded bytes after zero extension.
+    assert_eq!(live.seek(SeekFrom::Start(4))?, 4);
+    live.set_len(3)?;
+    assert_eq!(live.stream_position()?, 4);
+    assert_eq!(live.metadata()?.len(), 3);
+    assert_eq!(fs::read(MOVED)?, edited[..3]);
+    assert_eq!(fs::read(OLD)?, replacement);
+    live.set_len(7)?;
+    assert_eq!(live.stream_position()?, 4);
+    assert_eq!(live.metadata()?.len(), 7);
+    let mut zeros = [0xff; 3];
+    live.read_exact(&mut zeros)?;
+    assert_eq!(zeros, [0; 3]);
+    assert_eq!(fs::read(MOVED)?, [0, 0x7e, 0x81, 0, 0, 0, 0]);
+    assert_eq!(fs::read(OLD)?, replacement);
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_LIVE_RENAME_RESIZE_PASS");
+
     assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_RENAME_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_UTF8_PASS");
