@@ -5,7 +5,8 @@
 
 use core::num::NonZeroU8;
 use orbita_hw::usb_control::{
-    ConfigurationRead, ControlAttachments, ControlSequence, ControlStatus, DataStage, DeviceRead,
+    ConfigurationRead, ControlAttachments, ControlReplyError, ControlSequence, ControlStatus,
+    DataStage, DeviceRead,
     SetupPacket,
 };
 use orbita_hw::usb_hid::{BootKeyboard, Transition};
@@ -70,4 +71,35 @@ fn first_keyboard_configuration_drives_setup_and_report_lifecycle() {
     };
     assert!(decoder.update(&report).unwrap().transitions().is_empty());
     assert_eq!(decoder.reset().as_slice(), &[Transition::KeyReleased(*key)]);
+}
+
+#[test]
+fn reconnect_keeps_an_old_completion_out_of_the_new_configuration_read() {
+    let mut attachments = ControlAttachments::new();
+    let mut previous = attachments.attach().unwrap();
+    let mut current = attachments.attach().unwrap();
+    let packet = SetupPacket::read_configuration_header(1);
+    let (old_header, _) = previous.begin(packet).unwrap();
+    let (header, mut pending) = current.begin(packet).unwrap();
+    assert_eq!(
+        pending.complete(old_header, ControlStatus::Success, &KEYBOARD[..9]),
+        Err(ControlReplyError::Identity),
+    );
+    let accepted = pending.complete(header, ControlStatus::Success, &KEYBOARD[..9]).unwrap();
+    let reading = ConfigurationRead::from_header_reply(1, accepted).unwrap();
+
+    let (old_full, _) = previous.begin(reading.request()).unwrap();
+    let (full, mut pending) = current.begin(reading.request()).unwrap();
+    assert_eq!(
+        pending.complete(old_full, ControlStatus::Success, &KEYBOARD),
+        Err(ControlReplyError::Identity),
+    );
+    let bytes = pending.complete(full, ControlStatus::Success, &KEYBOARD).unwrap();
+    let target = reading.finish(bytes).unwrap().unwrap();
+    assert_eq!(target.configuration_value, 7);
+    assert_eq!(target.interface_number, 1);
+    assert_eq!(
+        pending.complete(full, ControlStatus::Success, &KEYBOARD),
+        Err(ControlReplyError::AlreadyCompleted),
+    );
 }
