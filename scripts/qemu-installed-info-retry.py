@@ -2,9 +2,11 @@
 """Check a failed reinstallation on a disposable disk across four cold boots."""
 
 import argparse
+from collections import Counter
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 
@@ -28,14 +30,25 @@ def digest(path):
     return result.hexdigest()
 
 
+PACKAGE_EXIT = re.compile(r"Orbita OS: app (hello|sysinfo) exited with code (-?[0-9]+)")
+
+
+def verify_launches(lines, expected_apps, phase):
+    """Every launched fixture must appear once with its exact expected status."""
+    observed = Counter(
+        (match[1], match[2])
+        for line in lines
+        if (match := PACKAGE_EXIT.fullmatch(line))
+    )
+    expected = Counter((app, "0") for app in expected_apps)
+    assert observed == expected, (phase, observed, expected)
+
+
 def run_phase(command, serial, script, expected_apps):
     sync_count = gui["disk_sync_count"](serial)
     command(f"sh {script}")
     gui["wait_for_disk_sync"](serial, sync_count)
-    lines = serial.read_text(errors="replace").splitlines()
-    for app in ("hello", "sysinfo"):
-        marker = f"Orbita OS: app {app} exited with code 0"
-        assert lines.count(marker) == expected_apps.count(app), (script, marker)
+    verify_launches(serial.read_text(errors="replace").splitlines(), expected_apps, script)
 
 
 def main():
