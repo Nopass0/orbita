@@ -130,3 +130,31 @@ fn two_live_attachments_can_finish_configuration_reads_in_reverse_order() {
     assert_eq!(mouse_wait.complete(mouse_id, ControlStatus::Success, &MOUSE),
         Err(ControlReplyError::AlreadyCompleted));
 }
+
+#[test]
+fn retry_after_transport_failure_keeps_other_attachment_independent() {
+    let mut attachments = ControlAttachments::new();
+    let mut keyboard = attachments.attach().unwrap();
+    let mut mouse = attachments.attach().unwrap();
+    let packet = SetupPacket::read_configuration_header(0);
+    let key_header = complete(&mut keyboard, packet, &KEYBOARD[..9]);
+    let mouse_header = complete(&mut mouse, packet, &MOUSE[..9]);
+    let key_read = ConfigurationRead::from_header_reply(0, key_header).unwrap();
+    let mouse_read = ConfigurationRead::from_header_reply(0, mouse_header).unwrap();
+
+    let (first, mut attempt) = keyboard.begin(key_read.request()).unwrap();
+    let (mouse_id, mut mouse_pending) = mouse.begin(mouse_read.request()).unwrap();
+    assert_eq!(attempt.complete(first, ControlStatus::Failed, &[]), Err(ControlReplyError::Status));
+    assert_eq!(
+        attempt.complete(first, ControlStatus::Success, &KEYBOARD),
+        Err(ControlReplyError::AlreadyCompleted),
+    );
+
+    let (retry, mut ready) = keyboard.begin(key_read.request()).unwrap();
+    assert_ne!(first, retry);
+    let mouse_bytes = mouse_pending.complete(mouse_id, ControlStatus::Success, &MOUSE).unwrap();
+    assert_eq!(mouse_read.finish(mouse_bytes), Ok(None));
+    let key_bytes = ready.complete(retry, ControlStatus::Success, &KEYBOARD).unwrap();
+    let selected = key_read.finish(key_bytes).unwrap().unwrap();
+    assert_eq!((selected.configuration_value, selected.interface_number, selected.endpoint_address), (7, 1, 0x83));
+}
