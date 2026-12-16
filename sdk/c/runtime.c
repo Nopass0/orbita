@@ -890,7 +890,24 @@ int64_t orb_fd_write(uint64_t token, const void *data, size_t len) {
     return -ORB_FS_IO_ERROR;
 }
 
+/* Keep these private syscall numbers in sync with orbita_abi::nr. */
+enum {
+    ORB_STD_FD_CREATE_NEW_CAPS = 172,
+    ORB_STD_FD_CREATE_NEW = 173,
+    ORB_STD_FD_ALREADY_EXISTS = 14,
+};
+
 /* Keep the entry points used by the pinned upstream Rust std. */
+int64_t orb_std_fd_create_new(const void *path, size_t len, uint32_t read_back) {
+    if (path == NULL || len == 0 || len > 4096 || read_back > 1u)
+        return -ORB_FS_INVALID_ARGUMENT;
+    if (orb_call(ORB_STD_FD_CREATE_NEW_CAPS, 0, 0, 0, 0) != UINT64_C(0x4f5242434e000002))
+        return -ORB_FS_UNSUPPORTED;
+    int64_t token = (int64_t)orb_call(ORB_STD_FD_CREATE_NEW, (uintptr_t)path, len, read_back, 0);
+    if (token > 0 || (token < 0 && token >= -ORB_STD_FD_ALREADY_EXISTS)) return token;
+    return -ORB_FS_IO_ERROR;
+}
+
 int64_t orb_std_fd_create(const void *path, size_t len) {
     return orb_fd_create(path, len);
 }

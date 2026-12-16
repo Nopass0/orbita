@@ -38,6 +38,7 @@ fn main() {
         Some("pack-std") if args.len() == 3 => {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
+        Some("pack-all") if args.len() == 2 && args[1] == "--std-exclusive-smoke" => cmd_pack_all(Some(Smoke::RustStdExclusive)),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
         Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--ui-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::Ui)),
@@ -60,7 +61,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
             std::process::exit(2);
         }
     }
@@ -407,12 +408,12 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Layout, ExitHandlers }
+enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
-/// `Terminal` and `Layout` emit only their own fixtures.
+/// `Terminal`, `Layout` and `RustStdExclusive` emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -438,7 +439,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers)) {
+    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);
             packed += 1;
@@ -458,6 +459,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
                 packed += 1;
             }
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::RustStdExclusive) => {
+            pack_std(&root.join("tests/apps/std-exclusive"), "std-exclusive", true, None, &mut packed_files);
+            packed += 1;
+            "orbita-std-exclusive-smoke-pkg.img"
         }
         Some(Smoke::ExitHandlers) => {
             let dir = root.join("tests/ports/exit-handlers");
@@ -519,7 +525,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Ui | Smoke::RustStd | Smoke::RustStdExclusive | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;

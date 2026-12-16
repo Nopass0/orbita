@@ -78,6 +78,8 @@ pub enum AbiStatus {
     PermissionDenied = 12,
     /// A blocking operation was interrupted by a deliverable signal.
     Interrupted = 13,
+    /// The destination entry already exists.
+    AlreadyExists = 14,
 }
 
 /// The Orbita application ABI table.
@@ -638,6 +640,14 @@ pub mod nr {
     pub const VIEW_WAIT: u64 = 170;
     /// Request a whitelisted appearance preference after a desktop click.
     pub const VIEW_PREFERENCE: u64 = 171;
+    /// Capability query for exclusive descriptor creation; all arguments zero.
+    pub const FS_CREATE_NEW_CAPS: u64 = 172;
+    /// Cookie returned by kernels supporting exclusive descriptor creation.
+    pub const FS_CREATE_NEW_V2: u64 = 0x4f52_4243_4e00_0002;
+    /// Create only if the final entry is absent. a1/a2 = UTF-8 path/length,
+    /// a3 = 0 write-only or 1 read-write, a4 = 0. Returns a token or signed
+    /// status. Existing entries are never followed or replaced.
+    pub const FS_CREATE_NEW: u64 = 173;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

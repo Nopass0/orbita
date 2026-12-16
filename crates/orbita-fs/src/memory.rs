@@ -1025,7 +1025,7 @@ impl MemoryVolume {
         Ok(current)
     }
 
-    fn resolve_parent_path<'a>(&self, path: &'a str) -> Result<(InodeId, &'a str), FsError> {
+    fn split_parent_path(path: &str) -> Result<(&str, &str), FsError> {
         let trimmed = path.trim();
         if trimmed.is_empty() || trimmed == "/" {
             return Err(FsError::InvalidPath);
@@ -1041,7 +1041,33 @@ impl MemoryVolume {
         };
 
         validate_name(name)?;
-        Ok((self.resolve_path(parent_path)?, name))
+        Ok((parent_path, name))
+    }
+
+    fn resolve_parent_path<'a>(&self, path: &'a str) -> Result<(InodeId, &'a str), FsError> {
+        let (parent, name) = Self::split_parent_path(path)?;
+        Ok((self.resolve_path(parent)?, name))
+    }
+
+    /// Add a fresh regular file without following the final path component.
+    ///
+    /// Both existence checking and creation happen under this exclusive volume
+    /// borrow. Existing entries of any kind are left untouched.
+    pub(crate) fn create_regular_file_exclusive(
+        &mut self, path: &str, uid: u32, gid: u32, caps: u64,
+    ) -> Result<InodeId, FsError> {
+        let (parent_path, name) = Self::split_parent_path(path)?;
+        self.check_access_path_with_caps(parent_path, uid, gid, AccessRequest::CREATE, caps)?;
+        let parent = self.resolve_path(parent_path)?;
+        let directory = DirectoryHandle(self.handle_for_inode(parent));
+        let inode = self.create_file(directory, name, FileCreateOptions {
+            exclusive: true,
+            ..FileCreateOptions::default()
+        })?.inode;
+        let meta = &mut self.node_mut(inode)?.metadata;
+        meta.uid = uid;
+        meta.gid = gid;
+        Ok(inode)
     }
 
     fn lookup_child(&self, parent: InodeId, name: &str) -> Result<Option<InodeId>, FsError> {

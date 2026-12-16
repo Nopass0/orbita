@@ -35,6 +35,36 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-std-exclusive-slot" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/home/keep-exclusive.txt", b"unchanged\r\n"));
+            image.0.sync_all().unwrap();
+        }
+        "verify-std-exclusive-slot" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for name in [
+                "/home/create-new-w.bin", "/home/create-new-rw.bin", "/home/create-new-slot.bin",
+                "/home/проверка std/новый файл.bin",
+            ] {
+                assert_eq!(
+                    fs.read_file(&mut image, name).as_deref(),
+                    Some(&[0, 0x80, 13, 10, 0xff][..]), "{name}"
+                );
+            }
+            assert_eq!(fs.read_file(&mut image, "/home/проверка std/новое имя.bin").as_deref(),
+                Some(&[0, 0, 0, 0, 0, 0, 0, 0xa5, 0x5a][..]));
+            assert!(fs.read_file(&mut image, "/home/create-new-invalid").is_none());
+            assert!(fs.read_file(&mut image, "/home/create-new-append.bin").is_none());
+            assert_eq!(fs.read_file(&mut image, "/home/keep-exclusive.txt").as_deref(), Some(&b"unchanged\r\n"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/проверка std/сосед.txt").as_deref(), Some(&b"preserved\r\n"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/проверка std/прежнее имя.bin").as_deref(),
+                Some(&[0xff, 10, 13, 0x80, 0, 0x7f][..]));
+            println!("Verified six exact create_new payloads on the stopped disk");
+        }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()

@@ -1780,7 +1780,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
             | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
-            | op::FS_CHOWN | op::FS_FD_CHOWN | op::FS_LCHOWN);
+            | op::FS_CHOWN | op::FS_FD_CHOWN | op::FS_LCHOWN | op::FS_CREATE_NEW);
     let count_error = |status: AbiStatus| {
         let code = status as i64;
         if signed_result { (-code) as u64 } else { code as u64 }
@@ -2488,6 +2488,34 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 |error| count_error(read_descriptor_status(error)),
                 |written| written as u64,
             )
+        }
+        op::FS_CREATE_NEW_CAPS if !cfg!(feature = "live-usb")
+            && RING3_EXEC.load(Ordering::Relaxed)
+            && !ABI_FS.load(Ordering::Relaxed).is_null()
+            && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
+        {
+            op::FS_CREATE_NEW_V2
+        }
+        op::FS_CREATE_NEW => {
+            if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
+                return count_error(AbiStatus::Unsupported);
+            }
+            if req.a3 > 1 || req.a4 != 0 || !(1..=4096).contains(&req.a2) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the checked user mapping cannot change in this call.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            let (uid, gid) = current_identity();
+            let credentials = (uid, gid, current_capabilities());
+            match READ_DESCRIPTORS.lock().create_new_regular_as(fs, path, req.a3 == 1, credentials) {
+                Ok(token) => token,
+                Err(ReadDescriptorError::Filesystem(FsError::AlreadyExists)) =>
+                    count_error(AbiStatus::AlreadyExists),
+                Err(error) => count_error(read_descriptor_status(error)),
+            }
         }
         op::FS_FD_OPEN_WRITE => {
             if !RING3_EXEC.load(Ordering::Relaxed) {
