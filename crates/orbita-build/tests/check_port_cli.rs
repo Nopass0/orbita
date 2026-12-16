@@ -23,12 +23,16 @@ impl Fixture {
     }
 
     fn with_flags(&self, filename: &Path, flags: &[&str]) -> Output {
+        self.invoke("check-port", filename, flags)
+    }
+
+    fn invoke(&self, verb: &str, filename: &Path, flags: &[&str]) -> Output {
         let missing_compiler = self.0.join("unused compiler");
         Command::new(env!("CARGO_BIN_EXE_orbita-build"))
             .current_dir(&self.0)
             .env("CC", &missing_compiler)
             .env("CXX", &missing_compiler)
-            .arg("check-port")
+            .arg(verb)
             .arg(filename)
             .args(flags)
             .output()
@@ -214,4 +218,67 @@ fn json_standard_matrix_counts_eight_sources_and_rejects_ninth() {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 9);
         assert!(!fixture.0.join("target").exists());
     }
+}
+
+#[test]
+fn late_extra_source_errors_match_between_validation_and_packaging() {
+    let fixture = Fixture::new();
+    let project = fixture.0.join("проект с файлами");
+    let source_dir = project.join("исходники");
+    fs::create_dir_all(&source_dir).unwrap();
+    let manifest = Path::new("проект с файлами/проверка.orbport");
+    let source = b"#error validation must not compile\r\n";
+    for name in ["главный.cc", "второй.cxx", "другой язык.c"] {
+        fs::write(source_dir.join(name), source).unwrap();
+    }
+    fs::create_dir(source_dir.join("папка.cpp")).unwrap();
+    let old = fixture.0.join("target/orbita-pkg/fixture.orbpkg");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, b"existing package\r\n\0").unwrap();
+    let header = concat!(
+        "format=1\r\nname=fixture\r\nlanguage=c++\r\n",
+        "source=исходники/главный.cc\r\nversion=2.3.4\r\n",
+        "target=x86_64-orbita\r\nlicense=MIT\r\npermissions=none\r\n",
+        "standard=c++23\r\n",
+    );
+    let valid = format!("{header}source-extra=исходники/второй.cxx\r\n");
+    fs::write(fixture.0.join(manifest), &valid).unwrap();
+    let checked = fixture.with_flags(manifest, &["--json"]);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(checked.stderr.is_empty());
+    let json = String::from_utf8(checked.stdout).unwrap();
+    assert!(json.contains(r#""standard":"c++23","sources":2"#));
+    assert!(!json.contains("исходники"));
+
+    for (filename, reason) in [
+        ("другой язык.c", "declared language extension"),
+        ("папка.cpp", "is not regular"),
+    ] {
+        let mut invalid = valid.clone();
+        // No final line break: verify the diagnostic still points to line 11.
+        invalid.push_str(&format!("source-extra=исходники/{filename}"));
+        fs::write(fixture.0.join(manifest), &invalid).unwrap();
+        let mut errors = Vec::new();
+        for (verb, flags) in [
+            ("check-port", &["--json"][..]),
+            ("pack-port", &[][..]),
+        ] {
+            let failed = fixture.invoke(verb, manifest, flags);
+            assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+            assert!(failed.stdout.is_empty(), "{failed:?}");
+            let err = String::from_utf8(failed.stderr).unwrap();
+            let detail = format!("line 11, source \"исходники/{filename}\":");
+            let diagnostic = err.split_once(&detail).unwrap_or_else(|| panic!("{err}")).1;
+            assert!(diagnostic.contains(reason), "{err}");
+            errors.push(diagnostic.trim().to_owned());
+            assert_eq!(fs::read(fixture.0.join(manifest)).unwrap(), invalid.as_bytes());
+            assert_eq!(fs::read(&old).unwrap(), b"existing package\r\n\0");
+            assert_eq!(fs::read_dir(old.parent().unwrap()).unwrap().count(), 1);
+        }
+        assert_eq!(errors[0], errors[1]);
+    }
+    for name in ["главный.cc", "второй.cxx", "другой язык.c"] {
+        assert_eq!(fs::read(source_dir.join(name)).unwrap(), source);
+    }
+    assert!(!fixture.0.join("target/orbita-build").exists());
 }
