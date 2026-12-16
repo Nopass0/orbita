@@ -316,6 +316,36 @@ def test(binary, base, cc, cxx):
         require(result.returncode == 1 and "wrong ISO dialect" in result.stderr,
                 f"{name}: wrong compiler failure or fallback: {result.stderr}")
 
+    # Rebuilding an existing named port with a broken companion must leave the
+    # last usable bundle intact. Restore the companion and prove it can build again.
+    for name, extension, driver, mode in (
+        ("dialect-c23", "c", "cc", "c23"),
+        ("dialect-cpp23", "cc", "cxx", "c++23"),
+    ):
+        manifest = root / name / "fixture.orbport"
+        companion = manifest.parent / "extra sources" / f"companion.{extension}"
+        package = root / "target/orbita-pkg" / f"{name}.orbpkg"
+        original = companion.read_bytes()
+        try:
+            companion.write_bytes(original + b'\n#error "fixture companion rebuild failed"\n')
+            trace.write_text("", encoding="utf-8")
+            result = pack(manifest)
+            require(result.returncode == 1 and "fixture companion rebuild failed" in result.stderr,
+                    f"{name}: failed rebuild did not report the companion compiler error")
+            calls = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+            app_calls = [(kind, args) for kind, args in calls if str(companion) in args]
+            require(len(app_calls) == 1 and app_calls[0][0] == driver
+                    and [arg for arg in app_calls[0][1] if arg.startswith("-std=")] == [f"-std={mode}"],
+                    f"{name}: failed rebuild retried or changed the compiler mode")
+            require(package.read_bytes() == expected[package],
+                    f"{name}: failed rebuild modified the last usable package")
+        finally:
+            companion.write_bytes(original)
+        result = pack(manifest)
+        require(result.returncode == 0 and package.read_bytes() == expected[package],
+                f"{name}: restored source did not rebuild the original package")
+        print(f"{name}: failed companion rebuild preserved the package; restored source is reproducible")
+
     require(set((root / "target/orbita-pkg").iterdir()) == set(expected),
             "a rejected build left an extra package")
     require(all(path.read_bytes() == content for path, content in expected.items()),
