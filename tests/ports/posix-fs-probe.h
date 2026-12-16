@@ -8,8 +8,10 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/acl.h>
 #include <sys/capability.h>
+#include <sys/prctl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -98,6 +100,42 @@ static void *pthread_cond_worker(void *argument) {
     return NULL;
 }
 
+static int pipe_probe_fd;
+static int pipe_probe_read;
+static char pipe_probe_data[8];
+
+static void *pipe_probe_reader(void *argument) {
+    (void)argument;
+    pipe_probe_read = (int)read(pipe_probe_fd, pipe_probe_data, 4);
+    return NULL;
+}
+
+static size_t build_wait_launch(unsigned char *packet, size_t capacity) {
+    static const char name[] = "wait-child";
+    static const char environment[] = "PWD=/\0";
+    static const char cwd[] = "/";
+    const size_t argv_length = sizeof name;
+    const size_t env_length = sizeof environment - 1;
+    const size_t total = 12 + argv_length + env_length + 1;
+    if (total > capacity) return 0;
+    packet[0] = (unsigned char)(argv_length & 0xff);
+    packet[1] = (unsigned char)((argv_length >> 8) & 0xff);
+    packet[2] = (unsigned char)((argv_length >> 16) & 0xff);
+    packet[3] = (unsigned char)((argv_length >> 24) & 0xff);
+    packet[4] = (unsigned char)(env_length & 0xff);
+    packet[5] = (unsigned char)((env_length >> 8) & 0xff);
+    packet[6] = (unsigned char)((env_length >> 16) & 0xff);
+    packet[7] = (unsigned char)((env_length >> 24) & 0xff);
+    packet[8] = 2;
+    packet[9] = 2;
+    packet[10] = 1;
+    packet[11] = 0;
+    memcpy(packet + 12, name, argv_length);
+    memcpy(packet + 12 + argv_length, environment, env_length);
+    memcpy(packet + 12 + argv_length + env_length, cwd, 1);
+    return total;
+}
+
 static int signal_probe_counter;
 static int signal_probe_last;
 static int signal_probe_alarms;
@@ -181,9 +219,45 @@ static int posix_fs_probe(void) {
     if (fstatat(AT_FDCWD, target, &info, 0) != 0 || !S_ISREG(info.st_mode)) return 17;
     errno = 0;
     if (fstatat(4, target, &info, 0) != -1 || errno != EBADF) return 18;
+    const int64_t empty_token = orb_fd_open_read(target, sizeof target - 1);
+    if (empty_token <= 0) return 17;
     errno = 0;
-    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 19;
+    if (fstatat(AT_FDCWD, "", &info, 0) != -1 || errno != ENOENT) return 18;
+    if (fstatat((int)empty_token, "", &info, AT_EMPTY_PATH) != 0
+        || !S_ISREG(info.st_mode)) return 18;
+    errno = 0;
+    if (fstatat((int)empty_token, NULL, &info, AT_EMPTY_PATH) != -1
+        || errno != EINVAL) return 18;
+    errno = 0;
+    if (fstatat(0, "", &info, AT_EMPTY_PATH) != -1 || errno != EBADF)
+        return 18;
+    errno = 0;
+    if (fstatat(AT_FDCWD, target, &info, 0x8000) != -1 || errno != EINVAL)
+        return 18;
+    if (fchmodat((int)empty_token, "", 0600, AT_EMPTY_PATH) != 0) return 18;
+    errno = 0;
+    if (fchmodat((int)empty_token, "", 0600, 0) != -1 || errno != ENOENT)
+        return 18;
+    errno = 0;
+    if (fchmodat(0, "", 0600, AT_EMPTY_PATH) != -1 || errno != EBADF)
+        return 18;
+    errno = 0;
+    if (fchmodat(AT_FDCWD, target, 0600, 0x8000) != -1 || errno != EINVAL)
+        return 18;
+    if (fchmodat(AT_FDCWD, target, 0600, 0) != 0) return 18;
+    errno = 0;
+    if (fchmodat(AT_FDCWD, target, 0600, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOTSUP) return 18;
+    if (close((int)empty_token) != 0) return 18;
+    if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISREG(info.st_mode)) return 19;
+    if (lstat(symlink_path, &info) != 0 || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 19;
+    if (info.st_size != (off_t)(sizeof "posix-target.bin" - 1)) return 19;
+    if (fstatat(AT_FDCWD, symlink_path, &info, 0) != 0
+        || !S_ISREG(info.st_mode)) return 19;
     if (faccessat(AT_FDCWD, target, F_OK, 0) != 0) return 20;
     if (mkdirat(AT_FDCWD, "/home/posix-at-dir", 0700) != 0) return 21;
     if (unlinkat(AT_FDCWD, "/home/posix-at-dir", AT_REMOVEDIR) != 0) return 22;
@@ -192,6 +266,39 @@ static int posix_fs_probe(void) {
     if (symlinkat("posix-renamed.bin", AT_FDCWD, symlink_path) != 0) return 24;
     if (readlinkat(AT_FDCWD, symlink_path, readback, sizeof readback) != 17) return 25;
     if (unlink(symlink_path) != 0 || unlink("/home/posix-renamed.bin") != 0) return 26;
+
+    static const char dangling_link[] = "/home/posix-dangling";
+    static const char dangling_missing[] = "/home/posix-dangling-missing";
+    unlink(dangling_link);
+    if (symlink("posix-missing-target", dangling_link) != 0) return 224;
+    if (lstat(dangling_link, &info) != 0 || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (stat(dangling_link, &info) != -1 || errno != ENOENT) return 224;
+    if (fstatat(AT_FDCWD, dangling_link, &info, AT_SYMLINK_NOFOLLOW) != 0
+        || !S_ISLNK(info.st_mode)) return 224;
+    errno = 0;
+    if (fstatat(AT_FDCWD, dangling_link, &info, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, AT_SYMLINK_NOFOLLOW) != 0)
+        return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0) != -1 || errno != ENOENT)
+        return 224;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK,
+                  AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, F_OK, 0x8000) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_link, 0x40, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != EINVAL) return 224;
+    errno = 0;
+    if (faccessat(AT_FDCWD, dangling_missing, F_OK, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOENT) return 224;
+    errno = 0;
+    if (faccessat(4, dangling_link, F_OK, 0) != -1 || errno != EBADF)
+        return 224;
+    unlink(dangling_link);
 
     static const char opened_path[] = "/home/posix-open.bin";
     int descriptor = open(opened_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -275,9 +382,38 @@ static int posix_fs_probe(void) {
     if (fchownat(AT_FDCWD, "/home", (uid_t)-1, 4321, 0) != 0) return 41;
     if (stat("/home", &owned) != 0 || owned.st_uid != 1234 || owned.st_gid != 4321)
         return 41;
+    static const char chown_target[] = "/home/posix-chown-target";
+    static const char chown_link[] = "/home/posix-chown-link";
+    static const char chown_link_text[] = "posix-chown-target";
+    unlink(chown_link);
+    unlink(chown_target);
+    if (orb_fs_write(chown_target, sizeof chown_target - 1, "x", 1) != ORB_FS_OK)
+        return 223;
+    if (symlink(chown_link_text, chown_link) != 0) return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-target", 111, 222, 0) != 0)
+        return 223;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 333, 444,
+                 AT_SYMLINK_NOFOLLOW) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (lchown("/home/posix-chown-link", 555, 666) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 111 || owned.st_gid != 222) return 223;
+    if (chown("/home/posix-chown-target", 777, 888) != 0) return 223;
+    if (stat("/home/posix-chown-link", &owned) != 0
+        || owned.st_uid != 777 || owned.st_gid != 888) return 223;
     errno = 0;
-    if (fchownat(AT_FDCWD, "/home", 1, 2, AT_SYMLINK_NOFOLLOW) != -1
-        || errno != ENOTSUP) return 41;
+    if (lchown(NULL, 1, 2) != -1 || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2, 0x8000) != -1
+        || errno != EINVAL) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-missing", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
+    if (unlink(chown_link) != 0 || unlink(chown_target) != 0) return 223;
+    errno = 0;
+    if (fchownat(AT_FDCWD, "/home/posix-chown-link", 1, 2,
+                 AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOENT) return 223;
 
     /* Socket descriptors use the high fd range, so poll/close/read/write work
      * through the same POSIX calls as regular files. */
@@ -821,6 +957,29 @@ static int posix_fs_probe(void) {
     if (descriptor <= 0) return 132;
     close(descriptor);
 
+    /* access uses real ids; AT_EACCESS uses effective ids. */
+    if (access("/home/perm-root", R_OK) != 0) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-root", R_OK, 0) != 0) return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-root", R_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-own", R_OK, AT_EACCESS) != 0)
+        return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-own", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-own", X_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-group", R_OK, AT_EACCESS) != 0)
+        return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-group", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (access("/home/perm-group", R_OK) != 0) return 225;
+    errno = 0;
+    if (access("", F_OK) != -1 || errno != ENOENT) return 225;
+
     if (seteuid(0) != 0 || setegid(0) != 0) return 109;
     if (geteuid() != 0 || getegid() != 0) return 109;
     unlink("/home/perm-own");
@@ -882,6 +1041,15 @@ static int posix_fs_probe(void) {
     errno = 0;
     if (open("/home/acl-file", O_WRONLY) != -1 || errno != EACCES)
         return 137;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/acl-file", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 137;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/acl-file", X_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 137;
+    if (faccessat(AT_FDCWD, "/home/acl-file", R_OK, AT_EACCESS) != 0)
+        return 137;
+    if (access("/home/acl-file", R_OK) != 0) return 137;
     if (seteuid(0) != 0 || setegid(0) != 0) return 138;
     acl_t empty = acl_init(3);
     if (empty == NULL) return 139;
@@ -1103,6 +1271,82 @@ static int posix_fs_probe(void) {
     if (seteuid(0) != 0 || setegid(0) != 0) return 156;
     unlink("/home/cap-dac");
 
+    {
+        /* Bounding/ambient capability sets through libcap, prctl and capget/capset. */
+        const cap_value_t net_raw[] = {CAP_NET_RAW};
+        if (cap_get_bound(CAP_NET_RAW) != 1
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 1) return 207;
+        cap_t sets = cap_get_proc();
+        if (sets == NULL
+            || cap_set_flag(sets, CAP_PERMITTED, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_EFFECTIVE, 1, net_raw, CAP_SET) != 0
+            || cap_set_flag(sets, CAP_INHERITABLE, 1, net_raw, CAP_SET) != 0
+            || cap_set_proc(sets) != 0) return 208;
+        cap_free(sets);
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) != 1)
+            return 209;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_CLEAR) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 210;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 1
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_RAW, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0
+            || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0
+            || cap_get_ambient(CAP_NET_RAW) != 0) return 211;
+        struct __user_cap_header_struct header;
+        struct __user_cap_data_struct data[2];
+        memset(&header, 0, sizeof header);
+        memset(data, 0, sizeof data);
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 0;
+        if (capget(&header, data) != 0) return 212;
+        if ((data[0].permitted & (1u << CAP_NET_RAW)) == 0
+            || (data[0].effective & (1u << CAP_NET_RAW)) == 0
+            || (data[0].inheritable & (1u << CAP_NET_RAW)) == 0) return 212;
+        data[0].effective &= ~(1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 213;
+        sets = cap_get_proc();
+        cap_flag_value_t effective = CAP_SET;
+        if (sets == NULL
+            || cap_get_flag(sets, CAP_NET_RAW, CAP_EFFECTIVE, &effective) != 0
+            || effective != CAP_CLEAR) return 213;
+        cap_free(sets);
+        header.version = 1;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != EINVAL
+            || header.version != _LINUX_CAPABILITY_VERSION_3) return 214;
+        header.version = _LINUX_CAPABILITY_VERSION_3;
+        header.pid = 99999;
+        errno = 0;
+        if (capget(&header, data) != -1 || errno != ESRCH) return 214;
+        header.pid = 0;
+        data[0].effective |= (1u << CAP_NET_RAW);
+        if (capset(&header, data) != 0) return 215;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != 0) return 215;
+        if (cap_drop_bound(CAP_NET_RAW) != 0
+            || cap_get_bound(CAP_NET_RAW) != 0
+            || prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) != 0) return 216;
+        if (cap_get_ambient(CAP_NET_RAW) != 0) return 216;
+        errno = 0;
+        if (cap_set_ambient(CAP_NET_RAW, CAP_SET) != -1 || errno != EPERM)
+            return 217;
+        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 1, 0, 0) != -1
+            || errno != EINVAL) return 217;
+        if (prctl(PR_CAPBSET_DROP, CAP_SETFCAP, 0, 0, 0) != 0
+            || cap_get_bound(CAP_SETFCAP) != 0) return 217;
+        errno = 0;
+        if (cap_get_bound(64) != -1 || errno != EINVAL
+            || prctl(PR_CAPBSET_READ, 64, 0, 0, 0) != -1 || errno != EINVAL
+            || prctl(9999, 0, 0, 0, 0) != -1 || errno != EINVAL) return 218;
+        sets = cap_get_proc();
+        if (sets == NULL || cap_clear(sets) != 0 || cap_set_proc(sets) != 0)
+            return 218;
+        cap_free(sets);
+    }
+
     unsigned char link6[16];
     if (orb_ipv6_link_local(link6) != 1) return 141;
     if (link6[0] != 0xfe || (link6[1] & 0xc0) != 0x80) return 141;
@@ -1273,7 +1517,10 @@ static int posix_fs_probe(void) {
     {
         struct addrinfo hints;
         struct addrinfo *list = NULL;
-        static const char resolver_line[] = "nameserver 10.0.2.2:5399\n";
+        static const char resolver_line[] =
+            "nameserver 10.0.2.2:5399\n"
+            "search lab.test\n"
+            "options ndots:1\n";
         mkdir("/etc", 0755);
         if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
                          resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
@@ -1296,8 +1543,129 @@ static int posix_fs_probe(void) {
             || strcmp(numeric, "10.0.2.2") != 0) return 178;
         freeaddrinfo(list);
         list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", "80", &hints, &list) != 0 || list == NULL)
+            return 198;
+        {
+            const struct sockaddr_in6 *answer6 =
+                (const struct sockaddr_in6 *)list->ai_addr;
+            if (answer6->sin6_family != AF_INET6 || ntohs(answer6->sin6_port) != 80
+                || answer6->sin6_addr.s6_addr[0] != 0x20
+                || answer6->sin6_addr.s6_addr[15] != 2) return 198;
+        }
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita", "80", &hints, &list) != 0 || list == NULL)
+            return 199;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.7") != 0) return 199;
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita", "80", &hints, &list) != 0 || list == NULL)
+            return 199;
+        {
+            const struct sockaddr_in6 *search6 =
+                (const struct sockaddr_in6 *)list->ai_addr;
+            if (search6->sin6_addr.s6_addr[0] != 0x20
+                || search6->sin6_addr.s6_addr[15] != 7) return 199;
+        }
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("absolute", "80", &hints, &list) != 0 || list == NULL)
+            return 200;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.8") != 0) return 200;
+        freeaddrinfo(list);
+        list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("order.test", "80", &hints, &list) != 0 || list == NULL)
+            return 201;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.20") != 0) return 201;
+        freeaddrinfo(list);
+        list = NULL;
+        /* Reset the fixture's alternating answer (it always returns NXDOMAIN). */
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("cache-reset.test", "80", &hints, &list) != EAI_NONAME)
+            return 202;
+        for (int round = 0; round < 2; ++round) {
+            memset(&hints, 0, sizeof hints);
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo("cache.test", "80", &hints, &list) != 0 || list == NULL)
+                return 202;
+            address = (const struct sockaddr_in *)list->ai_addr;
+            if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+                || strcmp(numeric, "10.0.2.30") != 0) return 202;
+            freeaddrinfo(list);
+            list = NULL;
+        }
         if (getaddrinfo("::1", "53", NULL, &list) != 0 || list == NULL
             || list->ai_family != AF_INET6) return 178;
+        freeaddrinfo(list);
+        list = NULL;
+        /* EDNS0 DO + COOKIE query; the fixture requires both and answers
+         * with A + RRSIG + OPT (NSID) only when they are present. */
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("dnssec-edns.test", "80", &hints, &list) != 0
+            || list == NULL) return 219;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.55") != 0) return 219;
+        freeaddrinfo(list);
+        list = NULL;
+        /* Negative caching: the fixture returns SOA-backed NXDOMAIN/NODATA
+         * once, then a positive answer for every later query of that type,
+         * so the second lookup must be served from the kernel's negative
+         * cache. Reset both names on every probe run. */
+        if (getaddrinfo("neg-cache-reset.test", "80", &hints, &list) != EAI_NONAME
+            || list != NULL) return 220;
+        for (int round = 0; round < 2; ++round) {
+            if (getaddrinfo("negcache.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 221;
+            if (getaddrinfo("negdata.test", "80", &hints, &list) != EAI_NONAME
+                || list != NULL) return 222;
+        }
+        static const char ndots_line[] =
+            "nameserver 10.0.2.2:5399\n"
+            "search lab.test\n"
+            "options ndots:2\n";
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         ndots_line, sizeof ndots_line - 1) != ORB_FS_OK)
+            return 203;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("ndots.test", "80", &hints, &list) != 0 || list == NULL)
+            return 203;
+        address = (const struct sockaddr_in *)list->ai_addr;
+        if (inet_ntop(AF_INET, &address->sin_addr, numeric, sizeof numeric) == NULL
+            || strcmp(numeric, "10.0.2.23") != 0) return 203;
+        freeaddrinfo(list);
+        list = NULL;
+        if (orb_fs_write("/etc/resolv.conf", sizeof "/etc/resolv.conf" - 1,
+                         resolver_line, sizeof resolver_line - 1) != ORB_FS_OK)
+            return 204;
         freeaddrinfo(list);
         struct sockaddr_in reverse;
         memset(&reverse, 0, sizeof reverse);
@@ -1310,6 +1678,69 @@ static int posix_fs_probe(void) {
                         NI_NUMERICHOST | NI_NUMERICSERV) != 0) return 178;
         if (strcmp(host, "10.0.2.2") != 0 || strcmp(service, "80") != 0)
             return 178;
+    }
+
+    {
+        static const char services_line[] =
+            "orbita 47321/tcp\n"
+            "orbita 47321/udp\n";
+        if (orb_fs_write("/etc/services", sizeof "/etc/services" - 1,
+                         services_line, sizeof services_line - 1) != ORB_FS_OK)
+            return 182;
+        struct addrinfo hints;
+        struct addrinfo *list = NULL;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET6;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo("orbita.test", "orbita", &hints, &list) != 0)
+            return 183;
+        if (list == NULL || list->ai_family != AF_INET6) return 183;
+        const struct sockaddr_in6 *answer6 = (const struct sockaddr_in6 *)list->ai_addr;
+        if (ntohs(answer6->sin6_port) != 47321) return 184;
+        if (answer6->sin6_addr.s6_addr[0] != 0x20
+            || answer6->sin6_addr.s6_addr[15] != 2) return 185;
+        freeaddrinfo(list);
+
+        memset(&hints, 0, sizeof hints);
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo("orbita.test", NULL, &hints, &list) != 0
+            || list == NULL) return 186;
+        int v4_answers = 0;
+        int v6_answers = 0;
+        for (const struct addrinfo *entry = list; entry != NULL; entry = entry->ai_next) {
+            if (entry->ai_family == AF_INET) ++v4_answers;
+            if (entry->ai_family == AF_INET6) ++v6_answers;
+        }
+        freeaddrinfo(list);
+        if (v4_answers != 1 || v6_answers != 1) return 187;
+
+        struct sockaddr_in reverse;
+        memset(&reverse, 0, sizeof reverse);
+        reverse.sin_family = AF_INET;
+        reverse.sin_port = htons(47321);
+        if (inet_pton(AF_INET, "10.0.2.2", &reverse.sin_addr) != 1) return 188;
+        char host[64], service[32];
+        if (getnameinfo((const struct sockaddr *)&reverse, sizeof reverse,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 189;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 190;
+        struct sockaddr_in6 reverse6;
+        memset(&reverse6, 0, sizeof reverse6);
+        reverse6.sin6_family = AF_INET6;
+        reverse6.sin6_port = htons(47321);
+        if (inet_pton(AF_INET6, "2001:db8::2", &reverse6.sin6_addr) != 1)
+            return 205;
+        if (getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                        host, sizeof host, service, sizeof service, 0) != 0)
+            return 205;
+        if (strcmp(host, "orbita.test") != 0 || strcmp(service, "orbita") != 0)
+            return 205;
+        if (getnameinfo((const struct sockaddr *)&reverse6, sizeof reverse6,
+                        host, sizeof host, service, sizeof service,
+                        NI_NUMERICHOST | NI_NUMERICSERV) != 0
+            || strcmp(host, "2001:db8::2") != 0 || strcmp(service, "47321") != 0)
+            return 206;
     }
 
     {
@@ -1458,6 +1889,68 @@ static int posix_fs_probe(void) {
         pthread_mutex_unlock(&pthread_cond_mutex);
         if (timeout != ETIMEDOUT) return 180;
     }
+
+    {
+        int fds[2];
+        if (pipe(fds) != 0) return 183;
+        char text[8];
+        if (write(fds[1], "ping", 4) != 4) return 183;
+        struct pollfd readable = {.fd = fds[0], .events = POLLIN, .revents = 0};
+        if (poll(&readable, 1, 0) != 1 || (readable.revents & POLLIN) == 0)
+            return 183;
+        if (read(fds[0], text, 4) != 4 || memcmp(text, "ping", 4) != 0)
+            return 183;
+        if (close(fds[1]) != 0) return 183;
+        if (read(fds[0], text, 4) != 0) return 183;
+        if (close(fds[0]) != 0) return 183;
+
+        if (pipe(fds) != 0) return 183;
+        pipe_probe_fd = fds[0];
+        pipe_probe_read = -1;
+        pthread_t reader;
+        if (pthread_create(&reader, NULL, pipe_probe_reader, NULL) != 0)
+            return 183;
+        {
+            const struct timespec pause = {0, 10000000};
+            thrd_sleep(&pause, NULL);
+        }
+        if (write(fds[1], "wake", 4) != 4) return 183;
+        void *pipe_result = NULL;
+        if (pthread_join(reader, &pipe_result) != 0 || pipe_result != NULL)
+            return 183;
+        if (pipe_probe_read != 4 || memcmp(pipe_probe_data, "wake", 4) != 0)
+            return 183;
+        if (close(fds[0]) != 0 || close(fds[1]) != 0) return 183;
+    }
+
+    {
+        unsigned char packet[64];
+        const size_t packet_length = build_wait_launch(packet, sizeof packet);
+        if (packet_length == 0) return 184;
+        static const char child_path[] = "/apps/wait-child.orbpkg";
+        const int64_t spawned = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (spawned < 0) return 184;
+        const int64_t child = spawned >> 32;
+        if (child <= 0) return 184;
+        int status = 0;
+        if (waitpid((pid_t)child, &status, 0) != (pid_t)child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
+        errno = 0;
+        if (waitpid((pid_t)child, &status, 0) != -1 || errno != ECHILD)
+            return 184;
+
+        const int64_t second = orb_process_spawn_ex(
+            child_path, sizeof child_path - 1, packet, packet_length);
+        if (second < 0) return 184;
+        const int64_t second_child = second >> 32;
+        if (second_child <= 0) return 184;
+        status = 0;
+        if (wait(&status) != (pid_t)second_child) return 184;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 42) return 184;
+    }
+
+    if (orb_process_clone_selftest() != 1) return 185;
     return 0;
 }
 #endif

@@ -37,6 +37,7 @@ extern crate alloc;
 
 pub mod abi;
 pub mod gpu;
+pub mod view;
 pub mod keyboard_layout;
 pub mod localization;
 pub mod sys;

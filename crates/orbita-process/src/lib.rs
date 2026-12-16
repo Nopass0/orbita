@@ -42,9 +42,11 @@ pub mod startup;
 pub mod exec;
 pub mod format;
 pub mod native_lifetime;
+pub mod process_model;
 
 pub use exec::{ExitStatus, FdChannel, FdTable, Pid, Privileges, Process, ProcessEngine, ProcessHost, ProcessState, SpawnError};
 pub use format::{OrbExec, OrbExecBuilder, ORBEXEC_API_VERSION};
+pub use process_model::{ProcessSlot, ProcessTable, SavedUserContext, SlotState};
 
 #[cfg(test)]
 mod tests {

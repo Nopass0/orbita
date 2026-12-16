@@ -31,9 +31,13 @@ class LocalPeer(unittest.TestCase):
 
     def test_does_not_answer_other_gateway_port_or_name(self):
         for frame in (dns_frame(DNS["QUERY"], destination=bytes((10, 0, 2, 3))),
-                      dns_frame(DNS["QUERY"], port=53),
-                      dns_frame(DNS["QUERY"].replace(b"orbita", b"otherx"))):
+                      dns_frame(DNS["QUERY"], port=53)):
             self.assertIsNone(PEER["answer"](frame))
+        # Unknown names still go through the loopback resolver fixture and get
+        # an NXDOMAIN reply, but no other gateway/port is served.
+        other = PEER["answer"](dns_frame(DNS["QUERY"].replace(b"orbita", b"otherx")))
+        self.assertIsNotNone(other)
+        self.assertEqual(other[44:46], b"\x81\x83")
 
     def test_arp_is_limited_to_the_fixture_address(self):
         header = bytes.fromhex("ffffffffffff") + GUEST_MAC + bytes.fromhex("0806")

@@ -17,6 +17,18 @@ extern "C" {
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
 
+/* Create a connected pipe. fds[0] reads, fds[1] writes; both are SDK
+ * descriptor tokens. pipe2 accepts 0, O_CLOEXEC (ignored) and O_NONBLOCK. */
+int pipe(int fds[2]);
+/* Fork the calling process (cooperative scheduler): the child resumes at the
+ * same point in a private copy of the address space with return value 0. */
+pid_t fork(void);
+/* Replace the process image with the Orbita package at path; argv/envp are
+ * NUL-terminated arrays copied into the child's startup sections. Keeps pid,
+ * parent and identity. Returns -1 with errno on failure. */
+int execve(const char *path, char *const argv[], char *const envp[]);
+int pipe2(int fds[2], int flags);
+
 #define F_OK 0
 #define X_OK 1
 #define W_OK 2
@@ -36,8 +48,9 @@ ssize_t write(int descriptor, const void *buffer, size_t count);
 int close(int descriptor);
 /* Move a read descriptor. Returns the new offset or -1 with errno. */
 off_t lseek(int descriptor, off_t offset, int whence);
-/* Only F_OK is enforced: the ABI has no permission checks, so W_OK/R_OK/X_OK
- * are accepted and succeed when the path exists. Returns 0 or -1 with errno. */
+/* Check access rights to path. F_OK checks existence; R_OK/W_OK/X_OK also
+ * check owner/group/other mode bits, access ACL, real uid/gid, root and
+ * CAP_DAC_OVERRIDE. Returns 0 or -1 with errno. */
 int access(const char *path, int mode);
 /* Process-local cwd. chdir verifies that the target is a directory; getcwd
  * accepts a caller buffer or allocates when buffer is NULL. */
@@ -58,8 +71,21 @@ int fdatasync(int descriptor);
  * ownership but does not enforce it. `(uid_t)-1`/`(gid_t)-1` leave a field
  * unchanged. Returns 0 or -1 with errno. */
 int fchown(int descriptor, uid_t owner, gid_t group);
+/* Change owner/group of the file at path, following a final symlink.
+ * Returns 0 or -1 with errno. */
+int chown(const char *path, uid_t owner, gid_t group);
+/* Like chown, but changes the final symlink itself rather than its target. */
+int lchown(const char *path, uid_t owner, gid_t group);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
+/* Ring-3 process family. A zero target selects the caller. */
+pid_t getppid(void);
+pid_t getpgid(pid_t pid);
+pid_t getpgrp(void);
+int setpgid(pid_t pid, pid_t group);
+int setpgrp(void);
+pid_t getsid(pid_t pid);
+pid_t setsid(void);
 /* Effective identity. Root may change it with seteuid/setegid; a non-root
  * process may only repeat its current identity. */
 uid_t getuid(void);

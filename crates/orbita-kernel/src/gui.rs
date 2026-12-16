@@ -44,6 +44,7 @@ use orbita_net::NetworkStack;
 use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
+mod raster;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
@@ -114,6 +115,7 @@ impl SystemPort for KernelPort {
         let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
         let mut host = unsafe {
             KernelShellHost {
+                background: Some(false),
                 process_engine: &mut *self.k.procs,
                 net_stack: &mut *self.k.net,
                 live_nic: &mut *self.k.nic,
@@ -205,7 +207,8 @@ fn seed_home(fs: &mut MemoryVolume) {
             let _ = fs.create_file_path(&keep, b"");
         }
     }
-    let files: [(&str, &[u8]); 3] = [
+    let files: [(&str, &[u8]); 4] = [
+        ("/home/user/Alpine.png", include_bytes!("../../../assets/wallpapers/previews/alpine.png")),
         ("/home/user/readme.md", "# Orbita OS
 
 Добро пожаловать. Файлы в /home сохраняются на диск.
@@ -237,8 +240,8 @@ fn cmos(reg: u8) -> u8 {
 }
 
 /// Одно снятие часов CMOS в UTC. QEMU по умолчанию использует
-/// `-rtc base=utc`; `scripts/qemu-run.cmd` для рабочего стола включает
-/// `base=localtime`, и тогда это локальное время хоста.
+/// `-rtc base=utc`; `scripts/qemu-run.cmd` использует тот же режим.
+/// Смещение выбирается оболочкой отдельно от системных часов.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RtcDateTime {
     year: i32,
@@ -307,7 +310,7 @@ fn read_rtc() -> WallClock {
     let t_table = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if month < 3 { t.year - 1 } else { t.year };
     let dow = (y + y / 4 - y / 100 + y / 400 + t_table[(month - 1) as usize % 12] + day) % 7;
-    WallClock { hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
+    WallClock { year: t.year, second: t.second, hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
 }
 
 /// Секунды Unix от часов CMOS или `None`, если поля RTC не образуют
@@ -600,11 +603,20 @@ impl KeyDecoder {
 // ------------------------------------------------------------------ сеть
 
 /// Один круг обслуживания сети (то же, что делал текстовый цикл).
-fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bool) {
+fn service_network(
+    k: &KernelRefs,
+    dhcp_started: &mut bool,
+    dhcp_logged: &mut bool,
+    dhcp6_started: &mut bool,
+    dhcp6_logged: &mut bool,
+) {
     let (net, nic) = unsafe { (&mut *k.net, &mut *k.nic) };
     let Some(nic) = nic.as_mut() else { return };
     if !*dhcp_started {
         *dhcp_started = net.dhcp_start();
+    }
+    if !*dhcp6_started {
+        *dhcp6_started = net.dhcp6_start();
     }
     nic.drain_rx_with(|frame| {
         let _ = net.receive(frame);
@@ -612,6 +624,10 @@ fn service_network(k: &KernelRefs, dhcp_started: &mut bool, dhcp_logged: &mut bo
     if net.dhcp_bound && !*dhcp_logged {
         *dhcp_logged = true;
         println!("Orbita OS: dhcp bound ok (gui)");
+    }
+    if net.dhcp6_bound && !*dhcp6_logged {
+        *dhcp6_logged = true;
+        println!("Orbita OS: dhcp6 bound ok (gui)");
     }
     net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
@@ -760,11 +776,84 @@ pub(crate) fn run(
     let mut last_sync = now();
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
+    let mut dhcp6_started = false;
+    let mut dhcp6_logged = false;
     let mut logged_first = false;
     let mut last_display_check = now();
+    let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut pointer = None;
+    let mut animating = true;
+    let mut pipeline = raster::Pipeline::start(&mut soft, &mut back);
+    let mut rendered = false;
+    use orbita_hw::audio;
+    let mut player = audio::Player::default();
+    let mut audible = None;
+    let mut player_active = false;
+    #[cfg(feature = "desktop-job-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
+        println!("Orbita OS: view smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-calculator-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/calculator.orbpkg");
+        println!("Orbita OS: native calculator smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-about-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/about.orbpkg");
+        println!("Orbita OS: native about smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-monitor-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/monitor.orbpkg");
+        println!("Orbita OS: native monitor smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-files-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/files.orbpkg");
+        println!("Orbita OS: native files smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-settings-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/settings.orbpkg");
+        println!("Orbita OS: native settings smoke {:?}", result.lines);
+    }
+    #[cfg(feature = "desktop-images-smoke")]
+    {
+        let result = desktop.sys.exec("bg /apps/images.orbpkg");
+        println!("Orbita OS: native images smoke {:?}", result.lines);
+    }
 
     loop {
-        service_network(&k, &mut dhcp_started, &mut dhcp_logged);
+        let enabled = desktop.settings.sounds && desktop.settings.volume > 0.;
+        if audible != Some(enabled) || player_active {
+            let ms = (now() * 1000.) as u64;
+            if enabled && audible != Some(true) {
+                player.play(ms, if audible.is_none() { audio::STARTUP } else { audio::CONFIRM });
+            }
+            audible = Some(enabled);
+            if let Some(hz) = player.tick(ms, enabled) {
+                player_active = hz != 0;
+                // SAFETY: only this BSP loop owns the speaker and PIT2.
+                unsafe { audio::speaker(hz); }
+            }
+        }
+        if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
+            if !logged_first {
+                println!("Orbita OS: gui first frame (software) async AP");
+                logged_first = true;
+            }
+            gpu_ms = elapsed;
+            rendered |= updated;
+        }
+        service_network(
+            &k,
+            &mut dhcp_started,
+            &mut dhcp_logged,
+            &mut dhcp6_started,
+            &mut dhcp6_logged,
+        );
 
         // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
         if now() - last_display_check > 0.25 {
@@ -850,12 +939,32 @@ pub(crate) fn run(
             }
             continue;
         }
+        // No desktop borrow survives across the native quantum.
+        let completed = unsafe { crate::abi::poll_background(&mut *k.fs) };
+        let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
+        let state = (input.mouse, input.buttons.0, width, height);
+        let changed = window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
+            || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
+        pointer = Some(state);
+        if !pacer.due(now(), changed, animating) {
+            core::hint::spin_loop();
+            continue;
+        }
+        if let Some(line) = completed {
+            desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
+        }
+        input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
+        if raster::prepare_wallpaper(&mut desktop).is_some() { desktop.defer_wallpaper(); }
+        if gpu.is_some() && !logged_first && desktop.settings.look.animations {
+            desktop.intro_start = Some(input.time);
+        }
         desktop.frame(&input);
+        animating = desktop.animating();
         #[cfg(feature = "screenshot-notice-pilot")]
         if let Some(key) = screenshot_notice_pending.take() {
             use orbita_ui::shell::{Notice, Status};
@@ -911,6 +1020,10 @@ pub(crate) fn run(
                 }
                 updated
             }
+            None if pipeline.is_some() => {
+                pipeline.as_mut().unwrap().submit(&mut desktop.ui.p);
+                core::mem::take(&mut rendered)
+            }
             None => {
                 let frame = desktop.ui.p.frame();
                 #[cfg(not(feature = "wallpaper-timing"))]
@@ -956,7 +1069,7 @@ pub(crate) fn run(
         persisted_wallpaper.get_or_insert(committed_wallpaper);
 
         cpu_ms = ((t1 - t0) * 1000.0) as f32;
-        gpu_ms = ((t2 - t1) * 1000.0) as f32;
+        if pipeline.is_none() { gpu_ms = ((t2 - t1) * 1000.0) as f32; }
         frames_in_window += u32::from(updated);
         if t2 - window_start >= 0.5 {
             fps = (frames_in_window as f64 / (t2 - window_start)) as f32;
@@ -1080,4 +1193,16 @@ pub(crate) fn splash_begin(fb: &mut Framebuffer) {
         }
         fb.write_row(left, top + y, &row[..w]);
     }
+}
+
+/// Advance the splash at real boot milestones without delaying startup.
+pub(crate) fn splash_progress(fb: &mut Framebuffer, percent: usize) {
+    use orbita_video::Color;
+    let w = fb.width().min(168);
+    let x = (fb.width() - w)/2;
+    let y = fb.height()/2 + 123;
+    if y + 3 > fb.height() { return; }
+    let mut row = [Color::rgb(49,57,78);168];
+    row[..w*percent.min(100)/100].fill(Color::rgb(109,183,255));
+    for dy in 0..3 { fb.write_row(x,y+dy,&row[..w]); }
 }

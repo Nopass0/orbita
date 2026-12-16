@@ -33,7 +33,8 @@ enum orb_fs_status {
     ORB_FS_BUSY = 8,
     ORB_SOCKET_TIMEOUT = 10,
     ORB_SOCKET_RESET = 11,
-    ORB_FS_PERMISSION_DENIED = 12
+    ORB_FS_PERMISSION_DENIED = 12,
+    ORB_FS_INTERRUPTED = 13
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -127,10 +128,11 @@ int orb_std_delete(const void *path, size_t len);
  * wrapped negative status. */
 uint64_t orb_std_unix_time(void);
 
-/* Path metadata without opening a file. kind is zero for a regular file and
- * one for a directory; size is the file length in bytes (zero for a
- * directory); mode holds the permission bits. Returns zero, a negative
- * orb_fs_status, or -ORB_FS_UNSUPPORTED on a kernel without the operation. */
+/* Path metadata without opening a file. kind is 0 for a regular file, 1 for
+ * a directory, or 2 for a symbolic link (FS_LSTAT); size is the file length
+ * in bytes (zero for a directory, the stored target length for a symlink);
+ * mode holds the permission bits. Returns zero, a negative orb_fs_status, or
+ * -ORB_FS_UNSUPPORTED on a kernel without the operation. */
 struct orb_stat {
     uint64_t size;
     uint32_t kind;
@@ -138,11 +140,20 @@ struct orb_stat {
     uint32_t uid;
     uint32_t gid;
 };
+/* Follows a final symbolic link. */
 int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out);
+/* As orb_std_stat, but does not follow a final symbolic link: a symlink is
+ * reported with kind == 2 and size equal to its target length. Returns -ORB_FS_UNSUPPORTED
+ * on an older kernel without FS_LSTAT. */
+int64_t orb_std_lstat(const void *path, size_t len, struct orb_stat *out);
 /* Store owner/group ids. u32::MAX leaves that field unchanged. The VFS
  * records ownership but does not enforce it. Returns zero or a negative
  * orb_fs_status. */
 int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group);
+/* As orb_std_chown, but does not follow a final symbolic link: the owner/group
+ * of the link itself are changed. Returns zero or a negative orb_fs_status
+ * (-ORB_FS_UNSUPPORTED on an older kernel). */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group);
 int64_t orb_fd_chown(uint64_t token, uint32_t owner, uint32_t group);
 /* Change permission bits (masked to 0o7777). Returns zero or a negative
  * orb_fs_status. */
@@ -239,6 +250,46 @@ int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets);
 int64_t orb_cap_set_sets(const char *path, const struct orb_cap_sets *sets);
 int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets);
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets);
+int64_t orb_cap_get_bounding(uint64_t *bits);
+int64_t orb_cap_drop_bounding(int capability);
+int64_t orb_cap_get_ambient(uint64_t *bits);
+int64_t orb_cap_ambient_raise(int capability);
+int64_t orb_cap_ambient_lower(int capability);
+int64_t orb_cap_ambient_clear(void);
+
+/* DNS records: A and AAAA answers as [family, length, address] pairs; PTR
+ * answers return a raw name. Negative results use orb_fs_status. */
+int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
+                             size_t capacity);
+int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity);
+/* IPv6 PTR lookup: address is 16 network-order bytes. */
+int64_t orb_dns_resolve_ptr6(const void *address, void *out, size_t capacity);
+
+/* Pipes: ids are kernel slots; POSIX descriptors encode the id plus a write
+ * bit. Reads/writes may return -ORB_FS_BUSY when the peer side would block. */
+#define ORB_PIPE_FD_BASE 0x30000000u
+#define ORB_PIPE_FD_WRITE 0x08000000u
+#define ORB_PIPE_FD_ID_MASK 0x00ffffffu
+int64_t orb_pipe_create(void);
+int64_t orb_pipe_read(uint32_t id, void *out, size_t capacity);
+int64_t orb_pipe_write(uint32_t id, const void *data, size_t length);
+int64_t orb_pipe_close(uint32_t id, int write_end);
+int64_t orb_pipe_status(uint32_t id);
+/* Wait options: WNOHANG=1, WUNTRACED=2, WCONTINUED=8. Output is a POSIX wait
+ * status. Returns the pid, 0 with WNOHANG, or a negative status. */
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status);
+/* Stage-2 enabler: clone the caller's user PML4 and app region into private
+ * persistent frames, verify byte equality and release the frames. Returns 1
+ * on success, 0 when paging is unavailable or verification failed. */
+int64_t orb_process_clone_selftest(void);
+/* Fork the calling process (copy-on-write): returns the child pid in
+ * the parent and 0 in the child, or a negative orb_fs_status. */
+int64_t orb_process_fork(void);
+/* Replace the current process image (execve): path ptr/len + launch packet
+ * ptr/len (PROCESS_SPAWN_EX format). Returns 0 on entry handoff or a negated
+ * orb_fs_status if the image could not be loaded. */
+int64_t orb_process_exec(const void *path, size_t path_len,
+                         const void *packet, size_t packet_len);
 int64_t orb_ipv6_link_local(void *address);
 int64_t orb_ipv6_global(void *address);
 int64_t orb_ipv6_router_solicit(void);

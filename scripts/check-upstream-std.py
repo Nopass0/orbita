@@ -40,6 +40,7 @@ def verify(log):
         "upstream std: numeric host lookup passed",
         "upstream std: DNS name resolution passed",
         "upstream std: resolv.conf nameserver and lookup_host passed",
+        "upstream std: lookup_host AAAA, search/ndots and TCP fallback passed",
         "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
         "upstream std: collections, channels, sync and formatting conformance passed",
         "upstream std: SystemTime from RTC and Instant passed",

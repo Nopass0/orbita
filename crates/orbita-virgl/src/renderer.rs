@@ -587,6 +587,54 @@ impl GpuRenderer {
         Some(s)
     }
 
+    fn preview_sprite(&mut self, inst: &Instance, photo: &orbita_ui::gfx::PreviewDraw) -> Option<Instance> {
+        let [x,y,width,height] = photo.card;
+        if !(1..=384).contains(&width) || !(1..=240).contains(&height) { return None; }
+        let (w,h) = (width as u32,height as u32);
+        let key = (photo.identity as u64).wrapping_mul(0x9e3779b97f4a7c15)
+            ^ (u64::from(w)<<32) ^ (u64::from(h)<<16) ^ u64::from(photo.radius) ^ 0xdd27877afad48102;
+        let region = match self.sprites.map.get(&key) {
+            Some(r) => *r,
+            None => {
+                let pos = match self.sprites.alloc(w, h) {
+                    Some(pos) => pos,
+                    None => {
+                        self.sprites.reset();
+                        self.sprites.mark(0, 0, SPRITE_ATLAS, SPRITE_ATLAS);
+                        self.sprites.alloc(w, h)?
+                    }
+                };
+                let len = (w * h) as usize;
+                let mut fallback = Vec::new();
+                let tmp = prepare_sprite_scratch(&mut self.sprites.scratch, &mut fallback, len);
+                tmp.fill(0);
+                let local = [0,0,w as i32,h as i32];
+                if !photo.image.blit_rounded_preview(tmp,(w as usize,h as usize,w as usize),local,local,photo.radius) {
+                    return None;
+                }
+                for row in 0..h {
+                    let dst = ((pos.1 + row) * SPRITE_ATLAS + pos.0) as usize;
+                    self.sprites.pixels[dst..dst + w as usize].copy_from_slice(&tmp[(row * w) as usize..((row + 1) * w) as usize]);
+                }
+                self.sprites.mark(pos.0, pos.1, w, h);
+                self.stats.baked += 1;
+                let r = [pos.0, pos.1, w, h];
+                self.sprites.map.insert(key, r);
+                r
+            }
+        };
+        let inv = 1.0 / SPRITE_ATLAS as f32;
+        let mut s = Instance::default();
+        s.rect = [x as f32, y as f32, w as f32, h as f32];
+        s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
+        s.color0 = [1.0, 1.0, 1.0, 1.0];
+        s.params[0] = 3.0;
+        s.clip = inst.clip;
+        s.extra[0] = inst.extra[0];
+        s.extra[1] = 1.0;
+        Some(s)
+    }
+
     /// Рисует кадр на GPU и показывает его на экране.
     ///
     /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
@@ -639,11 +687,13 @@ impl GpuRenderer {
                 img.extra[1] = 1.0;
                 insts.push(img);
             } else {
-                for inst in &frame.instances[b.start as usize..b.end as usize] {
+                for (i,inst) in frame.instances[b.start as usize..b.end as usize].iter().enumerate() {
                     if insts.len() >= MAX_INSTANCES {
                         break;
                     }
-                    if inst.params[0] as u32 == Kind::Path as u32 {
+                    if let Ok(index) = frame.previews.binary_search_by_key(&(b.start as usize+i), |p| p.position) {
+                        insts.push(self.preview_sprite(inst,&frame.previews[index]).unwrap_or(*inst));
+                    } else if inst.params[0] as u32 == Kind::Path as u32 {
                         if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
                             insts.push(s);
                         }
@@ -868,6 +918,24 @@ mod tests {
                 assert_eq!(*word, expected.to_bits());
             }
         }
+    }
+
+    #[test]
+    fn preview_sprite_reuses_pixels_when_moved() {
+        let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+        let d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
+        let mut r = GpuRenderer::new(&mut dev, 640, 400, &d.ui.p.fonts.atlas).unwrap();
+        let data = orbita_ui::shell::Wallpaper::ALL.iter().find_map(|w| w.preview_png()).unwrap();
+        let mut photo = orbita_ui::gfx::PreviewDraw {
+            position: 0, identity: 99, card: [0,0,64,48], radius: 5,
+            image: alloc::sync::Arc::new(orbita_ui::gfx::bitmap::BitmapWallpaper::decode_png(data).unwrap()),
+        };
+        let first = r.preview_sprite(&Instance::default(), &photo).unwrap();
+        photo.card[0] += 42;
+        let second = r.preview_sprite(&Instance::default(), &photo).unwrap();
+        assert_eq!(second.uv, first.uv);
+        assert_eq!(second.rect[0],42.);
+        assert_eq!(r.stats.baked,1);
     }
 
     #[test]

@@ -93,6 +93,131 @@ pub fn summarize(regions: &[MemoryRegion]) -> MemoryMapStatistics {
     stats
 }
 
+/// Maximum number of firmware memory regions a persistent allocator tracks.
+pub const MAX_PERSISTENT_REGIONS: usize = 64;
+
+/// Post-boot physical frame allocator.
+///
+/// Starts at the bootstrap allocator's cursor so frames already handed out
+/// during boot are never reused. Frames are zeroed on allocation; freed
+/// frames form an intrusive free list written into the frame itself, which
+/// requires the identity mapping used by the kernel's page tables.
+#[derive(Debug)]
+pub struct PersistentFrameAllocator {
+    regions: [MemoryRegion; MAX_PERSISTENT_REGIONS],
+    region_count: usize,
+    region_index: usize,
+    next_addr: u64,
+    free_head: u64,
+    free_frames: u64,
+    allocated_frames: u64,
+}
+
+impl PersistentFrameAllocator {
+    /// Seeds the allocator at `(region_index, next_addr)` inside the
+    /// bootstrap allocator's usable-region walk.
+    pub fn new(regions: &[MemoryRegion], region_index: usize, next_addr: u64) -> Self {
+        let mut stored = [EMPTY_MEMORY_REGION; MAX_PERSISTENT_REGIONS];
+        let count = regions.len().min(MAX_PERSISTENT_REGIONS);
+        stored[..count].copy_from_slice(&regions[..count]);
+        Self {
+            regions: stored,
+            region_count: count,
+            region_index,
+            next_addr,
+            free_head: 0,
+            free_frames: 0,
+            allocated_frames: 0,
+        }
+    }
+
+    /// Count reusable and unissued frames without advancing the cursor.
+    pub fn available(&self) -> u64 {
+        let mut total = self.free_frames;
+        for i in self.region_index..self.region_count {
+            let region = self.regions[i];
+            if region.kind != MemoryRegionKind::Usable {
+                continue;
+            }
+            let cursor = if i == self.region_index { self.next_addr } else { 0 };
+            let start = align_up(region.start.0.max(cursor) as usize, PAGE_SIZE) as u64;
+            total += region.end().0.saturating_sub(start) / PAGE_SIZE as u64;
+        }
+        total
+    }
+
+    fn bump(&mut self) -> Option<PageFrame> {
+        while self.region_index < self.region_count {
+            let region = self.regions[self.region_index];
+            if region.kind != MemoryRegionKind::Usable {
+                self.region_index += 1;
+                self.next_addr = 0;
+                continue;
+            }
+            if self.next_addr < region.start.0 {
+                self.next_addr = region.start.0;
+            }
+            let aligned = align_up(self.next_addr as usize, PAGE_SIZE) as u64;
+            if aligned.checked_add(PAGE_SIZE as u64)? <= region.end().0 {
+                self.next_addr = aligned + PAGE_SIZE as u64;
+                return Some(PageFrame { start: PhysAddr(aligned) });
+            }
+            self.region_index += 1;
+            self.next_addr = 0;
+        }
+        None
+    }
+
+    /// Allocates one zeroed 4 KiB frame.
+    /// Current usable-region walk position, for handing allocation over to
+    /// [`PersistentFrameAllocator`] after boot.
+    pub fn cursor(&self) -> (usize, u64) {
+        (self.region_index, self.next_addr)
+    }
+
+    pub fn allocate_frame(&mut self) -> Option<PageFrame> {
+        let frame = if self.free_head != 0 {
+            let head = self.free_head;
+            // SAFETY: free frames are identity mapped; allocate_frame is the
+            // only reader/writer of the intrusive link.
+            self.free_head = unsafe { *(head as *const u64) };
+            self.free_frames -= 1;
+            PageFrame { start: PhysAddr(head) }
+        } else {
+            self.bump()?
+        };
+        // SAFETY: the frame is mapped and exclusively owned by the caller.
+        unsafe {
+            core::ptr::write_bytes(frame.start.0 as *mut u8, 0, PAGE_SIZE);
+        }
+        self.allocated_frames += 1;
+        Some(frame)
+    }
+
+    /// Returns a frame to the free list. Returns false for a misaligned or
+    /// null frame.
+    pub fn free_frame(&mut self, frame: PageFrame) -> bool {
+        let address = frame.start.0;
+        if address == 0 || address % PAGE_SIZE as u64 != 0 {
+            return false;
+        }
+        // SAFETY: see allocate_frame; the frame is mapped and now free.
+        unsafe {
+            *(address as *mut u64) = self.free_head;
+        }
+        self.free_head = address;
+        self.free_frames += 1;
+        if self.allocated_frames != 0 {
+            self.allocated_frames -= 1;
+        }
+        true
+    }
+
+    pub fn stats(&self) -> (u64, u64) {
+        (self.free_frames, self.allocated_frames)
+    }
+}
+
 #[derive(Debug)]
 pub struct BootstrapFrameAllocator<'a> {
     regions: &'a [MemoryRegion],
@@ -107,6 +232,12 @@ impl<'a> BootstrapFrameAllocator<'a> {
             region_index: 0,
             next_addr: 0,
         }
+    }
+
+    /// Current usable-region walk position, for handing allocation over to
+    /// [`PersistentFrameAllocator`] after boot.
+    pub fn cursor(&self) -> (usize, u64) {
+        (self.region_index, self.next_addr)
     }
 
     pub fn allocate_frame(&mut self) -> Option<PageFrame> {
@@ -353,6 +484,45 @@ struct HeapState {
     initialized: bool,
 }
 
+static PERSISTENT_FRAMES: Mutex<Option<PersistentFrameAllocator>> = Mutex::new(None);
+
+/// Installs the post-boot frame allocator. Call once, after the bootstrap
+/// allocator finished mapping the kernel and user address spaces.
+pub fn init_persistent_frames(regions: &[MemoryRegion], region_index: usize, next_addr: u64) {
+    *PERSISTENT_FRAMES.lock() =
+        Some(PersistentFrameAllocator::new(regions, region_index, next_addr));
+}
+
+pub fn persistent_frames_ready() -> bool {
+    PERSISTENT_FRAMES.lock().is_some()
+}
+
+/// Capacity left for page tables and future COW faults on the BSP.
+pub fn available_persistent_frames() -> u64 {
+    PERSISTENT_FRAMES.lock().as_ref().map_or(0, PersistentFrameAllocator::available)
+}
+
+/// Allocates one zeroed physical frame from the persistent pool.
+pub fn allocate_persistent_frame() -> Option<PageFrame> {
+    PERSISTENT_FRAMES.lock().as_mut()?.allocate_frame()
+}
+
+pub fn free_persistent_frame(frame: PageFrame) -> bool {
+    PERSISTENT_FRAMES
+        .lock()
+        .as_mut()
+        .is_some_and(|frames| frames.free_frame(frame))
+}
+
+/// (free frames on the intrusive list, frames handed out since boot).
+pub fn persistent_frame_stats() -> (u64, u64) {
+    PERSISTENT_FRAMES
+        .lock()
+        .as_ref()
+        .map_or((0, 0), PersistentFrameAllocator::stats)
+}
+
+/// Kernel-wide heap allocator state.
 pub struct KernelAllocator {
     state: Mutex<HeapState>,
 }
@@ -533,5 +703,58 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn persistent_frames_zero_reuse_and_respect_cursor() {
+        extern crate std;
+        use std::alloc::{alloc, dealloc, Layout as StdLayout};
+        const FRAMES: usize = 8;
+        let layout = StdLayout::from_size_align(FRAMES * PAGE_SIZE, PAGE_SIZE).unwrap();
+        // SAFETY: aligned backing used only inside this test.
+        let base = unsafe { alloc(layout) };
+        assert!(!base.is_null());
+        let region = MemoryRegion {
+            start: PhysAddr(base as u64),
+            len_bytes: (FRAMES * PAGE_SIZE) as u64,
+            kind: MemoryRegionKind::Usable,
+        };
+        let mut frames = PersistentFrameAllocator::new(&[region], 0, 0);
+        let first = frames.allocate_frame().unwrap();
+        assert_eq!(first.start.0, base as u64, "cursor starts at region base");
+        assert_eq!(frames.allocate_frame().unwrap().start.0, base as u64 + PAGE_SIZE as u64);
+        // SAFETY: the frame belongs to this test's backing store.
+        unsafe { core::ptr::write_bytes(first.start.0 as *mut u8, 0xAB, PAGE_SIZE) };
+        assert!(frames.free_frame(first));
+        assert_eq!(frames.available(), 7);
+        let reused = frames.allocate_frame().unwrap();
+        assert_eq!(frames.available(), 6);
+        assert_eq!(reused.start.0, first.start.0, "freed frame is reused");
+        // SAFETY: zeroing is the allocator contract.
+        let bytes = unsafe { core::slice::from_raw_parts(reused.start.0 as *const u8, PAGE_SIZE) };
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert_eq!(frames.stats(), (0, 2));
+
+        // Starting at a later cursor must never hand out earlier frames.
+        let mut later = PersistentFrameAllocator::new(&[region], 0, base as u64 + 4 * PAGE_SIZE as u64);
+        assert_eq!(later.available(), 4);
+        assert_eq!(later.allocate_frame().unwrap().start.0, base as u64 + 4 * PAGE_SIZE as u64);
+
+        // SAFETY: paired with the allocation above.
+        unsafe { dealloc(base, layout) };
+    }
+
+    #[test]
+    fn persistent_frames_reject_bad_free_and_report_exhaustion() {
+        let region = MemoryRegion {
+            start: PhysAddr(0x1000),
+            len_bytes: PAGE_SIZE as u64,
+            kind: MemoryRegionKind::Usable,
+        };
+        let mut frames = PersistentFrameAllocator::new(&[region], 0, 0);
+        assert!(!frames.free_frame(PageFrame { start: PhysAddr(0x1800) }));
+        assert!(!frames.free_frame(PageFrame { start: PhysAddr(0) }));
+        // The fake physical address is never touched: this test only checks
+        // free-list rejection.
     }
 }

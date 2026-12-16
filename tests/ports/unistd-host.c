@@ -5,6 +5,8 @@
 #include <string.h>
 #include "errno.h"
 #include "orbita.h"
+#include "sys/acl.h"
+#include "sys/capability.h"
 #include "sys/stat.h"
 #include "unistd.h"
 
@@ -190,12 +192,52 @@ int64_t orb_fd_seek(uint64_t token, int64_t offset, unsigned origin) {
     return seek_result;
 }
 
+static struct orb_stat mock_stat_info;
 int64_t orb_std_stat(const void *path, size_t length, struct orb_stat *out) {
     ++stat_calls;
     (void)path;
     (void)length;
-    if (out) *out = (struct orb_stat){0};
+    if (out) *out = mock_stat_info;
     return stat_result;
+}
+
+int64_t orb_std_lstat(const void *path, size_t length, struct orb_stat *out) {
+    (void)path;
+    (void)length;
+    (void)out;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+static unsigned char mock_acl[64 * 8];
+static int mock_acl_count;
+static int64_t mock_acl_error;
+static struct orb_cap_sets mock_cap_sets;
+
+int64_t orb_acl_get(const char *path, void *buffer, size_t capacity) {
+    if (mock_acl_error) return mock_acl_error;
+    if (strcmp(path, "/home/acl") != 0) return 0;
+    if (buffer == NULL || capacity == 0) return mock_acl_count;
+    if (capacity < (size_t)mock_acl_count) return -ORB_FS_BUFFER_TOO_SMALL;
+    memcpy(buffer, mock_acl, (size_t)mock_acl_count * 8);
+    return mock_acl_count;
+}
+
+int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets) {
+    if (sets == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    *sets = mock_cap_sets;
+    return 0;
+}
+
+static void set_acl_entry(int index, acl_tag_t tag, uint32_t id, unsigned perms) {
+    unsigned char *entry = mock_acl + index * 8;
+    memset(entry, 0, 8);
+    entry[0] = (unsigned char)tag;
+    entry[1] = (unsigned char)(tag >> 8);
+    entry[2] = (unsigned char)(perms & 7u);
+    entry[4] = (unsigned char)id;
+    entry[5] = (unsigned char)(id >> 8);
+    entry[6] = (unsigned char)(id >> 16);
+    entry[7] = (unsigned char)(id >> 24);
 }
 
 static const uint64_t *clock_samples;
@@ -391,6 +433,129 @@ int main(void) {
     assert(orb_test_access("/home/missing", R_OK) == -1 && error_slot == ENOENT);
     assert(orb_test_access(NULL, F_OK) == -1 && error_slot == EINVAL);
     assert(orb_test_access("/home", 64) == -1 && error_slot == EINVAL);
+    error_slot = 0;
+    assert(orb_test_access("", F_OK) == -1 && error_slot == ENOENT);
+
+    /* access(2) uses real ids; mode bits select owner/group/other. */
+    stat_result = 0;
+    for (int i = 0; i < 6; ++i) credentials[i] = 0;
+    credentials[0] = 1234;
+    credentials[1] = 1234;
+    credentials[2] = 1000;
+    credentials[3] = 1000;
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0400,
+                                       .uid = 1000, .gid = 1000};
+    assert(orb_test_access("/home/known", R_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/known", W_OK) == -1 && error_slot == EACCES);
+    error_slot = 0;
+    assert(orb_test_access("/home/known", X_OK) == -1 && error_slot == EACCES);
+
+    /* Group bits require a matching real gid. */
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0040,
+                                       .uid = 1000, .gid = 2000};
+    credentials[2] = 1234;
+    credentials[3] = 2000;
+    assert(orb_test_access("/home/known", R_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/known", W_OK) == -1 && error_slot == EACCES);
+    credentials[3] = 3000;
+    error_slot = 0;
+    assert(orb_test_access("/home/known", R_OK) == -1 && error_slot == EACCES);
+
+    /* Other bits. */
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0004,
+                                       .uid = 1000, .gid = 2000};
+    assert(orb_test_access("/home/known", R_OK) == 0);
+    mock_stat_info.mode = 0000;
+    error_slot = 0;
+    assert(orb_test_access("/home/known", R_OK) == -1 && error_slot == EACCES);
+
+    /* Real root and effective CAP_DAC_OVERRIDE bypass permission bits. */
+    credentials[2] = 0;
+    credentials[3] = 0;
+    assert(orb_test_access("/home/known", R_OK | W_OK | X_OK) == 0);
+    credentials[2] = 1234;
+    credentials[3] = 1234;
+    mock_cap_sets.effective = (uint64_t)1 << CAP_DAC_OVERRIDE;
+    assert(orb_test_access("/home/known", R_OK | W_OK | X_OK) == 0);
+    mock_cap_sets.effective = 0;
+    error_slot = 0;
+    assert(orb_test_access("/home/known", R_OK) == -1 && error_slot == EACCES);
+
+    /* Extended ACL replaces mode bits, mirroring the VFS. */
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0700,
+                                       .uid = 0, .gid = 0};
+    credentials[2] = 1234;
+    credentials[3] = 1234;
+    mock_acl_count = 5;
+    set_acl_entry(0, ACL_USER_OBJ, 0, ACL_READ | ACL_WRITE | ACL_EXECUTE);
+    set_acl_entry(1, ACL_USER, 1234, ACL_READ);
+    set_acl_entry(2, ACL_GROUP_OBJ, 0, ACL_WRITE);
+    set_acl_entry(3, ACL_MASK, 0, ACL_READ);
+    set_acl_entry(4, ACL_OTHER, 0, 0);
+    assert(orb_test_access("/home/acl", R_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", W_OK) == -1 && error_slot == EACCES);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", X_OK) == -1 && error_slot == EACCES);
+
+    /* Owner ACL_USER_OBJ entry. */
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0700,
+                                       .uid = 1000, .gid = 1000};
+    credentials[2] = 1000;
+    credentials[3] = 1000;
+    set_acl_entry(0, ACL_USER_OBJ, 0, ACL_WRITE | ACL_EXECUTE);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", R_OK) == -1 && error_slot == EACCES);
+    assert(orb_test_access("/home/acl", W_OK) == 0);
+    assert(orb_test_access("/home/acl", X_OK) == 0);
+
+    /* Group object is masked by ACL_MASK. */
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0777,
+                                       .uid = 1000, .gid = 2000};
+    credentials[2] = 1234;
+    credentials[3] = 2000;
+    set_acl_entry(0, ACL_USER_OBJ, 0, ACL_READ | ACL_WRITE | ACL_EXECUTE);
+    set_acl_entry(1, ACL_GROUP_OBJ, 0, ACL_READ | ACL_WRITE);
+    set_acl_entry(2, ACL_MASK, 0, ACL_READ);
+    set_acl_entry(3, ACL_OTHER, 0, ACL_READ | ACL_WRITE | ACL_EXECUTE);
+    mock_acl_count = 4;
+    assert(orb_test_access("/home/acl", R_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", W_OK) == -1 && error_slot == EACCES);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", X_OK) == -1 && error_slot == EACCES);
+
+    /* OTHER entry applies when no user/group entry matches. */
+    credentials[3] = 3000;
+    set_acl_entry(0, ACL_USER_OBJ, 0, 0);
+    set_acl_entry(1, ACL_GROUP_OBJ, 0, 0);
+    set_acl_entry(2, ACL_OTHER, 0, ACL_EXECUTE);
+    mock_acl_count = 3;
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", R_OK) == -1 && error_slot == EACCES);
+    assert(orb_test_access("/home/acl", X_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", X_OK | W_OK) == -1 && error_slot == EACCES);
+
+    /* Unsupported ACL query falls back to mode bits; other errors fail. */
+    mock_acl_error = -ORB_FS_UNSUPPORTED;
+    mock_stat_info = (struct orb_stat){.kind = 0, .mode = 0040,
+                                       .uid = 1000, .gid = 1234};
+    credentials[2] = 1234;
+    credentials[3] = 1234;
+    assert(orb_test_access("/home/acl", R_OK) == 0);
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", W_OK) == -1 && error_slot == EACCES);
+    mock_acl_error = -ORB_FS_PERMISSION_DENIED;
+    error_slot = 0;
+    assert(orb_test_access("/home/acl", R_OK) == -1 && error_slot == EACCES);
+    mock_acl_error = 0;
+    mock_acl_count = 0;
+    mock_stat_info = (struct orb_stat){0};
+    for (int i = 0; i < 6; ++i) credentials[i] = 0;
+    stat_result = 0;
 
     assert(orb_test_ftruncate(25, 4) == 0);
     assert(orb_test_fsync(25) == 0);

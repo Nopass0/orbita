@@ -11,7 +11,7 @@ PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 IMAGE_BASE = 0x1000_0000
 IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
-    "pkg delivery staged 6 bundle(s) from esp",
+    "pkg delivery staged 10 bundle(s) from esp",
     "c-sdk smoke: native freestanding C",
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "c-sdk string smoke: copy, overlapping move, fill and compare",
@@ -77,7 +77,7 @@ GUEST_MARKERS = (
 
 
 CPP_MARKERS = (
-    "pkg delivery staged 6 bundle(s) from esp",
+    "pkg delivery staged 10 bundle(s) from esp",
     "cpp-sdk smoke: template and binary file",
     "cpp-sdk string smoke: C linkage",
     "cpp-sdk stdlib: fixed-C-locale wide conversion",
@@ -123,6 +123,7 @@ CPP_MARKERS = (
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
     "cpp-sdk fstream: file input, output and append",
+    "cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits",
     "autorun cpp-hello exit=27",
     "cpp-sdk stat: exact size, types and permission metadata",
     "cpp-sdk stdio paths: rename and remove exact bytes",

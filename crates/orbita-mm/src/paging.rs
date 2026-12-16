@@ -60,6 +60,125 @@ pub trait FrameMemory {
     fn frame(&self, frame: u64) -> Option<&[u64; ENTRIES]>;
 }
 
+/// Source of application bytes for an address-space clone.
+///
+/// The kernel reads the identity-mapped APP region; host tests read a flat
+/// byte arena. This keeps [`clone_user_address_space`] testable without real
+/// paging hardware.
+pub trait AppMemory {
+    fn read(&self, virt: u64, out: &mut [u8]) -> bool;
+}
+
+/// Geometry of the ring-3 app region to clone.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct UserSpaceLayout {
+    pub base: u64,
+    pub size: u64,
+}
+
+impl UserSpaceLayout {
+    /// App region must be 2 MiB aligned with a whole number of 4 KiB pages.
+    pub fn is_valid(self) -> bool {
+        self.base % PAGE_SIZE_2M == 0
+            && self.size != 0
+            && self.size % PAGE_SIZE as u64 == 0
+    }
+}
+
+fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u64, u64)> {
+    let source_pdpt = memory.frame(source_pml4)?[0] & ADDR_MASK;
+    if source_pdpt == 0 {
+        return None;
+    }
+    let source_pd = memory.frame(source_pdpt)?[0] & ADDR_MASK;
+    if source_pd == 0 {
+        return None;
+    }
+
+    let new_pml4 = memory.alloc_frame()?;
+    let new_pdpt = memory.alloc_frame()?;
+    let new_pd = memory.alloc_frame()?;
+
+    // Copy entry by entry: the kernel syscall stack is only 16 KiB, so whole
+    // 4 KiB tables must never be held in locals.
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pml4)?[index];
+        memory.frame_mut(new_pml4)?[index] = value;
+    }
+    memory.frame_mut(new_pml4)?[0] = new_pdpt | PRESENT | WRITABLE | USER;
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pdpt)?[index];
+        memory.frame_mut(new_pdpt)?[index] = value;
+    }
+    memory.frame_mut(new_pdpt)?[0] = new_pd | PRESENT | WRITABLE | USER;
+    for index in 0..ENTRIES {
+        let value = memory.frame(source_pd)?[index];
+        memory.frame_mut(new_pd)?[index] = value;
+    }
+
+    Some((new_pml4, new_pd))
+}
+
+/// Copy-on-write mappings for the low application region.
+pub mod cow;
+
+/// Builds a fresh PML4 that clones the kernel's low-half chain and maps the
+/// app region with private 4 KiB frames copied from `source`.
+///
+/// This is the Stage-1 enabler for fork/exec: the result has no shared
+/// writable page-table frames with `source_pml4` inside the app region.
+/// Intermediate/table allocation failures return None; already allocated
+/// frames are not reclaimed by this design.
+pub fn clone_user_address_space(
+    memory: &mut dyn FrameMemory,
+    source_pml4: u64,
+    layout: UserSpaceLayout,
+    source: &dyn AppMemory,
+) -> Option<u64> {
+    if !layout.is_valid() {
+        return None;
+    }
+    let (new_pml4, new_pd) = clone_low_chain(memory, source_pml4)?;
+
+    let first_index = (layout.base / PAGE_SIZE_2M) as usize;
+    let end = layout.base.checked_add(layout.size)?;
+    let last_index = ((end - 1) / PAGE_SIZE_2M) as usize;
+
+    for index in first_index..=last_index {
+        if index >= ENTRIES {
+            return None;
+        }
+        let table = memory.alloc_frame()?;
+        memory.frame_mut(new_pd)?[index] = table | PRESENT | WRITABLE | USER;
+        let region_start = index as u64 * PAGE_SIZE_2M;
+        let region_end = region_start + PAGE_SIZE_2M;
+        let copy_start = layout.base.max(region_start);
+        let copy_end = end.min(region_end);
+        let mut virt = copy_start;
+        while virt < copy_end {
+            let frame = memory.alloc_frame()?;
+            let destination = memory.frame_mut(frame)?;
+            // SAFETY: one frame is exactly PAGE_SIZE bytes; the cast keeps the
+            // borrow for the duration of the copy.
+            let bytes = unsafe {
+                core::slice::from_raw_parts_mut(
+                    destination.as_mut_ptr() as *mut u8,
+                    PAGE_SIZE,
+                )
+            };
+            if !source.read(virt, bytes) {
+                return None;
+            }
+            let table_entry = ((virt - region_start) / PAGE_SIZE as u64) as usize;
+            memory.frame_mut(table)?[table_entry] =
+                frame | PRESENT | WRITABLE | USER;
+            virt += PAGE_SIZE as u64;
+        }
+    }
+
+    Some(new_pml4)
+}
+
 /// Page-table mapper rooted at a PML4 frame.
 pub struct PageTableMapper {
     pub pml4_frame: u64,
@@ -276,6 +395,185 @@ mod tests {
             let index = (frame / PAGE_SIZE as u64) as usize;
             self.frames.get(index)
         }
+    }
+
+    fn cow_fixture(frames: u64) -> (RamFrames, cow::CowRegion, u64) {
+        let mut mem = RamFrames::new(frames);
+        let root = mem.alloc_frame().unwrap();
+        let mut mapper = PageTableMapper::new(root);
+        let layout = UserSpaceLayout { base: 0x1000_0000, size: PAGE_SIZE_2M };
+        for va in (layout.base..layout.base + layout.size).step_by(PAGE_SIZE) {
+            mapper.map_page(&mut mem, Virt(va), Phys(va), WRITABLE | USER | NO_EXEC).unwrap();
+        }
+        (mem, cow::CowRegion::new(layout).unwrap(), root)
+    }
+
+    #[test]
+    fn cow_fork_allocates_only_tables_and_copies_once_per_writer() {
+        use cow::Resolution::*;
+        let (mut mem, mut region, root) = cow_fixture(12);
+        let va = 0x1000_0000;
+        let before = mem.next;
+        let child = region.fork(&mut mem, root).unwrap();
+        assert_eq!(mem.next - before, 4);
+        assert_eq!(region.required_capacity(true), 2 * ENTRIES + 4);
+        for space in [root, child] {
+            let (phys, flags) = PageTableMapper::new(space).translate(&mem, Virt(va)).unwrap();
+            assert_eq!(phys, Phys(va));
+            assert_eq!(flags & (WRITABLE | NO_EXEC), NO_EXEC);
+        }
+        let private = 0x9000_0000;
+        assert_eq!(region.resolve(&mut mem, child, va + 4095, 7, |addr| {
+            assert_eq!(addr, va);
+            Some(private)
+        }), Some(Copied));
+        assert_eq!(region.resolve(&mut mem, child, va, 7, |_| panic!()), None);
+        assert_eq!(region.resolve(&mut mem, root, va, 3, |_| panic!()), Some(Promoted));
+        assert_eq!(region.pending_copies(), ENTRIES - 1);
+        let grandchild = region.fork(&mut mem, child).unwrap();
+        assert_eq!(region.resolve(&mut mem, child, va, 3, |_| Some(private + 4096)), Some(Copied));
+        assert_eq!(PageTableMapper::new(grandchild).translate(&mem, Virt(va)).unwrap().0, Phys(private));
+        let mut freed = Vec::new();
+        for space in [child, root, grandchild] {
+            region.release(&mut mem, space, |frame| freed.push(frame));
+        }
+        assert_eq!(freed, [private + 4096, private]);
+        assert_eq!(region.pending_copies(), 0);
+        assert_eq!(PageTableMapper::new(root).translate(&mem, Virt(va)).unwrap().0, Phys(va));
+    }
+
+    #[test]
+    fn cow_rejects_other_faults_and_failed_copy_keeps_sharing() {
+        let (mut mem, mut region, root) = cow_fixture(8);
+        let va = 0x1000_0000;
+        let child = region.fork(&mut mem, root).unwrap();
+        for (addr, error) in [(va, 0), (va, 6), (va, 5), (va, 15), (va - 1, 7), (va + PAGE_SIZE_2M, 7)] {
+            assert_eq!(region.resolve(&mut mem, child, addr, error, |_| panic!()), None);
+        }
+        assert_eq!(region.resolve(&mut mem, child, va, 7, |_| None), None);
+        assert_eq!(region.resolve(&mut mem, root, va, 7, |_| Some(0x8000)), Some(cow::Resolution::Copied));
+        region.release(&mut mem, child, |_| panic!());
+        assert_eq!(region.resolve(&mut mem, root, va + 4096, 7, |_| panic!()), Some(cow::Resolution::Promoted));
+    }
+
+    #[test]
+    fn cow_table_exhaustion_leaves_parent_writable() {
+        let (mut mem, mut region, root) = cow_fixture(7);
+        assert_eq!(region.fork(&mut mem, root), None);
+        let (_, flags) = PageTableMapper::new(root).translate(&mem, Virt(0x1000_0000)).unwrap();
+        assert_ne!(flags & WRITABLE, 0);
+        region.release(&mut mem, root, |_| panic!());
+    }
+
+    #[test]
+    fn cow_exec_zero_aliases_survive_fork_and_free_exactly_once() {
+        let (mut mem, mut region, root) = cow_fixture(8);
+        let va = 0x1000_0000;
+        let zero = 0x8000_0000;
+        region.reset_zeroed(&mut mem, root, zero, |_| panic!());
+        let child = region.fork(&mut mem, root).unwrap();
+        let mut freed = Vec::new();
+        region.release(&mut mem, root, |frame| freed.push(frame));
+        assert!(freed.is_empty());
+        assert_eq!(region.resolve(&mut mem, child, va, 3, |_| Some(zero + 4096)), Some(cow::Resolution::Copied));
+        let mapper = PageTableMapper::new(child);
+        assert_eq!(mapper.translate(&mem, Virt(va + 4096)).unwrap().0, Phys(zero));
+        region.release(&mut mem, child, |frame| freed.push(frame));
+        assert_eq!(freed, [zero + 4096, zero]);
+    }
+
+    struct FlatMemory {
+        base: u64,
+        bytes: Vec<u8>,
+    }
+
+    impl AppMemory for FlatMemory {
+        fn read(&self, virt: u64, out: &mut [u8]) -> bool {
+            let Some(offset) = virt.checked_sub(self.base) else { return false };
+            let start = offset as usize;
+            if start + out.len() > self.bytes.len() {
+                return false;
+            }
+            out.copy_from_slice(&self.bytes[start..start + out.len()]);
+            true
+        }
+    }
+
+    #[test]
+    fn clones_app_region_into_private_frames() {
+        let base = 0x1000_0000u64;
+        let size = 3 * PAGE_SIZE as u64;
+        let mut ram = RamFrames::new(64);
+        let pml4 = ram.alloc_frame().unwrap();
+        let pdpt = ram.alloc_frame().unwrap();
+        let pd = ram.alloc_frame().unwrap();
+        ram.frame_mut(pml4).unwrap()[0] = pdpt | PRESENT | WRITABLE | USER;
+        ram.frame_mut(pdpt).unwrap()[0] = pd | PRESENT | WRITABLE | USER;
+        let index = (base / PAGE_SIZE_2M) as usize;
+        ram.frame_mut(pd).unwrap()[index] =
+            (base - base % PAGE_SIZE_2M) | PRESENT | WRITABLE | USER | HUGE;
+        ram.frame_mut(pd).unwrap()[1] = 0x40_0000 | PRESENT | WRITABLE | USER | HUGE;
+
+        let mut bytes = vec![0u8; size as usize];
+        for (offset, byte) in bytes.iter_mut().enumerate() {
+            *byte = (offset % 251) as u8;
+        }
+        let flat = FlatMemory { base, bytes };
+        let layout = UserSpaceLayout { base, size };
+        let clone = clone_user_address_space(&mut ram, pml4, layout, &flat).unwrap();
+        assert_ne!(clone, pml4);
+        let clone_pml4 = ram.frame(clone).unwrap();
+        assert_ne!(clone_pml4[0] & ADDR_MASK, pdpt);
+        let clone_pdpt = clone_pml4[0] & ADDR_MASK;
+        assert_ne!(ram.frame(clone_pdpt).unwrap()[0] & ADDR_MASK, pd);
+        let clone_pd = ram.frame(clone_pdpt).unwrap()[0] & ADDR_MASK;
+        assert_eq!(
+            ram.frame(clone_pd).unwrap()[1] & HUGE_ADDR_MASK,
+            0x40_0000
+        );
+
+        let mapper = PageTableMapper::new(clone);
+        for page in 0..(size / PAGE_SIZE as u64) {
+            let virt = base + page * PAGE_SIZE as u64;
+            let (phys, flags) = mapper.translate(&ram, Virt(virt)).unwrap();
+            assert_eq!(flags & (PRESENT | WRITABLE | USER), PRESENT | WRITABLE | USER);
+            let copied = unsafe {
+                core::slice::from_raw_parts(
+                    ram.frame(phys.0).unwrap().as_ptr() as *const u8,
+                    PAGE_SIZE,
+                )
+            };
+            let expected = flat.read(virt, &mut [0u8; PAGE_SIZE]);
+            assert!(expected);
+            let mut want = [0u8; PAGE_SIZE];
+            flat.read(virt, &mut want);
+            assert_eq!(copied, &want[..]);
+        }
+
+        let mut changed = flat;
+        changed.bytes[0] ^= 0xff;
+        let (first_phys, _) = mapper.translate(&ram, Virt(base)).unwrap();
+        let first = unsafe {
+            core::slice::from_raw_parts(
+                ram.frame(first_phys.0).unwrap().as_ptr() as *const u8,
+                PAGE_SIZE,
+            )
+        };
+        assert_eq!(first[0], 0);
+    }
+
+    #[test]
+    fn rejects_unaligned_clone_layout() {
+        let mut ram = RamFrames::new(8);
+        let pml4 = ram.alloc_frame().unwrap();
+        let flat = FlatMemory { base: 0x1000_0000, bytes: vec![0u8; PAGE_SIZE] };
+        assert!(clone_user_address_space(
+            &mut ram,
+            pml4,
+            UserSpaceLayout { base: 0x1000_1000, size: PAGE_SIZE as u64 },
+            &flat,
+        )
+        .is_none());
     }
 
     #[test]
