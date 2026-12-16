@@ -33,6 +33,7 @@ fn main() -> io::Result<()> {
 
     let (expected, dest): (&[u8], &str) = match mode.as_str() {
         "binary" => (&[0, 0x80, 13, 10, 0xff], "/home/rust-binary.bin"),
+        "quoted" => (b"\x00\xffUTF\r\n", "/home/stdin-quoted-output.bin"),
         "empty" => (b"", "/home/rust-empty.bin"),
         "pipeline" => (b"xyz", "/home/rust-pipe.bin"),
         _ => panic!("unknown mode"),

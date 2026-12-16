@@ -45,6 +45,7 @@ fn main() {
             let mut over = payload;
             over.push(0x7b);
             assert!(fs.write_file(&mut image, "/home/stdin-over.bin", &over));
+            assert!(fs.write_file(&mut image, "/home/вход с пробелом.bin", b"\x00\xffUTF\r\n"));
             assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
                 include_bytes!("fixtures/native-stdin-capacity.sh")));
             image.0.sync_all().unwrap();
@@ -56,7 +57,10 @@ fn main() {
             for name in ["/home/stdin-capacity.bin", "/home/stdin-capacity-output.bin"] {
                 assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(payload.as_slice()), "{name}");
             }
-            for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit"] {
+            for name in ["/home/вход с пробелом.bin", "/home/stdin-quoted-output.bin"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"\x00\xffUTF\r\n"[..]), "{name}");
+            }
+            for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit", "/home/stdin-quoted-exit"] {
                 assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"0"[..]), "{name}");
             }
             let mut over = payload;
