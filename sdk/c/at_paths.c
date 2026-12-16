@@ -40,15 +40,22 @@ int renameat(int olddirfd, const char *old_path,
 
 int fstatat(int dirfd, const char *path, struct stat *out, int flags)
 {
-    if (require_cwd(dirfd) != 0) return -1;
     if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
         errno = EINVAL;
         return -1;
     }
-    if ((flags & AT_EMPTY_PATH) != 0 && (!path || path[0] == '\0')) {
-        errno = EBADF;
+    if (path == NULL) {
+        errno = EINVAL;
         return -1;
     }
+    if (path[0] == '\0') {
+        if ((flags & AT_EMPTY_PATH) == 0) {
+            errno = ENOENT;
+            return -1;
+        }
+        return fstat(dirfd, out);
+    }
+    if (require_cwd(dirfd) != 0) return -1;
     if ((flags & AT_SYMLINK_NOFOLLOW) != 0) return lstat(path, out);
     return stat(path, out);
 }
@@ -64,22 +71,8 @@ int faccessat(int dirfd, const char *path, int mode, int flags)
         errno = EINVAL;
         return -1;
     }
-    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) {
-        char absolute[ORB_PATH_MAX];
-        if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
-        struct orb_stat info;
-        const int64_t result = orb_std_lstat(absolute, strlen(absolute), &info);
-        if (result == 0) return 0;
-        if (result == -ORB_FS_NOT_FOUND) {
-            errno = ENOENT;
-        } else if (result == -ORB_FS_UNSUPPORTED) {
-            errno = ENOTSUP;
-        } else {
-            errno = EIO;
-        }
-        return -1;
-    }
-    return access(path, mode);
+    return orb_access_path(path, mode, (flags & AT_EACCESS) != 0,
+                           (flags & AT_SYMLINK_NOFOLLOW) != 0);
 }
 
 int symlinkat(const char *target, int dirfd, const char *link_path)
@@ -108,12 +101,26 @@ int linkat(int olddirfd, const char *old_path,
 
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 {
-    if (require_cwd(dirfd) != 0) return -1;
-    if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0
-        || (flags & AT_SYMLINK_NOFOLLOW) != 0) {
+    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (path[0] == '\0') {
+        if ((flags & AT_EMPTY_PATH) == 0) {
+            errno = ENOENT;
+            return -1;
+        }
+        return fchmod(dirfd, mode);
+    }
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) {
         errno = ENOTSUP;
         return -1;
     }
+    if (require_cwd(dirfd) != 0) return -1;
     return chmod(path, mode);
 }
 

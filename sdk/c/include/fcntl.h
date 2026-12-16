@@ -1,8 +1,9 @@
 #ifndef ORBITA_FREESTANDING_FCNTL_H
 #define ORBITA_FREESTANDING_FCNTL_H
 
-/* POSIX *at adapters over the Orbita path ABI. Only AT_FDCWD is backed by a
- * real directory handle; other directory descriptors return EBADF. */
+/* POSIX *at adapters over the Orbita path ABI. AT_FDCWD addresses the
+ * process cwd; AT_EMPTY_PATH on fstatat/fchmodat operates on the descriptor
+ * argument; other directory descriptors return EBADF. */
 
 #include <stddef.h>
 #include <sys/stat.h>
