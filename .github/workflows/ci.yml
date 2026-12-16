@@ -23,6 +23,11 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Check native process and TCP contracts
         run: python scripts/check-native-std.py
+      - name: Exercise check-port in the native Windows CLI
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --locked -p orbita-build --test check_port_cli
 
   host-tests:
     name: Host tests (workspace)

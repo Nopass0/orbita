@@ -7,6 +7,7 @@
 //!                                    container wrapping the ELF) into
 //!                                    `target/orbita-pkg/`
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
+//! - `orbita-build check-port <manifest.orbport> [--json]` — verify without a compiler
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
@@ -31,6 +32,19 @@ const APP_BASE: u64 = 0x1000_0000;
 /// ORBEXEC container constants (must match `orbita-process`).
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
+const DEFAULT_APP_VERSION: &str = "0.1.0";
+
+struct BundleMetadata<'a> {
+    version: &'a str,
+    license: Option<&'a str>,
+    extra: &'a str,
+}
+
+impl Default for BundleMetadata<'_> {
+    fn default() -> Self {
+        Self { version: DEFAULT_APP_VERSION, license: None, extra: "" }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +59,13 @@ fn main() {
         Some("pack") => cmd_pack(args.get(1).map(String::as_str)),
         Some("pack-c") if args.len() == 3 => {
             let mut bundles = Vec::new();
-            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles, "");
+            pack_c_into(&args[1], Path::new(&args[2]), false, &mut bundles);
+        }
+        Some("check-port") if args.len() == 2 && args[1] != "--json" => {
+            check_port(Path::new(&args[1]), false);
+        }
+        Some("check-port") if args.len() == 3 && args[1] != "--json" && args[2] == "--json" => {
+            check_port(Path::new(&args[1]), true);
         }
         Some("pack-port") if args.len() == 2 => {
             let mut bundles = Vec::new();
@@ -60,7 +80,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | check-port <manifest.orbport> [--json] | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke]>");
             std::process::exit(2);
         }
     }
@@ -234,12 +254,18 @@ fn wants_auto_run(dir: &Path) -> bool {
 }
 
 /// Serialize an ORBEXEC container (see `orbita-process/src/format.rs`).
-fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], extra: &str) -> Vec<u8> {
+fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], metadata: BundleMetadata<'_>) -> Vec<u8> {
+    let BundleMetadata { version, license, extra } = metadata;
     let privilege = if ring3 { "requires=ring3\n" } else { "" };
-    let manifest = format!(
-        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion=0.1.0\nauto={}\n{privilege}{extra}",
+    let mut manifest = format!(
+        "name={name}\nentry=orb_main\nbase=0x{APP_BASE:x}\nversion={version}\nauto={}\n{privilege}{extra}",
         if auto { "1" } else { "0" }
     );
+    if let Some(license) = license {
+        manifest.push_str("license=");
+        manifest.push_str(license);
+        manifest.push('\n');
+    }
     let mut out = Vec::with_capacity(24 + manifest.len() + elf.len());
     out.extend_from_slice(&ORBEXEC_MAGIC);
     out.extend_from_slice(&1u16.to_le_bytes()); // container version
@@ -269,6 +295,39 @@ fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
     pack_elf(&name, &elf_path, wants_auto_run(dir), false, Some("orbita-pkg"), collected);
 }
 
+/// Reports validated source declarations, without starting the compiler,
+/// probing guest compatibility, or writing a package.
+fn check_port(path: &Path, json: bool) {
+    let manifest = port_manifest::read(path).unwrap_or_else(|err| {
+        eprintln!("check-port: {}: {err}", path.display());
+        std::process::exit(2);
+    });
+    let (language, standard) = match (manifest.language, manifest.modern_standard) {
+        (port_manifest::Language::C, false) => ("c", "c11"),
+        (port_manifest::Language::C, true) => ("c", "c23"),
+        (port_manifest::Language::Cpp, false) => ("c++", "c++17"),
+        (port_manifest::Language::Cpp, true) => ("c++", "c++23"),
+    };
+    if json {
+        // The manifest parser bounds these identifiers to JSON-safe ASCII.
+        // Do not add unescaped free text or filesystem paths here.
+        println!(
+            concat!(
+                r#"{{"schema":1,"validation_only":true,"name":"{}","target":"x86_64-orbita","#,
+                r#""language":"{}","standard":"{}","sources":{},"version":"{}","license":"{}"}}"#,
+            ),
+            manifest.name, language, standard, manifest.sources.len(), manifest.version,
+            manifest.license,
+        );
+        return;
+    }
+    println!(
+        "manifest ok: name={} target=x86_64-orbita standard={} sources={} version={} license={}",
+        manifest.name, standard, manifest.sources.len(), manifest.version, manifest.license,
+    );
+    println!("validation only: no compiler or package output");
+}
+
 /// Builds a validated declarative source port. `auto` must remain false for
 /// user-supplied manifests; only the built-in test fixture passes true.
 /// Adds the resulting package to `collected`; invalid input exits with status 2.
@@ -293,28 +352,33 @@ fn pack_port_into(path: &Path, auto: bool, collected: &mut Vec<(String, Vec<u8>)
     if manifest.caps_effective {
         identity.push_str("caps_effective=1\n");
     }
-    let auto_run = auto && manifest.auto_run.unwrap_or(true);
-    match manifest.language {
+    let root = workspace_root();
+    let elf_path = match manifest.language {
         port_manifest::Language::C => {
-            pack_c_into(&manifest.name, &manifest.source, auto_run, collected, &identity)
+            c_port::build_c_port(&root, &manifest.name, &manifest.sources, manifest.modern_standard)
         }
         port_manifest::Language::Cpp => {
-            let elf_path = c_port::build_cpp(&workspace_root(), &manifest.name, &manifest.source)
-                .unwrap_or_else(|err| {
-                    eprintln!("pack-port (C++): {err}");
-                    std::process::exit(1);
-                });
-            pack_elf_extra(
-                &manifest.name,
-                &elf_path,
-                auto_run,
-                !auto_run,
-                (!auto_run).then_some("orbita-pkg"),
-                collected,
-                &identity,
-            );
+            c_port::build_cpp_port(&root, &manifest.name, &manifest.sources, manifest.modern_standard)
         }
     }
+    .unwrap_or_else(|err| {
+        eprintln!("pack-port: {err}");
+        std::process::exit(1);
+    });
+    let auto_run = manifest.autorun_for(auto);
+    pack_elf_extra(
+        &manifest.name,
+        &elf_path,
+        auto_run,
+        !auto_run,
+        (!auto_run).then_some("orbita-pkg"),
+        collected,
+        BundleMetadata {
+            version: &manifest.version,
+            license: Some(&manifest.license),
+            extra: &identity,
+        },
+    );
 }
 
 /// Build C source for Orbita, then pass its ELF to the common package writer.
@@ -324,14 +388,13 @@ fn pack_c_into(
     source: &Path,
     auto: bool,
     collected: &mut Vec<(String, Vec<u8>)>,
-    extra: &str,
 ) {
     let elf_path = c_port::build(&workspace_root(), name, source).unwrap_or_else(|err| {
         eprintln!("pack-c: {err}");
         std::process::exit(1);
     });
     let output_subdir = (!auto).then_some("orbita-pkg");
-    pack_elf_extra(name, &elf_path, auto, !auto, output_subdir, collected, extra);
+    pack_elf_extra(name, &elf_path, auto, !auto, output_subdir, collected, BundleMetadata::default());
 }
 
 /// Read the linked ELF at `elf_path`, wrap it with package `name` and
@@ -345,7 +408,7 @@ fn pack_elf(
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
 ) {
-    pack_elf_extra(name, elf_path, auto, ring3, output_subdir, collected, "");
+    pack_elf_extra(name, elf_path, auto, ring3, output_subdir, collected, BundleMetadata::default());
 }
 
 fn pack_elf_extra(
@@ -355,7 +418,7 @@ fn pack_elf_extra(
     ring3: bool,
     output_subdir: Option<&str>,
     collected: &mut Vec<(String, Vec<u8>)>,
-    extra: &str,
+    metadata: BundleMetadata<'_>,
 ) {
     let elf = fs::read(elf_path).unwrap_or_else(|err| {
         eprintln!("pack: cannot read {elf_path:?}: {err}");
@@ -365,7 +428,7 @@ fn pack_elf_extra(
         eprintln!("pack: {elf_path:?} is not an ELF image");
         std::process::exit(1);
     }
-    let bundle = build_orbexec(name, auto, ring3, &elf, extra);
+    let bundle = build_orbexec(name, auto, ring3, &elf, metadata);
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
@@ -542,4 +605,30 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
         img_path.display(),
         image.len()
     );
+}
+
+
+#[cfg(test)]
+mod bundle_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_records_declared_metadata_without_rewriting_elf() {
+        let elf = b"ELF fixture payload";
+        for (metadata, expected, license) in [
+            (BundleMetadata::default(), "version=0.1.0", None),
+            (BundleMetadata { version: "7.24.381", license: Some("BSD-2-Clause"), extra: "setuid=1234\n" },
+             "version=7.24.381", Some("license=BSD-2-Clause")),
+        ] {
+            let package = build_orbexec("hello-test", false, true, elf, metadata);
+            let n = u32::from_le_bytes(package[16..20].try_into().unwrap()) as usize;
+            let manifest = std::str::from_utf8(&package[24..24 + n]).unwrap();
+            let rows: Vec<_> = manifest.lines().filter(|line| line.starts_with("version=")).collect();
+            assert_eq!(rows, [expected]);
+            let licenses: Vec<_> = manifest.lines().filter(|line| line.starts_with("license=")).collect();
+            assert_eq!(licenses, license.into_iter().collect::<Vec<_>>());
+            assert!(manifest.lines().any(|line| line == "requires=ring3"));
+            assert_eq!(&package[24 + n..], elf);
+        }
+    }
 }

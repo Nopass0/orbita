@@ -72,19 +72,25 @@ pub(super) fn valid_name(name: &str) -> bool {
 /// x86-64 ELF named `name`. Returns its path; invalid names, missing
 /// files, unavailable tools and compilation/link failures are propagated.
 pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
+    build_c_port(root, name, std::slice::from_ref(&source.to_path_buf()), false)
+}
+
+pub(super) fn build_c_port(root: &Path, name: &str, sources: &[PathBuf], modern: bool) -> io::Result<PathBuf> {
     if !valid_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid C package name",
         ));
     }
-    if source.extension().and_then(|s| s.to_str()) != Some("c") || !source.is_file() {
+    if sources.is_empty() || sources.iter().any(|source|
+        source.extension().and_then(|s| s.to_str()) != Some("c") || !source.is_file()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected a regular .c source file",
         ));
     }
-    let source = plain_absolute(source.canonicalize()?);
+    let sources = sources.iter().map(|source| source.canonicalize().map(plain_absolute))
+        .collect::<io::Result<Vec<_>>>()?;
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/c");
     fs::create_dir_all(&out_dir)?;
@@ -95,7 +101,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
         .args(X86_64_BASELINE)
         .args([
-            "-std=c11",
+            if modern { "-std=c23" } else { "-std=c11" },
             "-DORBITA_C_START_ATEXIT",
             "-O2",
             "-ffreestanding",
@@ -118,7 +124,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-Xlinker")
         .arg(&link)
         .args(c_units().map(|unit| sdk.join(unit)))
-        .arg(source)
+        .args(sources)
         .arg("-o")
         .arg(&output)
         .status()?;
@@ -138,11 +144,18 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
 /// static SysV ELF, or an input, tool or compilation error. No host libc,
 /// C++ standard library, exceptions, RTTI, or static-initialization runtime.
 pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
-    let ext = source.extension().and_then(|s| s.to_str());
-    if !valid_name(name) || !matches!(ext, Some("cc" | "cpp" | "cxx")) || !source.is_file() {
+    build_cpp_port(root, name, std::slice::from_ref(&source.to_path_buf()), false)
+}
+
+pub(super) fn build_cpp_port(root: &Path, name: &str, sources: &[PathBuf], modern: bool) -> io::Result<PathBuf> {
+    if !valid_name(name) || sources.is_empty() || sources.iter().any(|source| {
+        !matches!(source.extension().and_then(|s| s.to_str()), Some("cc" | "cpp" | "cxx"))
+            || !source.is_file()
+    }) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid C++ package name or source"));
     }
-    let source = plain_absolute(source.canonicalize()?);
+    let sources = sources.iter().map(|source| source.canonicalize().map(plain_absolute))
+        .collect::<io::Result<Vec<_>>>()?;
     let sdk = root.join("sdk/c");
     let cxx = root.join("sdk/cxx/include");
     let out_dir = root.join("target/orbita-build/cpp");
@@ -184,14 +197,14 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
         .args(X86_64_BASELINE)
         .args(common)
-        .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
-            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+        .args([if modern { "-std=c++23" } else { "-std=c++17" },
+            "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit", "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
             "-I"])
         .arg(&cxx)
         .arg("-I")
         .arg(sdk.join("include"))
         .args(["-Xlinker", "-T", "-Xlinker"]).arg(&link)
-        .args(objects).arg(source).arg("-o").arg(&output).status()?;
+        .args(objects).args(sources).arg("-o").arg(&output).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("C++ compilation/link failed: {status}")));
     }
