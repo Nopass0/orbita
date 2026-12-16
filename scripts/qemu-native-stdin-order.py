@@ -38,12 +38,13 @@ with (out / "qemu.log").open("wb") as errors:
         complete = serial.read_text(errors="replace")
         delta = complete[len(before):]
         assert "PANIC:" not in delta and "Exception Type" not in delta
-        expected_launches = 2 if capacity else 1
+        expected_launches = 3 if capacity else 1
         assert delta.count("[app] exit ring3 code=0") == expected_launches, "unexpected count of native launches"
         if capacity:
             assert "ORB_ROOT_STDIN_UNEXPECTED_OVERSIZE_LAUNCH" not in delta
             assert delta.count("ORB_ROOT_STDIN_RUST_PASS:capacity") == 1
             assert delta.count("ORB_ROOT_STDIN_RUST_PASS:quoted") == 1
+            assert delta.count("ORB_ROOT_STDIN_RUST_PASS:relative") == 1
         program = "stdin-rs" if capacity else "hello"
         assert delta.count(f"Orbita OS: app {program} exited with code 0") == expected_launches
         print("ORB_APPS_STDIN_CAPACITY_LAUNCH" if capacity

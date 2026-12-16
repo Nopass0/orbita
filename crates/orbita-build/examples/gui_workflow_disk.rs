@@ -8,6 +8,9 @@ use std::{
 use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
 
 const DIR: &str = "/home/user/!workflow/nested space";
+const STDIN_DIR: &str = "/home/папка ввода";
+const STDIN_NAME: &str = "вход с пробелом.bin";
+const STDIN_RELATIVE: &[u8] = b"\xfe\x00cwd\r\n";
 const SECTORS: u32 = 32768;
 const SCRIPT: &[u8] = include_bytes!("fixtures/gui-workflow.sh");
 
@@ -46,6 +49,8 @@ fn main() {
             over.push(0x7b);
             assert!(fs.write_file(&mut image, "/home/stdin-over.bin", &over));
             assert!(fs.write_file(&mut image, "/home/вход с пробелом.bin", b"\x00\xffUTF\r\n"));
+            assert!(fs.create_dir(&mut image, STDIN_DIR));
+            assert!(fs.write_file(&mut image, &format!("{STDIN_DIR}/{STDIN_NAME}"), STDIN_RELATIVE));
             assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
                 include_bytes!("fixtures/native-stdin-capacity.sh")));
             image.0.sync_all().unwrap();
@@ -63,6 +68,19 @@ fn main() {
             for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit", "/home/stdin-quoted-exit"] {
                 assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"0"[..]), "{name}");
             }
+            for name in [STDIN_NAME, "stdin-relative-output.bin"] {
+                let path = format!("{STDIN_DIR}/{name}");
+                assert_eq!(fs.read_file(&mut image, &path).as_deref(), Some(STDIN_RELATIVE), "{path}");
+            }
+            for (name, expected) in [
+                ("stdin-relative-exit", &b"0"[..]),
+                ("stdin-relative-cwd", STDIN_DIR.as_bytes()),
+            ] {
+                let path = format!("{STDIN_DIR}/{name}");
+                assert_eq!(fs.read_file(&mut image, &path).as_deref(), Some(expected), "{path}");
+                assert!(fs.read_file(&mut image, &format!("/home/{name}")).is_none());
+            }
+            assert!(fs.read_file(&mut image, "/home/stdin-relative-output.bin").is_none());
             let mut over = payload;
             over.push(0x7b);
             assert_eq!(fs.read_file(&mut image, "/home/stdin-over.bin").as_deref(), Some(over.as_slice()));

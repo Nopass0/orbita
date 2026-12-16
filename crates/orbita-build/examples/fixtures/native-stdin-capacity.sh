@@ -6,3 +6,7 @@ run stdin-rs capacity < /home/stdin-capacity.bin
 echo $? > /home/stdin-capacity-exit
 run stdin-rs quoted < "/home/вход с пробелом.bin"
 echo $? > /home/stdin-quoted-exit
+cd "/home/папка ввода"
+run stdin-rs relative < "вход с пробелом.bin"
+echo $? > stdin-relative-exit
+pwd > stdin-relative-cwd
