@@ -2625,7 +2625,32 @@ amespace std`n  поверх существующих C-заголовков SDK
 прошло 67 тестов. Шаблон orbit-note собран в 45 667 байт. Образы с 9
 и 16 пакетами прошли QEMU, по одной загрузке без паник. В смешанном
 образе проверены также COW, exec и сценарии дескрипторов.
-Далее добавить проверки нативного UI в CI.
+Проверки нативного UI добавлены в CI следующим срезом.
 
 В общем прогоне 815 тестов workspace прошли, 13 пропущены.
 [Схема и ограничения](../desktop-runtime.md) · [Проверка в QEMU](../screenshots.md).
+
+### 2026-12-16 · ✅ Автопроверки нативного UI в CI
+
+- `apps-build` теперь запускает `cargo test --manifest-path apps/<app>/Cargo.toml
+  --locked` для `about`, `monitor`, `files`, `settings`, `images` и
+  `calculator --bin` (плюс прежние `--lib`/`--doc`); все хостовые наборы
+  зелёные (14 + 8 + 10 + 1 + 1 и 16 + 13 + 4 теста).
+- В ядро добавлены фичи `desktop-settings-smoke` и `desktop-images-smoke`
+  (автозапуск `bg /apps/settings.orbpkg` и `bg /apps/images.orbpkg`);
+  `scripts/qemu-native-app.py` получил сценарии `settings` (клики «Светлая»
+  и «Тёмная», проверка `desktop: preference theme light/dark`, обои) и
+  `images` (окно ошибки для отсутствующего файла, закрытие кнопкой и
+  `desktop job images exit=0`).
+- Добавлен `scripts/qemu-native-ui-smoke.sh` для одноразовой ESP-директории,
+  QEMU/OVMF и выбора ускорения (`kvm` на Linux, `whpx`/`tcg` по env).
+  Новый CI job `native-ui-smoke` собирает `pack-all --ui-smoke`, для каждого
+  из шести приложений собирает ядро с фичей `desktop-<app>-smoke` под
+  `-D warnings` и прогоняет QMP-сценарий, сохраняя `serial.log`,
+  `*-result.json` и кадры как артефакт `native-ui-proof`.
+- Локальная верификация этого среза (QEMU WHPX, QMP `screendump`):
+  `native about smoke passed`, `native monitor smoke passed`,
+  `native files smoke passed`, `native settings smoke passed`,
+  `native images smoke passed`; `cargo kernel` со всеми новыми фичами —
+  0 предупреждений; `scripts/qemu-native-calculator.py` ранее прошёл на
+  том же коммите (`native calculator smoke passed`).
