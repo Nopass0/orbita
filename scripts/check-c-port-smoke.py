@@ -123,6 +123,7 @@ CPP_MARKERS = (
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
     "cpp-sdk fstream: file input, output and append",
+    "cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits",
     "autorun cpp-hello exit=27",
     "cpp-sdk stat: exact size, types and permission metadata",
     "cpp-sdk stdio paths: rename and remove exact bytes",

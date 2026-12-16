@@ -1,0 +1,320 @@
+#ifndef ORBITA_CXX_NUMERIC
+#define ORBITA_CXX_NUMERIC
+
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class InputIterator, class Type>
+Type accumulate(InputIterator first, InputIterator last, Type init) {
+    for (; first != last; ++first) init = init + *first;
+    return init;
+}
+
+template <class InputIterator, class Type, class BinaryOperation>
+Type accumulate(InputIterator first, InputIterator last, Type init,
+                BinaryOperation operation) {
+    for (; first != last; ++first) init = operation(init, *first);
+    return init;
+}
+
+template <class InputIterator1, class InputIterator2, class Type>
+Type inner_product(InputIterator1 first1, InputIterator1 last1,
+                   InputIterator2 first2, Type init) {
+    for (; first1 != last1; ++first1, ++first2)
+        init = init + ((*first1) * (*first2));
+    return init;
+}
+
+template <class InputIterator1, class InputIterator2, class Type,
+          class BinaryOperation1, class BinaryOperation2>
+Type inner_product(InputIterator1 first1, InputIterator1 last1,
+                   InputIterator2 first2, Type init,
+                   BinaryOperation1 operation1, BinaryOperation2 operation2) {
+    for (; first1 != last1; ++first1, ++first2)
+        init = operation1(init, operation2(*first1, *first2));
+    return init;
+}
+
+template <class InputIterator, class OutputIterator>
+OutputIterator partial_sum(InputIterator first, InputIterator last,
+                           OutputIterator out) {
+    if (first == last) return out;
+    auto value = *first;
+    *out = value;
+    ++out;
+    ++first;
+    for (; first != last; ++first, ++out) {
+        value = value + *first;
+        *out = value;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator, class BinaryOperation>
+OutputIterator partial_sum(InputIterator first, InputIterator last,
+                           OutputIterator out, BinaryOperation operation) {
+    if (first == last) return out;
+    auto value = *first;
+    *out = value;
+    ++out;
+    ++first;
+    for (; first != last; ++first, ++out) {
+        value = operation(value, *first);
+        *out = value;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator>
+OutputIterator adjacent_difference(InputIterator first, InputIterator last,
+                                   OutputIterator out) {
+    if (first == last) return out;
+    auto previous = *first;
+    *out = previous;
+    ++out;
+    ++first;
+    for (; first != last; ++first, ++out) {
+        auto current = *first;
+        *out = current - previous;
+        previous = current;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator, class BinaryOperation>
+OutputIterator adjacent_difference(InputIterator first, InputIterator last,
+                                   OutputIterator out,
+                                   BinaryOperation operation) {
+    if (first == last) return out;
+    auto previous = *first;
+    *out = previous;
+    ++out;
+    ++first;
+    for (; first != last; ++first, ++out) {
+        auto current = *first;
+        *out = operation(current, previous);
+        previous = current;
+    }
+    return out;
+}
+
+namespace __orbita_numeric {
+
+template <class Type>
+constexpr unsigned long long magnitude_impl(Type value, true_type) {
+    const long long signed_value = static_cast<long long>(value);
+    return signed_value < 0
+               ? 0ULL - static_cast<unsigned long long>(signed_value)
+               : static_cast<unsigned long long>(signed_value);
+}
+
+template <class Type>
+constexpr unsigned long long magnitude_impl(Type value, false_type) {
+    return static_cast<unsigned long long>(value);
+}
+
+template <class Type>
+constexpr unsigned long long magnitude(Type value) {
+    return magnitude_impl(value, is_signed<Type>());
+}
+
+} // namespace __orbita_numeric
+
+template <class InputIterator, class Type>
+Type reduce(InputIterator first, InputIterator last, Type init) {
+    for (; first != last; ++first) init = init + *first;
+    return init;
+}
+
+template <class InputIterator, class Type, class BinaryOperation>
+Type reduce(InputIterator first, InputIterator last, Type init,
+            BinaryOperation operation) {
+    for (; first != last; ++first) init = operation(init, *first);
+    return init;
+}
+
+template <class InputIterator>
+typename remove_cv<typename remove_reference<decltype(*declval<InputIterator &>())>::type>::type
+reduce(InputIterator first, InputIterator last) {
+    typedef typename remove_cv<
+        typename remove_reference<decltype(*declval<InputIterator &>())>::type>::type value_type;
+    if (first == last) return value_type();
+    value_type init = *first;
+    ++first;
+    return reduce(first, last, init);
+}
+
+template <class InputIterator1, class InputIterator2, class Type>
+Type transform_reduce(InputIterator1 first1, InputIterator1 last1,
+                      InputIterator2 first2, Type init) {
+    for (; first1 != last1; ++first1, ++first2)
+        init = init + ((*first1) * (*first2));
+    return init;
+}
+
+template <class InputIterator1, class InputIterator2, class Type,
+          class BinaryOperation1, class BinaryOperation2>
+Type transform_reduce(InputIterator1 first1, InputIterator1 last1,
+                      InputIterator2 first2, Type init,
+                      BinaryOperation1 operation1, BinaryOperation2 operation2) {
+    for (; first1 != last1; ++first1, ++first2)
+        init = operation1(init, operation2(*first1, *first2));
+    return init;
+}
+
+template <class InputIterator, class Type, class BinaryOperation,
+          class UnaryOperation>
+Type transform_reduce(InputIterator first, InputIterator last, Type init,
+                      BinaryOperation operation, UnaryOperation unary) {
+    for (; first != last; ++first)
+        init = operation(init, unary(*first));
+    return init;
+}
+
+template <class InputIterator, class OutputIterator, class Type,
+          class BinaryOperation>
+OutputIterator exclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out, Type init,
+                              BinaryOperation operation) {
+    for (; first != last; ++first, ++out) {
+        *out = init;
+        init = operation(init, *first);
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator, class Type>
+OutputIterator exclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out, Type init) {
+    for (; first != last; ++first, ++out) {
+        *out = init;
+        init = init + *first;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator>
+OutputIterator exclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out) {
+    typedef typename remove_cv<
+        typename remove_reference<decltype(*declval<InputIterator &>())>::type>::type value_type;
+    return exclusive_scan(first, last, out, value_type());
+}
+
+template <class InputIterator, class OutputIterator, class Type,
+          class BinaryOperation>
+OutputIterator inclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out, Type init,
+                              BinaryOperation operation) {
+    Type accumulator = init;
+    for (; first != last; ++first, ++out) {
+        accumulator = operation(accumulator, *first);
+        *out = accumulator;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator, class BinaryOperation>
+OutputIterator inclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out, BinaryOperation operation) {
+    if (first == last) return out;
+    auto accumulator = *first;
+    *out = accumulator;
+    ++first;
+    ++out;
+    for (; first != last; ++first, ++out) {
+        accumulator = operation(accumulator, *first);
+        *out = accumulator;
+    }
+    return out;
+}
+
+template <class InputIterator, class OutputIterator>
+OutputIterator inclusive_scan(InputIterator first, InputIterator last,
+                              OutputIterator out) {
+    if (first == last) return out;
+    auto accumulator = *first;
+    *out = accumulator;
+    ++first;
+    ++out;
+    for (; first != last; ++first, ++out) {
+        accumulator = accumulator + *first;
+        *out = accumulator;
+    }
+    return out;
+}
+
+namespace __orbita_numeric {
+
+template <class Type>
+constexpr Type midpoint_signed(Type a, Type b) {
+    if (a == b) return a;
+    if (a > b) {
+        const Type temporary = a;
+        a = b;
+        b = temporary;
+    }
+    if (b < static_cast<Type>(0)) return b - (b - a) / 2;
+    if (a >= static_cast<Type>(0)) return a + (b - a) / 2;
+    return (a + b) / 2;
+}
+
+template <class Type>
+constexpr Type midpoint_unsigned(Type a, Type b) {
+    if (a > b) {
+        const Type temporary = a;
+        a = b;
+        b = temporary;
+    }
+    return a + (b - a) / 2;
+}
+
+template <class Type>
+constexpr Type midpoint_dispatch(Type a, Type b, true_type) {
+    return midpoint_signed(a, b);
+}
+
+template <class Type>
+constexpr Type midpoint_dispatch(Type a, Type b, false_type) {
+    return midpoint_unsigned(a, b);
+}
+
+} // namespace __orbita_numeric
+
+template <class Type>
+constexpr typename enable_if<is_integral<Type>::value, Type>::type
+midpoint(Type a, Type b) {
+    return __orbita_numeric::midpoint_dispatch(a, b, is_signed<Type>());
+}
+
+template <class Type>
+constexpr Type *midpoint(Type *a, Type *b) {
+    return a + (b - a) / 2;
+}
+
+template <class Type>
+constexpr Type gcd(Type a, Type b) {
+    unsigned long long left = __orbita_numeric::magnitude(a);
+    unsigned long long right = __orbita_numeric::magnitude(b);
+    while (right != 0) {
+        const unsigned long long remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    return static_cast<Type>(left);
+}
+
+template <class Type>
+constexpr Type lcm(Type a, Type b) {
+    if (a == static_cast<Type>(0) || b == static_cast<Type>(0))
+        return static_cast<Type>(0);
+    const unsigned long long left = __orbita_numeric::magnitude(a);
+    const unsigned long long right = __orbita_numeric::magnitude(b);
+    return static_cast<Type>((left / gcd(left, right)) * right);
+}
+
+} // namespace std
+
+#endif

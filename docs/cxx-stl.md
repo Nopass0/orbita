@@ -1,7 +1,15 @@
-# C++17: freestanding STL-подмножество
+# C++17: временный freestanding STL-срез и цель libc++
 
-Это не порт libstdc++ или libc++. Заголовки в `sdk/cxx/include` реализуют
-небольшой переносимый слой C++17, который компилируется с
+> **Цель проекта — настоящая libc++ (LLVM libc++), а не собственный
+> freestanding STL.** Заголовки в `sdk/cxx/include` ниже — уже
+> существующий временный слой, он не засчитывается в шкалу C++ STL.
+> Новые срезы C++ STL нужно делать через портирование upstream libc++
+> поверх Orbita C SDK / POSIX-слоя; не расширять этот набор как замену
+> стандартной библиотеке.
+
+Текущий временный слой — не порт libstdc++ или libc++. Заголовки в
+`sdk/cxx/include` реализуют небольшой переносимый слой C++17, который
+компилируется с
 `-ffreestanding -fno-exceptions -fno-rtti` и линкуется с
 [C SDK](ports-c.md). Обычный C++-пакет Orbita собирается через
 `pack-port`; сборщик добавляет `sdk/cxx/include` к путям заголовков и
@@ -37,6 +45,16 @@
 | `<complex>` | `std::complex<T>` для `float`/`double`/`long double`: `real`/`imag`/`norm`/`abs`/`arg`/`conj`, арифметика и составные присваивания, смешанные `complex<T>`/`complex<U>` и скалярные операции с повышением типа, `polar`, `exp`/`log`/`sqrt`/`pow`, тригонометрические и гиперболические функции с обратными, `proj`, `operator<<`/`operator>>` (формат `(real,imag)`) |
 | `<random>` | `linear_congruential_engine`, `minstd_rand0`, `minstd_rand`, `default_random_engine`, `mersenne_twister_engine`, `mt19937`, `mt19937_64`, `seed_seq`, `uniform_int_distribution`, `uniform_real_distribution`, `normal_distribution`, `bernoulli_distribution`, `exponential_distribution`, `poisson_distribution`, `gamma_distribution`, `lognormal_distribution`, `weibull_distribution`, `extreme_value_distribution`, `cauchy_distribution`, `chi_squared_distribution`, `student_t_distribution`, `fisher_f_distribution`, `discrete_distribution`, `piecewise_constant_distribution`, `piecewise_linear_distribution`, `random_device` |
 | `<cstddef>`, `<cstdint>` | стандартные целочисленные типы и `std::size_t` |
+| `<set>` | `set` и `multiset` на сортированном векторе: `insert`, `emplace`, `find`, `count`, `contains`, `erase`, `lower_bound`, `upper_bound`, `equal_range`, итераторы, сравнения |
+| `<deque>` | `deque` на векторной подложке: `push_front`/`pop_front`, `push_back`/`pop_back`, `emplace_front`/`emplace_back`, `at`, `front`/`back`, `resize`, итераторы |
+| `<list>` | двусвязный `list`: `push_front`/`pop_front`, `push_back`/`pop_back`, `emplace_front`/`emplace_back`, `insert`/`erase` по итератору, `front`/`back`, `size`/`empty`, итераторы |
+| `<queue>` | адаптеры `queue` и `priority_queue` (на векторной подложке): `push`, `emplace`, `pop`, `front`, `back`, `top`, `size`, `empty` |
+| `<stack>` | адаптер `stack`: `push`, `emplace`, `pop`, `top`, `size`, `empty` |
+| `<bitset>` | `bitset<N>`: `set`/`reset`/`flip`, `operator[]`, `test`, `count`, `size`, `any`/`none`/`all`, `to_ulong`/`to_ullong`, `to_string`, побитовые `&`/`^`/`~`/ИЛИ и сдвиги |
+| `<numeric>` | `accumulate`, `inner_product`, `partial_sum`, `adjacent_difference`, `reduce`, `transform_reduce`, `gcd`, `lcm`, `midpoint` (`iota` остаётся в `<algorithm>`) |
+| `<iterator>` | теги итераторов `input_iterator_tag`…`random_access_iterator_tag`, `iterator_traits`, `advance`, `distance`, `next`, `prev`, `begin`/`end`/`size`/`empty`/`data` (C++17) |
+| `<limits>` | `numeric_limits` для целых, `float`, `double` и `long double` (`min`/`max`/`lowest`/`epsilon`/`digits`/`is_signed`/`is_integer`/`is_iec559` и др.) |
+| `<exception>`, `<stdexcept>` | `exception`, `logic_error`, `invalid_argument`, `out_of_range`, `length_error`, `domain_error`, `runtime_error`, `overflow_error`, `underflow_error`, `range_error` с `what()`; без `throw` |
 
 ```mermaid
 flowchart LR
@@ -90,6 +108,26 @@ flowchart LR
   default-constructible первую альтернативу и не предоставляет
   `variant_monostate`-специфичных гарантий; `visit` рассчитан на один
   `variant` и общий тип результата.
+- `set`/`multiset` и `deque` используют vector-подложку: итераторы и
+  ссылки инвалидируются вставкой/удалением, а у `deque`
+  `push_front`/`pop_front` имеют O(n) и не дают O(1)-гарантий
+  стандартного deque; это не node-based `std::set` и не блочный
+  `std::deque`.
+- `list` — двусвязный список с O(1)-вставкой и удалением по итератору,
+  без пользовательского allocator; `splice`, `merge` и оптимизации
+  `sort` доступны только в объёме, реализованном в заголовке, без
+  стандартных гарантий сложности.
+- `bitset` работает без исключений: некорректный индекс или операция с
+  битом приводят к `abort()` либо дают 0 по реализации; `to_string()` и
+  конструктор из строки поддержаны.
+- `<exception>`/`<stdexcept>` не используют `throw` и RTTI: классы
+  хранят сообщение и возвращают его из `what()`, исключения сборкой
+  выключены.
+- `<numeric>` реализует `accumulate`, `inner_product`, `partial_sum`,
+  `adjacent_difference`, `reduce`, `transform_reduce`, `gcd`, `lcm` и
+  `midpoint`; `iota` намеренно остаётся в `<algorithm>` и здесь не
+  дублируется. `numeric_limits` покрывает стандартные арифметические
+  типы (целые, `float`, `double`, `long double`).
 - Заголовки используют C-имена (`malloc`, `free`, `memcpy`, `abort`) из
   `sdk/c/include`; это осознанная граница с [C SDK](ports-c.md).
 
@@ -100,8 +138,13 @@ flowchart LR
 `unique_ptr`, `shared_ptr`/`weak_ptr`, `optional`, `variant`, `map`,
 `unordered_map`, `unordered_set`, `tuple`, `function`, `chrono`,
 `iostream`/`sstream`, `fstream`, `locale`, алгоритмы диапазонов, `pair`
-и type traits. `tests/ports/cxx-stl-host.cc`
-запускает тот же probe на хосте с `scripts/check-cxx-stl.sh`.
+и type traits. Он также проверяет новые заголовки (`<set>`, `<deque>`,
+`<list>`, `<queue>`, `<stack>`, `<bitset>`, `<numeric>`, `<iterator>`,
+`<limits>`, `<exception>`/`<stdexcept>`) и печатает маркер
+`cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits`.
+Скрипт `scripts/check-c-port-smoke.py` включает этот маркер в `CPP_MARKERS`.
+Хост-проверка выполняется через `scripts/check-cxx-stl.sh` с
+`tests/ports/cxx-stl-host.cc`.
 
 Гостевой пакет `cpp-hello` собран `pack-all --cpp-smoke` и запущен в QEMU
 (TCG, q35, 512 MiB, 2 vCPU). В serial найдены:
