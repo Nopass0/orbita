@@ -12,8 +12,10 @@ cargo run --release -p orbita-build -- pack-all
 `src/main.rs`, HTML и CSS в `ui/`, PNG в `assets/`. Макросы `include_str!`
 и `include_bytes!` помещают ресурсы внутрь исполняемого файла в пакете
 `.orbpkg`. После загрузки нового образа выполнить `bg summit`.
-[Калькулятор](../apps/calculator), [Настройки](../apps/settings) и
-[Изображения](../apps/images) используют разметку из собственных каталогов.
+[Калькулятор](../apps/calculator), [О системе](../apps/about),
+[Проводник](../apps/files), [Монитор](../apps/monitor),
+[Настройки](../apps/settings) и [Изображения](../apps/images) используют
+разметку и ресурсы из собственных каталогов.
 
 Приложение может передать свои строки и именованные изображения в
 `View::show`. Парсер проверяет пакет OV01 один раз. Запись
@@ -37,6 +39,36 @@ Component::new(0u32)
 Встроенные приложения доступны одновременно с ним, включая полную панель
 `open settings`. Перезагрузка HTML/CSS с диска и изменение дерева элементов
 при обновлении состояния пока не реализованы.
+
+## Проверка и CI
+
+Хостовые тесты каждого пакета запускаются отдельно с зафиксированным
+lockfile: `cargo test --manifest-path apps/<app>/Cargo.toml --locked`.
+Для `calculator` дополнительно проверяются `--lib`, `--bin` и `--doc`.
+В job `apps-build` эти команды выполняются для `calculator`, `about`,
+`monitor`, `files`, `settings` и `images`.
+
+Гостевые окна проверяются QEMU-смоуками. Ядро собирается с одной из
+фич `desktop-calculator-smoke`, `desktop-about-smoke`,
+`desktop-monitor-smoke`, `desktop-files-smoke`,
+`desktop-settings-smoke`, `desktop-images-smoke`; фича автозапускает
+`bg /apps/<app>.orbpkg` и печатает маркер `native <app> smoke`.
+`scripts/qemu-native-calculator.py` проверяет вычисления `(3+4)*2=14`,
+точный десятичный результат `0.3` и копирование; `scripts/qemu-native-app.py
+--app about|monitor|files|settings|images` кликает кнопки через QMP и
+сверяет строки `desktop: label updated ...` / `desktop: preference ...`.
+Скрипт `settings` проверяет переключение темы и обоев через
+`VIEW_PREFERENCE`, `monitor` — срабатывание `VIEW_WAIT` без клика,
+`files` — переход в `/home`, предпросмотр файла и возврат вверх, `images` —
+окно ошибки для отсутствующего файла и закрытие кнопкой (успешное
+декодирование PNG проверяется хостовым тестом). Общий запуск с чистой
+ESP-директорией, QEMU и OVMF: `scripts/qemu-native-ui-smoke.sh APP
+KERNEL_EFI PACKAGE_IMG QEMU OVMF_CODE OVMF_VARS OUTPUT_DIR`.
+
+Job `native-ui-smoke` собирает образ `pack-all --ui-smoke`, для каждого из
+шести приложений собирает ядро с соответствующей фичей (`-D warnings`) и
+запускает сценарий в QEMU, сохраняя serial-журналы, JSON-результаты и
+кадры `screendump` как артефакт `native-ui-proof`.
 
 ## Ввод и кадр
 
