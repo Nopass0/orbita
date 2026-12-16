@@ -894,6 +894,9 @@ pub fn control_center(d: &mut Desktop) {
         let title_right = geometry.title_right(action_left, aw);
         d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
         if let Some((label, size, rect)) = open {
+            if d.notice_keyboard.focused_open == Some(n.id) {
+                d.ui.p.stroke_rect(rect, radius::SM, 2.0, t.accent);
+            }
             if d.ui.button(id2(id("screenshot-notice-open"), n.id), rect, label,
                 crate::ui::ButtonKind::Ghost, size, None).clicked
             {

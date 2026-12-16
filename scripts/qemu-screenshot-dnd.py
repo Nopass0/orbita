@@ -16,9 +16,12 @@ p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verif
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--assert-cancel", action="store_true", help="verify Escape cancels a dragged region before copying")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
+p.add_argument("--assert-keyboard-open", action="store_true", help="verify Tab focus and release-only Enter in the center")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
+if a.assert_keyboard_open and not a.assert_preview:
+    p.error("--assert-keyboard-open requires --assert-preview")
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
 if a.save_verifier and a.assert_live_readonly:
@@ -192,7 +195,27 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             # With both pilots, Open is the left action and Save the right.
             open_x = 1760 if a.save_verifier else 1868
             before_open = shot("before-open")
-            click(open_x, action_y)
+            if a.assert_keyboard_open:
+                q.call("send-key", keys=[{"type": "qcode", "data": "ret"}], **{"hold-time": 140})
+                step()
+                assert log().count("screenshot viewer opened") == 0, "Enter before Tab opened a viewer"
+                q.call("send-key", keys=[{"type": "qcode", "data": "tab"}], **{"hold-time": 140})
+                step()
+                focused = shot("keyboard-open-focus")
+                def action_roi(raster):
+                    return roi(raster, open_x - 50, action_y - 22, 100, 44, step=1)
+                assert delta(action_roi(before_open), action_roi(focused)) > .005, "no visible Open focus"
+                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
+                       **{"hold-time": 140})
+                step()
+                assert log().count("screenshot viewer opened") == 0, "modified Enter opened a viewer"
+                key("ret", True)
+                step()
+                assert log().count("screenshot viewer opened") == 0, "Enter keydown opened a viewer"
+                key("ret", False)
+                result["open_focused_by_tab_and_activated_on_release"] = True
+            else:
+                click(open_x, action_y)
             until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
             viewed = shot("viewer-open")
             size = re.findall(r"screenshot viewer opened (\d+)x(\d+)", log())[-1]

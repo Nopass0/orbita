@@ -480,6 +480,16 @@ present its overlay, and own input suppression and restoration.
 
 ![Предпросмотр снимка, открытый из уведомления в QEMU Software/GOP](media/qemu-screenshot-notice-viewer.webp)
 
+В открытом центре управления Tab выделяет «Открыть» у текущего
+снимка; контур показывает выбранное действие. Обычный Enter открывает
+предпросмотр при отпускании клавиши, а Ctrl+Enter и одно нажатие без
+выделения не открывают его. Замена снимка сбрасывает старый выбор.
+Этот путь не сохраняет файл: «Сохранить» остаётся отдельной кнопкой.
+Проверка с настоящим вводом в QEMU Software/GOP:
+`scripts/qemu-screenshot-dnd.py --assert-preview --assert-keyboard-open`.
+
+![Контур фокуса на кнопке «Открыть» в центре управления Orbita, кадр QEMU](media/qemu-screenshot-notice-keyboard.webp)
+
 Сценарий `scripts/qemu-screenshot-dnd.py --assert-preview` проверяет
 исходные пиксели снимка, закрытие клавишей и кнопкой, а также возврат
 исходных пикселей заднего буфера без повторного копирования.
