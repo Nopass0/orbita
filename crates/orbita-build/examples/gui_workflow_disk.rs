@@ -43,7 +43,7 @@ fn main() {
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let one = b"pkg installed hello > /home/pkg-before\necho $? > /home/pkg-before-code\npkg install hello\npkg installed hello > /home/pkg-first\necho $? > /home/pkg-first-code\npkg install sysinfo\necho $? > /home/pkg-second-install-code\npkg installed sysinfo > /home/pkg-second-first\necho $? > /home/pkg-second-first-code\n";
             let two = b"pkg installed hello > /home/pkg-cold\necho $? > /home/pkg-cold-code\nrun hello\npkg remove hello\npkg installed hello > /home/pkg-after\necho $? > /home/pkg-after-code\npkg installed sysinfo > /home/pkg-second-cold\necho $? > /home/pkg-second-cold-code\n";
-            let three = b"pkg installed hello > /home/pkg-reboot-after\necho $? > /home/pkg-reboot-after-code\npkg installed sysinfo > /home/pkg-second-reboot\necho $? > /home/pkg-second-reboot-code\nrun sysinfo\necho $? > /home/pkg-second-run-code\n";
+            let three = b"pkg remove hello > /home/pkg-remove-again\necho $? > /home/pkg-remove-again-code\npkg installed hello > /home/pkg-reboot-after\necho $? > /home/pkg-reboot-after-code\npkg installed sysinfo > /home/pkg-second-reboot\necho $? > /home/pkg-second-reboot-code\nrun sysinfo\necho $? > /home/pkg-second-run-code\n";
             let retry = b"pkg install hello > /home/pkg-retry\necho $? > /home/pkg-retry-code\npkg installed hello > /home/pkg-retry-info\necho $? > /home/pkg-retry-info-code\nrun hello\necho $? > /home/pkg-retry-run-code\n";
             for (name, data) in [("/home/pkg-retry.sh", &retry[..]), ("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/pkg-reboot.sh", &three[..]), ("/home/keep.txt", &b"unrelated\r\n"[..]), ("/home/sysinfo settings.txt", &b"units=bytes\r\n"[..])] {
                 assert!(fs.write_file(&mut image, name, data));
@@ -125,6 +125,8 @@ fn main() {
             }
             if action == "verify-installed-info-reboot" {
                 for (path, wanted) in [
+                    ("/home/pkg-remove-again", b"pkg remove: `hello` not installed manually".as_slice()),
+                    ("/home/pkg-remove-again-code", b"1".as_slice()),
                     ("/home/pkg-reboot-after", missing.as_slice()),
                     ("/home/pkg-reboot-after-code", b"1".as_slice()),
                     ("/home/pkg-second-reboot", second_exact.as_bytes()),
