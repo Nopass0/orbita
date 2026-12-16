@@ -1977,6 +1977,24 @@ mod file_command_tests {
     }
 
     #[test]
+    fn native_ordered_input_redirections_do_not_launch_until_all_sources_resolve() {
+        let mut fs = volume();
+        fs.create_dir_all("/work/folder").unwrap();
+        fs.create_file_path("/work/first", b"first").unwrap();
+        fs.create_file_path("/work/empty", &[]).unwrap();
+        let mut host = InputHost::default();
+        assert_eq!(run_with_host(&mut fs, &mut host, "run managed < first < empty").0, 0);
+        for command in ["run managed < first < missing", "run managed < first < folder",
+                        "run managed < missing < first"] {
+            let (status, message) = run_with_host(&mut fs, &mut host, command);
+            assert_eq!(status, 1, "{command}");
+            assert!(message.contains("redirect <"), "{message}");
+        }
+        assert_eq!(host.calls, [(String::from("managed"), Some(vec![]))]);
+        assert!(host.background_modes.is_empty());
+    }
+
+    #[test]
     fn native_input_respects_size_before_copy_and_does_not_invoke_on_failure() {
         let mut fs = volume();
         let mut host = InputHost::default();

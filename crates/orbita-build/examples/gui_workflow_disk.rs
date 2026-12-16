@@ -35,6 +35,38 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-stdin-order" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/home/input", b"original\r\n"));
+            assert!(fs.write_file(&mut image, "/home/empty", b""));
+            assert!(fs.write_file(&mut image, "/home/order.sh", include_bytes!("fixtures/native-stdin-order.sh")));
+            image.0.sync_all().unwrap();
+        }
+        "verify-stdin-order" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, bytes) in [
+                ("/home/order-good", &b"0"[..]), ("/home/order-missing", &b"1"[..]),
+                ("/home/order-dir", &b"1"[..]), ("/home/order-reverse", &b"1"[..]),
+                ("/home/input", &b"original\r\n"[..]), ("/home/empty", &b""[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(bytes), "{name}");
+            }
+            // Orbita's command redirection preserves the error message. No
+            // native application output may be mixed into these three files.
+            for (name, error) in [
+                ("/home/order-missing.out", &b"redirect < \"/home/no-input\": NotFound"[..]),
+                ("/home/order-dir.out", &b"redirect < \"/home\": IsDirectory"[..]),
+                ("/home/order-reverse.out", &b"redirect < \"/home/no-input\": NotFound"[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(error), "{name}");
+            }
+            assert!(fs.read_file(&mut image, "/home/order-good.out").is_some_and(|data| !data.is_empty()));
+            println!("Verified ordered native stdin statuses and exact source bytes on the stopped disk");
+        }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
