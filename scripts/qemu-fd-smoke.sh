@@ -82,6 +82,9 @@ for lang, package, status in (("c", "c-hello", 23), ("cpp", "cpp-hello", 27)):
     marker = f"[app] {lang}-sdk assert: repeated inclusion and NDEBUG"
     assert guest.count(marker) == 1, (marker, guest)
     assert guest.index(marker) < guest.index(f"autorun3 {package} exit={status} ring3")
+    resolver_done = f"[app] {lang}-sdk posix: symlink, readlink, truncate, fsync and at paths"
+    assert guest.count(resolver_done) == 1, (resolver_done, guest[-5000:])
+    assert guest.index(marker) < guest.index(resolver_done) < guest.index(f"autorun3 {package} exit={status} ring3")
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: restartable ASCII conversion",
@@ -229,9 +232,9 @@ if argv[2] == "1":
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
-if [[ "$(grep -cx 'FD_FIXTURE_DNS_ANSWER' "$out/peer.log")" != 2 ]]; then
+if ! python3 -B "$here/check-fd-dns.py" "$out/peer.log"; then
     cat "$out/peer.log" >&2
-    echo "Expected two separate C/C++ DNS transactions from the isolated guest" >&2
+    echo "Missing or inconsistent C/C++ resolver evidence from the isolated guest" >&2
     exit 1
 fi
 sha256sum -c "$out/sources.sha"

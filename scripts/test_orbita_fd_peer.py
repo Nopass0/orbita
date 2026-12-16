@@ -29,6 +29,15 @@ class LocalPeer(unittest.TestCase):
         self.assertEqual(struct.unpack("!HH", frame[34:38]), (5399, 53000))
         self.assertEqual(frame[42:], DNS["reply"](bytes.fromhex("1242") + DNS["QUERY"]))
 
+    def test_diagnostic_names_only_the_built_in_fixture(self):
+        fixed = PEER["answer"](dns_frame(DNS["QUERY"]))
+        self.assertEqual(PEER["describe_reply"](fixed[42:]),
+                         "FD_FIXTURE_DNS_DETAIL orbita.test 1 0 1")
+        other = PEER["answer"](dns_frame(DNS["QUERY"].replace(b"orbita", b"otherx")))
+        self.assertEqual(PEER["describe_reply"](other[42:]),
+                         "FD_FIXTURE_DNS_DETAIL <other> 1 3 0")
+        self.assertIsNone(PEER["describe_reply"](b""))
+
     def test_does_not_answer_other_gateway_port_or_name(self):
         for frame in (dns_frame(DNS["QUERY"], destination=bytes((10, 0, 2, 3))),
                       dns_frame(DNS["QUERY"], port=53)):
