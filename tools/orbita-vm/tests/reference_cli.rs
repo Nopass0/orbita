@@ -28,3 +28,36 @@ fn invalid_profiles_and_unknown_backend_options_fail_before_staging() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(expected));
     }
 }
+
+#[test]
+fn missing_kvm_is_reported_without_a_successful_probe() {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || !matches!(
+            std::fs::symlink_metadata("/dev/kvm"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    {
+        return;
+    }
+
+    let probe = Command::new(env!("CARGO_BIN_EXE_orbita-vm"))
+        .args(["probe", "kvm"])
+        .output()
+        .expect("run explicit KVM probe");
+    assert!(!probe.status.success());
+    assert!(probe.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&probe.stderr).contains("could not open /dev/kvm"),
+        "{:?}",
+        probe.stderr
+    );
+
+    let plan = Command::new(env!("CARGO_BIN_EXE_orbita-vm"))
+        .args(["plan", "kvm", "2", "384", "16"])
+        .output()
+        .expect("run offline KVM profile validation");
+    assert!(plan.status.success(), "{:?}", plan.stderr);
+    assert!(plan.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&plan.stdout)
+        .contains("validated only: backend=kvm, vCPUs=2, RAM=402653184 B, disk=16777216 B"));
+}
