@@ -261,6 +261,18 @@ const DEVICE_DESCRIPTOR_LEN: usize = 18;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceRead([u8; DEVICE_PREFIX_LEN]);
 
+/// USB 2.0 signalling speed reported by the port/transport, not by the
+/// device's USB specification version field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Usb2Speed {
+    /// Low-speed signalling.
+    Low,
+    /// Full-speed signalling.
+    Full,
+    /// High-speed signalling.
+    High,
+}
+
 /// Why a device descriptor sequence was rejected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceReadError {
@@ -291,6 +303,22 @@ impl DeviceRead {
 
     /// Returns the raw EP0 packet-size field without assuming a bus speed.
     pub const fn raw_ep0_packet_size(self) -> u8 { self.0[7] }
+
+    /// Validates the endpoint-zero maximum packet size in bytes for the
+    /// observed USB 2.0 speed (USB 2.0 §5.5.3 and table 9-8).
+    ///
+    /// Returns `None` for a size inconsistent with that speed. This neither
+    /// guesses the speed nor handles the SuperSpeed exponent encoding.
+    /// The caller must check this before using the size in a transport.
+    pub const fn usb2_ep0_max_packet(self, speed: Usb2Speed) -> Option<NonZeroU8> {
+        let size = self.raw_ep0_packet_size();
+        let valid = match speed {
+            Usb2Speed::Low => size == 8,
+            Usb2Speed::Full => matches!(size, 8 | 16 | 32 | 64),
+            Usb2Speed::High => size == 64,
+        };
+        if valid { NonZeroU8::new(size) } else { None }
+    }
 
     /// Returns the standard second request for the full device descriptor.
     pub const fn request(self) -> SetupPacket { SetupPacket::read_device() }
@@ -483,6 +511,28 @@ mod tests {
         }
         assert_eq!(all.header_request(2), None);
         assert_eq!(all.header_request(u8::MAX), None);
+    }
+
+    #[test]
+    fn usb2_ep0_validates_all_size_bytes_at_each_speed() {
+        for (speed, expected) in [
+            (Usb2Speed::Low, &[8][..]),
+            (Usb2Speed::Full, &[8, 16, 32, 64][..]),
+            (Usb2Speed::High, &[64][..]),
+        ] {
+            for raw in 0..=u8::MAX {
+                let mut reply = DEVICE;
+                reply[7] = raw;
+                let prefix = DeviceRead::from_prefix_reply(&reply[..8]).unwrap();
+                // The descriptor still says bcdUSB=0x0200 at every speed.
+                assert_eq!(prefix.raw_ep0_packet_size(), raw);
+                let want = expected.contains(&raw).then_some(raw);
+                assert_eq!(
+                    prefix.usb2_ep0_max_packet(speed).map(NonZeroU8::get), want,
+                    "{speed:?} with size byte {raw}",
+                );
+            }
+        }
     }
 
     #[test]

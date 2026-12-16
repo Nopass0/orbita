@@ -7,7 +7,7 @@ use core::num::NonZeroU8;
 use orbita_hw::usb_control::{
     ConfigurationRead, ControlAttachments, ControlReplyError, ControlSequence, ControlStatus,
     DataStage, DeviceRead,
-    SetupPacket,
+    SetupPacket, Usb2Speed,
 };
 use orbita_hw::usb_hid::{BootKeyboard, Transition};
 
@@ -34,6 +34,7 @@ fn first_keyboard_configuration_drives_setup_and_report_lifecycle() {
     let mut sequence = ControlAttachments::new().attach().unwrap();
     let initial = complete(&mut sequence, SetupPacket::read_device_prefix(), &DEVICE[..8]);
     let device = DeviceRead::from_prefix_reply(initial).unwrap();
+    assert_eq!(device.usb2_ep0_max_packet(Usb2Speed::Full), NonZeroU8::new(64));
     let whole = complete(&mut sequence, device.request(), &DEVICE);
     let configs = device.finish(whole).unwrap();
 
