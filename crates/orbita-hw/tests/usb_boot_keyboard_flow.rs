@@ -324,3 +324,47 @@ fn a_changed_ep0_prefix_requires_a_new_descriptor_sequence() {
     assert!(fresh.header_request(0).is_some());
     assert!(fresh.header_request(1).is_none());
 }
+
+#[test]
+fn late_configuration_result_cannot_satisfy_the_next_ordinal_on_the_same_attachment() {
+    let mut sequence = ControlAttachments::new().attach().unwrap();
+    let start = DeviceRead::from_prefix_reply(complete(
+        &mut sequence, SetupPacket::read_device_prefix(), &DEVICE[..8],
+    )).unwrap();
+    let configs = start.finish(complete(&mut sequence, start.request(), &DEVICE)).unwrap();
+    let first = ConfigurationRead::from_header_reply(0, complete(
+        &mut sequence, configs.header_request(0).unwrap(), &KEYBOARD[..9],
+    )).unwrap();
+    let (old_id, mut old) = sequence.begin(first.request()).unwrap();
+    let target = first.finish(old.complete(old_id, ControlStatus::Success, &KEYBOARD).unwrap())
+        .unwrap().unwrap();
+    assert_eq!((target.configuration_value, target.endpoint_address), (7, 0x83));
+
+    // The first transfer has ended. A delayed event must not complete the
+    // next request; both fixed descriptors deliberately have equal length.
+    let mut second = KEYBOARD;
+    second[5] = 12;
+    second[29] = 0x84;
+    let next = ConfigurationRead::from_header_reply(1, complete(
+        &mut sequence, configs.header_request(1).unwrap(), &second[..9],
+    )).unwrap();
+    assert_eq!(next.request().to_bytes(), [0x80, 6, 1, 2, 0, 0, 34, 0]);
+    let (next_id, mut pending) = sequence.begin(next.request()).unwrap();
+    assert_ne!(old_id, next_id);
+    assert_eq!(
+        pending.complete(old_id, ControlStatus::Success, &KEYBOARD),
+        Err(ControlReplyError::Identity),
+    );
+    let target = next.finish(pending.complete(next_id, ControlStatus::Success, &second).unwrap())
+        .unwrap().unwrap();
+    assert_eq!((target.configuration_value, target.endpoint_address), (12, 0x84));
+    assert_eq!(
+        pending.complete(next_id, ControlStatus::Success, &second),
+        Err(ControlReplyError::AlreadyCompleted),
+    );
+    assert_eq!(
+        SetupPacket::set_configuration(NonZeroU8::new(target.configuration_value).unwrap())
+            .to_bytes(),
+        [0, 9, 12, 0, 0, 0, 0, 0],
+    );
+}
