@@ -103,8 +103,8 @@ def row_center(y0, height):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", choices=("about", "monitor", "files"), required=True,
-                        help="native app smoke scenario")
+    parser.add_argument("--app", choices=("about", "monitor", "files", "settings", "images"),
+                        required=True, help="native app smoke scenario")
     parser.add_argument("--serial", type=Path, required=True,
                         help="guest serial log path")
     parser.add_argument("--output", type=Path, required=True,
@@ -354,6 +354,63 @@ def main():
                 "status/path update after key-refresh")
             time.sleep(0.4)
             capture("files")
+
+        elif app == "settings":
+            wait_for(
+                serial, args.timeout,
+                lambda text: ("Orbita OS: native settings smoke" in text and
+                              "desktop: native window opened" in text),
+                "native settings window and smoke markers",
+            )
+            time.sleep(1.0)
+            capture("settings-before")
+
+            # title 28px at y=356, then each 30px row starts 8px lower.
+            row0_y = row_center(392.0, 30.0)  # 407
+            row6_y = row_center(620.0, 30.0)  # 635
+            col0_x = column_center(0, 2)      # 818.5
+            col1_x = column_center(1, 2)      # 981.5
+
+            offset = len(read_serial(serial))
+            click(col1_x, row0_y)  # day -> theme light
+            wait_new_line(offset, is_line("desktop: preference theme light"),
+                          "preference 'theme light' after day button")
+            wait_new_line(offset, lambda line: line.startswith(
+                "desktop: label updated title Оформление"),
+                "settings title confirmation after day button")
+
+            offset = len(read_serial(serial))
+            click(col0_x, row0_y)  # night -> theme dark
+            wait_new_line(offset, is_line("desktop: preference theme dark"),
+                          "preference 'theme dark' after night button")
+
+            offset = len(read_serial(serial))
+            click(CONTENT_X + CONTENT_W / 2, row6_y)  # wallpaper
+            wait_new_line(offset, is_line("desktop: preference wallpaper"),
+                          "preference 'wallpaper' after wall button")
+            time.sleep(0.4)
+            capture("settings")
+
+        elif app == "images":
+            wait_for(
+                serial, args.timeout,
+                lambda text: ("Orbita OS: native images smoke" in text and
+                              "desktop: native window opened" in text and
+                              "desktop: label updated name Alpine.png" in text and
+                              "desktop: label updated size " in text),
+                "native images window (missing-file error layout) and smoke markers",
+            )
+            time.sleep(1.0)
+            capture("images-before")
+
+            # Error layout: name 26, photo 208, size 20, close 34, gap 8.
+            close_y = 356.0 + 26.0 + 8.0 + 208.0 + 8.0 + 20.0 + 8.0 + 17.0  # 651
+            offset = len(read_serial(serial))
+            click(CONTENT_X + CONTENT_W / 2, close_y)
+            wait_new_line(offset, lambda line: line.startswith("desktop job images exit=0"),
+                          "images process exit after close button")
+            time.sleep(0.3)
+            capture("images")
 
         log = read_serial(serial)
         check_panic(log)
