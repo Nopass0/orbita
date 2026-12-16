@@ -59,6 +59,18 @@ fn main() -> io::Result<()> {
     assert_eq!(fs::File::create_new(NESTED).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(NESTED)?, payload);
     assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
+    const OLD: &str = "/home/проверка std/прежнее имя.bin";
+    const MOVED: &str = "/home/проверка std/новое имя.bin";
+    fs::File::create_new(OLD)?.write_all(&payload)?;
+    fs::rename(OLD, MOVED)?;
+    assert!(!fs::exists(OLD)?);
+    assert_eq!(fs::File::create_new(MOVED).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(MOVED)?, payload);
+    fs::File::create_new(OLD)?.write_all(&[0xff, 10, 13, 0x80, 0])?;
+    assert_eq!(fs::read(OLD)?, [0xff, 10, 13, 0x80, 0]);
+    assert_eq!(fs::read(MOVED)?, payload);
+    assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_RENAME_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_UTF8_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_SLOT_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_PASS");

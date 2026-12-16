@@ -49,6 +49,7 @@ fn main() {
             for name in [
                 "/home/create-new-w.bin", "/home/create-new-rw.bin", "/home/create-new-slot.bin",
                 "/home/проверка std/новый файл.bin",
+                "/home/проверка std/новое имя.bin",
             ] {
                 assert_eq!(
                     fs.read_file(&mut image, name).as_deref(),
@@ -58,7 +59,9 @@ fn main() {
             assert!(fs.read_file(&mut image, "/home/create-new-invalid").is_none());
             assert_eq!(fs.read_file(&mut image, "/home/keep-exclusive.txt").as_deref(), Some(&b"unchanged\r\n"[..]));
             assert_eq!(fs.read_file(&mut image, "/home/проверка std/сосед.txt").as_deref(), Some(&b"preserved\r\n"[..]));
-            println!("Verified four exact create_new payloads on the stopped disk");
+            assert_eq!(fs.read_file(&mut image, "/home/проверка std/прежнее имя.bin").as_deref(),
+                Some(&[0xff, 10, 13, 0x80, 0][..]));
+            println!("Verified six exact create_new payloads on the stopped disk");
         }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
