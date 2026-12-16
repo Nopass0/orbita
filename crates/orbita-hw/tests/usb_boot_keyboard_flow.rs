@@ -196,3 +196,40 @@ fn two_boot_keyboards_remain_independent_after_one_disconnects() {
     assert!(decoders[1].update(&reports[1]).unwrap().transitions().is_empty());
     assert_eq!(decoders[1].update(&[0; 8]).unwrap().transitions(), &[Transition::KeyReleased(b)]);
 }
+
+#[test]
+fn composite_mouse_first_targets_keyboard_for_boot_protocol() {
+    // One configuration, two HID interfaces with different endpoint/timing
+    // values. The interface descriptor order is mouse, then keyboard.
+    const COMPOSITE: [u8; 59] = [
+        9, 2, 59, 0, 2, 6, 0, 128, 50,
+        9, 4, 0, 0, 1, 3, 1, 2, 0,
+        9, 0x21, 0x11, 0x01, 0, 1, 0x22, 50, 0,
+        7, 5, 0x81, 3, 4, 0, 8,
+        9, 4, 1, 0, 1, 3, 1, 1, 0,
+        9, 0x21, 0x11, 0x01, 0, 1, 0x22, 63, 0,
+        7, 5, 0x84, 3, 8, 0, 10,
+    ];
+    let mut attachment = ControlAttachments::new().attach().unwrap();
+    let header_request = SetupPacket::read_configuration_header(0);
+    assert_eq!(header_request.to_bytes(), [0x80, 6, 0, 2, 0, 0, 9, 0]);
+    let header = complete(&mut attachment, header_request, &COMPOSITE[..9]);
+    let read = ConfigurationRead::from_header_reply(0, header).unwrap();
+    assert_eq!(read.request().to_bytes(), [0x80, 6, 0, 2, 0, 0, 59, 0]);
+    let complete_configuration = complete(&mut attachment, read.request(), &COMPOSITE);
+    let selected = read.finish(complete_configuration).unwrap().unwrap();
+    assert_eq!(selected.configuration_value, 6);
+    assert_eq!(selected.interface_number, 1);
+    assert_eq!(selected.endpoint_address, 0x84);
+    assert_eq!(selected.max_packet_size, 8);
+    assert_eq!(selected.interval, 10);
+
+    let value = NonZeroU8::new(selected.configuration_value).unwrap();
+    let set_configuration = SetupPacket::set_configuration(value);
+    let set_protocol = SetupPacket::set_boot_protocol(selected.interface_number);
+    assert_eq!(set_configuration.to_bytes(), [0, 9, 6, 0, 0, 0, 0, 0]);
+    assert_eq!(set_protocol.to_bytes(), [0x21, 11, 0, 0, 1, 0, 0, 0]);
+    for setup in [set_configuration, set_protocol] {
+        assert!(complete(&mut attachment, setup, &[]).is_empty());
+    }
+}
