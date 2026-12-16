@@ -6,10 +6,12 @@ import sys
 from pathlib import Path
 
 src = Path(__file__).resolve().parent.parent
-out = Path(sys.argv[1]).resolve()
+capacity = sys.argv[1:2] == ["--capacity"]
+args = sys.argv[2:] if capacity else sys.argv[1:]
+out = Path(args[0]).resolve()
 shim = runpy.run_path(str(src / "scripts/gui-smoke.py"))
 serial = out / "serial.log"
-qemu = sys.argv[2:]
+qemu = args[1:]
 assert qemu and not serial.exists()
 with (out / "qemu.log").open("wb") as errors:
     child = subprocess.Popen([*qemu, "-qmp", "stdio"], stdin=subprocess.PIPE,
@@ -24,7 +26,8 @@ with (out / "qemu.log").open("wb") as errors:
         shim["wait_for_gui_cycles"](serial, count=2)
         before = serial.read_text(errors="replace")
         sync = shim["disk_sync_count"](serial)
-        shim["type_console_text"]("sh /home/order.sh", send)
+        command = "sh /home/stdin-capacity.sh" if capacity else "sh /home/order.sh"
+        shim["type_console_text"](command, send)
         shim["wait_for_gui_cycles"](serial, count=2)
         send("ret")
         try:
@@ -36,8 +39,10 @@ with (out / "qemu.log").open("wb") as errors:
         delta = complete[len(before):]
         assert "PANIC:" not in delta and "Exception Type" not in delta
         assert delta.count("[app] exit ring3 code=0") == 1, "unexpected count of native launches"
-        assert delta.count("Orbita OS: app hello exited with code 0") == 1
-        print("ORB_APPS_REDIRECT_SINGLE_NATIVE_LAUNCH", flush=True)
+        program = "stdin-rs" if capacity else "hello"
+        assert delta.count(f"Orbita OS: app {program} exited with code 0") == 1
+        print("ORB_APPS_STDIN_CAPACITY_LAUNCH" if capacity
+              else "ORB_APPS_REDIRECT_SINGLE_NATIVE_LAUNCH", flush=True)
     finally:
         child.terminate()
         try:

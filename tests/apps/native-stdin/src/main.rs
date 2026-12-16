@@ -1,6 +1,22 @@
 use std::{env, fs, io::{self, Read}};
 fn main() -> io::Result<()> {
     let mode = env::args().nth(1).unwrap();
+    if mode == "capacity" {
+        let mut input = io::stdin().lock();
+        let mut scratch = [0; 4093];
+        let mut body = Vec::new();
+        loop {
+            let n = input.read(&mut scratch)?;
+            if n == 0 { break; }
+            assert!(body.len() + n <= 64 * 1024);
+            body.extend_from_slice(&scratch[..n]);
+        }
+        assert_eq!(body.len(), 64 * 1024);
+        assert_eq!(input.read(&mut [0; 1])?, 0);
+        fs::write("/home/stdin-capacity-output.bin", body)?;
+        println!("ORB_ROOT_STDIN_RUST_PASS:capacity");
+        return Ok(());
+    }
     if mode == "interactive" {
         println!("ORB_ROOT_STDIN_TTY_READY");
         let mut input = [0; 2];

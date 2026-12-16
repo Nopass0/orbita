@@ -35,6 +35,29 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-stdin-capacity" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let payload: Vec<u8> = (0u32..65_536).map(|i| ((i * 37) ^ (i >> 7) ^ (i >> 11)) as u8).collect();
+            assert!(fs.write_file(&mut image, "/home/stdin-capacity.bin", &payload));
+            assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
+                b"pkg install stdin-rs\necho $? > /home/stdin-capacity-install\nrun stdin-rs capacity < /home/stdin-capacity.bin\necho $? > /home/stdin-capacity-exit\n"));
+            image.0.sync_all().unwrap();
+        }
+        "verify-stdin-capacity" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let payload: Vec<u8> = (0u32..65_536).map(|i| ((i * 37) ^ (i >> 7) ^ (i >> 11)) as u8).collect();
+            for name in ["/home/stdin-capacity.bin", "/home/stdin-capacity-output.bin"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(payload.as_slice()), "{name}");
+            }
+            for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"0"[..]), "{name}");
+            }
+            println!("Verified all 65536 stdin bytes, unchanged input and exit code on the stopped disk");
+        }
         "seed-stdin-order" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
