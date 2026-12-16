@@ -55,21 +55,39 @@ impl PathLocks {
         }
     }
 
-    /// Remove every acquisition of the exiting process, including leaked handles.
-    pub fn release_all(&mut self, pid: u32) {
-        self.0.retain(|_, holders| {
-            if holders.writer == Some(pid) {
-                holders.writer = None;
+    /// Drop this owner's locks matching a file closed during exec.
+    pub fn release_matching(&mut self, pid: u32, mut matches: impl FnMut(&str) -> bool) {
+        self.0.retain(|path, holders| {
+            if matches(path) {
+                if holders.writer == Some(pid) { holders.writer = None; }
+                holders.readers.remove(&pid);
             }
-            holders.readers.remove(&pid);
             holders.occupied()
         });
+    }
+
+    /// Remove every acquisition of the exiting process, including leaked handles.
+    pub fn release_all(&mut self, pid: u32) {
+        self.release_matching(pid, |_| true);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_only_releases_matching_owner_and_file() {
+        let mut locks = PathLocks::new();
+        assert!(locks.acquire(1, "/keep", false));
+        assert!(locks.acquire(1, "/close", true));
+        assert!(locks.acquire(2, "/close", true));
+        locks.release_matching(1, |path| path == "/close");
+        assert!(!locks.acquire(3, "/keep", true));
+        assert!(!locks.acquire(3, "/close", false));
+        locks.release_all(2);
+        assert!(locks.acquire(3, "/close", false));
+    }
 
     #[test]
     fn child_cannot_unlock_parent() {

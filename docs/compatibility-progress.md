@@ -26,7 +26,10 @@
    отсутствующего ключа. [PR #106](https://github.com/Nopass0/orbita/pull/106)
    добавил `abs`/`labs`/`llabs` и `div`/`ldiv`/`lldiv`: в гостевых
    C/C++ пакетах проверены модуль числа, частное, остаток и неизменный
-   `errno` на допустимых входах. Теперь есть `strtod`/`strtof`/`strtold`/
+   `errno` на допустимых входах. В C++ `<cstdlib>`/`<cmath>` добавлены
+   `std::abs` для `unsigned int`/`unsigned long`/`unsigned long long`
+   (возвращают аргумент); `long`/`long long` перенесены в `<cstdlib>`, оба
+   заголовка включаются совместно. Теперь есть `strtod`/`strtof`/`strtold`/
    `atof` с корректным однократным округлением и hex-формой, но пункт
    по-прежнему не зачтён: полный `<stdlib.h>` включает и другие функции.
 4. **Частично: память и жизненный цикл.** Порт Rust `std` использует
@@ -105,12 +108,17 @@
 `strerror`, чтение/запись целого файла через собственный SDK, process-local
 `getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
 `truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
+`lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)`/`faccessat` (ABI 169),
 `open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
 `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
 `F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
-файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `fchownat`/`fchown`
-с сохранением uid/gid и отражением в `st_uid`/`st_gid`, а также `*at`
-с `AT_FDCWD`. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
+файлов/stdin/сокетов, `link`/`linkat`, `fchmodat`, `chown`/`fchown`/
+`lchown` и `fchownat` (включая `AT_SYMLINK_NOFOLLOW`: владелец меняется у
+самой символьной ссылки, промежуточные ссылки разрешаются, для висячей
+ссылки меняется её inode; ABI 168) с сохранением uid/gid и отражением в
+`st_uid`/`st_gid`, а также `*at` с `AT_FDCWD`. В C++ `<cstdlib>`/`<cmath>`
+дают `std::abs` для `unsigned int`/`unsigned long`/`unsigned long long`
+(возвращает аргумент) и совместно совместимы. Сокеты получают отдельный fd-диапазон, поэтому `poll`,
 `select`, `close`, `read` и `write` работают с ними как с
 POSIX-дескрипторами (TCP — короткие чтения/записи до 512 байт, UDP —
 до 1472 байт и `EAGAIN` при пустой очереди в неблокирующем режиме). Есть POSIX-фасад
@@ -128,10 +136,22 @@ IPv6 sockopt (`SO_REUSEADDR`, `SO_DOMAIN`/`SO_TYPE`/`SO_PROTOCOL`,
 router advertisement обрабатываются: RA prefix information даёт
 global-адрес, lifetime — default router, non-link-local трафик идёт
 через router. `orb_ipv6_link_local`/`orb_ipv6_global`/
-`orb_ipv6_router_solicit` отдают состояние в ABI. IPv6 multicast
-join/leave поддержан через `IPV6_JOIN_GROUP`/`IPV6_LEAVE_GROUP` с
-MLD report/done и локальным loopback. Router preference,
-DHCPv6 и extension headers пока не реализованы.
+`orb_ipv6_router_solicit` отдают состояние в ABI; RA RDNSS (option 25)
+наполняет `ipv6_dns`.
+IPv6 multicast join/leave поддержан через `IPV6_JOIN_GROUP`/
+`IPV6_LEAVE_GROUP` с MLD report/done и локальным loopback. Входящие
+пакеты разбирают цепочку extension headers (Hop-by-Hop, Routing,
+Fragment, AH, Destination Options; лимит 8 заголовков) и собирают
+фрагменты (до 8 слотов, payload до 16384 байт), отбрасывая усечённые
+заголовки, дублирующий Hop-by-Hop и hop limit 0. DHCPv6-клиент
+(DUID-LLT, Solicit/Advertise/Request/Reply, IA_NA/IAADDR, option 23 DNS,
+link-local multicast `ff02::1:2`, строгая проверка ClientID/ServerID/IAID)
+запускается при загрузке рядом с DHCPv4 и задаёт `ipv6_global` (/128) и
+`ipv6_dns`; Solicit/Request ретранслируются с backoff 1–8 с, после
+NoAddrsAvail начинается новый Solicit. Ограничения: нет router preference,
+IA_PD/prefix delegation, Relay/Reconfigure, Confirm/Release/Decline и
+отдельных таймеров T1/T2/SOL_MAX_RT DHCPv6 (один IA_NA); собираются
+только фрагменты до лимитов стека.
 По умолчанию `accept` ждёт соединения.
 Есть `O_NONBLOCK`, `MSG_DONTWAIT`, TCP `MSG_OOB`, `SO_OOBINLINE`,
 `POLLPRI`, `MSG_WAITALL` с `MSG_PEEK`, таймауты, повторные передачи,
@@ -161,9 +181,21 @@ inheritable и file-effective бит: чтение owner/root, запись root
 включается только при file-effective бите, inheritable сохраняется;
 привилегированный процесс может менять все три набора. `CAP_DAC_OVERRIDE`
 обходит DAC/ACL, `CAP_FOWNER` — проверку владельца. Bounding set
-пока all-ones, ambient caps нет. Это не Linux-таблица
-дескрипторов и не полный POSIX: `AT_SYMLINK_NOFOLLOW` для chown пока
-не реализован.
+уменьшается через `prctl(PR_CAPBSET_DROP)`/`cap_drop_bound`, ambient
+набор поддерживается (`cap_set_ambient`, `prctl(PR_CAP_AMBIENT, ...)`,
+`cap_reset_ambient`) и сохраняется через непривилегированный exec;
+`capget`/`capset` работают с версией v3. Это не Linux-таблица
+дескрипторов и не полный POSIX: `lstat` и
+`fstatat(AT_SYMLINK_NOFOLLOW)` добавлены в SDK (ABI 169 `FS_LSTAT`,
+`FileStat.kind` 0/1/2, `S_IFLNK`/`S_ISLNK`, размер ссылки — длина цели;
+`lstat` не следует по конечной ссылке, `stat` следует), `faccessat`
+принимает `AT_EACCESS`/`AT_SYMLINK_NOFOLLOW` и с `NOFOLLOW` проверяет
+`lstat` (висячая ссылка успешна для `F_OK`, без флага — `ENOENT`).
+Остаются ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по
+fd (пустой путь с `AT_EMPTY_PATH` по-прежнему `EBADF`), нет полной
+POSIX ACL permission-проверки в `access`/`faccessat` (проверяется
+существование), остальные `*at`-флаги не реализованы; проверка
+владельца самой ссылки теперь доступна и гостевому `lstat`.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил
@@ -236,11 +268,21 @@ POSIX, совместимость с glibc/musl и готовые Linux-бина
 7. **Частично: сеть.** TCP-клиент `TcpStream`, `TcpListener`, `UdpSocket`,
    IPv4/IPv6 и DNS-клиент работают поверх ABI сокетов, включая nonblocking
    и таймауты чтения. Серверы DNS берутся из `/etc/resolv.conf`
-   (`nameserver`, опциональный `:port`), иначе — шлюз:53; гостевая проба
-   проверяет и явный сервер, и конфигурацию. Проверены half-close TCP,
-   фильтрация UDP и локальный multicast IPv4/IPv6. Полноценные таймеры
-   TCP, IGMP, IPv6 extension headers и расширенный resolver
-   (`search`/`ndots`, AAAA) остаются открытыми.
+   (`nameserver` IPv4/IPv6, `::1`, `[addr]:port`), затем из выученных
+   DHCPv6/RDNSS IPv6 DNS, иначе — шлюз:53; гостевая проба проверяет
+   явный сервер, конфигурацию, EDNS0 DO+COOKIE, структурный DNSSEC и
+   отрицательный кэш. Проверены half-close TCP, фильтрация UDP,
+   локальный multicast IPv4/IPv6, разбор IPv6 extension headers,
+   сборка фрагментов, RA RDNSS и DHCPv6 в host-тестах. DNSSEC
+   проверяется только структурно (без криптографической валидации),
+   DHCPv6 покрывает ограниченный профиль без IA_PD/Relay; ретрансмиссия
+   Solicit/Request с backoff 1–8 с и перезапуск после NoAddrsAvail есть,
+   отдельных таймеров T1/T2/SOL_MAX_RT нет; гостевой DNS-стенд использует
+   IPv4 nameserver, IPv6 nameserver покрыт host-тестами resolver/стека;
+   полноценные таймеры TCP, IGMP и полный набор правил RFC 6724
+   остаются открытыми. AAAA, IPv6 PTR, `search`/`ndots`, TCP fallback
+   (IPv4 и IPv6), отрицательный кэш и EDNS-опции подключены в резолвере
+   и `lookup_host`.
 
 8. **Частично: тесты `std`.** Гостевое подмножество покрывает fs, сети,
    потоки, каналы, синхронизацию, форматирование, коллекции и path/ffi;

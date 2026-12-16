@@ -42,10 +42,9 @@ fn colors(mode: ThemeMode, close: bool, response: Resp) -> (Color, Color) {
 pub(super) fn button(ui: &mut Ui, id: Id, bounds: Rect, glyph: Icon) -> Resp {
     let response = ui.interact(id, bounds);
     let (fill, ink) = colors(ui.theme.mode, glyph == Icon::IClose, response);
-    ui.p.rect(bounds, radius::SM, Paint::Solid(fill));
-    // The opaque surface makes the glyph independent of the backdrop at
-    // settled window opacity. No wallpaper sampling or backdrop blur.
-    ui.icon(glyph, bounds.center_box(16.0, 16.0), ink);
+    let hover = ui.hover_t(id, response.hovered || response.down);
+    if hover > 0.001 { ui.p.rect(bounds.inset(1.), radius::MD, Paint::Solid(fill.fade(hover))); }
+    ui.icon(glyph, bounds.center_box(16.0, 16.0), ui.theme.ink_muted.mix(ink, hover));
     response
 }
 

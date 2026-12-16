@@ -317,3 +317,59 @@ Software/GOP 1920×1080; редактор за меню сохраняет фо�
 
 ![Альпийское озеро после выбора в госте 1920×1080](media/qemu-wallpaper-restart-commit.webp)
 ![Тот же фон после загрузки гостя с GOP 832×624](media/qemu-wallpaper-restart-832.webp)
+
+### Нативное окно приложения, запущенного через `bg`
+
+QEMU q35/TCG, OVMF, Software/GOP 1920×1080, масштаб 1.0; ядро собрано с
+`--features desktop-job-smoke` и автозапускает `bg /apps/orbit-note.orbpkg`
+из образа `pack-all --ui-smoke`. Окно «Summit» строится по пакету `OV01`
+(`layout.html`, `style.css`, `alpine.png`), которое приложение публикует
+через `VIEW_SHOW`. QMP-клик по кнопке «+ 100 m» передаёт действие, и
+`VIEW_TEXT` обновляет подпись с `0 m` на `100 m` без перезапуска. Кадр
+снят QMP `screendump`, уменьшен до 1440×810 и сжат в JPEG.
+
+![Нативное окно Summit с подписью 100 m](media/qemu-native-view.jpg)
+
+### Нативный калькулятор в QEMU (`bg calculator`)
+
+QEMU q35/TCG, OVMF, Software/GOP 1920×1080, `-device virtio-tablet-pci`,
+`-fw_cfg opt/ovmf/XResolution/YResolution` 1920×1080; ядро собрано с
+`--features desktop-calculator-smoke`, образ — `pack-all --ui-smoke`
+(пакет `calculator.orbpkg`, Rust `std` + `orbita-sdk::view::View`).
+Окно 360×420 строится по `apps/calculator/ui/layout.html` и
+`style.css`: 28 узлов, 24 кнопки, строка описания, выражение, результат и
+статус истории. Скрипт `scripts/qemu-native-calculator.py` кликами QMP
+вводит `(3+4)*2=` (результат `14`), очищает, затем `0,1+0.2=`
+(результат `0.3`) и нажимает «Копия»; в serial подтверждаются
+`desktop: native window opened`,
+`desktop: label updated result 14`,
+`desktop: label updated result 0.3` и строка
+`История 2/16 · скопировано: 0.3`. Кадр снят QMP `screendump`,
+уменьшен до 1440×810 и сохранён в JPEG.
+
+![Нативное окно калькулятора Orbita: 0,1+0.2 = 0.3 и статус скопировано](media/qemu-native-calculator.jpg)
+
+### 16 декабря 2026 · Оформление, программы и часы
+
+QEMU q35, WHPX, 4 vCPU, 512 МиБ, GOP 1920×1080, масштаб 1×,
+программная растеризация на AP, virtio-tablet. Кадры целиком из QMP
+`screendump`. В сборке `cargo kernel` с SSE2 проверены следующие действия.
+
+- Ctrl+Space открывает [сетку](media/orb-launch.png). Кнопка справа от поля
+  поиска переключает [список](media/orb-list.png).
+- Из списка запущен пакет настроек, выбрана нижняя панель и несколько раз
+  изменены обои. [Кадр с Alpine](media/orb-photowall.png) соответствует
+  `wallpaper saved=alpine` в serial. При закрытии получен `settings exit=0`.
+- После двух `help` четыре события wheel-up переместили терминал от
+  приглашения к началу истории. В пакетном калькуляторе 7 × 6 дало 42.
+  Пакеты about, files и monitor завершились с кодом 0. Монитор показал
+  второе обновление без клика.
+- На стандартной сборке UEFI тем же способом открыт
+  [календарь над терминалом](media/orb-calendar.png). Перед этим через
+  правую кнопку мыши запущен hello.sh, видны все три шага цикла.
+  В отдельном прогоне выбрано открытие Alpine.png из меню рабочего стола.
+  Программа «Изображения» показала размер 96×60 и завершилась с кодом 0.
+
+Снимки не дают гарантии частоты кадров. В частности, на стандартном
+soft-float таргете полный кадр с несколькими окнами занимал секунды.
+На SSE2 в serial также были отдельные кадры дольше 100 мс.

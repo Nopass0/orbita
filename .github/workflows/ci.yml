@@ -276,7 +276,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 4"
+          check "pkg delivery staged 9"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="

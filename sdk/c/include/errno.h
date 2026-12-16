@@ -37,6 +37,8 @@ extern "C" {
 #define ENOTDIR 20
 #define EISDIR 21
 #define EINVAL 22
+#define E2BIG 7
+#define ENOEXEC 8
 #define EMFILE 24
 #define EBUSY 16
 #define ENOTEMPTY 39

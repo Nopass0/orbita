@@ -131,6 +131,21 @@ impl PersistentFrameAllocator {
         }
     }
 
+    /// Count reusable and unissued frames without advancing the cursor.
+    pub fn available(&self) -> u64 {
+        let mut total = self.free_frames;
+        for i in self.region_index..self.region_count {
+            let region = self.regions[i];
+            if region.kind != MemoryRegionKind::Usable {
+                continue;
+            }
+            let cursor = if i == self.region_index { self.next_addr } else { 0 };
+            let start = align_up(region.start.0.max(cursor) as usize, PAGE_SIZE) as u64;
+            total += region.end().0.saturating_sub(start) / PAGE_SIZE as u64;
+        }
+        total
+    }
+
     fn bump(&mut self) -> Option<PageFrame> {
         while self.region_index < self.region_count {
             let region = self.regions[self.region_index];
@@ -482,6 +497,11 @@ pub fn persistent_frames_ready() -> bool {
     PERSISTENT_FRAMES.lock().is_some()
 }
 
+/// Capacity left for page tables and future COW faults on the BSP.
+pub fn available_persistent_frames() -> u64 {
+    PERSISTENT_FRAMES.lock().as_ref().map_or(0, PersistentFrameAllocator::available)
+}
+
 /// Allocates one zeroed physical frame from the persistent pool.
 pub fn allocate_persistent_frame() -> Option<PageFrame> {
     PERSISTENT_FRAMES.lock().as_mut()?.allocate_frame()
@@ -706,7 +726,9 @@ mod tests {
         // SAFETY: the frame belongs to this test's backing store.
         unsafe { core::ptr::write_bytes(first.start.0 as *mut u8, 0xAB, PAGE_SIZE) };
         assert!(frames.free_frame(first));
+        assert_eq!(frames.available(), 7);
         let reused = frames.allocate_frame().unwrap();
+        assert_eq!(frames.available(), 6);
         assert_eq!(reused.start.0, first.start.0, "freed frame is reused");
         // SAFETY: zeroing is the allocator contract.
         let bytes = unsafe { core::slice::from_raw_parts(reused.start.0 as *const u8, PAGE_SIZE) };
@@ -715,6 +737,7 @@ mod tests {
 
         // Starting at a later cursor must never hand out earlier frames.
         let mut later = PersistentFrameAllocator::new(&[region], 0, base as u64 + 4 * PAGE_SIZE as u64);
+        assert_eq!(later.available(), 4);
         assert_eq!(later.allocate_frame().unwrap().start.0, base as u64 + 4 * PAGE_SIZE as u64);
 
         // SAFETY: paired with the allocation above.

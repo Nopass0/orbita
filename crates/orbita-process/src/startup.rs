@@ -4,6 +4,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 static NEXT_PID: AtomicU32 = AtomicU32::new(1);
 
+/// Shared PID namespace for fork, exec launch packets and synchronous spawn.
+pub fn allocate_pid() -> Option<u32> {
+    NEXT_PID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        (id <= i32::MAX as u32).then_some(id + 1)
+    }).ok()
+}
+
 /// Maximum size of each packed string list.
 pub const SECTION_MAX: usize = 32768;
 /// Two string lists, a header and a UTF-8 absolute directory.
@@ -59,6 +66,15 @@ impl ChildIo {
     }
 }
 
+/// Why a capability mutation was rejected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapabilityError {
+    /// Capability number outside 0..=63.
+    Invalid,
+    /// Current identity/sets do not permit the change.
+    PermissionDenied,
+}
+
 /// Immutable launch data for a single native address space.
 #[derive(Clone)]
 pub struct Startup {
@@ -82,6 +98,10 @@ pub struct Startup {
     pub effective_capabilities: u64,
     /// Inheritable capability bitmask preserved across exec.
     pub inheritable_capabilities: u64,
+    /// Bounding capability bitmask limiting capabilities gained from files.
+    pub bounding_capabilities: u64,
+    /// Ambient capability bitmask preserved across unprivileged exec.
+    pub ambient_capabilities: u64,
     /// Initial absolute working directory independent of the environment.
     pub cwd: Vec<u8>,
     /// UTF-8 strings separated and terminated by NUL, including `argv[0]`.
@@ -123,11 +143,7 @@ impl Startup {
             append(&mut environment, key, b'=')?;
             append(&mut environment, value, 0)?;
         }
-        let pid = NEXT_PID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
-                (id <= i32::MAX as u32).then_some(id + 1)
-            })
-            .map_err(|_| "process id space exhausted")?;
+        let pid = allocate_pid().ok_or("process id space exhausted")?;
         Ok(Self {
             pid,
             uid: 0,
@@ -139,6 +155,8 @@ impl Startup {
             capabilities: 0,
             effective_capabilities: 0,
             inheritable_capabilities: 0,
+            bounding_capabilities: u64::MAX,
+            ambient_capabilities: 0,
             cwd: cwd.as_bytes().to_vec(),
             arguments,
             environment,
@@ -169,15 +187,103 @@ impl Startup {
         }
     }
 
-    /// Apply Linux-style exec-time file capability inheritance with an
-    /// all-ones bounding set:
-    ///   permitted = (old inheritable & file inheritable) | file permitted
-    ///   effective = if file effective bit { permitted } else { 0 }
-    /// The process inheritable set is preserved.
+    /// Apply Linux-style exec-time capability transformation:
+    ///   ambient'   = privileged file ? 0 : old ambient
+    ///   permitted' = (old inheritable & file inheritable)
+    ///              | (file permitted & old bounding) | ambient'
+    ///   effective' = file effective ? permitted' : ambient'
+    /// A privileged file has setuid/setgid bits or non-empty file capabilities.
+    /// The inheritable and bounding sets are preserved.
+    pub fn apply_exec_capabilities(&mut self, permitted: u64, inheritable: u64,
+                                   effective: bool, privileged: bool) {
+        let ambient = if privileged { 0 } else { self.ambient_capabilities };
+        let new_permitted = (self.inheritable_capabilities & inheritable)
+            | (permitted & self.bounding_capabilities)
+            | ambient;
+        self.capabilities = new_permitted;
+        self.effective_capabilities = if effective { new_permitted } else { ambient };
+        self.ambient_capabilities = ambient;
+    }
+
+    /// Backward-compatible wrapper: non-empty file capability sets make the
+    /// file privileged (and therefore clear ambient capabilities).
     pub fn apply_file_capabilities(&mut self, permitted: u64, inheritable: u64,
                                    effective: bool) {
-        self.capabilities = (self.inheritable_capabilities & inheritable) | permitted;
-        self.effective_capabilities = if effective { self.capabilities } else { 0 };
+        let privileged = permitted != 0 || inheritable != 0;
+        self.apply_exec_capabilities(permitted, inheritable, effective, privileged);
+    }
+
+    /// Apply a capability-set replacement request. `root` is true for uid 0;
+    /// effective must stay inside permitted, new permitted bits must be inside
+    /// the bounding set and ambient bits missing from the new permitted or
+    /// inheritable sets are dropped automatically.
+    pub fn replace_capability_sets(
+        &mut self, permitted: u64, effective: u64, inheritable: u64, root: bool,
+    ) -> Result<(), CapabilityError> {
+        if effective & !permitted != 0 {
+            return Err(CapabilityError::PermissionDenied);
+        }
+        let gained = permitted & !self.capabilities;
+        if gained & !self.bounding_capabilities != 0 {
+            return Err(CapabilityError::PermissionDenied);
+        }
+        if !root
+            && (permitted & !self.capabilities != 0
+                || inheritable & !(self.inheritable_capabilities | permitted) != 0)
+        {
+            return Err(CapabilityError::PermissionDenied);
+        }
+        self.capabilities = permitted;
+        self.effective_capabilities = effective;
+        self.inheritable_capabilities = inheritable;
+        self.ambient_capabilities &= permitted & inheritable;
+        Ok(())
+    }
+
+    /// Drop one capability from the bounding set (irreversible) and from the
+    /// ambient set. Requires uid 0 or effective CAP_SETPCAP (bit 8).
+    pub fn drop_bounding_capability(&mut self, capability: u32, root: bool) -> Result<(), CapabilityError> {
+        if capability > 63 {
+            return Err(CapabilityError::Invalid);
+        }
+        if !root && self.effective_capabilities & (1u64 << 8) == 0 {
+            return Err(CapabilityError::PermissionDenied);
+        }
+        let mask = !(1u64 << capability);
+        self.bounding_capabilities &= mask;
+        self.ambient_capabilities &= mask;
+        Ok(())
+    }
+
+    /// Add one capability to the ambient set; it must already be present in
+    /// the permitted, inheritable and bounding sets.
+    pub fn ambient_raise(&mut self, capability: u32) -> Result<(), CapabilityError> {
+        if capability > 63 {
+            return Err(CapabilityError::Invalid);
+        }
+        let bit = 1u64 << capability;
+        if self.capabilities & bit == 0
+            || self.inheritable_capabilities & bit == 0
+            || self.bounding_capabilities & bit == 0
+        {
+            return Err(CapabilityError::PermissionDenied);
+        }
+        self.ambient_capabilities |= bit;
+        Ok(())
+    }
+
+    /// Remove one capability from the ambient set; clearing an absent bit is fine.
+    pub fn ambient_lower(&mut self, capability: u32) -> Result<(), CapabilityError> {
+        if capability > 63 {
+            return Err(CapabilityError::Invalid);
+        }
+        self.ambient_capabilities &= !(1u64 << capability);
+        Ok(())
+    }
+
+    /// Clear every ambient capability.
+    pub fn ambient_clear(&mut self) {
+        self.ambient_capabilities = 0;
     }
 
     /// Decode PROCESS_SPAWN_EX. The fixed header holds little-endian argv/env
@@ -402,5 +508,63 @@ mod launch_tests {
         assert!(stack[0].buffers[1].is_empty());
         assert_eq!(stack[1].buffers[1], b"inner");
         assert!(ChildIo::route(&mut [], false, b"console").unwrap());
+    }
+
+    #[test]
+    fn bounding_set_masks_file_capabilities() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        start.bounding_capabilities = (1 << 1) | (1 << 3);
+        start.inheritable_capabilities = (1 << 1) | (1 << 3);
+        start.apply_exec_capabilities((1 << 1) | (1 << 5), 1 << 3, true, true);
+        assert_eq!(start.capabilities, (1 << 1) | (1 << 3));
+        assert_eq!(start.effective_capabilities, (1 << 1) | (1 << 3));
+    }
+
+    #[test]
+    fn ambient_survives_unprivileged_exec_and_is_cleared_when_privileged() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        assert_eq!(start.bounding_capabilities, u64::MAX);
+        start.capabilities = 1 << 4;
+        start.inheritable_capabilities = 1 << 4;
+        start.ambient_raise(4).unwrap();
+        start.apply_exec_capabilities(0, 0, false, false);
+        assert_eq!(start.capabilities, 1 << 4);
+        assert_eq!(start.effective_capabilities, 1 << 4);
+        assert_eq!(start.ambient_capabilities, 1 << 4);
+        // A privileged file clears ambient and effective across exec.
+        start.apply_exec_capabilities(0, 0, false, true);
+        assert_eq!(start.capabilities, 0);
+        assert_eq!(start.effective_capabilities, 0);
+        assert_eq!(start.ambient_capabilities, 0);
+    }
+
+    #[test]
+    fn capability_set_invariants_and_ambient_operations() {
+        let mut start = Startup::new("app", [], []).unwrap();
+        let cap = 1 << 13;
+        assert_eq!(start.ambient_raise(13), Err(CapabilityError::PermissionDenied));
+        start.replace_capability_sets(cap, cap, cap, true).unwrap();
+        start.ambient_raise(13).unwrap();
+        assert_eq!(start.ambient_capabilities, cap);
+        // Removing the bit from permitted drops it from ambient.
+        start.replace_capability_sets(0, 0, cap, true).unwrap();
+        assert_eq!(start.ambient_capabilities, 0);
+        start.replace_capability_sets(cap, cap, cap, true).unwrap();
+        start.ambient_raise(13).unwrap();
+        start.ambient_lower(13).unwrap();
+        assert_eq!(start.ambient_capabilities, 0);
+        start.ambient_raise(13).unwrap();
+        start.ambient_clear();
+        assert_eq!(start.ambient_capabilities, 0);
+        // Bounding drop removes the bit from the bounding and ambient sets.
+        start.ambient_raise(13).unwrap();
+        start.drop_bounding_capability(13, false).unwrap_err();
+        start.drop_bounding_capability(13, true).unwrap();
+        assert_eq!(start.bounding_capabilities & cap, 0);
+        assert_eq!(start.ambient_capabilities & cap, 0);
+        assert_eq!(start.ambient_raise(13), Err(CapabilityError::PermissionDenied));
+        start.replace_capability_sets(0, 0, 0, true).unwrap();
+        assert_eq!(start.replace_capability_sets(cap, cap, 0, true).unwrap_err(), CapabilityError::PermissionDenied);
+        assert_eq!(start.drop_bounding_capability(64, true), Err(CapabilityError::Invalid));
     }
 }

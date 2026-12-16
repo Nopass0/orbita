@@ -22,6 +22,8 @@ int orb_test_thrd_sleep(const struct timespec *duration, struct timespec *remain
 }
 
 pid_t orb_test_getpid(void) { return 4242; }
+void orb_signal_reset_interrupt(void);
+int orb_signal_take_interrupt(void);
 
 _Noreturn void orb_test_abort(void) {
     ++abort_calls;
@@ -179,6 +181,23 @@ static void asynchronous_apis(void) {
     assert(sigsuspend(&empty) == -1 && errno == EINTR);
     assert(handler_calls == 1 && handler_last_signo == SIGALRM);
     assert(alarm(0) == 0);
+
+    /* Delivery records whether a blocking call must restart or fail EINTR. */
+    struct sigaction restart_action;
+    restart_action.sa_handler = counting_handler;
+    restart_action.sa_mask = 0;
+    restart_action.sa_flags = SA_RESTART;
+    assert(sigaction(SIGUSR2, &restart_action, NULL) == 0);
+    orb_signal_reset_interrupt();
+    assert(raise(SIGUSR2) == 0);
+    assert(orb_signal_take_interrupt() == 2);
+    assert(orb_signal_take_interrupt() == 0);
+    restart_action.sa_flags = 0;
+    assert(sigaction(SIGUSR2, &restart_action, NULL) == 0);
+    assert(raise(SIGUSR2) == 0);
+    assert(orb_signal_take_interrupt() == 1);
+    assert(sigaction(SIGUSR2, &action, NULL) == 0);
+    assert(sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
 }
 
 static void auto_blocking(void) {

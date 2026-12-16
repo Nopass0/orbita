@@ -6,6 +6,11 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+desktop-job-smoke = []
+desktop-calculator-smoke = []
+desktop-about-smoke = []
+desktop-monitor-smoke = []
+desktop-files-smoke = []
 native-lifecycle-trace = []
 live-usb = []
 wallpaper-timing = []

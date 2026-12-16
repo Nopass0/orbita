@@ -60,12 +60,223 @@ struct Pending6 {
     upper: Vec<u8>,
 }
 
+/// IPv6 next-header values understood by the extension-header walker.
+pub const NEXT_HOP_BY_HOP: u8 = 0;
+pub const NEXT_ROUTING: u8 = 43;
+pub const NEXT_FRAGMENT: u8 = 44;
+pub const NEXT_AH: u8 = 51;
+pub const NEXT_NO_NEXT: u8 = 59;
+pub const NEXT_DESTINATION: u8 = 60;
+
+const MAX_EXTENSION_HEADERS: usize = 8;
+const MAX_FRAGMENT_PAYLOAD: usize = 16384;
+const MAX_FRAGMENT_SLOTS: usize = 8;
+
+/// One in-progress IPv6 fragment reassembly slot.
+#[derive(Debug)]
+struct FragmentBuffer {
+    source: Ipv6Addr,
+    destination: Ipv6Addr,
+    id: u32,
+    next: u8,
+    hop_limit: u8,
+    /// Final payload length; set only when the M=0 (last) fragment arrives.
+    total: Option<usize>,
+    data: Vec<u8>,
+    present: Vec<bool>,
+}
+
+impl FragmentBuffer {
+    fn new(source: Ipv6Addr, destination: Ipv6Addr, id: u32, next: u8, hop_limit: u8) -> Self {
+        Self {
+            source,
+            destination,
+            id,
+            next,
+            hop_limit,
+            total: None,
+            data: Vec::new(),
+            present: Vec::new(),
+        }
+    }
+
+    /// Adds one fragment. Returns `None` for malformed/overlapping input,
+    /// `Some(None)` while incomplete, and `Some(Some((next, payload)))` once
+    /// the M=0 fragment and every byte in `0..total` have been received.
+    fn insert(
+        &mut self,
+        offset: usize,
+        more: bool,
+        payload: &[u8],
+    ) -> Option<Option<(u8, Vec<u8>)>> {
+        if payload.is_empty() || (more && payload.len() % 8 != 0) {
+            return None;
+        }
+        let end = offset.checked_add(payload.len())?;
+        if end > MAX_FRAGMENT_PAYLOAD {
+            return None;
+        }
+        if let Some(total) = self.total {
+            if end > total || (more && end >= total) {
+                return None;
+            }
+        }
+        if more {
+            // Non-last fragments never establish the final datagram length.
+        } else {
+            match self.total {
+                Some(total) if total != end => return None,
+                _ => self.total = Some(end),
+            }
+        }
+        let total = self.total.unwrap_or(end);
+        if total > MAX_FRAGMENT_PAYLOAD || end > total {
+            return None;
+        }
+        // RFC 8200/5722: reject any overlap (even identical bytes) before
+        // mutating the buffer so a rejected fragment cannot poison the slot.
+        for at in offset..end {
+            if at < self.present.len() && self.present[at] {
+                return None;
+            }
+        }
+        if self.data.len() < total {
+            self.data.resize(total, 0);
+            self.present.resize(total, false);
+        }
+        self.data[offset..end].copy_from_slice(payload);
+        self.present[offset..end].fill(true);
+        if let Some(total) = self.total {
+            if self.present.len() == total && self.present.iter().all(|seen| *seen) {
+                return Some(Some((self.next, self.data[..total].to_vec())));
+            }
+        }
+        Some(None)
+    }
+}
+
+/// Result of walking the IPv6 extension-header chain.
+#[derive(Debug)]
+enum Payload6<'a> {
+    Upper { next: u8, body: &'a [u8] },
+    Fragment {
+        next: u8,
+        offset: usize,
+        more: bool,
+        id: u32,
+        data: &'a [u8],
+    },
+}
+
+/// Walks Hop-by-Hop, Routing, Fragment, AH and Destination Options headers.
+/// Returns the upper-layer protocol and its slice, or one non-atomic
+/// fragment that needs reassembly. Rejects truncated headers, a repeated
+/// Hop-by-Hop header and chains deeper than `MAX_EXTENSION_HEADERS`.
+fn classify_payload(
+    mut next: u8,
+    mut body: &[u8],
+    allow_hop_by_hop: bool,
+) -> Option<Payload6<'_>> {
+    let mut depth = 0usize;
+    let mut first = true;
+    let mut seen_routing = false;
+    loop {
+        match next {
+            NEXT_NO_NEXT => return Some(Payload6::Upper { next, body: &[] }),
+            NEXT_HOP_BY_HOP | NEXT_DESTINATION => {
+                if next == NEXT_HOP_BY_HOP && (!first || !allow_hop_by_hop) {
+                    return None;
+                }
+                if body.len() < 8 {
+                    return None;
+                }
+                let length = (usize::from(body[1]) + 1) * 8;
+                if length > body.len() {
+                    return None;
+                }
+                // Validate option TLVs (Pad1, PadN and generic option lengths).
+                let mut at = 2usize;
+                while at < length {
+                    let kind = body[at];
+                    if kind == 0 {
+                        at += 1;
+                        continue;
+                    }
+                    if at + 2 > length {
+                        return None;
+                    }
+                    let skip = usize::from(body[at + 1]);
+                    at += 2 + skip;
+                    if at > length {
+                        return None;
+                    }
+                }
+                next = body[0];
+                body = &body[length..];
+            }
+            NEXT_ROUTING => {
+                if seen_routing || body.len() < 8 || body[3] != 0 {
+                    // Multiple routing headers or a non-zero Segments Left
+                    // for an unsupported routing type are invalid for a host.
+                    return None;
+                }
+                seen_routing = true;
+                let length = (usize::from(body[1]) + 1) * 8;
+                if length > body.len() {
+                    return None;
+                }
+                next = body[0];
+                body = &body[length..];
+            }
+            NEXT_AH => {
+                if body.len() < 12 {
+                    return None;
+                }
+                let length = (usize::from(body[1]) + 2) * 4;
+                if length > body.len() {
+                    return None;
+                }
+                next = body[0];
+                body = &body[length..];
+            }
+            NEXT_FRAGMENT => {
+                if body.len() < 8 {
+                    return None;
+                }
+                let fragment_next = body[0];
+                let raw = u16::from_be_bytes([body[2], body[3]]);
+                let offset = usize::from(raw >> 3) * 8;
+                let more = raw & 1 != 0;
+                let id = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+                let data = &body[8..];
+                if offset + data.len() > MAX_FRAGMENT_PAYLOAD {
+                    return None;
+                }
+                if offset == 0 && !more {
+                    // Atomic fragment: continue walking the chain.
+                    next = fragment_next;
+                    body = data;
+                } else {
+                    return Some(Payload6::Fragment { next: fragment_next, offset, more, id, data });
+                }
+            }
+            _ => return Some(Payload6::Upper { next, body }),
+        }
+        depth += 1;
+        if depth > MAX_EXTENSION_HEADERS {
+            return None;
+        }
+        first = false;
+    }
+}
+
 /// IPv6-owned state attached to [`crate::stack::NetworkStack`].
 #[derive(Debug, Default)]
 pub struct State {
     pub udp: Vec<Udp6Endpoint>,
     pub neighbors: Vec<Neighbor>,
     pending: Vec<Pending6>,
+    fragments: Vec<FragmentBuffer>,
 }
 
 fn add_words(sum: &mut u32, data: &[u8]) {
@@ -194,6 +405,17 @@ fn prefix_matches(address: &Ipv6Addr, prefix: &Ipv6Addr, length: u8) -> bool {
     (left[full] & mask) == (right[full] & mask)
 }
 
+fn add_ipv6_dns(existing: &mut Vec<Ipv6Addr>, learned: &[Ipv6Addr]) {
+    for address in learned {
+        if existing.len() >= 3 {
+            break;
+        }
+        if !existing.contains(address) {
+            existing.push(*address);
+        }
+    }
+}
+
 fn send_router_solicitation(stack: &mut super::NetworkStack, index: usize) -> bool {
     let interface = &stack.interfaces[index];
     let Some(source) = interface.link_local else { return false };
@@ -274,6 +496,157 @@ impl super::NetworkStack {
     /// Number of IPv6 frames waiting for neighbour discovery.
     pub fn pending6_len(&self) -> usize {
         self.v6.pending.len()
+    }
+
+    /// Recursive DNS servers learned via RA RDNSS or DHCPv6 (in order).
+    pub fn ipv6_dns_servers(&self) -> Vec<Ipv6Addr> {
+        self.interfaces
+            .iter()
+            .find(|interface| interface.kind == super::InterfaceKind::Ethernet && interface.up)
+            .map(|interface| interface.ipv6_dns.clone())
+            .unwrap_or_default()
+    }
+
+    /// Starts a DHCPv6 exchange from the first up Ethernet interface.
+    pub fn dhcp6_start(&mut self) -> bool {
+        if self.isolated_link || self.dhcp6.is_some() || self.dhcp6_bound {
+            return false;
+        }
+        let Some(interface) = self
+            .interfaces
+            .iter()
+            .find(|i| {
+                i.kind == super::InterfaceKind::Ethernet && i.up && i.link_local.is_some()
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        let seconds = (self.tcp_now / 1000) as u32;
+        let mut client =
+            crate::dhcpv6::Dhcp6Client::new(interface.mac.0, seconds, 1, 0x0B17_0006);
+        let action = client.start();
+        match action {
+            crate::dhcpv6::Dhcp6Action::Transmit(payload) => {
+                self.dhcp6 = Some(client);
+                if !self.dhcp6_transmit(&payload) {
+                    self.dhcp6 = None;
+                    return false;
+                }
+                self.dhcp6_interval_ms = 1000;
+                self.dhcp6_next_ms = self.tcp_now.saturating_add(self.dhcp6_interval_ms);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn dhcp6_schedule_retry(&mut self) {
+        self.dhcp6_interval_ms = 1000;
+        self.dhcp6_next_ms = self.tcp_now.saturating_add(self.dhcp6_interval_ms);
+    }
+
+    pub(super) fn dhcp6_tick(&mut self, now_ms: u64) {
+        if self.dhcp6_bound || self.dhcp6.is_none() || now_ms < self.dhcp6_next_ms {
+            return;
+        }
+        let mut client = self.dhcp6.take().unwrap();
+        let action = if client.state == crate::dhcpv6::Dhcp6State::Init {
+            client.start()
+        } else {
+            client.retransmit()
+        };
+        self.dhcp6 = Some(client);
+        if let crate::dhcpv6::Dhcp6Action::Transmit(payload) = action {
+            if self.dhcp6_transmit(&payload) {
+                self.network_changed = true;
+            }
+        }
+        self.dhcp6_interval_ms = if self.dhcp6_interval_ms == 0 {
+            1000
+        } else {
+            (self.dhcp6_interval_ms.saturating_mul(2)).min(8000)
+        };
+        self.dhcp6_next_ms = now_ms.saturating_add(self.dhcp6_interval_ms);
+    }
+
+    fn dhcp6_transmit(&mut self, payload: &[u8]) -> bool {
+        let Some(interface) = self
+            .interfaces
+            .iter()
+            .find(|i| {
+                i.kind == super::InterfaceKind::Ethernet && i.up && i.link_local.is_some()
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        let source = interface.link_local.unwrap();
+        let mut udp = [0u8; UDP_HEADER_LEN + 1280];
+        let Some(len) = build_udp6(
+            source,
+            crate::dhcpv6::ALL_SERVERS,
+            crate::dhcpv6::CLIENT_PORT,
+            crate::dhcpv6::SERVER_PORT,
+            payload,
+            &mut udp,
+        ) else {
+            return false;
+        };
+        emit_ipv6(
+            self,
+            source,
+            crate::dhcpv6::ALL_SERVERS,
+            17,
+            &udp[..len],
+            1,
+        )
+    }
+
+    fn dhcp6_input(&mut self, payload: &[u8]) {
+        let Some(mut client) = self.dhcp6.take() else { return };
+        match client.on_packet(payload) {
+            crate::dhcpv6::Dhcp6Action::Transmit(reply) => {
+                self.dhcp6 = Some(client);
+                if self.dhcp6_transmit(&reply) {
+                    self.dhcp6_schedule_retry();
+                }
+            }
+            crate::dhcpv6::Dhcp6Action::Bound(lease) => {
+                self.dhcp6 = Some(client);
+                self.dhcp6_bound = true;
+                self.dhcp6_next_ms = 0;
+                self.dhcp6_interval_ms = 0;
+                if let Some(interface) = self
+                    .interfaces
+                    .iter_mut()
+                    .find(|i| i.kind == super::InterfaceKind::Ethernet && i.up)
+                {
+                    if let Some(address) = lease.address {
+                        interface.ipv6_global = Some((address, 128));
+                    }
+                    if !lease.dns.is_empty() {
+                        interface.ipv6_dns.clear();
+                        add_ipv6_dns(&mut interface.ipv6_dns, &lease.dns);
+                    }
+                }
+            }
+            crate::dhcpv6::Dhcp6Action::None => {
+                if client.state == crate::dhcpv6::Dhcp6State::Init {
+                    // NoAddrsAvail/NoBinding: immediately start a fresh Solicit.
+                    if let crate::dhcpv6::Dhcp6Action::Transmit(payload) = client.start() {
+                        self.dhcp6 = Some(client);
+                        if self.dhcp6_transmit(&payload) {
+                            self.dhcp6_schedule_retry();
+                        }
+                    } else {
+                        self.dhcp6 = Some(client);
+                    }
+                } else {
+                    self.dhcp6 = Some(client);
+                }
+            }
+        }
     }
 }
 
@@ -684,6 +1057,28 @@ impl super::NetworkStack {
         emitted
     }
 
+    /// Sends one IPv6 DNS query with EDNS0 DO bit and raw EDNS options.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dns6_send_type_edns(
+        &mut self,
+        endpoint: usize,
+        server: Ipv6Addr,
+        server_port: u16,
+        id: u16,
+        host: &str,
+        qtype: u16,
+        dnssec_ok: bool,
+        options: &[(u16, &[u8])],
+    ) -> bool {
+        let mut packet = [0u8; 512];
+        let Some(length) =
+            crate::dns::build_query_type_edns(id, host, qtype, dnssec_ok, options, &mut packet)
+        else {
+            return false;
+        };
+        self.udp6_send_to(endpoint, server, server_port, &packet[..length])
+    }
+
     /// Copy the front IPv6 UDP datagram without consuming it.
     pub fn udp6_peek(
         &self,
@@ -724,7 +1119,7 @@ impl super::NetworkStack {
     }
 
     /// Release an IPv6 UDP endpoint.
-    pub(super) fn udp6_close(&mut self, id: usize) -> bool {
+    pub fn udp6_close(&mut self, id: usize) -> bool {
         let index = id & !UDP6;
         match self.v6.udp.get_mut(index) {
             Some(endpoint) => {
@@ -781,25 +1176,129 @@ impl super::NetworkStack {
         Some((peer, endpoint.remote_port))
     }
 
+    /// Receives one already parsed IPv6 payload, including extension headers
+    /// and fragment reassembly.
+    fn receive_ipv6_payload(
+        &mut self,
+        source: Ipv6Addr,
+        destination: Ipv6Addr,
+        next: u8,
+        body: &[u8],
+        allow_fragment: bool,
+        hop_limit: u8,
+    ) -> bool {
+        match classify_payload(next, body, true) {
+            Some(Payload6::Upper { next, body }) => {
+                self.dispatch_ipv6_upper(source, destination, next, body, hop_limit)
+            }
+            Some(Payload6::Fragment { next, offset, more, id, data }) => {
+                if !allow_fragment {
+                    return false;
+                }
+                let mut assembled_hop = hop_limit;
+                let assembled = {
+                    let fragments = &mut self.v6.fragments;
+                    let existing = fragments.iter().position(|buffer| {
+                        buffer.source == source
+                            && buffer.destination == destination
+                            && buffer.id == id
+                            && buffer.next == next
+                    });
+                    let result = if let Some(index) = existing {
+                        let buffer = &mut fragments[index];
+                        assembled_hop = buffer.hop_limit;
+                        let result = buffer.insert(offset, more, data);
+                        if result.is_none() {
+                            fragments.remove(index);
+                        }
+                        result
+                    } else {
+                        if fragments.len() >= MAX_FRAGMENT_SLOTS {
+                            fragments.remove(0);
+                        }
+                        let mut buffer =
+                            FragmentBuffer::new(source, destination, id, next, hop_limit);
+                        let result = buffer.insert(offset, more, data);
+                        match result {
+                            None => None,
+                            Some(complete) => {
+                                if complete.is_none() {
+                                    fragments.push(buffer);
+                                }
+                                Some(complete)
+                            }
+                        }
+                    };
+                    match result {
+                        Some(Some(complete)) => {
+                            fragments.retain(|buffer| {
+                                !(buffer.source == source
+                                    && buffer.destination == destination
+                                    && buffer.id == id
+                                    && buffer.next == next)
+                            });
+                            Some(complete)
+                        }
+                        _ => None,
+                    }
+                };
+                let Some((next, payload)) = assembled else {
+                    return false;
+                };
+                match classify_payload(next, &payload, false) {
+                    Some(Payload6::Upper { next, body }) => {
+                        self.dispatch_ipv6_upper(source, destination, next, body, assembled_hop)
+                    }
+                    _ => false,
+                }
+            }
+            None => false,
+        }
+    }
+
+    fn dispatch_ipv6_upper(
+        &mut self,
+        source: Ipv6Addr,
+        destination: Ipv6Addr,
+        next: u8,
+        body: &[u8],
+        hop_limit: u8,
+    ) -> bool {
+        match next {
+            17 => self.input6_udp(source, destination, body),
+            6 => self.input6_tcp(source, destination, body),
+            58 => self.input6_icmp(source, destination, body, hop_limit),
+            _ => false,
+        }
+    }
+
     /// Parse and dispatch one IPv6 Ethernet frame.
     pub(super) fn input6(&mut self, frame: &EthernetFrame<'_>, _loopback: bool) -> bool {
         if frame.ether_type != EtherType::Ipv6 {
             return false;
         }
-        let Some((source, destination, next, _hop, body)) = parse_ipv6(frame.payload)
+        let Some((source, destination, next, hop, body)) = parse_ipv6(frame.payload)
         else {
             return false;
         };
-        match next {
-            17 => self.input6_udp(source, destination, body),
-            6 => self.input6_tcp(source, destination, body),
-            58 => self.input6_icmp(source, destination, body),
-            _ => false,
+        if hop == 0 {
+            return false;
         }
+        self.receive_ipv6_payload(source, destination, next, body, true, hop as u8)
     }
 
-    fn input6_icmp(&mut self, source: Ipv6Addr, destination: Ipv6Addr, body: &[u8]) -> bool {
+    fn input6_icmp(
+        &mut self,
+        source: Ipv6Addr,
+        destination: Ipv6Addr,
+        body: &[u8],
+        hop_limit: u8,
+    ) -> bool {
         if body.len() < 8 || checksum6(&source, &destination, 58, body) != 0 {
+            return false;
+        }
+        // RFC 4861: RS/RA/NS/NA/Redirect must arrive with hop limit 255.
+        if matches!(body[0], 133..=137) && hop_limit != 255 {
             return false;
         }
         match body[0] {
@@ -867,6 +1366,7 @@ impl super::NetworkStack {
                 };
                 let mut router_mac = None;
                 let mut global = None;
+                let mut rdnss = Vec::new();
                 let mut position = 16;
                 while position + 2 <= body.len() {
                     let kind = body[position];
@@ -886,6 +1386,22 @@ impl super::NetworkStack {
                             address[8..].copy_from_slice(&link.octets()[8..]);
                         }
                         global = Some((Ipv6Addr::from(address), 64));
+                    } else if kind == 25 && length >= 24 {
+                        let lifetime = u32::from_be_bytes([
+                            body[position + 4],
+                            body[position + 5],
+                            body[position + 6],
+                            body[position + 7],
+                        ]);
+                        if lifetime > 0 {
+                            let mut at = position + 8;
+                            while at + 16 <= position + length {
+                                let mut octets = [0u8; 16];
+                                octets.copy_from_slice(&body[at..at + 16]);
+                                rdnss.push(Ipv6Addr::from(octets));
+                                at += 16;
+                            }
+                        }
                     }
                     position += length;
                 }
@@ -901,6 +1417,9 @@ impl super::NetworkStack {
                 }
                 if let Some((address, length)) = global {
                     self.interfaces[index].ipv6_global = Some((address, length));
+                }
+                if !rdnss.is_empty() {
+                    add_ipv6_dns(&mut self.interfaces[index].ipv6_dns, &rdnss);
                 }
                 true
             }
@@ -934,6 +1453,13 @@ impl super::NetworkStack {
         }
         if checksum6(&source, &destination, 17, &body[..length]) != 0 {
             return false;
+        }
+        if source_port == crate::dhcpv6::SERVER_PORT
+            && destination_port == crate::dhcpv6::CLIENT_PORT
+            && self.dhcp6.is_some()
+        {
+            self.dhcp6_input(&body[UDP_HEADER_LEN..length]);
+            return true;
         }
         let Some(index) = self.v6.udp.iter().position(|endpoint| {
             endpoint.open
@@ -1103,7 +1629,7 @@ mod tests {
     #[test]
     fn ndp_neighbor_solicitation_gets_advertisement() {
         use crate::nic::{NicDriverKind, NicInfo, NicStatus};
-        use crate::stack::{InterfaceKind, NetworkInterface};
+        use crate::stack::NetworkInterface;
         let mut stack = super::super::NetworkStack::new();
         let nic = NicInfo {
             pci_address: alloc::string::String::from("00:04.0"),
@@ -1360,5 +1886,426 @@ mod tests {
             checksum6(&source, &destination, 17, &buffer[..length]),
             0
         );
+    }
+
+    fn receive_v6_payload(
+        stack: &mut super::super::NetworkStack,
+        source: Ipv6Addr,
+        destination: Ipv6Addr,
+        next: u8,
+        payload: &[u8],
+    ) {
+        let mut ip = [0u8; HEADER_LEN + 2048];
+        let ip_len = build_ipv6(source, destination, next, payload.len(), 255, &mut ip).unwrap();
+        ip[HEADER_LEN..ip_len].copy_from_slice(payload);
+        let mut wire = [0u8; 14 + HEADER_LEN + 2048];
+        let total = EthernetFrame::build(
+            MacAddress::ZERO,
+            MacAddress::ZERO,
+            EtherType::Ipv6,
+            &ip[..ip_len],
+            &mut wire,
+        )
+        .unwrap();
+        stack.receive(&wire[..total]);
+    }
+
+    fn udp_payload_bytes(source: Ipv6Addr, destination: Ipv6Addr, payload: &[u8]) -> Vec<u8> {
+        let mut udp = [0u8; UDP_HEADER_LEN + 1472];
+        let len = build_udp6(source, destination, 50000, 50001, payload, &mut udp).unwrap();
+        udp[..len].to_vec()
+    }
+
+    #[test]
+    fn extension_header_chain_delivers_udp() {
+        let mut stack = crate::stack::NetworkStack::new();
+        let id = stack.udp6_bind(Ipv6Addr::LOCALHOST, 50001).unwrap();
+        let udp = udp_payload_bytes(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, b"ext-chain");
+        let mut body = Vec::new();
+        // Hop-by-Hop (next 60, one PadN option), Destination Options (next 17).
+        body.extend_from_slice(&[60, 0, 1, 4, 0, 0, 0, 0]);
+        body.extend_from_slice(&[17, 0, 1, 4, 0, 0, 0, 0]);
+        body.extend_from_slice(&udp);
+        receive_v6_payload(
+            &mut stack,
+            Ipv6Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+            0,
+            &body,
+        );
+        let mut buffer = [0u8; 16];
+        let (count, source, port) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"ext-chain");
+        assert_eq!((source, port), (Ipv6Addr::LOCALHOST, 50000));
+
+        // Routing header + Authentication Header + UDP also reaches the socket.
+        let udp = udp_payload_bytes(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, b"auth-route");
+        let mut body = Vec::new();
+        body.extend_from_slice(&[51, 0, 0, 0, 0, 0, 0, 0]); // routing, seg left 0
+        body.extend_from_slice(&[17, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]); // AH length 12
+        body.extend_from_slice(&udp);
+        receive_v6_payload(
+            &mut stack,
+            Ipv6Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+            43,
+            &body,
+        );
+        let (count, _, _) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"auth-route");
+    }
+
+    #[test]
+    fn fragmented_udp6_is_reassembled_in_either_order() {
+        let mut stack = crate::stack::NetworkStack::new();
+        let id = stack.udp6_bind(Ipv6Addr::LOCALHOST, 50001).unwrap();
+        let udp = udp_payload_bytes(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, b"fragmented-payload!");
+        let split = 16usize;
+        let make_fragment = |offset: usize, more: bool, part: &[u8]| {
+            let mut body = Vec::new();
+            body.push(17); // next header
+            body.push(0); // reserved
+            let raw = ((offset / 8) as u16) << 3 | u16::from(more);
+            body.extend_from_slice(&raw.to_be_bytes());
+            body.extend_from_slice(&0x1122_3344u32.to_be_bytes());
+            body.extend_from_slice(part);
+            body
+        };
+        let second = make_fragment(split, false, &udp[split..]);
+        let first = make_fragment(0, true, &udp[..split]);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &second);
+        let mut buffer = [0u8; 32];
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &first);
+        let (count, _, _) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"fragmented-payload!");
+
+        // First fragment before last, overlapping fragment rejected, and the
+        // completed datagram is delivered.
+        let udp = udp_payload_bytes(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, b"ordered-payload!");
+        let second = make_fragment(split, false, &udp[split..]);
+        let first = make_fragment(0, true, &udp[..split]);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &first);
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &second);
+        let (count, _, _) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"ordered-payload!");
+
+        let overlap_id = 0x5566_7788u32.to_be_bytes();
+        let mut first_part = make_fragment(0, true, &udp[..split]);
+        first_part[4..8].copy_from_slice(&overlap_id);
+        let mut last_part = make_fragment(split, false, &udp[split..]);
+        last_part[4..8].copy_from_slice(&overlap_id);
+        let mut overlapping = make_fragment(8, true, &udp[8..24]);
+        overlapping[4..8].copy_from_slice(&overlap_id);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &first_part);
+        // Overlapping fragment discards the partial slot instead of poisoning it.
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &overlapping);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &last_part);
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &first_part);
+        let (count, _, _) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"ordered-payload!");
+
+        // Atomic fragments are processed directly without reassembly state.
+        let atomic = make_fragment(0, false, &udp);
+        assert_eq!(stack.v6.fragments.len(), 0);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 44, &atomic);
+        let (count, _, _) = stack.udp6_recv(id, &mut buffer).unwrap();
+        assert_eq!(&buffer[..count], b"ordered-payload!");
+    }
+
+    #[test]
+    fn malformed_or_excessive_extension_headers_are_rejected() {
+        let mut stack = crate::stack::NetworkStack::new();
+        let id = stack.udp6_bind(Ipv6Addr::LOCALHOST, 50001).unwrap();
+        let udp = udp_payload_bytes(Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, b"bad");
+        // Header length points past the payload.
+        let mut body = Vec::from(&[17u8, 4, 1, 4, 0, 0, 0, 0][..]);
+        body.extend_from_slice(&udp);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 60, &body);
+        let mut buffer = [0u8; 16];
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+
+        // More than eight chained extension headers exceeds the walker budget.
+        let mut body = Vec::new();
+        for _ in 0..9 {
+            body.extend_from_slice(&[60, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        body.extend_from_slice(&udp);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 60, &body);
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+
+        // Hop-by-Hop is only legal as the first extension header.
+        let mut bad = Vec::from(&[60u8, 0, 0, 0, 0, 0, 0, 0][..]);
+        bad.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        bad.extend_from_slice(&udp);
+        receive_v6_payload(&mut stack, Ipv6Addr::LOCALHOST, Ipv6Addr::LOCALHOST, 60, &bad);
+        assert!(stack.udp6_recv(id, &mut buffer).is_none());
+    }
+
+    #[test]
+    fn dhcpv6_exchange_configures_address_and_dns_over_ethernet() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:08.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x58]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 20]),
+            None,
+            24,
+        ));
+        let guest_link = stack.ipv6_link_local().unwrap();
+        assert!(stack.dhcp6_start());
+        let solicit_frame = stack.take_tx_frame().expect("solicit frame");
+        let parsed = EthernetFrame::parse(&solicit_frame).unwrap();
+        assert_eq!(
+            parsed.destination,
+            multicast_mac(&crate::dhcpv6::ALL_SERVERS)
+        );
+        let (source, destination, next, hop, udp) = parse_ipv6(parsed.payload).unwrap();
+        assert_eq!(source, guest_link);
+        assert_eq!(destination, crate::dhcpv6::ALL_SERVERS);
+        assert_eq!((next, hop), (17, 1));
+        assert_eq!(u16::from_be_bytes([udp[0], udp[1]]), crate::dhcpv6::CLIENT_PORT);
+        assert_eq!(u16::from_be_bytes([udp[2], udp[3]]), crate::dhcpv6::SERVER_PORT);
+        assert_eq!(checksum6(&source, &destination, 17, &udp[..usize::from(u16::from_be_bytes([udp[4], udp[5]]))]), 0);
+        let solicit = crate::dhcpv6::parse_message(&udp[8..]).unwrap();
+        assert_eq!(solicit.msg_type, crate::dhcpv6::MSG_SOLICIT);
+        let mut tx = solicit.transaction;
+        let client_id = solicit.client_id.clone().expect("client id");
+        assert!(!stack.dhcp6_start());
+        stack.tcp_tick(999);
+        assert!(stack.take_tx_frame().is_none());
+        stack.tcp_tick(1000);
+        let retry_frame = stack.take_tx_frame().expect("dhcp6 retry");
+        let retry_parsed = EthernetFrame::parse(&retry_frame).unwrap();
+        let (_, _, _, _, retry_udp) = parse_ipv6(retry_parsed.payload).unwrap();
+        let retry = crate::dhcpv6::parse_message(&retry_udp[8..]).unwrap();
+        assert_eq!(retry.msg_type, crate::dhcpv6::MSG_SOLICIT);
+        assert_eq!(retry.transaction, tx);
+
+        let server_link = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0x53,
+        ]);
+        // NoAddrsAvail resets the client and immediately emits a new Solicit.
+        let mut error_reply = Vec::new();
+        error_reply.push(crate::dhcpv6::MSG_ADVERTISE);
+        error_reply.extend_from_slice(&tx);
+        let push_err = |packet: &mut Vec<u8>, code: u16, data: &[u8]| {
+            packet.extend_from_slice(&code.to_be_bytes());
+            packet.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            packet.extend_from_slice(data);
+        };
+        push_err(&mut error_reply, crate::dhcpv6::OPT_CLIENTID, &client_id);
+        push_err(&mut error_reply, crate::dhcpv6::OPT_SERVERID, b"srv");
+        push_err(&mut error_reply, crate::dhcpv6::OPT_STATUS_CODE, &[0, 2]);
+        let mut err_udp = [0u8; 512];
+        let err_len = build_udp6(
+            server_link,
+            guest_link,
+            crate::dhcpv6::SERVER_PORT,
+            crate::dhcpv6::CLIENT_PORT,
+            &error_reply,
+            &mut err_udp,
+        )
+        .unwrap();
+        receive_v6_payload(&mut stack, server_link, guest_link, 17, &err_udp[..err_len]);
+        assert!(!stack.dhcp6_bound);
+        let restart_frame = stack.take_tx_frame().expect("restarted solicit");
+        let restart_parsed = EthernetFrame::parse(&restart_frame).unwrap();
+        let (_, _, _, _, restart_udp) = parse_ipv6(restart_parsed.payload).unwrap();
+        let restart = crate::dhcpv6::parse_message(&restart_udp[8..]).unwrap();
+        assert_eq!(restart.msg_type, crate::dhcpv6::MSG_SOLICIT);
+        assert_ne!(restart.transaction, tx);
+        tx = restart.transaction;
+        let address = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x77);
+        let dns = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x99);
+        let mut ia_body = Vec::new();
+        ia_body.extend_from_slice(&1u32.to_be_bytes());
+        ia_body.extend_from_slice(&0u32.to_be_bytes());
+        ia_body.extend_from_slice(&0u32.to_be_bytes());
+        ia_body.extend_from_slice(&crate::dhcpv6::OPT_IAADDR.to_be_bytes());
+        ia_body.extend_from_slice(&24u16.to_be_bytes());
+        ia_body.extend_from_slice(&address.octets());
+        ia_body.extend_from_slice(&1800u32.to_be_bytes());
+        ia_body.extend_from_slice(&3600u32.to_be_bytes());
+        let build_reply = |msg_type: u8, tx: [u8; 3]| {
+            let mut packet = Vec::new();
+            packet.push(msg_type);
+            packet.extend_from_slice(&tx);
+            let push = |packet: &mut Vec<u8>, code: u16, data: &[u8]| {
+                packet.extend_from_slice(&code.to_be_bytes());
+                packet.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                packet.extend_from_slice(data);
+            };
+            push(&mut packet, crate::dhcpv6::OPT_CLIENTID, &client_id);
+            push(&mut packet, crate::dhcpv6::OPT_SERVERID, b"srv");
+            push(&mut packet, crate::dhcpv6::OPT_IA_NA, &ia_body);
+            push(&mut packet, crate::dhcpv6::OPT_DNS_SERVERS, &dns.octets());
+            packet
+        };
+        let advertise = build_reply(crate::dhcpv6::MSG_ADVERTISE, tx);
+        let mut udp_buf = [0u8; 512];
+        let len = build_udp6(
+            server_link,
+            guest_link,
+            crate::dhcpv6::SERVER_PORT,
+            crate::dhcpv6::CLIENT_PORT,
+            &advertise,
+            &mut udp_buf,
+        )
+        .unwrap();
+        receive_v6_payload(
+            &mut stack,
+            server_link,
+            guest_link,
+            17,
+            &udp_buf[..len],
+        );
+        let request_frame = stack.take_tx_frame().expect("request frame");
+        let parsed = EthernetFrame::parse(&request_frame).unwrap();
+        let (_, _, _, _, udp) = parse_ipv6(parsed.payload).unwrap();
+        let request = crate::dhcpv6::parse_message(&udp[8..]).unwrap();
+        assert_eq!(request.msg_type, crate::dhcpv6::MSG_REQUEST);
+        assert_ne!(request.transaction, tx);
+
+        let reply = build_reply(crate::dhcpv6::MSG_REPLY, request.transaction);
+        let len = build_udp6(
+            server_link,
+            guest_link,
+            crate::dhcpv6::SERVER_PORT,
+            crate::dhcpv6::CLIENT_PORT,
+            &reply,
+            &mut udp_buf,
+        )
+        .unwrap();
+        receive_v6_payload(&mut stack, server_link, guest_link, 17, &udp_buf[..len]);
+        assert!(stack.dhcp6_bound);
+        assert_eq!(stack.ipv6_global(), Some(address));
+        assert_eq!(stack.ipv6_dns_servers(), alloc::vec![dns]);
+    }
+
+    #[test]
+    fn dns6_query_roundtrip_uses_edns_and_parses_response() {
+        let mut stack = crate::stack::NetworkStack::new();
+        let client = stack.udp6_bind(Ipv6Addr::LOCALHOST, 53100).unwrap();
+        let server = stack.udp6_bind(Ipv6Addr::LOCALHOST, 53101).unwrap();
+        let cookie = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let options = [(crate::dns::EDNS_OPTION_COOKIE, &cookie[..])];
+        assert!(stack.dns6_send_type_edns(
+            client,
+            Ipv6Addr::LOCALHOST,
+            53101,
+            0x3344,
+            "orbita.test",
+            crate::dns::QTYPE_AAAA,
+            true,
+            &options,
+        ));
+        stack.tcp_pump();
+        let mut query = [0u8; 512];
+        let (query_len, source, source_port) = stack.udp6_recv(server, &mut query).unwrap();
+        assert_eq!((source, source_port), (Ipv6Addr::LOCALHOST, 53100));
+        assert_eq!(&query[..2], &[0x33, 0x44]);
+        let opt = 12 + 13 + 4;
+        assert_eq!(query[opt], 0);
+        assert_eq!(&query[opt + 1..opt + 3], &crate::dns::QTYPE_OPT.to_be_bytes());
+        assert_eq!(&query[opt + 5..opt + 9], &[0, 0, 0x80, 0]);
+        assert_eq!(&query[opt + 9..opt + 11], &12u16.to_be_bytes());
+        assert_eq!(&query[opt + 11..opt + 15], &[0, 10, 0, 8]);
+        assert_eq!(&query[opt + 15..opt + 23], &cookie);
+        assert_eq!(query_len, opt + 11 + 12);
+        let mut response = Vec::new();
+        response.extend_from_slice(&[0x33, 0x44, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 1]);
+        response.extend_from_slice(&query[12..opt]);
+        response.extend_from_slice(&[
+            0xC0, 0x0C, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16,
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        ]);
+        response.extend_from_slice(&[
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 7,
+            0, 3, 0, 3, b'a', b'b', b'c',
+        ]);
+        assert!(stack.udp6_send_to(server, Ipv6Addr::LOCALHOST, 53100, &response));
+        stack.tcp_pump();
+        let mut answer = [0u8; 512];
+        let (answer_len, _, _) = stack.udp6_recv(client, &mut answer).unwrap();
+        let mut records = [0u8; 64];
+        let details = crate::dns::parse_outcome_details(
+            0x3344,
+            &answer[..answer_len],
+            crate::dns::QTYPE_AAAA,
+            &mut records,
+        )
+        .unwrap();
+        assert_eq!(details.outcome, crate::dns::QueryOutcome::Records { used: 18, ttl: 60 });
+        assert_eq!(
+            &records[..18],
+            &[6, 16, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+        );
+        let edns = details.edns.unwrap();
+        assert!(edns.dnssec_ok);
+        assert_eq!(edns.option(crate::dns::EDNS_OPTION_NSID), Some(b"abc".as_slice()));
+    }
+
+    #[test]
+    fn router_advertisement_rdnss_populates_ipv6_dns() {
+        use crate::nic::{NicDriverKind, NicInfo, NicStatus};
+        use crate::stack::NetworkInterface;
+        let mut stack = super::super::NetworkStack::new();
+        let nic = NicInfo {
+            pci_address: alloc::string::String::from("00:09.0"),
+            driver: NicDriverKind::IntelE1000,
+            mac: MacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x59]),
+            status: NicStatus::Up { speed_mbps: 1000 },
+        };
+        stack.add_interface(NetworkInterface::from_nic(
+            &nic,
+            super::super::Ipv4Address::new([10, 0, 2, 21]),
+            None,
+            24,
+        ));
+        let router = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        let router_mac = MacAddress([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        let dns = Ipv6Addr::from([
+            0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0x53,
+        ]);
+        let mut advertisement = [0u8; 48];
+        advertisement[0] = 134;
+        advertisement[4] = 64;
+        advertisement[6..8].copy_from_slice(&1800u16.to_be_bytes());
+        advertisement[16] = 1;
+        advertisement[17] = 1;
+        advertisement[18..24].copy_from_slice(&router_mac.0);
+        // RDNSS option 25, len 3 (24 bytes): reserved 2, lifetime 4, address 16.
+        advertisement[24] = 25;
+        advertisement[25] = 3;
+        advertisement[26..28].copy_from_slice(&0u16.to_be_bytes());
+        advertisement[28..32].copy_from_slice(&3600u32.to_be_bytes());
+        advertisement[32..48].copy_from_slice(&dns.octets());
+        let all_nodes = Ipv6Addr::from([
+            0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        let checksum = checksum6(&router, &all_nodes, 58, &advertisement);
+        advertisement[2..4]
+            .copy_from_slice(&(if checksum == 0 { 0xffff } else { checksum }).to_be_bytes());
+        receive_v6_payload(
+            &mut stack,
+            router,
+            all_nodes,
+            58,
+            &advertisement,
+        );
+        assert_eq!(stack.ipv6_dns_servers(), alloc::vec![dns]);
+        assert_eq!(stack.ipv6_router(), Some(router));
     }
 }
