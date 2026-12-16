@@ -103,3 +103,30 @@ fn reconnect_keeps_an_old_completion_out_of_the_new_configuration_read() {
         Err(ControlReplyError::AlreadyCompleted),
     );
 }
+
+#[test]
+fn two_live_attachments_can_finish_configuration_reads_in_reverse_order() {
+    let mut attachments = ControlAttachments::new();
+    let mut keyboard = attachments.attach().unwrap();
+    let mut mouse = attachments.attach().unwrap();
+    let setup = SetupPacket::read_configuration_header(0);
+    let (key_header_id, mut key_header) = keyboard.begin(setup).unwrap();
+    let (mouse_header_id, mut mouse_header) = mouse.begin(setup).unwrap();
+
+    let m = mouse_header.complete(mouse_header_id, ControlStatus::Success, &MOUSE[..9]).unwrap();
+    let k = key_header.complete(key_header_id, ControlStatus::Success, &KEYBOARD[..9]).unwrap();
+    let mouse_read = ConfigurationRead::from_header_reply(0, m).unwrap();
+    let key_read = ConfigurationRead::from_header_reply(0, k).unwrap();
+
+    let (key_id, mut key_wait) = keyboard.begin(key_read.request()).unwrap();
+    let (mouse_id, mut mouse_wait) = mouse.begin(mouse_read.request()).unwrap();
+    let m = mouse_wait.complete(mouse_id, ControlStatus::Success, &MOUSE).unwrap();
+    assert_eq!(mouse_read.finish(m), Ok(None));
+    let k = key_wait.complete(key_id, ControlStatus::Success, &KEYBOARD).unwrap();
+    let selected = key_read.finish(k).unwrap().unwrap();
+    assert_eq!((selected.configuration_value, selected.endpoint_address), (7, 0x83));
+    assert_eq!(key_wait.complete(key_id, ControlStatus::Success, &KEYBOARD),
+        Err(ControlReplyError::AlreadyCompleted));
+    assert_eq!(mouse_wait.complete(mouse_id, ControlStatus::Success, &MOUSE),
+        Err(ControlReplyError::AlreadyCompleted));
+}
