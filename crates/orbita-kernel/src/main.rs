@@ -727,7 +727,7 @@ fn kernel_main(
                             startup.apply_exec_capabilities(
                                 sets.permitted, sets.inheritable, sets.effective, privileged,
                             );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), false, startup) {
+                        match abi::exec_native_boot(&mut shell_fs, net_info, binary.payload(), false, startup) {
                                 Ok(run) => println!(
                                     "Orbita OS: autorun {} exit={}",
                                     binary.name(),
@@ -911,7 +911,7 @@ fn kernel_main(
                         startup.apply_exec_capabilities(
                             sets.permitted, sets.inheritable, sets.effective, privileged,
                         );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
+                        match abi::exec_native_boot(&mut shell_fs, net_info, binary.payload(), true, startup) {
                             Ok(run) => println!(
                                 "Orbita OS: autorun3 {} exit={} ring3",
                                 binary.name(),

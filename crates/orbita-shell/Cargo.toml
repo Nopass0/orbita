@@ -8,3 +8,4 @@ authors.workspace = true
 [dependencies]
 orbita-core = { path = "../orbita-core" }
 orbita-fs = { path = "../orbita-fs" }
+orbita-process = { path = "../orbita-process" }

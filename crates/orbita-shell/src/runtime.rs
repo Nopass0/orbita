@@ -1,3 +1,4 @@
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -6,6 +7,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use orbita_core::builtin_apps;
+use orbita_process::native_stdin::MAX_FINITE_STDIN;
 use orbita_fs::diskfs::manual_packages::PackageName;
 use orbita_fs::{DirectoryOpenOptions, FileOpenOptions, FilesystemVolume, FsError, MemoryVolume, VolumeInspector};
 
@@ -175,6 +177,16 @@ pub trait ShellHost {
     fn background(&mut self, _enabled: bool) -> bool { false }
     /// Current native job or the most recently collected result.
     fn jobs(&self) -> String { String::from("idle") }
+    /// Execute a direct image with launch-owned input. None means interactive
+    /// input; Some, including an empty slice, must not fall back to a console.
+    /// Hosts without finite input reject it before invoking the old executor.
+    fn exec_app_with_input(
+        &mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str,
+        args: &[String], input: Option<&[u8]>,
+    ) -> Result<(i32, String), String> {
+        if input.is_some() { return Err(String::from("native finite stdin is not supported")); }
+        self.exec_app(env, fs, path, args)
+    }
     /// Return authoritative package names, or None in volatile mode.
     fn manual_packages(&mut self) -> Option<Vec<String>> { None }
     /// Validate and save a named delivery image to persistent storage.
@@ -190,6 +202,15 @@ pub trait ShellHost {
     fn exec_manual(
         &mut self, _fs: &mut MemoryVolume, _name: PackageName<'_>, _env: &ShellEnvironment, _args: &[String],
     ) -> Result<Option<(i32, String)>, String> { Ok(None) }
+    /// Execute a managed image without losing the explicit input mode.
+    /// Implementations return None only when the image was not used at all.
+    fn exec_manual_with_input(
+        &mut self, fs: &mut MemoryVolume, name: PackageName<'_>, env: &ShellEnvironment,
+        args: &[String], input: Option<&[u8]>,
+    ) -> Result<Option<(i32, String)>, String> {
+        if input.is_some() { return Err(String::from("native finite stdin is not supported")); }
+        self.exec_manual(fs, name, env, args)
+    }
     /// Snapshot of the process table (pid, name, state) for `ps`.
     fn process_rows(&mut self) -> Vec<(u32, String, String)>;
     /// Send one ICMP echo request and return a human-readable result line.
@@ -292,11 +313,11 @@ impl ShellRuntime {
                 crate::command::Connector::Or if env.last_status == 0 => continue,
                 _ => {}
             }
-            let mut stdin = String::new();
+            let mut stdin: Option<String> = None;
             let last_index = pipeline.commands.len().saturating_sub(1);
             for (index, command) in pipeline.commands.iter().enumerate() {
                 let final_stage = index == last_index;
-                let result = self.execute_command_at_depth(env, fs, host, command, &stdin, depth);
+                let result = self.execute_command_at_depth(env, fs, host, command, stdin.as_deref(), depth);
                 env.last_status = result.status;
 
                 if let Err(message) = apply_redirections(env, fs, command, &result.stdout) {
@@ -314,7 +335,7 @@ impl ShellRuntime {
                     output.set_status(result.status_text.as_deref().unwrap_or("ok"));
                 }
 
-                stdin = result.stdout;
+                stdin = Some(result.stdout);
             }
         }
     }
@@ -327,7 +348,7 @@ impl ShellRuntime {
         fs: &mut MemoryVolume,
         host: &mut dyn ShellHost,
         command: &SimpleCommand,
-        pipeline_input: &str,
+        pipeline_input: Option<&str>,
         depth: u32,
     ) -> CommandResult {
         let mut scoped = env.vars.clone();
@@ -340,9 +361,22 @@ impl ShellRuntime {
             }
         }
 
-        let stdin = match read_stdin(env, fs, command, pipeline_input) {
-            Ok(stdin) => stdin,
-            Err(message) => return CommandResult::err(&message, Some(String::from("redirect failed"))),
+        if command.name.as_ref().is_some_and(|n| n.word == "bg")
+            && (pipeline_input.is_some() || command.redirects.iter().any(|r| r.kind == RedirectKind::Input))
+        {
+            return CommandResult::err("bg: file and pipeline stdin are not supported", None);
+        }
+        let is_native = command.name.as_ref().is_some_and(|n| n.word == "run");
+        let (stdin, native_input) = if is_native {
+            match read_native_stdin(env, fs, command, pipeline_input) {
+                Ok(input) => (String::new(), input),
+                Err(message) => return CommandResult::err(&message, Some(String::from("redirect failed"))),
+            }
+        } else {
+            match read_stdin(env, fs, command, pipeline_input.unwrap_or_default()) {
+                Ok(text) => (text, None),
+                Err(message) => return CommandResult::err(&message, Some(String::from("redirect failed"))),
+            }
         };
 
         let Some(name) = command.name.as_ref() else {
@@ -388,13 +422,13 @@ impl ShellRuntime {
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
-            "run" => command_run(env, fs, host, &args, false),
+            "run" => command_run(env, fs, host, &args, false, native_input.as_deref()),
             "jobs" => CommandResult::ok(host.jobs(), None),
             "bg" => {
                 if !host.background(true) {
                     return CommandResult::err("bg: desktop unavailable", None);
                 }
-                let result = command_run(env, fs, host, &args, true);
+                let result = command_run(env, fs, host, &args, true, None);
                 host.background(false);
                 result
             }
@@ -1307,6 +1341,7 @@ fn command_run(
     host: &mut dyn ShellHost,
     args: &[String],
     background: bool,
+    input: Option<&[u8]>,
 ) -> CommandResult {
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
@@ -1316,7 +1351,7 @@ fn command_run(
     // package names resolve to the managed image before transient staging.
     let direct = resolve_path(env.cwd(), name);
     if let Some(key) = PackageName::parse(&stem) {
-        match host.exec_manual(fs, key, env, &args[1..]) {
+        match host.exec_manual_with_input(fs, key, env, &args[1..], input) {
             Ok(Some(execution)) => return run_result(background, &stem, Ok(execution)),
             Ok(None) => {}
             Err(message) => return run_result(background, &stem, Err(message)),
@@ -1330,7 +1365,7 @@ fn command_run(
     ];
     for candidate in &candidates {
         if fs.read_file_path(candidate).is_ok() {
-            return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
+            return run_result(background, &stem, host.exec_app_with_input(env, fs, candidate, &args[1..], input));
         }
     }
     CommandResult::err(
@@ -1449,6 +1484,29 @@ fn apply_redirections(
         }
     }
     Ok(())
+}
+
+/// Preserve an explicit empty source and file bytes for a native launch.
+fn read_native_stdin<'a>(
+    env: &ShellEnvironment, fs: &MemoryVolume, command: &SimpleCommand,
+    pipeline_input: Option<&'a str>,
+) -> Result<Option<Cow<'a, [u8]>>, String> {
+    let mut input = pipeline_input.map(|text| Cow::Borrowed(text.as_bytes()));
+    for redirect in &command.redirects {
+        if redirect.kind != RedirectKind::Input { continue; }
+        let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
+        let bytes = fs.resolve_regular_file(&path)
+            .and_then(|inode| fs.regular_file_range(inode, 0, MAX_FINITE_STDIN + 1))
+            .map_err(|error| format!("redirect < {:?}: {:?}", path, error))?;
+        if bytes.len() > MAX_FINITE_STDIN {
+            return Err(String::from("native input file exceeds 64 KiB"));
+        }
+        input = Some(Cow::Owned(bytes.to_vec()));
+    }
+    if input.as_ref().is_some_and(|bytes| bytes.len() > MAX_FINITE_STDIN) {
+        return Err(String::from("native pipeline input exceeds 64 KiB"));
+    }
+    Ok(input)
 }
 
 fn read_stdin(
@@ -1839,6 +1897,119 @@ mod file_command_tests {
         assert!(output.contains("test storage error"));
         assert!(!output.contains("volatile"));
         assert!(host.images.is_empty());
+    }
+
+    #[derive(Default)]
+    struct InputHost {
+        calls: Vec<(String, Option<Vec<u8>>)>,
+        background_modes: Vec<bool>,
+    }
+
+    impl ShellHost for InputHost {
+        fn background(&mut self, enabled: bool) -> bool {
+            self.background_modes.push(enabled);
+            true
+        }
+
+        fn exec_app(&mut self, _: &mut ShellEnvironment, _: &mut MemoryVolume, _: &str, _: &[String])
+            -> Result<(i32, String), String> { panic!("must use explicit input-aware route") }
+
+        fn exec_app_with_input(
+            &mut self, _: &mut ShellEnvironment, _: &mut MemoryVolume, path: &str,
+            _: &[String], input: Option<&[u8]>,
+        ) -> Result<(i32, String), String> {
+            self.calls.push((String::from(path), input.map(<[u8]>::to_vec)));
+            Ok((0, String::new()))
+        }
+
+        fn exec_manual_with_input(
+            &mut self, _: &mut MemoryVolume, name: PackageName<'_>, _: &ShellEnvironment,
+            _: &[String], input: Option<&[u8]>,
+        ) -> Result<Option<(i32, String)>, String> {
+            if name.as_str() != "managed" { return Ok(None); }
+            self.calls.push((String::from(name.as_str()), input.map(<[u8]>::to_vec)));
+            Ok(Some((0, String::new())))
+        }
+
+        fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
+        fn ping(&mut self, _: &str) -> String { String::new() }
+    }
+
+    #[test]
+    fn background_launch_never_consumes_a_synchronous_stdin_source() {
+        let mut fs = volume();
+        fs.create_file_path("/work/input", b"owned input").unwrap();
+        let mut host = InputHost::default();
+        for cmd in ["bg managed < input", "echo ignored | bg managed", "echo | bg managed"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, cmd);
+            assert_ne!(code, 0, "{cmd}");
+            assert!(text.contains("bg: file and pipeline stdin are not supported"), "{text}");
+        }
+        assert!(host.calls.is_empty());
+        assert!(host.background_modes.is_empty());
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg managed").0, 0);
+        assert_eq!(host.background_modes, [true, false]);
+        assert_eq!(run_with_host(&mut fs, &mut host, "run managed < input").0, 0);
+        assert_eq!(host.calls, [
+            (String::from("managed"), None),
+            (String::from("managed"), Some(b"owned input".to_vec())),
+        ]);
+    }
+
+    #[test]
+    fn native_run_distinguishes_interactive_empty_pipe_empty_file_and_binary_file() {
+        let mut fs = volume();
+        fs.create_file_path("/work/native.orbexec", b"fixture").unwrap();
+        fs.create_file_path("/work/input bytes", &[0xff, 0, b'\r', b'\n']).unwrap();
+        fs.create_file_path("/work/empty", &[]).unwrap();
+        let mut host = InputHost::default();
+        for cmd in ["run managed", "echo | run managed", "echo ignored | run managed < empty",
+                    "run ./native.orbexec < 'input bytes'", "echo exact | run ./native.orbexec"] {
+            assert_eq!(run_with_host(&mut fs, &mut host, cmd).0, 0, "{cmd}");
+        }
+        assert_eq!(host.calls, [
+            (String::from("managed"), None),
+            (String::from("managed"), Some(vec![])),
+            (String::from("managed"), Some(vec![])),
+            (String::from("/work/native.orbexec"), Some(vec![0xff, 0, b'\r', b'\n'])),
+            (String::from("/work/native.orbexec"), Some(b"exact".to_vec())),
+        ]);
+    }
+
+    #[test]
+    fn native_ordered_input_redirections_do_not_launch_until_all_sources_resolve() {
+        let mut fs = volume();
+        fs.create_dir_all("/work/folder").unwrap();
+        fs.create_file_path("/work/first", b"first").unwrap();
+        fs.create_file_path("/work/empty", &[]).unwrap();
+        let mut host = InputHost::default();
+        assert_eq!(run_with_host(&mut fs, &mut host, "run managed < first < empty").0, 0);
+        for command in ["run managed < first < missing", "run managed < first < folder",
+                        "run managed < missing < first"] {
+            let (status, message) = run_with_host(&mut fs, &mut host, command);
+            assert_eq!(status, 1, "{command}");
+            assert!(message.contains("redirect <"), "{message}");
+        }
+        assert_eq!(host.calls, [(String::from("managed"), Some(vec![]))]);
+        assert!(host.background_modes.is_empty());
+    }
+
+    #[test]
+    fn native_input_respects_size_before_copy_and_does_not_invoke_on_failure() {
+        let mut fs = volume();
+        let mut host = InputHost::default();
+        fs.create_file_path("/work/equal", &vec![b'x'; MAX_FINITE_STDIN]).unwrap();
+        fs.create_file_path("/work/over", &vec![b'y'; MAX_FINITE_STDIN + 1]).unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "run managed < equal").0, 0);
+        assert_eq!(host.calls[0].1.as_ref().unwrap().len(), MAX_FINITE_STDIN);
+        for cmd in ["run managed < over", "run managed < missing", "cat over | run managed"] {
+            assert_eq!(run_with_host(&mut fs, &mut host, cmd).0, 1, "{cmd}");
+        }
+        assert_eq!(host.calls.len(), 1);
+        assert_eq!(run(&mut fs, "cat equal | wc").0, 0);
+        let (status, message) = run(&mut fs, "run managed < equal");
+        assert_eq!(status, 1);
+        assert!(message.contains("native finite stdin is not supported"));
     }
 
     #[test]

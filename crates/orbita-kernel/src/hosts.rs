@@ -58,12 +58,19 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         path: &str,
         args: &[String],
     ) -> Result<(i32, String), String> {
+        self.exec_app_with_input(env, fs, path, args, None)
+    }
+
+    fn exec_app_with_input(
+        &mut self, env: &mut orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
+        path: &str, args: &[String], input: Option<&[u8]>,
+    ) -> Result<(i32, String), String> {
         let bytes = fs
             .read_file_path(path)
             .map_err(|_| format!("run: cannot read {path}"))?;
         let binary = orbita_process::OrbExec::parse(&bytes)
             .map_err(|_| format!("run: {path} is not a valid ORBEXEC binary"))?;
-        self.launch(fs, &binary, false, env, args)
+        self.launch(fs, &binary, false, env, args, input)
     }
 
     fn manual_packages(&mut self) -> Option<Vec<String>> {
@@ -90,11 +97,18 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         &mut self, fs: &mut orbita_fs::MemoryVolume, name: PackageName<'_>,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<Option<(i32, String)>, String> {
+        self.exec_manual_with_input(fs, name, env, args, None)
+    }
+
+    fn exec_manual_with_input(
+        &mut self, fs: &mut orbita_fs::MemoryVolume, name: PackageName<'_>,
+        env: &orbita_shell::ShellEnvironment, args: &[String], input: Option<&[u8]>,
+    ) -> Result<Option<(i32, String)>, String> {
         let Some(mut store) = self.package_store() else { return Ok(None) };
         let Some(bytes) = store.load(name).map_err(|err| format!("run: manual package {err:?}"))?
             else { return Ok(None) };
         let binary = Self::parse_manual(name, &bytes).map_err(|err| format!("run: {err}"))?;
-        self.launch(fs, &binary, true, env, args).map(Some)
+        self.launch(fs, &binary, true, env, args, input).map(Some)
     }
 
     fn process_rows(&mut self) -> Vec<(u32, String, String)> {
@@ -132,7 +146,7 @@ impl KernelShellHost<'_> {
     /// Launch through the existing native loader, requiring ring 3 for disk packages.
     fn launch(
         &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec, manual: bool,
-        env: &orbita_shell::ShellEnvironment, args: &[String],
+        env: &orbita_shell::ShellEnvironment, args: &[String], input: Option<&[u8]>,
     ) -> Result<(i32, String), String> {
         let net_info = self.net_stack.summary();
         // `run` executes as a ring-3 user process when the app region is
@@ -147,10 +161,13 @@ impl KernelShellHost<'_> {
         let startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
             env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         if self.background == Some(true) {
+            if input.is_some() {
+                return Err(String::from("bg: finite stdin is not supported"));
+            }
             return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup)
                 .map(|message| (0, message));
         }
-        let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
+        let run = crate::abi::exec_native_with_input(fs, net_info, binary.payload(), ring3, startup, input)?;
         let output = run.stdout.join("\n");
         println!("Orbita OS: app {} exited with code {}", binary.name(), run.code);
         Ok((run.code, output))

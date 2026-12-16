@@ -106,6 +106,31 @@ int64_t orb_console_write(const void *bytes, size_t len) {
     return -1;
 }
 
+/* Stdin transport fixture: one poll with no data, then short chunks. */
+static const unsigned char stdin_data[] = {'x', '\n', 0, 0x80, 0xff};
+static size_t stdin_next;
+static unsigned stdin_calls;
+static int stdin_wait;
+static int stdin_fault;
+int64_t orb_stdin_read(void *bytes, size_t room) {
+    ++stdin_calls;
+    if (stdin_fault) {
+        stdin_fault = 0;
+        return -ORB_FS_IO_ERROR;
+    }
+    if (stdin_wait) {
+        stdin_wait = 0;
+        return 0;
+    }
+    size_t left = sizeof stdin_data - stdin_next;
+    if (left == 0) return ORB_STDIN_CLOSED;
+    if (room > 2) room = 2;
+    if (room > left) room = left;
+    memcpy(bytes, stdin_data + stdin_next, room);
+    stdin_next += room;
+    return (int64_t)room;
+}
+
 int64_t orb_fd_open_read(const char *name, size_t len) {
     if (fd_open || len != 4 || name[0] != '/') return -ORB_FS_NOT_FOUND;
     fd_open = 1;
@@ -229,6 +254,23 @@ static int append_checks(void) {
 }
 
 int main(void) {
+    stdin_wait = 1;
+    unsigned char binary[8] = {0};
+    char stdin_line[4];
+    assert(fread(binary, 0, 2, stdin) == 0 && stdin_calls == 0);
+    assert(fgets(stdin_line, sizeof stdin_line, stdin) == stdin_line);
+    assert(strcmp(stdin_line, "x\n") == 0 && stdin_calls == 2 && !feof(stdin));
+    assert(ungetc('!', stdin) == '!');
+    assert(fread(binary, 1, sizeof binary, stdin) == 4);
+    assert(memcmp(binary, (unsigned char[]){'!',0,0x80,0xff}, 4) == 0);
+    assert(feof(stdin) && !ferror(stdin));
+    clearerr(stdin);
+    stdin_fault = 1;
+    errno = 0;
+    assert(fread(binary, 1, 1, stdin) == 0 && !feof(stdin) && ferror(stdin) && errno == EIO);
+    clearerr(stdin);
+    assert(fread(binary, 1, 1, stdin) == 0 && feof(stdin) && !ferror(stdin));
+
     assert(fputc('!', stderr) == '!' && stderr_bytes == 1);
     errno = EDOM;
     FILE *f = fopen("/abc", "rb");

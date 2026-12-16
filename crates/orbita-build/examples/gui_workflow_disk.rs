@@ -8,6 +8,9 @@ use std::{
 use orbita_fs::diskfs::{OrbitaDiskFs, SECTOR, SectorDevice};
 
 const DIR: &str = "/home/user/!workflow/nested space";
+const STDIN_DIR: &str = "/home/папка ввода";
+const STDIN_NAME: &str = "вход с пробелом.bin";
+const STDIN_RELATIVE: &[u8] = b"\xfe\x00cwd\r\n";
 const SECTORS: u32 = 32768;
 const SCRIPT: &[u8] = include_bytes!("fixtures/gui-workflow.sh");
 
@@ -35,6 +38,96 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-stdin-capacity" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let payload: Vec<u8> = (0u32..65_536).map(|i| ((i * 37) ^ (i >> 7) ^ (i >> 11)) as u8).collect();
+            assert!(fs.write_file(&mut image, "/home/stdin-capacity.bin", &payload));
+            let mut over = payload;
+            over.push(0x7b);
+            assert!(fs.write_file(&mut image, "/home/stdin-over.bin", &over));
+            assert!(fs.write_file(&mut image, "/home/вход с пробелом.bin", b"\x00\xffUTF\r\n"));
+            assert!(fs.write_file(&mut image, "/home/вывод с пробелом.txt", b"original output\r\n"));
+            assert!(fs.create_dir(&mut image, STDIN_DIR));
+            assert!(fs.write_file(&mut image, &format!("{STDIN_DIR}/{STDIN_NAME}"), STDIN_RELATIVE));
+            assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
+                include_bytes!("fixtures/native-stdin-capacity.sh")));
+            image.0.sync_all().unwrap();
+        }
+        "verify-stdin-capacity" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let payload: Vec<u8> = (0u32..65_536).map(|i| ((i * 37) ^ (i >> 7) ^ (i >> 11)) as u8).collect();
+            for name in ["/home/stdin-capacity.bin", "/home/stdin-capacity-output.bin"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(payload.as_slice()), "{name}");
+            }
+            for name in ["/home/вход с пробелом.bin", "/home/stdin-quoted-output.bin"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"\x00\xffUTF\r\n"[..]), "{name}");
+            }
+            for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit", "/home/stdin-quoted-exit"] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"0"[..]), "{name}");
+            }
+            for name in [STDIN_NAME, "stdin-relative-output.bin"] {
+                let path = format!("{STDIN_DIR}/{name}");
+                assert_eq!(fs.read_file(&mut image, &path).as_deref(), Some(STDIN_RELATIVE), "{path}");
+            }
+            for (name, expected) in [
+                ("stdin-relative-exit", &b"0"[..]),
+                ("stdin-relative-cwd", STDIN_DIR.as_bytes()),
+            ] {
+                let path = format!("{STDIN_DIR}/{name}");
+                assert_eq!(fs.read_file(&mut image, &path).as_deref(), Some(expected), "{path}");
+                assert!(fs.read_file(&mut image, &format!("/home/{name}")).is_none());
+            }
+            assert!(fs.read_file(&mut image, "/home/stdin-relative-output.bin").is_none());
+            let capture = format!("{STDIN_DIR}/вывод с пробелом.txt");
+            // Preserve the application's newline, then the shell's separator before status.
+            assert_eq!(fs.read_file(&mut image, &capture).as_deref(),
+                Some(&b"ORB_ROOT_STDIN_RUST_PASS:relative\n\nstdin-rs exited with code 0"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/вывод с пробелом.txt").as_deref(),
+                Some(&b"original output\r\n"[..]));
+            let mut over = payload;
+            over.push(0x7b);
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over.bin").as_deref(), Some(over.as_slice()));
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over-exit").as_deref(), Some(&b"1"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over-error").as_deref(),
+                Some(&b"native input file exceeds 64 KiB"[..]));
+            println!("Verified 65536 stdin bytes and refusal of byte 65537 on the stopped disk");
+        }
+        "seed-stdin-order" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/home/input", b"original\r\n"));
+            assert!(fs.write_file(&mut image, "/home/empty", b""));
+            assert!(fs.write_file(&mut image, "/home/order.sh", include_bytes!("fixtures/native-stdin-order.sh")));
+            image.0.sync_all().unwrap();
+        }
+        "verify-stdin-order" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, bytes) in [
+                ("/home/order-good", &b"0"[..]), ("/home/order-missing", &b"1"[..]),
+                ("/home/order-dir", &b"1"[..]), ("/home/order-reverse", &b"1"[..]),
+                ("/home/input", &b"original\r\n"[..]), ("/home/empty", &b""[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(bytes), "{name}");
+            }
+            // Orbita's command redirection preserves the error message. No
+            // native application output may be mixed into these three files.
+            for (name, error) in [
+                ("/home/order-missing.out", &b"redirect < \"/home/no-input\": NotFound"[..]),
+                ("/home/order-dir.out", &b"redirect < \"/home\": IsDirectory"[..]),
+                ("/home/order-reverse.out", &b"redirect < \"/home/no-input\": NotFound"[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(error), "{name}");
+            }
+            assert!(fs.read_file(&mut image, "/home/order-good.out").is_some_and(|data| !data.is_empty()));
+            println!("Verified ordered native stdin statuses and exact source bytes on the stopped disk");
+        }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
