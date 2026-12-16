@@ -1,0 +1,14 @@
+#title { height: 28px; font-size: 21px; text-align: left; }
+#night { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#day { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#dock { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#bottom { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#grid { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#list { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#white { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#accent { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#on { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#off { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#audio { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#mute { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#wall { height: 30px; background: #254c68; color: #ffffff; font-size: 13px; border-radius: 10px; transition-duration: 130ms; }

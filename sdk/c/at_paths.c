@@ -41,23 +41,42 @@ int renameat(int olddirfd, const char *old_path,
 int fstatat(int dirfd, const char *path, struct stat *out, int flags)
 {
     if (require_cwd(dirfd) != 0) return -1;
-    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0
-        || (flags & AT_SYMLINK_NOFOLLOW) != 0) {
-        errno = ENOTSUP;
+    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
+        errno = EINVAL;
         return -1;
     }
     if ((flags & AT_EMPTY_PATH) != 0 && (!path || path[0] == '\0')) {
         errno = EBADF;
         return -1;
     }
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) return lstat(path, out);
     return stat(path, out);
 }
 
 int faccessat(int dirfd, const char *path, int mode, int flags)
 {
     if (require_cwd(dirfd) != 0) return -1;
-    if ((flags & ~(AT_EACCESS)) != 0) {
+    if ((flags & ~(AT_EACCESS | AT_SYMLINK_NOFOLLOW)) != 0) {
         errno = EINVAL;
+        return -1;
+    }
+    if (path == NULL || (mode & ~(F_OK | X_OK | W_OK | R_OK)) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if ((flags & AT_SYMLINK_NOFOLLOW) != 0) {
+        char absolute[ORB_PATH_MAX];
+        if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return -1;
+        struct orb_stat info;
+        const int64_t result = orb_std_lstat(absolute, strlen(absolute), &info);
+        if (result == 0) return 0;
+        if (result == -ORB_FS_NOT_FOUND) {
+            errno = ENOENT;
+        } else if (result == -ORB_FS_UNSUPPORTED) {
+            errno = ENOTSUP;
+        } else {
+            errno = EIO;
+        }
         return -1;
     }
     return access(path, mode);

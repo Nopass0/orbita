@@ -45,6 +45,16 @@ impl State {
         }
     }
 
+    /// Returns the number of stored calculations, at most [`Self::history_capacity`].
+    pub(super) fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Returns the maximum number of calculations kept in history.
+    pub(super) fn history_capacity(&self) -> usize {
+        self.history.capacity()
+    }
+
     /// Returns whether a previous calculation can be recalled.
     pub(super) fn has_older(&self) -> bool {
         self.history.has_older()
@@ -94,7 +104,7 @@ impl State {
                 self.editor.clear();
                 self.history.detach();
             }
-            "⌫" => {
+            "⌫" | "BS" | "Backspace" => {
                 if self.editor.backspace() {
                     self.history.detach();
                 }
@@ -105,7 +115,7 @@ impl State {
                     self.set_value(number);
                 }
             }
-            "Копия" => {
+            "Копия" | "Копировать" => {
                 let copy = if matches!(self.editor.decimal_result(), Some(Ok(_))) {
                     self.value.as_str()
                 } else { self.editor.expression() };
@@ -198,5 +208,34 @@ mod tests {
         state.keyboard(&pasted, &mut clip);
         assert_eq!(state.expression(), "-14");
         assert!(state.display().1);
+    }
+
+    #[test]
+    fn history_len_is_bounded_and_capacity_is_sixteen() {
+        let mut state = State::default();
+        let mut clip = Clipboard::default();
+        assert_eq!(state.history_len(), 0);
+        assert_eq!(state.history_capacity(), 16);
+        for value in 0..24 {
+            state.activate("C", &mut clip);
+            let expression = alloc::format!("{value}+1");
+            state.activate(&expression, &mut clip);
+            state.activate("=", &mut clip);
+        }
+        assert_eq!(state.history_len(), 16);
+        assert_eq!(state.history_capacity(), 16);
+        assert!(state.has_older());
+        assert!(!state.has_newer());
+    }
+
+    #[test]
+    fn service_aliases_match_keypad_actions() {
+        let mut state = State::default();
+        let mut clip = Clipboard::default();
+        state.activate("1", &mut clip);
+        state.activate("BS", &mut clip);
+        assert_eq!(state.expression(), "");
+        state.activate("Копировать", &mut clip);
+        assert_eq!(clip.text(), "");
     }
 }

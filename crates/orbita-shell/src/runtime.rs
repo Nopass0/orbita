@@ -1376,6 +1376,7 @@ fn command_run(
     let candidates = [
         direct,
         format!("{PKG_APPS_DIR}/{stem}.orbexec"),
+        format!("{PKG_APPS_DIR}/{stem}.orbpkg"),
         format!("/bin/{}.orbexec", stem),
     ];
     for candidate in &candidates {
@@ -1813,10 +1814,10 @@ mod file_command_tests {
     }
 
     impl ShellHost for ManualTestHost {
-        fn exec_app(&mut self, _: &mut ShellEnvironment, _: &mut MemoryVolume, _: &str, _: &[String])
+        fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, _: &[String])
             -> Result<(i32, String), String>
         {
-            Ok((0, String::from("volatile")))
+            Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
         fn ping(&mut self, _: &str) -> String { String::new() }
@@ -1852,6 +1853,14 @@ mod file_command_tests {
         let result = run_result(true, "hello", Ok((0, String::from("started"))));
         assert_eq!(result.stdout, "started");
         assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
+    }
+
+    #[test]
+    fn staged_bundle_runs_by_name() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/example.orbpkg", b"staged").unwrap();
+        assert!(run_with_host(&mut fs, &mut ManualTestHost::default(), "run example").1.starts_with("staged"));
     }
 
     #[test]

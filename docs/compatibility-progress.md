@@ -108,6 +108,7 @@
 `strerror`, чтение/запись целого файла через собственный SDK, process-local
 `getcwd`/`chdir`, `mkdir`/`unlink`/`rmdir`, `symlink`/`readlink`,
 `truncate`/`ftruncate`, `fsync`/`fdatasync`, `fstat`/`fchmod`,
+`lstat`/`fstatat(AT_SYMLINK_NOFOLLOW)`/`faccessat` (ABI 169),
 `open`/`openat` (`O_RDONLY`/`O_WRONLY`/`O_RDWR`, create/truncate/append),
 `fcntl` (`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`, `F_DUPFD`/
 `F_DUPFD_CLOEXEC` с общим открытым описанием файла) и `poll` для
@@ -184,11 +185,17 @@ inheritable и file-effective бит: чтение owner/root, запись root
 набор поддерживается (`cap_set_ambient`, `prctl(PR_CAP_AMBIENT, ...)`,
 `cap_reset_ambient`) и сохраняется через непривилегированный exec;
 `capget`/`capset` работают с версией v3. Это не Linux-таблица
-дескрипторов и не полный POSIX: `fstatat(AT_SYMLINK_NOFOLLOW)`/`lstat`
-в SDK пока отсутствуют (поэтому `AT_SYMLINK_NOFOLLOW` поддержан только у
-`fchownat`; `faccessat`/`fstatat` с этим флагом дают `ENOTSUP`), а
-проверка владельца самой ссылки доступна host-тестам VFS, не гостевому
-`stat`, который следует по ссылке.
+дескрипторов и не полный POSIX: `lstat` и
+`fstatat(AT_SYMLINK_NOFOLLOW)` добавлены в SDK (ABI 169 `FS_LSTAT`,
+`FileStat.kind` 0/1/2, `S_IFLNK`/`S_ISLNK`, размер ссылки — длина цели;
+`lstat` не следует по конечной ссылке, `stat` следует), `faccessat`
+принимает `AT_EACCESS`/`AT_SYMLINK_NOFOLLOW` и с `NOFOLLOW` проверяет
+`lstat` (висячая ссылка успешна для `F_OK`, без флага — `ENOENT`).
+Остаются ограничения: нет полноценного `fstatat` с `AT_EMPTY_PATH` по
+fd (пустой путь с `AT_EMPTY_PATH` по-прежнему `EBADF`), нет полной
+POSIX ACL permission-проверки в `access`/`faccessat` (проверяется
+существование), остальные `*at`-флаги не реализованы; проверка
+владельца самой ссылки теперь доступна и гостевому `lstat`.
 В [проверке main после PR #57](https://github.com/Nopass0/orbita/actions/runs/47364007746)
 C и C++ проверили точные байты, короткий буфер и отсутствующий файл.
 [PR #69](https://github.com/Nopass0/orbita/pull/69) отдельно подтвердил

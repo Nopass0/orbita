@@ -130,7 +130,8 @@ impl Wallpaper {
     }
 
     /// Returns original bundled PNG bytes, or None for procedural choices.
-    pub(crate) fn png(self) -> Option<&'static [u8]> {
+    /// Bundled full-resolution source for background decoding.
+    pub fn png(self) -> Option<&'static [u8]> {
         const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
         const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
         const RICE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rice-terraces.png"));
@@ -234,6 +235,11 @@ impl BitmapCache {
     /// bundled PNG leaves both the active preset and its pixels untouched.
     pub(super) fn select(&mut self, requested: &mut Wallpaper) -> Option<Arc<BitmapWallpaper>> {
         self.select_with(requested, |bytes| BitmapWallpaper::decode_png(bytes).ok())
+    }
+
+    pub(super) fn install(&mut self, preset: Wallpaper, bitmap: Option<BitmapWallpaper>) {
+        let mut requested = preset;
+        self.select_with(&mut requested, |_| bitmap);
     }
 
     fn select_with(

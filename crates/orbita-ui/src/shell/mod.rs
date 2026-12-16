@@ -83,6 +83,16 @@ pub struct Settings {
     pub dnd: bool,
     /// Громкость (демо-контрол центра управления).
     pub volume: f32,
+    /// Single taskbar layout instead of floating dock.
+    pub bottom: bool,
+    /// Compact application list.
+    pub list_launcher: bool,
+    /// Cursor size in logical pixels.
+    pub cursor_size: f32,
+    /// Play system feedback sounds.
+    pub sounds: bool,
+    /// Displayed UTC offset of the local RTC in minutes.
+    pub utc_offset: i16,
     /// Wi‑Fi включён (демо).
     pub wifi: bool,
 }
@@ -101,6 +111,7 @@ impl Default for Settings {
             vsync: false,
             dnd: false,
             volume: 0.62,
+            bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0,
             wifi: true,
         }
     }
@@ -253,6 +264,7 @@ pub struct Desktop {
     pub sys: Box<dyn SystemPort>,
     /// Настройки.
     pub settings: Settings,
+    defer_wallpaper: bool,
     bitmap_wallpaper: wallpaper::BitmapCache,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
@@ -269,6 +281,11 @@ pub struct Desktop {
     pub launcher: LauncherState,
     /// Центр управления открыт.
     pub center_open: bool,
+    calendar: bool,
+    last_cursor: CursorKind,
+    photos: Vec<(String,crate::apps::explorer::Thumb)>,
+    file_menu: Option<crate::apps::explorer::actions::Target>,
+    file_tags: crate::apps::explorer::tags::Tags,
     /// Все уведомления (центр управления).
     pub notices: Vec<Notice>,
     /// Активные тосты (номера уведомлений).
@@ -307,19 +324,44 @@ impl Desktop {
         self.wanted_installed_preference.take()
     }
 
+    /// Keep drawing the committed image while a worker loads the selection.
+    pub fn defer_wallpaper(&mut self) {
+        self.defer_wallpaper = true;
+    }
+
+    /// Publish a completed worker decode only if it is still the requested preset.
+    pub fn install_wallpaper(&mut self, preset: Wallpaper, bitmap: Option<crate::gfx::bitmap::BitmapWallpaper>) {
+        if self.settings.wallpaper == preset {
+            self.bitmap_wallpaper.install(preset, bitmap);
+            self.settings.wallpaper = self.bitmap_wallpaper.committed();
+        }
+    }
+
     /// Создаёт рабочий стол поверх порта системы.
-    pub fn new(sys: Box<dyn SystemPort>) -> Desktop {
-        let icons = alloc::vec![
+    pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
+        let mut icons = alloc::vec![
             DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
             DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
             DesktopIcon { name: String::from("readme.md"), path: String::from("/home/user/readme.md"), icon: Icon::FiDoc, is_dir: false, selected: false },
             DesktopIcon { name: String::from("hello.sh"), path: String::from("/home/user/hello.sh"), icon: Icon::FiCode, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("backup.zip"), path: String::from("/home/user/Загрузки"), icon: Icon::FiZip, is_dir: true, selected: false },
+            DesktopIcon { name: String::from("Загрузки"), path: String::from("/home/user/Загрузки"), icon: Icon::FiFolder, is_dir: true, selected: false },
         ];
+        let mut photos = Vec::new();
+        for e in sys.list_dir("/home/user").unwrap_or_default().into_iter()
+            .filter(|e| !e.is_dir && crate::apps::explorer::image_path(&e.name)).take(8) {
+            let path = crate::system::join_path("/home/user",&e.name);
+            if e.size <= 1024*1024 {
+                if let Some(thumb) = crate::apps::explorer::thumbnail(sys.as_mut(),&path) {
+                    photos.push((path.clone(),thumb));
+                }
+            }
+            icons.push(DesktopIcon {name:e.name,path,icon:Icon::FiImg,is_dir:false,selected:false});
+        }
         Desktop {
             ui: Ui::new(),
             sys,
             settings: Settings::default(),
+            defer_wallpaper: false,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
@@ -330,6 +372,8 @@ impl Desktop {
             focused: None,
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default() },
             center_open: false,
+            calendar: false, last_cursor: CursorKind::Arrow,
+            photos, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
             toasts: Vec::new(),
             next_notice: 1,
@@ -609,13 +653,19 @@ impl Desktop {
 
         // 1. Обои — статичный кэшируемый пакет.
         let theme = self.ui.theme;
-        let bitmap = self.bitmap_wallpaper.select(&mut self.settings.wallpaper);
-        let key = wallpaper::cache_key(&theme, self.settings.wallpaper, input.width, input.height, self.settings.look.noise);
+        let mut current = self.committed_wallpaper();
+        let bitmap = if core::mem::take(&mut self.defer_wallpaper) {
+            self.bitmap_wallpaper.select(&mut current)
+        } else {
+            self.bitmap_wallpaper.select(&mut self.settings.wallpaper)
+        };
+        let current = self.committed_wallpaper();
+        let key = wallpaper::cache_key(&theme, current, input.width, input.height, self.settings.look.noise);
         self.ui.p.begin_cached(key);
         if let Some(image) = bitmap {
             self.ui.p.bitmap_background(image);
         } else {
-            wallpaper::draw(&mut self.ui.p, &theme, self.settings.wallpaper, screen, self.settings.look.noise);
+            wallpaper::draw(&mut self.ui.p, &theme, current, screen, self.settings.look.noise);
         }
         self.ui.p.end_cached();
 
@@ -628,7 +678,8 @@ impl Desktop {
 
         // 4. Верхняя панель и док.
         chrome::topbar(self);
-        chrome::dock(self);
+        if !self.settings.bottom { chrome::dock(self); }
+        chrome::calendar(self);
 
         // 5. Оверлеи.
         chrome::launcher(self);
@@ -704,6 +755,8 @@ impl Desktop {
                 Key::Escape => {
                     if self.launcher.open {
                         self.launcher.open = false;
+                    } else if self.calendar {
+                        self.calendar = false;
                     } else if self.center_open {
                         self.center_open = false;
                     }
@@ -755,7 +808,7 @@ impl Desktop {
     /// Прямоугольник рабочей области (под верхней панелью).
     pub fn work_area(&self) -> Rect {
         let s = self.ui.screen();
-        Rect::new(0.0, TOPBAR_H, s.w, s.h - TOPBAR_H)
+        Rect::new(0.0, if self.settings.bottom { 0. } else { TOPBAR_H }, s.w, s.h - TOPBAR_H)
     }
 
     fn draw_windows(&mut self) {
@@ -900,25 +953,38 @@ impl Desktop {
         // Изменение размера за правый нижний угол и края.
         if !maximized {
             let grip = Rect::new(r.right() - 14.0, r.bottom() - 14.0, 20.0, 20.0);
+            let left = Rect::new(r.x - 4., r.y + 20., 10., r.h - 40.);
+            let top = Rect::new(r.x + 20., r.y - 4., r.w - 40., 9.);
             let edge_r = Rect::new(r.right() - 4.0, r.y + 20.0, 10.0, r.h - 40.0);
             let edge_b = Rect::new(r.x + 20.0, r.bottom() - 4.0, r.w - 40.0, 10.0);
-            for (n, area) in [(5u64, grip), (6, edge_r), (7, edge_b)] {
+            for (n, area) in [(5u64, grip), (6, edge_r), (7, edge_b), (8, left), (9, top),
+                (10, Rect::new(r.x - 4., r.y - 4., 16., 16.)),
+                (11, Rect::new(r.right() - 12., r.y - 4., 16., 16.)),
+                (12, Rect::new(r.x - 4., r.bottom() - 12., 16., 16.))] {
                 let mut p = self.windows[idx].resize_prev;
                 let rr = self.ui.drag_area(id2(base, n), area, &mut p);
                 self.windows[idx].resize_prev = p;
                 if rr.hovered || rr.down {
-                    self.ui.cursor = if n == 7 { CursorKind::Move } else { CursorKind::ResizeH };
+                    self.ui.cursor = match n {
+                        7 | 9 => CursorKind::ResizeV, 5 | 10 => CursorKind::ResizeDown,
+                        11 | 12 => CursorKind::ResizeUp, _ => CursorKind::ResizeH,
+                    };
                 }
                 if rr.pressed {
                     self.focus_pending(wid);
                 }
                 if rr.down {
                     let w = &mut self.windows[idx];
-                    if n != 7 {
-                        w.rect.w = math::max(360.0, w.rect.w + rr.drag.x);
+                    let old = w.rect;
+                    if !matches!(n, 7 | 9) {
+                        let from_left = matches!(n, 8 | 10 | 12);
+                        w.rect.w = (old.w + if from_left { -rr.drag.x } else { rr.drag.x }).max(360.);
+                        if from_left { w.rect.x = old.right() - w.rect.w; }
                     }
-                    if n != 6 {
-                        w.rect.h = math::max(240.0, w.rect.h + rr.drag.y);
+                    if !matches!(n, 6 | 8) {
+                        let from_top = matches!(n, 9..=11);
+                        w.rect.h = (old.h + if from_top { -rr.drag.y } else { rr.drag.y }).max(240.);
+                        if from_top { w.rect.y = old.bottom() - w.rect.h; }
                     }
                 }
             }
@@ -987,6 +1053,20 @@ impl Desktop {
         let cmd = parts.next()?;
         let arg = parts.next().unwrap_or("");
         let out = match cmd {
+            "panel" => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
+            "launcher" => { settings.list_launcher = arg == "list"; format!("launcher {arg}") }
+            "sound" => { settings.sounds = arg != "off"; format!("sound {arg}") }
+            "timezone" => {
+                if let Ok(n @ -720..=840) = arg.parse() { settings.utc_offset = n; }
+                format!("UTC offset {} min", settings.utc_offset)
+            }
+            "cursor" => {
+                match arg {
+                    "white" | "accent" => settings.look.accent_cursor = arg == "accent",
+                    _ => if let Ok(v @ 16..=64) = arg.parse::<u8>() { settings.cursor_size = f32::from(v); },
+                }
+                format!("cursor {}px", settings.cursor_size)
+            }
             "theme" => {
                 settings.mode = match arg {
                     "light" | "светлая" => ThemeMode::Light,

@@ -1705,7 +1705,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             | op::PIPE_STATUS | op::PROCESS_WAIT | op::PROCESS_CLONE_SELFTEST
             | op::PROCESS_FORK | op::PROCESS_EXEC | op::PROCESS_PPID..=op::PROCESS_SIGNAL_EXIT)
         || matches!(nr, op::SOCKET6_JOIN_MULTICAST | op::SOCKET6_LEAVE_MULTICAST)
-        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
+        || matches!(nr, op::FS_FD_OPEN | op::FS_FD_READ | op::FS_FD_CLOSE | op::FS_SEEK | op::FS_EXISTS | op::FS_STAT | op::FS_LSTAT | op::FS_CHMOD | op::FS_MKDIR | op::FS_RENAME | op::FS_FD_CREATE | op::FS_FD_WRITE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE | op::FS_FD_WRITE_POSITION
             | op::FS_SYMLINK | op::FS_READLINK | op::FS_TRUNCATE | op::FS_FSYNC | op::FS_FD_TRUNCATE | op::FS_FD_FSYNC
             | op::FS_FD_STAT | op::FS_FD_CHMOD | op::FS_FD_OPEN_WRITE
             | op::FS_LINK | op::FS_FD_OPEN_RDWR | op::FS_FD_DUP | op::FS_FD_FLAGS
@@ -1728,7 +1728,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
-        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT => background::view_request(nr, req),
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE => {
+            background::view_request(nr, req)
+        }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
                 APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
@@ -2016,6 +2018,37 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     let stat = orbita_abi::FileStat {
                         size: if directory { 0 } else { metadata.size_bytes },
                         kind: u32::from(directory),
+                        mode: metadata.permissions.0 as u32,
+                        uid: metadata.uid,
+                        gid: metadata.gid,
+                    };
+                    // SAFETY: a3/a4 are a checked user range of exactly this type.
+                    unsafe { ptr::write_unaligned(req.a3 as *mut orbita_abi::FileStat, stat) };
+                    0
+                }
+                Err(error) => count_error(filesystem_status(error)),
+            }
+        }
+        op::FS_LSTAT => {
+            if req.a3 == 0 || req.a4 != orbita_abi::FILE_STAT_SIZE
+                || !user_range_ok(req.a3, req.a4) {
+                return count_error(AbiStatus::InvalidArgument);
+            }
+            let Some(fs) = abi_fs() else { return count_error(AbiStatus::Unsupported) };
+            // SAFETY: the guest is stopped and the kernel checks the path bytes.
+            let Some(path) = (unsafe { user_text(req.a1, req.a2) }) else {
+                return count_error(AbiStatus::InvalidArgument);
+            };
+            match fs.stat_path_nofollow(path) {
+                Ok(metadata) => {
+                    let kind = if metadata.file_type == orbita_fs::FileType::Symlink {
+                        2
+                    } else {
+                        u32::from(metadata.is_directory())
+                    };
+                    let stat = orbita_abi::FileStat {
+                        size: if metadata.is_directory() { 0 } else { metadata.size_bytes },
+                        kind,
                         mode: metadata.permissions.0 as u32,
                         uid: metadata.uid,
                         gid: metadata.gid,
