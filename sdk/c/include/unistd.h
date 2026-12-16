@@ -70,8 +70,21 @@ int fdatasync(int descriptor);
  * ownership but does not enforce it. `(uid_t)-1`/`(gid_t)-1` leave a field
  * unchanged. Returns 0 or -1 with errno. */
 int fchown(int descriptor, uid_t owner, gid_t group);
+/* Change owner/group of the file at path, following a final symlink.
+ * Returns 0 or -1 with errno. */
+int chown(const char *path, uid_t owner, gid_t group);
+/* Like chown, but changes the final symlink itself rather than its target. */
+int lchown(const char *path, uid_t owner, gid_t group);
 /* The current native launch ID, stable across synchronous child runs. */
 pid_t getpid(void);
+/* Ring-3 process family. A zero target selects the caller. */
+pid_t getppid(void);
+pid_t getpgid(pid_t pid);
+pid_t getpgrp(void);
+int setpgid(pid_t pid, pid_t group);
+int setpgrp(void);
+pid_t getsid(pid_t pid);
+pid_t setsid(void);
 /* Effective identity. Root may change it with seteuid/setegid; a non-root
  * process may only repeat its current identity. */
 uid_t getuid(void);

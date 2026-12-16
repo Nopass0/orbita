@@ -10,5 +10,6 @@ if [[ "${ORBITA_TEST_SANITIZERS:-0}" == 1 ]]; then
 fi
 "${CC:-cc}" "${flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/c/include" -Dstat=orb_test_stat -Dchmod=orb_test_chmod \
+  -Dlstat=orb_test_lstat \
   "$root/sdk/c/stat.c" "$root/tests/ports/stat-host.c" -o "$out/check"
 "$out/check"

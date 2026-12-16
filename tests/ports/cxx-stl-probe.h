@@ -867,8 +867,34 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (std::sin(0.0L) != 0.0L || std::cos(0.0) != 1.0) return 57;
     if (std::floor(-1.5L) != -2.0L || std::trunc(-1.5) != -1.0) return 57;
     if (std::abs(-2.5f) != 2.5f || std::abs(-9) != 9) return 57;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wabsolute-value"
+#endif
+    if (std::abs(0u) != 0u || std::abs(123u) != 123u
+        || std::abs(0xFFFFFFFFu) != 0xFFFFFFFFu) return 57;
+    if (std::abs(123UL) != 123UL || std::abs(~0UL) != ~0UL) return 57;
+    if (std::abs(123ULL) != 123ULL
+        || std::abs(0xFFFFFFFFFFFFFFFFULL) != 0xFFFFFFFFFFFFFFFFULL) return 57;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     if (std::fmin(1.0L, 2.0L) != 1.0L || std::fmax(1.0f, 2.0f) != 2.0f) return 57;
-    if (std::hypot(3.0L, 4.0L) != 5.0L) return 57;
+    if (std::hypot(3.0L, 4.0L) != 5.0L || std::cbrt(-8.0L) != -2.0L) return 57;
+    if (std::acosh(2.0L) < 1.3169578969248166L || std::acosh(2.0L) > 1.3169578969248169L
+        || std::asinh(1.0L) < 0.8813735870195429L || std::asinh(1.0L) > 0.8813735870195431L
+        || std::atanh(0.5L) < 0.5493061443340548L || std::atanh(0.5L) > 0.5493061443340549L
+        || std::expm1(1.0L) < 1.718281828459045L || std::expm1(1.0L) > 1.718281828459046L
+        || std::log1p(1.0L) < 0.6931471805599452L || std::log1p(1.0L) > 0.6931471805599454L)
+        return 57;
+#if LDBL_MANT_DIG > DBL_MANT_DIG
+    if (!(std::acosh(1.0L + 1e-18L) > 1.0e-9L)) return 57;
+    if (!(std::asinh(1e-18L) > 0.99e-18L && std::asinh(1e-18L) < 1.01e-18L)) return 57;
+    if (!(std::atanh(1e-18L) > 0.99e-18L && std::atanh(1e-18L) < 1.01e-18L)) return 57;
+    if (!(std::expm1(1e-18L) > 0.99e-18L && std::expm1(1e-18L) < 1.01e-18L)) return 57;
+    if (!(std::log1p(1e-18L) > 0.99e-18L && std::log1p(1e-18L) < 1.01e-18L)) return 57;
+#endif
+    if (!std::isnan(std::acosh(0.5L)) || !std::isnan(std::atanh(2.0L))) return 57;
     if (std::lround(2.6) != 3L || std::llrint(2.4L) != 2LL) return 57;
     if (!std::isfinite(1.0) || !std::isinf(INFINITY)) return 57;
     if (!std::isnan(std::nan("")) || std::signbit(0.0)) return 57;

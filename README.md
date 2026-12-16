@@ -14,6 +14,16 @@
 
 ## Рабочий стол в QEMU
 
+[Нативные приложения Rust std и асинхронный рендер](docs/desktop-runtime.md)
+· [Условия проверки](docs/screenshots.md)
+
+<img src="docs/media/orb-photowall.png" alt="Приложение настроек, обои Alpine и нижняя панель в QEMU с GOP, масштаб 1×" width="100%">
+
+| Сетка | Список |
+| --- | --- |
+| ![Сетка приложений](docs/media/orb-launch.png) | ![Список приложений](docs/media/orb-list.png) |
+
+
 <table>
 <tr>
 <td width="50%"><img src="docs/media/qemu-desktop.webp" alt="Рабочий стол Orbita: панели и док" width="100%"></td>
