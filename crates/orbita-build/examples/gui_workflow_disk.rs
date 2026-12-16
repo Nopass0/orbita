@@ -49,6 +49,7 @@ fn main() {
             over.push(0x7b);
             assert!(fs.write_file(&mut image, "/home/stdin-over.bin", &over));
             assert!(fs.write_file(&mut image, "/home/вход с пробелом.bin", b"\x00\xffUTF\r\n"));
+            assert!(fs.write_file(&mut image, "/home/вывод с пробелом.txt", b"original output\r\n"));
             assert!(fs.create_dir(&mut image, STDIN_DIR));
             assert!(fs.write_file(&mut image, &format!("{STDIN_DIR}/{STDIN_NAME}"), STDIN_RELATIVE));
             assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
@@ -81,6 +82,12 @@ fn main() {
                 assert!(fs.read_file(&mut image, &format!("/home/{name}")).is_none());
             }
             assert!(fs.read_file(&mut image, "/home/stdin-relative-output.bin").is_none());
+            let capture = format!("{STDIN_DIR}/вывод с пробелом.txt");
+            // Preserve the application's newline, then the shell's separator before status.
+            assert_eq!(fs.read_file(&mut image, &capture).as_deref(),
+                Some(&b"ORB_ROOT_STDIN_RUST_PASS:relative\n\nstdin-rs exited with code 0"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/вывод с пробелом.txt").as_deref(),
+                Some(&b"original output\r\n"[..]));
             let mut over = payload;
             over.push(0x7b);
             assert_eq!(fs.read_file(&mut image, "/home/stdin-over.bin").as_deref(), Some(over.as_slice()));
