@@ -41,19 +41,28 @@ fn main() {
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            let one = b"pkg installed hello > /home/pkg-before\necho $? > /home/pkg-before-code\npkg install hello\npkg installed hello > /home/pkg-first\necho $? > /home/pkg-first-code\n";
-            let two = b"pkg installed hello > /home/pkg-cold\necho $? > /home/pkg-cold-code\nrun hello\npkg remove hello\npkg installed hello > /home/pkg-after\necho $? > /home/pkg-after-code\n";
-            for (name, data) in [("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/keep.txt", &b"unrelated\r\n"[..])] {
+            let one = b"pkg installed hello > /home/pkg-before\necho $? > /home/pkg-before-code\npkg install hello\npkg installed hello > /home/pkg-first\necho $? > /home/pkg-first-code\npkg install sysinfo\necho $? > /home/pkg-second-install-code\npkg installed sysinfo > /home/pkg-second-first\necho $? > /home/pkg-second-first-code\n";
+            let two = b"pkg installed hello > /home/pkg-cold\necho $? > /home/pkg-cold-code\nrun hello\npkg remove hello\npkg installed hello > /home/pkg-after\necho $? > /home/pkg-after-code\npkg installed sysinfo > /home/pkg-second-cold\necho $? > /home/pkg-second-cold-code\n";
+            let three = b"pkg installed hello > /home/pkg-reboot-after\necho $? > /home/pkg-reboot-after-code\npkg installed sysinfo > /home/pkg-second-reboot\necho $? > /home/pkg-second-reboot-code\nrun sysinfo\necho $? > /home/pkg-second-run-code\n";
+            for (name, data) in [("/home/pkg-install.sh", &one[..]), ("/home/pkg-cold.sh", &two[..]), ("/home/pkg-reboot.sh", &three[..]), ("/home/keep.txt", &b"unrelated\r\n"[..]), ("/home/sysinfo settings.txt", &b"units=bytes\r\n"[..])] {
                 assert!(fs.write_file(&mut image, name, data));
             }
             image.0.sync_all().unwrap();
         }
-        "verify-installed-info-first" | "verify-installed-info-cold" => {
+        "verify-installed-info-first" | "verify-installed-info-cold" | "verify-installed-info-reboot" => {
             use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
             let mut image = Image(File::open(path).unwrap());
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let name = PackageName::parse("hello").unwrap();
             let bytes = ManualPackageStore::new(&mut fs, &mut image).load(name).unwrap();
+            let second = ManualPackageStore::new(&mut fs, &mut image)
+                .load(PackageName::parse("sysinfo").unwrap()).unwrap().unwrap();
+            assert!(second.starts_with(b"ORBEXEC\0"));
+            let second_exact = format!("sysinfo: installed (persistent)\nversion=0.1.0\nimage_bytes={}", second.len());
+            assert_eq!(fs.read_file(&mut image, "/home/pkg-second-first").as_deref(), Some(second_exact.as_bytes()));
+            for code in ["/home/pkg-second-install-code", "/home/pkg-second-first-code"] {
+                assert_eq!(fs.read_file(&mut image, code).as_deref(), Some(b"0".as_slice()));
+            }
             let missing = b"pkg installed: `hello` not installed manually";
             assert_eq!(fs.read_file(&mut image, "/home/pkg-before").as_deref(), Some(missing.as_slice()));
             assert_eq!(fs.read_file(&mut image, "/home/pkg-before-code").as_deref(), Some(b"1".as_slice()));
@@ -70,9 +79,23 @@ fn main() {
                 assert_eq!(fs.read_file(&mut image, "/home/pkg-cold-code").as_deref(), Some(b"0".as_slice()));
                 assert_eq!(fs.read_file(&mut image, "/home/pkg-after").as_deref(), Some(missing.as_slice()));
                 assert_eq!(fs.read_file(&mut image, "/home/pkg-after-code").as_deref(), Some(b"1".as_slice()));
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-second-cold").as_deref(), Some(second_exact.as_bytes()));
+                assert_eq!(fs.read_file(&mut image, "/home/pkg-second-cold-code").as_deref(), Some(b"0".as_slice()));
+            }
+            if action == "verify-installed-info-reboot" {
+                for (path, wanted) in [
+                    ("/home/pkg-reboot-after", missing.as_slice()),
+                    ("/home/pkg-reboot-after-code", b"1".as_slice()),
+                    ("/home/pkg-second-reboot", second_exact.as_bytes()),
+                    ("/home/pkg-second-reboot-code", b"0".as_slice()),
+                    ("/home/pkg-second-run-code", b"0".as_slice()),
+                ] {
+                    assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(wanted), "{path}");
+                }
             }
             assert_eq!(fs.read_file(&mut image, "/home/keep.txt").as_deref(), Some(b"unrelated\r\n".as_slice()));
-            println!("Verified {action} on the stopped disk");
+            assert_eq!(fs.read_file(&mut image, "/home/sysinfo settings.txt").as_deref(), Some(b"units=bytes\r\n".as_slice()));
+            println!("Verified {action}, independent second package and unrelated bytes on the stopped disk");
         }
 
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
