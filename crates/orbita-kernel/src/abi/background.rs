@@ -214,6 +214,8 @@ pub(crate) fn sync_window(desktop: &mut Desktop, finished: bool) -> bool {
             feature = "desktop-about-smoke",
             feature = "desktop-monitor-smoke",
             feature = "desktop-files-smoke",
+            feature = "desktop-settings-smoke",
+            feature = "desktop-images-smoke",
         ))]
         orbita_platform::log_line_fmt(format_args!("desktop: label updated {key} {label}"));
         view.text(&key, label);
