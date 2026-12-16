@@ -49,13 +49,14 @@ fn main() {
             for name in [
                 "/home/create-new-w.bin", "/home/create-new-rw.bin", "/home/create-new-slot.bin",
                 "/home/проверка std/новый файл.bin",
-                "/home/проверка std/новое имя.bin",
             ] {
                 assert_eq!(
                     fs.read_file(&mut image, name).as_deref(),
                     Some(&[0, 0x80, 13, 10, 0xff][..]), "{name}"
                 );
             }
+            assert_eq!(fs.read_file(&mut image, "/home/проверка std/новое имя.bin").as_deref(),
+                Some(&[0, 0x7e, 0x81, 10, 0xff][..]));
             assert!(fs.read_file(&mut image, "/home/create-new-invalid").is_none());
             assert_eq!(fs.read_file(&mut image, "/home/keep-exclusive.txt").as_deref(), Some(&b"unchanged\r\n"[..]));
             assert_eq!(fs.read_file(&mut image, "/home/проверка std/сосед.txt").as_deref(), Some(&b"preserved\r\n"[..]));

@@ -1,4 +1,4 @@
-use std::{fs::{self, OpenOptions}, io::{self, Read, Seek, Write}};
+use std::{fs::{self, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}};
 
 fn main() -> io::Result<()> {
     let path = "/home/create-new-w.bin";
@@ -62,7 +62,7 @@ fn main() -> io::Result<()> {
     const OLD: &str = "/home/проверка std/прежнее имя.bin";
     const MOVED: &str = "/home/проверка std/новое имя.bin";
     fs::File::create_new(OLD)?.write_all(&payload)?;
-    let mut live = fs::File::open(OLD)?;
+    let mut live = OpenOptions::new().read(true).write(true).open(OLD)?;
     let mut prefix = [0; 2];
     live.read_exact(&mut prefix)?;
     assert_eq!(prefix, payload[..2]);
@@ -85,6 +85,21 @@ fn main() -> io::Result<()> {
     live.read_exact(&mut whole)?;
     assert_eq!(whole, payload);
     println!("ORB_UPSTREAM_STD_CREATE_NEW_LIVE_RENAME_PASS");
+    // Write through the old handle after recreating its former pathname.
+    // The new name denotes the original inode; the old path remains a
+    // separate file. Neither length nor bytes outside this range change.
+    assert_eq!(live.seek(SeekFrom::Start(1))?, 1);
+    live.write_all(&[0x7e, 0x81])?;
+    assert_eq!(live.stream_position()?, 3);
+    let edited = [0, 0x7e, 0x81, 10, 0xff];
+    assert_eq!(live.metadata()?.len(), edited.len() as u64);
+    live.rewind()?;
+    live.read_exact(&mut whole)?;
+    assert_eq!(whole, edited);
+    assert_eq!(fs::read(MOVED)?, edited);
+    assert_eq!(fs::read(OLD)?, replacement);
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_LIVE_RENAME_WRITE_PASS");
+
     assert_eq!(fs::read(SIBLING)?, b"preserved\r\n");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_RENAME_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_UTF8_PASS");
