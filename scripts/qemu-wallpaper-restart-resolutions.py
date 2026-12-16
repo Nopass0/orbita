@@ -13,7 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 PHOTO = runpy.run_path(str(HERE / "qemu-wallpaper.py"))
 Qmp = PHOTO["Qmp"]
-PRESETS = {"alpine": 7, "glacier-arc": 12}
+PRESETS = {"alpine": 7, "glacier-arc": 12, "umbra-station": 13}
 FIRST = (1920, 1080)
 SECOND = (832, 624)
 

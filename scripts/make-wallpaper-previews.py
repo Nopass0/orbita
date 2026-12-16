@@ -6,7 +6,7 @@ import io
 from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1] / "assets" / "wallpapers"
-NAMES = ("alpine", "rainforest", "rice-terraces", "pixel-castle", "cloud-castle")
+NAMES = ("alpine", "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc", "umbra-station")
 SIZE = (96, 60)
 
 
