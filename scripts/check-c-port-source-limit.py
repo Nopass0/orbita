@@ -17,11 +17,11 @@ require = SUPPORT["require"]
 check_package = SUPPORT["CHECK_PACKAGE"]
 
 
-def fixture(root, name, language, standard, extension):
+def fixture(root, name, language, standard, extension, same_basename):
     folder = root / name
     units_dir = folder / "части пакета"
     units_dir.mkdir(parents=True)
-    main = folder / f"entry point.{extension}"
+    main = folder / (f"shared.{extension}" if same_basename else f"entry point.{extension}")
     macro = "__STDC_VERSION__" if language == "c" else "__cplusplus"
     minimum = "202000L" if language == "c" else "202100L"
     dialect = f"#if !defined({macro}) || {macro} < {minimum}\n#error wrong ISO mode\n#endif\n"
@@ -30,7 +30,9 @@ def fixture(root, name, language, standard, extension):
                     encoding="ascii")
     units = [main]
     for i in range(1, 8):
-        path = units_dir / f"unit {i}.{extension}"
+        unit_dir = units_dir / f"модуль {i}" if same_basename else units_dir
+        unit_dir.mkdir(exist_ok=True)
+        path = unit_dir / (main.name if same_basename else f"unit {i}.{extension}")
         # Every extra source supplies a required cross-unit reference.
         decl, result = (f"int unit_{i + 1}(void);\n", f"{i} + unit_{i + 1}()") if i < 7 else ("", "7")
         path.write_text(dialect + decl + f"int unit_{i}(void) {{ return {result}; }}\n", encoding="ascii")
@@ -43,7 +45,7 @@ def fixture(root, name, language, standard, extension):
     return manifest, units
 
 
-def check(binary, base, compilers):
+def check(binary, base, compilers, same_basename):
     base.mkdir()
     root = base / "private workspace"
     (root / "target/debug").mkdir(parents=True)
@@ -64,7 +66,10 @@ def check(binary, base, compilers):
     for name, lang, mode, extension, compiler in (
         ("eight-c23", "c", "c23", "c", "cc"), ("eight-cpp23", "c++", "c++23", "cc", "cxx"),
     ):
-        manifest, units = fixture(root, name, lang, mode, extension)
+        manifest, units = fixture(root, name, lang, mode, extension, same_basename)
+        if same_basename:
+            require(len({p.name for p in units}) == 1 and len({p.parent for p in units}) == 8,
+                    "expected identical basenames in eight distinct directories")
         trace.write_bytes(b"")
         result = pack(manifest)
         require(result.returncode == 0, f"{name}: {result.stderr!r}")
@@ -97,14 +102,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--output", type=Path, help="new directory for validated auto=0 test packages")
+    parser.add_argument("--same-basename", action="store_true",
+                        help="use the same source basename in eight distinct directories")
     args = parser.parse_args()
     compilers = {"cc": shutil.which("gcc"), "cxx": shutil.which("g++")}
     if not all(compilers.values()):
         parser.error("GCC and G++ with C23/C++23 support are required")
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="orbita-port-sources-") as d:
-        a = check(binary, Path(d) / "source tree one", compilers)
-        b = check(binary, Path(d) / "второе дерево", compilers)
+        a = check(binary, Path(d) / "source tree one", compilers, args.same_basename)
+        b = check(binary, Path(d) / "второе дерево", compilers, args.same_basename)
         require(a == b, "two independent roots emitted different package bytes")
     if args.output:
         args.output.mkdir()
