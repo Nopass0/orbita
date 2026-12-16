@@ -13,6 +13,7 @@ def verify(log):
         "upstream std: Bytes mixed-endian framing, shared slice and Read passed",
         "upstream std: BufReader logical seek, CRLF, split UTF-8 and EOF passed",
         "upstream std: whole-file replace, empty write and path errors passed",
+        "upstream std: write-only open preserves the tail and differs from append",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: BufWriter flush and into_inner preserve append bytes",
         "upstream std: append-or-create preserves bytes and per-handle cursor",
