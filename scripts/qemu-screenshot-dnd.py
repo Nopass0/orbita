@@ -14,6 +14,7 @@ p.add_argument("--gui-smoke", required=True)
 p.add_argument("--out", type=pathlib.Path, required=True)
 p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verifier")
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
+p.add_argument("--assert-cancel", action="store_true", help="verify Escape cancels a dragged region before copying")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
@@ -98,12 +99,41 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         def toast(frame):
             return roi(frame, 1580, 55, 310, 60)
 
+        def arm():
+            before = log().count("screenshot preview armed")
+            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
+                   **{"hold-time":140})
+            until(lambda: log().count("screenshot preview armed") == before + 1, "selection armed")
+
+        if a.assert_cancel:
+            move(455, 368)
+            step()
+            before = log()
+            before_frame = shot("cancel-baseline")
+            arm()
+            mouse(True)
+            step()
+            move(762, 575)
+            step()
+            selecting = shot("cancel-dragging")
+            assert delta(roi(before_frame, 453, 366, 312, 214, step=1),
+                         roi(selecting, 453, 366, 312, 214, step=1)) > .003, "no drag overlay"
+            q.call("send-key", keys=[{"type":"qcode","data":"esc"}], **{"hold-time":160})
+            until(lambda: log().count("screenshot preview cancelled") ==
+                  before.count("screenshot preview cancelled") + 1, "Escape cancelled the region")
+            mouse(False)
+            step()
+            after = log()
+            for mark in ("screenshot preview selected", "screenshot pilot copied PNG to memory",
+                         "screenshot pilot clipboard notice queued", "screenshot pilot saved"):
+                assert after.count(mark) == before.count(mark), f"cancel emitted {mark}"
+            assert delta(roi(before_frame, 453, 366, 312, 214, step=1),
+                         roi(shot("cancel-restored"), 453, 366, 312, 214, step=1)) < .003, "overlay did not clear"
+
         def capture(number):
             move(455, 368)
             step()
-            q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","shift","f12")],
-                   **{"hold-time":140})
-            until(lambda: log().count("screenshot preview armed")==number, "selection armed")
+            arm()
             if (a.save_verifier or a.assert_preview) and number == 2:
                 shot("frozen-second")
             mouse(True)
@@ -148,6 +178,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "quiet_toast_region_change":quiet_delta,
             "regular_toast_region_change":ordinary_delta,
             "copied":2,
+            "escape_cancelled_without_copy": a.assert_cancel,
             "require_manual_history_check":True,
         }
         paired_actions = bool(a.assert_preview and a.save_verifier)
