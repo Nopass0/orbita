@@ -1,6 +1,10 @@
 use std::{env, fs, io::{self, Read}};
 fn main() -> io::Result<()> {
     let mode = env::args().nth(1).unwrap();
+    if mode == "oversize-probe" {
+        println!("ORB_ROOT_STDIN_UNEXPECTED_OVERSIZE_LAUNCH");
+        return Ok(());
+    }
     if mode == "capacity" {
         let mut input = io::stdin().lock();
         let mut scratch = [0; 4093];

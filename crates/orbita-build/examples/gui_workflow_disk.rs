@@ -42,8 +42,11 @@ fn main() {
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let payload: Vec<u8> = (0u32..65_536).map(|i| ((i * 37) ^ (i >> 7) ^ (i >> 11)) as u8).collect();
             assert!(fs.write_file(&mut image, "/home/stdin-capacity.bin", &payload));
+            let mut over = payload;
+            over.push(0x7b);
+            assert!(fs.write_file(&mut image, "/home/stdin-over.bin", &over));
             assert!(fs.write_file(&mut image, "/home/stdin-capacity.sh",
-                b"pkg install stdin-rs\necho $? > /home/stdin-capacity-install\nrun stdin-rs capacity < /home/stdin-capacity.bin\necho $? > /home/stdin-capacity-exit\n"));
+                include_bytes!("fixtures/native-stdin-capacity.sh")));
             image.0.sync_all().unwrap();
         }
         "verify-stdin-capacity" => {
@@ -56,7 +59,13 @@ fn main() {
             for name in ["/home/stdin-capacity-install", "/home/stdin-capacity-exit"] {
                 assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(&b"0"[..]), "{name}");
             }
-            println!("Verified all 65536 stdin bytes, unchanged input and exit code on the stopped disk");
+            let mut over = payload;
+            over.push(0x7b);
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over.bin").as_deref(), Some(over.as_slice()));
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over-exit").as_deref(), Some(&b"1"[..]));
+            assert_eq!(fs.read_file(&mut image, "/home/stdin-over-error").as_deref(),
+                Some(&b"native input file exceeds 64 KiB"[..]));
+            println!("Verified 65536 stdin bytes and refusal of byte 65537 on the stopped disk");
         }
         "seed-stdin-order" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());

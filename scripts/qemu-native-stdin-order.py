@@ -39,6 +39,8 @@ with (out / "qemu.log").open("wb") as errors:
         delta = complete[len(before):]
         assert "PANIC:" not in delta and "Exception Type" not in delta
         assert delta.count("[app] exit ring3 code=0") == 1, "unexpected count of native launches"
+        if capacity:
+            assert "ORB_ROOT_STDIN_UNEXPECTED_OVERSIZE_LAUNCH" not in delta
         program = "stdin-rs" if capacity else "hello"
         assert delta.count(f"Orbita OS: app {program} exited with code 0") == 1
         print("ORB_APPS_STDIN_CAPACITY_LAUNCH" if capacity
