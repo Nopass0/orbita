@@ -165,3 +165,53 @@ fn json_reports_metadata_without_paths_or_build_outputs() {
     assert!(String::from_utf8(invalid.stderr).unwrap().contains("line 4"));
     assert!(!fixture.0.join("target").exists());
 }
+
+#[test]
+fn json_standard_matrix_counts_eight_sources_and_rejects_ninth() {
+    for (language, extension, key, standard) in [
+        ("c", "c", "", "c11"),
+        ("c", "c", "standard=c23\r\n", "c23"),
+        ("c++", "cpp", "", "c++17"),
+        ("c++", "cpp", "standard=c++23\r\n", "c++23"),
+    ] {
+        let fixture = Fixture::new();
+        let directory = fixture.0.join("исходники");
+        fs::create_dir(&directory).unwrap();
+        let manifest = Path::new("проверка.orbport");
+        let mut input = format!(
+            "format=1\r\nname=fixture\r\nlanguage={language}\r\nsource=исходники/файл 0.{extension}\r\n\
+             version=2.3.4\r\ntarget=x86_64-orbita\r\nlicense=MIT\r\npermissions=none\r\n{key}"
+        );
+        // The ninth file exists as well: only the manifest's count changes.
+        for index in 0..=8 {
+            fs::write(directory.join(format!("файл {index}.{extension}")), b"#error no build\r\n").unwrap();
+            if (1..=7).contains(&index) {
+                input.push_str(&format!("source-extra=исходники/файл {index}.{extension}\r\n"));
+            }
+        }
+        let existing = fixture.0.join("fixture.orbpkg");
+        fs::write(&existing, b"existing output\r\n").unwrap();
+        fs::write(fixture.0.join(manifest), &input).unwrap();
+        let valid = fixture.with_flags(manifest, &["--json"]);
+        assert!(valid.status.success(), "{valid:?}");
+        assert!(valid.stderr.is_empty());
+        let expected = format!(concat!(
+            "{{\"schema\":1,\"validation_only\":true,\"name\":\"fixture\",\"target\":\"x86_64-orbita\",",
+            "\"language\":\"{}\",\"standard\":\"{}\",\"sources\":8,\"version\":\"2.3.4\",\"license\":\"MIT\"}}",
+        ), language, standard);
+        assert_eq!(String::from_utf8(valid.stdout).unwrap().lines().collect::<Vec<_>>(), [expected]);
+        assert_eq!(fs::read(fixture.0.join(manifest)).unwrap(), input.as_bytes());
+
+        input.push_str(&format!("source-extra=исходники/файл 8.{extension}\r\n"));
+        fs::write(fixture.0.join(manifest), &input).unwrap();
+        let rejected = fixture.with_flags(manifest, &["--json"]);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(rejected.stdout.is_empty());
+        assert!(!rejected.stderr.is_empty());
+        assert_eq!(fs::read(fixture.0.join(manifest)).unwrap(), input.as_bytes());
+        assert_eq!(fs::read(&existing).unwrap(), b"existing output\r\n");
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 9);
+        assert!(!fixture.0.join("target").exists());
+    }
+}
