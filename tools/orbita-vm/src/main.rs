@@ -1,11 +1,12 @@
 //! Host planner, bounded image, and explicit QEMU reference launcher.
 
 mod reference;
+mod whp_probe;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
+const USAGE: &str = "orbita-vm probe\norbita-vm probe whp\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -63,6 +64,11 @@ fn run_text(args: &[String]) -> Result<(), String> {
             println!(
                 "Reference QEMU/TCG is explicit; native VMM, Vulkan presentation and PCI passthrough are unavailable."
             );
+            Ok(())
+        }
+        [cmd, backend] if cmd == "probe" && backend == "whp" => {
+            let present = whp_probe::hypervisor_present()?;
+            println!("backend=whp hypervisor_present={present} probe_only=true");
             Ok(())
         }
         [cmd, backend, cpus, ram, disk] if cmd == "plan" => {

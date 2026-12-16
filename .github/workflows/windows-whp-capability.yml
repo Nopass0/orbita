@@ -1,0 +1,40 @@
+name: Windows WHP capability diagnostic
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-whp-capability.yml'
+      - 'tools/orbita-vm/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  whp-capability:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Verify native x64 host and pinned compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $info = rustc -Vv | Out-String
+          if ($LASTEXITCODE -ne 0 -or
+              $info -notmatch '(?m)^host: x86_64-pc-windows-msvc\r?$' -or
+              $info -notmatch '(?m)^commit-hash: 064405c5f7fbc7d41aa30b45da1e45a85777bd58\r?$') {
+            throw "Unexpected rustc or host target: $info"
+          }
+      - name: Run the read-only system capability test (no guest)
+        run: cargo test --locked -p orbita-vm --test whp_probe_cli -- --nocapture
