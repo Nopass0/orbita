@@ -50,6 +50,12 @@ impl Observation {
         self.address
     }
 
+    /// Return the validated physical BAR base and length in bytes.
+    /// These copied scalars neither hold a pointer nor authorize MMIO access.
+    pub const fn bar_window(&self) -> (u64, usize) {
+        (self.bar_base, self.aperture_len)
+    }
+
     /// Returns the validated, copied capability layout.
     pub const fn layout(&self) -> &XhciLayout {
         &self.layout
