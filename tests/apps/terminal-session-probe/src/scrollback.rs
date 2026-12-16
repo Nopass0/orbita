@@ -78,12 +78,19 @@ impl Scrollback {
             '\n' => self.newline(),
             '\r' => self.at = 0,
             '\u{8}' => self.at = self.at.saturating_sub(1),
-            '\t' => {
-                let count = 8 - self.at % 8;
-                for _ in 0..count { self.put(' '); }
-            }
+            '\t' => self.tab(),
             _ if !c.is_control() => self.put(c),
             _ => {}
+        }
+    }
+
+    /// Advance to the next eight-scalar stop without overwriting existing text.
+    /// Only extend the live row when the stop is beyond its end and fits.
+    fn tab(&mut self) {
+        let target = self.at + (8 - self.at % 8);
+        self.at = target.min(self.current.len());
+        while self.at < target && self.byte_len < self.line_bytes_cap {
+            self.put(' ');
         }
     }
 
@@ -143,4 +150,87 @@ mod tests {
         s.push(b"abc\x08!\0\tX");
         assert_eq!(s.current().collect::<String>(), "ab!     X");
     }
+
+    #[test]
+    fn horizontal_tab_after_cr_preserves_the_text_it_passes() {
+        let input = "abcдefghij\r\tZ\nlive".as_bytes();
+        for split in 0..=input.len() {
+            let mut s = Scrollback::new(2, 32).unwrap();
+            s.push(&input[..split]);
+            s.push(&input[split..]);
+            assert_eq!(s.lines().collect::<Vec<_>>(), ["abcдefghZj"], "{split}");
+            assert_eq!(s.current().collect::<String>(), "live", "{split}");
+        }
+    }
+
+    #[test]
+    fn horizontal_tab_never_fills_or_erases_past_the_byte_cap() {
+        let mut s = Scrollback::new(1, 6).unwrap();
+        s.push("ёжx\r\tZ".as_bytes());
+        assert_eq!(s.current().collect::<String>(), "ёжx ");
+        assert_eq!(s.current().map(char::len_utf8).sum::<usize>(), 6);
+        s.push(b"\x08X");
+        assert_eq!(s.current().collect::<String>(), "ёжxX");
+    }
+
+    #[test]
+    fn an_overwide_overwrite_neither_advances_the_cursor_nor_changes_history() {
+        let input = "old\nёж\nABCD\r🧪Z\x08Y\n🧪".as_bytes();
+        // Neither the byte cap nor control handling depends on a read boundary.
+        for split in 0..=input.len() {
+            let mut s = Scrollback::new(2, 4).unwrap();
+            s.push(&input[..split]);
+            s.push(&input[split..]);
+            s.finish();
+            assert_eq!(s.lines().collect::<Vec<_>>(), ["ёж", "YBCD"], "{split}");
+            assert_eq!(s.current().collect::<String>(), "🧪", "{split}");
+        }
+    }
+
+    #[test]
+    fn eof_partial_utf8_is_flushed_once_and_does_not_commit_a_row() {
+        let mut s = Scrollback::new(1, 4).unwrap();
+        s.push(b"old\nA\xf0\x9f");
+        s.finish();
+        s.finish();
+        assert_eq!(s.lines().collect::<Vec<_>>(), ["old"]);
+        assert_eq!(s.current().collect::<String>(), "A\u{fffd}");
+    }
+
+    #[test]
+    fn replacing_a_multibyte_scalar_releases_capacity_in_the_same_row() {
+        let input = "🧪x\rABёжZ\nnext".as_bytes();
+        for step in 1..=input.len() {
+            let mut s = Scrollback::new(2, 6).unwrap();
+            for bytes in input.chunks(step) {
+                s.push(bytes);
+            }
+            assert_eq!(s.lines().collect::<Vec<_>>(), ["ABёж"], "{step}");
+            assert_eq!(s.current().collect::<String>(), "next", "{step}");
+        }
+    }
+
+    #[test]
+    fn hard_limits_are_inclusive_and_keep_the_newest_complete_rows() {
+        assert!(Scrollback::new(0, 1).is_none());
+        assert!(Scrollback::new(1, 0).is_none());
+        assert!(Scrollback::new(HARD_LINES + 1, 1).is_none());
+        assert!(Scrollback::new(1, HARD_LINE_BYTES + 1).is_none());
+        let mut s = Scrollback::new(HARD_LINES, HARD_LINE_BYTES).unwrap();
+        for i in 0..HARD_LINES + 3 {
+            s.push(format!("{i}\n").as_bytes());
+        }
+        assert_eq!(s.lines().len(), HARD_LINES);
+        assert_eq!(s.lines().next(), Some("3"));
+        assert_eq!(s.lines().next_back(), Some((HARD_LINES + 2).to_string().as_str()));
+
+        for _ in 0..HARD_LINE_BYTES / '🧪'.len_utf8() {
+            s.push("🧪".as_bytes());
+        }
+        s.push(b"x");
+        assert_eq!(s.current().map(char::len_utf8).sum::<usize>(), HARD_LINE_BYTES);
+        assert!(s.current().all(|c| c == '🧪'));
+        assert_eq!(s.lines().len(), HARD_LINES);
+    }
+
 }
