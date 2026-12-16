@@ -22,6 +22,28 @@ fn main() -> io::Result<()> {
     assert_eq!(OpenOptions::new().read(true).create_new(true).open("/home/create-new-invalid")
         .unwrap_err().kind(), io::ErrorKind::InvalidInput);
     assert!(!fs::exists("/home/create-new-invalid")?);
+    drop(file);
+    let mut descriptors = Vec::new();
+    loop {
+        match fs::File::open(path) {
+            Ok(file) if descriptors.len() < 16 => descriptors.push(file),
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => break,
+            other => panic!("unexpected descriptor allocation: {other:?}"),
+        }
+    }
+    assert!(!descriptors.is_empty());
+    const AFTER_RELEASE: &str = "/home/create-new-slot.bin";
+    let options = OpenOptions::new().write(true).create_new(true).clone();
+    assert!(!fs::exists(AFTER_RELEASE)?);
+    assert_eq!(options.open(AFTER_RELEASE).unwrap_err().kind(), io::ErrorKind::ResourceBusy);
+    assert!(!fs::exists(AFTER_RELEASE)?);
+    let mut existing = [0; 5];
+    descriptors.last_mut().unwrap().read_exact(&mut existing)?;
+    assert_eq!(existing, payload);
+    drop(descriptors.pop());
+    options.open(AFTER_RELEASE)?.write_all(&payload)?;
+    assert_eq!(fs::read(AFTER_RELEASE)?, payload);
+    println!("ORB_UPSTREAM_STD_CREATE_NEW_SLOT_PASS");
     println!("ORB_UPSTREAM_STD_CREATE_NEW_PASS");
     Ok(())
 }
