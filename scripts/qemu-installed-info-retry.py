@@ -30,7 +30,7 @@ def digest(path):
     return result.hexdigest()
 
 
-PACKAGE_EXIT = re.compile(r"Orbita OS: app (hello|sysinfo) exited with code (-?[0-9]+)")
+PACKAGE_EXIT = re.compile(r"Orbita OS: app ([^\s]+) exited with code (-?[0-9]+)")
 
 
 def verify_launches(lines, expected_apps, phase):
@@ -44,11 +44,23 @@ def verify_launches(lines, expected_apps, phase):
     assert observed == expected, (phase, observed, expected)
 
 
+def appended_lines(before, after, phase):
+    """Return complete phase records, ignoring an unfinished boot line."""
+    assert after.startswith(before), f"{phase}: serial log changed before the phase"
+    window = after[len(before):]
+    if before and not before.endswith(b"\n"):
+        _, _, window = window.partition(b"\n")
+    if window and not window.endswith(b"\n"):
+        window = window.rpartition(b"\n")[0]
+    return window.decode(errors="replace").splitlines()
+
+
 def run_phase(command, serial, script, expected_apps):
+    before = serial.read_bytes()
     sync_count = gui["disk_sync_count"](serial)
     command(f"sh {script}")
     gui["wait_for_disk_sync"](serial, sync_count)
-    verify_launches(serial.read_text(errors="replace").splitlines(), expected_apps, script)
+    verify_launches(appended_lines(before, serial.read_bytes(), script), expected_apps, script)
 
 
 def main():

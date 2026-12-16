@@ -3,7 +3,9 @@ from pathlib import Path
 import runpy
 import unittest
 
-verify = runpy.run_path(str(Path(__file__).with_name("qemu-installed-info-retry.py")))["verify_launches"]
+oracle = runpy.run_path(str(Path(__file__).with_name("qemu-installed-info-retry.py")))
+verify = oracle["verify_launches"]
+appended_lines = oracle["appended_lines"]
 
 
 class LaunchCheck(unittest.TestCase):
@@ -17,6 +19,23 @@ class LaunchCheck(unittest.TestCase):
                            "Orbita OS: app sysinfo exited with code -1"):
             with self.subTest(extra=additional), self.assertRaises(AssertionError):
                 verify([valid, additional], ("hello",), "retry")
+
+    def test_unexpected_native_app_is_not_hidden_by_a_successful_hello(self):
+        lines = [
+            "Orbita OS: app hello exited with code 0",
+            "Orbita OS: app calculator exited with code 0",
+        ]
+        with self.assertRaises(AssertionError):
+            verify(lines, ("hello",), "retry")
+
+    def test_phase_ignores_boot_entries_and_partial_tail_margins(self):
+        before = b"Orbita OS: app previous exited with code 0\r\nboot suffix"
+        after = before + b" finishes\r\nOrbita OS: app hello exited with code 0\r\npartial"
+        self.assertEqual(appended_lines(before, after, "retry"),
+                         ["Orbita OS: app hello exited with code 0"])
+        verify(appended_lines(before, after, "retry"), ("hello",), "retry")
+        with self.assertRaisesRegex(AssertionError, "serial log changed"):
+            appended_lines(before, b"different log\n", "retry")
 
     def test_does_not_match_partial_or_similar_codes(self):
         for line in ("Orbita OS: app hello exited with code 01",
