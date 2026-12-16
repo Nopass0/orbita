@@ -2684,3 +2684,37 @@ amespace std`n  поверх существующих C-заголовков SDK
   (итераторы инвалидируются при вставке, front-операции O(n)); `list` без
   пользовательского allocator и `splice`/`merge`; `<stdexcept>` без
   механизма исключений; полный C++ STL/libstdc++ не заявляется.
+
+### 2026-12-16 · 🔄 POSIX/libc: AT_EMPTY_PATH и права access/faccessat
+
+- **Цель C++ STL изменена:** дальнейшие срезы C++ должны портировать
+  настоящую upstream libc++ (LLVM libc++), а не расширять собственный
+  freestanding-набор в `sdk/cxx/include`; существующий набор остаётся
+  временным и не засчитывается в шкалу. Цель зафиксирована в `README.md`,
+  `docs/roadmap.md`, `docs/compatibility-progress.md`, `docs/cxx-stl.md`.
+- `sdk/c/at_paths.c`: `fstatat`/`fchmodat` поддерживают `AT_EMPTY_PATH` с
+  пустым путём через `fstat`/`fchmod` по дескриптору; `NULL`/неизвестные
+  флаги — `EINVAL`, пустой путь без флага — `ENOENT`, невалидный fd —
+  `EBADF`; `faccessat` делегирует общую проверку `orb_access_path` с
+  `AT_EACCESS` и `AT_SYMLINK_NOFOLLOW`.
+- `sdk/c/unistd.c`: `orb_access_path` проверяет owner/group/other mode,
+  access-ACL через `orb_acl_get` (как в VFS `acl_permissions`, с откатом на
+  mode при `ENOTSUP`), real uid/gid для `access` и effective для
+  `AT_EACCESS`, root и `CAP_DAC_OVERRIDE`; `F_OK` проверяет существование,
+  пустой путь — `ENOENT`. Добавлены weak-заглушки `orb_acl_get`/
+  `orb_cap_get_proc_sets` для автономных host-юнитов; обновлены комментарии
+  `sdk/c/include/unistd.h` и `fcntl.h`.
+- Host: `tests/ports/unistd-host.c` и `tests/ports/cwd-host.c` расширены
+  проверками AT_EMPTY_PATH, mode/uid/gid, real vs effective, ACL (owner,
+  named user, group+mask, other, fallback/error), root/CAP_DAC_OVERRIDE,
+  nofollow; `scripts/check-c-sdk-unistd.sh`, `check-c-sdk-cwd.sh` и
+  `check-c-adapters.py` (21/21) — 0. `cargo test --workspace
+  --exclude orbita-kernel` — 0 failed.
+- Гость: `tests/ports/posix-fs-probe.h` дополнен AT_EMPTY_PATH для
+  `fstatat`/`fchmodat` и проверками прав в секциях setuid и ACL
+  (коды 18, 137, 225); QEMU WHPX `pack-all --mixed-smoke` подтвердил
+  `autorun3 c-hello exit=23 ring3` и `autorun3 cpp-hello exit=27 ring3`,
+  panic нет.
+- 🔄 Ограничения: дополнительные группы не перебираются (один gid);
+  `fchmodat(AT_SYMLINK_NOFOLLOW)` остаётся `ENOTSUP`; ACL — Orbita VFS, не
+  Linux ABI; шкала C libc остаётся 2/10, C++ STL — 0/8.
