@@ -1,0 +1,82 @@
+#ifndef ORBITA_CXX_STDEXCEPT
+#define ORBITA_CXX_STDEXCEPT
+
+#include <exception>
+#include <string>
+
+namespace std {
+
+class logic_error : public exception {
+public:
+    explicit logic_error(const string &message) : message_(message) {}
+    explicit logic_error(const char *message) : message_(message ? message : "") {}
+    ~logic_error() override {}
+    const char *what() const noexcept override { return message_.c_str(); }
+
+protected:
+    string message_;
+};
+
+class domain_error : public logic_error {
+public:
+    explicit domain_error(const string &message) : logic_error(message) {}
+    explicit domain_error(const char *message) : logic_error(message) {}
+    ~domain_error() override {}
+};
+
+class invalid_argument : public logic_error {
+public:
+    explicit invalid_argument(const string &message) : logic_error(message) {}
+    explicit invalid_argument(const char *message) : logic_error(message) {}
+    ~invalid_argument() override {}
+};
+
+class length_error : public logic_error {
+public:
+    explicit length_error(const string &message) : logic_error(message) {}
+    explicit length_error(const char *message) : logic_error(message) {}
+    ~length_error() override {}
+};
+
+class out_of_range : public logic_error {
+public:
+    explicit out_of_range(const string &message) : logic_error(message) {}
+    explicit out_of_range(const char *message) : logic_error(message) {}
+    ~out_of_range() override {}
+};
+
+class runtime_error : public exception {
+public:
+    explicit runtime_error(const string &message) : message_(message) {}
+    explicit runtime_error(const char *message) : message_(message ? message : "") {}
+    ~runtime_error() override {}
+    const char *what() const noexcept override { return message_.c_str(); }
+
+protected:
+    string message_;
+};
+
+class range_error : public runtime_error {
+public:
+    explicit range_error(const string &message) : runtime_error(message) {}
+    explicit range_error(const char *message) : runtime_error(message) {}
+    ~range_error() override {}
+};
+
+class overflow_error : public runtime_error {
+public:
+    explicit overflow_error(const string &message) : runtime_error(message) {}
+    explicit overflow_error(const char *message) : runtime_error(message) {}
+    ~overflow_error() override {}
+};
+
+class underflow_error : public runtime_error {
+public:
+    explicit underflow_error(const string &message) : runtime_error(message) {}
+    explicit underflow_error(const char *message) : runtime_error(message) {}
+    ~underflow_error() override {}
+};
+
+} // namespace std
+
+#endif

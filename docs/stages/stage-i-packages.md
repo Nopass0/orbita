@@ -2654,3 +2654,33 @@ amespace std`n  поверх существующих C-заголовков SDK
   `native images smoke passed`; `cargo kernel` со всеми новыми фичами —
   0 предупреждений; `scripts/qemu-native-calculator.py` ранее прошёл на
   том же коммите (`native calculator smoke passed`).
+
+### 2026-12-16 · 🔄 C++17 STL: set/deque/list/queue/stack/bitset и числовые заголовки
+
+- В `sdk/cxx/include` добавлены freestanding-заголовки `<set>`
+  (`set`/`multiset` на сортированном `vector`), `<deque>`
+  (vector-подложка, O(n) front-операции), `<list>` (двусвязный список),
+  `<queue>` (`queue` и `priority_queue`), `<stack>`, `<bitset>`,
+  `<numeric>` (`accumulate`/`inner_product`/`partial_sum`/
+  `adjacent_difference`/`reduce`/`transform_reduce`/сканы/`gcd`/`lcm`/
+  `midpoint`; `iota` остаётся в `<algorithm>`), `<iterator>`
+  (теги, `iterator_traits`, `advance`/`distance`/`next`/`prev`,
+  C++17 `begin`/`end`/`size`/`empty`/`data`), `<limits>`
+  (`numeric_limits` для целых и плавающих типов), `<exception>` и
+  `<stdexcept>` (классы с `what()` без `throw`/RTTI).
+- `tests/ports/cxx-stl-probe.h` дополнен проверками 58–64 (set/multiset,
+  deque, list, queue/stack/priority_queue, bitset, numeric, iterator/limits,
+  exception/stdexcept) и маркером
+  `cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits`;
+  `scripts/check-c-port-smoke.py` включает маркер в `CPP_MARKERS`;
+  `docs/cxx-stl.md` и `docs/compatibility-progress.md` обновлены.
+- ✅ Host: `scripts/check-cxx-stl.sh` в `gcc:13` (обычный и
+  `ORBITA_TEST_SANITIZERS=1`) — 0; `cargo test --workspace
+  --exclude orbita-kernel` — зелёный.
+- ✅ Гость QEMU WHPX с изолированным сетевым peer
+  (`pack-all --mixed-smoke`, q35, 512 МиБ): `autorun3 cpp-hello exit=27 ring3`,
+  маркер `cpp-sdk stl containers: ...` присутствует, panic нет.
+- 🔄 Ограничения: `set`/`multiset` и `deque` используют vector-подложку
+  (итераторы инвалидируются при вставке, front-операции O(n)); `list` без
+  пользовательского allocator и `splice`/`merge`; `<stdexcept>` без
+  механизма исключений; полный C++ STL/libstdc++ не заявляется.

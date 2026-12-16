@@ -324,7 +324,9 @@ Freestanding C++17, шаблоны и вызовы C SDK не засчитыва
 `<string>`, `<array>`, `<memory>`, `<optional>`, `<variant>`, `<map>`,
 `<unordered_map>`, `<unordered_set>`, `<tuple>`, `<functional>`,
 `<chrono>`, `<iostream>`, `<sstream>`, `<fstream>`, `<iomanip>`,
-`<locale>`, `<algorithm>`). Локали — встроенные `C`/`en_US`/`de_DE`
+`<locale>`, `<algorithm>`, `<complex>`, `<random>`, `<set>`, `<deque>`,
+`<list>`, `<queue>`, `<stack>`, `<bitset>`, `<numeric>`, `<iterator>`,
+`<limits>`, `<exception>`, `<stdexcept>`). Локали — встроенные `C`/`en_US`/`de_DE`
 с группировкой тысяч и десятичным разделителем. Хостовый probe и живой
 QEMU-прогон `cpp-hello` в ring 3 пройдены: `autorun3 cpp-hello exit=27
 ring3`, маркеры `cpp-sdk stl`, `cpp-sdk locale` и

@@ -1,0 +1,191 @@
+#ifndef ORBITA_CXX_ITERATOR
+#define ORBITA_CXX_ITERATOR
+
+#include <cstddef>
+
+namespace std {
+
+struct input_iterator_tag {};
+struct output_iterator_tag {};
+struct forward_iterator_tag : input_iterator_tag {};
+struct bidirectional_iterator_tag : forward_iterator_tag {};
+struct random_access_iterator_tag : bidirectional_iterator_tag {};
+
+template <class Iterator>
+struct iterator_traits {
+    typedef typename Iterator::iterator_category iterator_category;
+    typedef typename Iterator::value_type value_type;
+    typedef typename Iterator::difference_type difference_type;
+    typedef typename Iterator::pointer pointer;
+    typedef typename Iterator::reference reference;
+};
+
+template <class Type>
+struct iterator_traits<Type *> {
+    typedef random_access_iterator_tag iterator_category;
+    typedef Type value_type;
+    typedef ptrdiff_t difference_type;
+    typedef Type *pointer;
+    typedef Type &reference;
+};
+
+namespace orbita_detail {
+
+template <class Iterator, class Distance>
+constexpr void advance_iterator(Iterator &iterator, Distance distance, input_iterator_tag) {
+    while (distance > 0) {
+        ++iterator;
+        --distance;
+    }
+}
+
+template <class Iterator, class Distance>
+constexpr void advance_iterator(Iterator &iterator, Distance distance, bidirectional_iterator_tag) {
+    if (distance > 0) {
+        while (distance > 0) {
+            ++iterator;
+            --distance;
+        }
+    } else {
+        while (distance < 0) {
+            --iterator;
+            ++distance;
+        }
+    }
+}
+
+template <class Iterator, class Distance>
+constexpr void advance_iterator(Iterator &iterator, Distance distance, random_access_iterator_tag) {
+    iterator += distance;
+}
+
+template <class Iterator>
+constexpr typename iterator_traits<Iterator>::difference_type
+distance_iterator(Iterator first, Iterator last, input_iterator_tag) {
+    typename iterator_traits<Iterator>::difference_type result = 0;
+    while (first != last) {
+        ++first;
+        ++result;
+    }
+    return result;
+}
+
+template <class Iterator>
+constexpr typename iterator_traits<Iterator>::difference_type
+distance_iterator(Iterator first, Iterator last, random_access_iterator_tag) {
+    return last - first;
+}
+
+} // namespace orbita_detail
+
+template <class Iterator, class Distance>
+constexpr void advance(Iterator &iterator, Distance distance) {
+    orbita_detail::advance_iterator(
+        iterator, distance, typename iterator_traits<Iterator>::iterator_category());
+}
+
+template <class Iterator>
+constexpr typename iterator_traits<Iterator>::difference_type
+distance(Iterator first, Iterator last) {
+    return orbita_detail::distance_iterator(
+        first, last, typename iterator_traits<Iterator>::iterator_category());
+}
+
+template <class Iterator>
+constexpr Iterator next(Iterator iterator,
+                        typename iterator_traits<Iterator>::difference_type distance = 1) {
+    advance(iterator, distance);
+    return iterator;
+}
+
+template <class BidirectionalIterator>
+constexpr BidirectionalIterator prev(
+    BidirectionalIterator iterator,
+    typename iterator_traits<BidirectionalIterator>::difference_type distance = 1) {
+    advance(iterator, -distance);
+    return iterator;
+}
+
+template <class Container>
+constexpr auto begin(Container &container) -> decltype(container.begin()) {
+    return container.begin();
+}
+
+template <class Container>
+constexpr auto begin(const Container &container) -> decltype(container.begin()) {
+    return container.begin();
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr Type *begin(Type (&array)[Size]) noexcept {
+    return array;
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr const Type *begin(const Type (&array)[Size]) noexcept {
+    return array;
+}
+
+template <class Container>
+constexpr auto end(Container &container) -> decltype(container.end()) {
+    return container.end();
+}
+
+template <class Container>
+constexpr auto end(const Container &container) -> decltype(container.end()) {
+    return container.end();
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr Type *end(Type (&array)[Size]) noexcept {
+    return array + Size;
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr const Type *end(const Type (&array)[Size]) noexcept {
+    return array + Size;
+}
+
+template <class Container>
+constexpr auto size(const Container &container) -> decltype(container.size()) {
+    return container.size();
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr decltype(sizeof(0)) size(const Type (&)[Size]) noexcept {
+    return Size;
+}
+
+template <class Container>
+constexpr auto empty(const Container &container) -> decltype(container.empty()) {
+    return container.empty();
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr bool empty(const Type (&)[Size]) noexcept {
+    return Size == 0;
+}
+
+template <class Container>
+constexpr auto data(Container &container) -> decltype(container.data()) {
+    return container.data();
+}
+
+template <class Container>
+constexpr auto data(const Container &container) -> decltype(container.data()) {
+    return container.data();
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr Type *data(Type (&array)[Size]) noexcept {
+    return array;
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+constexpr const Type *data(const Type (&array)[Size]) noexcept {
+    return array;
+}
+
+} // namespace std
+
+#endif
