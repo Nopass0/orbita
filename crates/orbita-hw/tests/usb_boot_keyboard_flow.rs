@@ -6,7 +6,7 @@
 use core::num::NonZeroU8;
 use orbita_hw::usb_control::{
     ConfigurationRead, ControlAttachments, ControlReplyError, ControlSequence, ControlStatus,
-    DataStage, DeviceRead,
+    DataStage, DeviceRead, DeviceReadError,
     SetupPacket, Usb2Speed,
 };
 use orbita_hw::usb_hid::{BootKeyboard, Transition};
@@ -272,4 +272,55 @@ fn endpoint_zero_size_stays_with_its_attachment_across_descriptor_reads() {
     assert!(high_read.finish(high_reply).unwrap().header_request(0).is_some());
     let low_reply = low_wait.complete(low_full, ControlStatus::Success, &low_device).unwrap();
     assert!(low_read.finish(low_reply).unwrap().header_request(0).is_some());
+}
+
+#[test]
+fn a_changed_ep0_prefix_requires_a_new_descriptor_sequence() {
+    let mut devices = ControlAttachments::new();
+    let mut first = devices.attach().unwrap();
+    let mut independent = devices.attach().unwrap();
+    let mut an_initial_device = DEVICE;
+    an_initial_device[7] = 16;
+    let mut a_replacement_device = DEVICE;
+    a_replacement_device[7] = 32;
+    a_replacement_device[17] = 1;
+    let prefix = SetupPacket::read_device_prefix();
+    let initial = DeviceRead::from_prefix_reply(complete(
+        &mut first, prefix, &an_initial_device[..8],
+    )).unwrap();
+    let other = DeviceRead::from_prefix_reply(complete(
+        &mut independent, prefix, &DEVICE[..8],
+    )).unwrap();
+    assert_eq!(initial.usb2_ep0_max_packet(Usb2Speed::Full), NonZeroU8::new(16));
+
+    let (old_id, mut old_full) = first.begin(initial.request()).unwrap();
+    let (other_id, mut other_full) = independent.begin(other.request()).unwrap();
+    let mismatching = old_full.complete(
+        old_id, ControlStatus::Success, &a_replacement_device,
+    ).unwrap();
+    assert_eq!(initial.finish(mismatching), Err(DeviceReadError::PrefixMismatch));
+    assert_eq!(old_full.complete(old_id, ControlStatus::Success, &an_initial_device),
+        Err(ControlReplyError::AlreadyCompleted));
+
+    // A fresh attachment cannot accept a delayed response from the old
+    // sequence. The unrelated attachment can still finish normally.
+    let mut replacement = devices.attach().unwrap();
+    let confirmed_other = other.finish(
+        other_full.complete(other_id, ControlStatus::Success, &DEVICE).unwrap(),
+    ).unwrap();
+    assert!(confirmed_other.header_request(1).is_some());
+    let read = DeviceRead::from_prefix_reply(complete(
+        &mut replacement, prefix, &a_replacement_device[..8],
+    )).unwrap();
+    assert_eq!(read.usb2_ep0_max_packet(Usb2Speed::Full), NonZeroU8::new(32));
+    let (id, mut full) = replacement.begin(read.request()).unwrap();
+    assert_eq!(
+        full.complete(old_id, ControlStatus::Success, &an_initial_device),
+        Err(ControlReplyError::Identity),
+    );
+    let fresh = read.finish(
+        full.complete(id, ControlStatus::Success, &a_replacement_device).unwrap(),
+    ).unwrap();
+    assert!(fresh.header_request(0).is_some());
+    assert!(fresh.header_request(1).is_none());
 }
