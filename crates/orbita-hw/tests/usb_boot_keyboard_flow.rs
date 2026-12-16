@@ -234,3 +234,42 @@ fn composite_mouse_first_targets_keyboard_for_boot_protocol() {
         assert!(complete(&mut attachment, setup, &[]).is_empty());
     }
 }
+
+#[test]
+fn endpoint_zero_size_stays_with_its_attachment_across_descriptor_reads() {
+    let mut attachments = ControlAttachments::new();
+    let mut low = attachments.attach().unwrap();
+    let mut high = attachments.attach().unwrap();
+    let mut low_device = DEVICE;
+    low_device[7] = 8;
+
+    let request = SetupPacket::read_device_prefix();
+    let (low_prefix, mut low_wait) = low.begin(request).unwrap();
+    let (high_prefix, mut high_wait) = high.begin(request).unwrap();
+    assert_eq!(
+        high_wait.complete(low_prefix, ControlStatus::Success, &low_device[..8]),
+        Err(ControlReplyError::Identity),
+    );
+    let high_read = DeviceRead::from_prefix_reply(
+        high_wait.complete(high_prefix, ControlStatus::Success, &DEVICE[..8]).unwrap(),
+    ).unwrap();
+    let low_read = DeviceRead::from_prefix_reply(
+        low_wait.complete(low_prefix, ControlStatus::Success, &low_device[..8]).unwrap(),
+    ).unwrap();
+
+    assert_eq!(high_read.usb2_ep0_max_packet(Usb2Speed::High), NonZeroU8::new(64));
+    assert_eq!(low_read.usb2_ep0_max_packet(Usb2Speed::Low), NonZeroU8::new(8));
+    assert_eq!(high_read.usb2_ep0_max_packet(Usb2Speed::Low), None);
+    assert_eq!(low_read.usb2_ep0_max_packet(Usb2Speed::High), None);
+
+    let (low_full, mut low_wait) = low.begin(low_read.request()).unwrap();
+    let (high_full, mut high_wait) = high.begin(high_read.request()).unwrap();
+    assert_eq!(
+        low_wait.complete(high_full, ControlStatus::Success, &DEVICE),
+        Err(ControlReplyError::Identity),
+    );
+    let high_reply = high_wait.complete(high_full, ControlStatus::Success, &DEVICE).unwrap();
+    assert!(high_read.finish(high_reply).unwrap().header_request(0).is_some());
+    let low_reply = low_wait.complete(low_full, ControlStatus::Success, &low_device).unwrap();
+    assert!(low_read.finish(low_reply).unwrap().header_request(0).is_some());
+}
