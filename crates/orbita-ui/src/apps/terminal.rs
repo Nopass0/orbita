@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{AppCx, AppKind, Request};
+use super::{AppCx, AppKind, Request, native::NativeView};
 use crate::color::Color;
 use crate::geom::{Rect, Vec2};
 use crate::gfx::Paint;
@@ -28,7 +28,7 @@ use crate::input::Key;
 use crate::math;
 use crate::shell::{Desktop, Notice, Status};
 use crate::system::SystemPort;
-use crate::tokens::{radius, text};
+use crate::tokens::TextStyle;
 use crate::ui::{CursorKind, FloatExt, TextEdit};
 
 /// Цвет строки вывода (ANSI-палитра дизайн-системы).
@@ -84,6 +84,8 @@ const MAX_SCROLL_LINES: usize = 2000;
 
 /// Состояние терминала.
 pub struct TerminalApp {
+    pub(super) panel: NativeView,
+    rows: Vec<(usize, usize, usize)>,
     /// Буфер вывода.
     pub lines: Vec<Line>,
     /// Строка ввода.
@@ -124,6 +126,12 @@ impl TerminalApp {
             None => sys.cwd(),
         };
         TerminalApp {
+            panel: NativeView::panel(
+                include_str!("../../../../assets/ui/terminal/layout.html"),
+                include_str!("../../../../assets/ui/terminal/style.css"),
+                &["terminal.older", "terminal.newer", "terminal.search", "terminal.clear"],
+            ),
+            rows: Vec::new(),
             lines,
             input: TextEdit::default(),
             history: History::default(),
@@ -321,9 +329,28 @@ impl TerminalApp {
     /// Рисует терминал.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
-        let style = text::MONO_MD;
-        // `.ob-term`: padding 8 20 20, без жёстких границ с окном.
-        let area = Rect::new(body.x + 20.0, body.y + 4.0, body.w - 40.0, body.h - 24.0);
+        let workspace = self.panel.draw_panel(cx, body);
+        let style = workspace.style;
+        let area = workspace.rect;
+        if let Some(action) = self.panel.take_panel_action() {
+            self.output_selection = None;
+            self.follow = true;
+            match action {
+                "terminal.older" => {
+                    self.search = None;
+                    self.history.older(&mut self.input);
+                }
+                "terminal.newer" => {
+                    self.search = None;
+                    self.history.newer(&mut self.input);
+                }
+                "terminal.search" => {
+                    self.search = if self.search.is_some() { None } else { Some(HistorySearch::default()) };
+                }
+                "terminal.clear" => self.lines.clear(),
+                _ => {}
+            }
+        }
         let line_h = style.line;
         // Ввод.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
@@ -373,9 +400,10 @@ impl TerminalApp {
         let mode = self.search.as_ref().map(|s| s.display(&self.history));
         let prompt_text = if mode.is_some() { String::from("Поиск: ") } else { prompt(&self.cwd) };
         let edit = mode.map_or(&self.input, |(query, _)| query);
-        let mut rows: Vec<(usize, usize, usize)> = Vec::new(); // (line, start char, end char)
+        let rows = &mut self.rows;
+        rows.clear();
         for (i, l) in self.lines.iter().enumerate() {
-            let full_len = l.text.chars().count() + if l.tone == Tone::Prompt { prompt(&l.cwd).chars().count() } else { 0 };
+            let full_len = l.text.chars().count() + if l.tone == Tone::Prompt { prompt_len(&l.cwd) } else { 0 };
             if full_len == 0 {
                 rows.push((i, 0, 0));
                 continue;
@@ -387,7 +415,8 @@ impl TerminalApp {
                 s = e;
             }
         }
-        let input_len = prompt_text.chars().count() + edit.text.chars().count();
+        let plen = prompt_text.chars().count();
+        let input_len = plen + edit.text.chars().count();
         let input_rows = input_len / cols + 1;
         let content_h = (rows.len() + input_rows + usize::from(mode.is_some())) as f32 * line_h;
         let max = math::max(0.0, content_h - area.h);
@@ -396,7 +425,6 @@ impl TerminalApp {
         let id = cx.id("term-scroll");
         let off = cx.ui.scroll(id, area, content_h, &mut self.scroll);
         self.follow = self.scroll >= max - 1.0;
-        let plen = prompt_text.chars().count();
         if mode.is_none() && cx.focused && cx.ui.popup.is_none() {
             let select = cx.ui.interact(cx.id("term-select"), area);
             if select.hovered {
@@ -445,28 +473,27 @@ impl TerminalApp {
             }
             if l.tone == Tone::Prompt {
                 let p = prompt(&l.cwd);
-                let full: String = p.chars().chain(l.text.chars()).collect();
-                draw_prompt_row(cx, &full, &p, *s, *e, Vec2::new(area.x, y));
+                draw_prompt_row(cx, &l.text, &p, *s, *e, Vec2::new(area.x, y), &style, workspace.ink);
             } else {
-                let seg: String = l.text.chars().skip(*s).take(e - s).collect();
+                let seg = char_range(&l.text, *s, *e);
                 let c = match l.tone {
-                    Tone::Normal | Tone::Prompt => t.term_fg,
+                    Tone::Normal | Tone::Prompt => workspace.ink,
                     Tone::Dim => t.term_dim,
                     Tone::Error => t.term_red,
                     Tone::Ok => t.term_green,
                     Tone::Warn => t.term_yellow,
                 };
-                cx.ui.p.text(Vec2::new(area.x, y), &style, &seg, c);
+                cx.ui.p.text(Vec2::new(area.x, y), &style, seg, c);
             }
         }
         // Строка ввода с приглашением и курсором-блоком.
-        let full: String = prompt_text.chars().chain(input.text.chars()).collect();
         let base_row = rows.len();
+        let query = mode.map(|_| format!("{prompt_text}{}", input.text));
         let (a, b) = (input.cursor.min(input.anchor), input.cursor.max(input.anchor));
-        for r in 0..input_rows {
+        for r in visible_input_rows(base_row, input_rows, first, visible) {
             let y = area.y + (base_row + r) as f32 * line_h - off;
             let s = r * cols;
-            let e = ((r + 1) * cols).min(full.chars().count());
+            let e = ((r + 1) * cols).min(input_len);
             let lo = s.max(plen + a);
             let hi = e.min(plen + b);
             if lo < hi {
@@ -474,11 +501,10 @@ impl TerminalApp {
                     (hi - lo) as f32 * char_w, line_h), 2.0, Paint::Solid(t.term_selection));
             }
             if s <= e {
-                if mode.is_some() {
-                    let segment: String = full.chars().skip(s).take(e - s).collect();
-                    cx.ui.p.text(Vec2::new(area.x, y), &style, &segment, t.term_fg);
+                if let Some(query) = &query {
+                    cx.ui.p.text(Vec2::new(area.x, y), &style, char_range(query, s, e), workspace.ink);
                 } else {
-                    draw_prompt_row(cx, &full, &prompt_text, s, e, Vec2::new(area.x, y));
+                    draw_prompt_row(cx, &input.text, &prompt_text, s, e, Vec2::new(area.x, y), &style, workspace.ink);
                 }
             }
         }
@@ -487,7 +513,7 @@ impl TerminalApp {
         let cx_ = area.x + (cur % cols) as f32 * char_w;
         if cx.focused {
             let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
+            // The desktop's idle heartbeat advances the blink phase.
             if blink {
                 cx.ui.p.rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, Paint::Solid(t.term_cursor));
                 if let Some(ch) = input.text.chars().nth(input.cursor) {
@@ -509,14 +535,38 @@ impl TerminalApp {
             cx.ui.p.text(Vec2::new(area.x, y), &style, &visible, t.term_dim);
         }
         cx.ui.pop_clip();
-        let _ = radius::XS;
-        let _ = Color::WHITE;
     }
 }
 
 /// Приглашение `orbita@node:~/путь $ `.
 fn prompt(cwd: &str) -> String {
     format!("orbita@node:{} $ ", short_path(cwd))
+}
+
+/// Count the displayed prefix without allocating a string for every offscreen line.
+fn prompt_len(cwd: &str) -> usize {
+    let path_len = cwd.strip_prefix("/home/user").map_or_else(
+        || cwd.chars().count(), |rest| 1 + rest.chars().count(),
+    );
+    "orbita@node:".len() + path_len + " $ ".len()
+}
+
+/// A pasted command can fill thousands of rows. Shape only the rows in view.
+fn visible_input_rows(base: usize, count: usize, first: usize, visible: usize) -> core::ops::Range<usize> {
+    let start = first.saturating_sub(base).min(count);
+    let end = first.saturating_add(visible).saturating_sub(base).min(count);
+    start..end
+}
+
+/// Borrow a range of Unicode scalars without allocating a display string.
+fn char_range(s: &str, start: usize, end: usize) -> &str {
+    if start >= end { return ""; }
+    if s.is_ascii() { return &s[start.min(s.len())..end.min(s.len())]; }
+    let mut chars = s.chars();
+    if start > 0 { chars.nth(start - 1); }
+    let tail = chars.as_str();
+    chars.nth(end - start - 1);
+    &tail[..tail.len() - chars.as_str().len()]
 }
 
 /// Сокращает домашний каталог до `~`.
@@ -535,10 +585,9 @@ pub fn short_path(p: &str) -> String {
 
 /// Рисует фрагмент `[s, e)` строки «приглашение + команда» с подсветкой:
 /// пользователь — зелёный, путь — синий, `$` — приглушённый.
-fn draw_prompt_row(cx: &mut AppCx, full: &str, prompt: &str, s: usize, e: usize, pos: Vec2) {
+fn draw_prompt_row(cx: &mut AppCx, command: &str, prompt: &str, s: usize, e: usize, pos: Vec2, style: &TextStyle, ink: Color) {
     let t = cx.ui.theme;
-    let style = text::MONO_MD;
-    let char_w = cx.ui.p.measure(&style, "M");
+    let char_w = cx.ui.p.measure(style, "M");
     let user_end = prompt.find(':').map(|b| prompt[..b].chars().count()).unwrap_or(0);
     let path_end = prompt.chars().count().saturating_sub(3);
     let plen = prompt.chars().count();
@@ -547,7 +596,7 @@ fn draw_prompt_row(cx: &mut AppCx, full: &str, prompt: &str, s: usize, e: usize,
         (user_end, user_end + 1, t.term_dim),
         (user_end + 1, path_end, t.term_blue),
         (path_end, plen, t.term_dim),
-        (plen, usize::MAX, t.term_fg),
+        (plen, usize::MAX, ink),
     ];
     for (a, b, c) in spans {
         let a2 = a.max(s);
@@ -555,8 +604,12 @@ fn draw_prompt_row(cx: &mut AppCx, full: &str, prompt: &str, s: usize, e: usize,
         if a2 >= b2 {
             continue;
         }
-        let seg: String = full.chars().skip(a2).take(b2 - a2).collect();
-        cx.ui.p.text(Vec2::new(pos.x + (a2 - s) as f32 * char_w, pos.y), &style, &seg, c);
+        let seg = if a2 >= plen {
+            char_range(command, a2 - plen, b2 - plen)
+        } else {
+            char_range(prompt, a2, b2)
+        };
+        cx.ui.p.text(Vec2::new(pos.x + (a2 - s) as f32 * char_w, pos.y), style, seg, c);
     }
 }
 
@@ -565,6 +618,44 @@ mod tests {
     use super::*;
     use crate::shell::Settings;
     use crate::system::ShellPort;
+
+    #[test]
+    fn wrapped_input_borrows_unicode_ranges_and_limits_work_to_the_viewport() {
+        for path in ["/", "/home/user", "/home/user/Привет", "/Документы/💫"] {
+            assert_eq!(prompt_len(path), prompt(path).chars().count());
+        }
+        for text in ["", "abcdef", "два✨abcЯ"] {
+            for start in 0..12 {
+                for end in start..12 {
+                    let expected: String = text.chars().skip(start).take(end - start).collect();
+                    assert_eq!(char_range(text, start, end), expected);
+                }
+            }
+        }
+        assert_eq!(visible_input_rows(16, 4000, 0, 14), 0..0);
+        assert_eq!(visible_input_rows(16, 4000, 10, 14), 0..8);
+        assert_eq!(visible_input_rows(16, 4000, 4003, 14), 3987..4000);
+        assert_eq!(visible_input_rows(16, 4000, 6000, 14), 4000..4000);
+    }
+
+    #[test]
+    fn terminal_draws_only_a_screenful_of_a_long_paste_and_keeps_the_cursor() {
+        let mut sys = crate::system::NullSystem;
+        let mut term = TerminalApp::new(&mut sys);
+        let prompt = "я".repeat(32 * 1024);
+        term.input.set(&prompt);
+        let mut ui = crate::ui::Ui::new();
+        ui.begin(&crate::FrameInput { width: 620, height: 240, scale: 1., ..Default::default() });
+        term.ui(&mut AppCx {
+            ui: &mut ui, sys: &mut sys, settings: &mut Default::default(), stats: &Default::default(),
+            requests: &mut Vec::new(), focused: true, wid: 1,
+        }, Rect::new(0., 0., 620., 240.));
+        ui.end();
+        assert!(term.scroll > 1000.);
+        assert_eq!(term.input.text, prompt);
+        assert_eq!(term.input.cursor, 32 * 1024);
+        assert!((100..2000).contains(&ui.p.instance_count()));
+    }
 
     #[test]
     fn first_wheel_event_leaves_follow_mode() {

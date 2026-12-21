@@ -5,7 +5,7 @@
 //! terminal or CI) it prints a short `about: ...` summary and exits with 0.
 
 use orbita_sdk::sys::{net, os, time};
-use orbita_sdk::view::View;
+use orbita_sdk::view::{Event, Ui, ViewError};
 
 /// Registered action identifiers, in the order declared to the view.
 const ACTIONS: [&str; 2] = ["about.refresh", "about.save"];
@@ -245,63 +245,44 @@ fn status_refreshed(uptime_secs: u64) -> String {
 }
 
 /// Publish one dynamic label, safely truncated for the view's byte limit.
-fn put(view: &View<'_>, id: &str, value: &str) {
-    let _ = view.text(id, &clamp_text(value, MAX_LABEL_CHARS, MAX_LABEL_BYTES));
+fn put(ui: &mut Ui, id: &str, value: &str) {
+    ui.text(id, clamp_text(value, MAX_LABEL_CHARS, MAX_LABEL_BYTES));
 }
 
-/// Push every dynamic label and the status line to the view.
-fn publish(view: &View<'_>, snapshot: &Snapshot, status: &str) {
-    put(view, "system", &snapshot.system_label());
-    put(view, "renderer", &snapshot.renderer_label());
-    put(view, "cpu", &snapshot.cpu_label());
-    put(view, "memory", &snapshot.memory_label());
-    put(view, "network", &snapshot.network_label());
-    put(view, "status", status);
-}
-
-/// Opens the «О системе» window and serves actions until it is closed.
-///
-/// Returns `Some(0)` both after a normal window close and when the window
-/// could not be shown and a summary was printed instead.
-fn run() -> Option<i32> {
-    let Some(view) = View::show(
-        "О системе",
-        include_str!("../ui/layout.html"),
-        include_str!("../ui/style.css"),
-        &ACTIONS,
-        &[("logo", include_bytes!("../assets/logo.png"))],
-    ) else {
-        let snapshot = Snapshot::collect();
-        put_stdout(&clamp_text(
-            &snapshot.fallback_summary(),
-            MAX_LABEL_CHARS,
-            MAX_LABEL_BYTES,
-        ));
-        return Some(0);
-    };
-    let mut snapshot = Snapshot::collect();
-    publish(&view, &snapshot, STATUS_INITIAL);
-
-    while let Some(action) = view.next_action() {
-        match action {
-            "about.refresh" => {
-                snapshot = Snapshot::collect();
-                let status = status_refreshed(snapshot.uptime_secs);
-                publish(&view, &snapshot, &status);
-            }
-            "about.save" => {
-                snapshot = Snapshot::collect();
-                let report = snapshot.format_report();
-                let status = match std::fs::write(REPORT_PATH, report.as_bytes()) {
-                    Ok(()) => STATUS_SAVED,
-                    Err(_) => STATUS_SAVE_FAILED,
-                };
-                publish(&view, &snapshot, status);
-            }
-            _ => {}
+fn run() -> i32 {
+    let result = orbita_sdk::window!("О системе")
+        .images(&[("logo", include_bytes!("../assets/logo.png"))])
+        .actions(&ACTIONS)
+        .run(|event, ui| {
+            let snapshot = Snapshot::collect();
+            let status = match event {
+                Event::Mount => STATUS_INITIAL.to_string(),
+                Event::Action("about.refresh") => status_refreshed(snapshot.uptime_secs),
+                Event::Action("about.save") => match std::fs::write(REPORT_PATH, snapshot.format_report()) {
+                    Ok(()) => STATUS_SAVED.to_string(),
+                    Err(_) => STATUS_SAVE_FAILED.to_string(),
+                },
+                _ => return,
+            };
+            put(ui, "system", &snapshot.system_label());
+            put(ui, "renderer", &snapshot.renderer_label());
+            put(ui, "cpu", &snapshot.cpu_label());
+            put(ui, "memory", &snapshot.memory_label());
+            put(ui, "network", &snapshot.network_label());
+            put(ui, "status", &status);
+        });
+    match result {
+        Ok(()) => 0,
+        Err(ViewError::Unavailable) => {
+            put_stdout(&clamp_text(
+                &Snapshot::collect().fallback_summary(),
+                MAX_LABEL_CHARS,
+                MAX_LABEL_BYTES,
+            ));
+            0
         }
+        Err(_) => 1,
     }
-    Some(0)
 }
 
 fn put_stdout(line: &str) {
@@ -309,7 +290,7 @@ fn put_stdout(line: &str) {
 }
 
 fn main() -> std::process::ExitCode {
-    std::process::ExitCode::from(run().unwrap_or(0) as u8)
+    std::process::ExitCode::from(run() as u8)
 }
 
 #[cfg(test)]

@@ -1799,7 +1799,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
-        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE => {
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE | op::VIEW_PATCH => {
             background::view_request(nr, req)
         }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
@@ -4349,4 +4349,4 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
-pub(crate) use background::{start_background, poll_background, job_status, sync_window};
+pub(crate) use background::{start_background, poll_background, job_status, sync_windows};

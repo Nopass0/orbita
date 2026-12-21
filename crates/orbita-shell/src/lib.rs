@@ -25,6 +25,7 @@ pub use command::{
     RedirectKind, RedirectSpec, ShellAssignment, ShellCommandError, ShellScript, SimpleCommand,
 };
 pub mod arith;
+pub mod design;
 pub mod interp;
 pub use parser::{ParseError, ShellParser};
 pub use runtime::{ManualRemoval, NoopShellHost, ShellEnvironment, ShellHost, ShellOutput, ShellRuntime, ShellSystemInfo, builtin_command_names};

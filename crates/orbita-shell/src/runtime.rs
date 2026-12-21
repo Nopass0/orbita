@@ -390,6 +390,10 @@ impl ShellRuntime {
             }
             "run" => command_run(env, fs, host, &args, false),
             "jobs" => CommandResult::ok(host.jobs(), None),
+            "ui" => match crate::design::command(fs, &args) {
+                Ok(path) => CommandResult::ok(path, None),
+                Err(message) => CommandResult::err(message, None),
+            },
             "bg" => {
                 if !host.background(true) {
                     return CommandResult::err("bg: desktop unavailable", None);
@@ -493,6 +497,7 @@ fn help_text() -> CommandResult {
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
+            "ui path|edit|reset <shell|app>",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
         ]
@@ -1084,7 +1089,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ps", "which", "type", "motd",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1754,6 +1759,24 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[test]
+    fn script_can_select_stock_then_reactivate_an_existing_design() {
+        let mut fs = volume();
+        let mut design = crate::design::Design::new("calculator").unwrap();
+        design.install(&mut fs, "layout", "style").unwrap();
+        assert_eq!(run(&mut fs, "ui edit calculator").0, 0);
+        let path = "/home/user/ui/apps/calculator/style.css";
+        fs.replace_file_path(path, b"custom").unwrap();
+        design.install(&mut fs, "layout", "updated").unwrap();
+        assert_eq!(design.refresh(&fs, |_,c| c == "custom"), Some(true));
+        assert_eq!(run(&mut fs, "ui reset calculator").0, 0);
+        assert_eq!(design.refresh(&fs, |_,c| c == "updated"), Some(true));
+        assert_eq!(run(&mut fs, "ui edit calculator").0, 0);
+        assert_eq!(design.refresh(&fs, |_,c| c == "custom"), Some(true));
+        assert!(run(&mut fs, "ui path calculator").1.contains("/system/ui/apps/calculator"));
+        assert_ne!(run(&mut fs, "ui edit ../etc").0, 0);
     }
 
     #[derive(Default)]

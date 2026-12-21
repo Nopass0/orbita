@@ -24,6 +24,7 @@ pub mod bitmap;
 pub mod painter;
 pub mod soft;
 pub mod text;
+pub mod timing;
 
 mod thumbnail;
 
@@ -116,7 +117,7 @@ pub struct PreviewDraw {
 }
 
 /// Готовый кадр.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Frame {
     /// Размер цели в физических пикселях.
     pub width: u32,
@@ -136,6 +137,28 @@ pub struct Frame {
     pub segments: alloc::vec::Vec<[f32; 4]>,
 }
 
+impl Clone for Frame {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    // The AP snapshot is refreshed on the input thread. Retain its vectors
+    // across frames, including after a shorter display list or a closed menu.
+    fn clone_from(&mut self, source: &Self) {
+        let Self { width, height, clear, bitmap_background, previews, instances, batches, segments } = source;
+        self.width = *width;
+        self.height = *height;
+        self.clear = *clear;
+        self.bitmap_background.clone_from(bitmap_background);
+        self.previews.clone_from(previews);
+        self.instances.clone_from(instances);
+        self.batches.clone_from(batches);
+        self.segments.clone_from(segments);
+    }
+}
+
 impl Frame {
     /// Пустой кадр заданного размера.
     pub fn new(width: u32, height: u32) -> Frame {
@@ -152,6 +175,27 @@ impl Frame {
         self.previews.clear();
         self.batches.clear();
         self.segments.clear();
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn raster_snapshot_reuses_existing_command_buffers() {
+        let mut frame = Frame::new(120, 96);
+        frame.instances.resize(100, Instance::default());
+        frame.batches.push(Batch::default());
+        frame.segments.push([0.0; 4]);
+        let mut snapshot = frame.clone();
+        let ptrs = (snapshot.instances.as_ptr(), snapshot.batches.as_ptr(), snapshot.segments.as_ptr());
+        frame.instances.pop();
+        frame.segments[0][0] = 8.0;
+        snapshot.clone_from(&frame);
+        assert_eq!(snapshot.instances.len(), 99);
+        assert_eq!(snapshot.segments[0][0], 8.0);
+        assert_eq!(ptrs, (snapshot.instances.as_ptr(), snapshot.batches.as_ptr(), snapshot.segments.as_ptr()));
     }
 }
 

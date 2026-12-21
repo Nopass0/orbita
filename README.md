@@ -15,7 +15,21 @@
 ## Рабочий стол в QEMU
 
 [Нативные приложения Rust std и асинхронный рендер](docs/desktop-runtime.md)
+· [Оконный SDK](docs/sdk-ui.md) · [Разметка](docs/ui-layout.md)
+· [Настройка рабочего стола](docs/shell-design.md)
 · [Условия проверки](docs/screenshots.md)
+
+Шесть приложений в одной сессии QEMU, Software/GOP, 1920×1080, масштаб 1×.
+Монитор обновляется по таймеру, пока Калькулятор обрабатывает ввод.
+После переключения темы все окна сохраняют своё состояние.
+
+| Тёмная тема | Светлая тема |
+| --- | --- |
+| ![Шесть окон SDK в тёмной теме](docs/media/orbita-parallel-dark.png) | ![Те же окна после смены темы](docs/media/orbita-parallel-light.png) |
+
+В терминале Orbita выполните `ui edit calculator`, затем
+`edit /home/user/ui/apps/calculator/style.css`. Изменения применяются
+при сохранении. Команда `ui reset calculator` вернёт исходное оформление.
 
 <img src="docs/media/orb-photowall.png" alt="Приложение настроек, обои Alpine и нижняя панель в QEMU с GOP, масштаб 1×" width="100%">
 

@@ -46,6 +46,7 @@ use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 mod raster;
 use orbita_ui::gfx::soft::SoftRenderer;
+use orbita_ui::gfx::timing::{FrameStamp, FrameTimings};
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
 use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, LayoutPreference, LayoutShortcut, ModifierEvent};
@@ -55,7 +56,7 @@ use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH, sync_ram_to_disk};
+use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -669,12 +670,16 @@ pub(crate) fn run(
     let port = KernelPort { k, runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
     unsafe {
         seed_home(&mut *k.fs);
+        if let Err(e) = orbita_ui::shell::resources::install(&mut *k.fs) {
+            println!("Orbita OS: UI resources unavailable {e:?}");
+        }
         let env = &mut *k.env;
         if env.cwd() == "/" {
             env.set_cwd("/home/user");
         }
     }
     let mut desktop = Desktop::new(Box::new(port));
+    let mut shell_design = orbita_shell::design::Design::new("shell").unwrap();
     desktop.session_keyboard_layout = session_layout;
     #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
     {
@@ -758,7 +763,16 @@ pub(crate) fn run(
             }
         }
     }
-    let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
+    let mut pipeline = if gpu.is_none() {
+        raster::Pipeline::start(&mut soft, width as usize, height as usize)
+    } else {
+        None
+    };
+    let mut back = if gpu.is_none() && pipeline.is_none() {
+        vec![0u32; (width * height) as usize]
+    } else {
+        Vec::new()
+    };
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
@@ -774,6 +788,8 @@ pub(crate) fn run(
     let mut cpu_ms = 0.0f32;
     let mut gpu_ms = 0.0f32;
     let mut last_sync = now();
+    let mut mirror = orbita_fs::mirror::RamMirror::default();
+    let mut mirrored = 0;
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
     let mut dhcp6_started = false;
@@ -781,9 +797,9 @@ pub(crate) fn run(
     let mut logged_first = false;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut timings = FrameTimings::default();
     let mut pointer = None;
     let mut animating = true;
-    let mut pipeline = raster::Pipeline::start(&mut soft, &mut back);
     let mut rendered = false;
     use orbita_hw::audio;
     let mut player = audio::Player::default();
@@ -839,7 +855,8 @@ pub(crate) fn run(
                 unsafe { audio::speaker(hz); }
             }
         }
-        if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
+        if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
+            if updated { timings.presented(stamp, now()); }
             if !logged_first {
                 println!("Orbita OS: gui first frame (software) async AP");
                 logged_first = true;
@@ -940,25 +957,43 @@ pub(crate) fn run(
             continue;
         }
         // No desktop borrow survives across the native quantum.
-        let completed = unsafe { crate::abi::poll_background(&mut *k.fs) };
-        let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
+        // The first layout establishes the physical viewport. Mounting a
+        // fast native view before that would position it for 1280x800.
+        let completed = if pointer.is_some() {
+            unsafe { crate::abi::poll_background(&mut *k.fs) }
+        } else { None };
+        // SAFETY: the ABI released the RAM volume before returning. Native
+        // window mounting does not call into the shell or SystemPort.
+        let window_changed = crate::abi::sync_windows(
+            &mut desktop, completed.as_ref().and_then(|(_, id)| *id), unsafe { &mut *k.fs },
+        );
+        // SAFETY: no process or SystemPort call borrows the RAM volume here.
+        // Only revisions and per-file generations are compared for a stable design.
+        let design_changed = desktop.refresh_designs(&mut shell_design, unsafe { &*k.fs });
         let state = (input.mouse, input.buttons.0, width, height);
-        let changed = window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
-            || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
+        let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
+            mouse != input.mouse || buttons != input.buttons.0
+        }) || budget != 64 || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
+        let changed = design_changed || window_changed || pointer != Some(state) || user_input || completed.is_some();
         pointer = Some(state);
         if !pacer.due(now(), changed, animating) {
+            if let Some(pipeline) = &mut pipeline {
+                pipeline.flush_pending(&mut desktop.ui.p);
+            }
             core::hint::spin_loop();
             continue;
         }
-        if let Some(line) = completed {
+        if let Some((line, _)) = completed {
             desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
         }
+        let poll_time = user_input.then_some(input.time);
         input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
+        let stamp = FrameStamp::new(t0, poll_time);
         if raster::prepare_wallpaper(&mut desktop).is_some() { desktop.defer_wallpaper(); }
         if gpu.is_some() && !logged_first && desktop.settings.look.animations {
             desktop.intro_start = Some(input.time);
@@ -1021,7 +1056,7 @@ pub(crate) fn run(
                 updated
             }
             None if pipeline.is_some() => {
-                pipeline.as_mut().unwrap().submit(&mut desktop.ui.p);
+                pipeline.as_mut().unwrap().submit(&mut desktop.ui.p, stamp);
                 core::mem::take(&mut rendered)
             }
             None => {
@@ -1063,6 +1098,7 @@ pub(crate) fn run(
             }
         };
         let t2 = now();
+        if pipeline.is_none() && updated { timings.presented(stamp, t2); }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to
         // rewrite a missing or malformed record on boot.
@@ -1082,6 +1118,11 @@ pub(crate) fn run(
             println!(
                 "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
                 fps, cpu_ms, gpu_ms
+            );
+            let ((frames, frame_ms), (inputs, input_ms)) = timings.take();
+            println!(
+                "Orbita OS: gui timings backend={} frame_samples={} frame_p95_ms={:.2} input_samples={} input_p95_ms={:.2}",
+                if gpu.is_some() { "virgl-submit" } else { "gop" }, frames, frame_ms, inputs, input_ms
             );
             if let Some((dev, r)) = gpu.as_mut() {
                 let q = dev.gpu.take_queue_stats();
@@ -1132,10 +1173,24 @@ pub(crate) fn run(
                             println!("Orbita OS: keyboard choice save failed");
                         }
                     }
-                    let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
-                    if n > 0 {
-                        println!("Orbita OS: vfs sync wrote {n} file(s) to disk");
-                    }
+                    mirror.begin(&*k.fs, crate::disk::SYNCED_TREES, crate::disk::generic_sync_path);
+                }
+            }
+        }
+        // Bound background I/O to one changed file per iteration. In
+        // particular a burst of saves should not block the next input poll.
+        if mirror.pending() {
+            // SAFETY: the desktop owns both adapters between quanta.
+            if let Some((diskfs, disk, _)) = unsafe { (*k.disk).as_mut() } {
+                mirror.step(unsafe { &*k.fs }, |path, bytes| {
+                    if diskfs.read_file(disk, path).as_deref() == Some(bytes) { return true; }
+                    let ok = diskfs.write_file(disk, path, bytes);
+                    if ok { mirrored += 1; }
+                    ok
+                });
+                if !mirror.pending() && mirrored > 0 {
+                    println!("Orbita OS: vfs sync wrote {mirrored} file(s) to disk");
+                    mirrored = 0;
                 }
             }
         }
@@ -1158,19 +1213,25 @@ fn ui_scale(w: u32, h: u32) -> f32 {
 
 /// Копирует повреждённые области заднего буфера в GOP framebuffer.
 fn present_gop(fb: &mut Framebuffer, back: &[u32], width: u32, damage: &[orbita_ui::Rect]) {
-    let info = fb.info;
-    let stride_px = info.stride; // UEFI GOP: шаг строки в пикселях
+    present_gop_rows(fb, back, width, 0, damage);
+}
+
+fn present_gop_rows(fb: &mut Framebuffer, back: &[u32], width: u32, first: usize, damage: &[orbita_ui::Rect]) {
+    let width = width as usize;
+    if width == 0 { return; }
+    let end = first + back.len() / width;
     for r in damage {
         let x0 = r.x.max(0.0) as usize;
-        let y0 = r.y.max(0.0) as usize;
-        let x1 = (r.right() as usize).min(info.width);
-        let y1 = (r.bottom() as usize).min(info.height);
+        let y0 = (r.y as usize).max(first);
+        let x1 = (r.right() as usize).min(width);
+        let y1 = (r.bottom() as usize).min(end);
+        if x0 >= x1 { continue; }
         for y in y0..y1 {
-            let src = &back[y * width as usize + x0..y * width as usize + x1];
-            unsafe {
-                let dst = (info.base as *mut u32).add(y * stride_px + x0);
-                core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);
-            }
+            let row = (y - first) * width;
+            let src = &back[row + x0..row + x1];
+            // SAFETY: only the BSP presents. GOP is mapped independently of
+            // the RAM back buffers, with a 32-bit pixel format checked at boot.
+            unsafe { fb.write_bgra_row(x0, y, src); }
         }
     }
 }

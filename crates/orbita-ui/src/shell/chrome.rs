@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Desktop, Notice, Status, TOPBAR_H, WIFI_LABEL, status_badge, win_key};
+use super::{Desktop, Notice, Status, WIFI_LABEL, design::LaunchEntry, status_badge, win_key};
 use crate::anim::Ease;
 use crate::apps::AppKind;
 use crate::color::Color;
@@ -59,11 +59,13 @@ pub fn desktop_icons(d: &mut Desktop) {
     use crate::system::parent_path;
     let menu = id("desktop-file");
     let mut x = 18.;
-    let mut y = TOPBAR_H + 16.0;
+    let start_y = d.work_area().y + 16.0;
+    let mut y = start_y;
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
-    for i in 0..d.icons.len() {
-        if y+98. > screen.h-80. { x+=100.; y=TOPBAR_H+16.; }
+    let count = if d.design.icons { d.icons.len() } else { 0 };
+    for i in 0..count {
+        if y+98. > screen.h-80. { x+=100.; y=start_y; }
         let r = Rect::new(x, y, 92.0, 98.0);
         let rid = id2(id("dicon"), i as u64);
         let resp = d.ui.interact(rid, r);
@@ -109,9 +111,8 @@ pub fn desktop_icons(d: &mut Desktop) {
             d.ui.p.rect(nr, radius::PILL, Paint::Solid(t.accent));
             d.ui.p.text_in(nr, &text::LABEL_SM, &name, t.on_accent, 0.5);
         } else {
-            // Лёгкая тень текста для читаемости на обоях.
-            d.ui.p.text_in(nr.translate(Vec2::new(0.0, 1.0)), &text::LABEL_SM, &name, t.surface_base.percent(0.55), 0.5);
-            d.ui.p.text_in(nr, &text::LABEL_SM, &name, t.ink, 0.5);
+            d.ui.p.rect(nr, radius::PILL, Paint::Solid(d.design.label_background));
+            d.ui.p.text_in(nr, &text::LABEL_SM, &name, d.design.label_ink, 0.5);
         }
         y += 104.0;
     }
@@ -156,7 +157,7 @@ pub fn desktop_icons(d: &mut Desktop) {
     let bg = id("desktop-bg");
     let resp = d.ui.interact(bg, screen);
     if resp.pressed && d.ui.hot == Some(bg) {
-        d.marquee = Some(d.ui.mouse);
+        d.marquee = d.design.icons.then_some(d.ui.mouse);
         for ic in d.icons.iter_mut() {
             ic.selected = false;
         }
@@ -191,7 +192,7 @@ pub fn desktop_icons(d: &mut Desktop) {
                 d.open(AppKind::Terminal, None);
             }
             1 => {
-                d.open(AppKind::Files, None);
+                d.launch(AppKind::Files, None);
             }
             2 => {
                 let mut n = 1;
@@ -228,12 +229,13 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
     resp
 }
 
-/// Верхняя панель `ob-topbar` (v3): во всю ширину, 40px, плотное стекло.
+/// Верхняя или нижняя панель оболочки.
 pub fn topbar(d: &mut Desktop) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
     let bottom = d.settings.bottom;
-    let bar = Rect::new(0.0, if bottom { screen.h - TOPBAR_H } else { 0. }, screen.w, TOPBAR_H);
+    let height = d.design.panel_height;
+    let bar = Rect::new(0.0, if bottom { screen.h - height } else { 0. }, screen.w, height);
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
     let style = GlassStyle {
@@ -246,10 +248,10 @@ pub fn topbar(d: &mut Desktop) {
     };
     d.ui.p.push_opacity(k);
     d.ui.p.glass(bar, 0.0, &style, &[]);
-    d.ui.p.rect(Rect::new(0.0, if bottom { bar.y } else { TOPBAR_H - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
+    d.ui.p.rect(Rect::new(0.0, if bottom { bar.y } else { bar.bottom() - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
 
     let mut x = 12.0;
-    let cy = bar.y + 5.0;
+    let cy = bar.y + (bar.h - 30.) * 0.5;
     // Логотип — открывает лаунчер.
     let logo_r = Rect::new(x, cy, 34.0, 30.0);
     if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked {
@@ -263,28 +265,28 @@ pub fn topbar(d: &mut Desktop) {
     let fi = d.focused_index();
     let language = d.settings.language;
     if bottom {
-        let mut kinds = AppKind::DOCK.to_vec();
+        let mut kinds = d.dock.pins().to_vec();
         for window in &d.windows {
-            if !kinds.contains(&window.app.kind()) { kinds.push(window.app.kind()); }
+            if !kinds.contains(&window.kind()) { kinds.push(window.kind()); }
         }
         for kind in kinds {
             if x + 38. > screen.w * 0.5 - 80. { break; }
             let r = Rect::new(x, cy, 34., 30.);
-            let active = fi.is_some_and(|i| d.windows[i].app.kind() == kind);
+            let active = fi.is_some_and(|i| d.windows[i].kind() == kind);
             let resp = chip(d, id2(id("task"), id(kind.key())), r, active);
             crate::apps::draw_app_icon(&mut d.ui, kind, r.center_box(25.,25.), false);
-            if let Some(window) = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind) {
+            if let Some(window) = d.windows.iter().rev().find(|w| !w.closing && w.kind() == kind) {
                 let wid = window.id;
                 d.ui.p.rect(Rect::new(x+9.,bar.bottom()-3.,16.,2.),1.,Paint::Solid(t.accent));
                 if resp.clicked {
                     if active && !window.minimized { d.set_minimized(wid,true); }
                     else { d.set_minimized(wid,false); d.focus(wid); }
                 }
-            } else if resp.clicked && kind != AppKind::Native { d.open(kind,None); }
+            } else if resp.clicked && kind != AppKind::Native { d.launch(kind,None); }
             x += 38.;
         }
     } else {
-    let app_name = fi.map(|i| d.windows[i].app.kind().title_in(language))
+    let app_name = fi.map(|i| d.windows[i].kind().title_in(language))
         .unwrap_or_else(|| language.text("Рабочий стол", "Desktop"));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
     let w = d.ui.p.measure(&st_app, app_name) + 20.0;
@@ -292,7 +294,6 @@ pub fn topbar(d: &mut Desktop) {
     chip(d, id("tb-app"), r, false);
     d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
-    let menus = fi.map(|i| d.windows[i].app.menus());
     let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
     for (mi, name) in menu_names.iter().enumerate() {
         let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
@@ -302,18 +303,18 @@ pub fn topbar(d: &mut Desktop) {
         let resp = chip(d, key, r, open);
         d.ui.p.text_in(r, &text::LABEL_MD, name, t.ink, 0.5);
         if resp.clicked {
-            let items = match &menus {
-                Some(m) => m[mi].1.clone(),
+            let items = match fi {
+                Some(i) => window_menu(&d.windows[i], mi),
                 None => alloc::vec![
                     MenuItem::new("Терминал", Some(Icon::ITerminal)),
                     MenuItem::new("Проводник", Some(Icon::IFolder)),
                     MenuItem::new("Настройки", Some(Icon::ITune)),
                 ],
             };
-            d.ui.open_popup(key, Vec2::new(r.x, TOPBAR_H + 4.0), 220.0, items);
+            d.ui.open_popup(key, Vec2::new(r.x, bar.bottom() + 4.0), 220.0, items);
         }
         if let Some(choice) = d.ui.take_popup_result(key) {
-            topbar_menu_action(d, mi, choice, menus.is_some());
+            topbar_menu_action(d, mi, choice, fi.is_some());
         }
         x += w + 2.0;
     }
@@ -399,7 +400,7 @@ pub fn topbar(d: &mut Desktop) {
         if can_save_layout {
             entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
         }
-        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, if bottom { bar.y - 180. } else { TOPBAR_H + 4.0 }), 220.0, entries);
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, if bottom { bar.y - 180. } else { bar.bottom() + 4.0 }), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
         Some(index @ (0 | 1)) => {
@@ -435,7 +436,7 @@ pub fn topbar(d: &mut Desktop) {
         let w = d.ui.p.measure(&text::MONO_SM, &s) + 20.0;
         let r = Rect::new(rx - w, cy, w, 30.0);
         if chip(d, id("tb-fps"), r, false).clicked {
-            d.open(AppKind::Monitor, None);
+            d.launch(AppKind::Monitor, None);
         }
         let c = t.accent_text;
         d.ui.p.rect(Rect::new(r.x + 9.0, r.y + 12.0, 6.0, 6.0), 3.0, Paint::Solid(c));
@@ -487,7 +488,8 @@ pub(super) fn calendar(d: &mut Desktop) {
     let Some(c) = d.sys.clock() else { return };
     let c = local_time(c, d.settings.utc_offset);
     let screen = d.ui.screen();
-    let r = Rect::new(screen.w * 0.5 - 154., if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
+    let work = d.work_area();
+    let r = Rect::new(screen.w * 0.5 - 154., if d.settings.bottom { work.bottom() - 314. } else { work.y + 10. }, 308., 304.);
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) { d.calendar = false; return; }
     d.ui.layer(60000, r);
     let t = d.ui.theme;
@@ -518,6 +520,27 @@ fn calendar_handles_centuries() {
     assert_eq!([month_days(1900,2),month_days(2000,2),month_days(2026,4)],[28,29,30]);
 }
 
+fn window_menu(window: &super::Window, menu: usize) -> Vec<MenuItem> {
+    let mut menus = window.app.menus();
+    // Keep the action indices stable. Generic SDK windows have no launcher key.
+    if window.kind() == AppKind::Native {
+        menus[0].1[0].disabled = true;
+    }
+    core::mem::take(&mut menus[menu].1)
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn file_menu_only_enables_new_window_for_launchable_packages() {
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.open_native("images");
+    let file = window_menu(d.windows.last().unwrap(), 0);
+    assert!(file[0].disabled);
+    assert!(!file[1].disabled && !file[3].disabled);
+    d.open_native("calculator");
+    assert!(!window_menu(d.windows.last().unwrap(), 0)[0].disabled);
+}
+
 fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: bool) {
     let focused = d.focused;
     if !has_window {
@@ -526,10 +549,10 @@ fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: b
                 d.open(AppKind::Terminal, None);
             }
             1 => {
-                d.open(AppKind::Files, None);
+                d.launch(AppKind::Files, None);
             }
             _ => {
-                d.open(AppKind::Settings, None);
+                d.launch(AppKind::Settings, None);
             }
         }
         return;
@@ -537,12 +560,12 @@ fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: b
     match (menu, choice) {
         (0, 0) => {
             if let Some(i) = d.focused_index() {
-                let k = d.windows[i].app.kind();
-                d.open(k, None);
+                let k = d.windows[i].kind();
+                d.launch(k, None);
             }
         }
         (0, 1) => {
-            d.open(AppKind::Files, None);
+            d.launch(AppKind::Files, None);
         }
         (0, 3) => {
             if let Some(f) = focused {
@@ -573,48 +596,8 @@ pub fn dock(d: &mut Desktop) {
 
 // ------------------------------------------------------------------ лаунчер
 
-struct LaunchEntry {
-    title: &'static str,
-    kind: AppKind,
-    arg: Option<&'static str>,
-    glyph: Icon,
-    style: u8,
-}
-
-impl LaunchEntry {
-    /// Localize a launcher shortcut without changing its stable destination.
-    fn localized(&self, language: orbita_abi::appearance::Language) -> &'static str {
-        let english = match self.arg {
-            Some("/home/user/Изображения") => "Photos",
-            Some("/home/user/Загрузки") => "Archives",
-            Some("network") => "Network",
-            Some("display") => "Display",
-            Some("appearance") => "Appearance",
-            Some("security") => "Security",
-            _ => self.kind.title_in(orbita_abi::appearance::Language::English),
-        };
-        language.text(self.title, english)
-    }
-}
-
-const LAUNCH: [LaunchEntry; 13] = [
-    LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
-    LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
-    LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal, style: 2 },
-    LaunchEntry { title: "Монитор", kind: AppKind::Monitor, arg: None, glyph: Icon::IDisplay, style: 3 },
-    LaunchEntry { title: "Настройки", kind: AppKind::Settings, arg: None, glyph: Icon::ITune, style: 4 },
-    LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode, style: 5 },
-    LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus, style: 6 },
-    LaunchEntry { title: "Фото", kind: AppKind::Files, arg: Some("/home/user/Изображения"), glyph: Icon::IImage, style: 6 },
-    LaunchEntry { title: "Архивы", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IArchive, style: 1 },
-    LaunchEntry { title: "Сеть", kind: AppKind::Settings, arg: Some("network"), glyph: Icon::IWifi, style: 1 },
-    LaunchEntry { title: "Экран", kind: AppKind::Settings, arg: Some("display"), glyph: Icon::IDisplay, style: 5 },
-    LaunchEntry { title: "Оформление", kind: AppKind::Settings, arg: Some("appearance"), glyph: Icon::IPalette, style: 6 },
-    LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock, style: 4 },
-];
-
-fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
-    let t = d.ui.theme;
+fn launch_icon(ui: &mut crate::ui::Ui, e: &LaunchEntry, r: Rect) {
+    let t = ui.theme;
     let paint = match e.style {
         0 => Paint::Radial { cx: 0.3, cy: 0.2, rx: 0.8, ry: 0.8, c0: t.amb_cyan, c1: t.amb_blue, c2: t.accent_deep, mid: 0.55, end: 1.0 },
         1 => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
@@ -625,12 +608,12 @@ fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
         _ => Paint::Linear { angle: 145.0, c0: t.amb_amber, c1: t.amb_rose, c2: t.amb_indigo, mid: 0.6 },
     };
     let rad = r.w * 0.3;
-    d.ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
-    d.ui.p.rect(r, rad, paint);
+    ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
+    ui.p.rect(r, rad, paint);
     // Small flat shapes avoid a full noise pass and stay sharp in list mode.
     let unit = r.w / 32.;
     let mut tile = |x:f32,y:f32,w:f32,h:f32,color| {
-        d.ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
+        ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
     };
     if e.kind == AppKind::Calculator {
         tile(8.,6.,16.,4.,Color::WHITE);
@@ -650,10 +633,10 @@ fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
         return;
     }
     let g = r.w * 0.5;
-    d.ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
+    ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
 }
 
-/// Лаунчер на весь экран: размытый фон, поиск-капсула, сетка 6×2.
+/// Лаунчер с поиском и прокруткой списка или сетки.
 pub fn launcher(d: &mut Desktop) {
     let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, motion::BASE + 0.06, Ease::Out);
     if k < 0.003 {
@@ -674,40 +657,57 @@ pub fn launcher(d: &mut Desktop) {
 
     // Поиск.
     let list = d.settings.list_launcher;
-    let sw = (screen.w - 166.).max(120.).min(420.);
-    let panel_w = (screen.w - 32.).min(if list { 640. } else { 814. });
-    let panel = Rect::new((screen.w-panel_w)*0.5, TOPBAR_H + 16., panel_w, (screen.h - 92.).min(532.));
-    d.ui.p.rect_ex(panel, Radii::all(26.), Paint::Solid(t.surface_base), 1., t.stroke_subtle);
+    let work = d.work_area();
+    let limit = if list { d.design.launcher_width.min(640.) } else { d.design.launcher_width };
+    let panel_w = (screen.w - 32.).min(limit).max(1.);
+    let sw = (panel_w - 134.).clamp(1., 420.);
+    let panel = Rect::new((screen.w-panel_w)*0.5, work.y + 16., panel_w, (work.h - 52.).clamp(1., 532.));
+    d.ui.p.rect_ex(panel, Radii::all(d.design.launcher_radius), Paint::Solid(t.surface_base), 1., t.stroke_subtle);
     let toggle = Rect::new(panel.right()-56.,panel.y+24.,40.,42.);
     if chip(d,id("launcher-variant"),toggle,list).clicked { d.settings.list_launcher = !list; }
     d.ui.icon(if list { Icon::IGrid } else { Icon::IList }, toggle.center_box(18.,18.), t.ink);
-    let sr = Rect::new((screen.w - sw) * 0.5, TOPBAR_H + 40.0, sw, 42.0);
+    let sr = Rect::new((screen.w - sw) * 0.5, panel.y + 24., sw, 42.0);
     let sid = id("launcher-search");
     d.ui.p.rect(sr, radius::PILL, Paint::Solid(t.glass_fill_strong));
     d.ui.p.stroke_rect(sr, radius::PILL, 1.0, t.stroke_subtle);
     let mut search = core::mem::take(&mut d.launcher.search);
-    d.ui.focus = Some(sid);
+    if d.launcher.open {
+        d.ui.focus = Some(sid);
+    } else if d.ui.focus == Some(sid) {
+        d.ui.focus = None;
+    }
     let language = d.settings.language;
     let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search,
                               language.text("Поиск приложений и файлов", "Search apps and files"), Some(Icon::ISearch));
     let q = search.text.to_lowercase();
     d.launcher.search = search;
 
-    // Сетка 6×2.
-    let cols = if list { 2 } else { ((panel.w-36.) / 114.).clamp(3.,6.) as usize };
-    let cell_w = (panel.w-36.) / cols as f32;
+    let cols = if list { 2 } else { ((panel.w-36.) / 114.).clamp(1.,6.) as usize };
+    let cell_w = (panel.w-36.).max(1.) / cols as f32;
     let cell_h = if list { 55. } else { 116. };
     let gx = (screen.w - cols as f32 * cell_w) * 0.5;
-    let gy = sr.bottom() + 28.0;
+    let top = sr.bottom() + 28.0;
+    let viewport = Rect::new(panel.x, top, panel.w, (panel.bottom() - top - 12.).max(0.));
+    let count = d.design.shortcuts.iter().filter(|s| s.matches(&q)).count();
+    let max_scroll = (count.div_ceil(cols) as f32 * cell_h - viewport.h).max(0.);
+    if d.launcher.open {
+        let input = &d.ui.input;
+        if !input.text.is_empty() || input.pressed(crate::Key::Backspace) {
+            d.launcher_scroll = 0.;
+        }
+        if input.pressed(crate::Key::PageDown) { d.launcher_scroll += viewport.h; }
+        if input.pressed(crate::Key::PageUp) { d.launcher_scroll -= viewport.h; }
+        if viewport.contains(d.ui.mouse) { d.launcher_scroll += input.wheel.y; }
+    }
+    d.launcher_scroll = d.launcher_scroll.clamp(0., max_scroll);
+    let gy = top - d.launcher_scroll;
     let mut launched: Option<(AppKind, Option<&'static str>)> = None;
     let mut shown = 0usize;
     let mut first: Option<(AppKind, Option<&'static str>)> = None;
-    for (i, e) in LAUNCH.iter().enumerate() {
-        let title = e.localized(language);
-        if !q.is_empty() && !title.to_lowercase().contains(&q)
-            && !e.title.to_lowercase().contains(&q) && !e.kind.key().contains(&q) {
-            continue;
-        }
+    d.ui.push_clip(viewport, 0.);
+    for (i, shortcut) in d.design.shortcuts.iter().enumerate() {
+        if !shortcut.matches(&q) { continue; }
+        let e = shortcut.action;
         if first.is_none() {
             first = Some((e.kind, e.arg));
         }
@@ -715,7 +715,8 @@ pub fn launcher(d: &mut Desktop) {
         let row = shown / cols;
         shown += 1;
         let cell = Rect::new(gx + col as f32 * cell_w, gy + row as f32 * cell_h, cell_w - 8.0, cell_h - 8.0);
-        let key = id2(id("launch"), i as u64);
+        if cell.intersect(&viewport).is_empty() { continue; }
+        let key = id2(id("launch"), id(e.name));
         let r = d.ui.interact(key, cell);
         let h = d.ui.hover_t(key, r.hovered);
         // Появление «лесенкой», как `ob-rise` с задержкой.
@@ -726,10 +727,10 @@ pub fn launcher(d: &mut Desktop) {
         }
         let ir = if list { Rect::new(cell.x+10.,cell.y+7.,32.,32.) }
             else { Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0) };
-        launch_icon(d, e, ir);
+        launch_icon(&mut d.ui, e, ir);
         let lr = if list { Rect::new(ir.right()+13.,cell.y,cell.w-56.,cell.h) }
             else { Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0) };
-        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, if list {0.} else {0.5});
+        d.ui.p.text_in(lr, &text::LABEL_SM, shortcut.localized(language), t.ink, if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
             launched = Some((e.kind, e.arg));
@@ -742,7 +743,8 @@ pub fn launcher(d: &mut Desktop) {
         let r = Rect::new(0.0, gy + 40.0, screen.w, 24.0);
         d.ui.p.text_in(r, &text::BODY_LG, language.text("Ничего не найдено", "No results"), t.ink_muted, 0.5);
     }
-    if resp.clicked {
+    d.ui.pop_clip();
+    if d.launcher.open && resp.clicked && d.ui.input.pressed(crate::Key::Enter) {
         launched = first;
     }
     d.ui.p.pop_transform();
@@ -755,19 +757,7 @@ pub fn launcher(d: &mut Desktop) {
     if let Some((kind, arg)) = launched {
         d.launcher.open = false;
         d.ui.focus = None;
-        let package = match (kind,arg) {
-            (AppKind::About,None) => Some("about"),
-            (AppKind::Monitor,None) => Some("monitor"),
-            (AppKind::Calculator,None) => Some("calculator"),
-            (AppKind::Settings,None) => Some("settings"),
-            (AppKind::Files,Some("/home/user/Изображения")) => Some("images"),
-            _ => None,
-        };
-        if let Some(name) = package {
-            let output = d.sys.exec(&format!("bg {name}"));
-            if output.status == 0 { return; }
-        }
-        d.open(kind, arg);
+        d.launch(kind, arg);
     }
 }
 
@@ -795,7 +785,7 @@ pub fn control_center(d: &mut Desktop) {
     let paired = d.notices.iter().take(list_n)
         .filter(|n| screenshot_notice_actions(d, n.id) == (true, true)).count();
     let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + paired as f32 * PAIRED_NOTICE_EXTRA + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
-    let r = Rect::new(screen.w - w - 12.0, TOPBAR_H + 10.0, w, h);
+    let r = Rect::new(screen.w - w - 12.0, d.work_area().y + 10.0, w, h);
     d.ui.layer(60_000, r);
     d.ui.p.push_opacity(k);
     d.ui.p.push_transform(Vec2::new(r.right(), r.y), 0.97 + 0.03 * k, Vec2::new(0.0, -6.0 * (1.0 - k)));
@@ -1011,7 +1001,10 @@ pub fn toasts(d: &mut Desktop) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
     let now = d.ui.now;
-    let mut y = TOPBAR_H + 12.0;
+    // A hidden panel keeps restore/close inside the maximized window.
+    // Popups must not capture clicks over those controls.
+    let keep_title = !d.design.panel && d.focused_index().is_some_and(|i| d.windows[i].maximized);
+    let mut y = d.work_area().y + 12.0 + if keep_title { d.design.title_height } else { 0. };
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
     for tid in ids.iter().rev() {

@@ -1,0 +1,168 @@
+use super::*;
+
+#[test]
+fn stock_resources_match_registered_actions_and_window_sizes() {
+    let d = ShellDesign::bundled();
+    assert_eq!(d.shortcuts.len(), 13);
+    assert_eq!(d.pins, AppKind::DOCK);
+    assert_eq!(d.panel_height, super::super::TOPBAR_H);
+    assert_eq!(d.title_height, super::super::WINDOW_BAR_H);
+    assert_eq!(d.window_radius, 24.);
+    assert!(d.dock && d.panel && d.icons);
+    assert_eq!(d.shortcuts[6].action.kind, AppKind::Calculator);
+    assert_eq!(d.shortcuts[7].localized(Language::English), "Photos");
+    assert!(d.shortcuts[7].matches("фото"));
+    assert!(d.shortcuts[7].matches("photos"));
+}
+
+#[test]
+fn desktop_labels_keep_contrast_on_light_and_dark_wallpapers() {
+    let stock = ShellDesign::bundled();
+    assert_eq!(stock.label_ink, Color::WHITE);
+    assert!(stock.label_background.a > 0.65 && stock.label_background.b < 0.15);
+    let css = STYLE.replace("#ffffffff", "#112233ff");
+    assert_eq!(
+        ShellDesign::parse(LAYOUT, &css).unwrap().label_ink,
+        Color::hex(0x112233ff)
+    );
+    for invalid in ["#ffffff", "112233ff", "#1234567g", "#+1122334"] {
+        assert!(ShellDesign::parse(LAYOUT, &STYLE.replace("#ffffffff", invalid)).is_none());
+    }
+}
+
+#[test]
+fn unknown_actions_markup_and_invalid_rules_reject_the_candidate() {
+    for bad in [
+        LAYOUT.replace("version=\"1\"", "version=\"2\""),
+        LAYOUT.replace("action=\"files\"", "action=\"run bad\""),
+        LAYOUT.replace("action=\"photos\"", "action=\"editor\""),
+        LAYOUT.replace("action=\"photos\"", "action=\"native\""),
+        LAYOUT.replace("Orbita</button>", "<script></button>"),
+        LAYOUT.replace("</nav>", ""),
+        "x".repeat(8193),
+    ] {
+        assert!(ShellDesign::parse(&bad, STYLE).is_none());
+    }
+    for bad in [
+        STYLE.replace("40px", "-40px"),
+        STYLE.replace("44px", "1024px"),
+        STYLE.replace("46px", "auto"),
+        STYLE.replace("flex", "unknown"),
+        STYLE.replace("gap:", "oops:"),
+        format!("{STYLE}\n#panel {{ height: 40px; }}"),
+        format!("{STYLE}\n#foo {{ display: flex; }}"),
+        "x".repeat(8193),
+    ] {
+        assert!(ShellDesign::parse(LAYOUT, &bad).is_none());
+    }
+}
+
+#[cfg(feature = "system")]
+mod desktop {
+    use super::*;
+    use crate::{
+        FrameInput, Key, KeyEvent, Modifiers, Vec2, input::MouseButtons, system::DemoSystem,
+    };
+
+    fn frame(d: &mut Desktop, time: f64, mouse: (f32, f32), buttons: u8, key: Option<Key>) {
+        d.frame(&FrameInput {
+            width: 800,
+            height: 600,
+            scale: 1.,
+            time,
+            mouse: Some(Vec2::new(mouse.0, mouse.1)),
+            buttons: MouseButtons(buttons),
+            keys: key
+                .into_iter()
+                .map(|key| KeyEvent {
+                    key,
+                    down: true,
+                    mods: Modifiers::default(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn live_swap_preserves_window_and_search_and_rolls_back_both_files_on_error() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let editor = d.open(AppKind::Editor, None);
+        d.toggle_launcher();
+        d.launcher.search.text = "ред".into();
+        let html = LAYOUT.replace(">Редактор</button>", ">Текст</button>");
+        let css = STYLE.replace("40px", "50px");
+        assert!(d.replace_shell_design(&html, &css));
+        assert!(!d.replace_shell_design(LAYOUT, "invalid"));
+        assert!(!d.replace_shell_design("invalid", STYLE));
+        assert_eq!(d.design.panel_height, 50.);
+        assert_eq!(d.design.shortcuts[5].localized(Language::Russian), "Текст");
+        assert_eq!(d.focused, Some(editor));
+        assert_eq!(d.launcher.search.text, "ред");
+        assert!(d.replace_shell_design(LAYOUT, STYLE));
+        assert_eq!(d.design.panel_height, 40.);
+    }
+
+    #[test]
+    fn dock_design_updates_defaults_but_not_saved_pins() {
+        let html = LAYOUT.replace("<button data-action=\"files\"></button>", "");
+        let mut d = Desktop::new(DemoSystem::boxed());
+        assert!(d.replace_shell_design(&html, STYLE));
+        assert!(!d.dock.pins().contains(&AppKind::Files));
+        let mut port = DemoSystem::boxed();
+        port.write_file(
+            "/home/user/.orbita-dock",
+            b"orbita-dock-v1\nfiles\ncalculator\n",
+        )
+        .unwrap();
+        let mut d = Desktop::new(port);
+        assert!(d.replace_shell_design(&html, STYLE));
+        assert_eq!(
+            d.dock.pins(),
+            &[AppKind::About, AppKind::Files, AppKind::Calculator]
+        );
+    }
+
+    #[test]
+    fn hidden_panel_keeps_maximized_window_controls_reachable() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.settings.look.animations = false;
+        let editor = d.open(AppKind::Editor, None);
+        d.toggle_maximize(editor);
+        assert!(d.replace_shell_design(LAYOUT, &STYLE.replace("display: flex", "display: none")));
+        assert!(!d.design.icons && !d.design.dock && !d.design.panel);
+        let restore = (736., 22.);
+        frame(&mut d, 1., restore, 0, None);
+        assert_eq!(d.work_area(), d.ui.screen());
+        frame(&mut d, 2., restore, MouseButtons::LEFT, None);
+        frame(&mut d, 3., restore, 0, None);
+        assert!(!d.windows[0].maximized);
+        frame(&mut d, 4., restore, 0, Some(Key::Super));
+        assert!(d.launcher.open);
+    }
+
+    #[test]
+    fn keyboard_launch_uses_resource_order_and_paging_on_narrow_panels() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.settings.look.animations = false;
+        let terminal = LAYOUT
+            .lines()
+            .find(|l| l.contains("terminal\" data-en"))
+            .unwrap();
+        let html = LAYOUT.replace(terminal, "").replace(
+            "<nav id=\"launcher\">",
+            &format!("<nav id=\"launcher\">\n{terminal}"),
+        );
+        let css = STYLE.replace("814px", "360px");
+        assert!(d.replace_shell_design(&html, &css));
+        d.toggle_launcher();
+        frame(&mut d, 1., (0., 0.), 0, None);
+        frame(&mut d, 2., (0., 0.), 0, Some(Key::PageDown));
+        assert!(d.launcher_scroll > 0.);
+        frame(&mut d, 3., (0., 0.), 0, Some(Key::PageUp));
+        assert_eq!(d.launcher_scroll, 0.);
+        frame(&mut d, 4., (0., 0.), 0, Some(Key::Enter));
+        assert!(!d.launcher.open);
+        assert_eq!(d.windows.last().unwrap().kind(), AppKind::Terminal);
+    }
+}

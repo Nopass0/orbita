@@ -1,0 +1,4 @@
+:root { padding: 8px; gap: 8px; background: var(--term-bg); }
+#workspace { padding: 12px; color: var(--term-fg); font-size: 14px; }
+button { color: var(--term-fg); background: var(--stroke-subtle); height: 26px; font-size: 12px; border-radius: 8px; transition-duration: 90ms; }
+#search { color: var(--term-blue); background: var(--accent-soft); }

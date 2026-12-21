@@ -34,10 +34,13 @@ use crate::icons::Icon;
 use crate::input::{FrameInput, Key};
 use crate::math;
 use crate::system::SystemPort;
-use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
+use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+#[cfg(feature = "system")]
+pub mod resources;
+mod design;
 mod dock;
 mod window_controls;
 pub mod logo;
@@ -53,9 +56,9 @@ const MAX_NOTICE_HISTORY: usize = 30;
 /// Maximum popup cards, matching the desktop's four visible slots.
 const MAX_ACTIVE_TOASTS: usize = 4;
 
-/// Высота верхней панели.
+/// Высота панели по умолчанию. Текущий дизайн учитывает [`Desktop::work_area`].
 pub const TOPBAR_H: f32 = 40.0;
-/// Высота строки заголовка окна (v2: 46px).
+/// Высота заголовка окна по умолчанию.
 pub const WINDOW_BAR_H: f32 = 46.0;
 
 /// Настройки внешнего вида и поведения (сохраняются в сессии).
@@ -221,6 +224,10 @@ pub struct Window {
     pub id: u64,
     /// Приложение.
     pub app: App,
+    /// Name of the package owning this SDK window, independent of its caption.
+    pub package: Option<String>,
+    #[cfg(feature = "system")]
+    design_watch: Option<orbita_shell::design::Design>,
     /// Прямоугольник в обычном состоянии.
     pub rect: Rect,
     /// Развёрнуто на весь экран.
@@ -232,6 +239,20 @@ pub struct Window {
     dock_source: Option<dock::Source>,
     drag_prev: Vec2,
     resize_prev: Vec2,
+}
+
+impl Window {
+    /// Group installed apps with their launcher icon even after a caption change.
+    pub fn kind(&self) -> AppKind {
+        match self.package.as_deref() {
+            Some("about") => AppKind::About,
+            Some("files") => AppKind::Files,
+            Some("settings") => AppKind::Settings,
+            Some("monitor") => AppKind::Monitor,
+            Some("calculator") => AppKind::Calculator,
+            _ => self.app.kind(),
+        }
+    }
 }
 
 /// Состояние лаунчера.
@@ -274,6 +295,8 @@ pub struct Desktop {
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
+    design: design::ShellDesign,
+    launcher_scroll: f32,
     dock: dock::Dock,
     /// Окно в фокусе.
     pub focused: Option<u64>,
@@ -357,6 +380,8 @@ impl Desktop {
             }
             icons.push(DesktopIcon {name:e.name,path,icon:Icon::FiImg,is_dir:false,selected:false});
         }
+        let design = design::ShellDesign::bundled();
+        let dock = dock::Dock::new(&design.pins, sys.as_mut());
         Desktop {
             ui: Ui::new(),
             sys,
@@ -368,7 +393,9 @@ impl Desktop {
             wanted_installed_preference: None,
             windows: Vec::new(),
             next_id: 1,
-            dock: dock::Dock::default(),
+            dock,
+            launcher_scroll: 0.,
+            design,
             focused: None,
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default() },
             center_open: false,
@@ -393,6 +420,29 @@ impl Desktop {
         }
     }
 
+    /// Create the shell window once its background process has published a view.
+    pub fn open_native(&mut self, package: &str) -> u64 {
+        let id = self.open(AppKind::Native, None);
+        self.windows.last_mut().unwrap().package = Some(package.into());
+        id
+    }
+
+    // Only fixed application identifiers reach the shell. Specialized built-in
+    // paths (such as the file manager at a specific directory) retain their args.
+    fn launch(&mut self, kind: AppKind, arg: Option<&str>) {
+        let package = match (kind, arg) {
+            (AppKind::About | AppKind::Monitor | AppKind::Calculator |
+                AppKind::Settings | AppKind::Files, None) => Some(kind.key()),
+            (AppKind::Files, Some("/home/user/Изображения")) => Some("images"),
+            (AppKind::Native, _) => return,
+            _ => None,
+        };
+        if let Some(name) = package {
+            if self.sys.exec(&format!("bg {name}")).status == 0 { return; }
+        }
+        self.open(kind, arg);
+    }
+
     /// Открывает приложение в новом окне (с анимацией `ob-win`).
     ///
     /// Принимает: вид приложения и аргумент (путь/раздел).
@@ -403,14 +453,22 @@ impl Desktop {
         let app = App::new(kind, arg, self.sys.as_mut());
         let (w, h) = kind.default_size();
         let screen = if self.ui.screen().w > 0.0 { self.ui.screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
-        let n = self.windows.len() as f32;
         let w = math::min(w, screen.w - 40.0);
-        let h = math::min(h, screen.h - TOPBAR_H - 110.0);
-        let x = math::max(20.0, (screen.w - w) * 0.5 - 60.0 + n * 32.0);
-        let y = math::max(TOPBAR_H + 16.0, (screen.h - h) * 0.5 - 40.0 + n * 28.0);
+        let h = math::min(h, screen.h - self.panel_height() - 110.0);
+        let top = if self.settings.bottom { 0. } else { self.panel_height() };
+        let initial_x = math::max(20.0, (screen.w - w) * 0.5 - 60.0);
+        let initial_y = math::max(top + 16.0, (screen.h - h) * 0.5 - 40.0);
+        let available = ((screen.w - initial_x - w - 16.) / 32.)
+            .min((screen.h - initial_y - h - 16.) / 28.).max(0.) as usize;
+        let n = (self.windows.len() % (available + 1)) as f32;
+        let x = initial_x + n * 32.;
+        let y = initial_y + n * 28.;
         self.windows.push(Window {
             id,
             app,
+            package: None,
+            #[cfg(feature = "system")]
+            design_watch: resources::panel(kind),
             rect: Rect::new(x, y, w, h),
             maximized: false,
             minimized: false,
@@ -677,9 +735,13 @@ impl Desktop {
         self.draw_windows();
 
         // 4. Верхняя панель и док.
-        chrome::topbar(self);
-        if !self.settings.bottom { chrome::dock(self); }
-        chrome::calendar(self);
+        if self.design.panel {
+            chrome::topbar(self);
+            chrome::calendar(self);
+        }
+        if self.design.dock && (!self.settings.bottom || !self.design.panel) {
+            chrome::dock(self);
+        }
 
         // 5. Оверлеи.
         chrome::launcher(self);
@@ -777,7 +839,7 @@ impl Desktop {
                     }
                 }
                 Key::Char('n') if k.mods.ctrl && k.mods.shift => {
-                    self.open(AppKind::Files, None);
+                    self.launch(AppKind::Files, None);
                 }
                 Key::F(11) => {
                     if let Some(f) = self.focused {
@@ -800,15 +862,21 @@ impl Desktop {
         self.launcher.open = !self.launcher.open;
         self.center_open = false;
         if self.launcher.open {
+            self.launcher_scroll = 0.;
             self.launcher.search = crate::ui::TextEdit::default();
             self.ui.focus = Some(id("launcher-search"));
         }
     }
 
-    /// Прямоугольник рабочей области (под верхней панелью).
+    fn panel_height(&self) -> f32 {
+        if self.design.panel { self.design.panel_height } else { 0. }
+    }
+
+    /// Рабочая область без видимой верхней или нижней панели.
     pub fn work_area(&self) -> Rect {
         let s = self.ui.screen();
-        Rect::new(0.0, if self.settings.bottom { 0. } else { TOPBAR_H }, s.w, s.h - TOPBAR_H)
+        let panel = self.panel_height().min(s.h);
+        Rect::new(0.0, if self.settings.bottom { 0. } else { panel }, s.w, s.h - panel)
     }
 
     fn draw_windows(&mut self) {
@@ -841,7 +909,7 @@ impl Desktop {
         let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
         let normal = self.windows[idx].rect;
         let r = normal.lerp(&work, max_t);
-        let rad = radius::XL * (1.0 - max_t);
+        let rad = self.design.window_radius * (1.0 - max_t);
         let t = self.ui.theme;
 
         // Слой ввода: окно целиком + полоса для изменения размера.
@@ -869,6 +937,11 @@ impl Desktop {
         style.saturate = 1.0 + 0.8 * fa;
         if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
             style.fill = bg;
+            // A settled opaque window covers the entire backdrop. During
+            // transitions the glass behind it is still visible.
+            if bg.a == 1. && alpha == 1. {
+                style.blur = 0.;
+            }
         }
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
         if max_t < 0.999 {
@@ -882,9 +955,9 @@ impl Desktop {
         }
 
         // Строка заголовка.
-        let (bar, body) = r.split_top(WINDOW_BAR_H);
+        let (bar, body) = r.split_top(self.design.title_height);
         let title = self.windows[idx].app.title_in(self.settings.language);
-        let kind = self.windows[idx].app.kind();
+        let kind = self.windows[idx].kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
         tx += 26.0;
@@ -899,7 +972,7 @@ impl Desktop {
         let base = win_key(wid, 10);
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
-        if max_t < 0.5 {
+        if max_t < 0.5 || !self.design.panel {
             if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
                 self.set_minimized(wid, true);
             }
@@ -946,7 +1019,7 @@ impl Desktop {
                 self.ui.anims.start(win_key(wid, 2), 0.0, 0.0, 0.0, Ease::Out, now);
             } else {
                 w.rect.x += resp.drag.x;
-                w.rect.y = math::max(TOPBAR_H, w.rect.y + resp.drag.y);
+                w.rect.y = math::max(work.y, w.rect.y + resp.drag.y);
             }
             self.ui.cursor = CursorKind::Move;
         }

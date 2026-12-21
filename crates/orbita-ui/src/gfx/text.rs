@@ -436,7 +436,10 @@ impl Fonts {
                 let entry = match self.cache.get(&key) {
                     Some(e) => *e,
                     None => {
-                        let e = self.rasterize(style.face, id, size, sub);
+                        // Rasterize the size encoded by the key. Otherwise a
+                        // transient scale during window opening determines
+                        // the cached coverage for all later frames.
+                        let e = self.rasterize(style.face, id, f32::from(size_q) * 0.25, sub);
                         self.cache.insert(key, e);
                         e
                     }
@@ -536,6 +539,23 @@ mod tests {
         atlas.sync_raster(&mut copy);
         assert_eq!(copy.unwrap().sample(1,1), !old);
         assert!(atlas.take_dirty().is_none());
+    }
+
+    #[test]
+    fn animation_cannot_change_the_cached_glyph_at_rest() {
+        let mut cold = Fonts::new();
+        let mut warm = Fonts::new();
+        let mut style = text::BODY_MD;
+        style.size = 16.;
+        // 15.9 and 16 occupy the same quarter-pixel cache slot.
+        warm.layout(&style, "Я", 2.25, 20., 15.9 / 16., |_| {});
+        let mut before = None;
+        let mut after = None;
+        cold.layout(&style, "Я", 2.25, 20., 1., |g| before = Some(g.rect));
+        warm.layout(&style, "Я", 2.25, 20., 1., |g| after = Some(g.rect));
+        assert!(before.is_some());
+        assert_eq!(before, after);
+        assert!(cold.atlas.pixels == warm.atlas.pixels);
     }
 
     #[test]

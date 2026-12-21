@@ -318,10 +318,21 @@ impl App {
         }
     }
 
-    /// Фон окна: терминал — `term-bg` 72%, остальные — плотное стекло.
+    /// Design of a built-in application's controls around its text workspace.
+    pub fn panel_mut(&mut self) -> Option<&mut native::NativeView> {
+        match self {
+            App::Terminal(app) => Some(&mut app.panel),
+            App::Editor(app) => Some(&mut app.panel),
+            _ => None,
+        }
+    }
+
+    /// Фон окна для приложений с фоном в CSS.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
-            App::Terminal(_) => Some(ui.theme.term_bg.percent(0.72)),
+            App::Terminal(app) => app.panel.background(&ui.theme),
+            App::Editor(app) => app.panel.background(&ui.theme),
+            App::Native(view) => view.background(&ui.theme),
             _ => None,
         }
     }

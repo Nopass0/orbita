@@ -1,0 +1,515 @@
+use super::*;
+
+fn put(packet: &mut Vec<u8>, s: &str) {
+    packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    packet.extend_from_slice(s.as_bytes());
+}
+
+fn packet(layout: &str, css: &str, actions: &[&str]) -> Vec<u8> {
+    let mut p = Vec::from(*b"OV01");
+    put(&mut p, "Test");
+    put(&mut p, layout);
+    put(&mut p, css);
+    p.push(actions.len() as u8);
+    for a in actions { put(&mut p, a); }
+    p
+}
+
+fn frame(view: &mut NativeView, ui: &mut crate::ui::Ui, input: crate::FrameInput) {
+    ui.begin(&crate::FrameInput {
+        width: 320, height: 140, scale: 1., ..input
+    });
+    let body = ui.screen();
+    let mut sys = crate::system::NullSystem;
+    view.draw(&mut AppCx {
+        ui, sys: &mut sys, focused: true, wid: 42,
+        requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+    }, body);
+    ui.end();
+}
+
+#[test]
+fn shrinking_window_keeps_bottom_button_reachable() {
+    let layout = "<p id=\"desc\">Long row</p>\n<button id=\"ok\">Ok</button>";
+    let mut view = NativeView::parse(&packet(layout, "#desc { height: 100px; }", &["ok"])).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    ui.look.animations = false;
+    let mut input = crate::FrameInput { mouse: Some(crate::Vec2::new(80., 100.)), ..Default::default() };
+    frame(&mut view, &mut ui, input.clone());
+    input.wheel.y = 100.;
+    frame(&mut view, &mut ui, input.clone());
+    input.wheel.y = 0.;
+    input.buttons = crate::MouseButtons(crate::MouseButtons::LEFT);
+    frame(&mut view, &mut ui, input.clone());
+    input.buttons = crate::MouseButtons::default();
+    frame(&mut view, &mut ui, input);
+    assert_eq!(view.take_action(), Some(1));
+}
+
+#[test]
+fn label_transition_keeps_requesting_frames_until_finished() {
+    let mut view = NativeView::parse(&packet(
+        "<p id=\"total\">0</p>", "#total { transition-duration: 160ms; }", &[],
+    )).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    view.text("total", "1".into());
+    for (time, expected) in [(1., true), (1.05, true), (1.2, false)] {
+        frame(&mut view, &mut ui, crate::FrameInput { time, ..Default::default() });
+        assert_eq!(ui.anims.take_active(), expected, "t={time}");
+    }
+}
+
+const TINY_PNG: [u8; 69] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+    8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 248, 207,
+    192, 0, 0, 3, 1, 1, 0, 247, 3, 65, 67, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn handlers_must_be_registered_by_name_or_button_id() {
+    for attrs in ["", " onclick=\"go()\"", " data-action=\"go\""] {
+        let html = alloc::format!("<button id=\"go\"{attrs}>Go</button>");
+        assert!(NativeView::parse(&packet(&html, "", &["go"])).is_some());
+        assert!(NativeView::parse(&packet(&html, "", &["other"])).is_none());
+    }
+    assert!(NativeView::parse(&packet(r#"<button id="go" onclick="go(1)">Go</button>"#, "", &["go"])).is_none());
+}
+
+#[test]
+fn only_registered_actions_and_bounded_styles_are_accepted() {
+    let mut packet = Vec::from(*b"OV01");
+    let mut put = |s: &str| {
+        packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        packet.extend_from_slice(s.as_bytes());
+    };
+    put("Test");
+    put(r#"<button id="go" data-action="run">Go</button>"#);
+    put("#go { height: 40px; }");
+    packet.push(0);
+    assert!(NativeView::parse(&packet).is_none());
+    packet.pop();
+    packet.extend_from_slice(&[1, 3, 0, 0, 0, b'r', b'u', b'n']);
+    let mut view = NativeView::parse(&packet).unwrap();
+    view.text("go", "Next".into());
+    assert_eq!(view.nodes[0].label, "Next");
+    for i in 0..packet.len() { assert!(NativeView::parse(&packet[..i]).is_none()); }
+    assert_eq!(unit("999px", "px", 240), None);
+}
+
+#[test]
+fn dotted_action_names_are_accepted_for_registered_controls() {
+    let view = NativeView::parse(&packet(
+        "<button id=\"go\" data-action=\"calculator.submit\">=</button>",
+        "",
+        &["calculator.submit"],
+    ))
+    .unwrap();
+    assert_eq!(view.nodes[0].action, Some(1));
+    let rejected = NativeView::parse(&packet(
+        "<button id=\"go\" data-action=\"calculator.submit\">=</button>",
+        "",
+        &["calculator submit"],
+    ));
+    assert!(rejected.is_none());
+}
+
+#[test]
+fn row_container_groups_buttons() {
+    let layout = "<row id=\"keys\">\n\
+        <button id=\"one\" data-action=\"one\">1</button>\n\
+        <button id=\"two\" data-action=\"two\">2</button>\n\
+        </row>";
+    let view = NativeView::parse(&packet(layout, "", &["one", "two"])).unwrap();
+    assert_eq!(view.nodes.len(), 2);
+    assert_eq!(view.nodes[0].id, "one");
+    assert_eq!(view.nodes[0].action, Some(1));
+    assert_eq!(view.nodes[0].row, Some(0));
+    assert_eq!(view.nodes[1].id, "two");
+    assert_eq!(view.nodes[1].action, Some(2));
+    assert_eq!(view.nodes[1].row, Some(0));
+}
+
+#[test]
+fn malformed_or_nested_rows_are_rejected() {
+    let cases = [
+        "<row id=\"r\">\n<button id=\"a\" data-action=\"x\">1</button>",
+        "</row>\n<p id=\"a\">A</p>",
+        "<row id=\"r\">\n<button id=\"a\" data-action=\"x\">1</button>\n</row>\n</row>",
+        "<row id=\"r\">\n<row id=\"s\">\n<p id=\"a\">A</p>\n</row>\n</row>",
+        "<row id=\"r\">\n<p id=\"a\">A</p>\n</row>\n<row id=\"r\">\n<p id=\"b\">B</p>\n</row>",
+        "<row id=\"a\">\n<p id=\"a\">A</p>\n</row>",
+    ];
+    for layout in cases {
+        assert!(NativeView::parse(&packet(layout, "", &["x"])).is_none(), "{layout}");
+    }
+}
+
+#[test]
+fn text_style_properties_are_parsed_and_bounded() {
+    let view = NativeView::parse(&packet(
+        "<p id=\"a\">A</p>",
+        "#a { text-align: right; padding: 12px; font-family: mono; }",
+        &[],
+    )).unwrap();
+    assert_eq!(view.nodes[0].align, 1.0);
+    assert_eq!(view.nodes[0].padding, 12.0);
+    assert!(view.nodes[0].mono);
+    for (value, align) in [("left", 0.0), ("center", 0.5), ("right", 1.0)] {
+        let css = alloc::format!("#a {{ text-align: {value}; }}");
+        let v = NativeView::parse(&packet("<p id=\"a\">A</p>", &css, &[])).unwrap();
+        assert_eq!(v.nodes[0].align, align);
+    }
+    let sans = NativeView::parse(&packet(
+        "<p id=\"a\">A</p>", "#a { font-family: sans; padding: 64px; }", &[],
+    )).unwrap();
+    assert!(!sans.nodes[0].mono);
+    assert_eq!(sans.nodes[0].padding, 64.0);
+    let rejected = [
+        "#a { text-align: justify; }",
+        "#a { padding: 65px; }",
+        "#a { padding: -1px; }",
+        "#a { font-family: serif; }",
+        "#a { unknown: 1px; }",
+        "#missing { text-align: left; }",
+    ];
+    for css in rejected {
+        assert!(NativeView::parse(&packet("<p id=\"a\">A</p>", css, &[])).is_none(), "{css}");
+    }
+}
+
+#[test]
+fn text_updates_label_changed_flag_and_skips_images() {
+    let mut p = packet("<h1 id=\"title\">Calc</h1>\n<img id=\"pic\" src=\"p\">", "", &[]);
+    put(&mut p, "p");
+    p.extend_from_slice(&(TINY_PNG.len() as u32).to_le_bytes());
+    p.extend_from_slice(&TINY_PNG);
+    let mut view = NativeView::parse(&p).unwrap();
+    assert!(!view.nodes[0].changed);
+    view.text("title", "Calc".into());
+    assert_eq!(view.nodes[0].label, "Calc");
+    assert!(!view.nodes[0].changed);
+    view.text("title", "Next".into());
+    assert_eq!(view.nodes[0].label, "Next");
+    assert!(view.nodes[0].changed);
+    view.text("pic", "Changed".into());
+    assert_eq!(view.nodes[1].label, "");
+    assert!(!view.nodes[1].changed);
+}
+
+fn with_image(layout: &str, css: &str, actions: &[&str], name: &str, png: &[u8]) -> NativeView {
+    let mut data = packet(layout, css, actions);
+    put(&mut data, name);
+    data.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    data.extend_from_slice(png);
+    NativeView::parse(&data).unwrap()
+}
+
+#[test]
+fn large_window_or_hidpi_keeps_image_visible() {
+    let mut view = with_image(r#"<img id="pic" src="logo">"#, "#pic { height:208px; }", &[], "logo", &TINY_PNG);
+    let mut ui = crate::ui::Ui::new();
+    for (width, scale) in [(360, 1.), (700, 1.), (720, 2.)] {
+        ui.begin(&crate::FrameInput { width, height: 800, scale, ..Default::default() });
+        let body = ui.screen();
+        view.draw(&mut AppCx {
+            ui: &mut ui, sys: &mut crate::system::NullSystem, focused: true, wid: 42,
+            requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+        }, body);
+        assert_eq!(ui.p.frame().previews.len(), 1, "width={width}, scale={scale}");
+        ui.end();
+    }
+}
+
+#[test]
+fn opaque_native_window_no_longer_captures_the_background_when_settled() {
+    use crate::{apps::{App, AppKind}, Desktop, FrameInput, gfx::Kind};
+    let mut desktop = Desktop::new(alloc::boxed::Box::new(crate::system::NullSystem));
+    let rect = Rect::new(120., 200., 360., 420.);
+    let id = desktop.open_at(AppKind::Native, None, rect, false);
+    let window = desktop.windows.iter_mut().find(|w| w.id == id).unwrap();
+    let App::Native(view) = &mut window.app else { unreachable!() };
+    *view = NativeView::parse(&packet("<p id=\"name\">Orbita</p>", ":root { background:var(--surface-base); }", &[])).unwrap();
+    let mut input = FrameInput { width: 1280, height: 800, scale: 1., time: 1., ..Default::default() };
+    let count = |desktop: &mut Desktop, input: &FrameInput| {
+        desktop.frame(input).instances.iter()
+            .filter(|i| i.params[0] == Kind::Backdrop as u32 as f32 && i.rect == [rect.x, rect.y, rect.w, rect.h])
+            .count()
+    };
+    assert_eq!(count(&mut desktop, &input), 0);
+    let App::Native(view) = &mut desktop.windows.iter_mut().find(|w| w.id == id).unwrap().app else { unreachable!() };
+    assert!(view.replace_design("<p id=\"name\">Orbita</p>", ""));
+    input.time = 2.;
+    assert_eq!(count(&mut desktop, &input), 1);
+}
+
+#[test]
+fn packaged_scenes_fit_default_window_and_register_each_action() {
+    macro_rules! check {
+        ($name:literal, $actions:expr, $labels:expr $(, $image:literal, $png:expr)? ) => {{
+            let layout = include_str!(concat!("../../../../../", $name, "/ui/layout.html"));
+            let css = include_str!(concat!("../../../../../", $name, "/ui/style.css"));
+            let actions = $actions;
+            #[allow(unused_mut)]
+            let mut data = packet(layout, css, actions);
+            $(
+                put(&mut data, $image);
+                data.extend_from_slice(&($png.len() as u32).to_le_bytes());
+                data.extend_from_slice($png);
+            )?
+            let mut view = NativeView::parse(&data).expect($name);
+            assert_eq!(view.title, "Test");
+            assert_eq!(view.original_design(), (layout, css));
+            view.layout(360.);
+            assert!(view.content_h <= 420. - crate::shell::WINDOW_BAR_H, "{} {}", $name, view.content_h);
+            for id in $labels {
+                assert!(view.has_label(id), "{} {id}", $name);
+            }
+            for (idx, name) in actions.iter().enumerate() {
+                let action = idx as u64 + 1;
+                let button = view.nodes.iter().find(|n| n.action == Some(action)).expect(name);
+                assert!(!button.rect.is_empty(), "{} {name}", $name);
+            }
+            view
+        }};
+    }
+    check!("apps/about", &["about.refresh", "about.save"],
+        ["system", "renderer", "cpu", "memory", "network", "status"], "logo",
+        include_bytes!("../../../../../apps/about/assets/logo.png"));
+    let mut calculator = check!("apps/calculator", &[
+        "calculator.clear", "calculator.backspace", "calculator.group.open", "calculator.group.close",
+        "calculator.digit.7", "calculator.digit.8", "calculator.digit.9", "calculator.divide",
+        "calculator.digit.4", "calculator.digit.5", "calculator.digit.6", "calculator.multiply",
+        "calculator.digit.1", "calculator.digit.2", "calculator.digit.3", "calculator.subtract",
+        "calculator.digit.0", "calculator.decimal.comma", "calculator.decimal.point", "calculator.add",
+        "calculator.history.older", "calculator.history.newer", "calculator.copy", "calculator.submit",
+    ], ["expression", "result", "status"]);
+    calculator.keyboard(&crate::FrameInput {
+        text: "(3+4)*2".into(), keys: alloc::vec![down(Key::Enter)], ..Default::default()
+    }, 374.);
+    for code in [3, 15, 20, 9, 4, 12, 14, 24] { assert_eq!(calculator.take_action(), Some(code)); }
+    assert_eq!(calculator.take_action(), None);
+    check!("apps/monitor", &["monitor.refresh", "monitor.toggle", "monitor.save"],
+        ["uptime", "cpu", "renderer", "memory", "network", "updates", "status", "key-toggle"]);
+    let mut files = check!("apps/files", &["files.home", "files.up", "files.root", "files.refresh",
+        "files.entry.0", "files.entry.1", "files.entry.2", "files.entry.3",
+        "files.entry.4", "files.entry.5", "files.entry.6", "files.entry.7", "files.previous", "files.next"],
+        ["path", "status", "preview", "page", "entry0", "entry1", "entry2", "entry3", "entry4", "entry5", "entry6", "entry7"]);
+    files.keyboard(&crate::FrameInput { text: "]1[".into(), ..Default::default() }, 374.);
+    for code in [14, 5, 13] { assert_eq!(files.take_action(), Some(code)); }
+    assert_eq!(files.take_action(), None);
+    check!("apps/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
+        "on", "off", "audio", "mute", "wall"], ["title"]);
+    let photo = check!("apps/images", &["close"], ["name", "size"], "photo", &TINY_PNG);
+    assert!(!photo.has_label("photo"));
+    let error = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/error.html"),
+        photo.original_design().1, &["close"])).unwrap();
+    assert!(error.has_label("photo"));
+    check!("sdk/ui-template", &["climb", "reset"], ["altitude"],
+        "alpine", include_bytes!("../../../../../sdk/ui-template/assets/alpine.png"));
+}
+
+fn down(key: Key) -> crate::KeyEvent {
+    crate::KeyEvent { key, down: true, mods: Default::default() }
+}
+
+#[test]
+fn hot_reload_is_atomic_keeps_dynamic_labels_and_reuses_bitmaps() {
+    let html = "<p id=\"n\" data-en=\"Name\">Имя</p>\n<img id=\"photo\" src=\"logo\">\n<button id=\"go\">Go</button>";
+    let mut view = with_image(html, "", &["go"], "logo", &TINY_PNG);
+    view.layout(360.);
+    view.text("n", "Имя".into());
+    view.keyboard(&crate::FrameInput { keys: alloc::vec![down(Key::Tab)], ..Default::default() }, 48.);
+    let scroll = view.scroll;
+    assert!(scroll > 0.);
+    let original_image = view.nodes[1].image.as_ref().unwrap().1.clone();
+    for (bad, css) in [
+        (html, "#go { color:var(--unknown); }"),
+        ("<p id=\"n\">Removed button</p>", ""),
+        ("<p id=\"n\">A</p>\n<button id=\"go\" data-action=\"extra\">X</button>", ""),
+        ("<img id=\"n\" src=\"logo\">\n<button id=\"go\">Go</button>", ""),
+        (html, "#go { flex-grow:0; }"),
+    ] {
+        assert!(!view.replace_design(bad, css));
+        assert_eq!(view.focused, Some(2));
+        assert_eq!(view.width, Some(360.));
+        assert_eq!(view.scroll, scroll);
+    }
+    let new = "<button id=\"go\">Start</button>\n<p id=\"n\" data-en=\"Text\">Текст</p>\n<img id=\"logo\" src=\"logo\">";
+    assert!(view.replace_design(new, "button { color: var(--ink); }"));
+    assert_eq!(view.focused, Some(0));
+    assert_eq!(view.nodes[0].label, "Start");
+    assert_eq!(view.nodes[1].label, "Имя");
+    assert!(view.nodes[1].english.is_none());
+    assert_eq!(view.scroll, scroll);
+    assert!(Arc::ptr_eq(&original_image, &view.nodes[2].image.as_ref().unwrap().1));
+    assert_eq!(view.original_design(), (html, ""));
+    assert!(view.replace_design(html, ""));
+}
+
+#[test]
+fn variable_width_rows_and_theme_follow_current_window() {
+    use crate::tokens::{DARK, LIGHT};
+    let layout = "<row id=\"line\">\n<p id=\"a\">A</p>\n<p id=\"b\">B</p>\n<p id=\"c\">C</p>\n</row>";
+    let css = ":root { padding:10px; gap: 2px; background:var(--surface-base); }
+        #line { gap:10px; } p { height:20px; color:var(--ink-muted); }
+        #b { display:none; } #c { flex-grow:2; height:32px; }";
+    let mut view = NativeView::parse(&packet(layout, css, &[])).unwrap();
+    view.layout(330.);
+    assert_eq!(view.nodes[0].rect, Rect::new(10., 10., 100., 20.));
+    assert_eq!(view.nodes[2].rect, Rect::new(120., 10., 200., 32.));
+    assert_eq!(view.content_h, 52.);
+    view.layout(630.);
+    assert_eq!(view.nodes[0].rect.w, 200.);
+    assert_eq!(view.nodes[2].rect.w, 400.);
+    for t in [DARK, LIGHT] {
+        assert_eq!(view.background(&t), Some(t.surface_base));
+        assert_eq!(view.nodes[2].color.unwrap().resolve(&t), t.ink_muted);
+    }
+}
+
+#[test]
+fn key_navigation_skips_hidden_controls_and_filters_desktop_chords() {
+    let layout = "<button id=\"a\" accesskey=\"a\">A</button>\n<button id=\"b\" accesskey=\"b\">B</button>\n<button id=\"c\">C</button>";
+    let mut view = NativeView::parse(&packet(layout, "#b { display:none; }", &["a", "b", "c"])).unwrap();
+    view.layout(360.);
+    let mut reverse = down(Key::Tab);
+    reverse.mods.shift = true;
+    let mut ctrl_tab = down(Key::Tab);
+    ctrl_tab.mods.ctrl = true;
+    view.keyboard(&crate::FrameInput {
+        text: "ba".into(), keys: alloc::vec![reverse, ctrl_tab, down(Key::Space), down(Key::Tab), down(Key::Enter)],
+        ..Default::default()
+    }, 80.);
+    assert_eq!(view.events, [1, 3, 1]);
+    assert_eq!(view.focused, Some(0));
+    for bad in ["abc", "Tab", " ", ""] {
+        assert!(!view.replace_design(&layout.replace("accesskey=\"a\"", &alloc::format!("accesskey=\"{bad}\"")), ""));
+    }
+    assert!(!view.replace_design(&layout.replace("accesskey=\"a\"", "accesskey=\"b\""), ""));
+    view.keyboard(&crate::FrameInput { text: "a".repeat(100), ..Default::default() }, 80.);
+    assert_eq!(view.events.len(), 32);
+}
+
+#[test]
+fn panel_rejects_actions_outside_its_contract_or_loss_of_workspace() {
+    use crate::apps::{App, AppKind};
+    for kind in [AppKind::Editor, AppKind::Terminal] {
+        let mut app = App::new(kind, None, &mut crate::system::NullSystem);
+        let panel = app.panel_mut().unwrap();
+        let (html, css) = panel.original_design();
+        let (html, css) = (String::from(html), String::from(css));
+        assert!(!panel.has_label("workspace"));
+        assert!(!panel.replace_design(&html.replace("<slot id=\"workspace\">", ""), &css));
+        assert!(!panel.replace_design(&html, "#workspace { display:none; }"));
+        assert!(!panel.replace_design(&html, "button { height: 160px; }"));
+        assert!(!panel.replace_design(&html.replace("data-action=\"", "data-action=\"bad."), &css));
+        assert!(panel.replace_design(&html, &alloc::format!("{css} button {{ display:none; }}")));
+        assert!(panel.replace_design(&html, &css));
+        assert!(NativeView::parse(&packet("<slot id=\"workspace\">", "", &[])).is_none());
+    }
+}
+
+#[test]
+fn static_translation_reflows_but_yields_to_live_text() {
+    use orbita_abi::appearance::Language;
+    let mut view = NativeView::parse(&packet(
+        "<p id=\"name\" data-en=\"A longer English label\">Имя</p>", "p { color:var(--ink); }", &[]
+    )).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    let mut measure = |view: &mut NativeView, language| {
+        let mut settings = crate::shell::Settings { language, ..Default::default() };
+        ui.begin(&crate::FrameInput { width: 360, height: 420, scale: 1., ..Default::default() });
+        view.draw(&mut AppCx {
+            ui: &mut ui, sys: &mut crate::system::NullSystem, focused: true, wid: 1,
+            requests: &mut Vec::new(), settings: &mut settings, stats: &Default::default(),
+        }, Rect::new(0., 0., 360., 420.));
+        ui.end();
+        ui.p.frame().instances.len()
+    };
+    let ru = measure(&mut view, Language::Russian);
+    assert!(measure(&mut view, Language::English) > ru);
+    view.text("name", "Имя".into());
+    assert_eq!(measure(&mut view, Language::English), ru);
+}
+
+#[test]
+fn replaced_action_does_not_reuse_a_held_click() {
+    let mut view = NativeView::parse(&packet(
+        "<button id=\"go\" data-action=\"first\">A</button>", "", &["first", "next"],
+    )).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    let mut input = crate::FrameInput {
+        mouse: Some(crate::Vec2::new(40., 38.)),
+        buttons: crate::MouseButtons(crate::MouseButtons::LEFT), ..Default::default()
+    };
+    frame(&mut view, &mut ui, input.clone());
+    assert!(view.replace_design("<button id=\"go\" data-action=\"next\">B</button>", ""));
+    input.buttons = crate::MouseButtons::default();
+    frame(&mut view, &mut ui, input);
+    assert_eq!(view.take_action(), None);
+}
+
+#[test]
+fn terminal_panel_history_search_and_clear_keep_the_draft_and_never_execute_it() {
+    use crate::{apps::terminal::TerminalApp, FrameInput, MouseButtons, Vec2};
+    let mut term = TerminalApp::new(&mut crate::system::NullSystem);
+    term.run("echo command", &mut crate::system::NullSystem, &mut Default::default(), &mut Vec::new());
+    term.input.set("черновик");
+    let mut ui = crate::ui::Ui::new();
+    ui.look.animations = false;
+    let mut click = |term: &mut TerminalApp, x| {
+        for buttons in [MouseButtons::LEFT, 0] {
+            ui.begin(&FrameInput {
+                width: 720, height: 400, scale: 1., mouse: Some(Vec2::new(x, 378.)),
+                buttons: MouseButtons(buttons), ..Default::default()
+            });
+            term.ui(&mut AppCx {
+                ui: &mut ui, sys: &mut crate::system::NullSystem, focused: true, wid: 1,
+                requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+            }, Rect::new(0., 0., 720., 400.));
+            ui.end();
+            assert!(!ui.anims.take_active());
+        }
+    };
+    let before = term.lines.len();
+    click(&mut term, 92.);
+    assert_eq!(term.input.text, "echo command");
+    click(&mut term, 274.);
+    assert_eq!(term.input.text, "черновик");
+    click(&mut term, 448.);
+    click(&mut term, 448.);
+    assert_eq!(term.lines.len(), before);
+    click(&mut term, 620.);
+    assert!(term.lines.is_empty());
+    assert_eq!(term.input.text, "черновик");
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn moved_editor_save_button_writes_current_text_via_registered_action() {
+    use crate::{apps::editor::EditorApp, FrameInput, MouseButtons, Vec2};
+    let mut sys = crate::system::DemoSystem::boxed();
+    let path = "/home/user/panel-test.txt";
+    sys.write_file(path, b"").unwrap();
+    let mut editor = EditorApp::new(Some(path), sys.as_mut());
+    let layout = "<row id=\"tools\">\n<button id=\"save\" data-action=\"editor.save\">Save</button>
+                  <p id=\"path\"></p>\n</row>\n<slot id=\"workspace\">\n<p id=\"status\"></p>";
+    let css = String::from(editor.panel.original_design().1);
+    assert!(editor.panel.replace_design(layout, &css));
+    let mut ui = crate::ui::Ui::new();
+    ui.look.animations = false;
+    for buttons in [MouseButtons::LEFT, 0] {
+        ui.begin(&FrameInput {
+            width: 720, height: 400, scale: 1., mouse: Some(Vec2::new(96., 20.)),
+            text: if buttons == 0 { "готово".into() } else { String::new() },
+            buttons: MouseButtons(buttons), ..Default::default()
+        });
+        editor.ui(&mut AppCx {
+            ui: &mut ui, sys: sys.as_mut(), focused: true, wid: 1,
+            requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+        }, Rect::new(0., 0., 720., 400.));
+        ui.end();
+        assert!(!ui.anims.take_active());
+    }
+    assert_eq!(sys.read_file(path).unwrap(), "готово".as_bytes());
+}

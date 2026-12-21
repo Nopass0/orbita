@@ -1,7 +1,7 @@
 //! Decode image files in the application address space. The compositor sees
 //! only the bounded RGB canvas.
 use image::{ImageReader, ImageFormat, RgbImage};
-use orbita_sdk::view::View;
+use orbita_sdk::view::{Event, ViewError, Window};
 use std::io::Cursor;
 
 fn preview(bytes: &[u8], path: &str) -> Option<(Vec<u8>, String)> {
@@ -28,7 +28,7 @@ fn preview(bytes: &[u8], path: &str) -> Option<(Vec<u8>, String)> {
     Some((out.into_inner(), caption))
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let path = std::env::args().nth(1).unwrap_or_else(|| "/home/user/Alpine.png".into());
     let file = std::fs::metadata(&path).ok().filter(|m| m.len() <= 8 * 1024 * 1024)
         .and_then(|_| std::fs::read(&path).ok());
@@ -37,10 +37,20 @@ fn main() {
         Some((png, text)) => (include_str!("../ui/layout.html"), vec![("photo", &png[..])], text.as_str()),
         None => (include_str!("../ui/error.html"), vec![], "Не удалось открыть изображение"),
     };
-    if let Some(view) = View::show("Изображения", layout, include_str!("../ui/style.css"), &["close"], &assets) {
-        view.text("name", &path.rsplit('/').next().unwrap_or("").chars().take(48).collect::<String>());
-        view.text("size", caption);
-        view.next_action();
+    let result = Window::new("Изображения", layout, include_str!("../ui/style.css"))
+        .images(&assets)
+        .actions(&["close"])
+        .run(|event, ui| match event {
+            Event::Mount => {
+                ui.text("name", path.rsplit('/').next().unwrap_or("").chars().take(48).collect::<String>());
+                ui.text("size", caption);
+            }
+            Event::Action("close") => ui.close(),
+            _ => {}
+        });
+    match result {
+        Ok(()) | Err(ViewError::Unavailable) => std::process::ExitCode::SUCCESS,
+        Err(_) => std::process::ExitCode::FAILURE,
     }
 }
 

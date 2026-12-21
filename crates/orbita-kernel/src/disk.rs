@@ -67,7 +67,7 @@ pub(crate) const WALLPAPER_PATH: &str = "/etc/orbita-wallpaper.dat";
 
 
 /// Keep disk-owned package bytes and desktop settings out of RAM mirroring.
-fn generic_sync_path(path: &str) -> bool {
+pub(crate) fn generic_sync_path(path: &str) -> bool {
     #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
     if path == crate::keyboard_candidate::PATH {
         return false;
@@ -134,10 +134,13 @@ pub(crate) fn collect_ram_files(
     for entry in listing.entries {
         let child = format!("{}/{}", base, entry.name);
         if !generic_sync_path(&child) { continue; }
-        if let Ok(bytes) = ram.read_file_path(child.as_str()) {
-            out.push((child.clone(), bytes));
+        if entry.metadata.is_directory() {
+            collect_ram_files(ram, &child, out);
+        } else if entry.metadata.is_file() {
+            if let Ok(bytes) = ram.read_file_path(child.as_str()) {
+                out.push((child, bytes));
+            }
         }
-        collect_ram_files(ram, &child, out);
     }
 }
 

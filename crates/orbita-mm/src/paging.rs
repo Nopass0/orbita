@@ -135,6 +135,27 @@ pub fn clone_user_address_space(
     layout: UserSpaceLayout,
     source: &dyn AppMemory,
 ) -> Option<u64> {
+    map_private_user_space(memory, source_pml4, layout, |memory, virt| {
+        let frame = memory.alloc_frame()?;
+        let destination = memory.frame_mut(frame)?;
+        // SAFETY: the whole aligned page is exclusively borrowed for this copy.
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(destination.as_mut_ptr().cast::<u8>(), PAGE_SIZE)
+        };
+        source.read(virt, bytes).then_some(frame)
+    })
+}
+
+/// Clone only the supervisors' mappings, allocating independent APP leaves.
+/// `page` supplies an initialized, page-aligned, uniquely owned physical frame
+/// per virtual page. Callers can track table and data allocations separately
+/// for COW teardown. On failure both sets still belong to the caller.
+pub fn map_private_user_space(
+    memory: &mut dyn FrameMemory,
+    source_pml4: u64,
+    layout: UserSpaceLayout,
+    mut page: impl FnMut(&mut dyn FrameMemory, u64) -> Option<u64>,
+) -> Option<u64> {
     if !layout.is_valid() {
         return None;
     }
@@ -156,17 +177,8 @@ pub fn clone_user_address_space(
         let copy_end = end.min(region_end);
         let mut virt = copy_start;
         while virt < copy_end {
-            let frame = memory.alloc_frame()?;
-            let destination = memory.frame_mut(frame)?;
-            // SAFETY: one frame is exactly PAGE_SIZE bytes; the cast keeps the
-            // borrow for the duration of the copy.
-            let bytes = unsafe {
-                core::slice::from_raw_parts_mut(
-                    destination.as_mut_ptr() as *mut u8,
-                    PAGE_SIZE,
-                )
-            };
-            if !source.read(virt, bytes) {
+            let frame = page(memory, virt)?;
+            if frame == 0 || frame & !ADDR_MASK != 0 {
                 return None;
             }
             let table_entry = ((virt - region_start) / PAGE_SIZE as u64) as usize;
@@ -406,6 +418,31 @@ mod tests {
             mapper.map_page(&mut mem, Virt(va), Phys(va), WRITABLE | USER | NO_EXEC).unwrap();
         }
         (mem, cow::CowRegion::new(layout).unwrap(), root)
+    }
+
+    #[test]
+    fn desktop_roots_have_distinct_leaves_and_independent_teardown() {
+        let (mut mem, mut cow, source) = cow_fixture(12);
+        let va = 0x1000_0000;
+        let layout = UserSpaceLayout { base: va, size: PAGE_SIZE_2M };
+        let first = map_private_user_space(&mut mem, source, layout, |_, addr| Some(addr + 0x200_0000)).unwrap();
+        let second = map_private_user_space(&mut mem, source, layout, |_, addr| Some(addr + 0x400_0000)).unwrap();
+        let translate = |root, m: &RamFrames| PageTableMapper::new(root).translate(m, Virt(va)).unwrap().0;
+        assert_eq!(translate(first, &mem), Phys(0x1200_0000));
+        let mut freed = Vec::new();
+        cow.release(&mut mem, first, |frame| freed.push(frame));
+        assert_eq!(freed.len(), ENTRIES);
+        assert_eq!(translate(source, &mem), Phys(va));
+        assert_eq!(translate(second, &mem), Phys(0x1400_0000));
+    }
+
+    #[test]
+    fn partial_desktop_map_does_not_modify_template() {
+        let (mut mem, _, source) = cow_fixture(8);
+        let base = 0x1000_0000;
+        let layout = UserSpaceLayout { base, size: PAGE_SIZE_2M };
+        assert!(map_private_user_space(&mut mem, source, layout, |_, addr| (addr == base).then_some(0x6000_0000)).is_none());
+        assert_eq!(PageTableMapper::new(source).translate(&mem, Virt(base)).unwrap().0, Phys(base));
     }
 
     #[test]

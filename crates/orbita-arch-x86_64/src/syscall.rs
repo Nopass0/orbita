@@ -443,6 +443,20 @@ pub fn switch_pending() -> bool {
     unsafe { orbita_switch_target != 0 }
 }
 
+/// Remove a preempted desktop process from the BSP's single resume slot.
+/// A subsequent ring-3 entry must not resume a different process by mistake.
+///
+/// # Safety
+/// Only the BSP may take the slot, with interrupts masked after ring-3 unwind.
+pub unsafe fn take_pending_switch() -> Option<ResumeFrame> {
+    if !switch_pending() { return None; }
+    // SAFETY: the caller owns the inactive assembly trampoline.
+    unsafe {
+        orbita_switch_target = 0;
+        Some(orbita_switch_frame)
+    }
+}
+
 /// Sentinel returned by [`enter_ring3`] when the process was killed by a
 /// user-mode CPU fault (see `kill_ring3_from_fault`). Low 32 bits map to
 /// the conventional "killed by signal 11" exit code 139.
@@ -579,10 +593,10 @@ pub fn install_syscall_gate() {
 /// Caller guarantees USER-mapped, executable code at `user_rip` and a
 /// mapped, 16-byte aligned `user_rsp`, with the GDT/TSS installed.
 pub unsafe fn enter_ring3(user_rip: u64, user_rsp: u64) -> u64 {
-    RING3_ACTIVE.store(true, Ordering::SeqCst);
+    let parent_active = RING3_ACTIVE.swap(true, Ordering::SeqCst);
     // SAFETY: see contract above; the finish/kill path resumes this frame.
     let code = unsafe { orbita_x86_64_enter_ring3(user_rip, user_rsp) };
-    RING3_ACTIVE.store(false, Ordering::SeqCst);
+    RING3_ACTIVE.store(parent_active, Ordering::SeqCst);
     code
 }
 
@@ -599,6 +613,19 @@ pub fn syscall_count() -> u64 {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn desktop_switch_is_taken_only_once() {
+        let mut frame = ResumeFrame::zeroed();
+        frame.cr3 = 0x32000;
+        frame.fpu[42] = 71;
+        request_switch(&frame);
+        // SAFETY: no assembly dispatcher is active in the host test.
+        let saved = unsafe { take_pending_switch() }.unwrap();
+        assert_eq!((saved.cr3, saved.fpu[42]), (0x32000, 71));
+        assert!(!switch_pending());
+        assert!(unsafe { take_pending_switch() }.is_none());
+    }
 
     #[test]
     fn resume_frame_offsets_are_stable() {

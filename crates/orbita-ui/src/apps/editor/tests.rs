@@ -134,3 +134,29 @@ fn window_switch_chords_do_not_edit_the_document() {
     frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, Modifiers::default())], "");
     assert_eq!(editor.lines.join("\n"), "text    ");
 }
+
+#[test]
+fn wheel_scroll_survives_idle_frames_until_caret_moves() {
+    let mut editor = EditorApp::new(None, &mut NullSystem);
+    editor.insert(&"first\n".repeat(50));
+    editor.move_to((0, 0), false);
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    let mut input = FrameInput {
+        width: 720, height: 500, scale: 1.,
+        mouse: Some(Vec2::new(150., 220.)), wheel: Vec2::new(0., 96.),
+        ..FrameInput::default()
+    };
+    for _ in 0..2 {
+        ui.begin(&input);
+        editor.ui(&mut AppCx {
+            ui: &mut ui, sys: &mut NullSystem, settings: &mut Settings::default(),
+            stats: &Stats::default(), requests: &mut Vec::new(), focused: true, wid: 1,
+        }, Rect::new(0., 0., 720., 500.));
+        ui.end();
+        assert_eq!(editor.scroll, 96.);
+        input.wheel.y = 0.;
+    }
+    frame(&mut editor, &mut NullSystem, &mut ui, &[(Key::Down, Modifiers::default())], "");
+    assert_eq!(editor.scroll, 22.);
+}

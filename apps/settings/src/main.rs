@@ -1,4 +1,4 @@
-use orbita_sdk::view::{View, preference};
+use orbita_sdk::view::{Event, ViewError, preference};
 
 const CHOICES: &[(&str, &str)] = &[
     ("night", "theme dark"),
@@ -16,14 +16,22 @@ const CHOICES: &[(&str, &str)] = &[
     ("wall", "wallpaper"),
 ];
 
-fn main() {
-    let actions: Vec<_> = CHOICES.iter().map(|item| item.0).collect();
-    let Some(view) = View::show("Настройки", include_str!("../ui/layout.html"),
-        include_str!("../ui/style.css"), &actions, &[]) else { return };
-    while let Some(action) = view.next_action() {
-        if let Some((_, setting)) = CHOICES.iter().find(|item| item.0 == action) {
-            if preference(setting) { view.text("title", "Оформление  ✓"); }
-        }
+fn main() -> std::process::ExitCode {
+    let result = orbita_sdk::window!("Настройки")
+        .bindings(CHOICES)
+        .run(|event, ui| {
+            if let Event::Action(setting) = event {
+                let status = if preference(setting) {
+                    "Оформление  ✓"
+                } else {
+                    "Настройка недоступна"
+                };
+                ui.text("title", status);
+            }
+        });
+    match result {
+        Ok(()) | Err(ViewError::Unavailable) => std::process::ExitCode::SUCCESS,
+        Err(_) => std::process::ExitCode::FAILURE,
     }
 }
 

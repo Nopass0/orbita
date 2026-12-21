@@ -22,6 +22,7 @@ mod layout;
 mod object;
 mod mount;
 mod memory;
+pub mod mirror;
 mod process_files;
 mod superblock;
 mod runtime;

@@ -638,6 +638,10 @@ pub mod nr {
     pub const VIEW_WAIT: u64 = 170;
     /// Request a whitelisted appearance preference after a desktop click.
     pub const VIEW_PREFERENCE: u64 = 171;
+    /// Atomically update 1..=32 distinct text labels. `a1`/`a2` point to
+    /// an OP01 packet (magic followed by pairs of u32 LE length-prefixed
+    /// UTF-8 id and text fields), `a3`/`a4` are zero. Returns 0 or u64::MAX.
+    pub const VIEW_PATCH: u64 = 172;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

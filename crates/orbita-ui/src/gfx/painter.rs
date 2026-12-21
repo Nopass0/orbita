@@ -445,7 +445,9 @@ impl Painter {
         let clip = *self.clips.last().unwrap();
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
             || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
-            || !card_inside_rounded_clip(dev, clip.rect, clip.radius)
+            // Both renderers clip a scrolled bitmap against the instance's
+            // rectangular clip. Leave complex rounded intersections to fallback.
+            || !card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius)
         {
             return;
         }

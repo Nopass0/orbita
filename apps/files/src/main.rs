@@ -1,15 +1,16 @@
 //! Нативный «Проводник» Orbita OS.
 //!
-//! Окно строится через `orbita_sdk::view::View` из HTML/CSS-ресурсов
+//! Окно строится через `orbita_sdk::window!` из HTML/CSS-ресурсов
 //! `ui/layout.html` и `ui/style.css`, а содержимое каталогов читается через
 //! `orbita_sdk::sys::fs`. Вся логика путей, подписей и предпросмотра вынесена
 //! в чистые функции и покрыта host-тестами без обращений к ABI.
 
 use orbita_sdk::sys::fs::{self, FsError};
-use orbita_sdk::view::View;
+use orbita_sdk::view::{Event, Ui, ViewError};
+use std::io::Read;
 
 /// Зарегистрированные действия окна в порядке, объявленном для `View`.
-const ACTIONS: [&str; 12] = [
+const ACTIONS: [&str; 14] = [
     "files.home",
     "files.up",
     "files.root",
@@ -22,6 +23,8 @@ const ACTIONS: [&str; 12] = [
     "files.entry.5",
     "files.entry.6",
     "files.entry.7",
+    "files.previous",
+    "files.next",
 ];
 
 /// Идентификаторы динамических подписей строк списка.
@@ -29,8 +32,8 @@ const ENTRY_IDS: [&str; 8] = [
     "entry0", "entry1", "entry2", "entry3", "entry4", "entry5", "entry6", "entry7",
 ];
 
-/// Максимальное число отображаемых элементов каталога.
-const MAX_ENTRIES: usize = 8;
+/// Число элементов на одной странице.
+const MAX_ENTRIES: usize = ENTRY_IDS.len();
 
 /// Максимальная длина имени элемента в подписи кнопки (включая `…`).
 const MAX_NAME_CHARS: usize = 18;
@@ -48,12 +51,37 @@ const DEFAULT_PREVIEW: &str = "Выберите файл для предпрос
 struct State {
     /// Текущий абсолютный путь.
     path: String,
-    /// Первые `MAX_ENTRIES` элементов листинга (каталоги с `/` на конце).
+    /// Полный список каталога (каталоги с `/` на конце).
     entries: Vec<String>,
+    page: usize,
     /// Текст статусной строки.
     status: String,
     /// Текст области предпросмотра.
     preview: String,
+}
+
+impl State {
+    fn page_count(&self) -> usize {
+        self.entries.len().div_ceil(MAX_ENTRIES).max(1)
+    }
+
+    fn entry(&self, slot: usize) -> Option<&str> {
+        if slot >= MAX_ENTRIES {
+            return None;
+        }
+        self.entries.get(self.page * MAX_ENTRIES + slot).map(String::as_str)
+    }
+
+    fn set_page(&mut self, target: usize) -> bool {
+        let next = target.min(self.page_count() - 1);
+        if self.page == next {
+            return false;
+        }
+        self.page = next;
+        self.preview = DEFAULT_PREVIEW.to_string();
+        self.status = format!("{} элементов · {}", self.entries.len(), self.path);
+        true
+    }
 }
 
 /// Обрезает строку до `max_chars` символов и до `MAX_LABEL_BYTES` байт UTF-8.
@@ -160,26 +188,39 @@ fn entry_index(action: &str) -> Option<usize> {
 
 /// Читает каталог и создаёт состояние его листинга.
 fn load_state(path: &str) -> Result<State, FsError> {
-    let mut entries = fs::list_dir(path)?;
+    let entries = fs::list_dir(path)?;
     let total = entries.len();
-    entries.truncate(MAX_ENTRIES);
     Ok(State {
         path: path.to_string(),
         entries,
+        page: 0,
         status: format!("{total} элементов · {path}"),
         preview: DEFAULT_PREVIEW.to_string(),
     })
 }
 
 /// Публикует все динамические подписи окна (не длиннее 200 байт UTF-8).
-fn publish(view: &View<'_>, state: &State) {
-    view.text("path", &bound_label(&format!("Путь · {}", state.path)));
-    view.text("status", &bound_label(&state.status));
-    view.text("preview", &bound_label(&state.preview));
+fn publish(ui: &mut Ui, state: &State) {
+    ui.text("path", bound_label(&format!("Путь · {}", state.path)));
+    ui.text("status", bound_label(&state.status));
+    ui.text("preview", bound_label(&state.preview));
+    ui.text("page", format!("{} / {}", state.page + 1, state.page_count()));
     for (index, id) in ENTRY_IDS.iter().enumerate() {
-        let label = format_entry(state.entries.get(index).map(String::as_str));
-        view.text(id, &label);
+        ui.text(id, format_entry(state.entry(index)));
     }
+}
+
+/// Достаточно первых символов и ещё одного для определения усечения.
+/// В UTF-8 один символ занимает до четырёх байт.
+fn read_preview(reader: impl Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    reader.take(4 * (MAX_PREVIEW_CHARS as u64 + 1)).read_to_end(&mut bytes)?;
+    Ok(preview_text(&String::from_utf8_lossy(&bytes)))
+}
+
+fn file_preview(path: &str) -> std::io::Result<(u64, String)> {
+    let file = std::fs::File::open(path)?;
+    Ok((file.metadata()?.len(), read_preview(file)?))
 }
 
 /// Состояние ошибки чтения корня или выбранного каталога.
@@ -187,6 +228,7 @@ fn error_state(path: &str, message: String) -> State {
     State {
         path: path.to_string(),
         entries: Vec::new(),
+        page: 0,
         status: message,
         preview: DEFAULT_PREVIEW.to_string(),
     }
@@ -207,6 +249,8 @@ fn load_home() -> Result<State, FsError> {
 /// Обрабатывает действие окна и обновляет состояние проводника.
 fn handle_action(action: &str, state: &mut State) -> bool {
     match action {
+        "files.previous" => state.set_page(state.page.saturating_sub(1)),
+        "files.next" => state.set_page(state.page + 1),
         "files.home" => {
             match load_home() {
                 Ok(next) => *state = next,
@@ -236,7 +280,11 @@ fn handle_action(action: &str, state: &mut State) -> bool {
         "files.refresh" => {
             let current = state.path.clone();
             match load_state(&current) {
-                Ok(next) => *state = next,
+                Ok(mut next) => {
+                    next.set_page(state.page);
+                    next.status = format!("Обновлено · {}", next.status);
+                    *state = next;
+                }
                 Err(err) => {
                     let message = format!("Ошибка: {err:?} · Переход в /");
                     match load_state("/") {
@@ -259,7 +307,7 @@ fn handle_action(action: &str, state: &mut State) -> bool {
             let Some(index) = entry_index(other) else {
                 return false;
             };
-            let Some(name) = state.entries.get(index).cloned() else {
+            let Some(name) = state.entry(index).map(str::to_owned) else {
                 return false;
             };
             let target = join_path(&state.path, &name);
@@ -269,11 +317,9 @@ fn handle_action(action: &str, state: &mut State) -> bool {
                     Err(err) => state.status = format!("Ошибка: {err:?}"),
                 }
             } else {
-                match fs::read(&target) {
-                    Ok(bytes) => {
-                        let size = bytes.len();
-                        let text = String::from_utf8_lossy(&bytes);
-                        state.preview = preview_text(&text);
+                match file_preview(&target) {
+                    Ok((size, preview)) => {
+                        state.preview = preview;
                         state.status = format!("Файл · {name} · {size} байт");
                     }
                     Err(err) => {
@@ -283,20 +329,6 @@ fn handle_action(action: &str, state: &mut State) -> bool {
                 }
             }
             true
-        }
-    }
-}
-
-/// Обслуживает открытое окно до его закрытия.
-fn run_view(view: &View<'_>) {
-    let mut state = match load_state("/") {
-        Ok(state) => state,
-        Err(err) => error_state("/", format!("Ошибка: {err:?}")),
-    };
-    publish(view, &state);
-    while let Some(action) = view.next_action() {
-        if handle_action(action, &mut state) {
-            publish(view, &state);
         }
     }
 }
@@ -320,17 +352,24 @@ fn fallback() -> i32 {
 
 /// Точка входа: открывает native-окно или печатает листинг `/`.
 fn main() -> std::process::ExitCode {
-    let Some(view) = View::show(
-        "Проводник",
-        include_str!("../ui/layout.html"),
-        include_str!("../ui/style.css"),
-        &ACTIONS,
-        &[],
-    ) else {
-        return std::process::ExitCode::from(fallback() as u8);
-    };
-    run_view(&view);
-    std::process::ExitCode::from(0)
+    let mut state = error_state("/", String::new());
+    let result = orbita_sdk::window!("Проводник")
+        .actions(&ACTIONS)
+        .run(|event, ui| {
+            match event {
+                Event::Mount => {
+                    state = load_state("/").unwrap_or_else(|err| error_state("/", format!("Ошибка: {err:?}")));
+                }
+                Event::Action(action) if handle_action(action, &mut state) => {}
+                _ => return,
+            }
+            publish(ui, &state);
+        });
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(ViewError::Unavailable) => std::process::ExitCode::from(fallback() as u8),
+        Err(_) => std::process::ExitCode::FAILURE,
+    }
 }
 
 #[cfg(test)]
@@ -338,7 +377,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn actions_register_exactly_twelve_expected_names() {
+    fn actions_register_expected_navigation_and_entry_names() {
         assert_eq!(
             ACTIONS,
             [
@@ -354,6 +393,8 @@ mod tests {
                 "files.entry.5",
                 "files.entry.6",
                 "files.entry.7",
+                "files.previous",
+                "files.next",
             ]
         );
     }
@@ -452,6 +493,48 @@ mod tests {
 
         let status = bound_label(&format!("Файл · {} · 12 байт", "я".repeat(150)));
         assert!(status.len() <= MAX_LABEL_BYTES);
+    }
+
+    #[test]
+    fn pages_reach_every_entry_and_clear_stale_preview() {
+        let mut state = error_state("/", String::new());
+        state.entries = (0..14).map(|i| format!("file{i}")).collect();
+        state.preview = "old".into();
+        assert_eq!(state.page_count(), 2);
+        assert!(!handle_action("files.previous", &mut state));
+        assert_eq!(state.entry(7), Some("file7"));
+        assert_eq!(state.entry(8), None);
+        assert!(handle_action("files.next", &mut state));
+        assert_eq!(state.preview, DEFAULT_PREVIEW);
+        assert_eq!(state.entry(0), Some("file8"));
+        assert_eq!(state.entry(5), Some("file13"));
+        assert_eq!(state.entry(6), None);
+        assert!(!handle_action("files.entry.6", &mut state));
+        assert!(!handle_action("files.next", &mut state));
+        assert!(handle_action("files.previous", &mut state));
+        assert_eq!(state.entry(0), Some("file0"));
+    }
+
+    #[test]
+    fn pages_clamp_after_refresh_and_keep_an_empty_page() {
+        let mut state = error_state("/", String::new());
+        assert_eq!(state.page_count(), 1);
+        assert!(!state.set_page(9));
+        state.entries = vec!["a".to_string(); 16];
+        assert!(state.set_page(9));
+        assert_eq!(state.page, 1);
+        state.entries.truncate(8);
+        assert!(state.set_page(1));
+        assert_eq!(state.page, 0);
+    }
+
+    #[test]
+    fn preview_reads_a_bounded_prefix_of_large_files() {
+        let text = "🦀x".repeat(10_000);
+        let mut reader = std::io::Cursor::new(text.as_bytes());
+        assert_eq!(read_preview(&mut reader).unwrap(), preview_text(&text));
+        assert_eq!(reader.position(), 4 * (MAX_PREVIEW_CHARS as u64 + 1));
+        assert_eq!(read_preview(&b"abc\nxyz"[..]).unwrap(), "abc xyz");
     }
 
     #[test]

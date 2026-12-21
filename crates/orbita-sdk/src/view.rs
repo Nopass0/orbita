@@ -2,6 +2,22 @@
 use crate::abi::{call, nr};
 use alloc::vec::Vec;
 
+mod window;
+pub use window::{Event, Ui, ViewError, Window};
+
+/// Create a [`Window`](crate::view::Window) with the package's `ui/layout.html`
+/// and `ui/style.css` embedded as fallback resources.
+#[macro_export]
+macro_rules! window {
+    ($title:expr $(,)?) => {
+        $crate::view::Window::new(
+            $title,
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/layout.html")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/style.css")),
+        )
+    };
+}
+
 /// Registered names are the only actions selectable from markup.
 pub struct View<'a> {
     actions: &'a [&'a str],
@@ -66,9 +82,12 @@ impl<'a> View<'a> {
     /// Wait up to `timeout_ms` milliseconds (0 waits indefinitely, capped at
     /// 60_000) for a registered action, an idle timeout, or window close.
     pub fn wait(&self, timeout_ms: u32) -> WaitEvent<'a> {
-        let raw = call(nr::VIEW_WAIT, timeout_ms.min(60_000) as u64, 0, 0, 0);
-        decode_wait(raw, self.actions)
+        decode_wait(wait_raw(timeout_ms), self.actions)
     }
+}
+
+fn wait_raw(timeout_ms: u32) -> u64 {
+    call(nr::VIEW_WAIT, timeout_ms.min(60_000) as u64, 0, 0, 0)
 }
 
 #[cfg(test)]
@@ -116,22 +135,18 @@ impl<'a, S> Component<'a, S> {
     /// Mount the view and derive labels from state after each input event.
     pub fn run(mut self, title: &str, html: &str, css: &str, images: &[(&str, &[u8])],
         render: impl Fn(&S) -> Vec<(&'a str, alloc::string::String)>) -> bool {
-        let ids: Vec<_> = self.listeners.iter().map(|l| l.0).collect();
-        let Some(view) = View::show(title, html, css, &ids, images) else { return false };
-        let mut previous = Vec::new();
-        loop {
-            let next = render(&self.state);
-            for (id, value) in &next {
-                if !previous.iter().any(|(old, text)| old == id && text == value) && !view.text(id, value) {
-                    return false;
+        Window::new(title, html, css)
+            .images(images)
+            .bindings(&self.listeners)
+            .run(|event, ui| {
+                if let Event::Action(listener) = event {
+                    listener(&mut self.state);
                 }
-            }
-            previous = next;
-            let Some(action) = view.next_action() else { return true };
-            if let Some((_, handler)) = self.listeners.iter().find(|item| item.0 == action) {
-                handler(&mut self.state);
-            }
-        }
+                for (id, value) in render(&self.state) {
+                    ui.text(id, value);
+                }
+            })
+            .is_ok()
     }
 }
 

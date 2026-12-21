@@ -11,10 +11,7 @@ use calculator::{
     editor::EditError,
     session::{Display, Session},
 };
-use orbita_sdk::view::View;
-
-const LAYOUT: &str = include_str!("../ui/layout.html");
-const STYLE: &str = include_str!("../ui/style.css");
+use orbita_sdk::view::{Event, ViewError};
 
 /// File written when the user presses the copy button.
 const COPY_PATH: &str = "/home/calculator-copy.txt";
@@ -153,44 +150,37 @@ fn initial_labels() -> Labels {
     labels_for(&Session::default(), Feedback::None)
 }
 
-/// Pushes all dynamic labels to the view, ignoring rejected label ids.
-fn publish(view: &View<'_>, labels: &Labels) {
-    view.text("expression", &labels.expression);
-    view.text("result", &labels.result);
-    view.text("status", &labels.status);
-}
-
-/// Recomputes labels and updates the view after one action.
-fn refresh(view: &View<'_>, session: &Session, feedback: Feedback<'_>) {
-    publish(view, &labels_for(session, feedback));
-}
-
-/// Opens the calculator window and serves actions until it is closed.
-///
-/// Returns `None` when no window could be shown so `main` can keep its CLI
-/// fallback, or `Some(0)` after the window closes.
+/// Open the window or allow main to use its CLI fallback.
 pub(super) fn run() -> Option<i32> {
-    let Some(view) = View::show("Калькулятор", LAYOUT, STYLE, &ACTIONS, &[]) else {
-        return None;
-    };
     let mut session = Session::default();
-    publish(&view, &initial_labels());
-
-    while let Some(action) = view.next_action() {
-        match route(&mut session, Input::Control(action)) {
-            Ok(Effect::None) => refresh(&view, &session, Feedback::None),
-            Ok(Effect::Copy(payload)) => {
-                let text = String::from_utf8_lossy(payload.as_bytes()).into_owned();
-                let feedback = match std::fs::write(COPY_PATH, payload.as_bytes()) {
-                    Ok(()) => Feedback::Copied(&text),
-                    Err(_) => Feedback::CopyFailed,
-                };
-                refresh(&view, &session, feedback);
-            }
-            Err(_) => refresh(&view, &session, Feedback::Rejected),
-        }
+    let result = orbita_sdk::window!("Калькулятор")
+        .actions(&ACTIONS)
+        .run(|event, ui| {
+            let labels = match event {
+                Event::Mount => initial_labels(),
+                Event::Action(action) => match route(&mut session, Input::Control(action)) {
+                    Ok(Effect::None) => labels_for(&session, Feedback::None),
+                    Ok(Effect::Copy(payload)) => {
+                        let text = String::from_utf8_lossy(payload.as_bytes());
+                        let feedback = match std::fs::write(COPY_PATH, payload.as_bytes()) {
+                            Ok(()) => Feedback::Copied(&text),
+                            Err(_) => Feedback::CopyFailed,
+                        };
+                        labels_for(&session, feedback)
+                    }
+                    Err(_) => labels_for(&session, Feedback::Rejected),
+                },
+                Event::Timer => return,
+            };
+            ui.text("expression", labels.expression);
+            ui.text("result", labels.result);
+            ui.text("status", labels.status);
+        });
+    match result {
+        Ok(()) => Some(0),
+        Err(ViewError::Unavailable) => None,
+        Err(_) => Some(1),
     }
-    Some(0)
 }
 
 #[cfg(test)]

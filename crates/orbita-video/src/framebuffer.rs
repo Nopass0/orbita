@@ -173,6 +173,45 @@ impl Framebuffer {
         }
     }
 
+    /// Present a clipped span of software-rendered `0xAARRGGBB` pixels.
+    /// BGR scanout can copy directly (its fourth byte is reserved). RGB
+    /// scanout needs the red and blue bytes exchanged. Invalid rows, partial
+    /// final scanlines and non-32-bit framebuffer descriptions are ignored.
+    ///
+    /// # Safety
+    /// The framebuffer must provide a writable, aligned mapping for
+    /// `info.size_bytes` disjoint from `pixels`, owned by this display thread.
+    #[inline]
+    pub unsafe fn write_bgra_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
+        let info = self.info;
+        if y >= info.height || x >= info.width || pixels.is_empty()
+            || info.bytes_per_pixel != 4 || info.stride < info.width
+        {
+            return;
+        }
+        let len = pixels.len().min(info.width - x);
+        let Some(row) = y.checked_mul(info.stride) else { return };
+        if row.checked_add(info.width).is_none_or(|end| end > info.size_bytes / 4) {
+            return;
+        }
+        // SAFETY: the full visible row fits the caller's disjoint mapping;
+        // the span ends at or before the visible width, never in the pitch gap.
+        unsafe {
+            let dst = info.base.cast::<u32>().add(row + x);
+            match info.format {
+                PixelFormat::Bgr | PixelFormat::Abgr => {
+                    core::ptr::copy_nonoverlapping(pixels.as_ptr(), dst, len);
+                }
+                PixelFormat::Rgb | PixelFormat::Argb => {
+                    for (i, &pixel) in pixels[..len].iter().enumerate() {
+                        let [b, g, r, a] = pixel.to_le_bytes();
+                        dst.add(i).write(info.format.pack(Color::rgba(r, g, b, a)));
+                    }
+                }
+            }
+        }
+    }
+
     /// Bulk row copy: packs and writes `pixels` starting at `(x, y)`.
     /// One bounds check and one format decision per row instead of per
     /// pixel — this is the hot path for presenting back buffers.
@@ -240,4 +279,34 @@ fn lerp(a: u8, b: u8, t: u8) -> u8 {
     let b = b as u16;
     let t = t as u16;
     (((a * (255 - t)) + (b * t)) / 255) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bgra_span_respects_channel_order_pitch_clipping_and_mapping_length() {
+        for (format, expected) in [
+            (PixelFormat::Bgr, 0xff42_80ec),
+            (PixelFormat::Rgb, 0x00ec_8042),
+            (PixelFormat::Abgr, 0xff42_80ec),
+            (PixelFormat::Argb, 0xffec_8042),
+        ] {
+            let mut screen = [7u32; 12];
+            let mut fb = Framebuffer::new(FramebufferInfo {
+                base: screen.as_mut_ptr().cast(), size_bytes: screen.len() * 4,
+                width: 3, height: 3, stride: 4, bytes_per_pixel: 4, format,
+            });
+            // SAFETY: the mapping points into screen, disjoint from the input.
+            unsafe {
+                fb.write_bgra_row(2, 1, &[0xff42_80ec, 0]);
+                fb.write_bgra_row(3, 1, &[0]);
+                fb.write_bgra_row(0, 3, &[0]);
+                fb.info.size_bytes -= 8;
+                fb.write_bgra_row(0, 2, &[0]);
+            }
+            assert_eq!(screen, [7, 7, 7, 7, 7, 7, expected, 7, 7, 7, 7, 7]);
+        }
+    }
 }

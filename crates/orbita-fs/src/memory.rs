@@ -157,6 +157,7 @@ pub struct MemoryVolume {
     superblock: Superblock,
     next_inode: u64,
     next_handle: u64,
+    revision: u64,
     nodes: BTreeMap<InodeId, MemoryNode>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
 }
@@ -217,9 +218,16 @@ impl MemoryVolume {
             },
             next_inode: 2,
             next_handle: 1,
+            revision: 0,
             nodes,
             handles: BTreeMap::new(),
         }
+    }
+
+    /// Monotonic change hint for RAM-backed caches. Read-only access does
+    /// not advance it. A failed mutation may conservatively invalidate it.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
@@ -1112,7 +1120,10 @@ impl MemoryVolume {
     }
 
     fn node_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
-        self.nodes.get_mut(&inode).ok_or(FsError::NotFound)
+        let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        self.revision = self.revision.wrapping_add(1);
+        node.metadata.generation = self.revision;
+        Ok(node)
     }
 
     fn handle_for_inode(&mut self, inode: InodeId) -> FsObjectHandle {
@@ -1746,6 +1757,26 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn revision_tracks_in_place_saves_renames_and_deletes_but_not_reads() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/design", b"old").unwrap();
+        let before = fs.revision();
+        let first = fs.stat_path("/design").unwrap();
+        assert_eq!(fs.read_file_path("/design").unwrap(), b"old");
+        assert_eq!(before, fs.revision());
+        fs.replace_file_path("/design", b"new").unwrap();
+        let saved = fs.stat_path("/design").unwrap();
+        assert_eq!(first.inode, saved.inode);
+        assert_ne!(first.generation, saved.generation);
+        fs.rename_path("/design", "/other").unwrap();
+        assert_ne!(saved.generation, fs.revision());
+        let renamed = fs.revision();
+        fs.remove_path("/other").unwrap();
+        assert_ne!(renamed, fs.revision());
+    }
 
     #[test]
     fn list_path_uses_inode_namespace_not_handle_namespace() {

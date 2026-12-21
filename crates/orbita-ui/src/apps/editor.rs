@@ -6,21 +6,22 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::AppCx;
+use super::{AppCx, native::NativeView};
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::Paint;
 use crate::input::Key;
 use crate::math;
 use crate::shell::{Notice, Status};
 use crate::system::SystemPort;
-use crate::tokens::{radius, text};
-use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt};
+use crate::tokens::text;
+use crate::ui::{CursorKind, FloatExt};
 
 mod document;
 use document::{Newline, normalize_newlines};
 
 /// Состояние редактора.
 pub struct EditorApp {
+    pub(super) panel: NativeView,
     /// Путь файла (`None` — новый документ).
     pub path: Option<String>,
     /// Строки текста.
@@ -59,7 +60,13 @@ impl EditorApp {
         };
         let newline = Newline::detect(&text);
         let lines = normalize_newlines(&text).split('\n').map(String::from).collect();
-        EditorApp { path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
+        let mut panel = NativeView::panel(
+            include_str!("../../../../assets/ui/editor/layout.html"),
+            include_str!("../../../../assets/ui/editor/style.css"),
+            &["editor.save"],
+        );
+        if let Some(path) = path { panel.text("path", super::terminal::short_path(path)); }
+        EditorApp { panel, path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
     }
 
     /// Заголовок окна: имя файла и признак изменений.
@@ -79,6 +86,9 @@ impl EditorApp {
     fn save(&mut self, cx: &mut AppCx) {
         match self.save_document(cx.sys) {
             Ok(()) => {
+                if let Some(path) = &self.path {
+                    self.panel.text("path", super::terminal::short_path(path));
+                }
                 self.message = Some(String::from("сохранено"));
                 cx.notify(Notice::new("Файл сохранён", self.path.as_deref().unwrap_or_default(), Status::Success));
             }
@@ -92,28 +102,12 @@ impl EditorApp {
     /// Рисует редактор.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
-        let style = text::MONO_MD;
-        let (main, status) = body.split_bottom(30.0);
-        // Панель инструментов.
-        let tb = Rect::new(main.x + 16.0, main.y + 2.0, main.w - 32.0, 36.0);
-        let bw = cx.ui.button_width("Сохранить", ButtonSize::Sm, false);
-        if cx.ui.button(cx.id("save"), Rect::new(tb.right() - bw, tb.y + 4.0, bw, 28.0), "Сохранить", ButtonKind::Primary, ButtonSize::Sm, None).clicked {
-            self.save(cx);
-        }
-        let path = self.path.clone().unwrap_or_else(|| String::from("новый документ"));
-        cx.ui.p.text_in(Rect::new(tb.x, tb.y, tb.w - bw - 16.0, tb.h), &text::MONO_SM, &crate::apps::terminal::short_path(&path), t.ink_muted, 0.0);
-
-        let area = Rect::new(main.x + 12.0, tb.bottom() + 6.0, main.w - 24.0, main.bottom() - tb.bottom() - 12.0);
-        cx.ui.p.rect(area, radius::LG, Paint::Solid(t.surface_sunken.percent(0.5)));
-        let gutter = 52.0;
-        let text_area = Rect::new(area.x + gutter, area.y + 8.0, area.w - gutter - 12.0, area.h - 16.0);
-        let line_h = style.line;
-        let char_w = cx.ui.p.measure(&style, "M");
+        let old_cursor = self.cur;
+        let mut save_requested = false;
 
         // Клавиатура.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             let input = cx.ui.input.clone();
-            let mut save_requested = false;
             for k in input.keys.iter().filter(|k| k.down) {
                 match k.key {
                     Key::Char('s') if k.mods.ctrl => save_requested = true,
@@ -146,11 +140,30 @@ impl EditorApp {
                     self.insert(&typed);
                 }
             }
-            if save_requested {
-                self.save(cx);
-            }
             cx.ui.keys_taken = true;
         }
+        if save_requested { self.save(cx); }
+
+        let language = cx.settings.language;
+        let mut status = format!(
+            "{} {}, {} {} · {} {} · UTF-8",
+            language.text("строка", "line"), self.cur.0 + 1,
+            language.text("столбец", "column"), self.cur.1 + 1,
+            self.lines.len(), language.text("строк", "lines"),
+        );
+        if let Some(message) = &self.message {
+            status.push_str(" · ");
+            status.push_str(message);
+        }
+        self.panel.text("status", status);
+        let workspace = self.panel.draw_panel(cx, body);
+        let area = workspace.rect;
+        let style = workspace.style;
+        if self.panel.take_panel_action() == Some("editor.save") && !save_requested { self.save(cx); }
+        let gutter = 52.0;
+        let text_area = Rect::new(area.x + gutter, area.y + 8.0, area.w - gutter - 12.0, area.h - 16.0);
+        let line_h = style.line;
+        let char_w = cx.ui.p.measure(&style, "M");
 
         // Клик ставит курсор.
         let tid = cx.id("text");
@@ -160,12 +173,15 @@ impl EditorApp {
         }
         let content_h = self.lines.len() as f32 * line_h + 8.0;
         let sid = cx.id("scroll");
-        // Прокрутка к курсору.
-        let cy = self.cur.0 as f32 * line_h;
-        if cy < self.scroll {
-            self.scroll = cy;
-        } else if cy + line_h > self.scroll + text_area.h {
-            self.scroll = cy + line_h - text_area.h;
+        // Let the user scroll away from the caret until the next edit or
+        // navigation. Snapping on every idle frame used to undo the wheel.
+        if self.cur != old_cursor {
+            let cy = self.cur.0 as f32 * line_h;
+            if cy < self.scroll {
+                self.scroll = cy;
+            } else if cy + line_h > self.scroll + text_area.h {
+                self.scroll = cy + line_h - text_area.h;
+            }
         }
         let off = cx.ui.scroll(sid, text_area, content_h, &mut self.scroll);
         if resp.pressed || resp.down {
@@ -175,7 +191,7 @@ impl EditorApp {
             self.move_to((l, c.min(self.line_len(l))), !resp.pressed || cx.ui.input.mods.shift);
         }
 
-        cx.ui.push_clip(area, radius::LG);
+        cx.ui.push_clip(area, workspace.radius);
         let first = (off / line_h) as usize;
         let visible = (text_area.h / line_h) as usize + 2;
         let selection = self.selection();
@@ -199,11 +215,11 @@ impl EditorApp {
             let num = format!("{}", i + 1);
             let nc = if is_cur { t.ink } else { t.ink_faint };
             cx.ui.p.text_in(Rect::new(area.x, y, gutter - 14.0, line_h), &text::MONO_SM, &num, nc, 1.0);
-            cx.ui.p.text(Vec2::new(text_area.x, y), &style, line, t.ink);
+            cx.ui.p.text(Vec2::new(text_area.x, y), &style, line, workspace.ink);
         }
         if cx.focused {
             let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
+            // FramePacer already wakes idle windows for caret blinking.
             if blink {
                 let x = text_area.x + self.cur.1 as f32 * char_w;
                 let y = text_area.y + self.cur.0 as f32 * line_h - off;
@@ -211,19 +227,6 @@ impl EditorApp {
             }
         }
         cx.ui.pop_clip();
-
-        // Строка состояния.
-        let st = format!(
-            "строка {}, столбец {} · {} строк · UTF-8{}",
-            self.cur.0 + 1,
-            self.cur.1 + 1,
-            self.lines.len(),
-            match &self.message {
-                Some(m) => format!(" · {m}"),
-                None => String::new(),
-            }
-        );
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &st, t.ink_muted, 0.0);
     }
 }
 

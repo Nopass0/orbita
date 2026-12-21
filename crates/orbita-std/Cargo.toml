@@ -7,7 +7,6 @@ authors.workspace = true
 
 [dependencies]
 libm = "0.2.11"
-orbita-mm = { path = "../orbita-mm" }
 orbita-platform = { path = "../orbita-platform" }
 orbita-runtime = { path = "../orbita-runtime" }
 orbita-sync = { path = "../orbita-sync" }

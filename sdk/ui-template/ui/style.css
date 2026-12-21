@@ -1,5 +1,6 @@
-#mountain { height: 112px; border-radius: 16px; }
-#caption { height: 22px; color: #418c91; font-size: 12px; }
-#altitude { height: 42px; font-size: 32px; }
-#up { height: 42px; background: #146963; color: #ffffff; border-radius: 12px; transition-duration: 180ms; }
-#reset { height: 36px; background: #d8ebe9; color: #124e4e; border-radius: 12px; transition-duration: 140ms; }
+:root { padding: 20px; gap: 8px; background: var(--surface-base); }
+img { height: 112px; border-radius: 16px; object-fit: contain; }
+#caption { height: 22px; color: var(--ink-muted); font-size: 12px; }
+#altitude { height: 42px; color: var(--ink); font-size: 32px; }
+button { height: 42px; background: var(--accent); color: var(--on-accent); border-radius: 12px; transition-duration: 110ms; }
+#reset { height: 36px; background: var(--surface-sunken); color: var(--ink); }

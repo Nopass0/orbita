@@ -4,10 +4,20 @@
 //! the three registered actions (refresh, pause/resume, save report).
 
 use orbita_sdk::sys::{net, os, time};
-use orbita_sdk::view::{View, WaitEvent};
+use orbita_sdk::view::{Event, Ui, ViewError};
 
-/// Actions registered with the view; markup may only trigger these.
-const ACTIONS: [&str; 3] = ["monitor.refresh", "monitor.toggle", "monitor.save"];
+#[derive(Clone, Copy)]
+enum Action {
+    Refresh,
+    Toggle,
+    Save,
+}
+
+const ACTIONS: [(&str, Action); 3] = [
+    ("monitor.refresh", Action::Refresh),
+    ("monitor.toggle", Action::Toggle),
+    ("monitor.save", Action::Save),
+];
 
 /// Where the manual report is written by the save action.
 const REPORT_PATH: &str = "/home/monitor-report.txt";
@@ -164,16 +174,13 @@ impl State {
         self.network = network_summary(&interfaces);
     }
 
-    fn publish(&self, view: &View<'_>) {
-        let secs = now_secs();
-        put(view, "uptime", &uptime_label(secs));
-        put(view, "cpu", &cpu_label(self.info.cpus));
-        put(view, "renderer", &renderer_label(&self.info.renderer));
-        put(view, "memory", &memory_label(self.info.heap_pages));
-        put(view, "network", &network_label(&self.network));
-        put(view, "updates", &updates_label(self.updates));
-        put(view, "status", &self.status);
-        put(view, "key-toggle", toggle_label(self.paused));
+    fn publish(&self, ui: &mut Ui) {
+        put(ui, "uptime", &uptime_label(now_secs()));
+        put(ui, "cpu", &cpu_label(self.info.cpus));
+        put(ui, "renderer", &renderer_label(&self.info.renderer));
+        put(ui, "memory", &memory_label(self.info.heap_pages));
+        put(ui, "network", &network_label(&self.network));
+        put(ui, "updates", &updates_label(self.updates));
     }
 
     fn fallback_summary(&self) -> String {
@@ -190,66 +197,54 @@ impl State {
 }
 
 /// Publish one dynamic label, truncated safely to [`MAX_LABEL_BYTES`].
-fn put(view: &View<'_>, id: &str, value: &str) {
-    view.text(id, truncate_label(value));
+fn put(ui: &mut Ui, id: &str, value: &str) {
+    ui.text(id, truncate_label(value));
 }
 
 fn run() -> i32 {
     let mut state = State::collect();
-    let Some(view) = View::show(
-        "Монитор системы",
-        include_str!("../ui/layout.html"),
-        include_str!("../ui/style.css"),
-        &ACTIONS,
-        &[],
-    ) else {
-        println!("{}", state.fallback_summary());
-        return 0;
-    };
-    state.publish(&view);
-
-    loop {
-        match view.wait(1000) {
-            WaitEvent::Closed => return 0,
-            WaitEvent::Idle => {
-                if !state.paused {
+    let result = orbita_sdk::window!("Монитор системы")
+        .bindings(&ACTIONS)
+        .run(|event, ui| {
+            match event {
+                Event::Mount => state.publish(ui),
+                Event::Timer | Event::Action(Action::Refresh) => {
                     state.updates = state.updates.saturating_add(1);
                     state.refresh_metrics();
-                    state.publish(&view);
+                    if matches!(event, Event::Action(Action::Refresh)) {
+                        state.status = format!("Обновлено вручную · {} с", now_secs());
+                    }
+                    state.publish(ui);
+                }
+                Event::Action(Action::Toggle) => {
+                    state.paused = !state.paused;
+                    state.status = if state.paused { STATUS_PAUSED } else { STATUS_RUNNING }.to_string();
+                }
+                Event::Action(Action::Save) => {
+                    let report = format_report(
+                        &state.info,
+                        &state.network,
+                        now_secs(),
+                        state.updates,
+                        state.paused,
+                    );
+                    state.status = match std::fs::write(REPORT_PATH, report.as_bytes()) {
+                        Ok(()) => format!("Отчёт сохранён · {REPORT_PATH}"),
+                        Err(_) => "Ошибка записи отчёта".to_string(),
+                    };
                 }
             }
-            WaitEvent::Action("monitor.refresh") => {
-                state.updates = state.updates.saturating_add(1);
-                state.refresh_metrics();
-                state.status = format!("Обновлено вручную · {} с", now_secs());
-                state.publish(&view);
-            }
-            WaitEvent::Action("monitor.toggle") => {
-                state.paused = !state.paused;
-                state.status = if state.paused {
-                    STATUS_PAUSED.to_string()
-                } else {
-                    STATUS_RUNNING.to_string()
-                };
-                put(&view, "key-toggle", toggle_label(state.paused));
-                put(&view, "status", &state.status);
-            }
-            WaitEvent::Action("monitor.save") => {
-                let report = format_report(
-                    &state.info,
-                    &state.network,
-                    now_secs(),
-                    state.updates,
-                    state.paused,
-                );
-                state.status = match std::fs::write(REPORT_PATH, report.as_bytes()) {
-                    Ok(()) => format!("Отчёт сохранён · {REPORT_PATH}"),
-                    Err(_) => "Ошибка записи отчёта".to_string(),
-                };
-                put(&view, "status", &state.status);
-            }
-            WaitEvent::Action(_) => {}
+            ui.timer(if state.paused { 0 } else { 1000 });
+            put(ui, "status", &state.status);
+            put(ui, "key-toggle", toggle_label(state.paused));
+        });
+    match result {
+        Ok(()) => 0,
+        Err(ViewError::Unavailable) => {
+            println!("{}", state.fallback_summary());
+            0
         }
+        Err(_) => 1,
     }
 }
 

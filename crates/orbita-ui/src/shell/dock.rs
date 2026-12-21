@@ -37,34 +37,50 @@ pub(super) struct Dock {
     hover: Option<AppKind>,
     hover_since: f64,
     menu: Option<(Id, Vec<MenuAction>)>,
-    loaded: bool,
-}
-
-impl Default for Dock {
-    fn default() -> Self {
-        Self {
-            pins: AppKind::DOCK.to_vec(), hover: None, hover_since: 0.0,
-            menu: None, loaded: false,
-        }
-    }
+    custom: bool,
 }
 
 impl Dock {
+    pub(super) fn new(pins: &[AppKind], port: &mut dyn crate::system::SystemPort) -> Self {
+        let mut dock = Self {
+            pins: pins.to_vec(), hover: None, hover_since: 0.0,
+            menu: None, custom: false,
+        };
+        dock.load(port);
+        dock
+    }
+
+    pub(super) fn pins(&self) -> &[AppKind] {
+        &self.pins
+    }
+
+    pub(super) fn apply_design(&mut self, defaults: &[AppKind], ui: &mut crate::ui::Ui) {
+        if !self.custom {
+            self.pins.clear();
+            self.pins.extend_from_slice(defaults);
+        }
+        self.hover = None;
+        if let Some((owner, _)) = self.menu.take() {
+            if ui.popup_open_for(owner) { ui.popup = None; }
+            ui.take_popup_result(owner);
+        }
+    }
+
     /// Loads one bounded and versioned profile. Bad or missing files keep defaults.
     fn load(&mut self, port: &mut dyn crate::system::SystemPort) {
-        if self.loaded { return }
-        self.loaded = true;
         let Ok(raw) = port.read_file(PIN_FILE) else { return };
         if raw.len() > 256 { return }
         let Ok(raw) = str::from_utf8(&raw) else { return };
         let Some((version, keys)) = raw.split_once('\n') else { return };
         if version != "orbita-dock-v1" { return }
         self.pins = decode_pins(keys);
+        self.custom = true;
     }
 
     /// Saves stable keys instead of window IDs (which only live for a session).
     fn toggle_pin(&mut self, kind: AppKind, port: &mut dyn crate::system::SystemPort) -> bool {
-        if kind == AppKind::About { return true }
+        if matches!(kind, AppKind::About | AppKind::Native) { return true }
+        self.custom = true;
         if let Some(at) = self.pins.iter().position(|&pin| pin == kind) {
             self.pins.remove(at);
         } else {
@@ -111,29 +127,35 @@ impl super::Window {
 }
 
 fn open_or_toggle(d: &mut Desktop, kind: AppKind) {
-    let found = d.windows.iter().rev().find(|w| w.app.kind() == kind && !w.closing)
+    let found = d.windows.iter().rev().find(|w| w.kind() == kind && !w.closing)
         .map(|w| (w.id, w.minimized));
     match found {
         Some((wid, false)) if d.focused == Some(wid) => d.set_minimized(wid, true),
         Some((wid, _)) => d.set_minimized(wid, false),
         None if kind == AppKind::About => { d.toggle_launcher(); return; }
-        None => { d.open(kind, None); }
+        None => { d.launch(kind, None); }
     }
     d.launcher.open = false;
 }
 
 fn launch_menu(d: &mut Desktop, kind: AppKind, recent: Option<u64>, owner: Id) {
-    let mut actions = alloc::vec![MenuAction::Open(kind)];
-    let mut items = alloc::vec![MenuItem::new("Новое окно", Some(Icon::IPlus))];
-    if kind != AppKind::About {
-        let pinned = d.dock.pins.contains(&kind);
-        items.push(MenuItem::new(if pinned { "Открепить от дока" } else { "Закрепить в доке" }, None));
-        actions.push(MenuAction::TogglePin(kind));
+    let mut actions = Vec::new();
+    let mut items = Vec::new();
+    // Native groups unrelated packages and has no stable launch or pin key.
+    if kind != AppKind::Native {
+        actions.push(MenuAction::Open(kind));
+        items.push(MenuItem::new("Новое окно", Some(Icon::IPlus)));
+        if kind != AppKind::About {
+            let pinned = d.dock.pins.contains(&kind);
+            items.push(MenuItem::new(if pinned { "Открепить от дока" } else { "Закрепить в доке" }, None));
+            actions.push(MenuAction::TogglePin(kind));
+        }
     }
     if let Some(wid) = recent {
         items.push(MenuItem::new("Закрыть окно", Some(Icon::IClose)).danger());
         actions.push(MenuAction::Close(wid));
     }
+    if items.is_empty() { return; }
     d.ui.open_popup(owner, d.ui.mouse, 220.0, items);
     d.dock.menu = Some((owner, actions));
 }
@@ -144,7 +166,7 @@ fn perform_menu(d: &mut Desktop) {
         let action = actions.get(choice).copied();
         d.dock.menu = None;
         match action {
-            Some(MenuAction::Open(kind)) => { d.open(kind, None); }
+            Some(MenuAction::Open(kind)) => { d.launch(kind, None); }
             Some(MenuAction::Close(wid)) => d.close(wid),
             Some(MenuAction::TogglePin(kind)) => {
                 if !d.dock.toggle_pin(kind, d.sys.as_mut()) {
@@ -164,7 +186,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     let Some(kind) = d.dock.hover else { return };
     if d.ui.popup.is_some() { return }
     let Some(index) = kinds.iter().position(|&k| k == kind) else { d.dock.hover = None; return };
-    let running = d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing).count();
+    let running = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing).count();
     if running == 0 { d.dock.hover = None; return }
     let count = running.min(MAX_CARDS);
     let cell = 152.0_f32.min((screen.w - 24.0).max(32.0) / count as f32);
@@ -188,7 +210,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
         1.0, t.stroke_default);
     let mut clicked = None;
     let mut secondary = None;
-    for (i, w) in d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing).take(count).enumerate() {
+    for (i, w) in d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing).take(count).enumerate() {
         let card = Rect::new(panel.x + 6.0 + cell * i as f32, panel.y + 6.0, cell - 6.0, panel.h - 12.0);
         let key = id2(id("dock-preview"), w.id);
         let resp = d.ui.interact(key, card);
@@ -218,29 +240,29 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
 
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
 pub(super) fn draw(d: &mut Desktop) {
-    d.dock.load(d.sys.as_mut());
     perform_menu(d);
     let screen = d.ui.screen();
     let t = d.ui.theme;
-    let mut kinds = groups(&d.dock.pins, d.windows.iter().filter(|w| !w.closing).map(|w| w.app.kind()));
+    let mut kinds = groups(&d.dock.pins, d.windows.iter().filter(|w| !w.closing).map(|w| w.kind()));
     let pinned = d.dock.pins.len();
     kinds[pinned..].sort_by_key(|k| k.key());
     let n = kinds.len() as f32;
-    let gap = if screen.w < 450.0 { 4.0 } else { 10.0 };
-    let item = 44.0_f32.min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
+    let gap = d.design.dock_gap.min(((screen.w - 36.0) / (n * 3.)).max(0.));
+    let item = d.design.dock_size.min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
     let w = n * item + (n - 1.0) * gap + 28.0;
     let h = item + 20.0;
     let hide = d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
     let near_bottom = d.ui.mouse.y > screen.h - 12.0;
     let hidden = d.ui.anim(id("dock-hide"), if hide && !near_bottom && d.dock.hover.is_none() && d.dock.menu.is_none() { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
     let rise = d.ui.anim(id("dock-rise"), 1.0, motion::SLOW, Ease::Out);
-    let y = screen.h - h - 14.0 + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
+    let margin = d.design.dock_margin;
+    let y = screen.h - h - margin + (1.0 - rise) * 24.0 + hidden * (h + margin + 16.);
     let r = Rect::new((screen.w - w) * 0.5, y, w, h);
     d.ui.layer(LAYER, r.inset(-8.0));
     d.ui.p.push_opacity(rise);
     let style = d.ui.menu_style();
     let shadows = d.ui.menu_shadow();
-    d.ui.p.glass(r, 26.0, &style, &shadows);
+    d.ui.p.glass(r, d.design.dock_radius.min(h * 0.5), &style, &shadows);
     let over = d.ui.hovering(r.inset(-4.0));
     for (i, &kind) in kinds.iter().enumerate() {
         let cell = Rect::new(r.x + 14.0 + i as f32 * (item + gap), r.y + 10.0, item, item);
@@ -255,7 +277,7 @@ pub(super) fn draw(d: &mut Desktop) {
         d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
         draw_app_icon(&mut d.ui, kind, ic, true);
         d.ui.p.pop_transform();
-        let mut windows = d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing);
+        let mut windows = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing);
         let recent = windows.next().map(|w| w.id);
         let running = recent.into_iter().count() + windows.count();
         if running > 0 {
@@ -362,15 +384,55 @@ mod tests {
     #[test]
     fn pinned_profile_round_trips_through_the_real_system_port() {
         let mut port = crate::system::DemoSystem::boxed();
-        let mut a = Dock::default();
-        a.load(port.as_mut());
+        let mut a = Dock::new(&AppKind::DOCK, port.as_mut());
         assert!(a.toggle_pin(AppKind::Calculator, port.as_mut()));
         assert!(a.toggle_pin(AppKind::Files, port.as_mut()));
-        let mut b = Dock::default();
-        b.load(port.as_mut());
+        let b = Dock::new(&AppKind::DOCK, port.as_mut());
         assert_eq!(b.pins, a.pins);
         assert!(!b.pins.contains(&AppKind::Files));
         assert!(b.pins.contains(&AppKind::Calculator));
+    }
+
+    #[test]
+    fn opening_many_packages_keeps_every_close_button_reachable() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.frame(&crate::FrameInput { width: 1024, height: 700, scale: 1., ..Default::default() });
+        for _ in 0..8 { d.open_native("calculator"); }
+        assert!(d.windows.iter().all(|w| w.rect.right() <= 1024. && w.rect.bottom() <= 700.));
+    }
+
+    #[test]
+    fn generic_sdk_windows_only_offer_close_and_never_leave_a_pin() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let wid = d.open_native("images");
+        let owner = id("dock-test");
+        let kind = d.windows.last().unwrap().kind();
+        launch_menu(&mut d, kind, Some(wid), owner);
+        let actions = &d.dock.menu.as_ref().unwrap().1;
+        assert!(matches!(actions.as_slice(), [MenuAction::Close(target)] if *target == wid));
+        assert_eq!(d.ui.popup.as_ref().unwrap().items.len(), 1);
+        d.dock.toggle_pin(kind, d.sys.as_mut());
+        assert!(!d.dock.pins.contains(&kind));
+        d.close(wid);
+        assert!(groups(&d.dock.pins, d.windows.iter().filter(|w| !w.closing).map(|w| w.kind()))
+            .iter().all(|&k| k != kind));
+    }
+
+    #[test]
+    fn sdk_windows_toggle_independently_under_their_own_icon() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let monitor = d.open_native("monitor");
+        let calc = d.open_native("calculator");
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert_eq!(d.focused, Some(monitor));
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert!(d.windows.iter().find(|w| w.id == monitor).unwrap().minimized);
+        assert_eq!(d.focused, Some(calc));
+        open_or_toggle(&mut d, AppKind::Calculator);
+        assert_eq!(d.focused, None);
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert_eq!(d.focused, Some(monitor));
+        assert_eq!(d.windows.len(), 2);
     }
 
     #[test]

@@ -1,17 +1,13 @@
-#title { color: #f5f7fb; height: 22px; font-size: 22px; font-family: sans; text-align: left; padding: 0px; }
-#subtitle { color: #93a1b5; height: 14px; font-size: 10px; font-family: sans; text-align: left; padding: 2px; }
-#path { color: #eef3fa; background: #182130; height: 18px; font-size: 10px; font-family: mono; text-align: left; border-radius: 10px; padding: 6px; transition-duration: 140ms; }
-#status { color: #93a1b5; height: 14px; font-size: 10px; font-family: sans; text-align: left; padding: 2px; transition-duration: 140ms; }
-#preview { color: #dbe7f5; background: #0e131b; height: 28px; font-size: 10px; font-family: mono; text-align: left; border-radius: 10px; padding: 6px; transition-duration: 140ms; }
-#entry0 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry1 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry2 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry3 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry4 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry5 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry6 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#entry7 { color: #eef3fa; background: #1f2937; height: 24px; font-size: 10px; font-family: sans; text-align: center; border-radius: 8px; padding: 2px; transition-duration: 140ms; }
-#key-home { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
-#key-up { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
-#key-root { color: #eef3fa; background: #223142; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
-#key-refresh { color: #1a1206; background: #f0a64a; height: 28px; font-size: 10px; font-family: sans; text-align: center; border-radius: 10px; padding: 2px; transition-duration: 140ms; }
+:root { padding: 20px; gap: 8px; background: var(--surface-base); }
+h1 { height: 22px; color: var(--ink); font-size: 20px; text-align: left; }
+p { height: 14px; color: var(--ink-muted); font-size: 11px; text-align: left; padding: 2px; }
+#path { color: var(--accent-text); height: 18px; font-size: 13px; font-family: mono; }
+#preview { color: var(--ink); background: var(--surface-sunken); height: 28px; border-radius: 7px; padding: 8px; }
+button { height: 24px; color: var(--ink); background: var(--surface-raised); font-size: 12px; text-align: left; padding: 8px; border-radius: 7px; transition-duration: 90ms; }
+#key-home { height: 28px; text-align: center; padding: 2px; }
+#key-up { height: 28px; text-align: center; padding: 2px; }
+#key-root { height: 28px; text-align: center; padding: 2px; }
+#key-refresh { height: 28px; text-align: center; padding: 2px; color: var(--on-accent); background: var(--accent); }
+#previous { text-align: center; }
+#page { height: 24px; text-align: center; font-family: mono; }
+#next { text-align: center; }
