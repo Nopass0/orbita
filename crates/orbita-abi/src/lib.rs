@@ -29,6 +29,45 @@ pub const ABI_VERSION: u32 = 1;
 pub mod appearance;
 pub mod keyboard_layout;
 
+/// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
+/// The low 32 bits are a one-based index. Zero high bits preserve ordinary
+/// buttons. A progress click carries its value plus one in the high bits.
+pub mod view_action {
+    /// Encode a normalized progress click for a registered OV01 action.
+    pub fn progress(index: u64, value: u16) -> Option<u64> {
+        if !(1..=32).contains(&index) || value > 1000 { return None; }
+        Some(index | ((u64::from(value) + 1) << 32))
+    }
+
+    /// Return a zero-based binding slot and optional progress value.
+    /// Timeouts, close, errors and out-of-range words are not actions.
+    pub fn decode(raw: u64) -> Option<(usize, Option<u16>)> {
+        let index = raw as u32;
+        if !(1..=32).contains(&index) { return None; }
+        let value = match raw >> 32 {
+            0 => None,
+            n @ 1..=1001 => Some((n - 1) as u16),
+            _ => return None,
+        };
+        Some(((index - 1) as usize, value))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn progress_round_trip_and_reserved_words() {
+        for i in [1, 32] {
+            assert_eq!(decode(i), Some(((i - 1) as usize, None)));
+            for value in 0..=1000 {
+                assert_eq!(decode(progress(i, value).unwrap()), Some(((i - 1) as usize, Some(value))));
+            }
+        }
+        for word in [0, 33, 1 << 32, (1002 << 32) | 1, (1 << 56) | 1, u64::MAX] {
+            assert_eq!(decode(word), None);
+        }
+        assert!(progress(0, 0).is_none() && progress(33, 1).is_none() && progress(1, 1001).is_none());
+    }
+}
+
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
 pub struct AbiStr {
@@ -582,7 +621,7 @@ pub mod nr {
     pub const FS_FD_FLAGS: u64 = 154;
     /// Publish a versioned desktop view (packet pointer and byte length).
     pub const VIEW_SHOW: u64 = 155;
-    /// Poll a registered action index, zero for pending and MAX for closed.
+    /// Poll a registered [action](crate::view_action), zero for pending and MAX for closed.
     pub const VIEW_EVENT: u64 = 156;
     /// Update one label (id pointer, length, text pointer, length).
     pub const VIEW_TEXT: u64 = 157;
@@ -632,7 +671,7 @@ pub mod nr {
     /// Wait for a registered view action or window close. `a1` = timeout in
     /// milliseconds: 0 waits until an action or close, 1..=60000 is the
     /// maximum wait. `a2`/`a3`/`a4` must be zero. Returns as [`VIEW_EVENT`]:
-    /// 1..=N is the selected action index (from 1), 0 means the timeout
+    /// [action](crate::view_action) for a click, 0 means the timeout
     /// elapsed or no event has arrived yet, and `u64::MAX` means the window
     /// is closed, the view is invalid, or the arguments are wrong.
     pub const VIEW_WAIT: u64 = 170;
@@ -651,6 +690,33 @@ pub mod nr {
     pub const VIEW_COPY: u64 = 174;
     /// Maximal UTF-8 payload of one [`VIEW_COPY`] request.
     pub const VIEW_COPY_LIMIT: usize = 4096;
+    /// Publish a packed RGB24 video frame. Arguments are address, length, width and height.
+    pub const VIEW_FRAME: u64 = 175;
+    /// Bind a process to its SDK workspace, with no arguments.
+    pub const WORKSPACE_SHOW: u64 = 176;
+    /// Read the next workspace packet into an address and capacity.
+    pub const WORKSPACE_RECV: u64 = 177;
+    /// Return a response to a pending workspace packet, by address and length.
+    pub const WORKSPACE_SEND: u64 = 178;
+    /// Maximum number of bytes in either direction of a workspace message.
+    pub const WORKSPACE_LIMIT: usize = 256 * 1024;
+
+    #[test]
+    fn bounded_rgb24_length_checks_dimensions_before_multiplying() {
+        assert_eq!(frame_len(960, 720), Some(2_073_600));
+        assert_eq!(frame_len(1, 1), Some(3));
+        for (w, h) in [(0, 1), (1, 0), (961, 1), (1, 721), (u64::MAX, u64::MAX)] {
+            assert_eq!(frame_len(w, h), None);
+        }
+    }
+    /// Exact size of a supported RGB24 frame, in bytes.
+    pub const fn frame_len(width: u64, height: u64) -> Option<usize> {
+        if width == 0 || height == 0 || width > 960 || height > 720 {
+            None
+        } else {
+            Some((width * height * 3) as usize)
+        }
+    }
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

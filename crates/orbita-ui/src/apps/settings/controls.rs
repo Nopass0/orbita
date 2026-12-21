@@ -80,7 +80,8 @@ fn rows(cx: &mut AppCx, field: &Widget, values: &[(&str, String)]) {
 }
 
 impl State {
-    pub(super) fn draw(&mut self, cx: &mut AppCx, field: Widget<'_>, control: Control) {
+    pub(super) fn draw(&mut self, cx: &mut AppCx, field: Widget<'_>, control: Control,
+                       remote: Option<&mut crate::apps::workspace::Endpoint>) {
         use Control::*;
         let lang = cx.settings.language;
         let id = cx.id(field.id);
@@ -305,18 +306,9 @@ impl State {
                     )
                     .clicked
                 {
-                    for (status, title) in [
-                        (Status::Info, lang.text("Информация", "Information")),
-                        (Status::Success, lang.text("Готово", "Success")),
-                        (Status::Warning, lang.text("Предупреждение", "Warning")),
-                        (Status::Danger, lang.text("Ошибка", "Error")),
-                    ] {
-                        cx.notify(Notice::new(
-                            title,
-                            lang.text("Проверка уведомлений", "Notification test"),
-                            status,
-                        ));
-                    }
+                    if let Some(remote) = remote {
+                        remote.post(String::from("change\nnotify 1"));
+                    } else { Self::notify(cx); }
                 }
             }
             Security => rows(
@@ -341,6 +333,20 @@ impl State {
             ),
             Profile => self.account(cx, &field),
             About => super::super::about::about_page(cx, field.rect.inset_xy(0., 8.)),
+        }
+    }
+
+    pub(super) fn notify(cx: &mut AppCx) {
+        let lang = cx.settings.language;
+        for (status, title) in [
+            (Status::Info, lang.text("Информация", "Information")),
+            (Status::Success, lang.text("Готово", "Success")),
+            (Status::Warning, lang.text("Предупреждение", "Warning")),
+            (Status::Danger, lang.text("Ошибка", "Error")),
+        ] {
+            cx.notify(Notice::new(
+                title, lang.text("Проверка уведомлений", "Notification test"), status,
+            ));
         }
     }
 

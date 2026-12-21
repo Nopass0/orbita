@@ -267,3 +267,90 @@ mod tests {
         assert_eq!(second.take(1001), None);
     }
 }
+
+/// Single outstanding workspace operation. Both directions retain ownership
+/// until the recipient has enough space and acknowledges the current phase.
+#[derive(Default)]
+pub struct Exchange(Phase);
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Pending(Vec<u8>),
+    Awaiting,
+    Replied(Vec<u8>),
+}
+
+impl Exchange {
+    fn valid(packet: &[u8]) -> bool {
+        !packet.is_empty() && packet.len() <= orbita_abi::nr::WORKSPACE_LIMIT
+            && core::str::from_utf8(packet).is_ok()
+    }
+
+    /// Whether a new request can be queued.
+    pub fn idle(&self) -> bool { matches!(self.0, Phase::Idle) }
+
+    /// Transfer a validated request if the previous one has completed.
+    pub fn send(&mut self, packet: Vec<u8>) -> bool {
+        if !self.idle() || !Self::valid(&packet) { return false; }
+        self.0 = Phase::Pending(packet);
+        true
+    }
+
+    /// Move the request out once the receiving application can fit it.
+    pub fn receive(&mut self, capacity: usize) -> Option<Vec<u8>> {
+        let Phase::Pending(data) = &mut self.0 else { return None };
+        if data.len() > capacity { return None; }
+        let data = core::mem::take(data);
+        self.0 = Phase::Awaiting;
+        Some(data)
+    }
+
+    /// Accept exactly one response to a consumed request.
+    pub fn reply(&mut self, packet: &[u8]) -> bool {
+        if !matches!(self.0, Phase::Awaiting) || !Self::valid(packet) { return false; }
+        self.0 = Phase::Replied(packet.to_vec());
+        true
+    }
+
+    /// Hand the response to the original sender and release the slot.
+    pub fn collect(&mut self) -> Option<Vec<u8>> {
+        let Phase::Replied(data) = &mut self.0 else { return None };
+        let data = core::mem::take(data);
+        self.0 = Phase::Idle;
+        Some(data)
+    }
+}
+
+#[cfg(test)]
+mod exchange_tests {
+    use super::*;
+
+    #[test]
+    fn exchange_preserves_order_and_short_reads() {
+        let mut e = Exchange::default();
+        assert!(!e.reply(b"unsolicited"));
+        assert!(e.send(b"request".to_vec()));
+        assert!(!e.send(b"overwrite".to_vec()));
+        assert_eq!(e.receive(3), None);
+        assert_eq!(e.collect(), None);
+        assert_eq!(e.receive(7).unwrap(), b"request");
+        assert_eq!(e.receive(7), None);
+        assert!(!e.reply(&[255]));
+        assert!(e.reply(b"response"));
+        assert!(!e.reply(b"duplicate"));
+        assert!(!e.idle());
+        assert_eq!(e.collect().unwrap(), b"response");
+        assert!(e.idle());
+    }
+
+    #[test]
+    fn exchange_rejects_invalid_or_unbounded_packets() {
+        let mut e = Exchange::default();
+        assert!(!e.send(Vec::new()));
+        assert!(!e.send(alloc::vec![0xff]));
+        assert!(!e.send(alloc::vec![0; orbita_abi::nr::WORKSPACE_LIMIT + 1]));
+        assert!(e.idle());
+    }
+}

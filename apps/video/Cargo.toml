@@ -1,0 +1,23 @@
+[package]
+name = "video"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+zune-core = "=0.5.4"
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+
+[package.metadata.orbita]
+auto = false
+rust_std = true

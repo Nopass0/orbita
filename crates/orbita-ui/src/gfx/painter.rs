@@ -440,6 +440,18 @@ impl Painter {
     /// Draw a cached bitmap without adding a texture decode to the frame loop.
     pub(crate) fn bitmap_card(&mut self, r: Rect, radius: f32, fallback: Color,
         source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        self.bitmap_surface(r, radius, fallback, false, source);
+    }
+
+    /// A full-size streaming surface has its own rounded corners, matched
+    /// to the active clip at the outer edges of the window.
+    pub(crate) fn media_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: (usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)) {
+        self.bitmap_surface(r, radius, fallback, true, || Some(source));
+    }
+
+    fn bitmap_surface(&mut self, r: Rect, radius: f32, fallback: Color, media: bool,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
         if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
@@ -448,10 +460,11 @@ impl Painter {
         let dev = self.map_rect(r);
         let clip = *self.clips.last().unwrap();
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
-            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
+            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 2048. || dev.h > 2048.
+            || (!media && (dev.w > 383.0 || dev.h > 239.0))
             // Both renderers clip a scrolled bitmap against the instance's
             // rectangular clip. Leave complex rounded intersections to fallback.
-            || !card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius)
+            || (!media && !card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius))
         {
             return;
         }
@@ -459,7 +472,10 @@ impl Painter {
         let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
             math::round(dev.w) as i32, math::round(dev.h) as i32];
         self.frame.previews.push(super::PreviewDraw {
-            position, image, card, radius: math::round(radius * self.cur_k()) as u16,
+            position, image, card, radius: math::round(if media &&
+                !card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius) {
+                    (radius * self.cur_k()).max(clip.radius)
+                } else { radius * self.cur_k() }) as u16,
             identity,
         });
     }
@@ -810,6 +826,24 @@ impl Painter {
             }
         }
         count != 0
+    }
+
+    /// Mark the commands emitted for one window. Grain on an opaque glass
+    /// surface travels with the material, while wallpaper and overlays
+    /// continue to use the screen origin.
+    pub fn window_surface(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.frame.foreground = (start < end).then_some(start..end);
+        let Some(window) = self.frame.instances.get_mut(start..end) else { return; };
+        for i in 1..window.len() {
+            let fill = &window[i - 1];
+            if window[i].params[0] == Kind::Noise as u32 as f32
+                && fill.params[0] == Kind::Rect as u32 as f32 && fill.color0[3] == 1.
+                && fill.rect == window[i].rect {
+                let [x, y, ..] = fill.rect;
+                window[i].uv = [math::floor(x), math::floor(y), 0., 0.];
+            }
+        }
     }
 
     /// Количество инстансов, накопленных в кадре (для диагностики).

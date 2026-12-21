@@ -43,6 +43,7 @@ impl Target {
         self.actions().iter().map(|a| match a {
             Open if matches!(self, Self::Directory(_)) => MenuItem::new(lang.text("Открыть папку", "Open folder"), Some(Icon::IFolder)).kbd("Enter"),
             Open if self.path().is_some_and(super::image_path) => MenuItem::new(lang.text("Открыть в Изображениях", "Open in Images"), Some(Icon::IImage)),
+            Open if self.path().is_some_and(super::video_path) => MenuItem::new(lang.text("Открыть в видеоплеере", "Open in Video"), Some(Icon::IImage)),
             Open => MenuItem::new(lang.text("Открыть в редакторе", "Open in editor"), Some(Icon::ICode)).kbd("Enter"),
             Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
             Copy => MenuItem::new(lang.text("Копировать путь", "Copy path"), Some(Icon::ICopy)),

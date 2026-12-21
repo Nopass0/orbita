@@ -78,6 +78,13 @@ impl ExplorerApp {
             return false;
         }
         if submitted {
+            if let Some(remote) = &mut self.remote {
+                let path = normalize(&self.path, &location.edit.text);
+                if !path.is_some_and(|p| remote.post(format!("visit\n{p}"))) {
+                    location.error = Some(String::from(placeholder));
+                }
+                return true;
+            }
             let result = normalize(&self.path, &location.edit.text)
                 .ok_or_else(|| String::from(placeholder))
                 .and_then(|path| cx.sys.list_dir(&path)
@@ -110,5 +117,24 @@ impl ExplorerApp {
 
     pub(super) fn location_error(&self) -> Option<&str> {
         self.location.as_ref()?.error.as_deref()
+    }
+
+    pub(super) fn finish_visit(&mut self, path: &str, error: Option<&str>, cx: &mut AppCx) -> bool {
+        let Some(location) = self.location.as_mut() else { return false };
+        if normalize(&self.path, &location.edit.text).as_deref() != Some(path) { return false; }
+        if let Some(message) = error {
+            location.error = Some(String::from(message));
+            return false;
+        }
+        if path != self.path {
+            self.back.push(core::mem::replace(&mut self.path, String::from(path)));
+            self.forward.clear();
+            self.tag = None;
+            self.select_one(None);
+            self.scroll = 0.;
+        }
+        self.location = None;
+        cx.ui.focus = None;
+        true
     }
 }

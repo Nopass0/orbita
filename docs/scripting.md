@@ -276,13 +276,16 @@ done
 | `timezone 300` | Смещение от UTC в минутах от −720 до 840. Пример для Екатеринбурга |
 | `wallpaper`, `wallpaper alpine` | Следующая заставка или выбор по ключу |
 | `bg images '/home/user/Alpine.png'` | Открыть файл в отдельном просмотрщике |
+| `bg video`, `bg video '/home/user/film.avi'` | Воспроизвести демонстрацию или файл MJPEG, AVI/MJPEG, Y4M без звука |
+| `bg terminal`, `bg editor /home/user/readme.md` | Открыть отдельный терминал или текстовый документ |
+| `bg explorer /home/user`, `bg preferences appearance` | Открыть каталог или раздел оформления полных Настроек |
 | `bg settings`, `bg calculator`, `bg monitor`, `bg files`, `bg about` | Запустить пакет через очередь рабочего стола |
 | `ui path shell`, `ui path calculator` | Показать системный и пользовательский каталоги оформления |
 | `ui edit calculator` | Создать недостающие пользовательские копии HTML/CSS и включить их |
 | `ui edit explorer`, `ui edit settings-panel` | Настроить полные окна Проводника и Настроек |
 | `ui reset calculator` | Вернуть системную разметку, сохранив личные файлы |
 
-В очереди помещается до восьми фоновых задач. Можно оставить Монитор
+В очереди помещается до 16 фоновых задач. Можно оставить Монитор
 работать по таймеру, изменить [разметку](ui-layout.md) открытого
 Калькулятора и проверить список процессов.
 
@@ -297,7 +300,7 @@ edit /home/user/ui/apps/calculator/style.css
 После сохранения изменится открытое окно. Чтобы вернуть исходные стили,
 выполните `ui reset calculator`. Поддерживаются также `shell`, `terminal`,
 `editor`, `about`, `files`, `explorer`, `images`, `images-error`, `monitor`,
-`settings` и `settings-panel`.
+`settings`, `settings-panel` и `video`.
 Настройка дока и панели описана в [схеме оболочки](shell-design.md).
 
 Запустите `bg monitor`, `bg calculator`, затем `jobs`. Поле `cpu=apN`

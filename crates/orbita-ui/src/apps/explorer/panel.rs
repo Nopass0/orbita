@@ -26,6 +26,7 @@ pub(in crate::apps) enum Tool {
     OpenDirectory,
     OpenDocument,
     OpenImage,
+    OpenVideo,
 }
 
 const TOOLS: &[(&str, Tool)] = &[
@@ -58,6 +59,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("open-directory", Tool::OpenDirectory),
     ("open-document", Tool::OpenDocument),
     ("open-image", Tool::OpenImage),
+    ("open-video", Tool::OpenVideo),
 ];
 
 pub(super) fn mount() -> Panel<Tool> {
@@ -138,10 +140,12 @@ impl ExplorerApp {
     pub(super) fn details(&mut self, cx: &mut AppCx, area: Rect) -> bool {
         let entry = self.selected.and_then(|i| self.entries.get(i));
         let image = entry.is_some_and(|e| !e.is_dir && image_path(&e.name));
+        let video = entry.is_some_and(|e| !e.is_dir && super::video_path(&e.name));
         let visible = |(_, tool)| match tool {
             Tool::OpenDirectory => entry.is_some_and(|e| e.is_dir),
-            Tool::OpenDocument => entry.is_some_and(|e| !e.is_dir) && !image,
+            Tool::OpenDocument => entry.is_some_and(|e| !e.is_dir) && !image && !video,
             Tool::OpenImage => image,
+            Tool::OpenVideo => video,
             Tool::Type | Tool::Size => entry.is_some(),
             Tool::Files | Tool::Folders | Tool::CopyFolder => entry.is_none(),
             Tool::Preview | Tool::Name | Tool::Path => true,
@@ -169,7 +173,7 @@ impl ExplorerApp {
                         .unwrap_or_else(|| cx.settings.language.text("Корень", "Root"));
                     cx.ui.p.text_in(r, &w.style, name, w.ink, 0.5);
                 }
-                Tool::OpenDirectory | Tool::OpenDocument | Tool::OpenImage | Tool::CopyFolder => {
+                Tool::OpenDirectory | Tool::OpenDocument | Tool::OpenImage | Tool::OpenVideo | Tool::CopyFolder => {
                     clicked |= cx.ui.button(cx.id(w.id), r, w.label, ButtonKind::Primary,
                         ButtonSize::Md, None).clicked;
                 }

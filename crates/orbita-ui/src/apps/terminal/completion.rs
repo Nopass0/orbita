@@ -159,6 +159,49 @@ impl Matches {
 /// with an unambiguous completion; ambiguous candidates are returned as a
 /// bounded hint. SystemPort is used only for directory listing.
 pub(super) fn complete(edit: &mut TextEdit, cwd: &str, system: &mut dyn SystemPort) -> Option<String> {
+    complete_from(edit, cwd, |path, _, _| system.list_dir(path).ok())
+}
+
+fn request(path: &str, prefix: &str, folders: bool, cursor: usize, draft: &str) -> String {
+    let kind = if folders { "folders" } else { "all" };
+    alloc::format!("complete\n{path}\n{prefix}\n{kind}\n{cursor}\n{draft}")
+}
+
+/// Commands are known locally. A filesystem lookup is deferred to the worker
+/// and tied to the exact draft and cursor that requested it.
+pub(super) fn begin(edit: &mut TextEdit, cwd: &str, remote: &mut crate::apps::workspace::Endpoint) -> Option<String> {
+    let cursor = edit.cursor;
+    let draft = edit.text.clone();
+    complete_from(edit, cwd, |path, prefix, folders| {
+        remote.latest("complete\n", request(path, prefix, folders, cursor, &draft));
+        None
+    })
+}
+
+pub(super) fn finish(edit: &mut TextEdit, cwd: &str, sent: &str, response: &str) -> Option<String> {
+    let cursor = edit.cursor;
+    let draft = edit.text.clone();
+    let ("matches", data) = orbita_sdk::view::workspace::split(response) else { return None };
+    // A user edit after Tab may turn the input into a different command.
+    // Only an exact draft/caret match may insert even a local completion.
+    let (_, rest) = sent.split_once('\n')?;
+    let (position, original) = rest.splitn(4, '\n').nth(3)?.split_once('\n')?;
+    if position.parse::<usize>().ok()? != cursor || original != draft { return None; }
+    complete_from(edit, cwd, |path, prefix, folders| {
+        if request(path, prefix, folders, cursor, &draft) != sent { return None; }
+        Some(data.lines().filter_map(|name| {
+            let is_dir = name.ends_with('/');
+            let name = name.trim_end_matches('/');
+            if name.is_empty() || name.contains('/') || matches!(name, "." | "..") { return None; }
+            Some(crate::system::DirEntry { name: String::from(name), is_dir, size: 0 })
+        }).collect())
+    })
+}
+
+fn complete_from(
+    edit: &mut TextEdit, cwd: &str,
+    list: impl FnOnce(&str, &str, bool) -> Option<Vec<crate::system::DirEntry>>,
+) -> Option<String> {
     let word = word_at(edit)?;
     let prefix = word.value.as_str();
     let mut matches = Matches::default();
@@ -191,7 +234,7 @@ pub(super) fn complete(edit: &mut TextEdit, cwd: &str, system: &mut dyn SystemPo
         let (dir, leaf) = prefix.split_at(leaf_offset);
         let lookup = if dir.starts_with('/') { String::from(dir) } else { join_path(cwd, dir) };
         let directories_only = !word.redirect && word.first == "cd";
-        let entries = system.list_dir(&lookup).ok()?;
+        let entries = list(&lookup, leaf, directories_only)?;
         for entry in entries {
             if entry.name.starts_with(leaf) && !entry.name.chars().any(char::is_control)
                 && (!directories_only || entry.is_dir)
@@ -231,6 +274,21 @@ pub(super) fn complete(edit: &mut TextEdit, cwd: &str, system: &mut dyn SystemPo
 mod tests {
     use super::*;
     use crate::{input::{KeyEvent, Modifiers}, system::ShellPort};
+
+    #[test]
+    fn async_completion_does_not_clobber_edits_or_inject_shell_syntax() {
+        let mut channel = crate::apps::workspace::Endpoint::default();
+        let mut edit = TextEdit::new("cat до");
+        begin(&mut edit, "/home", &mut channel);
+        let sent = String::from_utf8(channel.take().unwrap()).unwrap();
+        assert_eq!(sent, "complete\n/home/\nдо\nall\n6\ncat до");
+        edit.set("cat до!");
+        finish(&mut edit, "/home", &sent, "matches\nдокумент");
+        assert_eq!(edit.text, "cat до!");
+        edit.set("cat до");
+        finish(&mut edit, "/home", &sent, "matches\nдокумент; echo test");
+        assert_eq!(edit.text, "cat 'документ; echo test' ");
+    }
 
     #[test]
     fn matches_plain_tab_not_a_desktop_shortcut() {

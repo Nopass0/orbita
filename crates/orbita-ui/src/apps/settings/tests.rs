@@ -56,6 +56,32 @@ impl Harness {
 }
 
 #[test]
+fn process_approves_only_the_clicked_setting_and_does_not_restore_a_stale_snapshot() {
+    let mut d = Harness::new("appearance");
+    let Some(crate::apps::App::Settings(app)) = crate::apps::App::remote(
+        "preferences", Some("appearance"), &mut NullSystem) else { panic!() };
+    d.app = app;
+    let exchange = |d: &mut Harness, expected: &str, reply: &str| {
+        let endpoint = d.app.remote.as_mut().unwrap();
+        assert_eq!(endpoint.take().unwrap(), expected.as_bytes());
+        endpoint.reply(reply.as_bytes().to_vec());
+        d.draw(Default::default());
+    };
+    exchange(&mut d, "page\nappearance", "show\nappearance");
+    exchange(&mut d, "query\nru\n", "mask\n255");
+    d.click(800., 478.);
+    assert_eq!(d.settings.mode, ThemeMode::Dark);
+    d.settings.wifi = false;
+    exchange(&mut d, "change\nmode 1", "apply\nwifi 1");
+    assert_eq!(d.settings.mode, ThemeMode::Light);
+    assert!(!d.settings.wifi);
+    d.click(108., 336.);
+    assert_eq!(d.app.section, Section::Appearance);
+    exchange(&mut d, "page\nlanguage", "show\nlanguage");
+    assert_eq!(d.app.section, Section::Language);
+}
+
+#[test]
 fn settings_sections_mount_in_both_languages_and_keep_control_bindings() {
     let mut d = Harness::new("unknown");
     assert_eq!(d.app.section, Section::Appearance);

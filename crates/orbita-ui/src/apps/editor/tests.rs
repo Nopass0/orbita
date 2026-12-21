@@ -49,6 +49,59 @@ fn frames_shift_select_copy_cut_paste_and_replace_all() {
     assert_eq!(editor.selection(), None);
 }
 
+#[test]
+fn process_commits_acknowledged_rows_and_resends_after_a_rejected_delta() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut e = EditorApp::connect(Some("/a"), &mut sys).unwrap();
+    let mut exchange = |e: &mut EditorApp, request: &str, reply: &str| {
+        let remote = e.remote.as_mut().unwrap();
+        assert_eq!(remote.take().unwrap(), request.as_bytes());
+        remote.reply(reply.as_bytes().to_vec());
+        frame(e, &mut sys, &mut ui, &[], "");
+    };
+    exchange(&mut e, "load\n/a", "loaded\nabc\n");
+    e.insert("X\nЯ");
+    exchange(&mut e, "splice\n0:1\nX\nЯabc", "edited");
+    e.backspace();
+    exchange(&mut e, "splice\n1:1\nabc", "edited");
+    e.backspace();
+    exchange(&mut e, "splice\n0:2\nXabc", "edited");
+    e.send_snapshot();
+    exchange(&mut e, "commit", "saved\n/a");
+    assert!(!e.dirty);
+    e.delete();
+    exchange(&mut e, "splice\n0:1\nXbc", "resync");
+    e.send_snapshot();
+    exchange(&mut e, "save\nXbc\n", "saved\n/a");
+    assert!(!e.dirty);
+}
+
+#[test]
+fn process_preserves_input_while_loading_and_defers_a_second_save() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut editor = EditorApp::connect(Some("/a"), &mut sys).unwrap();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let take = |e: &mut EditorApp| String::from_utf8(e.remote.as_mut().unwrap().take().unwrap()).unwrap();
+    assert_eq!(take(&mut editor), "load\n/a");
+    frame(&mut editor, &mut sys, &mut ui, &[], "Я");
+    editor.remote.as_mut().unwrap().reply("loaded\n!".as_bytes().to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('s'), ctrl)], "");
+    assert_eq!(take(&mut editor), "splice\n0:1\nЯ!");
+    editor.remote.as_mut().unwrap().reply(b"edited".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert_eq!(take(&mut editor), "save\nЯ!");
+    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('s'), ctrl)], "зыки");
+    editor.remote.as_mut().unwrap().reply(b"saved\n/a".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert!(editor.dirty);
+    assert_eq!(take(&mut editor), "save\nЯзыки!");
+    editor.remote.as_mut().unwrap().reply(b"saved\n/a".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert!(!editor.dirty);
+}
+
 /// An overflowing cut keeps text, selection and the existing clipboard.
 #[test]
 fn refused_cut_does_not_destroy_data() {

@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn generic_sdk_windows_only_offer_close_and_never_leave_a_pin() {
         let mut d = Desktop::new(crate::system::DemoSystem::boxed());
-        let wid = d.open_native("images");
+        let wid = d.open_native("custom-app");
         let owner = id("dock-test");
         let kind = d.windows.last().unwrap().kind();
         launch_menu(&mut d, kind, Some(wid), owner);

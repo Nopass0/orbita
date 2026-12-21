@@ -320,15 +320,86 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     assert_eq!(files.take_action(), None);
     check!("apps/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
         "on", "off", "audio", "mute", "wall", "all", "language"], ["title"]);
-    let mut photo = check!("apps/images", &["close", "images.folder"], ["name", "size"], "photo", &TINY_PNG);
-    photo.keyboard(&crate::FrameInput { text: "f".into(), ..Default::default() }, 374.);
-    assert_eq!(photo.take_action(), Some(2));
+    let photo = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/layout.html"),
+        include_str!("../../../../../apps/images/ui/style.css"), &[])).unwrap();
+    assert!(photo.accepts_frame());
     assert!(!photo.has_label("photo"));
-    let error = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/error.html"),
-        photo.original_design().1, &["close", "images.folder"])).unwrap();
+    let mut error = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/error.html"),
+        include_str!("../../../../../apps/images/ui/error.css"), &["images.folder", "close"])).unwrap();
     assert!(error.has_label("photo"));
+    error.keyboard(&crate::FrameInput {
+        text: "f".into(), keys: alloc::vec![down(Key::Enter)], ..Default::default()
+    }, 400.);
+    assert_eq!(error.events, [1, 2]);
     check!("sdk/ui-template", &["climb", "reset"], ["altitude"],
         "alpine", include_bytes!("../../../../../sdk/ui-template/assets/alpine.png"));
+}
+
+#[test]
+fn progress_clicks_reach_the_wait_mailbox_with_the_registered_action_and_fraction() {
+    let bar = "<progress id=\"p\" data-action=\"video.seek\">";
+    let css = ":root { padding: 20px; } #p { height: 20px; }";
+    assert!(NativeView::parse(&packet(bar, css, &["other"])).is_none());
+    let mut view = NativeView::parse(&packet(bar, css, &["other", "video.seek"])).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    let mut mailbox = crate::view_updates::Mailbox::default();
+    for (x, value) in [(20., 0), (90., 250), (160., 500), (299., 1000)] {
+        for buttons in [0, 1, 0] {
+            frame(&mut view, &mut ui, crate::FrameInput {
+                mouse: Some(crate::Vec2::new(x, 30.)),
+                buttons: crate::MouseButtons(buttons), ..Default::default()
+            });
+        }
+        mailbox.poll_timed(true, Some(0.1), || view.take_action());
+        let raw = mailbox.take(120).unwrap();
+        assert_eq!(orbita_abi::view_action::decode(raw), Some((1, Some(value))));
+        assert_eq!(view.take_action(), None);
+    }
+    assert!(view.replace_design("<progress id=\"p\">", css));
+    for buttons in [0, 1, 0] {
+        frame(&mut view, &mut ui, crate::FrameInput {
+            mouse: Some(crate::Vec2::new(160., 30.)),
+            buttons: crate::MouseButtons(buttons), ..Default::default()
+        });
+    }
+    assert_eq!(view.take_action(), None);
+}
+
+#[test]
+fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
+    let layout = include_str!("../../../../../apps/video/ui/layout.html");
+    let css = include_str!("../../../../../apps/video/ui/style.css");
+    let mut view = NativeView::parse(&packet(layout, css, &[
+        "video.previous", "video.back", "video.toggle", "video.forward", "video.next",
+        "video.repeat", "video.folder", "video.seek",
+    ])).unwrap();
+    assert!(view.accepts_frame());
+    assert!(!view.has_label("media"));
+    for id in ["track", "format", "position", "duration", "toggle", "repeat", "progress"] {
+        assert!(view.has_label(id), "{id}");
+    }
+    view.layout(680.);
+    assert!(view.content_h <= 540. - crate::shell::WINDOW_BAR_H);
+    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 8);
+
+    // A space character and its physical key often arrive in the same frame.
+    let mut launcher = down(Key::Space);
+    launcher.mods.ctrl = true;
+    view.keyboard(&crate::FrameInput {
+        text: "[]ro ".into(),
+        keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), launcher],
+        ..Default::default()
+    }, 496.);
+    assert_eq!(view.events, [1, 5, 6, 7, 2, 3, 4]);
+
+    let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[1, 2, 3, 4, 5, 6]).unwrap());
+    assert!(view.present_frame(frame.clone()));
+    view.text("progress", "525".into());
+    assert!(!view.replace_design(&layout.replace("<video id=\"media\">", "<p id=\"media\">X</p>"), css));
+    assert!(view.replace_design(layout, "#progress { height: 14px; }"));
+    let media = view.nodes.iter().find(|n| n.id == "media").unwrap();
+    assert!(Arc::ptr_eq(&frame, &media.image.as_ref().unwrap().1));
+    assert_eq!(view.nodes.iter().find(|n| n.id == "progress").unwrap().label, "525");
 }
 
 #[test]
@@ -357,6 +428,7 @@ fn all_hosted_windows_mount_and_keep_their_design_after_a_bad_edit() {
     use crate::apps::{App, AppKind};
     let mut ui = crate::ui::Ui::new();
     for kind in AppKind::ALL {
+        if matches!(kind, AppKind::Images | AppKind::Video) { continue; } // media processes publish their own scenes
         let mut app = App::new(kind, None, &mut crate::system::NullSystem);
         let scene = app.panel_mut().expect(kind.key());
         let (layout, css) = scene.original_design();

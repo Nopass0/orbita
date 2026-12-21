@@ -286,7 +286,8 @@ pub fn ui_fragment() -> String {
           SEQ TEMP[20].x, IN[6].xxxx, IMM[4].zzzz\n\
           MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
     // 5: Noise — хеш от целых координат пикселя.
-    s += "FLR TEMP[11].xy, TEMP[0].xyxy\n\
+    s += "ADD TEMP[11].xy, TEMP[0].xyxy, -IN[11].xyxy\n\
+          FLR TEMP[11].xy, TEMP[11].xyxy\n\
           DP2 TEMP[11].x, TEMP[11].xyxy, IMM[2].xyxy\n\
           SIN TEMP[11].x, TEMP[11].xxxx\n\
           MUL TEMP[11].x, TEMP[11].xxxx, IMM[2].zzzz\n\

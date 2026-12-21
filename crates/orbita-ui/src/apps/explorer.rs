@@ -24,7 +24,8 @@ use crate::ui::{ButtonKind, ButtonSize, CursorKind, id2};
 pub(crate) mod actions;
 mod location;
 mod panel;
-pub(crate) mod tags;
+mod remote;
+pub(crate) use orbita_sdk::view::workspace::tags;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,8 @@ pub enum View {
 
 /// Состояние проводника.
 pub struct ExplorerApp {
+    pub(super) remote: Option<super::workspace::Endpoint>,
+    select_after_refresh: Option<String>,
     pub(super) panel: Panel<panel::Tool>,
     status_key: Option<(usize, usize, Language)>,
     /// Текущий путь.
@@ -95,6 +98,7 @@ fn kind_text(e: &DirEntry, language: Language) -> &'static str {
     if e.is_dir {
         return language.text("Папка", "Folder");
     }
+    if video_path(&e.name) { return language.text("Видео", "Video"); }
     match file_icon(&e.name, false) {
         Icon::FiImg => language.text("Изображение", "Image"),
         Icon::FiZip => language.text("Архив", "Archive"),
@@ -106,7 +110,15 @@ fn kind_text(e: &DirEntry, language: Language) -> &'static str {
 impl ExplorerApp {
     /// Открывает проводник в каталоге `path`.
     pub fn new(path: &str, sys: &mut dyn SystemPort) -> ExplorerApp {
-        let mut e = ExplorerApp {
+        let mut e = Self::empty(path);
+        e.reload(sys);
+        e
+    }
+
+    pub(super) fn empty(path: &str) -> ExplorerApp {
+        ExplorerApp {
+            remote: None,
+            select_after_refresh: None,
             panel: panel::mount(),
             status_key: None,
             path: String::from(path),
@@ -129,13 +141,21 @@ impl ExplorerApp {
             tags: Tags::default(),
             thumbnails: Vec::new(),
             location: None,
-        };
-        e.reload(sys);
-        e
+        }
     }
 
     /// Refresh through the system port; the view handles failed listings.
     fn reload(&mut self, sys: &mut dyn SystemPort) {
+        if let Some(remote) = &mut self.remote {
+            self.panel.text("path", self.path.clone());
+            self.error = (!remote.post(format!("list\n{}", self.path))).then(|| String::from("busy"));
+            if self.selected.is_none() {
+                self.entries.clear();
+                self.thumbnails.clear();
+                self.directory_count = 0;
+            }
+            return;
+        }
         let listing = sys.list_dir(&self.path);
         self.apply_listing(sys, listing);
     }
@@ -149,7 +169,9 @@ impl ExplorerApp {
     ) {
         self.panel.text("path", self.path.clone());
         let previous = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.name.clone());
-        self.tags = Tags::decode(&sys.read_file(tags::FILE).unwrap_or_default());
+        if self.remote.is_none() {
+            self.tags = Tags::decode(&sys.read_file(tags::FILE).unwrap_or_default());
+        }
         match listing {
             Ok(v) => {
                 self.entries = v;
@@ -171,7 +193,8 @@ impl ExplorerApp {
             Thumbnail::Pending
         }).collect();
         self.usage = sys.disk_usage();
-        let index = previous.and_then(|n| self.entries.iter().position(|e| e.name == n));
+        let index = self.select_after_refresh.take().or(previous)
+            .and_then(|n| self.entries.iter().position(|e| e.name == n));
         self.select_one(index);
     }
 
@@ -223,7 +246,9 @@ impl ExplorerApp {
         if e.is_dir {
             self.go(&full, cx.sys);
         } else if image_path(&full) {
-            launch_image(cx.sys, &full, cx.requests);
+            cx.requests.push(Request::OpenImage(full));
+        } else if video_path(&full) {
+            launch_video(full, cx.requests);
         } else {
             cx.requests.push(Request::Open(AppKind::Editor, Some(full)));
         }
@@ -294,6 +319,9 @@ impl ExplorerApp {
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if let Some((request, reply)) = self.remote.as_mut().and_then(|r| r.received()) {
+            self.apply_reply(cx, &request, &reply);
+        }
         let t = cx.ui.theme;
         let language = cx.settings.language;
         self.sync_controls(language);
@@ -526,6 +554,10 @@ impl ExplorerApp {
         if let Some(i) = self.selected {
             let e = self.entries[i].clone();
             let full = join_path(&self.path, &e.name);
+            if self.remote.is_some() {
+                self.send_operation("delete", &full, cx);
+                return;
+            }
             match cx.sys.remove(&full) {
                 Ok(()) => cx.notify(Notice::new("Удалено", &e.name, Status::Success)),
                 Err(err) => cx.notify(Notice::new("Не удалось удалить", &err, Status::Danger)),
@@ -542,10 +574,26 @@ impl ExplorerApp {
     }
 
     fn dispatch(&mut self, target: Target, action: Action, cx: &mut AppCx) {
+        if self.remote.is_some() {
+            let operation = match action {
+                Action::Delete => Some("delete"),
+                Action::NewDir => Some("folder"),
+                Action::NewFile => Some("file"),
+                Action::Tag(Tag::Work) => Some("work"),
+                Action::Tag(Tag::Archive) => Some("archive"),
+                _ => None,
+            };
+            if let Some(op) = operation {
+                let path = String::from(target.path().unwrap_or(&self.path));
+                self.send_operation(op, &path, cx);
+                return;
+            }
+        }
         match action {
             Action::Open => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
-                Target::File { path, .. } if image_path(&path) => launch_image(cx.sys, &path, cx.requests),
+                Target::File { path, .. } if image_path(&path) => cx.requests.push(Request::OpenImage(path)),
+                Target::File { path, .. } if video_path(&path) => launch_video(path, cx.requests),
                 Target::File { path, .. } => cx.requests.push(Request::Open(AppKind::Editor, Some(path))),
                 Target::Background => {}
             },
@@ -648,6 +696,15 @@ pub(crate) fn image_path(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| TYPES.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
+pub(crate) fn video_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ["avi", "mjpg", "mjpeg", "y4m"]
+        .iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
+}
+
+fn launch_video(path: String, requests: &mut Vec<Request>) {
+    requests.push(Request::Open(AppKind::Video, Some(path)));
+}
+
 pub(crate) fn thumbnail(sys: &mut dyn SystemPort, path: &str) -> Option<Thumb> {
     let bytes = sys.read_file(path).ok()?;
     let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(&bytes)?;
@@ -658,12 +715,4 @@ fn draw_file(ui: &mut crate::ui::Ui, e: &DirEntry, r: Rect, ink: crate::Color, t
     if let Some(photo) = thumb {
         ui.p.bitmap_card(r, 5., ui.theme.surface_sunken, || Some(photo.clone()));
     } else { ui.icon(file_icon(&e.name,e.is_dir),r,ink); }
-}
-
-pub(crate) fn launch_image(sys: &mut dyn SystemPort, path: &str, requests: &mut Vec<Request>) {
-    let Some(command) = script_command(path) else { return };
-    let output = sys.exec(&format!("bg images {}", &command[3..]));
-    if output.status != 0 {
-        requests.push(Request::Notify(Notice::new("Изображения", &output.lines.join(" "), Status::Warning)));
-    }
 }

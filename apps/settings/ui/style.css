@@ -1,9 +1,18 @@
 :root { padding: 20px; gap: 8px; background: var(--surface-base); }
-h1 { height: 28px; font-size: 21px; color: var(--ink); text-align: left; }
-button { height: 30px; background: var(--surface-raised); color: var(--ink); font-size: 13px; border-radius: 9px; transition-duration: 100ms; }
-#night { background: #22252c; color: #f2f3f5; }
-#day { background: #eceef2; color: #14161a; }
-#accent { color: var(--accent-text); }
-#wall { background: var(--accent); color: var(--on-accent); }
-#all { color: var(--accent-text); flex-grow: 3; }
-#language { flex-grow: 2; }
+h1 { height: 28px; font-size: 21px; font-weight: 600; color: var(--ink); text-align: left; icon: i-palette; icon-color: var(--accent-text); }
+button { height: 30px; background: var(--surface-raised); color: var(--ink); font-size: 13px; border-radius: 10px; transition-duration: 145ms; }
+#night { background: linear-gradient(115deg, #10131e, #2b3347); color: #f2f3f5; icon: i-star; }
+#day { background: linear-gradient(115deg, #ffffff, #dbe5f4); color: #14161a; icon: i-display; }
+#dock { icon: i-grid; }
+#bottom { icon: i-list; }
+#grid { icon: i-grid; }
+#list { icon: i-list; }
+#white { icon: i-pencil; }
+#accent { color: var(--accent-text); icon: i-pencil; }
+#on { icon: i-orbit; }
+#off { icon: i-minus; }
+#audio { icon: i-volume; }
+#mute { icon: i-close; }
+#wall { background: linear-gradient(115deg, var(--accent), var(--accent-hover)); color: var(--on-accent); icon: i-image; font-weight: 600; }
+#all { color: var(--accent-text); background: var(--accent-soft); icon: i-tune; flex-grow: 3; }
+#language { icon: i-globe; flex-grow: 2; }

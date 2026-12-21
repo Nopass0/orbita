@@ -31,6 +31,8 @@ pub mod monitor;
 pub mod native;
 pub mod settings;
 pub mod terminal;
+/// UI controls exchanging messages with an independent application process.
+pub mod workspace;
 
 /// Вид приложения.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,14 +51,18 @@ pub enum AppKind {
     Settings,
     /// Оконный калькулятор.
     Calculator,
+    /// File-backed image viewer.
+    Images,
+    /// Standalone video player.
+    Video,
     /// A live view supplied by a native process.
     Native,
 }
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 7] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator];
+    pub const ALL: [AppKind; 9] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Images, AppKind::Video];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 6] =
@@ -76,6 +82,8 @@ impl AppKind {
             AppKind::Monitor => "Монитор",
             AppKind::Settings => "Настройки",
             AppKind::Calculator => "Калькулятор",
+            AppKind::Images => "Фото",
+            AppKind::Video => "Видеоплеер",
             AppKind::Native => "Приложение",
         }
     }
@@ -92,6 +100,8 @@ impl AppKind {
             Self::Monitor => "Monitor",
             Self::Settings => "Settings",
             Self::Calculator => "Calculator",
+            Self::Images => "Photos",
+            Self::Video => "Video",
             Self::Native => "Application",
         }
     }
@@ -106,6 +116,8 @@ impl AppKind {
             AppKind::Monitor => Icon::IDisplay,
             AppKind::Settings => Icon::ITune,
             AppKind::Calculator => Icon::IPlus,
+            AppKind::Images => Icon::IImage,
+            AppKind::Video => Icon::IDisplay,
             AppKind::Native => Icon::IOrbit,
         }
     }
@@ -120,6 +132,8 @@ impl AppKind {
             AppKind::Monitor => "monitor",
             AppKind::Settings => "settings",
             AppKind::Calculator => "calculator",
+            AppKind::Images => "images",
+            AppKind::Video => "video",
             AppKind::Native => "native",
         }
     }
@@ -146,6 +160,8 @@ impl AppKind {
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
             AppKind::Calculator => (380.0, 400.0),
+            AppKind::Images => (640.0, 444.0),
+            AppKind::Video => (680.0, 540.0),
             AppKind::Native => (360.0, 420.0),
         }
     }
@@ -177,6 +193,8 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Monitor => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
         AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
         AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
+        AppKind::Images => Paint::linear(145.0, t.amb_teal, t.amb_indigo),
+        AppKind::Video => Paint::linear(145.0, t.amb_rose, t.accent_deep),
     };
     let shadow = if dock {
         Shadow::new(0.0, 2.0, 8.0, 0.0, Color::hex(0x00000033))
@@ -278,7 +296,7 @@ impl App {
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
-            AppKind::Native => App::Native(native::NativeView::default()),
+            AppKind::Images | AppKind::Video | AppKind::Native => App::Native(native::NativeView::default()),
         }
     }
 

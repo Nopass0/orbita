@@ -43,6 +43,9 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
             "h1" => ("h1", "</h1>"),
             "p" => ("p", "</p>"),
             "img" => ("img", ""),
+            "video" if !resources.panel && open_row.is_none()
+                && nodes.iter().all(|n| n.tag != "video") => ("video", ""),
+            "progress" if !resources.panel => ("progress", ""),
             "meter" if !resources.panel => ("meter", ""),
             "slot" if resources.panel && id == "workspace" && open_row.is_none() && !sidebar => ("slot", ""),
             "slot" if resources.titlebar && titlebar && id == "address" => ("slot", ""),
@@ -53,7 +56,14 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         let mut node = Node::new(id, tag, open_row);
         node.titlebar = titlebar;
         node.sidebar = sidebar;
-        if tag == "slot" {
+        if matches!(tag, "video" | "progress") {
+            if tag == "progress" && rest != ">" {
+                let action = rest.strip_prefix(" data-action=\"")?.strip_suffix("\">")?;
+                node.action = Some(resources.actions.iter().position(|a| a == action)? as u64 + 1);
+            } else if rest != ">" { return None; }
+            node.contain = tag == "video";
+            node.height = if node.contain { 160. } else { 4. };
+        } else if tag == "slot" {
             if rest != ">" { return None; }
             if !sidebar { node.height = 0.; }
         } else if tag == "meter" {
@@ -145,6 +155,9 @@ fn access_key(name: &str) -> Option<Key> {
         "Escape" => Some(Key::Escape),
         "Up" => Some(Key::Up),
         "Down" => Some(Key::Down),
+        "Left" => Some(Key::Left),
+        "Right" => Some(Key::Right),
+        "Space" => Some(Key::Space),
         _ => {
             let mut chars = name.chars();
             let c = chars.next()?;

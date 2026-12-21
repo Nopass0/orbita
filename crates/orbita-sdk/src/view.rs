@@ -4,6 +4,10 @@ use alloc::vec::Vec;
 
 mod window;
 mod hosted;
+/// Streaming RGB frames for media windows.
+pub mod media;
+/// Process-side workspace requests and replies.
+pub mod workspace;
 pub use hosted::{HostedSurface, HostedWindow};
 pub use window::{Event, Ui, ViewError, Window};
 
@@ -44,7 +48,7 @@ pub enum WaitEvent<'a> {
 fn decode_wait<'a>(raw: u64, actions: &'a [&'a str]) -> WaitEvent<'a> {
     if raw == u64::MAX { return WaitEvent::Closed; }
     if raw == 0 { return WaitEvent::Idle; }
-    match actions.get((raw - 1) as usize).copied() {
+    match orbita_abi::view_action::decode(raw).and_then(|(slot, _)| actions.get(slot)).copied() {
         Some(action) => WaitEvent::Action(action),
         None => WaitEvent::Closed,
     }
@@ -71,7 +75,10 @@ impl<'a> View<'a> {
     pub fn next_action(&self) -> Option<&'a str> {
         loop {
             let event = call(nr::VIEW_EVENT, 0, 0, 0, 0);
-            if event != 0 { return self.actions.get((event - 1) as usize).copied(); }
+            if event != 0 {
+                let (slot, _) = orbita_abi::view_action::decode(event)?;
+                return self.actions.get(slot).copied();
+            }
         }
     }
 

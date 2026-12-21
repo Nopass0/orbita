@@ -177,6 +177,8 @@ impl Atlas {
             pixels: self.pixels.clone(), shelves: Vec::new(), next_y: 0,
             dirty: None, generation: self.generation,
         });
+        // Preserve the high-water mark for compact off-screen snapshots.
+        target.next_y = self.next_y;
         if target.generation != self.generation {
             target.pixels.copy_from_slice(&self.pixels);
             target.generation = self.generation;
@@ -186,6 +188,32 @@ impl Atlas {
                 target.pixels[range.clone()].copy_from_slice(&self.pixels[range]);
             }
         }
+    }
+
+    /// Private, read-only copy for speculative off-screen work. The normal
+    /// renderer keeps both its dirty range and its existing glyph storage.
+    pub(super) fn try_snapshot(&self, frame: &super::Frame) -> Option<Self> {
+        // Layout packs glyphs in contiguous shelves with a guard pixel.
+        // A hand-built frame may reference arbitrary UVs, in which case
+        // retain the complete atlas instead. One extra row covers rounding.
+        let mut rows = (self.next_y + 1).min(ATLAS_SIZE);
+        for g in &frame.instances {
+            if g.params[0] as u32 != super::Kind::Glyph as u32 { continue; }
+            let h = g.rect[3];
+            let (v0, v1) = (g.uv[1] * ATLAS_SIZE as f32, g.uv[3] * ATLAS_SIZE as f32);
+            if !(h >= 1. && h <= ATLAS_SIZE as f32 && v0 >= 0. && v1 - v0 == h
+                && v1 <= self.next_y as f32 && g.rect[1].abs() <= 65_536.) {
+                rows = ATLAS_SIZE;
+                break;
+            }
+        }
+        let len = (rows * ATLAS_SIZE) as usize;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.extend_from_slice(self.pixels.get(..len)?);
+        Some(Self {
+            pixels, shelves: Vec::new(), next_y: self.next_y, dirty: None, generation: self.generation,
+        })
     }
 
     /// Покрытие пикселя (для программного растеризатора).

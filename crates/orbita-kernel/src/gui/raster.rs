@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use orbita_arch_x86_64::smp_ap;
 use orbita_ui::{
     Rect,
-    gfx::{Frame, bands::Bands, soft::{RasterScratch, SoftRenderer}, text::Atlas, timing::FrameStamp},
+    gfx::{Frame, bands::Bands, soft::{RasterScratch, SavedScene, SoftRenderer, ThemePreview}, text::Atlas, timing::FrameStamp},
     shell::wallpaper,
     tokens::{AccentChoice, Theme, ThemeMode},
 };
@@ -28,6 +28,7 @@ struct Work {
     atlas: Option<Atlas>,
     frame: Frame,
     damage: Vec<Rect>,
+    switched: bool,
     start: f64,
     stamp: FrameStamp,
     elapsed: f32,
@@ -43,11 +44,13 @@ enum Background {
     Idle,
     Queued(Frame, Atlas),
     Warmup(Alternate),
+    Preview(SavedScene, ThemePreview),
     Building,
-    Ready(SoftRenderer),
+    Ready(SavedScene),
 }
 static BACKGROUND: Mutex<Background> = Mutex::new(Background::Idle);
 static REDRAW: AtomicBool = AtomicBool::new(false);
+static CANCEL_PREVIEW: AtomicBool = AtomicBool::new(false);
 
 // Wake the BSP without waiting for the next idle frame. Only repaint the
 // current selection, even if it changed while a worker was preparing it.
@@ -92,7 +95,22 @@ fn build_background() {
         }
         _ => unreachable!(),
     };
-    *BACKGROUND.lock() = next.map_or(Background::Idle, Background::Ready);
+    *BACKGROUND.lock() = next.map_or(Background::Idle, |s| Background::Ready(SavedScene::new(s)));
+    REDRAW.store(true, Ordering::Release);
+}
+
+// The standby renderer and every input are privately owned. No locks are
+// held while rasterizing. A concurrent edit is handled by the usual damage
+// comparison on the next real frame, never by displaying the preview as-is.
+fn prepare_scene() {
+    let job = core::mem::replace(&mut *BACKGROUND.lock(), Background::Building);
+    let Background::Preview(mut scene, input) = job else { unreachable!() };
+    let ready = scene.precompose(input, smp_ap::online_workers() as usize,
+        crate::ALLOCATOR.stats().free_bytes, || CANCEL_PREVIEW.load(Ordering::Acquire));
+    *BACKGROUND.lock() = Background::Ready(scene);
+    if ready {
+        orbita_std::println!("Orbita OS: gui alternate scene ready");
+    }
     REDRAW.store(true, Ordering::Release);
 }
 
@@ -112,7 +130,10 @@ fn background(work: &mut Work) {
     }
     let mut slot = BACKGROUND.lock();
     if let Background::Ready(next) = &mut *slot {
-        if work.renderer.exchange_background(desired, next) {
+        if next.exchange(desired, &mut work.renderer, &mut work.bands,
+            |band| &mut band.get_mut().pixels, crate::ALLOCATOR.stats().free_bytes)
+        {
+            work.switched = true;
             return;
         }
         // Release the spare pair before allocating another one. A third
@@ -148,6 +169,13 @@ fn paint(work: &Work, index: usize) {
 }
 
 fn publish(mut work: Work) {
+    // Raster damage is relative to the saved theme. The display still
+    // contains the other theme, including when the saved frame was exact.
+    if work.switched {
+        work.damage.clear();
+        work.damage.push(Rect::new(0., 0., work.frame.width as f32, work.frame.height as f32));
+        work.switched = false;
+    }
     work.elapsed = ((super::now_s() - work.start) * 1000.) as f32;
     *DONE.lock() = Some(work);
 }
@@ -182,6 +210,9 @@ fn render() {
     background(&mut work);
     work.clear = Some(work.frame.clear);
     work.damage = work.renderer.prepare_frame(&work.frame, work.atlas.as_ref().unwrap());
+    if !work.damage.is_empty() {
+        CANCEL_PREVIEW.store(true, Ordering::Release);
+    }
     *work.painters.get_mut() = 0;
     let painters = work.plan.prepare(&work.damage);
     if painters < 2 {
@@ -210,6 +241,8 @@ pub(super) struct Pipeline {
     pending: Option<FrameStamp>,
     logged_parallel: usize,
     warmed: bool,
+    settled: Option<u64>,
+    predicted: Option<u64>,
 }
 
 impl Pipeline {
@@ -234,19 +267,21 @@ impl Pipeline {
             atlas: None,
             frame: Frame::default(),
             damage: Vec::new(),
+            switched: false,
             start: 0.,
             stamp: FrameStamp::default(),
             elapsed: 0.,
             clear: None,
             painters: AtomicUsize::new(0),
         };
-        Some(Self { idle: Some(work), pending: None, logged_parallel: 1, warmed: false })
+        Some(Self { idle: Some(work), pending: None, logged_parallel: 1, warmed: false,
+            settled: None, predicted: None })
     }
 
     // Called on an idle heartbeat after startup animations settle. Leave a
     // busy AP, a pending real request or a previously prepared pair alone.
     pub(super) fn warm_background(&mut self, desktop: &Desktop) {
-        if self.warmed || self.pending.is_some() || smp_ap::online_workers() < 2 { return; }
+        if self.pending.is_some() || smp_ap::online_workers() < 2 { return; }
         let Some(work) = &self.idle else { return; };
         let preset = desktop.committed_wallpaper();
         if work.renderer.background_key() == 0 || preset.png().is_some()
@@ -254,9 +289,8 @@ impl Pipeline {
         {
             return;
         }
-        let mut slot = BACKGROUND.lock();
-        if !matches!(*slot, Background::Idle) { return; }
-        *slot = Background::Warmup(Alternate {
+        let Some(mut slot) = BACKGROUND.try_lock() else { return; };
+        let alternate = Alternate {
             preset,
             mode: match desktop.settings.mode {
                 ThemeMode::Dark => ThemeMode::Light,
@@ -267,7 +301,32 @@ impl Pipeline {
             width: work.frame.width,
             height: work.frame.height,
             scale: desktop.ui.p.scale,
-        });
+        };
+        if let Background::Ready(scene) = &*slot {
+            if !work.damage.is_empty() { return; }
+            let Some(layout) = ThemePreview::layout_key(&work.frame) else { return; };
+            // Wait for two quiet heartbeats at the same window positions.
+            if self.settled.replace(layout) != Some(layout) || self.predicted == Some(layout) {
+                return;
+            }
+            let target = Theme::for_mode(alternate.mode).with_accent(alternate.accent);
+            let key = wallpaper::cache_key(&target, preset, alternate.width, alternate.height, alternate.noise);
+            let Some(atlas) = &work.atlas else { return; };
+            let Some(input) = scene.preview(&work.frame, atlas, desktop.ui.theme, target,
+                key, crate::ALLOCATOR.stats().free_bytes) else { return; };
+            if smp_ap::submit_if_idle(1, prepare_scene) {
+                let Background::Ready(scene) = core::mem::replace(&mut *slot, Background::Idle)
+                    else { unreachable!() };
+                CANCEL_PREVIEW.store(false, Ordering::Release);
+                *slot = Background::Preview(scene, input);
+                self.predicted = Some(layout);
+            } else {
+                self.settled = None;
+            }
+            return;
+        }
+        if self.warmed || !matches!(*slot, Background::Idle) { return; }
+        *slot = Background::Warmup(alternate);
         self.warmed = smp_ap::submit_if_idle(1, build_background);
         if !self.warmed { *slot = Background::Idle; }
     }

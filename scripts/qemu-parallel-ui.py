@@ -36,7 +36,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
-    def move(x, y, delay=.13):
+    def move(x, y, delay=.22):
         qmp.call("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / size)}}
             for axis, v, size in [("x", x, 1920), ("y", y, 1080)]])
@@ -45,7 +45,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     def button(down):
         qmp.call("input-send-event", events=[
             {"type": "btn", "data": {"button": "left", "down": down}}])
-        time.sleep(.13)
+        time.sleep(.22)
 
     def click(x, y):
         move(x, y)
@@ -96,6 +96,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
         # Use a normal kernel, a fresh writable disk and the real launcher.
         assert f"boots={boot} " in log
         assert "desktop: native window opened" not in log
+        if boot == 1:
+            wait("vfs sync wrote")
         keys("ctrl", "spc")
         time.sleep(.8)
         command("calculator")
@@ -127,30 +129,32 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     if not measure:
         assert re.search(r"gui parallel raster complete \([2-8] APs, \d+ bands\)", log)
     assert log.count("desktop: label updated updates ") >= 2
-    assert "desktop: label updated size 96 × 60" in log
+    assert "desktop: media image 640x400" in log
+    # The very first timing line precedes the initial disk writeback.
+    # Keep pointer edges separate from provisioning a fresh guest.
+    wait("vfs sync wrote")
+    time.sleep(.6)
     positions = {}
     # Move the top window first so every title bar is reachable.
-    for i, target in zip(reversed(range(6)), [
-        (1200, 68), (1200, 533), (360, 68), (360, 533), (780, 533), (780, 68)
-    ]):
-        if measure:
-            # Process startup order depends on CPU scheduling. Keep the
-            # measured tool, its neighbours and the trajectory identical.
-            target = {"images": (1200, 68), "calculator": (1200, 533),
-                      "settings": (360, 68), "files": (360, 533),
-                      "monitor": (780, 533), "about": (0, 68)}[order[i]]
+    for i in reversed(range(6)):
+        # Reserve the wide top-right slot for the image viewer. Stage About
+        # at the left edge to keep the centre of the cascade accessible.
+        target = {"images": (1200, 68), "calculator": (1200, 533),
+                  "settings": (360, 68), "files": (360, 533),
+                  "monitor": (780, 533), "about": (0, 68)}[order[i]]
         positions[order[i]] = target
-        move(720 + 32 * i + 100, 290 + 28 * i + 22)
+        photo = order[i] == "images"
+        anchor = 200 if photo else 100
+        move((580 if photo else 720) + 32 * i + anchor,
+             (278 if photo else 290) + 28 * i + 22)
         button(True)
-        move(target[0] + 100, target[1] + 22)
+        move(target[0] + anchor, target[1] + 22)
         button(False)
-    if measure:
-        # The upper middle cell overlaps the initial cascade.
-        move(100, 90)
-        button(True)
-        move(880, 90)
-        button(False)
-        positions["about"] = (780, 68)
+    move(100, 90)
+    button(True)
+    move(880, 90)
+    button(False)
+    positions["about"] = (780, 68)
     print("windows", positions, flush=True)
     capture("arranged")
     if measure:
@@ -172,6 +176,9 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
                     line = completed[number].strip()
                     assert "input_samples=0 " not in line and "panic" not in log.lower(), line
                     print(f"{label} steps={n} {line}", flush=True)
+                    budgets = re.findall(r"gui budget [^\r\n]+", log)
+                    if budgets:
+                        print(f"{label} {budgets[-1]}", flush=True)
                     return
             raise AssertionError(f"no completed timing interval during {label}")
 
@@ -183,7 +190,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
         shifted = capture("shifted")
         assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
         move(sx + 96, sy + 21)
-        sample("drag", lambda i: move(sx + 96 + (30 - abs(i % 60 - 30)) * 4, sy + 21, .016))
+        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2, sy + 21, .006))
         move(sx + 96, sy + 21)
         button(False)
 
@@ -205,13 +212,13 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     keys("7")
     keys("ret")
     wait("desktop: label updated result 42", offset)
-    move(1550, 955)
+    move(1710, 910)
     dark = capture("desktop-dark")
     sx, sy = positions["settings"]
     click(sx + 90, sy + 23)
     keys("l")
     wait("desktop: preference theme light")
-    move(1550, 955)
+    move(1710, 910)
     light = capture("desktop-light")
     assert patch(dark, (x, y)) != patch(light, (x, y))
     keys("d")
@@ -222,6 +229,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     wait("desktop job settings exit=0", offset)
     wait("desktop: label updated updates ", offset)
     keys("ctrl", "alt", "t")
+    wait("desktop: workspace terminal pid=", offset)
     time.sleep(.6)
     # Move the terminal out of the calculator's bounds. Five native
     # windows remain, so this is the sixth cascading window.
@@ -265,6 +273,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     click(fx + 96, fy + 21)
     keys("e")
     wait("desktop: SDK open explorer", offset)
+    wait("desktop: workspace explorer pid=", offset)
     capture("explorer-panel")
     keys("ctrl", "w")
     time.sleep(.6)
@@ -275,7 +284,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     wait("desktop: native window opened settings pid=", offset)
     time.sleep(.6)
     keys("i")
-    log = wait("desktop: SDK open settings", offset)
+    wait("desktop: SDK open settings", offset)
+    log = wait("desktop: workspace preferences pid=", offset)
     capture("settings-panel")
     assert "panic" not in read_serial(serial).lower()
     print("\n".join(line for line in log.splitlines() if "gui timings" in line))

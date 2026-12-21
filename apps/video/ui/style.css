@@ -1,0 +1,11 @@
+:root { padding: 14px; gap: 9px; background: var(--surface-base); }
+#media { height: 96px; object-fit: contain; background: #0c0f19; border-radius: 12px; transition-duration: 160ms; }
+#track { height: 26px; font-size: 17px; color: var(--ink); text-align: left; padding: 6px; flex-grow: 3; }
+#format { height: 26px; font-size: 12px; color: var(--ink-muted); text-align: right; padding: 6px; flex-grow: 2; }
+#position { height: 16px; font-family: mono; color: var(--ink); font-size: 12px; }
+#duration { height: 16px; font-family: mono; color: var(--ink-muted); font-size: 12px; }
+#progress { height: 12px; color: var(--accent); background: var(--surface-sunken); flex-grow: 9; border-radius: 6px; transition-duration: 80ms; }
+button { height: 40px; font-size: 13px; color: var(--ink); background: var(--surface-raised); border-radius: 12px; transition-duration: 120ms; }
+#toggle { flex-grow: 2; font-size: 15px; background: var(--accent); color: var(--on-accent); }
+#repeat { background: var(--accent-soft); color: var(--accent-text); }
+#folder { background: var(--surface-sunken); }

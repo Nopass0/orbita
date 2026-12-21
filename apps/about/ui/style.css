@@ -1,9 +1,14 @@
 :root { padding: 20px; gap: 8px; background: var(--surface-base); }
-#banner { height: 48px; background: var(--surface-sunken); border-radius: 12px; object-fit: contain; }
-h1 { color: var(--ink); height: 24px; font-size: 21px; }
-p { color: var(--ink); background: var(--surface-raised); height: 20px; font-size: 12px; border-radius: 6px; text-align: left; padding: 8px; }
-#subtitle { color: var(--ink-muted); background: var(--surface-base); height: 14px; font-size: 11px; text-align: center; }
-#status { color: var(--accent-text); background: var(--surface-base); height: 18px; font-size: 11px; }
-button { height: 30px; color: var(--ink); background: var(--surface-sunken); font-size: 13px; border-radius: 9px; transition-duration: 100ms; }
-#key-refresh { background: var(--accent); color: var(--on-accent); }
-#adapter { height: 20px; font-size: 11px; color: var(--ink-muted); padding: 8px; }
+#banner { height: 70px; background: var(--surface-sunken); border-radius: 14px; object-fit: contain; }
+h1 { color: var(--ink); height: 24px; font-size: 22px; font-weight: 700; }
+p { color: var(--ink); height: 20px; font-size: 12px; text-align: left; padding: 4px; icon-color: var(--accent-text); }
+#system { icon: i-orbit; }
+#renderer { icon: i-display; }
+#cpu { height: 48px; icon: i-code; padding: 8px; background: var(--surface-raised); border-radius: 12px; font-weight: 600; text-overflow: shrink; }
+#memory { height: 48px; icon: i-drive; padding: 8px; background: var(--surface-raised); border-radius: 12px; font-weight: 600; text-overflow: shrink; }
+#network { icon: i-globe; text-overflow: shrink; }
+#status { color: var(--accent-text); height: 18px; font-size: 11px; transition-duration: 150ms; }
+button { height: 30px; color: var(--ink); background: var(--surface-overlay); font-size: 13px; border-radius: 10px; transition-duration: 130ms; }
+#key-refresh { icon: i-restore; background: linear-gradient(115deg, var(--accent), var(--accent-hover)); color: var(--on-accent); }
+#key-save { icon: i-download; }
+#adapter { height: 20px; font-size: 11px; color: var(--ink-muted); padding: 4px; }

@@ -101,6 +101,28 @@ impl ShellOutput for Collect {
 }
 
 impl SystemPort for KernelPort {
+    fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
+        // Take literal arguments to the loader. A path containing spaces or
+        // shell punctuation must never be evaluated as a command line.
+        Some((|| {
+            if !matches!(name, "terminal" | "editor" | "explorer" | "preferences"
+                | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video") {
+                return Err(String::from("Unknown window package"));
+            }
+            let path = format!("/apps/{name}.orbpkg");
+            // SAFETY: window launches occur in desktop.frame on the BSP, outside
+            // of the ABI and with no other live RAM volume borrow.
+            let raw = unsafe { (&mut *self.k.fs).read_file_path(&path) }.map_err(|_| format!("Missing {path}"))?;
+            let binary = orbita_process::OrbExec::parse(&raw).map_err(|_| format!("Invalid {path}"))?;
+            if binary.name() != name { return Err(format!("Wrong package in {path}")); }
+            let env = unsafe { &*self.k.env };
+            let launch = orbita_process::startup::Startup::new(name, arg.into_iter(),
+                env.vars().iter().map(|(k,v)| (k.as_str(),v.as_str())))?;
+            let net = unsafe { (&*self.k.net).summary() };
+            crate::abi::start_background(name, net, binary.payload(), launch, Some(reserved))
+        })())
+    }
+
     fn info(&self) -> SysInfo {
         let mut info = self.info.clone();
         if self.virgl_active.get() {
@@ -199,7 +221,7 @@ impl SystemPort for KernelPort {
 /// пустые каталоги при синхронизации не сохраняются — поэтому в каждой
 /// папке лежит скрытый `.keep`. Существующие файлы не перезаписываются,
 /// поэтому изменения пользователя переживают перезагрузку.
-fn seed_home(fs: &mut MemoryVolume) {
+fn seed_home(fs: &mut MemoryVolume, mirror: &mut orbita_fs::mirror::RamMirror) {
     for d in ["Проекты", "Документы", "Загрузки", "Изображения", "Рабочий стол"] {
         let dir = format!("/home/user/{d}");
         let _ = fs.create_dir_all(&dir);
@@ -209,7 +231,7 @@ fn seed_home(fs: &mut MemoryVolume) {
         }
     }
     let files: [(&str, &[u8]); 4] = [
-        ("/home/user/Alpine.png", include_bytes!("../../../assets/wallpapers/previews/alpine.png")),
+        ("/home/user/Alpine.png", include_bytes!(concat!(env!("OUT_DIR"), "/Alpine.png"))),
         ("/home/user/readme.md", "# Orbita OS
 
 Добро пожаловать. Файлы в /home сохраняются на диск.
@@ -223,8 +245,10 @@ for i in 1 2 3; do echo \"step $i\"; done
 ".as_bytes()),
     ];
     for (path, data) in files {
-        if fs.read_file_path(path).is_err() {
-            let _ = fs.create_file_path(path, data);
+        if fs.stat_path_nofollow(path).is_err() && fs.create_file_path(path, data).is_ok() {
+            // The bundled photo is reproducible on every boot. A synchronous
+            // first write of its 750 KiB would stall input on a fresh disk.
+            if path == "/home/user/Alpine.png" { mirror.seed(fs, path); }
         }
     }
 }
@@ -668,8 +692,9 @@ pub(crate) fn run(
         hostname: String::from("orbita"),
     };
     let port = KernelPort { k, runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
+    let mut mirror = orbita_fs::mirror::RamMirror::default();
     unsafe {
-        seed_home(&mut *k.fs);
+        seed_home(&mut *k.fs, &mut mirror);
         if let Err(e) = orbita_ui::shell::resources::install(&mut *k.fs) {
             println!("Orbita OS: UI resources unavailable {e:?}");
         }
@@ -788,7 +813,6 @@ pub(crate) fn run(
     let mut cpu_ms = 0.0f32;
     let mut gpu_ms = 0.0f32;
     let mut last_sync = now();
-    let mut mirror = orbita_fs::mirror::RamMirror::default();
     let mut mirrored = 0;
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
@@ -965,6 +989,7 @@ pub(crate) fn run(
         } else { None };
         // SAFETY: the ABI released the RAM volume before returning. Native
         // window mounting does not call into the shell or SystemPort.
+        let mounted = crate::abi::mount_workspace(&mut desktop);
         let (window_changed, response) = crate::abi::sync_windows(
             &mut desktop, completed.as_ref().and_then(|(_, id)| *id), unsafe { &mut *k.fs },
             frame_input.take(),
@@ -976,7 +1001,7 @@ pub(crate) fn run(
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
             mouse != input.mouse || buttons != input.buttons.0
         }) || budget != 64 || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
-        let changed = raster::take_redraw() || design_changed || window_changed
+        let changed = raster::take_redraw() || design_changed || window_changed || mounted
             || pointer != Some(state) || user_input || completed.is_some();
         pointer = Some(state);
         if !pacer.due(now(), changed, animating) {
@@ -1123,6 +1148,11 @@ pub(crate) fn run(
         }
         // Изменённые файлы — на диск раз в 5 секунд.
         if t2 - last_sync > 5.0 {
+            let (presented, missed, worst) = timings.budget();
+            println!(
+                "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2}",
+                presented, presented as f64 / (t2 - last_sync), missed, worst
+            );
             last_sync = t2;
             println!(
                 "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",

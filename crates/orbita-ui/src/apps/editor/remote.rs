@@ -1,0 +1,158 @@
+//! Asynchronous editor transfers. Only an acknowledged matching snapshot can
+//! clear the dirty flag; the user can keep typing while a write is in flight.
+use super::{AppCx, EditorApp, SystemPort};
+use crate::{apps::workspace::Endpoint, input::FrameInput};
+use alloc::{collections::VecDeque, format, string::String};
+use orbita_sdk::view::workspace::{chunk, split};
+
+#[derive(Default)]
+pub(super) struct Transfer {
+    pub loading: bool,
+    pub deferred: VecDeque<FrameInput>,
+    text: String,
+    sent: usize,
+    saving: bool,
+    again: bool,
+    edits: usize,
+    stale: bool,
+}
+
+impl EditorApp {
+    pub(in crate::apps) fn connect(path: Option<&str>, sys: &mut dyn SystemPort) -> Option<Self> {
+        let mut app = Self::new(None, sys);
+        let mut remote = Endpoint::default();
+        if !remote.post(format!("load\n{}", path.unwrap_or(""))) { return None; }
+        if let Some(path) = path {
+            app.panel.text("path", crate::apps::terminal::short_path(path));
+            app.path = Some(String::from(path));
+        }
+        app.remote = Some(remote);
+        app.transfer.loading = true;
+        app.message = Some(String::from("…"));
+        Some(app)
+    }
+
+    /// Retain a free queue slot for Save. If a burst exceeds the budget,
+    /// abandon deltas until a full snapshot has been written successfully.
+    pub(super) fn sync_rows(&mut self, first: usize, removed: usize, inserted: usize) {
+        let Some(remote) = &mut self.remote else { return };
+        let state = &mut self.transfer;
+        if state.loading || state.saving || state.edits >= 30 || state.stale {
+            state.stale = true;
+            return;
+        }
+        let mut message = format!("splice\n{first}:{removed}\n");
+        for (i, row) in self.lines[first..first + inserted].iter().enumerate() {
+            if i > 0 { message.push('\n'); }
+            if message.len() + row.len() > orbita_sdk::view::workspace::LIMIT {
+                state.stale = true;
+                return;
+            }
+            message.push_str(row);
+        }
+        if remote.post(message) { state.edits += 1; } else { state.stale = true; }
+    }
+
+    pub(super) fn send_snapshot(&mut self) {
+        if self.transfer.saving {
+            self.transfer.again = true;
+            return;
+        }
+        self.transfer.saving = true;
+        self.transfer.text = self.lines.join("\n");
+        self.transfer.sent = 0;
+        self.message = Some(String::from("…"));
+        if !self.transfer.stale && self.transfer.edits == 0 {
+            self.remote.as_mut().unwrap().post(String::from("commit"));
+        } else {
+            self.send_next();
+        }
+    }
+
+    fn send_next(&mut self) {
+        let data = chunk(&self.transfer.text[self.transfer.sent..]);
+        self.transfer.sent += data.len();
+        let op = if self.transfer.sent == self.transfer.text.len() { "save" } else { "append" };
+        self.remote.as_mut().unwrap().post(format!("{op}\n{data}"));
+    }
+
+    fn saved(&mut self, path: &str) -> Result<(), String> {
+        let valid = match &self.path {
+            Some(p) => path == p,
+            None => path.strip_prefix("/home/user/Документы/без имени")
+                .and_then(|name| name.strip_suffix(".txt")).is_some_and(|suffix|
+                    suffix.is_empty() || suffix.strip_prefix(' ')
+                        .is_some_and(|n| n.parse::<usize>().is_ok_and(|i| i >= 2))),
+        };
+        if !valid || path.chars().any(char::is_control) {
+            return Err(String::from("invalid document path"));
+        }
+        self.path = Some(String::from(path));
+        self.dirty = self.lines.iter().map(String::as_str).ne(self.transfer.text.split('\n'));
+        self.transfer.stale = self.dirty;
+        Ok(())
+    }
+
+    pub(super) fn apply_reply(&mut self, cx: &mut AppCx, request: &str, reply: &str) {
+        let (op, _) = split(request);
+        let (kind, value) = split(reply);
+        let failure = || String::from(if kind == "error" { value } else { "invalid editor response" });
+        if op == "splice" {
+            self.transfer.edits = self.transfer.edits.saturating_sub(1);
+            self.transfer.stale |= kind != "edited";
+        } else if self.transfer.loading {
+            if matches!(op, "load" | "more") && matches!(kind, "piece" | "loaded")
+                && !value.contains('\0') && self.transfer.text.len().saturating_add(value.len()) <= 32 * 1024 * 1024 {
+                self.transfer.text.push_str(value);
+                if kind == "piece" && !value.is_empty() {
+                    self.remote.as_mut().unwrap().post(String::from("more"));
+                    return;
+                }
+                self.lines = self.transfer.text.split('\n').map(String::from).collect();
+                self.cur = (0, 0);
+                self.anchor = None;
+                self.message = None;
+            } else {
+                self.read_only = true;
+                self.message = Some(failure());
+            }
+            self.transfer.loading = false;
+            self.transfer.text = String::new();
+        } else if self.transfer.saving {
+            if op == "append" && kind == "continue" {
+                self.send_next();
+                return;
+            }
+            let result = if matches!(op, "save" | "commit") && kind == "saved" {
+                self.saved(value)
+            } else {
+                self.transfer.stale = true;
+                Err(failure())
+            };
+            self.transfer.text = String::new();
+            self.transfer.saving = false;
+            self.report_save(cx, result);
+            if core::mem::take(&mut self.transfer.again) { self.send_snapshot(); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edit_while_saving_remains_dirty_and_paths_cannot_be_switched() {
+        let mut e = EditorApp::connect(Some("/a"), &mut crate::system::NullSystem).unwrap();
+        e.transfer.loading = false;
+        e.insert("first");
+        e.send_snapshot();
+        e.insert(" second");
+        assert!(e.saved("/b").is_err());
+        e.saved("/a").unwrap();
+        assert!(e.dirty);
+        assert_eq!(e.lines[0], "first second");
+        e.transfer.text = e.lines.join("\n");
+        e.saved("/a").unwrap();
+        assert!(!e.dirty);
+    }
+}

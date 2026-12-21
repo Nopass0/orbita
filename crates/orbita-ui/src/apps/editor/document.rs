@@ -85,6 +85,7 @@ impl EditorApp {
         }
         self.move_to((first, from), false);
         self.dirty = true;
+        self.sync_rows(first, last - first + 1, 1);
         true
     }
 
@@ -151,6 +152,7 @@ impl EditorApp {
         }
         self.anchor = None;
         self.dirty = true;
+        self.sync_rows(line, 1, self.cur.0 - line + 1);
     }
 
     /// Удаляет выделение или символ перед курсором, объединяя строки на границе.
@@ -174,6 +176,7 @@ impl EditorApp {
         }
         self.anchor = None;
         self.dirty = true;
+        self.sync_rows(self.cur.0, l - self.cur.0 + 1, 1);
     }
 
     /// Удаляет выделение или символ под курсором, объединяя строки на границе.
@@ -182,6 +185,7 @@ impl EditorApp {
             return;
         }
         let (l, c) = self.cur;
+        let rows = self.lines.len();
         if c < self.line_len(l) {
             let b0 = self.byte(l, c);
             let b1 = self.byte(l, c + 1);
@@ -194,6 +198,7 @@ impl EditorApp {
         }
         self.anchor = None;
         self.dirty = true;
+        self.sync_rows(l, rows - self.lines.len() + 1, 1);
     }
 
     /// Обрабатывает перемещение курсора; стрелки без Shift снимают выделение.

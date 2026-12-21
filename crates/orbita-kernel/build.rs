@@ -22,6 +22,19 @@ fn bake_startup(out: &std::path::Path) {
         let data = if name == "wallpaper" { miniz_oxide::deflate::compress_to_vec(&bytes, 4) } else { bytes };
         fs::write(out.join(name), data).expect("write baked startup graphics");
     }
+
+    // Seed the viewer with a window-sized picture. Keep the tiny wallpaper
+    // picker thumbnail separate and avoid decoding the full wallpaper at boot.
+    use orbita_ui::{gfx::bitmap::BitmapWallpaper, screenshot::SoftwareFrame};
+    let original = BitmapWallpaper::decode_png(wallpaper::Wallpaper::Alpine.png().unwrap())
+        .expect("decode bundled Alpine wallpaper");
+    let mut pixels = vec![0; 640 * 400];
+    let bounds = [0, 0, 640, 400];
+    assert!(original.blit_rounded_preview(&mut pixels, (640, 400, 640), bounds, bounds, 0));
+    let photo = SoftwareFrame::new(&pixels, 640, 400, 640).unwrap()
+        .capture((0., 0.), (640., 400.), 1.).unwrap().encode_png().unwrap();
+    assert_eq!(BitmapWallpaper::decode_png(&photo).unwrap().dimensions(), (640, 400));
+    fs::write(out.join("Alpine.png"), photo).expect("write sample photograph");
 }
 
 fn main() {

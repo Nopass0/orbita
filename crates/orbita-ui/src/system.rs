@@ -77,6 +77,12 @@ pub struct WallClock {
 
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Launch a registered package directly with at most one literal argument.
+    /// Kernel desktops return the new PID or a launch error. Hosts without
+    /// a process loader return None to support the in-memory UI emulator.
+    /// The reserved ID ties early exit and cancellation to the initiating window.
+    fn start_window(&mut self, _name: &str, _arg: Option<&str>, _reserved: u64) -> Option<Result<u32, String>> { None }
+
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
     /// Выполнить строку shell'а.

@@ -440,6 +440,11 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
 
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
+    // These reduced images exercise the GUI terminal on a fresh disk.
+    if matches!(smoke, Some(Smoke::Smp | Smoke::Terminal | Smoke::Layout)) {
+        pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
+        packed += 1;
+    }
     if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);

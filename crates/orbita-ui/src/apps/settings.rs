@@ -10,6 +10,7 @@ use crate::{
 use orbita_abi::appearance::Language;
 
 mod controls;
+mod remote;
 #[cfg(test)]
 mod tests;
 use controls::{Control, State};
@@ -119,6 +120,9 @@ const BINDINGS: &[(&str, Action)] = {
 
 /// A live, independently scrollable preferences window.
 pub struct SettingsApp {
+    pub(super) remote: Option<super::workspace::Endpoint>,
+    filter: Option<(Language, alloc::string::String)>,
+    visible: u8,
     pub(super) panel: Panel<Action>,
     section: Section,
     search: TextEdit,
@@ -134,6 +138,9 @@ impl SettingsApp {
             .and_then(|a| Section::ALL.iter().copied().find(|s| s.key() == a))
             .unwrap_or(Section::Appearance);
         Self {
+            remote: None,
+            filter: None,
+            visible: u8::MAX,
             panel: Panel::new(
                 include_str!("../../../../assets/ui/settings/layout.html"),
                 include_str!("../../../../assets/ui/settings/style.css"),
@@ -150,22 +157,35 @@ impl SettingsApp {
 
     /// Draw the registered controls selected by the current section and search.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if let Some((request, reply)) = self.remote.as_mut().and_then(|r| r.received()) {
+            self.apply_reply(cx, &request, &reply);
+        }
         let language = cx.settings.language;
         if self.last_page != Some((self.section, language)) {
             self.last_page = Some((self.section, language));
             self.panel.text("title", self.section.title(language).into());
         }
         let query = self.search.text.to_lowercase();
-        for page in Section::ALL {
+        for (i, page) in Section::ALL.into_iter().enumerate() {
             self.panel.active(page.key(), self.section == page);
-            self.panel.filtered(page.key(), !query.is_empty() && !page.key().contains(&query)
-                && !page.title(language).to_lowercase().contains(&query));
+            let hidden = if self.remote.is_some() { self.visible & (1 << i) == 0 }
+                else { !query.is_empty() && !page.key().contains(&query)
+                    && !page.title(language).to_lowercase().contains(&query) };
+            self.panel.filtered(page.key(), hidden);
         }
         let work = self.panel.draw_panel(cx, body);
         if let Some(rect) = work.search.filter(|r| r.h >= 16.) {
             let response = cx.ui.text_field(cx.id("search"), rect, &mut self.search,
                 language.text("Поиск", "Search"), Some(Icon::ISearch));
-            if response.clicked && !self.search.text.is_empty() {
+            if let Some(remote) = &mut self.remote {
+                if self.filter.as_ref().is_none_or(|(l, text)| *l != language || *text != self.search.text) {
+                    self.filter = Some((language, self.search.text.clone()));
+                    remote.latest("query\n", alloc::format!("query\n{}\n{}", language.key(), self.search.text));
+                }
+                if response.clicked && !self.search.text.is_empty() {
+                    remote.post(alloc::format!("find\n{}\n{}", language.key(), self.search.text));
+                }
+            } else if response.clicked && !self.search.text.is_empty() {
                 let query = self.search.text.to_lowercase();
                 if let Some(s) = Section::ALL.into_iter().find(|s| s.key().contains(&query)
                     || s.title(language).to_lowercase().contains(&query)) {
@@ -176,19 +196,28 @@ impl SettingsApp {
         }
         while let Some(action) = self.panel.take() {
             if let Action::Open(section) = action {
-                self.section = section;
-                self.scroll = 0.;
+                if let Some(remote) = &mut self.remote {
+                    remote.post(alloc::format!("page\n{}", section.key()));
+                } else {
+                    self.section = section;
+                    self.scroll = 0.;
+                }
             }
         }
+        let before = *cx.settings;
+        let profile = (self.state.auto_login, self.state.sync, self.state.remote);
         let (view, bindings) = self.panel.parts();
         let current = self.section;
         view.draw_widgets(cx, work.rect, &mut self.scroll, bindings,
             |action| matches!(action, Action::Field(s, _) if s == current),
             |cx, action, widget| {
                 if let Action::Field(_, control) = action {
-                    self.state.draw(cx, widget, control);
+                    self.state.draw(cx, widget, control, self.remote.as_mut());
                 }
             });
+        if let Some(remote) = self.remote.as_mut() {
+            remote::send_changes(remote, before, cx.settings, profile, &mut self.state);
+        }
     }
 }
 

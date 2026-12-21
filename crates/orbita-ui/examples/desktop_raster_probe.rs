@@ -88,6 +88,9 @@ fn main() {
         desktop.open_native(name);
         desktop.windows.last_mut().unwrap().app = App::Native(view(name));
     }
+    if std::env::args().any(|arg| arg == "--bands") {
+        return measure_bands(desktop);
+    }
     let mut target = vec![0; WIDTH * HEIGHT];
     let mut upper = RasterScratch::default();
     let mut lower = RasterScratch::default();
@@ -155,4 +158,199 @@ fn main() {
         .iter()
         .fold(0u64, |h, &p| (h ^ p as u64).wrapping_mul(0x0100_0000_01b3));
     println!("final frame={hash:x}");
+}
+
+// Exercise the same work queue as a four-vCPU guest, including changes
+// outside the moving window and theme switches with both wallpapers ready.
+fn measure_bands(mut desktop: Desktop) {
+    use orbita_ui::{Vec2, gfx::bands::Bands};
+    use std::sync::Mutex;
+    let input = |time, x| FrameInput {
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        scale: 1.,
+        time,
+        mouse: Some(Vec2::new(x, 89.)),
+        ..Default::default()
+    };
+    let mut plan = Bands::new(HEIGHT, 3);
+    let mut bands: Vec<_> = (0..plan.count())
+        .map(|i| {
+            Mutex::new((
+                vec![0; WIDTH * plan.rows(i).len()],
+                RasterScratch::default(),
+            ))
+        })
+        .collect();
+    let mut front = vec![0; WIDTH * HEIGHT];
+    for (window, (x, y)) in desktop.windows.iter_mut().zip([
+        (780., 533.),
+        (780., 68.),
+        (1200., 68.),
+        (360., 533.),
+        (1200., 533.),
+        (360., 68.),
+    ]) {
+        window.rect.x = x;
+        window.rect.y = y;
+    }
+    let [mut current, other] = [ThemeMode::Dark, ThemeMode::Light].map(|mode| {
+        desktop.settings.mode = mode;
+        desktop.frame(&input(10., 456.));
+        let p = &desktop.ui.p;
+        SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap()
+    });
+    let alternate_key = other.background_key();
+    let mut other = orbita_ui::gfx::soft::SavedScene::new(other);
+    let prewarm = std::env::args().any(|arg| arg == "--prewarm");
+    let verify = std::env::args().any(|arg| arg == "--verify");
+    let mut reference =
+        [ThemeMode::Dark, ThemeMode::Light].map(|_| SoftRenderer::new(WIDTH as u32, HEIGHT as u32));
+    let mut expected = if verify {
+        vec![0; front.len()]
+    } else {
+        Vec::new()
+    };
+    let mut time = 20.;
+    for (name, frames, period) in [("drag", 120, 1. / 60.), ("theme", 40, 0.18)] {
+        let mut times = Vec::new();
+        let mut switched = 0;
+        for i in 0..=frames {
+            let x = if name == "drag" {
+                360. + (30 - (i % 60 - 30i32).abs()) as f32 * 4.
+            } else {
+                360.
+            };
+            desktop.windows.last_mut().unwrap().rect.x = x;
+            desktop.settings.mode = if name == "theme" && i % 2 != 0 {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            if let App::Native(monitor) = &mut desktop.windows[0].app {
+                monitor.text("updates", format!("Обновлений · {}", time as u32));
+            }
+            let start = Instant::now();
+            desktop.frame(&input(time, x + 96.));
+            time += period;
+            let p = &desktop.ui.p;
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let desired = frame
+                .batches
+                .iter()
+                .find(|b| b.cache_key != 0)
+                .unwrap()
+                .cache_key;
+            let changed = current.background_key() != desired;
+            if changed {
+                assert!(other.exchange(
+                    desired,
+                    &mut current,
+                    &mut bands,
+                    |band| &mut band.get_mut().unwrap().0,
+                    usize::MAX
+                ));
+                switched += 1;
+            }
+            let damage = current.prepare_frame(frame, atlas);
+            let workers = plan.prepare(&damage).min(3);
+            let draw = || {
+                while let Some(j) = plan.claim() {
+                    let mut band = bands[j].lock().unwrap();
+                    let (pixels, scratch) = &mut *band;
+                    current.paint_rows(
+                        frame,
+                        atlas,
+                        &damage,
+                        plan.rows(j).start,
+                        pixels,
+                        WIDTH,
+                        scratch,
+                    );
+                }
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    scope.spawn(draw);
+                }
+                draw();
+            });
+            // Account for writes to a RAM target, including unchanged
+            // regions restored from another theme. No guest GOP is touched.
+            for (j, b) in bands.iter_mut().enumerate() {
+                let (src, _) = b.get_mut().unwrap();
+                let rows = plan.rows(j);
+                let dst = &mut front[rows.start * WIDTH..rows.end * WIDTH];
+                if changed {
+                    dst.copy_from_slice(src);
+                } else {
+                    for rect in &damage {
+                        for y in
+                            rows.start.max(rect.y as usize)..rows.end.min(rect.bottom() as usize)
+                        {
+                            let o = (y - rows.start) * WIDTH;
+                            let span = o + rect.x as usize..o + rect.right() as usize;
+                            dst[span.clone()].copy_from_slice(&src[span]);
+                        }
+                    }
+                }
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            if prewarm && name == "theme" && i == 1 {
+                println!("first switch damage={damage:?}");
+            }
+            if prewarm && name == "drag" && i == 0 {
+                // An idle AP gets the pre-drag frame. The subsequent theme
+                // switch still needs to reconcile any changed application data.
+                let started = Instant::now();
+                let target = orbita_ui::tokens::LIGHT.with_accent(desktop.settings.accent);
+                let snapshot = other
+                    .preview(
+                        frame,
+                        atlas,
+                        desktop.ui.theme,
+                        target,
+                        alternate_key,
+                        usize::MAX,
+                    )
+                    .unwrap();
+                let capture = started.elapsed().as_secs_f64() * 1000.;
+                assert!(other.precompose(snapshot, 3, usize::MAX, || false));
+                println!(
+                    "preview capture={capture:.3} total={:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.
+                );
+            }
+            if verify {
+                let oracle = &mut reference[usize::from(desktop.settings.mode == ThemeMode::Light)];
+                oracle.force_full = true;
+                oracle.render(frame, atlas, &mut expected, WIDTH);
+                if let Some(j) = expected.iter().zip(&front).position(|(a, b)| a != b) {
+                    panic!(
+                        "{name} frame {i} at ({}, {}) got {:x}, expected {:x}",
+                        j % WIDTH,
+                        j / WIDTH,
+                        front[j],
+                        expected[j]
+                    );
+                }
+            }
+            if i > 0 {
+                times.push(ms);
+            }
+        }
+        let first = times[0];
+        times.sort_by(f64::total_cmp);
+        let n = times.len();
+        let over = times.iter().filter(|&&v| v > 1000. / 60.).count();
+        let hash = front
+            .iter()
+            .fold(0u64, |h, &p| (h ^ p as u64).wrapping_mul(0x0100_0000_01b3));
+        println!(
+            "{name} n={n} switches={switched} first={first:.3} p50={:.3} p95={:.3} worst={:.3} ms misses={over} hash={hash:x}",
+            times[n / 2 - 1],
+            times[(n * 95).div_ceil(100) - 1],
+            times[n - 1]
+        );
+    }
 }

@@ -51,7 +51,7 @@ impl NativeView {
         for _ in 0..count {
             i = if reverse { (i + count - 1) % count } else { (i + 1) % count };
             let n = &self.nodes[i];
-            if n.hidden || !n.enabled || n.action.is_none() { continue; }
+            if n.hidden || !n.enabled || n.action.is_none() || n.tag == "progress" { continue; }
             self.focused = Some(i);
             let margin = self.root.padding.min((height - n.rect.h).max(0.) * 0.5);
             self.scroll = self.scroll.max(n.rect.bottom() + margin - height).min(n.rect.y - margin);
@@ -105,7 +105,8 @@ impl NativeView {
             if !k.down || k.mods.alt || k.mods.ctrl || k.mods.logo { continue; }
             match k.key {
                 Key::Tab => self.tab(k.mods.shift, height),
-                Key::Enter | Key::Backspace | Key::Space | Key::Escape | Key::Up | Key::Down => self.shortcut(k.key),
+                Key::Enter | Key::Backspace | Key::Space | Key::Escape | Key::Up | Key::Down
+                | Key::Left | Key::Right => self.shortcut(k.key),
                 Key::PageUp => self.scroll -= height,
                 Key::PageDown => self.scroll += height,
                 Key::Home => self.scroll = 0.,

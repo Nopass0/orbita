@@ -147,7 +147,9 @@ pub fn desktop_icons(d: &mut Desktop) {
         if is_dir {
             d.open(AppKind::Files, Some(&path));
         } else if explorer::image_path(&path) {
-            explorer::launch_image(d.sys.as_mut(),&path,&mut d.requests);
+            d.open(AppKind::Images, Some(&path));
+        } else if explorer::video_path(&path) {
+            d.open(AppKind::Video, Some(&path));
         } else {
             d.open(AppKind::Editor, Some(&path));
         }
@@ -229,6 +231,10 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
     resp
 }
 
+pub(crate) fn panel_tint(theme: &crate::tokens::Theme) -> Color {
+    theme.glass_fill_strong.percent(0.8)
+}
+
 /// Верхняя или нижняя панель оболочки.
 pub fn topbar(d: &mut Desktop) {
     let screen = d.ui.screen();
@@ -241,7 +247,7 @@ pub fn topbar(d: &mut Desktop) {
     let style = GlassStyle {
         blur: blur::LG * d.ui.look.blur,
         saturate: 1.8,
-        fill: t.glass_fill_strong.percent(0.8),
+        fill: panel_tint(&t),
         border: Color::TRANSPARENT,
         highlight: Color::TRANSPARENT,
         noise: if d.ui.look.noise { 0.05 } else { 0.0 },
@@ -533,7 +539,7 @@ fn window_menu(window: &super::Window, menu: usize) -> Vec<MenuItem> {
 #[test]
 fn file_menu_only_enables_new_window_for_launchable_packages() {
     let mut d = Desktop::new(crate::system::DemoSystem::boxed());
-    d.open_native("images");
+    d.open_native("custom-app");
     let file = window_menu(d.windows.last().unwrap(), 0);
     assert!(file[0].disabled);
     assert!(!file[1].disabled && !file[3].disabled);

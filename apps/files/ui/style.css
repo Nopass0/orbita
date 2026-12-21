@@ -1,15 +1,15 @@
 :root { padding: 20px; gap: 8px; background: var(--surface-base); }
 p { height: 14px; color: var(--ink-muted); font-size: 11px; text-align: left; padding: 2px; }
-#path { color: var(--accent-text); height: 18px; font-size: 13px; font-family: mono; }
-#preview { color: var(--ink); background: var(--surface-sunken); height: 28px; border-radius: 7px; padding: 8px; }
-button { height: 24px; color: var(--ink); background: var(--surface-raised); font-size: 12px; text-align: left; padding: 8px; border-radius: 7px; transition-duration: 90ms; }
-#explorer { height: 22px; padding: 2px; text-align: center; background: var(--accent-soft); color: var(--accent-text); }
-#terminal { height: 22px; padding: 2px; text-align: center; }
-#open { height: 22px; padding: 2px; text-align: center; background: var(--accent); color: var(--on-accent); }
-#key-home { height: 28px; text-align: center; padding: 2px; }
-#key-up { height: 28px; text-align: center; padding: 2px; }
-#key-root { height: 28px; text-align: center; padding: 2px; }
-#key-refresh { height: 28px; text-align: center; padding: 2px; color: var(--on-accent); background: var(--accent); }
-#previous { text-align: center; }
+#path { icon: i-folder; background: linear-gradient(115deg, var(--accent-soft), var(--surface-raised)); color: var(--accent-text); height: 40px; padding: 10px; font-size: 13px; font-family: mono; text-overflow: tail; border-radius: 12px; transition-duration: 150ms; }
+#preview { color: var(--ink); background: var(--surface-sunken); height: 28px; border-radius: 8px; font-size: 12px; padding: 8px; transition-duration: 125ms; }
+button { height: 24px; color: var(--ink); background: var(--surface-raised); font-size: 12px; text-align: left; padding: 8px; border-radius: 8px; transition-duration: 125ms; }
+#explorer { height: 22px; padding: 2px; text-align: center; icon: i-grid; background: var(--accent-soft); color: var(--accent-text); }
+#terminal { height: 22px; padding: 2px; text-align: center; icon: i-terminal; }
+#open { height: 22px; padding: 2px; text-align: center; background: linear-gradient(115deg, var(--accent), var(--accent-hover)); color: var(--on-accent); }
+#key-home { icon: i-home; height: 28px; text-align: center; padding: 2px; }
+#key-up { icon: i-chev-u; height: 28px; text-align: center; padding: 2px; }
+#key-root { icon: i-drive; height: 28px; text-align: center; padding: 2px; }
+#key-refresh { height: 28px; text-align: center; padding: 2px; color: var(--accent-text); background: var(--accent-soft); }
+#previous { text-align: center; icon: i-chev-l; background: var(--surface-sunken); }
 #page { height: 24px; text-align: center; font-family: mono; }
-#next { text-align: center; }
+#next { text-align: center; icon: i-chev-r; background: var(--surface-sunken); }

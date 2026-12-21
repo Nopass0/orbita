@@ -775,7 +775,11 @@ impl Ui {
 
     /// Тень меню (`shadow-menu`).
     pub fn menu_shadow(&self) -> [Shadow; 1] {
-        match self.theme.mode {
+        Self::menu_shadow_for(self.theme.mode)
+    }
+
+    pub(crate) fn menu_shadow_for(mode: ThemeMode) -> [Shadow; 1] {
+        match mode {
             ThemeMode::Dark => [Shadow::new(0.0, 16.0, 48.0, 0.0, Color::hex(0x000000a6))],
             ThemeMode::Light => [Shadow::new(0.0, 16.0, 48.0, 0.0, Color::hex(0x1e3a8a33))],
         }

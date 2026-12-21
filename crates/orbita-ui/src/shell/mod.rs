@@ -50,6 +50,15 @@ pub mod wallpaper;
 
 pub use wallpaper::Wallpaper;
 
+// Painting and the optional off-screen alternate theme use the same shadow.
+pub(crate) fn window_shadow(mode: ThemeMode, focus: f32) -> Shadow {
+    let base = match mode {
+        ThemeMode::Dark => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x00000073)),
+        ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
+    };
+    Shadow { color: base.color.fade(0.55 + 0.45 * focus), ..base }
+}
+
 /// Common network label using the ASCII hyphen present in the UI font.
 pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
 
@@ -228,6 +237,8 @@ pub struct Window {
     pub app: App,
     /// Name of the package owning this SDK window, independent of its caption.
     pub package: Option<String>,
+    /// Owner of a process-backed window. Remains stable across design swaps.
+    pub owner: Option<u32>,
     #[cfg(feature = "system")]
     design_watch: Option<orbita_shell::design::Design>,
     /// Прямоугольник в обычном состоянии.
@@ -252,6 +263,8 @@ impl Window {
             Some("settings") => AppKind::Settings,
             Some("monitor") => AppKind::Monitor,
             Some("calculator") => AppKind::Calculator,
+            Some("images") => AppKind::Images,
+            Some("video") => AppKind::Video,
             _ => self.app.kind(),
         }
     }
@@ -424,25 +437,31 @@ impl Desktop {
 
     /// Create the shell window once its background process has published a view.
     pub fn open_native(&mut self, package: &str) -> u64 {
-        let id = self.open(AppKind::Native, None);
+        let kind = match package {
+            "images" => AppKind::Images,
+            "video" => AppKind::Video,
+            _ => AppKind::Native,
+        };
+        let id = self.attach(kind, App::Native(Default::default()), None);
         self.windows.last_mut().unwrap().package = Some(package.into());
         id
     }
 
-    // Only fixed application identifiers reach the shell. Specialized built-in
-    // paths (such as the file manager at a specific directory) retain their args.
-    fn launch(&mut self, kind: AppKind, arg: Option<&str>) {
-        let package = match (kind, arg) {
-            (AppKind::About | AppKind::Monitor | AppKind::Calculator |
-                AppKind::Settings | AppKind::Files, None) => Some(kind.key()),
-            (AppKind::Files, Some("/home/user/Изображения")) => Some("images"),
-            (AppKind::Native, _) => return,
-            _ => None,
-        };
-        if let Some(name) = package {
-            if self.sys.exec(&format!("bg {name}")).status == 0 { return; }
+    /// Attach a registered workspace to a process started from the terminal.
+    /// The launcher may already have allocated this window for the same PID.
+    pub fn mount_workspace(&mut self, owner: u32, name: &str, arg: Option<&str>) -> Option<u64> {
+        if let Some(window) = self.windows.iter().find(|w| w.owner == Some(owner)) {
+            return Some(window.id);
         }
-        self.open(kind, arg);
+        let app = App::remote(name, arg, self.sys.as_mut())?;
+        let id = self.attach(app.kind(), app, Some(owner));
+        self.windows.last_mut()?.package = Some(name.into());
+        Some(id)
+    }
+
+    // Launcher shortcuts default to the complete process-backed applications.
+    fn launch(&mut self, kind: AppKind, arg: Option<&str>) {
+        if kind != AppKind::Native { self.open(kind, arg); }
     }
 
     /// Открывает приложение в новом окне (с анимацией `ob-win`).
@@ -450,9 +469,37 @@ impl Desktop {
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        let name = match kind {
+            AppKind::Files => "explorer",
+            AppKind::Settings => "preferences",
+            _ => kind.key(),
+        };
+        if kind != AppKind::Native && let Some(result) = self.sys.start_window(name, arg, self.next_id) {
+            let pid = match result {
+                Ok(pid) => pid,
+                Err(error) => {
+                    self.notify(Notice::new(kind.title(), &error, Status::Warning));
+                    return 0;
+                }
+            };
+            if matches!(kind, AppKind::Files | AppKind::Editor | AppKind::Terminal | AppKind::Settings) {
+                if let Some(id) = self.mount_workspace(pid, name, arg) { return id; }
+                // Never reuse a reserved ID while its failed process is exiting.
+                self.next_id += 1;
+                return 0;
+            }
+            let id = self.open_native(name);
+            self.windows.last_mut().unwrap().owner = Some(pid);
+            return id;
+        }
+        // The standalone emulator and host tests have no ELF process loader.
+        let app = App::new(kind, arg, self.sys.as_mut());
+        self.attach(kind, app, None)
+    }
+
+    fn attach(&mut self, kind: AppKind, app: App, owner: Option<u32>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let app = App::new(kind, arg, self.sys.as_mut());
         let (w, h) = kind.default_size();
         let screen = if self.ui.screen().w > 0.0 { self.ui.screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
         let w = math::min(w, screen.w - 40.0);
@@ -469,6 +516,7 @@ impl Desktop {
             id,
             app,
             package: None,
+            owner,
             #[cfg(feature = "system")]
             design_watch: resources::panel(kind),
             rect: Rect::new(x, y, w, h),
@@ -761,7 +809,7 @@ impl Desktop {
                     self.open(kind, arg.as_deref());
                 }
                 Request::OpenImage(path) => {
-                    crate::apps::explorer::launch_image(self.sys.as_mut(), &path, &mut self.requests);
+                    self.open(AppKind::Images, Some(&path));
                 }
                 Request::RunInTerminal { cwd, line } => {
                     let id = self.open(AppKind::Terminal, Some(&cwd));
@@ -931,10 +979,6 @@ impl Desktop {
         let dock_start = self.ui.p.instance_count();
 
         // Корпус окна: мягкая тень, стекло, контур, кромка.
-        let shadow = match t.mode {
-            ThemeMode::Dark => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x00000073)),
-            ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
-        };
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
         let mut style = self.ui.menu_style();
         style.border = t.stroke_subtle;
@@ -948,7 +992,7 @@ impl Desktop {
                 style.blur = 0.;
             }
         }
-        let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
+        let shadow = window_shadow(t.mode, fa);
         if max_t < 0.999 {
             self.ui.p.glass(r, rad, &style, &[shadow]);
         } else {
@@ -1095,6 +1139,7 @@ impl Desktop {
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {
             self.windows[idx].dock_source(dock_box, dock_start..self.ui.p.instance_count());
+            self.ui.p.window_surface(dock_start);
         }
         self.ui.pop_clip();
         self.ui.p.pop_transform();
@@ -1230,6 +1275,30 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
+    #[test]
+    fn workspace_registration_is_idempotent_and_process_scoped() {
+        let mut desktop = super::Desktop::new(crate::system::DemoSystem::boxed());
+        assert!(desktop.mount_workspace(100, "unknown", None).is_none());
+        for (pid, name) in [(7, "terminal"), (8, "editor"), (9, "explorer"), (10, "preferences")] {
+            let id = desktop.mount_workspace(pid, name, None).unwrap();
+            assert_eq!(desktop.mount_workspace(pid, name, None), Some(id));
+            let window = desktop.windows.last_mut().unwrap();
+            assert_eq!(window.owner, Some(pid));
+            assert_eq!(window.package.as_deref(), Some(name));
+            assert!(window.app.endpoint_mut().is_some());
+        }
+        assert_eq!(desktop.windows.len(), 4);
+    }
+
+    #[test]
+    fn media_windows_keep_their_specific_launcher_identity() {
+        let mut desktop = super::Desktop::new(crate::system::DemoSystem::boxed());
+        for (name, expected) in [("video", super::AppKind::Video), ("images", super::AppKind::Images)] {
+            desktop.open_native(name);
+            assert_eq!(desktop.windows.last().unwrap().kind(), expected);
+        }
+    }
+
     use super::*;
 
     #[test]

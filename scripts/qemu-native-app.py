@@ -400,20 +400,18 @@ def main():
             wait_for(
                 serial, args.timeout,
                 lambda text: ("Orbita OS: native images smoke" in text and
-                              "desktop: native window opened" in text and
-                              "desktop: label updated name Alpine.png" in text and
-                              "desktop: label updated size 96 × 60" in text),
+                              "desktop: native window opened images pid=" in text and
+                              "desktop: media image 640x400" in text),
                 "native images window with the seeded Alpine.png preview",
             )
             time.sleep(1.0)
             capture("images-before")
 
-            # Image layout: name 26, photo 208, size 20, close 34, gap 8.
-            close_y = 356.0 + 26.0 + 8.0 + 208.0 + 8.0 + 20.0 + 8.0 + 17.0  # 651
             offset = len(read_serial(serial))
-            click(CONTENT_X + CONTENT_W / 2, close_y)
+            qmp.call("send-key", keys=[{"type": "qcode", "data": key}
+                                       for key in ("ctrl", "w")], **{"hold-time": 50})
             wait_new_line(offset, lambda line: line.startswith("desktop job images exit=0"),
-                          "images process exit after close button")
+                          "images process exit after closing its window")
             time.sleep(0.3)
             capture("images")
 

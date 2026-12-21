@@ -139,6 +139,29 @@ mod frames {
     }
 
     #[test]
+    fn stale_remote_listing_is_ignored_and_video_opens_in_a_separate_player() {
+        let mut h = Harness::new();
+        let Some(crate::apps::App::Files(app)) = crate::apps::App::remote(
+            "explorer", Some("/home"), h.sys.as_mut()) else { panic!() };
+        h.app = app;
+        let take = |a: &mut ExplorerApp| String::from_utf8(a.remote.as_mut().unwrap().take().unwrap()).unwrap();
+        assert_eq!(take(&mut h.app), "list\n/home");
+        h.app.go("/home/user", h.sys.as_mut());
+        h.app.remote.as_mut().unwrap().reply(b"entries\n0\t1\tstale\n".to_vec());
+        h.frame(&[], "", true);
+        assert!(h.app.entries.is_empty());
+        assert_eq!(take(&mut h.app), "list\n/home/user");
+        h.app.remote.as_mut().unwrap().reply(b"entries\n0\t42\tclip.Y4M\n".to_vec());
+        h.frame(&[], "", true);
+        assert_eq!(h.app.entries[0].name, "clip.Y4M");
+        h.frame(&[(Key::Home, false)], "", true);
+        let requests = h.frame(&[(Key::Enter, false)], "", true);
+        assert!(matches!(&requests[..], [Request::Open(AppKind::Video, Some(path))] if path == "/home/user/clip.Y4M"));
+        h.frame(&[(Key::Delete, false)], "", true);
+        assert_eq!(take(&mut h.app), "delete\n/home/user/clip.Y4M");
+    }
+
+    #[test]
     fn no_selection_shows_folder_details_and_hiding_the_panel_returns_its_width() {
         let mut h = Harness::new();
         h.app.go("/", h.sys.as_mut());

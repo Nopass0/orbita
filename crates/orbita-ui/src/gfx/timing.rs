@@ -63,21 +63,39 @@ impl Samples {
 pub struct FrameTimings {
     frames: Samples,
     inputs: Samples,
+    total: u32,
+    missed: u32,
+    worst: f64,
 }
 
 impl FrameTimings {
     /// Complete a frame that changed the output, using the submitted stamp.
     /// `end` is the end of present, measured by the same clock as the stamp.
     pub fn presented(&mut self, stamp: FrameStamp, end: f64) {
-        self.frames.push(end - stamp.started);
+        let elapsed = end - stamp.started;
+        self.frames.push(elapsed);
+        if elapsed.is_finite() && elapsed >= 0.0 {
+            self.total += 1;
+            self.missed += u32::from(elapsed > 1.0 / 60.0);
+            self.worst = self.worst.max(elapsed);
+        }
         if let Some(input) = stamp.input {
             self.inputs.push(end - input);
         }
     }
 
+    /// All presentations since the last report, including ones outside the
+    /// p95 ring. Returns total, frames slower than 1/60 s and worst time in ms.
+    pub fn budget(&self) -> (u32, u32, f64) {
+        (self.total, self.missed, self.worst * 1000.0)
+    }
+
     /// Return (frames, inputs) then reset. Each pair is (sample count, p95
     /// milliseconds), with (0, 0) indicating a period without samples.
     pub fn take(&mut self) -> ((usize, f64), (usize, f64)) {
+        self.total = 0;
+        self.missed = 0;
+        self.worst = 0.0;
         (self.frames.take(), self.inputs.take())
     }
 }
@@ -85,6 +103,18 @@ impl FrameTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_present_counts_even_after_percentile_window_wraps() {
+        let mut times = FrameTimings::default();
+        for delta in [0.028, 0.017, f64::NAN, -0.01] {
+            times.presented(FrameStamp::default(), delta);
+        }
+        for _ in 0..300 { times.presented(FrameStamp::default(), 0.016); }
+        assert_eq!(times.budget(), (302, 2, 28.0));
+        assert_eq!(times.take().0, (256, 16.0));
+        assert_eq!(times.budget(), (0, 0, 0.0));
+    }
 
     #[test]
     fn busy_worker_keeps_the_submitted_stamp_and_first_pending_input() {

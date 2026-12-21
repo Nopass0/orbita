@@ -39,6 +39,16 @@ fn be_u32(b: &[u8]) -> u32 {
 }
 
 impl BitmapWallpaper {
+    /// Copy one bounded packed RGB24 surface into the compositor's native
+    /// pixel format. No pointers to user memory survive this operation.
+    pub fn from_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
+        if orbita_abi::nr::frame_len(width, height)? != data.len() { return None; }
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(data.len() / 3).ok()?;
+        pixels.extend(data.chunks_exact(3).map(|p| u32::from_be_bytes([255, p[0], p[1], p[2]])));
+        Some(Self { width: width as usize, height: height as usize, pixels })
+    }
+
     /// Decodes `png` into an opaque BGRA bitmap or returns the reason it was
     /// rejected. No filesystem, dynamic format plugins, or unsafe code.
     ///
@@ -209,6 +219,7 @@ impl BitmapWallpaper {
         card: [i32; 4],
         clip: [i32; 4],
     ) -> bool {
+        if card[2] > 384 || card[3] > 240 { return false; }
         self.blit_rounded_preview(target, viewport, card, clip, 0)
     }
 
@@ -230,8 +241,8 @@ impl BitmapWallpaper {
     ) -> bool {
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
-        if !(1..=384).contains(&w)
-            || !(1..=240).contains(&h) || width > stride
+        if !(1..=2048).contains(&w)
+            || !(1..=2048).contains(&h) || width > stride
             || stride.checked_mul(height).is_none_or(|n| n > target.len())
         {
             return false;
@@ -248,6 +259,16 @@ impl BitmapWallpaper {
             return false;
         }
         let (w, h) = (w as usize, h as usize);
+        if radius == 0 && self.dimensions() == (w, h) {
+            let left = (x0 - x) as usize;
+            let len = (x1 - x0) as usize;
+            for screen_y in y0..y1 {
+                let src = (screen_y - y) as usize * w + left;
+                let dst = screen_y as usize * stride + x0 as usize;
+                target[dst..dst + len].copy_from_slice(&self.pixels[src..src + len]);
+            }
+            return true;
+        }
         let radius = usize::from(radius).min(w / 2).min(h / 2);
         let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
         let mut written = false;
@@ -381,6 +402,16 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_preserves_rgb_order_clip_and_row_padding() {
+        let data = [0x11, 0x22, 0x33, 0xff, 0, 0, 0, 0, 0xff, 0, 0xff, 0];
+        assert!(super::BitmapWallpaper::from_rgb24(2, 2, &data[..11]).is_none());
+        let photo = super::BitmapWallpaper::from_rgb24(2, 2, &data).unwrap();
+        let mut target = [0; 6];
+        assert!(photo.blit_rounded_preview(&mut target, (2,2,3), [0,0,2,2], [1,0,2,2], 0));
+        assert_eq!(target, [0,0xffff0000,0,0,0xff00ff00,0]);
+    }
+
     #[test]
     fn preview_partial_blit_matches_full_scaling_and_preserves_stride() {
         let image = super::BitmapWallpaper { width: 96, height: 60,

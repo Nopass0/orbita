@@ -24,6 +24,9 @@ use crate::geom::Rect;
 use crate::math;
 
 mod layer;
+mod scene;
+mod window;
+pub use scene::{SavedScene, ThemePreview};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod shadow_sse;
 
@@ -572,7 +575,7 @@ pub fn shade(
             if cov <= 0.0 {
                 return Px::default();
             }
-            noise_color(hash_noise(px, py), inst.params[2], cov)
+            noise_color(hash_noise(px - inst.uv[0], py - inst.uv[1]), inst.params[2], cov)
         }
         _ => Px::default(),
     }
@@ -693,6 +696,7 @@ pub struct SoftRenderer {
     scratch: HashMap<u64, (u32, Rect)>,
     raster: RasterScratch,
     layer_end: Option<(usize, usize)>,
+    foreground: Option<window::Surface>,
     previous_clear: Option<u32>,
     cache_key: u32,
     cache: Vec<u32>,
@@ -712,6 +716,7 @@ pub struct RasterScratch {
     backdrop_rows: BackdropRows,
     layer: layer::Retained,
     grain: GrainTable,
+    window: window::Cache,
 }
 
 /// Whether both sides of scanline `split` have enough work for a second
@@ -795,6 +800,7 @@ impl SoftRenderer {
             scratch: HashMap::new(),
             raster: RasterScratch::default(),
             layer_end: None,
+            foreground: None,
             previous_clear: None,
             cache_key: 0,
             cache: Vec::new(),
@@ -978,6 +984,11 @@ impl SoftRenderer {
         } else {
             layer::stable_prefix(frame, cached_batch, &self.prev_order, &order)
         };
+        self.foreground = if self.force_full || !damage.iter().any(|r| r.w * r.h >= 32_768.) {
+            None
+        } else {
+            window::Surface::identify(frame)
+        };
         self.scratch_order = core::mem::replace(&mut self.prev_order, order);
         self.scratch = core::mem::replace(&mut self.prev, cur);
         self.force_full = false;
@@ -1016,7 +1027,7 @@ impl SoftRenderer {
         let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        let RasterScratch { layer, backdrop_rows, stroke, grain } = scratch;
+        let RasterScratch { layer, backdrop_rows, stroke, grain, window } = scratch;
         let mut paint = |target: &mut [u32], d: Rect, commands: core::ops::Range<usize>| {
             let (x0, y0) = (d.x as u32, d.y as u32);
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
@@ -1089,10 +1100,21 @@ impl SoftRenderer {
                 draw(b);
             }
         };
+        let mut compose = |target: &mut [u32], d: Rect, range: core::ops::Range<usize>| {
+            if let Some(surface) = &self.foreground {
+                if range.start <= surface.start && range.end >= surface.end
+                    && window.draw(surface, range.start, d, band, rows, self.atlas_gen, target, &mut paint)
+                {
+                    paint(target, d, surface.end..range.end);
+                    return;
+                }
+            }
+            paint(target, d, range);
+        };
         for d in damage {
             let d = d.intersect(&band);
             if !d.is_empty() {
-                layer.compose(self, d, target, rows, height, &mut paint, frame.instances.len());
+                layer.compose(self, d, target, rows, height, &mut compose, frame.instances.len());
             }
         }
     }
@@ -1558,9 +1580,22 @@ fn add_damage(list: &mut Vec<Rect>, r: Rect) {
     }
     list.push(merged);
     if list.len() > 12 {
-        let a = list.pop().unwrap();
-        let b = list.pop().unwrap();
-        list.push(a.union(&b));
+        // A small change in the top panel and one in the dock may arrive
+        // consecutively. Combining those just because they were last can
+        // turn a few glyphs into a full-screen repaint. At most 78 pairs.
+        let mut best = (f32::INFINITY, 0, 1);
+        for (i, a) in list.iter().enumerate() {
+            for (j, b) in list.iter().enumerate().skip(i + 1) {
+                let both = a.union(b);
+                let extra = both.w * both.h - a.w * a.h - b.w * b.h;
+                if extra < best.0 {
+                    best = (extra, i, j);
+                }
+            }
+        }
+        let (_, i, j) = best;
+        let other = list.swap_remove(j);
+        list[i] = list[i].union(&other);
     }
 }
 
@@ -1734,9 +1769,9 @@ impl GrainTable {
         }
         draw_sampled_edges(inst, &[], atlas, area, core, target, rows, &|_, _| Px::default());
         let (x0, x1) = (core.x as usize, core.right() as usize);
-        let first_column = (x0 as u32).wrapping_mul(NOISE_X_STEP);
+        let first_column = (x0 as u32).wrapping_sub(inst.uv[0] as i32 as u32).wrapping_mul(NOISE_X_STEP);
         for y in core.y as usize..core.bottom() as usize {
-            let seed = (y as u32).wrapping_mul(NOISE_Y_STEP);
+            let seed = (y as u32).wrapping_sub(inst.uv[1] as i32 as u32).wrapping_mul(NOISE_Y_STEP);
             let mut column = first_column;
             for pixel in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
                 let index = noise_index(column, seed);
@@ -1774,8 +1809,8 @@ fn draw_material_core(
     } else if x1 <= 1 << 23 && y1 <= 1 << 23 {
         // In this range every nonnegative pixel centre is exact in f32.
         // Reuse the row seed and advance the column seed modulo 2^32.
-        let first_column = (x0 as u32).wrapping_mul(NOISE_X_STEP);
-        let mut row = (y0 as u32).wrapping_mul(NOISE_Y_STEP);
+        let first_column = (x0 as u32).wrapping_sub(inst.uv[0] as i32 as u32).wrapping_mul(NOISE_X_STEP);
+        let mut row = (y0 as u32).wrapping_sub(inst.uv[1] as i32 as u32).wrapping_mul(NOISE_Y_STEP);
         for y in y0..y1 {
             let mut column = first_column;
             for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
@@ -1790,7 +1825,7 @@ fn draw_material_core(
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             for (x, dst) in (x0..x1).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
-                let src = noise_color(hash_noise(x as f32 + 0.5, py), inst.params[2], 1.0);
+                let src = noise_color(hash_noise(x as f32 + 0.5 - inst.uv[0], py - inst.uv[1]), inst.params[2], 1.0);
                 if src.a <= 0.0005 { continue; }
                 *dst = pack(src.over(unpack(*dst)));
             }
@@ -3323,6 +3358,25 @@ mod tests {
                 let (prev, scratch) = capacities.unwrap();
                 let expected = if frame % 2 == 0 { (scratch, prev) } else { (prev, scratch) };
                 assert_eq!((renderer.prev.capacity(), renderer.scratch.capacity()), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_limit_joins_neighbours_even_when_distant_updates_arrive_last() {
+        let mut changes: Vec<_> = (0..12)
+            .map(|i| Rect::new(10. + i as f32 * 30., 10., 12., 10.))
+            .collect();
+        changes.push(Rect::new(1630., 1010., 16., 12.));
+        for offset in 0..changes.len() {
+            let mut damage = Vec::new();
+            for &r in changes.iter().cycle().skip(offset).take(changes.len()) {
+                add_damage(&mut damage, r);
+            }
+            assert_eq!(damage.len(), 12);
+            assert!(damage.iter().all(|r| r.w <= 44. && r.h <= 14.));
+            for r in &changes {
+                assert!(damage.iter().any(|d| d.intersect(r) == *r));
             }
         }
     }

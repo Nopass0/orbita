@@ -91,6 +91,7 @@ struct Node {
     duration: f32,
     color: Option<Tint>,
     bg: Option<Tint>,
+    decor: style::Decor,
     hidden: bool,
     row: Option<u32>,
     row_gap: f32,
@@ -116,6 +117,7 @@ impl Node {
             height: 36., size: 16., radius: 0., duration: 0., color: None, bg: None, hidden: false,
             row, row_gap: 6., grow: 1., align: 0.5, padding: 0., mono: false, changed: false,
             rect: Rect::ZERO, paint: paint::State::default(),
+            decor: style::Decor::default(),
             overflow: paint::Overflow::Ellipsis,
         }
     }
@@ -212,12 +214,15 @@ impl NativeView {
             if old.required && (new.image.is_some() || old.titlebar != new.titlebar
                 || old.sidebar != new.sidebar
                 || (new.tag == "slot") != (old.tag == "slot")
+                || (new.tag == "progress") != (old.tag == "progress")
+                || (new.tag == "video") != (old.tag == "video")
                 || new.meter.is_some() != old.meter.is_some()
                 || (new.tag == "widget") != (old.tag == "widget")) { return false; }
             new.required = old.required;
             new.enabled = old.enabled;
             new.active = old.active;
             new.filtered = old.filtered;
+            if old.tag == "video" { new.image.clone_from(&old.image); }
             if old.bound && new.image.is_none() {
                 new.label.clone_from(&old.label);
                 new.english = None;
@@ -236,7 +241,7 @@ impl NativeView {
 
     /// Return the IDs of controls that accept text updates.
     pub fn label_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button")).map(|n| n.id.as_str())
+        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button" | "progress")).map(|n| n.id.as_str())
     }
 
     /// Check a target before applying a group of label changes.
@@ -246,7 +251,7 @@ impl NativeView {
 
     /// Update a label in place, preserving layout and animation identity.
     pub fn text(&mut self, id: &str, label: String) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button")) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button" | "progress")) {
             n.bound = true;
             if n.english.take().is_some() || n.label != label {
                 n.label = label;
@@ -267,6 +272,22 @@ impl NativeView {
         self.root.bg.map(|color| color.resolve(theme))
     }
 
+    /// Whether this scene has a dedicated, mutable media surface.
+    pub fn accepts_frame(&self) -> bool {
+        self.nodes.iter().any(|node| node.tag == "video")
+    }
+
+    /// Swap the displayed frame. A renderer can retain the old pixels until
+    /// it finishes painting. A generation distinguishes reused allocations.
+    pub fn present_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static GENERATION: AtomicUsize = AtomicUsize::new(1);
+        let Some(node) = self.nodes.iter_mut().find(|n| n.tag == "video") else { return false };
+        node.changed = node.image.is_none();
+        node.image = Some((GENERATION.fetch_add(1, Ordering::Relaxed), image));
+        true
+    }
+
     pub(super) fn draw(&mut self, cx: &mut AppCx, body: Rect) {
         if body.is_empty() { return; }
         self.layout(body.w);
@@ -278,12 +299,21 @@ impl NativeView {
 
         cx.ui.push_clip(body, 0.);
         let scroll_id = cx.id("native.scroll");
-        let offset = cx.ui.scroll(scroll_id, body, self.content_h, &mut self.scroll)
-            .clamp(0., (self.content_h - body.h).max(0.));
-        let origin = crate::Vec2::new(body.x, body.y - offset);
+        // The single media surface absorbs vertical slack. Shrink it first
+        // when a window gets smaller to keep playback controls reachable.
+        let stretch = self.nodes.iter().find(|n| n.tag == "video" && !n.hidden)
+            .map_or(0., |n| (body.h - self.content_h).max(1. - n.height));
+        let content = self.content_h + stretch;
+        let offset = cx.ui.scroll(scroll_id, body, content, &mut self.scroll)
+            .clamp(0., (content - body.h).max(0.));
+        let mut origin = crate::Vec2::new(body.x, body.y - offset);
         let count = self.nodes.len();
         for (i, node) in self.nodes.iter_mut().enumerate() {
             let mut r = node.rect.translate(origin);
+            if node.tag == "video" && !node.hidden {
+                r.h += stretch;
+                origin.y += stretch;
+            }
             if node.hidden || r.intersect(&body).is_empty() { continue; }
             if let Some(meter) = &mut node.meter {
                 if i + 1 == count && node.row.is_none() {

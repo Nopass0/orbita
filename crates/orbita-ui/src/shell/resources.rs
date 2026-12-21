@@ -26,10 +26,11 @@ const STOCK: &[(&str, &str, &str)] = &[
     design!("settings", "../../../../apps/settings/ui"),
     design!("files", "../../../../apps/files/ui"),
     design!("images", "../../../../apps/images/ui"),
+    design!("video", "../../../../apps/video/ui"),
     (
         "images-error",
         include_str!("../../../../apps/images/ui/error.html"),
-        include_str!("../../../../apps/images/ui/style.css"),
+        include_str!("../../../../apps/images/ui/error.css"),
     ),
 ];
 
@@ -47,7 +48,7 @@ impl Window {
     pub fn publish(&mut self, view: NativeView, fs: &mut MemoryVolume) {
         self.design_watch = match self.package.as_deref() {
             Some("images") if view.has_label("photo") => Design::new("images-error"),
-            Some(name @ ("calculator" | "monitor" | "about" | "settings" | "files" | "images")) => {
+            Some(name @ ("calculator" | "monitor" | "about" | "settings" | "files" | "images" | "video")) => {
                 Design::new(name)
             }
             Some(id) if !STOCK.iter().any(|item| item.0 == id) => {

@@ -13,6 +13,16 @@ pub struct RamMirror {
 }
 
 impl RamMirror {
+    /// Mark a newly created, reproducible seed as already backed by the
+    /// installation image. Call only before the first pass and before edits.
+    /// Subsequent writes, including replacement by a new inode, sync normally.
+    pub fn seed(&mut self, fs: &MemoryVolume, path: &str) {
+        if self.revision.is_some() || self.pending() { return; }
+        if let Ok(m) = fs.stat_path_nofollow(path) && m.is_file() {
+            self.saved.insert(path.into(), (m.inode, m.generation));
+        }
+    }
+
     /// Schedule a pass if a previous pass completed and RAM may have changed.
     /// The caller supplies disjoint absolute directory roots and a path filter.
     pub fn begin(&mut self, fs: &MemoryVolume, roots: &[&str], include: fn(&str) -> bool) {
@@ -88,6 +98,25 @@ mod tests {
         fs.replace_file_path("/home/docs/a", b"a").unwrap();
         fs.replace_file_path("/home/b", b"b").unwrap();
         fs
+    }
+
+    #[test]
+    fn pristine_seed_costs_no_write_but_the_first_user_edit_does() {
+        let mut fs = volume();
+        let mut m = RamMirror::default();
+        m.seed(&fs, "/home/docs/a");
+        m.begin(&fs, &["/home/docs"], |_| true);
+        assert!(!m.pending());
+        fs.replace_file_path("/home/docs/a", b"mine").unwrap();
+        m.seed(&fs, "/home/docs/a");
+        m.begin(&fs, &["/home/docs"], |_| true);
+        assert!(m.pending());
+        m.step(&fs, |path, content| {
+            assert_eq!(path, "/home/docs/a");
+            assert_eq!(content, b"mine");
+            true
+        });
+        assert!(!m.pending());
     }
 
     #[test]

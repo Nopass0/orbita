@@ -3,6 +3,9 @@
 //! retains ownership of kernel state, process trees, I/O and window events.
 use super::*;
 use alloc::{boxed::Box, collections::VecDeque};
+use alloc::sync::Arc;
+use orbita_ui::gfx::bitmap::BitmapWallpaper;
+mod service;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
 use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
 use orbita_ui::{
@@ -11,7 +14,7 @@ use orbita_ui::{
     view_updates::{Labels, Mailbox, PATCH_LIMIT},
 };
 
-const MAX_JOBS: usize = 8;
+const MAX_JOBS: usize = 16;
 static JOBS: Mutex<VecDeque<Box<Job>>> = Mutex::new(VecDeque::new());
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
@@ -23,6 +26,7 @@ struct Job {
     entry: u64,
     slices: u64,
     worker: Option<usize>,
+    port: Option<Box<service::Port>>,
     preemptions: u64,
     last: Option<ap_user::Interval>,
     local: bool,
@@ -42,8 +46,15 @@ struct Job {
 #[derive(Default)]
 struct Bridge {
     owner: u32,
+    reserved: Option<u64>,
     window: Option<u64>,
     view: Option<NativeView>,
+    media: bool,
+    frame: Option<Arc<BitmapWallpaper>>,
+    workspace_name: Option<&'static str>,
+    argument: Option<String>,
+    workspace: bool,
+    exchange: orbita_ui::view_updates::Exchange,
     labels: Labels,
     inbox: Mailbox,
     parked: Option<syscall::ResumeFrame>,
@@ -89,7 +100,8 @@ pub(crate) fn start_background(
     net: String,
     payload: &[u8],
     startup: Startup,
-) -> Result<String, String> {
+    reserved: Option<u64>,
+) -> Result<u32, String> {
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
     if !user_timer::available() {
         return Err(String::from("bg: LAPIC unavailable"));
@@ -133,6 +145,11 @@ pub(crate) fn start_background(
     // the temporary rollback list, never the pages it describes.
     drop(data);
     let pid = startup.pid;
+    let workspace_name = ["terminal", "editor", "explorer", "preferences"].into_iter().find(|s| *s == name);
+    let argument = startup.arguments.split(|b| *b == 0).nth(1)
+        .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);
+    // SAFETY: the AP owns its private port until collection.
+    unsafe { ap_user::install_service(service::dispatch) };
     let job = Box::new(Job {
         name: name.into(),
         root,
@@ -140,6 +157,7 @@ pub(crate) fn start_background(
         entry,
         slices: 0,
         worker: None,
+        port: Some(Box::new(service::Port::new(&startup))),
         preemptions: 0,
         last: None,
         local: smp_ap::online_workers() == 0,
@@ -155,11 +173,14 @@ pub(crate) fn start_background(
         resume: None,
         bridge: Some(Box::new(Bridge {
             owner: pid,
+            reserved,
+            workspace_name,
+            argument,
             ..Default::default()
         })),
     });
     JOBS.lock().push_back(job);
-    Ok(format!("{name} started pid={pid}"))
+    Ok(pid)
 }
 
 impl Job {
@@ -193,15 +214,33 @@ impl Job {
         let frame = self.resume.get_or_insert_with(|| {
             ap_user::initial(self.root, self.entry, USER_STACK_TOP)
         });
-        let pid = self.bridge.as_ref().unwrap().owner;
+        let bridge = self.bridge.as_mut().unwrap();
+        let pid = bridge.owner;
+        let mut port = self.port.take().unwrap();
+        port.media = bridge.media && !bridge.inbox.closed();
+        port.labels = core::mem::take(&mut bridge.labels);
+        service::deliver(slot, port);
         // SAFETY: worker ownership excludes this job from all BSP entry
         // and teardown paths until the matching frame is collected.
         if !unsafe { ap_user::submit(slot, pid, frame) } {
+            self.reclaim(slot);
             return false;
         }
         self.worker = Some(slot);
         self.resume = None;
         true
+    }
+
+    fn reclaim(&mut self, slot: usize) {
+        let mut port = service::reclaim(slot);
+        let b = self.bridge.as_mut().unwrap();
+        b.labels = core::mem::take(&mut port.labels);
+        match port.update.take() {
+            Some(service::Update::Mount(view)) if !b.workspace => b.mount(view),
+            Some(service::Update::Frame(image)) if !b.inbox.closed() => b.frame = Some(image),
+            _ => {}
+        }
+        self.port = Some(port);
     }
 
     fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64, mut remote: Option<ap_user::Completion>) -> Option<i64> {
@@ -338,8 +377,15 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
     })?;
     let mut job = jobs.remove(index)?;
     if let Some(result) = &remote {
-        job.worker = None;
+        let slot = job.worker.take().unwrap();
+        job.reclaim(slot);
         observe(&jobs, &mut job, result.interval);
+        if result.reason == ap_user::Stop::Serviced {
+            job.resume = Some(result.frame);
+            job.slices += 1;
+            jobs.push_back(job);
+            return None;
+        }
     } else {
         job.local = true;
     }
@@ -348,10 +394,11 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
         JOBS.lock().push_back(job);
         return None;
     };
-    let window = job.bridge.as_ref().unwrap().window;
+    let bridge = job.bridge.as_ref().unwrap();
+    let window = bridge.window.or(bridge.reserved);
     let pid = job.bridge.as_ref().unwrap().owner;
-    let line = format!("{} exit={} slices={} pid={pid} ap_ticks={}",
-        job.name, status, job.slices, job.preemptions);
+    let line = format!("{} exit={} slices={} pid={pid} ap_ticks={} ap_calls={}",
+        job.name, status, job.slices, job.preemptions, job.port.as_ref().unwrap().count);
     orbita_platform::log_line_fmt(format_args!("desktop job {line}"));
     job.output.push(line.clone());
     *RESULT.lock() = Some(job.output.join("\n"));
@@ -360,6 +407,16 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
 }
 
 impl Bridge {
+    fn mount(&mut self, view: NativeView) {
+        self.labels = Labels::new(view.label_ids());
+        self.media = view.accepts_frame();
+        self.frame = None;
+        self.view = Some(view);
+        if self.inbox.closed() { self.window = None; }
+        self.inbox = Mailbox::default();
+        self.clicked = false;
+    }
+
     fn take_event(&mut self, now: u64) -> Option<u64> {
         let event = self.inbox.take(now)?;
         self.clicked = event != 0 && event != u64::MAX;
@@ -374,6 +431,32 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
         return u64::MAX;
     };
     match op {
+        nr::WORKSPACE_SHOW if r.a1 | r.a2 | r.a3 | r.a4 == 0 && b.workspace_name.is_some()
+            && !b.workspace && b.window.is_none() && b.view.is_none() => {
+            b.workspace = true;
+            0
+        }
+        nr::WORKSPACE_RECV if b.workspace && !b.inbox.closed() && r.a3 == 0 && r.a4 == 0
+            && r.a2 <= nr::WORKSPACE_LIMIT as u64 && user_range_ok(r.a1, r.a2) => {
+            let Some(bytes) = b.exchange.receive(r.a2 as usize) else { return u64::MAX };
+            // SAFETY: exclusive APP range with validated capacity.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), r.a1 as *mut u8, bytes.len()) };
+            bytes.len() as u64
+        }
+        nr::WORKSPACE_SEND if b.workspace && !b.inbox.closed() && r.a3 == 0 && r.a4 == 0
+            && r.a2 <= nr::WORKSPACE_LIMIT as u64 && user_range_ok(r.a1, r.a2) => {
+            // SAFETY: the stopped caller's checked range is copied by reply.
+            let packet = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
+            if b.exchange.reply(packet) { 0 } else { u64::MAX }
+        }
+        nr::VIEW_FRAME if b.media && !b.inbox.closed()
+            && nr::frame_len(r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
+            // SAFETY: copy checked caller data to private storage before returning.
+            let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
+            let Some(pixels) = BitmapWallpaper::from_rgb24(r.a3, r.a4, bytes) else { return u64::MAX };
+            b.frame = Some(Arc::new(pixels));
+            0
+        }
         nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
             && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0 => {
             // SAFETY: user_text validates the caller's range. Copy it while
@@ -431,19 +514,13 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             b.preference = Some(setting.into());
             0
         }
-        nr::VIEW_SHOW if r.a2 <= 512 * 1024 && user_range_ok(r.a1, r.a2) => {
+        nr::VIEW_SHOW if !b.workspace && r.a2 <= 512 * 1024 && user_range_ok(r.a1, r.a2) => {
             // SAFETY: validated user memory, no user pointer retained.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
             let Some(view) = NativeView::parse(bytes) else {
                 return u64::MAX;
             };
-            b.labels = Labels::new(view.label_ids());
-            b.view = Some(view);
-            if b.inbox.closed() {
-                b.window = None;
-            }
-            b.inbox = Mailbox::default();
-            b.clicked = false;
+            b.mount(view);
             0
         }
         nr::VIEW_EVENT | nr::VIEW_WAIT
@@ -493,6 +570,29 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
     }
 }
 
+/// Mount SDK controls outside the job lock and volume borrow.
+pub(crate) fn mount_workspace(desktop: &mut Desktop) -> bool {
+    let pending = JOBS.lock().iter().find_map(|j| {
+        let b = j.bridge.as_ref()?;
+        (b.workspace && b.window.is_none() && !b.inbox.closed())
+            .then(|| (b.owner, b.workspace_name.unwrap(), b.argument.clone(), b.reserved))
+    });
+    let Some((pid, name, arg, reserved)) = pending else { return false };
+    // A launcher may have closed its window while the package was loading.
+    // Only terminal-initiated jobs can allocate a new window here.
+    let id = match reserved {
+        Some(id) => desktop.windows.iter().any(|w| w.id == id && w.owner == Some(pid) && !w.closing)
+            .then_some(id),
+        None => desktop.mount_workspace(pid, name, arg.as_deref()),
+    };
+    if let Some(b) = JOBS.lock().iter_mut().filter_map(|j| j.bridge.as_mut()).find(|b| b.owner == pid) {
+        b.window = id;
+        if id.is_none() { b.inbox.poll(false, || None); }
+    }
+    orbita_platform::log_line_fmt(format_args!("desktop: workspace {name} pid={pid} window={id:?}"));
+    true
+}
+
 /// Exchange owned updates between quanta. No process code runs here.
 pub(crate) fn sync_windows(
     desktop: &mut Desktop,
@@ -508,7 +608,13 @@ pub(crate) fn sync_windows(
     for job in JOBS.lock().iter_mut() {
         let b = job.bridge.as_mut().unwrap();
         if b.view.is_some() && b.window.is_none() {
-            b.window = Some(desktop.open_native(&job.name));
+            b.window = Some(if let Some(id) = b.reserved.take() {
+                id
+            } else {
+                let id = desktop.open_native(&job.name);
+                desktop.windows.last_mut().unwrap().owner = Some(b.owner);
+                id
+            });
             orbita_platform::log_line_fmt(format_args!(
                 "desktop: native window opened {} pid={}",
                 job.name, b.owner
@@ -523,6 +629,20 @@ pub(crate) fn sync_windows(
             b.inbox.poll(false, || None);
             continue;
         };
+        if b.workspace {
+            if let Some(endpoint) = window.app.endpoint_mut() {
+                if let Some(reply) = b.exchange.collect() {
+                    endpoint.reply(reply);
+                    dirty = true;
+                }
+                if b.exchange.idle() && let Some(packet) = endpoint.take() {
+                    if b.exchange.send(packet) {
+                        b.inbox.poll_timed(true, input, || Some(1));
+                    }
+                }
+            }
+            continue;
+        }
         let mut updated = false;
         if let Some(update) = b.view.take() {
             window.publish(update, fs);
@@ -531,6 +651,13 @@ pub(crate) fn sync_windows(
         let App::Native(view) = &mut window.app else {
             continue;
         };
+        if let Some(image) = b.frame.take() {
+            if job.name == "images" {
+                let (w, h) = image.dimensions();
+                orbita_platform::log_line_fmt(format_args!("desktop: media image {w}x{h}"));
+            }
+            updated |= view.present_frame(image);
+        }
         if let Some(pref) = b.preference.take() {
             let _ = Desktop::shell_command(&mut desktop.settings, &pref);
             orbita_platform::log_line_fmt(format_args!("desktop: preference {pref}"));

@@ -1,4 +1,7 @@
 :root { padding: 8px; gap: 8px; background: var(--term-bg); }
 #workspace { padding: 12px; color: var(--term-fg); font-size: 14px; }
-button { color: var(--term-fg); background: var(--stroke-subtle); height: 26px; font-size: 12px; border-radius: 8px; transition-duration: 90ms; }
-#search { color: var(--term-blue); background: var(--accent-soft); }
+button { color: var(--term-fg); background: var(--stroke-subtle); height: 26px; font-size: 12px; border-radius: 9px; transition-duration: 120ms; }
+#older { icon: i-chev-l; icon-color: var(--term-blue); }
+#newer { icon: i-chev-r; icon-color: var(--term-blue); }
+#search { icon: i-search; color: var(--term-blue); background: linear-gradient(110deg, var(--accent-soft), var(--stroke-subtle)); border-color: var(--stroke-subtle); }
+#clear { icon: i-trash; icon-color: var(--term-dim); }

@@ -67,7 +67,11 @@ impl Bands {
             if area <= 0.0 {
                 continue;
             }
-            parallelism += usize::from(area >= 32768.0);
+            // Scattered labels, icons and controls each require a separate
+            // walk of the display list. Share those passes across idle CPUs
+            // even when their combined pixel area is small. A caret or one
+            // pointer update should still stay on the primary worker.
+            parallelism += usize::from(area >= 32768.0 || (damage.len() >= 6 && area >= 2048.0));
             let at = cost[..self.active].partition_point(|&c| c >= area);
             self.order.copy_within(at..self.active, at + 1);
             cost.copy_within(at..self.active, at + 1);
@@ -117,6 +121,21 @@ mod tests {
         assert_eq!(b.claim(), None);
         assert_eq!(b.prepare(&[]), 0);
         assert_eq!(b.claim(), None);
+    }
+
+    #[test]
+    fn scattered_controls_share_work_but_small_markers_stay_local() {
+        let mut bands = Bands::new(1080, 3);
+        let mut regions: Vec<_> = (0..6)
+            .map(|i| Rect::new(30., 15. + i as f32 * 180., 2., 12.))
+            .collect();
+        assert_eq!(bands.prepare(&regions), 1);
+        for i in [0, 2, 5] {
+            regions[i].w = 56.;
+            regions[i].h = 42.;
+        }
+        assert_eq!(bands.prepare(&regions), 3);
+        assert_eq!(bands.prepare(&regions[..3]), 1);
     }
 
     #[test]

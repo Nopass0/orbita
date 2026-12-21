@@ -589,7 +589,7 @@ impl GpuRenderer {
 
     fn preview_sprite(&mut self, inst: &Instance, photo: &orbita_ui::gfx::PreviewDraw) -> Option<Instance> {
         let [x,y,width,height] = photo.card;
-        if !(1..=384).contains(&width) || !(1..=240).contains(&height) { return None; }
+        if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) { return None; }
         let (w,h) = (width as u32,height as u32);
         let key = (photo.identity as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (u64::from(w)<<32) ^ (u64::from(h)<<16) ^ u64::from(photo.radius) ^ 0xdd27877afad48102;

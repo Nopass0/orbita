@@ -147,8 +147,8 @@ impl KernelShellHost<'_> {
         let startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
             env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup)
-                .map(|message| (0, message));
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None)
+                .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
         let output = run.stdout.join("\n");

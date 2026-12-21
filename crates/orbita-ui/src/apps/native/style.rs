@@ -1,6 +1,29 @@
 //! Bounded styling rules for OV01. Theme tokens stay live across appearance changes.
 use super::{Node, color, unit};
-use crate::{Color, tokens::Theme};
+use crate::{Color, gfx::text::Face, icons::Icon, tokens::Theme};
+
+/// Optional decoration is independent of hit targets, row layout and bindings.
+#[derive(Default)]
+pub(super) struct Decor {
+    pub border: Option<Tint>,
+    pub gradient: Option<(f32, Tint)>,
+    pub leading: Option<Icon>,
+    pub icon_color: Option<Tint>,
+    pub weight: u16,
+}
+
+impl Decor {
+    pub fn face(&self, mono: bool) -> Face {
+        match (mono, self.weight) {
+            (true, 600 | 700) => Face::Mono700,
+            (true, _) => Face::Mono400,
+            (_, 400) => Face::Sans400,
+            (_, 600) => Face::Sans600,
+            (_, 700) => Face::Sans700,
+            _ => Face::Sans500,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Tint {
@@ -22,13 +45,21 @@ impl Tint {
             "on-accent" => |t| t.on_accent,
             "accent-text" => |t| t.accent_text,
             "accent-soft" => |t| t.accent_soft,
+            "accent-hover" => |t| t.accent_hover,
+            "accent-line" => |t| t.accent_line,
             "surface-base" => |t| t.surface_base,
             "surface-raised" => |t| t.surface_raised,
             "surface-sunken" => |t| t.surface_sunken,
+            // Flat controls have no window shadow. On a white theme the
+            // popup fill alone is indistinguishable from the window surface.
+            "surface-overlay" => |t| if t.surface_overlay == t.surface_base {
+                t.surface_raised
+            } else { t.surface_overlay },
             "danger" => |t| t.danger,
             "warning" => |t| t.warning,
             "success" => |t| t.success,
             "stroke-subtle" => |t| t.stroke_subtle,
+            "stroke-default" => |t| t.stroke_default,
             "term-bg" => |t| t.term_bg,
             "term-fg" => |t| t.term_fg,
             "term-dim" => |t| t.term_dim,
@@ -65,10 +96,30 @@ fn style_node(node: &mut Node, property: &str, v: &str) -> Option<()> {
         && !matches!(property, "background" | "color" | "padding" | "font-size" | "border-radius") {
         return None;
     }
+    let text = matches!(node.tag, "h1" | "p" | "button");
     match property {
         "color" => node.color = Some(Tint::parse(v)?),
-        "background" => node.bg = Some(Tint::parse(v)?),
-        "height" => node.height = unit(v, "px", if node.tag == "widget" { 720 } else { 240 })?.max(1.),
+        "background" if text && v.starts_with("linear-gradient(") => {
+            let mut parts = v.strip_prefix("linear-gradient(")?.strip_suffix(')')?.split(',').map(str::trim);
+            let angle = unit(parts.next()?, "deg", 360)?;
+            node.bg = Some(Tint::parse(parts.next()?)?);
+            node.decor.gradient = Some((angle, Tint::parse(parts.next()?)?));
+            if parts.next().is_some() { return None; }
+        }
+        "background" => {
+            node.bg = Some(Tint::parse(v)?);
+            node.decor.gradient = None;
+        }
+        "border-color" if text => node.decor.border = Some(Tint::parse(v)?),
+        "icon" if text && node.icon.is_none() => {
+            node.decor.leading = if v == "none" { None } else { Some(Icon::by_name(v)?) };
+        }
+        "icon-color" if text => node.decor.icon_color = Some(Tint::parse(v)?),
+        "font-weight" if text => node.decor.weight = match v {
+            "400" => 400, "500" => 500, "600" => 600, "700" => 700,
+            _ => return None,
+        },
+        "height" => node.height = unit(v, "px", if matches!(node.tag, "widget" | "video") { 720 } else { 240 })?.max(1.),
         "width" if node.titlebar => node.fixed_width = Some(unit(v, "px", 240)?.max(1.)),
         "font-size" => node.size = unit(v, "px", 48)?.max(8.),
         "border-radius" => node.radius = unit(v, "px", 64)?,

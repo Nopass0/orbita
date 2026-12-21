@@ -1,23 +1,33 @@
 //! Bounded metadata for two tags, keyed by literal absolute paths.
 use alloc::{string::String, collections::BTreeSet};
 
-pub(crate) const FILE: &str = "/home/user/.orbita-tags";
+/// Per-user tag index shared by the desktop and the Explorer process.
+pub const FILE: &str = "/home/user/.orbita-tags";
 const MAX_BYTES: usize = 32 * 1024;
 
+/// A supported file tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tag { Work, Archive }
+pub enum Tag {
+    /// Working documents.
+    Work,
+    /// Archived documents.
+    Archive,
+}
 
 impl Tag {
-    pub(crate) fn title(self, lang: orbita_abi::appearance::Language) -> &'static str {
+    /// Localized menu title.
+    pub fn title(self, lang: orbita_abi::appearance::Language) -> &'static str {
         match self { Self::Work => lang.text("Рабочие", "Work"), Self::Archive => lang.text("Архив", "Archive") }
     }
 }
 
+/// Bounded tag index, retaining literal UTF-8 paths.
 #[derive(Default)]
-pub(crate) struct Tags { work: BTreeSet<String>, archive: BTreeSet<String> }
+pub struct Tags { work: BTreeSet<String>, archive: BTreeSet<String> }
 
 impl Tags {
-    pub(crate) fn decode(bytes: &[u8]) -> Self {
+    /// Read an index, ignoring invalid records.
+    pub fn decode(bytes: &[u8]) -> Self {
         let mut tags = Self::default();
         if bytes.len() > MAX_BYTES { return tags; }
         if let Ok(s) = core::str::from_utf8(bytes) {
@@ -30,11 +40,13 @@ impl Tags {
         tags
     }
 
-    pub(crate) fn has(&self, tag: Tag, path: &str) -> bool {
+    /// Test one absolute path for membership.
+    pub fn has(&self, tag: Tag, path: &str) -> bool {
         match tag { Tag::Work => &self.work, Tag::Archive => &self.archive }.contains(path)
     }
 
-    pub(crate) fn toggle_serialized(mut self, tag: Tag, path: &str) -> Option<String> {
+    /// Return a complete replacement index if the toggle fits.
+    pub fn toggle_serialized(mut self, tag: Tag, path: &str) -> Option<String> {
         if !valid(path) { return None; }
         let target = match tag { Tag::Work => &mut self.work, Tag::Archive => &mut self.archive };
         if !target.remove(path) { target.insert(path.into()); }

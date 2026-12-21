@@ -1,0 +1,236 @@
+//! Offset-only video indexes. File payloads are read lazily and each decoder
+//! reuses one RGB surface, even when seeking across a long source.
+use orbita_sdk::view::media::{MAX_HEIGHT, MAX_WIDTH};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::JpegDecoder;
+
+mod avi;
+mod y4m;
+#[cfg(test)]
+mod tests;
+
+const MAX_FILE: u64 = 256 * 1024 * 1024;
+const MAX_FRAMES: usize = 32_768;
+const MAX_JPEG: u32 = 768 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Read,
+    Invalid,
+    Codec,
+    Limit,
+    Display,
+}
+
+impl From<std::io::Error> for Error {
+    fn from(_: std::io::Error) -> Self { Self::Read }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub trait Input: Read + Seek {}
+impl<T: Read + Seek> Input for T {}
+type Reader = BufReader<Box<dyn Input>>;
+
+#[derive(Clone, Copy)]
+struct Sample {
+    start: u32,
+    len: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Rate {
+    num: u64,
+    den: u64,
+}
+
+impl Rate {
+    fn new(num: u32, den: u32) -> Result<Self> {
+        let (num, den) = (u64::from(num), u64::from(den));
+        if den == 0 || num == 0 || num > den * 240 || den > num * 60 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self { num, den })
+    }
+
+    pub fn time(self, frame: usize) -> u64 {
+        (frame as u64 * self.den * 1000).div_ceil(self.num)
+    }
+
+    pub fn index(self, ms: u64) -> usize {
+        (ms.saturating_mul(self.num) / (1000 * self.den)) as usize
+    }
+
+    pub fn fps(self) -> f32 { self.num as f32 / self.den as f32 }
+}
+
+enum Codec {
+    Jpeg,
+    Yuv(y4m::Format),
+}
+
+struct Index {
+    frames: Vec<Sample>,
+    rate: Rate,
+    codec: Codec,
+}
+
+impl Index {
+    fn push(&mut self, start: u32, len: u32) -> Result<()> {
+        if self.frames.len() >= MAX_FRAMES || (matches!(self.codec, Codec::Jpeg) && len > MAX_JPEG) {
+            return Err(Error::Limit);
+        }
+        if len == 0 { return Err(Error::Invalid); }
+        self.frames.push(Sample { start, len });
+        Ok(())
+    }
+}
+
+pub struct Movie {
+    reader: Reader,
+    index: Index,
+    encoded: Vec<u8>,
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub current: Option<usize>,
+}
+
+impl Movie {
+    pub fn open(input: impl Input + 'static) -> Result<Self> {
+        let mut reader: Reader = BufReader::new(Box::new(input));
+        let len = reader.seek(SeekFrom::End(0))?;
+        if len > MAX_FILE { return Err(Error::Limit); }
+        reader.rewind()?;
+        let mut magic = [0; 4];
+        reader.read_exact(&mut magic)?;
+        reader.rewind()?;
+        let index = match &magic {
+            b"RIFF" => avi::index(&mut reader, len as u32)?,
+            b"YUV4" => y4m::index(&mut reader, len as u32)?,
+            [0xff, 0xd8, ..] => raw_index(&mut reader)?,
+            _ => return Err(Error::Codec),
+        };
+        if index.frames.is_empty() { return Err(Error::Invalid); }
+        let largest = match index.codec {
+            Codec::Yuv(_) => 0,
+            Codec::Jpeg => index.frames.iter().map(|f| f.len as usize).max().unwrap(),
+        };
+        let mut encoded = Vec::new();
+        encoded.try_reserve_exact(largest).map_err(|_| Error::Limit)?;
+        encoded.resize(largest, 0);
+        Ok(Self {
+            reader, index, encoded, pixels: Vec::new(),
+            width: 0, height: 0, current: None,
+        })
+    }
+
+    pub fn rate(&self) -> Rate { self.index.rate }
+
+    pub fn duration(&self) -> u64 { self.rate().time(self.index.frames.len()) }
+
+    pub fn frame_at(&self, ms: u64) -> usize {
+        self.rate().index(ms).min(self.index.frames.len() - 1)
+    }
+
+    pub fn codec(&self) -> &'static str {
+        match self.index.codec { Codec::Jpeg => "MJPEG", Codec::Yuv(_) => "Y4M" }
+    }
+
+    pub fn decode(&mut self, index: usize) -> Result<bool> {
+        if self.current == Some(index) { return Ok(false); }
+        let sample = *self.index.frames.get(index).ok_or(Error::Invalid)?;
+        self.reader.seek(SeekFrom::Start(u64::from(sample.start)))?;
+        self.current = None;
+        let (w, h) = match self.index.codec {
+            Codec::Jpeg => {
+                let jpeg = &mut self.encoded[..sample.len as usize];
+                self.reader.read_exact(jpeg)?;
+                decode_jpeg(jpeg, &mut self.pixels)?
+            }
+            Codec::Yuv(format) => format.decode(&mut self.reader, &mut self.pixels)?,
+        };
+        self.width = w;
+        self.height = h;
+        self.current = Some(index);
+        Ok(true)
+    }
+}
+
+fn allocate(rgb: &mut Vec<u8>, width: u32, height: u32) -> Result<()> {
+    if !(1..=MAX_WIDTH).contains(&width) || !(1..=MAX_HEIGHT).contains(&height) {
+        return Err(Error::Limit);
+    }
+    let len = (width * height * 3) as usize;
+    if len > rgb.capacity() {
+        *rgb = Vec::new();
+        rgb.try_reserve_exact(len).map_err(|_| Error::Limit)?;
+    }
+    rgb.resize(len, 0);
+    Ok(())
+}
+
+fn decode_jpeg(jpeg: &[u8], rgb: &mut Vec<u8>) -> Result<(u32, u32)> {
+    let options = DecoderOptions::default()
+        .set_max_width(MAX_WIDTH as usize)
+        .set_max_height(MAX_HEIGHT as usize)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    decoder.decode_headers().map_err(|_| Error::Invalid)?;
+    let info = decoder.info().ok_or(Error::Invalid)?;
+    // Progressive scans retain full coefficient planes and exceed the guest heap.
+    if info.sof.is_progressive() || !matches!(info.components, 1 | 3) {
+        return Err(Error::Codec);
+    }
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    allocate(rgb, w, h)?;
+    let gray = decoder.output_buffer_size() == Some((w * h) as usize);
+    decoder.decode_into(rgb).map_err(|_| Error::Invalid)?;
+    if gray {
+        for i in (0..(w * h) as usize).rev() {
+            let value = rgb[i];
+            rgb[i * 3..i * 3 + 3].fill(value);
+        }
+    }
+    Ok((w, h))
+}
+
+// Raw MJPEG has no timing metadata. Scan actual JPEG markers, skipping
+// length-prefixed application segments (which may contain thumbnails).
+fn raw_index(reader: &mut Reader) -> Result<Index> {
+    let mut index = Index { frames: Vec::new(), codec: Codec::Jpeg, rate: Rate::new(25, 1)? };
+    let mut pos = 0u32;
+    let mut start = None;
+    let mut marker = false;
+    let mut byte = [0];
+    while !reader.fill_buf()?.is_empty() {
+        reader.read_exact(&mut byte)?;
+        pos += 1;
+        if !marker {
+            marker = byte[0] == 0xff;
+            continue;
+        }
+        marker = false;
+        match byte[0] {
+            0xff => marker = true,
+            0xd8 if start.is_none() => start = Some(pos - 2),
+            0xd9 if start.is_some() => {
+                let begin = start.take().unwrap();
+                index.push(begin, pos - begin)?;
+            }
+            0x00 | 0x01 | 0xd0..=0xd7 => {}
+            _ if start.is_some() => {
+                let mut len = [0; 2];
+                reader.read_exact(&mut len)?;
+                let len = u16::from_be_bytes(len);
+                if len < 2 { return Err(Error::Invalid); }
+                reader.seek_relative(i64::from(len) - 2)?;
+                pos += u32::from(len);
+            }
+            _ => {}
+        }
+    }
+    if start.is_some() { return Err(Error::Invalid); }
+    Ok(index)
+}

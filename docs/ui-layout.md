@@ -127,29 +127,54 @@ button { height: 36px; background: var(--surface-raised); border-radius: 10px; }
 | Строка `#id` | Горизонтальный `gap` до 64px, `display: none` |
 | Элемент | `height` до 240px, `padding` по горизонтали до 64px, `border-radius` до 64px, `flex-grow` от 1 до 32, `display: none` |
 | Надпись | `font-family` mono или sans, `font-size` 8–48px, `text-align` left, center или right, `color`, `text-overflow` ellipsis, tail или shrink |
+| `p`, `h1`, `button` | `font-weight` 400, 500, 600 или 700, `border-color`, `icon` и `icon-color`, двухцветный `linear-gradient` в `background` |
 | Оформление | `background`, `transition-duration` до 2000ms, `object-fit` contain или cover для изображения |
 
 Цвета принимают `#RRGGBB` и системные переменные вида `var(--ink)`.
 Доступны `ink`, `ink-muted`, `accent`, `on-accent`, `accent-text`,
-`accent-soft`, `surface-base`, `surface-raised`, `surface-sunken`,
-`stroke-subtle`, `danger`, `warning`, `success`, `term-bg`, `term-fg`,
+`accent-soft`, `accent-hover`, `accent-line`, `surface-base`, `surface-raised`,
+`surface-sunken`, `surface-overlay`, `stroke-subtle`, `stroke-default`,
+`danger`, `warning`, `success`, `term-bg`, `term-fg`,
 `term-dim`, `term-blue`. При смене темы они берутся из текущей палитры.
+Если заливка `surface-overlay` совпадает с фоном окна, она принимает
+цвет `surface-raised`, чтобы кнопки оставались видны в светлой теме.
 Увеличение окна сохраняет изображение по центру в пределах физического
 размера миниатюры бэкенда. Высокие макеты прокручиваются.
 В Калькуляторе `tail` сохраняет видимым конец выражения, `shrink` уменьшает
 шрифт длинного результата до 8px, после чего использует многоточие.
 В буфер копируется точное значение.
 
-## Встроенные окна
+CSS-свойство `icon` добавляет декоративный значок слева от подписи.
+Если для обоих элементов мало места, сохраняется подпись. Это свойство
+доступно для элементов без атрибута HTML `icon`. Значок можно убрать
+правилом `icon: none`. В градиенте задаются целый угол от 0 до 360
+градусов и два цвета. Рамка толщиной 1px не меняет размеры кнопки или
+координаты нажатия. Длительность перехода управляет движением при
+наведении и нажатии, выделением раздела и появлением новой подписи.
+Системное отключение анимаций сразу применяет конечное состояние.
+
+```css
+#save {
+  icon: i-download;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: linear-gradient(115deg, var(--accent), var(--accent-hover));
+  border-color: var(--stroke-subtle);
+  transition-duration: 130ms;
+}
+```
+
+## Окна со стандартными контролами
 
 Тип `HostedWindow<S, A>` связывает имена из разметки со значениями типа
 `A`. Встроенный рендерер `S` реализует `HostedSurface`, хранит сцену
 и выдаёт номер действия. `take()` возвращает соответствующее Rust-значение.
-Код [Редактора](../crates/orbita-ui/src/apps/editor.rs) хранит
-документ и работает с системным портом. [Панель](../assets/ui/editor/layout.html)
+В [Редакторе](../crates/orbita-ui/src/apps/editor.rs) виджет хранит рабочую
+копию текста. [Панель](../assets/ui/editor/layout.html)
 управляет кнопкой сохранения, путём, строкой состояния и положением документа.
-Рабочие области выполняются в контексте рабочего стола. Для отдельных
-процессов используется [Window](sdk-ui.md) с передачей событий через ABI.
+Отрисовка рабочих областей выполняется в контексте рабочего стола.
+[Процессы приложений](ui-workspaces.md) обрабатывают события и изменения
+данных через SDK. Самостоятельные сцены используют [Window](sdk-ui.md).
 
 ```rust
 use orbita_ui::apps::hosted::Panel;

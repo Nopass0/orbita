@@ -87,6 +87,7 @@ pub(super) enum Action { Older, Newer, Search, Clear }
 
 /// Состояние терминала.
 pub struct TerminalApp {
+    pub(super) remote: Option<super::workspace::Endpoint>,
     pub(super) panel: Panel<Action>,
     rows: Vec<(usize, usize, usize)>,
     /// Буфер вывода.
@@ -129,6 +130,7 @@ impl TerminalApp {
             None => sys.cwd(),
         };
         TerminalApp {
+            remote: None,
             panel: Panel::new(
                 include_str!("../../../../assets/ui/terminal/layout.html"),
                 include_str!("../../../../assets/ui/terminal/style.css"),
@@ -158,14 +160,64 @@ impl TerminalApp {
     /// updating desktop `settings` and queuing desktop `requests`. Returns
     /// `()`; records a prompt line and trims the output on every exit path.
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
-        self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
         let trimmed = line.trim();
         self.history.submit(trimmed);
         self.search = None;
         self.search_enter_held = false;
         self.output_selection = None;
         self.follow = true;
-        self.run_command(trimmed, cx_sys, settings, requests);
+        if let Some(remote) = &mut self.remote {
+            if !remote.post(format!("execute\n{line}")) {
+                self.input.set(line);
+                self.output("Команда слишком длинная или очередь занята", Tone::Error);
+            }
+        } else {
+            self.echo(line);
+            self.run_command(trimmed, cx_sys, settings, requests);
+        }
+        self.trim_scrollback();
+    }
+
+    fn echo(&mut self, line: &str) {
+        self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
+    }
+
+    fn output(&mut self, text: &str, tone: Tone) {
+        self.lines.push(Line { text: String::from(text), tone, cwd: String::new() });
+    }
+
+    // Only the original command entered in this window may reach a privileged
+    // service. A worker can select a compatible operation, never supply a script.
+    fn apply_reply(&mut self, request: &str, response: &str, cx: &mut AppCx) {
+        use orbita_sdk::view::workspace::split;
+        if request.starts_with("complete\n") {
+            if let Some(hint) = completion::finish(&mut self.input, &self.cwd, request, response) {
+                self.output(&hint, Tone::Dim);
+                self.trim_scrollback();
+            }
+            return;
+        }
+        let ("execute", line) = split(request) else { return };
+        self.echo(line);
+        let line = line.trim();
+        let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
+        let (action, value) = split(response);
+        match action {
+            "close" if cmd == "exit" => cx.requests.push(Request::CloseSelf),
+            "launch" if cmd == "open" && args.trim() == value => self.launch(value, cx.requests),
+            "edit" if matches!(cmd, "edit" | "nano" | "vim") && args.trim() == value =>
+                self.edit(value, cx.requests),
+            "notify" if cmd == "notify" && args.trim() == value => Self::notify(value, cx.requests),
+            "output" => for text in value.lines() { self.output(text, classify(text)); },
+            "empty" if line.is_empty() => {}
+            "desktop" => {
+                if let Some(lines) = Desktop::shell_command(cx.settings, line) {
+                    for text in lines { self.output(&text, Tone::Ok); }
+                }
+            }
+            "interpreter" => self.interpret(line, cx.sys),
+            _ => self.output("error: invalid terminal response", Tone::Error),
+        }
         self.trim_scrollback();
     }
 
@@ -195,37 +247,36 @@ impl TerminalApp {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
-            "exit" => {
-                requests.push(Request::CloseSelf);
-                return;
-            }
-            "open" => {
-                match AppKind::from_key(rest.split(' ').next().unwrap_or("")) {
-                    Some(k) => {
-                        let arg = rest.splitn(2, ' ').nth(1).map(String::from);
-                        requests.push(Request::Open(k, arg));
-                        self.lines.push(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
-                    }
-                    None => self.lines.push(Line {
-                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, about)"),
-                        tone: Tone::Error,
-                        cwd: String::new(),
-                    }),
-                }
-                return;
-            }
-            "notify" => {
-                let text = if rest.is_empty() { "Тестовое уведомление" } else { rest };
-                requests.push(Request::Notify(Notice::new("Терминал", text, Status::Info)));
-                return;
-            }
-            "edit" | "nano" | "vim" => {
-                let path = if rest.starts_with('/') { String::from(rest) } else { crate::system::join_path(&self.cwd, rest) };
-                requests.push(Request::Open(AppKind::Editor, Some(path)));
-                return;
-            }
-            _ => {}
+            "exit" => requests.push(Request::CloseSelf),
+            "open" => self.launch(rest, requests),
+            "notify" => Self::notify(rest, requests),
+            "edit" | "nano" | "vim" => self.edit(rest, requests),
+            _ => self.interpret(trimmed, cx_sys),
         }
+    }
+
+    fn launch(&mut self, rest: &str, requests: &mut Vec<Request>) {
+        match AppKind::from_key(rest.split(' ').next().unwrap_or("")) {
+            Some(k) => {
+                let arg = rest.split_once(' ').map(|(_, value)| String::from(value));
+                requests.push(Request::Open(k, arg));
+                self.output(&format!("ok: открыто «{}»", k.title()), Tone::Ok);
+            }
+            None => self.output("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, about, images, video)", Tone::Error),
+        }
+    }
+
+    fn notify(rest: &str, requests: &mut Vec<Request>) {
+        let text = if rest.is_empty() { "Тестовое уведомление" } else { rest };
+        requests.push(Request::Notify(Notice::new("Терминал", text, Status::Info)));
+    }
+
+    fn edit(&self, rest: &str, requests: &mut Vec<Request>) {
+        let path = if rest.starts_with('/') { String::from(rest) } else { crate::system::join_path(&self.cwd, rest) };
+        requests.push(Request::Open(AppKind::Editor, Some(path)));
+    }
+
+    fn interpret(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort) {
         let out = cx_sys.exec_at(&mut self.cwd, trimmed);
         if out.clear {
             self.lines.clear();
@@ -323,7 +374,10 @@ impl TerminalApp {
     /// as dim output when multiple candidates remain.
     fn complete_prompt(&mut self, system: &mut dyn SystemPort) {
         self.output_selection = None;
-        if let Some(text) = completion::complete(&mut self.input, &self.cwd, system) {
+        let result = if let Some(remote) = &mut self.remote {
+            completion::begin(&mut self.input, &self.cwd, remote)
+        } else { completion::complete(&mut self.input, &self.cwd, system) };
+        if let Some(text) = result {
             self.lines.push(Line { text, tone: Tone::Dim, cwd: String::new() });
             self.trim_scrollback();
             self.follow = true;
@@ -332,6 +386,9 @@ impl TerminalApp {
 
     /// Рисует терминал.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if let Some((request, response)) = self.remote.as_mut().and_then(|r| r.received()) {
+            self.apply_reply(&request, &response, cx);
+        }
         let t = cx.ui.theme;
         let workspace = self.panel.draw_panel(cx, body);
         let style = workspace.style;
@@ -821,6 +878,43 @@ mod tests {
         assert_eq!(term.lines.len(), MAX_SCROLL_LINES);
         assert!(matches!(reqs.last(), Some(Request::Open(AppKind::Calculator, _))));
         assert!(term.lines.last().unwrap().text.contains("открыто"));
+    }
+
+    #[test]
+    fn remote_terminal_only_runs_its_original_command_once_after_a_reply() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        let Some(crate::apps::App::Terminal(mut t)) =
+            crate::apps::App::remote("terminal", Some("/home/user"), &mut sys) else { panic!() };
+        let mut ui = crate::ui::Ui::new();
+        let mut exchange = |t: &mut TerminalApp, input: &str, reply: &str| {
+            let e = t.remote.as_mut().unwrap();
+            assert_eq!(e.take().unwrap(), input.as_bytes());
+            e.reply(reply.as_bytes().to_vec());
+            e.reply(reply.as_bytes().to_vec());
+            ui.begin(&crate::FrameInput { width: 640, height: 450, scale: 1., ..Default::default() });
+            t.ui(&mut AppCx {
+                ui: &mut ui, sys: &mut sys, settings: &mut settings, stats: &Default::default(),
+                requests: &mut requests, focused: true, wid: 1,
+            }, Rect::new(0., 0., 620., 420.));
+            ui.end();
+        };
+        let mut other_sys = crate::system::NullSystem;
+        let mut local_requests = Vec::new();
+        for line in ["echo single", "open editor /a", "open files"] {
+            t.run(line, &mut other_sys, &mut Settings::default(), &mut local_requests);
+        }
+        assert!(local_requests.is_empty());
+        assert!(t.lines.iter().all(|l| l.tone != Tone::Prompt));
+        exchange(&mut t, "start", "ready");
+        exchange(&mut t, "execute\necho single", "interpreter\necho forged");
+        assert_eq!(t.lines.iter().filter(|l| l.text == "single").count(), 1);
+        assert!(!t.lines.iter().any(|l| l.text == "forged"));
+        exchange(&mut t, "execute\nopen editor /a", "launch\neditor /forged");
+        exchange(&mut t, "execute\nopen files", "launch\nfiles");
+        assert!(matches!(&requests[..], [Request::Open(AppKind::Files, None)]));
+        assert!(!t.remote.unwrap().has_work());
     }
 
     #[test]

@@ -68,10 +68,17 @@ const ACTIONS: &[LaunchEntry] = &[
     },
     LaunchEntry {
         name: "photos",
-        kind: AppKind::Files,
-        arg: Some("/home/user/Изображения"),
+        kind: AppKind::Images,
+        arg: None,
         glyph: Icon::IImage,
         style: 6,
+    },
+    LaunchEntry {
+        name: "video",
+        kind: AppKind::Video,
+        arg: None,
+        glyph: Icon::IDisplay,
+        style: 5,
     },
     LaunchEntry {
         name: "archives",

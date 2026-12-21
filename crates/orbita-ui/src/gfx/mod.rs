@@ -120,6 +120,8 @@ pub struct PreviewDraw {
 /// Готовый кадр.
 #[derive(Debug, Default)]
 pub struct Frame {
+    /// Command range of the frontmost complete window, before overlays.
+    pub foreground: Option<core::ops::Range<usize>>,
     /// Размер цели в физических пикселях.
     pub width: u32,
     /// Высота цели в физических пикселях.
@@ -148,7 +150,8 @@ impl Clone for Frame {
     // The AP snapshot is refreshed on the input thread. Retain its vectors
     // across frames, including after a shorter display list or a closed menu.
     fn clone_from(&mut self, source: &Self) {
-        let Self { width, height, clear, bitmap_background, previews, instances, batches, segments } = source;
+        let Self { width, height, clear, bitmap_background, previews, instances, batches, segments, foreground } = source;
+        self.foreground.clone_from(foreground);
         self.width = *width;
         self.height = *height;
         self.clear = *clear;
@@ -172,6 +175,7 @@ impl Frame {
         self.height = height;
         self.clear = clear;
         self.bitmap_background = None;
+        self.foreground = None;
         self.instances.clear();
         self.previews.clear();
         self.batches.clear();

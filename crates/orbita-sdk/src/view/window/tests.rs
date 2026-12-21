@@ -2,6 +2,30 @@ use super::*;
 use alloc::{format, vec};
 
 #[test]
+fn progress_is_attached_only_to_the_current_action() {
+    let mut input = [
+        orbita_abi::view_action::progress(2, 0).unwrap(),
+        1,
+        orbita_abi::view_action::progress(2, 1000).unwrap(),
+        (1002 << 32) | 2,
+    ].into_iter();
+    let mut events = Vec::new();
+    dispatch(
+        &[("play", 1), ("seek", 2)],
+        |event, ui| events.push((event, ui.progress_value())),
+        |_| input.next().unwrap(),
+        || unreachable!(),
+        |_| unreachable!(),
+    ).unwrap();
+    assert_eq!(events, [
+        (Event::Mount, None),
+        (Event::Action(2), Some(0)),
+        (Event::Action(1), None),
+        (Event::Action(2), Some(1000)),
+    ]);
+}
+
+#[test]
 fn typed_actions_publish_one_patch_per_change() {
     let window = Window::new("Test", "", "").bindings(&[("up", 1), ("down", -1)]);
     let mut n = 0;

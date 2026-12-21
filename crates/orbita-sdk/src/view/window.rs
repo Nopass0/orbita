@@ -121,6 +121,7 @@ struct Label {
 /// configuration persist until changed. HTML and images are never resent here.
 #[derive(Default)]
 pub struct Ui {
+    progress: Option<u16>,
     labels: Vec<Label>,
     packet: Vec<u8>,
     invalid: bool,
@@ -130,6 +131,12 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// Fraction selected on a progress bar in thousandths (0 through 1000).
+    /// Only the current [`Event::Action`] from a progress click has a value.
+    pub fn progress_value(&self) -> Option<u16> {
+        self.progress
+    }
+
     /// Replace text by stable element ID. The last write in an event wins.
     /// Up to 32 labels may be tracked, with 48-byte IDs and 256-byte UTF-8
     /// values. Invalid input rejects the entire event's label update.
@@ -217,6 +224,7 @@ fn dispatch<A: Copy>(
             return Ok(());
         }
         ui.flush(&mut submit)?;
+        ui.progress = None;
         event = loop {
             let mut timeout = 0;
             if ui.interval > 0 {
@@ -228,13 +236,12 @@ fn dispatch<A: Copy>(
                 }
                 timeout = ui.interval - elapsed as u32;
             }
-            match wait(timeout) {
-                0 => continue,
-                index => match actions.get((index - 1) as usize) {
-                    Some(&(_, action)) => break Event::Action(action),
-                    None => return Ok(()),
-                },
-            }
+            let raw = wait(timeout);
+            if raw == 0 { continue; }
+            let Some((slot, value)) = orbita_abi::view_action::decode(raw) else { return Ok(()) };
+            let Some(&(_, action)) = actions.get(slot) else { return Ok(()) };
+            ui.progress = value;
+            break Event::Action(action);
         };
     }
 }

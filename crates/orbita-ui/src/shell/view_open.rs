@@ -23,6 +23,8 @@ impl ViewOpen {
         let kind = match target {
             "explorer" => AppKind::Files,
             "terminal" => AppKind::Terminal,
+            "video" => AppKind::Video,
+            "file" if crate::apps::explorer::video_path(arg) => AppKind::Video,
             "images" => return Some(Self(Request::OpenImage(arg.into()))),
             "file" if image_path(arg) => return Some(Self(Request::OpenImage(arg.into()))),
             "editor" | "file" => AppKind::Editor,
@@ -52,6 +54,9 @@ mod tests {
         }
         for (target, arg, kind) in [
             ("editor", path, AppKind::Editor),
+            ("video", "/home/user/v.mjpeg", AppKind::Video),
+            ("file", "/home/user/Film.AVI", AppKind::Video),
+            ("file", "/home/user/film.y4m", AppKind::Video),
             ("file", "/x.sh", AppKind::Editor),
             ("terminal", "/home/user", AppKind::Terminal),
             ("explorer", "/", AppKind::Files),

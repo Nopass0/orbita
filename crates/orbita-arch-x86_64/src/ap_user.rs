@@ -1,5 +1,6 @@
 //! AP-local user execution. A worker owns one frame until the first syscall,
-//! local timer interrupt or exception. Kernel services stay on the BSP.
+//! local timer interrupt or exception. Independent services can finish
+//! in the stopped context. Shared kernel services return to the BSP.
 //! No kernel pointers, dispatcher globals or ABI objects are shared with a
 //! running process. The AP returns to its kernel CR3 before publication.
 extern crate alloc;
@@ -246,6 +247,8 @@ unsafe fn install(lapic: u64) {
 /// Why this user slice stopped.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Stop {
+    /// A per-worker service completed. Return its result in the resumed RAX.
+    Serviced,
     /// The owning processor must service a pending ABI request.
     Request,
     /// The AP-local one-shot expired. The exact instruction can be resumed.
@@ -330,6 +333,22 @@ impl Slot {
 static WORK: [spin::Mutex<Slot>; SLOTS] = [const { spin::Mutex::new(Slot::Free) }; SLOTS];
 static INSTALLED: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 
+/// Handle one independent syscall with its private address space active.
+/// Arguments are worker slot, PID, operation and user request address.
+/// Returning None delegates the untouched frame to the BSP.
+pub type WorkerService = unsafe fn(usize, u32, u64, u64) -> Option<u64>;
+static SERVICE: spin::Once<WorkerService> = spin::Once::new();
+
+/// Install the kernel's per-worker syscall dispatcher once.
+///
+/// # Safety
+/// The dispatcher must validate all user ranges itself, must not keep user
+/// references, and may only touch state owned by this slot or synchronized
+/// data. It runs with interrupts disabled under the private CR3.
+pub unsafe fn install_service(service: WorkerService) {
+    SERVICE.call_once(|| service);
+}
+
 fn worker() {
     let cpu = smp_ap::apic_id();
     let Some(slot) = smp_ap::AP_STATE
@@ -371,6 +390,22 @@ fn worker() {
         reason
     };
     let reason = match reason {
+        1 if SERVICE.get().is_some() => {
+            // The task is stopped. Reinstall only its private address space,
+            // never the BSP syscall/trampoline globals. Restore the kernel root
+            // before making the result visible, even on a delegated request.
+            let service = SERVICE.get().unwrap();
+            let reply = unsafe {
+                asm!("mov cr3, {}", in(reg) state.frame.cr3, options(nostack, preserves_flags));
+                let reply = service(slot, owner, state.frame.rax, state.frame.rdi);
+                asm!("mov cr3, {}", in(reg) state.kernel_root, options(nostack, preserves_flags));
+                reply
+            };
+            match reply {
+                Some(value) => { state.frame.rax = value; Stop::Serviced }
+                None => Stop::Request,
+            }
+        }
         1 => Stop::Request,
         2 => Stop::Preempted,
         _ => Stop::Fault,

@@ -17,6 +17,7 @@ use crate::tokens::text;
 use crate::ui::{CursorKind, FloatExt};
 
 mod document;
+mod remote;
 use document::{Newline, normalize_newlines};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +25,8 @@ pub(super) enum Action { Save }
 
 /// Состояние редактора.
 pub struct EditorApp {
+    pub(super) remote: Option<super::workspace::Endpoint>,
+    transfer: remote::Transfer,
     pub(super) panel: Panel<Action>,
     /// Путь файла (`None` — новый документ).
     pub path: Option<String>,
@@ -69,7 +72,7 @@ impl EditorApp {
             &[("editor.save", Action::Save)],
         );
         if let Some(path) = path { panel.text("path", super::terminal::short_path(path)); }
-        EditorApp { panel, path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
+        EditorApp { remote: None, transfer: remote::Transfer::default(), panel, path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
     }
 
     /// Заголовок окна: имя файла и признак изменений.
@@ -87,7 +90,16 @@ impl EditorApp {
 
     /// Сохраняет документ и показывает результат на панели и в уведомлении.
     fn save(&mut self, cx: &mut AppCx) {
-        match self.save_document(cx.sys) {
+        if self.remote.is_some() && !self.read_only {
+            self.send_snapshot();
+            return;
+        }
+        let result = self.save_document(cx.sys);
+        self.report_save(cx, result);
+    }
+
+    fn report_save(&mut self, cx: &mut AppCx, result: Result<(), String>) {
+        match result {
             Ok(()) => {
                 if let Some(path) = &self.path {
                     self.panel.text("path", super::terminal::short_path(path));
@@ -104,43 +116,50 @@ impl EditorApp {
 
     /// Рисует редактор.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if let Some((request, reply)) = self.remote.as_mut().and_then(|r| r.received()) {
+            self.apply_reply(cx, &request, &reply);
+        }
         let t = cx.ui.theme;
         let old_cursor = self.cur;
         let mut save_requested = false;
 
         // Клавиатура.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
-            let input = cx.ui.input.clone();
-            for k in input.keys.iter().filter(|k| k.down) {
-                match k.key {
-                    Key::Char('s') if k.mods.ctrl => save_requested = true,
-                    Key::Char('a') if k.mods.ctrl => {
-                        let last = self.lines.len() - 1;
-                        self.anchor = Some((0, 0));
-                        self.cur = (last, self.line_len(last));
-                    }
-                    Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
-                    Key::Char('c' | 'x') if k.mods.ctrl => {
-                        if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
-                            self.message = Some(String::from("выделение больше 64 КиБ"));
-                        }
-                    }
-                    Key::Enter => self.insert("\n"),
-                    Key::Tab if !k.mods.alt && !k.mods.ctrl => self.insert("    "),
-                    Key::Backspace => self.backspace(),
-                    Key::Delete => self.delete(),
-                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
-                        self.navigate(k.key, k.mods.shift, k.mods.ctrl);
-                    }
-                    _ => {}
-                }
+            if !cx.ui.input.keys.is_empty() || !cx.ui.input.text.is_empty() {
+                self.transfer.deferred.push_back(cx.ui.input.clone());
             }
-            // The platform has already filtered text when it was typed. The
-            // frame can end with Ctrl held after collecting ordinary letters.
-            if !input.text.is_empty() {
-                let typed: String = input.text.chars().filter(|c| !c.is_control()).collect();
-                if !typed.is_empty() {
-                    self.insert(&typed);
+            while !self.transfer.loading && let Some(input) = self.transfer.deferred.pop_front() {
+                for k in input.keys.iter().filter(|k| k.down) {
+                    match k.key {
+                        Key::Char('s') if k.mods.ctrl => save_requested = true,
+                        Key::Char('a') if k.mods.ctrl => {
+                            let last = self.lines.len() - 1;
+                            self.anchor = Some((0, 0));
+                            self.cur = (last, self.line_len(last));
+                        }
+                        Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
+                        Key::Char('c' | 'x') if k.mods.ctrl => {
+                            if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
+                                self.message = Some(String::from("выделение больше 64 КиБ"));
+                            }
+                        }
+                        Key::Enter => self.insert("\n"),
+                        Key::Tab if !k.mods.alt && !k.mods.ctrl => self.insert("    "),
+                        Key::Backspace => self.backspace(),
+                        Key::Delete => self.delete(),
+                        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
+                            self.navigate(k.key, k.mods.shift, k.mods.ctrl);
+                        }
+                        _ => {}
+                    }
+                }
+                // The platform has already filtered text when it was typed. The
+                // frame can end with Ctrl held after collecting ordinary letters.
+                if !input.text.is_empty() {
+                    let typed: String = input.text.chars().filter(|c| !c.is_control()).collect();
+                    if !typed.is_empty() {
+                        self.insert(&typed);
+                    }
                 }
             }
             cx.ui.keys_taken = true;
@@ -162,7 +181,7 @@ impl EditorApp {
         let workspace = self.panel.draw_panel(cx, body);
         let area = workspace.rect;
         let style = workspace.style;
-        if self.panel.take() == Some(Action::Save) && !save_requested { self.save(cx); }
+        if self.panel.take() == Some(Action::Save) && !save_requested && !self.transfer.loading { self.save(cx); }
         let gutter = 52.0;
         let text_area = Rect::new(area.x + gutter, area.y + 8.0, area.w - gutter - 12.0, area.h - 16.0);
         let line_h = style.line;
