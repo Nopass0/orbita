@@ -20,15 +20,16 @@ mod frames {
     use alloc::rc::Rc;
     use core::cell::Cell;
     use crate::{
+        geom::Vec2,
         input::{FrameInput, KeyEvent, Modifiers},
         shell::{Settings, Stats}, system::DemoSystem, ui::Ui,
     };
 
-    /// Counts only filesystem queries used by address submission, delegating
-    /// all content and effects to the existing in-memory test system.
+    /// Observe listing, usage and thumbnail reads against the in-memory system.
     struct CountingSystem {
         inner: alloc::boxed::Box<dyn SystemPort>,
         calls: Rc<Cell<(usize, usize)>>,
+        image_reads: Rc<Cell<usize>>,
     }
 
     impl SystemPort for CountingSystem {
@@ -41,7 +42,10 @@ mod frames {
             self.calls.set((list + 1, usage));
             self.inner.list_dir(path)
         }
-        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> { self.inner.read_file(path) }
+        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+            if image_path(path) { self.image_reads.set(self.image_reads.get() + 1); }
+            self.inner.read_file(path)
+        }
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> { self.inner.write_file(path, data) }
         fn remove(&mut self, path: &str) -> Result<(), String> { self.inner.remove(path) }
         fn mkdir(&mut self, path: &str) -> Result<(), String> { self.inner.mkdir(path) }
@@ -59,6 +63,7 @@ mod frames {
         sys: alloc::boxed::Box<dyn SystemPort>,
         ui: Ui,
         calls: Rc<Cell<(usize, usize)>>,
+        image_reads: Rc<Cell<usize>>,
     }
 
     impl Harness {
@@ -68,9 +73,12 @@ mod frames {
             sys.mkdir("/home/user/Буквально $тест").unwrap();
             sys.write_file("/home/user/файл.txt", b"unchanged").unwrap();
             let calls = Rc::new(Cell::new((0, 0)));
-            let mut sys = alloc::boxed::Box::new(CountingSystem { inner: sys, calls: calls.clone() });
+            let image_reads = Rc::new(Cell::new(0));
+            let mut sys = alloc::boxed::Box::new(CountingSystem {
+                inner: sys, calls: calls.clone(), image_reads: image_reads.clone(),
+            });
             let app = ExplorerApp::new("/home/user", sys.as_mut());
-            Self { app, sys, ui: Ui::new(), calls }
+            Self { app, sys, ui: Ui::new(), calls, image_reads }
         }
 
         fn frame(&mut self, keys: &[(Key, bool)], text: &str, focused: bool) -> Vec<Request> {
@@ -105,6 +113,168 @@ mod frames {
             self.frame(&[(Key::Char('l'), true)], "", true);
             self.frame(&[(Key::Enter, false)], text, true)
         }
+
+        fn click(&mut self, x: f32, y: f32) -> Vec<Request> {
+            let mut requests = Vec::new();
+            for buttons in [0, 1, 0] {
+                let input = FrameInput {
+                    width: 900, height: 600, scale: 1., time: self.ui.now + 0.3,
+                    mouse: Some(Vec2::new(x, y)), buttons: crate::input::MouseButtons(buttons),
+                    ..Default::default()
+                };
+                requests.extend(self.draw(&input, true));
+            }
+            requests
+        }
+
+        fn scroll_files(&mut self, amount: f32) {
+            let input = FrameInput {
+                width: 900, height: 600, scale: 1., time: self.ui.now + 0.3,
+                mouse: Some(Vec2::new(420., 240.)), wheel: Vec2::new(0., amount),
+                ..Default::default()
+            };
+            self.draw(&input, true);
+            self.draw(&FrameInput { wheel: Vec2::ZERO, time: input.time + 0.5, ..input }, true);
+        }
+    }
+
+    #[test]
+    fn no_selection_shows_folder_details_and_hiding_the_panel_returns_its_width() {
+        let mut h = Harness::new();
+        h.app.go("/", h.sys.as_mut());
+        h.click(760., 322.);
+        assert_eq!(h.ui.clipboard.text(), "/");
+        h.app.go("/home/user", h.sys.as_mut());
+        h.click(760., 322.);
+        assert_eq!(h.ui.clipboard.text(), "/home/user");
+        assert!(h.app.details_visible);
+        h.click(561., 31.);
+        assert!(!h.app.details_visible);
+        h.frame(&[(Key::Char('i'), true)], "", true);
+        assert!(h.app.details_visible);
+        let (layout, css) = h.app.panel.original_design();
+        let layout = String::from(layout);
+        let css = format!("{css}\nwidget {{ display: none; }}");
+        assert!(h.app.panel.replace_design(&layout, &css));
+        h.frame(&[], "", true);
+        assert!(!h.app.details_visible);
+        // At full width the fifth tile occupies the former details area.
+        h.click(772., 128.);
+        assert_eq!(h.app.selected, Some(4));
+    }
+
+    #[test]
+    fn wheel_reaches_every_entry_in_both_layouts_and_selection_does_not_move_the_grid() {
+        let mut h = Harness::new();
+        h.sys.mkdir("/home/wheel").unwrap();
+        for i in 0..14 {
+            h.sys.write_file(&format!("/home/wheel/{i:02}.txt"), b"item").unwrap();
+        }
+        h.app.go("/home/wheel", h.sys.as_mut());
+        h.frame(&[], "", true);
+        for i in 0..14 {
+            if i == 9 { h.scroll_files(1000.); }
+            let x = 309. + (i % 3) as f32 * 116.;
+            let y = 128. + (i / 3) as f32 * 124. - h.app.scroll;
+            h.click(x, y);
+            assert_eq!(h.app.selected, Some(i), "grid entry {i}");
+        }
+        assert!(h.app.scroll > 0.);
+        h.click(625., 31.);
+        assert_eq!(h.app.view, View::List);
+        for i in 0..14 {
+            if i == 11 { h.scroll_files(1000.); }
+            let y = 122. + i as f32 * 38. - h.app.scroll;
+            h.click(390., y);
+            assert_eq!(h.app.selected, Some(i), "list entry {i}");
+        }
+        h.scroll_files(-1000.);
+        h.click(390., 122.);
+        assert_eq!(h.app.selected, Some(0));
+    }
+
+    #[test]
+    fn hosted_buttons_keep_history_sidebar_and_current_directory_in_sync() {
+        let mut h = Harness::new();
+        h.click(625., 31.);
+        assert_eq!(h.app.view, View::List);
+        h.click(594., 31.);
+        assert_eq!(h.app.view, View::Grid);
+        h.click(108., 291.);
+        assert_eq!(h.app.path, "/");
+        h.click(195., 31.);
+        assert_eq!(h.app.path, "/home/user");
+        h.click(227., 31.);
+        assert_eq!(h.app.path, "/");
+        h.click(108., 111.);
+        assert_eq!(h.app.path, "/home/user");
+        h.click(108., 358.);
+        assert_eq!(h.app.tag, Some(Tag::Work));
+        h.click(108., 358.);
+        assert_eq!(h.app.tag, None);
+        h.click(490., 557.);
+        assert_eq!(h.app.path, "/home");
+        assert_eq!(h.click(632., 557.), [Request::Open(AppKind::Terminal, Some("/home".into()))]);
+    }
+
+    #[test]
+    fn toolbar_and_detail_widgets_use_the_selected_entry_after_live_css_change() {
+        let mut h = Harness::new();
+        h.click(526., 557.);
+        assert!(h.sys.list_dir("/home/user/Новая папка").is_ok());
+        h.click(561., 557.);
+        assert_eq!(h.sys.read_file("/home/user/Новый файл.txt").unwrap(), b"");
+        let (layout, css) = h.app.panel.original_design();
+        let layout = String::from(layout);
+        let css = format!("{css}\n#open-document {{ height: 38px; }}");
+        assert!(h.app.panel.replace_design(&layout, &css));
+        let invalid = layout.replace("explorer.terminal", "explorer.not-an-action");
+        assert!(!h.app.panel.replace_design(&invalid, &css));
+        assert_eq!(h.click(760., 322.), [Request::Open(AppKind::Editor,
+            Some("/home/user/Новый файл.txt".into()))]);
+    }
+
+    #[test]
+    fn thumbnails_finish_with_no_input_and_cache_both_success_and_failure() {
+        let mut h = Harness::new();
+        h.sys.mkdir("/home/photos").unwrap();
+        let image = include_bytes!("../../../../../assets/wallpapers/previews/alpine.png");
+        h.sys.write_file("/home/photos/a.png", image).unwrap();
+        h.sys.write_file("/home/photos/b.jpg", b"damaged").unwrap();
+        h.sys.write_file("/home/photos/c.png", image).unwrap();
+        h.app.go("/home/photos", h.sys.as_mut());
+        assert_eq!(h.image_reads.get(), 0);
+        for expected in 1..=3 {
+            h.frame(&[], "", true);
+            assert_eq!(h.image_reads.get(), expected);
+            assert_eq!(h.ui.anims.take_active(), expected < 3);
+        }
+        assert_eq!(h.app.thumbnails.iter().filter(|t| t.get().is_some()).count(), 2);
+        h.frame(&[], "", true);
+        assert_eq!(h.image_reads.get(), 3);
+        assert!(!h.ui.anims.take_active());
+    }
+
+    #[test]
+    fn keyboard_reveals_selected_rows_and_skips_offscreen_images() {
+        let mut h = Harness::new();
+        h.sys.mkdir("/home/list").unwrap();
+        for i in 0..60 {
+            h.sys.write_file(&format!("/home/list/{i:02}.txt"), b"item").unwrap();
+        }
+        h.sys.write_file("/home/list/z.png", b"invalid").unwrap();
+        h.app.go("/home/list", h.sys.as_mut());
+        h.frame(&[(Key::Home, false), (Key::Down, false)], "", true);
+        assert_eq!(h.app.selected, Some(3));
+        assert_eq!(h.image_reads.get(), 0);
+        h.app.view = View::List;
+        h.frame(&[(Key::End, false)], "", true);
+        assert_eq!(h.app.selected, Some(60));
+        assert!(h.app.scroll > 0.);
+        h.frame(&[(Key::PageUp, false)], "", true);
+        assert!(h.app.selected.unwrap() < 60);
+        h.frame(&[(Key::Home, false)], "", true);
+        assert_eq!(h.app.scroll, 0.);
     }
 
     #[test]

@@ -1,0 +1,31 @@
+:root { padding: 0px; gap: 0px; background: var(--surface-base); }
+#titlebar { gap: 2px; }
+#address { padding: 4px; border-radius: 8px; }
+button { height: 34px; font-size: 14px; color: var(--ink); border-radius: 8px; transition-duration: 90ms; }
+#back { width: 30px; height: 30px; font-size: 18px; }
+#forward { width: 30px; height: 30px; font-size: 18px; }
+#details { width: 30px; height: 30px; font-size: 17px; }
+#grid { width: 30px; height: 30px; font-size: 17px; }
+#list { width: 30px; height: 30px; font-size: 17px; }
+#sidebar { width: 212px; padding: 12px; gap: 2px; background: var(--surface-sunken); }
+h1 { height: 20px; font-size: 11px; text-align: left; padding: 8px; color: var(--ink-muted); }
+#tags { height: 30px; }
+#work { height: 32px; color: var(--accent-text); }
+#archive { height: 32px; }
+#workspace { padding: 0px; font-size: 14px; color: var(--ink); border-radius: 12px; }
+widget { height: 28px; font-size: 12px; padding: 12px; color: var(--ink-muted); background: var(--stroke-subtle); }
+#detail-preview { height: 108px; padding: 18px; color: var(--ink); border-radius: 12px; }
+#detail-name { height: 40px; font-size: 16px; color: var(--ink); }
+#copy-folder { height: 36px; }
+#open-directory { height: 36px; }
+#open-document { height: 36px; }
+#open-image { height: 36px; }
+#tools { gap: 2px; }
+p { height: 30px; padding: 12px; font-size: 11px; font-family: mono; color: var(--ink-muted); flex-grow: 7; }
+#status { text-align: left; }
+#path { text-align: right; }
+#up { height: 30px; font-size: 17px; }
+#new-dir { height: 30px; font-size: 17px; }
+#new-file { height: 30px; font-size: 17px; }
+#refresh { height: 30px; font-size: 17px; }
+#terminal { height: 30px; font-size: 17px; }

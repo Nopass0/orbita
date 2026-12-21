@@ -14,6 +14,8 @@ const CHOICES: &[(&str, &str)] = &[
     ("audio", "sound on"),
     ("mute", "sound off"),
     ("wall", "wallpaper"),
+    ("all", "appearance"),
+    ("language", "language"),
 ];
 
 fn main() -> std::process::ExitCode {
@@ -21,7 +23,11 @@ fn main() -> std::process::ExitCode {
         .bindings(CHOICES)
         .run(|event, ui| {
             if let Event::Action(setting) = event {
-                let status = if preference(setting) {
+                let ok = match setting {
+                    "appearance" | "language" => orbita_sdk::view::open("settings", setting),
+                    _ => preference(setting),
+                };
+                let status = if ok {
                     "Оформление  ✓"
                 } else {
                     "Настройка недоступна"

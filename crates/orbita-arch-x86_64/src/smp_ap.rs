@@ -148,6 +148,7 @@ extern "C" fn ap_entry() -> ! {
     loop {
         if let Some(job) = state.pop() {
             job();
+            state.running.store(false, Ordering::Release);
             state.jobs_run.fetch_add(1, Ordering::Relaxed);
             JOBS_DONE.fetch_add(1, Ordering::Release);
         } else {
@@ -169,7 +170,7 @@ pub fn apic_id() -> u32 {
 }
 
 /// Kernel job with interrupts masked. Use exclusively owned data or synchronized
-/// mailboxes. The heap is locked. Device drivers and user mappings stay on the BSP.
+/// mailboxes. Only the dedicated user gate may load a private application root.
 pub type ApJob = fn();
 
 /// Cache-line padded per-CPU state (avoids false sharing between cores).
@@ -179,6 +180,7 @@ pub struct ApState {
     pub jobs_run: AtomicU64,
     queue: spin::Mutex<VecDeque<ApJob>>,
     pending: AtomicBool,
+    running: AtomicBool,
 }
 
 impl ApState {
@@ -188,12 +190,18 @@ impl ApState {
             jobs_run: AtomicU64::new(0),
             queue: spin::Mutex::new(VecDeque::new()),
             pending: AtomicBool::new(false),
+            running: AtomicBool::new(false),
         }
     }
 
     fn push(&self, job: ApJob) -> bool {
+        self.enqueue(job, false)
+    }
+
+    fn enqueue(&self, job: ApJob, idle_only: bool) -> bool {
         let mut queue = self.queue.lock();
-        if queue.len() == JOB_SLOTS {
+        if queue.len() == JOB_SLOTS
+            || (idle_only && (!queue.is_empty() || self.running.load(Ordering::Acquire))) {
             return false;
         }
         queue.push_back(job);
@@ -207,6 +215,9 @@ impl ApState {
         }
         let mut queue = self.queue.lock();
         let job = queue.pop_front();
+        if job.is_some() {
+            self.running.store(true, Ordering::Release);
+        }
         self.pending.store(!queue.is_empty(), Ordering::Release);
         job
     }
@@ -220,10 +231,22 @@ static NEXT_WORKER: AtomicUsize = AtomicUsize::new(0);
 static JOBS_DONE: AtomicU64 = AtomicU64::new(0);
 static AP_WORKERS: AtomicU32 = AtomicU32::new(0);
 
+// Indices are assigned contiguously by ap_entry, independent of APIC IDs.
+// The per-worker user context uses this same stable index.
+fn online_worker(index: usize) -> Option<&'static ApState> {
+    AP_STATE.get(index).filter(|cpu| cpu.apic_id.load(Ordering::Acquire) != u32::MAX)
+}
+
 /// Queue work on a specific online worker (zero-based) to isolate long jobs.
 pub fn submit_to(index: usize, job: ApJob) -> bool {
-    AP_STATE.iter().filter(|cpu| cpu.apic_id.load(Ordering::Acquire) != u32::MAX)
-        .nth(index).is_some_and(|cpu| cpu.push(job))
+    online_worker(index).is_some_and(|cpu| cpu.push(job))
+}
+
+/// Submit a latency-sensitive or speculative job only to an idle AP.
+/// The pop and admission checks share the same lock so a worker that has
+/// just taken a long graphics job cannot appear idle between the two.
+pub fn submit_if_idle(index: usize, job: ApJob) -> bool {
+    online_worker(index).is_some_and(|cpu| cpu.enqueue(job, true))
 }
 
 /// Distributes work round-robin over the online APs, skipping full queues.
@@ -353,6 +376,17 @@ pub fn online_cores() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_submission_rejects_pending_and_current_jobs() {
+        let state = ApState::new();
+        assert!(state.enqueue(workload_0, true));
+        assert!(!state.enqueue(workload_1, true));
+        assert!(state.pop().is_some());
+        assert!(!state.enqueue(workload_1, true));
+        state.running.store(false, Ordering::Release);
+        assert!(state.enqueue(workload_1, true));
+    }
 
     #[test]
     fn worker_queues_are_independent_bounded_and_reusable() {

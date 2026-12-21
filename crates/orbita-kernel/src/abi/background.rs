@@ -1,9 +1,9 @@
-//! Independent desktop process families. Only the BSP enters ring 3.
-//! Each quantum lends the ABI globals to one family and returns them before
-//! polling input, composing a frame or serving a synchronous shell command.
+//! Independent desktop process families. User instructions run on APs with
+//! private roots. A stopped frame visits the BSP for one syscall. The BSP
+//! retains ownership of kernel state, process trees, I/O and window events.
 use super::*;
 use alloc::{boxed::Box, collections::VecDeque};
-use orbita_arch_x86_64::{syscall, user_timer};
+use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
 use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
 use orbita_ui::{
     apps::{App, native::NativeView},
@@ -22,6 +22,10 @@ struct Job {
     tables: CloneFrames,
     entry: u64,
     slices: u64,
+    worker: Option<usize>,
+    preemptions: u64,
+    last: Option<ap_user::Interval>,
+    local: bool,
     family: Option<crate::scheduler::Scheduler>,
     resume: Option<syscall::ResumeFrame>,
     timer: Option<user_timer::Registration>,
@@ -45,6 +49,8 @@ struct Bridge {
     parked: Option<syscall::ResumeFrame>,
     clicked: bool,
     preference: Option<String>,
+    open: Option<orbita_ui::shell::ViewOpen>,
+    copy: Option<String>,
 }
 
 pub(crate) fn job_status() -> String {
@@ -63,7 +69,16 @@ pub(crate) fn job_status() -> String {
             } else {
                 "running"
             };
-            format!("{} {state} ({}) pid={}", job.name, job.slices, b.owner)
+            let cpu = if job.local {
+                String::from("bsp")
+            } else if let Some(worker) = job.worker {
+                format!("ap{}", worker + 1)
+            } else if let Some(last) = job.last {
+                format!("apic{}", last.cpu)
+            } else {
+                String::from("ready")
+            };
+            format!("{} {state} ({}) pid={} cpu={cpu}", job.name, job.slices, b.owner)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -124,6 +139,10 @@ pub(crate) fn start_background(
         tables,
         entry,
         slices: 0,
+        worker: None,
+        preemptions: 0,
+        last: None,
+        local: smp_ap::online_workers() == 0,
         family: None,
         startup: Some(startup),
         files: ProcessFiles::new(),
@@ -161,15 +180,33 @@ impl Job {
         self.exit = REPORTED_EXIT.swap(self.exit, Ordering::Relaxed);
     }
 
-    fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64) -> Option<i64> {
+    fn wake(&mut self, now: u64) {
         let b = self.bridge.as_mut().unwrap();
         if let Some(mut frame) = b.parked.take() {
             frame.rax = b.take_event(now).expect("runnable parked window");
             self.resume = Some(frame);
         }
-        if let Some(frame) = self.resume.take() {
-            syscall::request_switch(&frame);
+    }
+
+    fn send(&mut self, slot: usize, now: u64) -> bool {
+        self.wake(now);
+        let frame = self.resume.get_or_insert_with(|| {
+            ap_user::initial(self.root, self.entry, USER_STACK_TOP)
+        });
+        let pid = self.bridge.as_ref().unwrap().owner;
+        // SAFETY: worker ownership excludes this job from all BSP entry
+        // and teardown paths until the matching frame is collected.
+        if !unsafe { ap_user::submit(slot, pid, frame) } {
+            return false;
         }
+        self.worker = Some(slot);
+        self.resume = None;
+        true
+    }
+
+    fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64, mut remote: Option<ap_user::Completion>) -> Option<i64> {
+        self.wake(now);
+        debug_assert!(self.worker.is_none());
         self.exchange_abi();
         ABI_FS.store(fs, Ordering::Relaxed);
         // SAFETY: only this job can access the private root while it runs.
@@ -182,18 +219,53 @@ impl Job {
             crate::scheduler::begin_root(self.root, self.entry, USER_STACK_TOP, startup);
         }
         RING3_EXEC.store(true, Ordering::Relaxed);
+        if let Some(completed) = remote.as_mut().filter(|r| r.reason == ap_user::Stop::Preempted) {
+            self.preemptions += 1;
+            if let Some(timer) = self.timer.as_mut() {
+                timer.interrupt(&mut completed.frame.rip);
+            }
+        }
         user_timer::restore(self.timer.take());
         crate::scheduler::desktop_slice(true);
-        // SAFETY: a fresh ELF or a kernel-owned resume frame, with live mappings.
-        let code = unsafe { syscall::enter_ring3(self.entry, USER_STACK_TOP) };
+        let code = if let Some(mut completed) = remote {
+            use orbita_abi::nr;
+            if completed.reason == ap_user::Stop::Fault {
+                syscall::FAULT_KILL_SENTINEL
+            } else {
+                // SAFETY: the AP restored its kernel CR3 and relinquished the
+                // frame before collect(). No other processor uses this root.
+                let finished = if completed.reason == ap_user::Stop::Preempted {
+                    unsafe { syscall::tick_stopped(&completed.frame, crate::scheduler::timer_tick) }
+                } else {
+                    // Process trees and exec use the BSP's COW fault handler.
+                    if matches!(completed.frame.rax, nr::PROCESS_FORK | nr::PROCESS_EXEC) {
+                        self.local = true;
+                    }
+                    unsafe { syscall::dispatch_stopped(&mut completed.frame) }
+                };
+                if !finished && !syscall::switch_pending() {
+                    self.resume = Some(completed.frame);
+                }
+                0
+            }
+        } else {
+            if let Some(frame) = self.resume.take() {
+                syscall::request_switch(&frame);
+            }
+            // SAFETY: a fresh ELF or a kernel-owned resume frame, with live mappings.
+            unsafe { syscall::enter_ring3(self.entry, USER_STACK_TOP) }
+        };
         self.timer = user_timer::snapshot();
         crate::scheduler::desktop_slice(false);
         user_timer::stop();
         RING3_EXEC.store(false, Ordering::Relaxed);
         crate::paging_setup::restore_kernel_address_space();
         ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
-        // SAFETY: BSP has unwound and disabled the timer. No other job has entered.
-        self.resume = unsafe { syscall::take_pending_switch() };
+        // SAFETY: BSP has unwound and disabled the timer. Only the BSP
+        // accesses the process scheduler's trampoline.
+        if let Some(frame) = unsafe { syscall::take_pending_switch() } {
+            self.resume = Some(frame);
+        }
         self.slices += 1;
         let parked = BRIDGE.lock().as_ref().is_some_and(|b| b.parked.is_some());
         if self.resume.is_some() || parked {
@@ -213,23 +285,73 @@ impl Job {
     }
 }
 
-/// The volume is lent to at most one runnable family per desktop iteration.
+/// Report proof from two distinct AP gates, never just from queue lengths.
+fn observe(jobs: &VecDeque<Box<Job>>, job: &mut Job, interval: ap_user::Interval) {
+    static OVERLAP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let owner = job.bridge.as_ref().unwrap().owner;
+    if job.last.is_none() {
+        orbita_platform::log_line_fmt(format_args!(
+            "desktop: ring3 {} pid={owner} apic={}", job.name, interval.cpu
+        ));
+    }
+    job.last = Some(interval);
+    if OVERLAP.load(Ordering::Relaxed) { return; }
+    for other in jobs {
+        let Some(previous) = other.last else { continue };
+        let ticks = interval.overlap(previous);
+        if ticks >= 10_000 {
+            orbita_platform::log_line_fmt(format_args!(
+                "desktop: ring3 overlap pid={owner} apic={} pid={} apic={} tsc={ticks}",
+                interval.cpu, other.bridge.as_ref().unwrap().owner, previous.cpu
+            ));
+            OVERLAP.store(true, Ordering::Relaxed);
+            break;
+        }
+    }
+}
+
+/// The volume is lent to at most one stopped family per desktop iteration.
 pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u64>)> {
     let mut jobs = JOBS.lock();
     if jobs.is_empty() {
         return None;
     }
     let now = monotonic_ms();
-    let index = jobs.iter().position(|j| j.ready(now))?;
+    let workers = smp_ap::online_workers() as usize;
+    // Prefer dedicated APs. With fewer than five logical processors
+    // share workers with short raster jobs rather than waiting for a core.
+    for slot in ap_user::worker_range(workers).rev() {
+        if jobs.iter().any(|j| j.worker == Some(slot)) { continue; }
+        let Some(job) = jobs.iter_mut().find(|j| !j.local && j.worker.is_none() && j.ready(now)) else {
+            break;
+        };
+        job.send(slot, now);
+    }
     let _reservation = NATIVE_EXECUTIONS.begin().ok()?;
+    let (index, remote) = jobs.iter().enumerate().find_map(|(i, j)| {
+        if let Some(slot) = j.worker {
+            let pid = j.bridge.as_ref().unwrap().owner;
+            ap_user::collect(slot, pid).map(|frame| (i, Some(frame)))
+        } else {
+            ((j.local || workers <= 1) && j.ready(now)).then_some((i, None))
+        }
+    })?;
     let mut job = jobs.remove(index)?;
+    if let Some(result) = &remote {
+        job.worker = None;
+        observe(&jobs, &mut job, result.interval);
+    } else {
+        job.local = true;
+    }
     drop(jobs);
-    let Some(status) = job.run_slice(fs, now) else {
+    let Some(status) = job.run_slice(fs, now, remote) else {
         JOBS.lock().push_back(job);
         return None;
     };
     let window = job.bridge.as_ref().unwrap().window;
-    let line = format!("{} exit={} slices={}", job.name, status, job.slices);
+    let pid = job.bridge.as_ref().unwrap().owner;
+    let line = format!("{} exit={} slices={} pid={pid} ap_ticks={}",
+        job.name, status, job.slices, job.preemptions);
     orbita_platform::log_line_fmt(format_args!("desktop job {line}"));
     job.output.push(line.clone());
     *RESULT.lock() = Some(job.output.join("\n"));
@@ -252,7 +374,37 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
         return u64::MAX;
     };
     match op {
-        nr::VIEW_PREFERENCE if r.a2 <= 48 && b.clicked => {
+        nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
+            && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0 => {
+            // SAFETY: user_text validates the caller's range. Copy it while
+            // the owning process is suspended in its private address space.
+            let Some(value) = (unsafe { user_text(r.a1, r.a2) }) else {
+                return u64::MAX;
+            };
+            b.copy = Some(value.into());
+            b.clicked = false;
+            0
+        }
+        nr::VIEW_OPEN if b.clicked && b.open.is_none() && !b.inbox.closed()
+            && r.a2 <= 16 && r.a4 <= 1024 => {
+            // SAFETY: both ranges are checked by user_text. ViewOpen owns
+            // the accepted argument before the process can run again.
+            let Some(target) = (unsafe { user_text(r.a1, r.a2) }) else {
+                return u64::MAX;
+            };
+            let Some(arg) = (unsafe { user_text(r.a3, r.a4) }) else {
+                return u64::MAX;
+            };
+            let Some(open) = orbita_ui::shell::ViewOpen::parse(target, arg) else {
+                return u64::MAX;
+            };
+            #[cfg(any(feature = "desktop-files-smoke", feature = "desktop-settings-smoke"))]
+            orbita_platform::log_line_fmt(format_args!("desktop: SDK open {target}"));
+            b.clicked = false;
+            b.open = Some(open);
+            0
+        }
+        nr::VIEW_PREFERENCE if r.a2 <= 48 && b.clicked && !b.inbox.closed() => {
             // SAFETY: validated bounded user text, copied before returning.
             let Some(setting) = (unsafe { user_text(r.a1, r.a2) }) else {
                 return u64::MAX;
@@ -346,11 +498,13 @@ pub(crate) fn sync_windows(
     desktop: &mut Desktop,
     closed: Option<u64>,
     fs: &mut MemoryVolume,
-) -> bool {
+    input: Option<f64>,
+) -> (bool, Option<f64>) {
     if let Some(id) = closed {
         desktop.close(id);
     }
     let mut dirty = closed.is_some();
+    let mut response: Option<f64> = None;
     for job in JOBS.lock().iter_mut() {
         let b = job.bridge.as_mut().unwrap();
         if b.view.is_some() && b.window.is_none() {
@@ -369,9 +523,10 @@ pub(crate) fn sync_windows(
             b.inbox.poll(false, || None);
             continue;
         };
+        let mut updated = false;
         if let Some(update) = b.view.take() {
             window.publish(update, fs);
-            dirty = true;
+            updated = true;
         }
         let App::Native(view) = &mut window.app else {
             continue;
@@ -379,7 +534,7 @@ pub(crate) fn sync_windows(
         if let Some(pref) = b.preference.take() {
             let _ = Desktop::shell_command(&mut desktop.settings, &pref);
             orbita_platform::log_line_fmt(format_args!("desktop: preference {pref}"));
-            dirty = true;
+            updated = true;
         }
         for (key, label) in b.labels.drain() {
             #[cfg(any(
@@ -393,9 +548,25 @@ pub(crate) fn sync_windows(
             ))]
             orbita_platform::log_line_fmt(format_args!("desktop: label updated {key} {label}"));
             view.text(key, label);
-            dirty = true;
+            updated = true;
         }
-        b.inbox.poll(true, || view.take_action());
+        b.inbox.poll_timed(true, input, || view.take_action());
+        if let Some(text) = b.copy.take() {
+            let _ = desktop.ui.clipboard.set_text(&text);
+            #[cfg(feature = "desktop-calculator-smoke")]
+            orbita_platform::log_line_fmt(format_args!("desktop: clipboard bytes={}", text.len()));
+        }
+        if let Some(open) = b.open.take() {
+            // No SystemPort call while the job queue and RAM volume are borrowed.
+            desktop.queue_view_open(open);
+            updated = true;
+        }
+        if updated {
+            dirty = true;
+            if let Some(start) = b.inbox.response_time() {
+                response = Some(response.map_or(start, |earlier| earlier.min(start)));
+            }
+        }
     }
-    dirty
+    (dirty, response)
 }

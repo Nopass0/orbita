@@ -1,6 +1,6 @@
 //! `syscall`/`sysret` gate (stage A, roadmap A.5).
 //!
-//! v1 contract (single CPU, no per-CPU GS yet — documented limitation):
+//! BSP syscall dispatcher. APs use a separate gate in [`crate::ap_user`].
 //!
 //! * user → kernel: `rax` = syscall number, args in `rdi`, `rsi`, `rdx`
 //!   (SysV side of the SDK); `rcx`/`r11` carry the return
@@ -296,6 +296,7 @@ orbita_resume_frame:
     mov qword ptr [rip + orbita_switch_target], 0
     mov rax, [r10 + 0]
     mov cr3, rax
+    .global orbita_restore_user
 orbita_restore_user:
     fxrstor64 [r10 + 160]
     # iretq frame: SS, RSP, RFLAGS, CS, RIP.
@@ -425,6 +426,41 @@ pub fn captured_frame() -> ResumeFrame {
     // SAFETY: single-CPU entry path; the asm writes the static before the
     // dispatcher runs and interrupts stay disabled in the kernel.
     unsafe { orbita_syscall_frame }
+}
+
+/// Service a syscall captured by a worker after it stopped executing user code.
+/// Reports whether the dispatcher requested an unwind (exit or blocked view).
+///
+/// # Safety
+/// Only the BSP, outside its user trampoline, with interrupts disabled and
+/// the calling process's address space and ABI state installed.
+pub unsafe fn dispatch_stopped(frame: &mut ResumeFrame) -> bool {
+    unsafe {
+        debug_assert!(!switch_pending());
+        orbita_syscall_frame = *frame;
+        orbita_ring3_finished = 0;
+        frame.rax = orbita_x86_64_syscall_dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
+        let finished = orbita_ring3_finished != 0;
+        orbita_ring3_finished = 0;
+        finished
+    }
+}
+
+/// Run the scheduler callback on an AP's stopped interrupt frame.
+///
+/// # Safety
+/// The BSP must have installed the corresponding process state and disabled
+/// interrupts. The callback uses the same rules as [`crate::user_timer::set_tick`].
+pub unsafe fn tick_stopped(frame: &ResumeFrame, tick: extern "win64" fn()) -> bool {
+    unsafe {
+        debug_assert!(!switch_pending());
+        orbita_syscall_frame = *frame;
+        orbita_ring3_finished = 0;
+        tick();
+        let finished = orbita_ring3_finished != 0;
+        orbita_ring3_finished = 0;
+        finished
+    }
 }
 
 /// Asks the asm epilogue to resume `frame` instead of the current process.

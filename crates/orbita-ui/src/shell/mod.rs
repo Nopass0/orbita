@@ -43,6 +43,8 @@ pub mod resources;
 mod design;
 mod dock;
 mod window_controls;
+mod view_open;
+pub use view_open::ViewOpen;
 pub mod logo;
 pub mod wallpaper;
 
@@ -757,6 +759,9 @@ impl Desktop {
             match r {
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
+                }
+                Request::OpenImage(path) => {
+                    crate::apps::explorer::launch_image(self.sys.as_mut(), &path, &mut self.requests);
                 }
                 Request::RunInTerminal { cwd, line } => {
                     let id = self.open(AppKind::Terminal, Some(&cwd));

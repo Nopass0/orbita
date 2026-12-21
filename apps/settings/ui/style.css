@@ -5,3 +5,5 @@ button { height: 30px; background: var(--surface-raised); color: var(--ink); fon
 #day { background: #eceef2; color: #14161a; }
 #accent { color: var(--accent-text); }
 #wall { background: var(--accent); color: var(--on-accent); }
+#all { color: var(--accent-text); flex-grow: 3; }
+#language { flex-grow: 2; }

@@ -2,8 +2,8 @@
 //!
 //! This module only translates registered markup actions into calculator
 //! controls and mirrors the session snapshot into named view labels. It never
-//! parses or evaluates markup, and copy requests are written as exact bytes
-//! through the standard filesystem.
+//! parses or evaluates markup. Copy updates the desktop clipboard and
+//! the original file used by command-line workflows.
 
 use calculator::{
     CalcError,
@@ -162,8 +162,10 @@ pub(super) fn run() -> Option<i32> {
                     Ok(Effect::None) => labels_for(&session, Feedback::None),
                     Ok(Effect::Copy(payload)) => {
                         let text = String::from_utf8_lossy(payload.as_bytes());
+                        let copied = orbita_sdk::view::copy_text(&text);
                         let feedback = match std::fs::write(COPY_PATH, payload.as_bytes()) {
-                            Ok(()) => Feedback::Copied(&text),
+                            _ if copied => Feedback::Copied(&text),
+                            Ok(()) => return ui.text("status", "Сохранено в /home/calculator-copy.txt"),
                             Err(_) => Feedback::CopyFailed,
                         };
                         labels_for(&session, feedback)

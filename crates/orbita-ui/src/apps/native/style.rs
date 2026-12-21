@@ -42,22 +42,34 @@ pub(super) struct Root {
     pub padding: f32,
     pub gap: f32,
     pub bg: Option<Tint>,
+    pub sidebar: SideStyle,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SideStyle {
+    pub width: f32,
+    pub padding: f32,
+    pub gap: f32,
+    pub bg: Option<Tint>,
 }
 
 impl Default for Root {
     fn default() -> Self {
-        Self { padding: 20., gap: 8., bg: None }
+        Self { padding: 20., gap: 8., bg: None,
+            sidebar: SideStyle { width: 200., padding: 12., gap: 6., bg: None } }
     }
 }
 
 fn style_node(node: &mut Node, property: &str, v: &str) -> Option<()> {
-    if node.tag == "slot" && !matches!(property, "background" | "color" | "padding" | "font-size" | "border-radius") {
+    if node.tag == "slot" && !(node.sidebar && property == "height")
+        && !matches!(property, "background" | "color" | "padding" | "font-size" | "border-radius") {
         return None;
     }
     match property {
         "color" => node.color = Some(Tint::parse(v)?),
         "background" => node.bg = Some(Tint::parse(v)?),
-        "height" => node.height = unit(v, "px", 240)?.max(1.),
+        "height" => node.height = unit(v, "px", if node.tag == "widget" { 720 } else { 240 })?.max(1.),
+        "width" if node.titlebar => node.fixed_width = Some(unit(v, "px", 240)?.max(1.)),
         "font-size" => node.size = unit(v, "px", 48)?.max(8.),
         "border-radius" => node.radius = unit(v, "px", 64)?,
         "transition-duration" => node.duration = unit(v, "ms", 2000)? / 1000.,
@@ -72,6 +84,12 @@ fn style_node(node: &mut Node, property: &str, v: &str) -> Option<()> {
         }
         "text-align" => node.align = match v {
             "left" => 0., "center" => 0.5, "right" => 1.,
+            _ => return None,
+        },
+        "text-overflow" => node.overflow = match v {
+            "ellipsis" => super::paint::Overflow::Ellipsis,
+            "tail" => super::paint::Overflow::Tail,
+            "shrink" => super::paint::Overflow::Shrink,
             _ => return None,
         },
         "padding" => node.padding = unit(v, "px", 64)?,
@@ -95,11 +113,12 @@ pub(super) fn apply(css: &str, nodes: &mut [Node], rows: &[&str]) -> Option<Root
         let id = selector.strip_prefix('#');
         let row = rows.iter().position(|r| Some(*r) == id).map(|n| n as u32);
         let is_root = selector == ":root";
+        let is_side = selector == "#sidebar" && nodes.iter().any(|n| n.sidebar);
         let matches = |n: &Node| match id {
             Some(id) => n.id == id,
             None => n.tag == selector,
         };
-        if !is_root && row.is_none() && !nodes.iter().any(matches) { return None; }
+        if !is_root && !is_side && row.is_none() && !nodes.iter().any(matches) { return None; }
         for decl in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (property, value) = decl.split_once(':')?;
             let (prop, v) = (property.trim(), value.trim());
@@ -108,6 +127,14 @@ pub(super) fn apply(css: &str, nodes: &mut [Node], rows: &[&str]) -> Option<Root
                     "padding" => root.padding = unit(v, "px", 64)?,
                     "gap" => root.gap = unit(v, "px", 64)?,
                     "background" => root.bg = Some(Tint::parse(v)?),
+                    _ => return None,
+                }
+            } else if is_side {
+                match prop {
+                    "width" => root.sidebar.width = unit(v, "px", 480)?.max(40.),
+                    "padding" => root.sidebar.padding = unit(v, "px", 64)?,
+                    "gap" => root.sidebar.gap = unit(v, "px", 64)?,
+                    "background" => root.sidebar.bg = Some(Tint::parse(v)?),
                     _ => return None,
                 }
             } else if row.is_some() {

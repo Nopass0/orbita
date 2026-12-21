@@ -3,6 +3,8 @@ use crate::abi::{call, nr};
 use alloc::vec::Vec;
 
 mod window;
+mod hosted;
+pub use hosted::{HostedSurface, HostedWindow};
 pub use window::{Event, Ui, ViewError, Window};
 
 /// Create a [`Window`](crate::view::Window) with the package's `ui/layout.html`
@@ -156,8 +158,42 @@ pub fn preference(setting: &str) -> bool {
     call(nr::VIEW_PREFERENCE, setting.as_ptr() as u64, setting.len() as u64, 0, 0) == 0
 }
 
+/// Queue a window in response to a user action. Returns whether the desktop
+/// accepted the request. One action permits a single open or preference change.
+///
+/// Pass an absolute directory for `explorer` or `terminal`, or an absolute file
+/// path for `editor`, `images` or `file` (choose a viewer by extension).
+/// For `settings` pass the section key: `display`, `appearance`, `network`,
+/// `notifications`, `security`, `account`, `about` or `language`.
+pub fn open(target: &str, argument: &str) -> bool {
+    call(nr::VIEW_OPEN, target.as_ptr() as u64, target.len() as u64,
+        argument.as_ptr() as u64, argument.len() as u64) == 0
+}
+
+/// Copy text to the system clipboard after a user action. Each event
+/// authorizes one operation, up to 4096 UTF-8 bytes. This grants no read access.
+pub fn copy_text(value: &str) -> bool {
+    copy_with(value, call)
+}
+
+fn copy_with(value: &str, send: impl FnOnce(u64, u64, u64, u64, u64) -> u64) -> bool {
+    value.len() <= nr::VIEW_COPY_LIMIT
+        && send(nr::VIEW_COPY, value.as_ptr() as u64, value.len() as u64, 0, 0) == 0
+}
+
 #[cfg(test)]
 mod component_tests {
+    #[test]
+    fn copy_checks_utf8_bytes_and_propagates_rejection() {
+        let text = "я".repeat(2048);
+        assert!(super::copy_with(&text, |op, ptr, len, a3, a4| {
+            assert_eq!((op, ptr, len, a3, a4), (super::nr::VIEW_COPY, text.as_ptr() as u64, 4096, 0, 0));
+            0
+        }));
+        assert!(!super::copy_with("42", |_, _, _, _, _| u64::MAX));
+        assert!(!super::copy_with(&(text + "1"), |_, _, _, _, _| panic!("oversized clipboard write")));
+    }
+
     #[test]
     fn rebinding_replaces_the_listener() {
         let mut c = super::Component::new(0).on_click("go", |s| *s += 1).on_click("go", |s| *s += 2);

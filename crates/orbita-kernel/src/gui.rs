@@ -799,6 +799,7 @@ pub(crate) fn run(
     let mut pacer = orbita_ui::anim::FramePacer::default();
     let mut timings = FrameTimings::default();
     let mut pointer = None;
+    let mut frame_input = None;
     let mut animating = true;
     let mut rendered = false;
     use orbita_hw::audio;
@@ -964,8 +965,9 @@ pub(crate) fn run(
         } else { None };
         // SAFETY: the ABI released the RAM volume before returning. Native
         // window mounting does not call into the shell or SystemPort.
-        let window_changed = crate::abi::sync_windows(
+        let (window_changed, response) = crate::abi::sync_windows(
             &mut desktop, completed.as_ref().and_then(|(_, id)| *id), unsafe { &mut *k.fs },
+            frame_input.take(),
         );
         // SAFETY: no process or SystemPort call borrows the RAM volume here.
         // Only revisions and per-file generations are compared for a stable design.
@@ -974,7 +976,8 @@ pub(crate) fn run(
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
             mouse != input.mouse || buttons != input.buttons.0
         }) || budget != 64 || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
-        let changed = design_changed || window_changed || pointer != Some(state) || user_input || completed.is_some();
+        let changed = raster::take_redraw() || design_changed || window_changed
+            || pointer != Some(state) || user_input || completed.is_some();
         pointer = Some(state);
         if !pacer.due(now(), changed, animating) {
             if let Some(pipeline) = &mut pipeline {
@@ -986,7 +989,8 @@ pub(crate) fn run(
         if let Some((line, _)) = completed {
             desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
         }
-        let poll_time = user_input.then_some(input.time);
+        frame_input = user_input.then_some(input.time);
+        let poll_time = response.or(frame_input);
         input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
@@ -1000,6 +1004,11 @@ pub(crate) fn run(
         }
         desktop.frame(&input);
         animating = desktop.animating();
+        if !animating && !changed {
+            if let Some(pipeline) = &mut pipeline {
+                pipeline.warm_background(&desktop);
+            }
+        }
         #[cfg(feature = "screenshot-notice-pilot")]
         if let Some(key) = screenshot_notice_pending.take() {
             use orbita_ui::shell::{Notice, Status};

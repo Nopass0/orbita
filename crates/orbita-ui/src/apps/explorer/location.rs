@@ -67,8 +67,10 @@ impl ExplorerApp {
             return false;
         }
 
+        let lang = cx.settings.language;
+        let placeholder = lang.text("Введите путь к папке", "Enter a folder path");
         let submitted = cx.ui.text_field(
-            id, field, &mut location.edit, "Введите путь к папке", Some(Icon::IFolder),
+            id, field, &mut location.edit, placeholder, Some(Icon::IFolder),
         ).clicked;
         if cx.ui.focus != Some(id) {
             self.location = None;
@@ -77,10 +79,10 @@ impl ExplorerApp {
         }
         if submitted {
             let result = normalize(&self.path, &location.edit.text)
-                .ok_or_else(|| String::from("Введите путь к папке"))
+                .ok_or_else(|| String::from(placeholder))
                 .and_then(|path| cx.sys.list_dir(&path)
                     .map(|entries| (path, entries))
-                    .map_err(|error| format!("Папка недоступна: {error}")));
+                    .map_err(|error| format!("{}: {error}", lang.text("Папка недоступна", "Folder unavailable"))));
             match result {
                 Ok((path, entries)) => {
                     if path != self.path {

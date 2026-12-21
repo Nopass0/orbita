@@ -23,7 +23,7 @@ done
 [[ -x "$qemu" ]] || { echo "QEMU is not executable: $qemu" >&2; exit 2; }
 
 case "$app" in
-  calculator|about|monitor|files|settings|images|parallel|persistence) ;;
+  calculator|about|monitor|files|settings|images|parallel|persistence|smp|measure) ;;
   *) echo "Unsupported native app: $app" >&2; exit 2 ;;
 esac
 
@@ -61,9 +61,11 @@ common=(
   -display none -serial "file:$out/serial.log" -no-reboot
 )
 
-if [[ "$app" == parallel || "$app" == persistence ]]; then
+if [[ "$app" == parallel || "$app" == persistence || "$app" == smp || "$app" == measure ]]; then
   flags=()
   if [[ "$app" == persistence ]]; then flags+=(--persistence); fi
+  if [[ "$app" == smp ]]; then flags+=(--smp); fi
+  if [[ "$app" == measure ]]; then flags+=(--measure); fi
   timeout 300 python3 "$repo/scripts/qemu-parallel-ui.py" \
     "${flags[@]}" --serial "$out/serial.log" --output "$out" --qemu "$qemu" "${common[@]}"
 elif [[ "$app" == calculator ]]; then

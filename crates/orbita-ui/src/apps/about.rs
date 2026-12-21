@@ -1,6 +1,6 @@
 //! «Orbita» — сведения о системе (окно и раздел настроек).
 
-use super::AppCx;
+use super::{AppCx, hosted::{Panel, Report, ReportAction}};
 use super::settings::group;
 use crate::geom::{Rect, Vec2};
 use crate::gfx::Paint;
@@ -8,17 +8,27 @@ use crate::icons::Icon;
 use crate::tokens::text;
 
 /// Окно «Orbita».
-pub struct AboutApp;
+pub struct AboutApp {
+    pub(super) panel: Panel<ReportAction>,
+    report: Report,
+}
 
 impl AboutApp {
     /// Новое окно.
     pub fn new() -> AboutApp {
-        AboutApp
+        let panel = Panel::mount(
+            include_str!("../../../../apps/about/ui/layout.html"),
+            include_str!("../../../../apps/about/ui/style.css"),
+            &[("about.refresh", ReportAction::Refresh), ("about.save", ReportAction::Save)],
+            &[("logo", include_bytes!("../../../../apps/about/assets/logo.png"))],
+            false,
+        ).expect("invalid bundled system report");
+        Self { panel, report: Report::default() }
     }
 
     /// Рисует окно.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        about_page(cx, body.inset_xy(24.0, 8.0));
+        self.report.draw(&mut self.panel, cx, body, false);
     }
 }
 

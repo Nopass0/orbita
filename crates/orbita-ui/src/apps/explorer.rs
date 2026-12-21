@@ -8,9 +8,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{AppCx, AppKind, Request};
+use super::{AppCx, AppKind, Request, hosted::Panel};
+use orbita_abi::appearance::Language;
 use crate::anim::Ease;
-use crate::geom::{Radii, Rect, Vec2};
+use crate::geom::{Radii, Rect};
 use crate::gfx::Paint;
 use crate::icons::Icon;
 use crate::input::Key;
@@ -22,6 +23,7 @@ use crate::ui::{ButtonKind, ButtonSize, CursorKind, id2};
 
 pub(crate) mod actions;
 mod location;
+mod panel;
 pub(crate) mod tags;
 #[cfg(test)]
 mod tests;
@@ -41,9 +43,12 @@ pub enum View {
 
 /// Состояние проводника.
 pub struct ExplorerApp {
+    pub(super) panel: Panel<panel::Tool>,
+    status_key: Option<(usize, usize, Language)>,
     /// Текущий путь.
     pub path: String,
     entries: Vec<DirEntry>,
+    directory_count: usize,
     error: Option<String>,
     selected: Option<usize>,
     picked: BTreeSet<usize>,
@@ -52,11 +57,14 @@ pub struct ExplorerApp {
     forward: Vec<String>,
     view: View,
     scroll: f32,
+    show_details: bool,
+    details_visible: bool,
+    detail_scroll: f32,
     usage: (u64, u64),
     context: Target,
     tag: Option<Tag>,
     tags: Tags,
-    thumbnails: Vec<Option<Thumb>>,
+    thumbnails: Vec<Thumbnail>,
     location: Option<Location>,
 }
 
@@ -72,9 +80,10 @@ pub fn file_icon(name: &str, is_dir: bool) -> Icon {
     if is_dir {
         return Icon::FiFolder;
     }
-    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+    if image_path(name) { return Icon::FiImg; }
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => Icon::FiImg,
+        "svg" => Icon::FiImg,
         "zip" | "tar" | "gz" | "7z" | "orbpkg" | "img" => Icon::FiZip,
         "rs" | "sh" | "toml" | "json" | "js" | "py" | "c" | "h" | "css" | "html" => Icon::FiCode,
         _ => Icon::FiDoc,
@@ -82,15 +91,15 @@ pub fn file_icon(name: &str, is_dir: bool) -> Icon {
 }
 
 /// Описание типа файла для панели сведений.
-fn kind_text(e: &DirEntry) -> &'static str {
+fn kind_text(e: &DirEntry, language: Language) -> &'static str {
     if e.is_dir {
-        return "Папка";
+        return language.text("Папка", "Folder");
     }
     match file_icon(&e.name, false) {
-        Icon::FiImg => "Изображение",
-        Icon::FiZip => "Архив",
-        Icon::FiCode => "Исходный код",
-        _ => "Документ",
+        Icon::FiImg => language.text("Изображение", "Image"),
+        Icon::FiZip => language.text("Архив", "Archive"),
+        Icon::FiCode => language.text("Исходный код", "Source code"),
+        _ => language.text("Документ", "Document"),
     }
 }
 
@@ -98,8 +107,11 @@ impl ExplorerApp {
     /// Открывает проводник в каталоге `path`.
     pub fn new(path: &str, sys: &mut dyn SystemPort) -> ExplorerApp {
         let mut e = ExplorerApp {
+            panel: panel::mount(),
+            status_key: None,
             path: String::from(path),
             entries: Vec::new(),
+            directory_count: 0,
             error: None,
             selected: None,
             picked: BTreeSet::new(),
@@ -108,6 +120,9 @@ impl ExplorerApp {
             forward: Vec::new(),
             view: View::Grid,
             scroll: 0.0,
+            show_details: true,
+            details_visible: true,
+            detail_scroll: 0.,
             usage: (0, 0),
             context: Target::Background,
             tag: None,
@@ -132,6 +147,7 @@ impl ExplorerApp {
     fn apply_listing(
         &mut self, sys: &mut dyn SystemPort, listing: Result<Vec<DirEntry>, String>,
     ) {
+        self.panel.text("path", self.path.clone());
         let previous = self.selected.and_then(|i| self.entries.get(i)).map(|e| e.name.clone());
         self.tags = Tags::decode(&sys.read_file(tags::FILE).unwrap_or_default());
         match listing {
@@ -147,11 +163,12 @@ impl ExplorerApp {
                 self.error = Some(err);
             }
         }
+        self.directory_count = self.entries.iter().filter(|e| e.is_dir).count();
         let mut budget = 4 * 1024 * 1024;
         self.thumbnails = self.entries.iter().map(|e| {
-            if e.is_dir || !image_path(&e.name) || e.size > budget { return None; }
+            if e.is_dir || !image_path(&e.name) || e.size > budget { return Thumbnail::Cached(None); }
             budget -= e.size;
-            thumbnail(sys, &join_path(&self.path, &e.name))
+            Thumbnail::Pending
         }).collect();
         self.usage = sys.disk_usage();
         let index = previous.and_then(|n| self.entries.iter().position(|e| e.name == n));
@@ -159,6 +176,7 @@ impl ExplorerApp {
     }
 
     fn select_one(&mut self, index: Option<usize>) {
+        self.detail_scroll = 0.;
         self.selected = index;
         self.anchor = index;
         self.picked.clear();
@@ -214,68 +232,51 @@ impl ExplorerApp {
     /// Кнопки навигации и «хлебные крошки» в строке заголовка окна.
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         let t = cx.ui.theme;
-        let mut x = area.x;
-        let nav = [(Icon::IChevL, !self.back.is_empty()), (Icon::IChevR, !self.forward.is_empty())];
-        for (n, (icon, enabled)) in nav.iter().enumerate() {
-            let r = Rect::new(x, area.y + (area.h - 30.0) * 0.5, 30.0, 30.0);
-            if !enabled {
-                cx.ui.p.push_opacity(0.45);
-            }
-            let id = cx.id(if n == 0 { "nav-back" } else { "nav-fwd" });
-            if cx.ui.icon_button(id, r, *icon, false).clicked && *enabled {
-                if n == 0 {
-                    if let Some(p) = self.back.pop() {
-                        self.location = None;
-                        self.tag = None;
-                        self.scroll = 0.0;
-                        self.forward.push(core::mem::replace(&mut self.path, p));
-                        self.select_one(None);
-                        self.reload(cx.sys);
-                    }
-                } else if let Some(p) = self.forward.pop() {
-                    self.location = None;
-                    self.tag = None;
-                    self.scroll = 0.0;
-                    self.back.push(core::mem::replace(&mut self.path, p));
-                    self.select_one(None);
-                    self.reload(cx.sys);
-                }
-            }
-            if !enabled {
-                cx.ui.p.pop_opacity();
-            }
-            x += 32.0;
-        }
-        // `ob-crumbs`.
-        let cr = Rect::new(x + 4.0, area.y, area.right() - x - 4.0 - 72.0, area.h);
+        self.panel.enabled("back", !self.back.is_empty());
+        self.panel.enabled("forward", !self.forward.is_empty());
+        self.panel.active("grid", self.view == View::Grid);
+        self.panel.active("list", self.view == View::List);
+        self.panel.active("details", self.details_visible);
+        let Some(address) = self.panel.draw_titlebar(cx, area) else { return };
+        self.take_controls(cx);
+        let cr = address.rect;
         if cr.w > 8.0 && !self.location_bar(cx, cr) {
-            cx.ui.p.rect(cr, radius::SM, Paint::Solid(t.stroke_subtle));
+            cx.ui.p.rect(cr, address.radius, Paint::Solid(t.stroke_subtle));
             let mut cxp = cr.x + 10.0;
             cx.ui.icon(Icon::IHome, Rect::new(cxp, cr.y + (cr.h - 14.0) * 0.5, 14.0, 14.0), t.ink_faint);
             cxp += 20.0;
-            let parts: Vec<String> = self.path.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
-            let mut acc = String::new();
+            let mut parts = self.path.split('/').filter(|s| !s.is_empty()).enumerate().peekable();
             let style = text::LABEL_13;
-            cx.ui.push_clip(cr, radius::SM);
-            let n = parts.len();
+            cx.ui.push_clip(cr, address.radius);
+            if parts.peek().is_none() {
+                // Empty breadcrumb segments denote the root, not an unset address.
+                let root = Rect::new(cxp + 4., cr.y, (cr.right() - cxp - 4.).max(0.), cr.h);
+                cx.ui.p.text_in(root, &style, "/", t.ink, 0.);
+            }
             let mut target = None;
-            for (i, part) in parts.iter().enumerate() {
-                acc.push('/');
-                acc.push_str(part);
-                let label = if part == "user" && i == 1 { "Домашняя" } else { part.as_str() };
+            while let Some((i, part)) = parts.next() {
+                if cxp >= cr.right() { break; }
+                let label = if part == "user" && i == 1 {
+                    cx.settings.language.text("Домашняя", "Home")
+                } else { part };
                 let w = cx.ui.p.measure(&style, label) + 10.0;
                 let r = Rect::new(cxp, cr.y + 4.0, w, cr.h - 8.0);
                 let id = id2(cx.id("crumb"), i as u64);
                 let resp = cx.ui.interact(id, r);
                 let h = cx.ui.hover_t(id, resp.hovered);
                 cx.ui.p.rect(r, radius::XS, Paint::Solid(t.accent_soft.fade(h)));
-                let c = if i + 1 == n { t.ink } else { t.ink_muted };
+                let c = if parts.peek().is_none() { t.ink } else { t.ink_muted };
                 cx.ui.p.text_in(r, &style, label, c, 0.5);
                 if resp.clicked {
-                    target = Some(acc.clone());
+                    target = Some(self.path.split('/').filter(|s| !s.is_empty()).take(i + 1)
+                        .fold(String::new(), |mut path, name| {
+                            path.push('/');
+                            path.push_str(name);
+                            path
+                        }));
                 }
                 cxp += w;
-                if i + 1 < n {
+                if parts.peek().is_some() {
                     cx.ui.icon(Icon::IChevR, Rect::new(cxp, cr.y + (cr.h - 14.0) * 0.5, 14.0, 14.0), t.ink_faint);
                     cxp += 16.0;
                 }
@@ -289,97 +290,79 @@ impl ExplorerApp {
                 self.go(&p, cx.sys);
             }
         }
-        // Переключатель вида.
-        let vx = cr.right() + 6.0;
-        for (n, (icon, v)) in [(Icon::IGrid, View::Grid), (Icon::IList, View::List)].iter().enumerate() {
-            let r = Rect::new(vx + n as f32 * 32.0, area.y + (area.h - 30.0) * 0.5, 30.0, 30.0);
-            let on = self.view == *v;
-            if on {
-                cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft));
-            }
-            let id = id2(cx.id("view"), n as u64);
-            if cx.ui.icon_button(id, r, *icon, false).clicked {
-                if self.view != *v { self.scroll = 0.0; }
-                self.view = *v;
-            }
-        }
     }
 
     /// Тело проводника.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
-        let (side, rest) = body.split_left(212.0);
-        let (main_area, status) = rest.split_bottom(30.0);
-        let info_w = if main_area.w > 640.0 { 232.0 } else { 0.0 };
-        let (main_area, info) = main_area.split_right(info_w);
-
-        // Боковая панель (`ob-window__side`, sunken 26%).
-        cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
-        let mut y = side.y + 8.0;
-        let sx = side.x + 12.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "БЫСТРЫЙ ДОСТУП", t.ink_muted);
-        y += 24.0;
-        let places = [
-            (Icon::IHome, "Домашняя", "/home/user"),
-            (Icon::IFolder, "Проекты", "/home/user/Проекты"),
-            (Icon::IDownload, "Загрузки", "/home/user/Загрузки"),
-            (Icon::IImage, "Изображения", "/home/user/Изображения"),
-            (Icon::IFile, "Документы", "/home/user/Документы"),
-            (Icon::IDrive, "Корень", "/"),
-        ];
-        let mut go_to = None;
-        for (i, (icon, label, path)) in places.iter().enumerate() {
-            let r = Rect::new(sx, y, side.w - 24.0, 34.0);
-            if cx.ui.nav_item(id2(cx.id("place"), i as u64), r, Some(*icon), label, self.path == *path).clicked {
-                go_to = Some(*path);
+        let language = cx.settings.language;
+        self.sync_controls(language);
+        let workspace = self.panel.draw_panel(cx, body);
+        self.take_controls(cx);
+        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none()
+            && self.location.is_none() && cx.ui.input.ctrl('i') {
+            self.show_details = !self.show_details;
+        }
+        let was_visible = self.details_visible;
+        let mut main_area = workspace.rect;
+        // Keep tile positions stable between the two clicks of a double-click.
+        // An empty selection displays folder metadata in the same column.
+        self.details_visible = false;
+        if self.show_details && main_area.w > 640. {
+            let (files, details) = main_area.split_right(232.);
+            if self.details(cx, details.inset_xy(0., 12.)) {
+                self.details_visible = true;
+                main_area = files;
             }
-            y += 36.0;
         }
-        y += 8.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "ТЕГИ", t.ink_muted);
-        y += 24.0;
-        let mut tag_click = None;
-        for (i, (tag, c)) in [(Tag::Work, t.accent_text), (Tag::Archive, t.amb_teal)].iter().enumerate() {
-            let r = Rect::new(sx, y, side.w - 24.0, 32.0);
-            let id = id2(cx.id("tag"), i as u64);
-            let resp = cx.ui.interact(id, r);
-            let h = cx.ui.hover_t(id, resp.hovered);
-            if resp.clicked { tag_click = Some(*tag); }
-            let h = if self.tag == Some(*tag) { 1.0 } else { h };
-            cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
-            cx.ui.p.rect(Rect::new(r.x + 16.0, r.y + 12.0, 8.0, 8.0), 4.0, Paint::Solid(*c));
-            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, tag.title(), t.ink, 0.0);
-            y += 34.0;
-        }
-        if let Some(tag) = tag_click {
-            self.tag = if self.tag == Some(tag) { None } else { Some(tag) };
-            self.scroll = 0.0;
-            self.reload(cx.sys);
-        }
-        // Индикатор диска внизу.
+        if was_visible != self.details_visible { cx.ui.anims.mark_active(); }
+
+        // The disk meter uses only the space left by visible sidebar controls.
         let (used, total) = self.usage;
-        let dy = side.bottom() - 62.0;
-        if total > 0 {
-            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
-            let s = format!("занято {} из {}", format_size(used), format_size(total));
-            cx.ui.p.text_in(Rect::new(sx + 8.0, dy + 18.0, side.w - 40.0, 18.0), &text::BODY_SM, &s, t.ink_muted, 0.0);
-            let m = Rect::new(sx + 8.0, dy + 42.0, side.w - 40.0, 6.0);
-            cx.ui.p.rect(m, 3.0, Paint::Solid(t.stroke_default));
-            let frac = math::clamp(used as f32 / total as f32, 0.02, 1.0);
-            cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.0), 3.0, Paint::linear(90.0, t.amb_blue, t.amb_cyan));
-        }
-        if let Some(p) = go_to {
-            self.go(p, cx.sys);
+        if let Some(side) = workspace.sidebar_tail.filter(|r| total > 0 && r.h >= 50. && r.w >= 32.) {
+            let dy = side.bottom() - 50.;
+            let sx = side.x;
+            cx.ui.p.text_in(Rect::new(sx + 8., dy, side.w - 16., 18.), &text::BODY_SM,
+                language.text("Системный", "System"), t.ink_muted, 0.);
+            let s = format!("{} {} {} {}", language.text("занято", "used"), format_size(used),
+                language.text("из", "of"), format_size(total));
+            cx.ui.p.text_in(Rect::new(sx + 8., dy + 18., side.w - 16., 18.), &text::BODY_SM, &s, t.ink_muted, 0.);
+            let m = Rect::new(sx + 8., dy + 42., side.w - 16., 6.);
+            cx.ui.p.rect(m, 3., Paint::Solid(t.stroke_default));
+            let frac = math::clamp(used as f32 / total as f32, 0.02, 1.);
+            cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.), 3., Paint::linear(90., t.amb_blue, t.amb_cyan));
         }
 
-        // Клавиатура: стрелки, Enter, Backspace, Delete.
+        // Navigation and clipping use the same number of columns and row pitch.
+        let inner = main_area.inset_xy(20., 12.);
+        let (tile_w, tile_h, gap) = (104., 112., 12.);
+        let grid = self.view == View::Grid;
+        let cols = if grid { math::max(1., math::floor((inner.w + gap) / (tile_w + gap))) as usize } else { 1 };
+        let pitch = if grid { tile_h + gap } else { 38. };
+        let height = if grid { inner.h } else { (inner.h - 32.).max(0.) };
+        let page = ((height / pitch) as usize).max(1) * cols;
+        let previous_selection = self.selected;
+        let mut moved = was_visible != self.details_visible;
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() && self.location.is_none() {
             let keys = cx.ui.input.keys.clone();
             for k in keys.iter().filter(|k| k.down) {
                 let n = self.entries.len();
                 match k.key {
-                    Key::Right | Key::Down if n > 0 => self.pick(self.selected.map(|s| (s + 1).min(n - 1)).unwrap_or(0), false, k.mods.shift),
-                    Key::Left | Key::Up if n > 0 => self.pick(self.selected.map(|s| s.saturating_sub(1)).unwrap_or(0), false, k.mods.shift),
+                    Key::Right | Key::Down | Key::Left | Key::Up | Key::Home | Key::End |
+                    Key::PageDown | Key::PageUp if n > 0 => {
+                        let dest = match (k.key, self.selected) {
+                            (Key::End, _) => n - 1,
+                            (Key::Home, _) | (_, None) => 0,
+                            (Key::Up, Some(i)) => i.saturating_sub(cols),
+                            (Key::Down, Some(i)) => i + cols,
+                            (Key::PageUp, Some(i)) => i.saturating_sub(page),
+                            (Key::PageDown, Some(i)) => i + page,
+                            (Key::Left, Some(i)) => i.saturating_sub(1),
+                            (_, Some(i)) => i + 1,
+                        };
+                        self.pick(dest.min(n - 1), false, k.mods.shift);
+                        moved = true;
+                    }
                     Key::Enter => {
                         if let Some(s) = self.selected {
                             self.open_entry(s, cx);
@@ -401,10 +384,17 @@ impl ExplorerApp {
             }
         }
 
-        // Основная область.
-        let inner = main_area.inset_xy(20.0, 12.0);
-        if let Some(err) = self.error.clone() {
-            cx.ui.p.text_in(inner, &text::BODY_MD, &format!("Каталог недоступен: {err}"), t.danger, 0.5);
+        if let Some(i) = self.selected.filter(|_| moved) {
+            let top = (i / cols) as f32 * pitch;
+            self.scroll = self.scroll.max(top + pitch - height).min(top);
+        }
+
+        let mut read_image = false;
+        let mut file_style = text::BODY_MD;
+        file_style.size = workspace.style.size;
+        if let Some(err) = &self.error {
+            let label = language.text("Каталог недоступен", "Directory unavailable");
+            cx.ui.p.text_in(inner, &file_style, &format!("{label}: {err}"), t.danger, 0.5);
         }
         let ctx_id = cx.id("ctx");
         let mut open_idx = None;
@@ -413,19 +403,17 @@ impl ExplorerApp {
         let mut pick = None;
         match self.view {
             View::Grid => {
-                let tile_w = 104.0;
-                let tile_h = 112.0;
-                let gap = 12.0;
-                let cols = math::max(1.0, math::floor((inner.w + gap) / (tile_w + gap))) as usize;
                 let rows = self.entries.len().div_ceil(cols);
-                let content_h = rows as f32 * (tile_h + gap);
+                let content_h = rows as f32 * pitch;
                 let sid = cx.id("grid-scroll");
-                let off = cx.ui.scroll(sid, inner, content_h, &mut self.scroll);
+                let off = cx.ui.scroll(sid, inner, content_h, &mut self.scroll).min((content_h - height).max(0.));
                 cx.ui.push_clip(inner.inset(-4.0), 0.0);
-                for (i, e) in self.entries.iter().enumerate() {
+                let start = (off / pitch) as usize * cols;
+                let count = ((height / pitch) as usize + 2) * cols;
+                for (i, e) in self.entries.iter().enumerate().skip(start).take(count) {
                     let col = i % cols;
                     let row = i / cols;
-                    let r = Rect::new(inner.x + col as f32 * (tile_w + gap), inner.y + row as f32 * (tile_h + gap) - off, tile_w, tile_h);
+                    let r = Rect::new(inner.x + col as f32 * (tile_w + gap), inner.y + row as f32 * pitch - off, tile_w, tile_h);
                     if r.bottom() < inner.y - 10.0 || r.y > inner.bottom() + 10.0 {
                         continue;
                     }
@@ -437,12 +425,13 @@ impl ExplorerApp {
                     let s = cx.ui.anim(id2(id, 1), if sel { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
                     // `ob-tile` v2: карточка `stroke-subtle`, выбор — `accent-soft` + кольцо 1.5px.
                     let bg = t.stroke_subtle.mix(t.accent_soft, math::max(h, s));
-                    cx.ui.p.rect_ex(r, Radii::all(radius::LG), Paint::Solid(bg), 1.5, t.accent_line.fade(s));
+                    cx.ui.p.rect_ex(r, Radii::all(workspace.radius), Paint::Solid(bg), 1.5, t.accent_line.fade(s));
                     let ic = Rect::new(r.center().x - 24.0, r.y + 14.0, 48.0, 48.0);
-                    draw_file(cx.ui, e, ic, t.ink, self.thumbnails.get(i).and_then(Option::as_ref));
+                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image);
+                    draw_file(cx.ui, e, ic, workspace.ink, thumb);
                     let st = if sel { text::BODY_SM.with_face(crate::gfx::text::Face::Sans600) } else { text::BODY_SM };
-                    cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 8.0, r.w - 12.0, 18.0), &st, &e.name, t.ink, 0.5);
-                    let meta = if e.is_dir { String::from("папка") } else { format_size(e.size) };
+                    cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 8.0, r.w - 12.0, 18.0), &st, &e.name, workspace.ink, 0.5);
+                    let meta = if e.is_dir { String::from(language.text("папка", "folder")) } else { format_size(e.size) };
                     cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 26.0, r.w - 12.0, 16.0), &text::LABEL_SM, &meta, t.ink_faint, 0.5);
                     if resp.pressed {
                         pick = Some((i, cx.ui.input.mods.ctrl, cx.ui.input.mods.shift));
@@ -465,16 +454,17 @@ impl ExplorerApp {
                 let head = Rect::new(inner.x, inner.y, inner.w, 28.0);
                 let c2 = if head.w >= 480.0 { 120.0 } else { 0.0 };
                 let c3 = if head.w >= 360.0 { 90.0 } else { 0.0 };
-                cx.ui.p.text_in(Rect::new(head.x + 12.0, head.y, 200.0, 28.0), &text::OVERLINE, "ИМЯ", t.ink_muted, 0.0);
-                if c2 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - c2 - 12.0, head.y, c2, 28.0), &text::OVERLINE, "ТИП", t.ink_muted, 0.0); }
-                if c3 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - 12.0, head.y, c3, 28.0), &text::OVERLINE, "РАЗМЕР", t.ink_muted, 1.0); }
-                let list = Rect::new(inner.x, inner.y + 32.0, inner.w, inner.h - 32.0);
-                let content_h = self.entries.len() as f32 * 38.0;
+                cx.ui.p.text_in(Rect::new(head.x + 12.0, head.y, (head.w - c2 - c3 - 24.).max(0.), head.h), &text::OVERLINE, language.text("ИМЯ", "NAME"), t.ink_muted, 0.0);
+                if c2 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - c2 - 12.0, head.y, c2, 28.0), &text::OVERLINE, language.text("ТИП", "TYPE"), t.ink_muted, 0.0); }
+                if c3 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - 12.0, head.y, c3, 28.0), &text::OVERLINE, language.text("РАЗМЕР", "SIZE"), t.ink_muted, 1.0); }
+                let list = Rect::new(inner.x, inner.y + 32.0, inner.w, height);
+                let content_h = self.entries.len() as f32 * pitch;
                 let sid = cx.id("list-scroll");
-                let off = cx.ui.scroll(sid, list, content_h, &mut self.scroll);
+                let off = cx.ui.scroll(sid, list, content_h, &mut self.scroll).min((content_h - height).max(0.));
                 cx.ui.push_clip(list, 0.0);
-                for (i, e) in self.entries.iter().enumerate() {
-                    let r = Rect::new(list.x, list.y + i as f32 * 38.0 - off, list.w - 8.0, 36.0);
+                let start = (off / pitch) as usize;
+                for (i, e) in self.entries.iter().enumerate().skip(start).take(page + 2) {
+                    let r = Rect::new(list.x, list.y + i as f32 * pitch - off, list.w - 8.0, 36.0);
                     if r.bottom() < list.y || r.y > list.bottom() {
                         continue;
                     }
@@ -486,11 +476,12 @@ impl ExplorerApp {
                     let focus_sel = sel && cx.focused;
                     let bg = if focus_sel { t.accent } else { t.accent_soft.fade(math::max(h, if sel { 1.0 } else { 0.0 })) };
                     cx.ui.p.rect(r, if sel { radius::LG } else { radius::SM }, Paint::Solid(bg));
-                    let fg = if focus_sel { t.on_accent } else { t.ink };
+                    let fg = if focus_sel { t.on_accent } else { workspace.ink };
                     let mg = if focus_sel { t.on_accent } else { t.ink_muted };
-                    draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,self.thumbnails.get(i).and_then(Option::as_ref));
-                    cx.ui.p.text_in(Rect::new(r.x + 44.0, r.y, (r.w - c2 - c3 - 58.0).max(0.0), r.h), &text::BODY_MD, &e.name, fg, 0.0);
-                    if c2 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - c2 - 4.0, r.y, c2, r.h), &text::BODY_SM, kind_text(e), mg, 0.0); }
+                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image);
+                    draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,thumb);
+                    cx.ui.p.text_in(Rect::new(r.x + 44.0, r.y, (r.w - c2 - c3 - 58.0).max(0.0), r.h), &file_style, &e.name, fg, 0.0);
+                    if c2 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - c2 - 4.0, r.y, c2, r.h), &text::BODY_SM, kind_text(e, language), mg, 0.0); }
                     let size = if e.is_dir { String::from("—") } else { format_size(e.size) };
                     if c3 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - 4.0, r.y, c3, r.h), &text::MONO_SM, &size, mg, 1.0); }
                     if resp.pressed {
@@ -518,7 +509,7 @@ impl ExplorerApp {
         if let Some(target) = ctx_for {
             self.context = target.and_then(|i| self.entries.get(i))
                 .map_or(Target::Background, |e| Target::entry(join_path(&self.path, &e.name), e));
-            cx.ui.open_popup(ctx_id, cx.ui.mouse, 254.0, self.context.items(&self.tags));
+            cx.ui.open_popup(ctx_id, cx.ui.mouse, 254.0, self.context.items(&self.tags, language));
         }
         if let Some(choice) = cx.ui.take_popup_result(ctx_id) {
             self.context_action(choice, cx);
@@ -527,42 +518,7 @@ impl ExplorerApp {
             self.open_entry(i, cx);
         }
 
-        // Панель сведений.
-        if info_w > 0.0 {
-            if let Some(i) = self.selected {
-                if let Some(e) = self.entries.get(i).cloned() {
-                    let pane = info.inset_xy(0.0, 12.0).split_left(info.w - 16.0).0;
-                    cx.ui.p.rect(pane, radius::LG, Paint::Solid(t.stroke_subtle));
-                    let ic = Rect::new(pane.center().x - 36.0, pane.y + 24.0, 72.0, 72.0);
-                    cx.ui.icon(file_icon(&e.name, e.is_dir), ic, t.ink);
-                    cx.ui.p.text_in(Rect::new(pane.x + 12.0, ic.bottom() + 12.0, pane.w - 24.0, 24.0), &text::TITLE_SM, &e.name, t.ink, 0.5);
-                    let mut yy = ic.bottom() + 48.0;
-                    let rows = [
-                        ("Тип", String::from(kind_text(&e))),
-                        ("Размер", if e.is_dir { String::from("—") } else { format_size(e.size) }),
-                        ("Путь", crate::apps::terminal::short_path(&join_path(&self.path, &e.name))),
-                    ];
-                    for (k, v) in rows.iter() {
-                        cx.ui.p.text(Vec2::new(pane.x + 16.0, yy), &text::BODY_SM, k, t.ink_muted);
-                        cx.ui.p.text_in(Rect::new(pane.x + 80.0, yy, pane.w - 96.0, 18.0), &text::MONO_SM, v, t.ink, 1.0);
-                        yy += 26.0;
-                    }
-                    let bw = pane.w - 32.0;
-                    let label = if e.is_dir { "Открыть" } else { "Открыть в редакторе" };
-                    if cx.ui.button(cx.id("info-open"), Rect::new(pane.x + 16.0, yy + 8.0, bw, 36.0), label, ButtonKind::Primary, ButtonSize::Md, None).clicked {
-                        self.open_entry(i, cx);
-                    }
-                }
-            }
-        }
-
-        // Строка состояния (`ob-window__status`, моноширинная).
-        let sel = if self.picked.is_empty() { String::from("ничего не выбрано") }
-            else { format!("выбрано {}", self.picked.len()) };
-        let s = self.location_error().map(String::from)
-            .unwrap_or_else(|| format!("{} объектов · {}", self.entries.len(), sel));
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &s, t.ink_muted, 0.0);
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &self.path, t.ink_faint, 1.0);
+        if self.selected != previous_selection { cx.ui.anims.mark_active(); }
     }
 
     fn delete_selected(&mut self, cx: &mut AppCx) {
@@ -580,15 +536,20 @@ impl ExplorerApp {
     }
 
     fn context_action(&mut self, choice: usize, cx: &mut AppCx) {
-        let target = self.context.clone();
-        match target.choice(choice) {
-            Some(Action::Open) => match target {
+        if let Some(action) = self.context.choice(choice) {
+            self.dispatch(self.context.clone(), action, cx);
+        }
+    }
+
+    fn dispatch(&mut self, target: Target, action: Action, cx: &mut AppCx) {
+        match action {
+            Action::Open => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
                 Target::File { path, .. } if image_path(&path) => launch_image(cx.sys, &path, cx.requests),
                 Target::File { path, .. } => cx.requests.push(Request::Open(AppKind::Editor, Some(path))),
                 Target::Background => {}
             },
-            Some(Action::Run) => {
+            Action::Run => {
                 if let Some(path) = target.path() {
                     if let Some(line) = script_command(path) {
                         cx.requests.push(Request::RunInTerminal { cwd: parent_path(path), line });
@@ -597,12 +558,12 @@ impl ExplorerApp {
                     }
                 }
             }
-            Some(Action::Copy) => {
+            Action::Copy => {
                 if let Some(path) = target.path() {
                     let _ = cx.ui.clipboard.set_text(path);
                 }
             }
-            Some(Action::Delete) => {
+            Action::Delete => {
                 if let Some(path) = target.path() {
                     if let Err(error) = cx.sys.remove(path) {
                         cx.notify(Notice::new("Не удалось удалить", &error, Status::Danger));
@@ -611,8 +572,8 @@ impl ExplorerApp {
                     self.reload(cx.sys);
                 }
             }
-            Some(Action::NewDir | Action::NewFile) => {
-                let dir = target.choice(choice) == Some(Action::NewDir);
+            Action::NewDir | Action::NewFile => {
+                let dir = action == Action::NewDir;
                 let base = if dir { "Новая папка" } else { "Новый файл.txt" };
                 let mut name = String::from(base);
                 let mut n = 2;
@@ -630,7 +591,7 @@ impl ExplorerApp {
                     self.select_one(self.entries.iter().position(|e| e.name == name));
                 }
             }
-            Some(Action::Tag(tag)) => {
+            Action::Tag(tag) => {
                 if let Some(path) = target.path() {
                     let tags = Tags::decode(&cx.sys.read_file(tags::FILE).unwrap_or_default());
                     let result = tags.toggle_serialized(tag, path)
@@ -642,8 +603,8 @@ impl ExplorerApp {
                     self.reload(cx.sys);
                 }
             }
-            Some(Action::Refresh) => self.reload(cx.sys),
-            Some(Action::Terminal) => {
+            Action::Refresh => self.reload(cx.sys),
+            Action::Terminal => {
                 let path = target.path().unwrap_or(&self.path);
                 cx.requests.push(Request::Open(AppKind::Terminal, Some(path.into())));
             }
@@ -654,9 +615,37 @@ impl ExplorerApp {
 
 pub(crate) type Thumb = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
 
+/// At most one visible thumbnail is read per frame. Failed decodes are
+/// cached for the same lifetime as successful ones, until the next listing.
+enum Thumbnail {
+    Pending,
+    Cached(Option<Thumb>),
+}
+
+impl Thumbnail {
+    fn visible(&mut self, cx: &mut AppCx, folder: &str, e: &DirEntry, busy: &mut bool) -> Option<&Thumb> {
+        if matches!(self, Self::Pending) {
+            if *busy {
+                cx.ui.anims.mark_active();
+                return None;
+            }
+            *busy = true;
+            *self = Self::Cached(thumbnail(cx.sys, &join_path(folder, &e.name)));
+        }
+        self.get()
+    }
+
+    fn get(&self) -> Option<&Thumb> {
+        match self {
+            Self::Pending => None,
+            Self::Cached(thumb) => thumb.as_ref(),
+        }
+    }
+}
+
 pub(crate) fn image_path(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "pnm" | "ppm" | "pgm" | "pbm" | "tga" | "qoi"))
+    const TYPES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga", "qoi"];
+    path.rsplit_once('.').is_some_and(|(_, ext)| TYPES.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
 pub(crate) fn thumbnail(sys: &mut dyn SystemPort, path: &str) -> Option<Thumb> {

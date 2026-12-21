@@ -15,3 +15,5 @@ button { height: 28px; color: var(--ink); background: var(--surface-raised); fon
 #key-newer { font-size: 12px; }
 #key-copy { font-size: 12px; }
 #key-submit { background: var(--accent); color: var(--on-accent); font-size: 18px; }
+#expression { text-overflow: tail; }
+#result { text-overflow: shrink; transition-duration: 110ms; }

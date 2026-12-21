@@ -195,9 +195,13 @@ pub struct Painter {
 impl Painter {
     /// Новый рисовальщик со встроенными шрифтами.
     pub fn new() -> Painter {
-        Painter {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Painter> {
+        Some(Painter {
             frame: Frame::default(),
-            fonts: Fonts::new(),
+            fonts: Fonts::try_new()?,
             scale: 1.0,
             clips: Vec::new(),
             opacity: Vec::new(),
@@ -207,7 +211,7 @@ impl Painter {
             batch_cache: 0,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
-        }
+        })
     }
 
     /// Начинает кадр.

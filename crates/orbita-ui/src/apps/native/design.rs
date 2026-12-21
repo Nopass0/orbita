@@ -8,7 +8,14 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
     let mut nodes: Vec<Node> = Vec::new();
     let mut row_ids = Vec::new();
     let mut open_row = None;
+    let mut sidebar = false;
+    let mut has_sidebar = false;
     for line in layout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if line == "</column>" {
+            if !sidebar || !nodes.last()?.sidebar { return None; }
+            sidebar = false;
+            continue;
+        }
         if line == "</row>" {
             let row = open_row.take()?;
             if nodes.last()?.row != Some(row) { return None; }
@@ -17,25 +24,41 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         let (tag, rest) = line.strip_prefix('<')?.split_once(" id=\"")?;
         let (id, rest) = rest.split_once('"')?;
         if !ident(id) || row_ids.contains(&id) || nodes.iter().any(|n| n.id == id) { return None; }
+        if id == "sidebar" && resources.panel {
+            if tag != "column" || rest != ">" || open_row.is_some() || has_sidebar { return None; }
+            sidebar = true;
+            has_sidebar = true;
+            continue;
+        }
         if tag == "row" {
-            if rest != ">" || open_row.is_some() { return None; }
+            if rest != ">" || open_row.is_some() || sidebar { return None; }
             open_row = Some(row_ids.len() as u32);
             row_ids.push(id);
             continue;
         }
-        if nodes.len() == 32 { return None; }
+        if nodes.len() == if resources.panel { 64 } else { 32 } { return None; }
+        let titlebar = resources.panel && open_row.is_some_and(|row| row_ids[row as usize] == "titlebar");
         let (tag, end) = match tag {
             "button" => ("button", "</button>"),
             "h1" => ("h1", "</h1>"),
             "p" => ("p", "</p>"),
             "img" => ("img", ""),
-            "slot" if resources.panel && id == "workspace" && open_row.is_none() => ("slot", ""),
+            "meter" if !resources.panel => ("meter", ""),
+            "slot" if resources.panel && id == "workspace" && open_row.is_none() && !sidebar => ("slot", ""),
+            "slot" if resources.titlebar && titlebar && id == "address" => ("slot", ""),
+            "slot" if resources.widgets && sidebar && id == "search" => ("slot", ""),
+            "widget" if resources.widgets && !sidebar && open_row.is_none() => ("widget", "</widget>"),
             _ => return None,
         };
         let mut node = Node::new(id, tag, open_row);
+        node.titlebar = titlebar;
+        node.sidebar = sidebar;
         if tag == "slot" {
             if rest != ">" { return None; }
-            node.height = 0.;
+            if !sidebar { node.height = 0.; }
+        } else if tag == "meter" {
+            let (kind, watch) = rest.strip_prefix(" source=\"")?.strip_suffix("\">")?.split_once("\" data-watch=\"")?;
+            node.meter = Some(super::meter::Meter::new(kind, watch)?);
         } else if tag == "img" {
             let src = rest.strip_prefix(" src=\"")?.strip_suffix("\">")?;
             node.image = Some(resources.images.iter().find(|(n, _)| n == src)?.1.clone());
@@ -47,11 +70,42 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
                 node.english = Some(value.into());
                 attrs = head;
             }
-            if tag == "button" {
+            if tag == "widget" {
+                if !attrs.is_empty() { return None; }
+                node.action = Some(resources.actions.iter().position(|a| a == id)? as u64 + 1);
+            } else if tag == "button" {
+                if let Some(head) = attrs.strip_suffix(" data-paste=\"keys\"") {
+                    node.paste = true;
+                    attrs = head;
+                }
+                if let Some((head, value)) = attrs.rsplit_once(" data-key=\"") {
+                    if resources.panel { return None; }
+                    let value = value.strip_suffix('"')?;
+                    if value == "Ctrl+C" {
+                        if nodes.iter().any(|n| n.copy_key) { return None; }
+                        node.copy_key = true;
+                    } else {
+                        let key = access_key(value)?;
+                        if nodes.iter().any(|n| n.shortcut == Some(key) || n.alternate == Some(key)) { return None; }
+                        node.alternate = Some(key);
+                    }
+                    attrs = head;
+                }
+                if let Some((head, value)) = attrs.rsplit_once(" icon=\"") {
+                    use crate::icons::Icon;
+                    node.icon = Some(match value.strip_suffix('"')? {
+                        "IChevL" => Icon::IChevL,
+                        "IChevR" => Icon::IChevR,
+                        "IGrid" => Icon::IGrid,
+                        "IList" => Icon::IList,
+                        name => Icon::by_name(name)?,
+                    });
+                    attrs = head;
+                }
                 if let Some((head, value)) = attrs.rsplit_once(" accesskey=\"") {
                     if resources.panel { return None; }
                     let key = access_key(value.strip_suffix('"')?)?;
-                    if nodes.iter().any(|n| n.shortcut == Some(key)) { return None; }
+                    if node.alternate == Some(key) || nodes.iter().any(|n| n.shortcut == Some(key) || n.alternate == Some(key)) { return None; }
                     node.shortcut = Some(key);
                     attrs = head;
                 }
@@ -61,6 +115,9 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
                         value.strip_suffix("()\"")?
                     } else { attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')? };
                 node.action = Some(resources.actions.iter().position(|a| a == name)? as u64 + 1);
+                if node.paste && !matches!(node.shortcut, Some(Key::Char('0'..='9' | '+' | '-' | '*' | '/' | '(' | ')' | '.' | ','))) {
+                    return None;
+                }
             } else if !attrs.is_empty() { return None; }
             let label = content.strip_suffix(end)?;
             if label.contains('<') || label.len() > 256 { return None; }
@@ -68,7 +125,12 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         }
         nodes.push(node);
     }
-    if open_row.is_some() || nodes.is_empty() { return None; }
+    if open_row.is_some() || sidebar || nodes.is_empty() { return None; }
+    for meter in nodes.iter().filter_map(|n| n.meter.as_ref()) {
+        if !nodes.iter().any(|n| n.id == meter.watch && matches!(n.tag, "button" | "p" | "h1")) {
+            return None;
+        }
+    }
     let root = style::apply(css, &mut nodes, &row_ids)?;
     if resources.panel {
         super::panel::validate(&nodes, &root)?;
@@ -80,6 +142,9 @@ fn access_key(name: &str) -> Option<Key> {
     match name {
         "Enter" => Some(Key::Enter),
         "Backspace" => Some(Key::Backspace),
+        "Escape" => Some(Key::Escape),
+        "Up" => Some(Key::Up),
+        "Down" => Some(Key::Down),
         _ => {
             let mut chars = name.chars();
             let c = chars.next()?;

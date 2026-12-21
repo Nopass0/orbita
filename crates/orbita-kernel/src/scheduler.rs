@@ -172,7 +172,7 @@ pub(crate) fn desktop_slice(active: bool) {
     unsafe { user_timer::set_tick(active.then_some(timer_tick)) };
 }
 
-extern "win64" fn timer_tick() {
+pub(crate) extern "win64" fn timer_tick() {
     if suspended() {
         return;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test six SDK windows or a persistent override on a 1920x1080 guest."""
+"""Exercise concurrent user execution, six SDK windows, or a persistent override."""
 import argparse
 from pathlib import Path
 import re
@@ -13,15 +13,34 @@ read_serial, read_ppm = helpers["read_serial"], helpers["read_ppm"]
 APPS = {"calculator", "monitor", "about", "files", "images", "settings"}
 
 
-def exercise(qmp, serial, out, boot=None):
+def intervals(log):
+    """Ignore a line that is still being written by the guest."""
+    return re.findall(r"gui timings backend=gop frame_samples=\d+ frame_p95_ms=[\d.]+ "
+                      r"input_samples=\d+ input_p95_ms=\d+\.\d+\r?(?=\n)", log)
+
+
+def check_overlap(log):
+    """Require intersecting user intervals and real timer stops on both workers."""
+    match = re.search(
+        r"desktop: ring3 overlap pid=(\d+) apic=(\d+) pid=(\d+) apic=(\d+) tsc=(\d+)", log)
+    assert match, "no concurrent user intervals observed"
+    a, cpu_a, b, cpu_b, ticks = map(int, match.groups())
+    assert a != b and cpu_a != cpu_b and ticks >= 10000, match.group()
+    tasks = {int(pid): int(count) for pid, count in re.findall(
+        r"desktop job cpu-probe exit=0 slices=\d+ pid=(\d+) ap_ticks=(\d+)", log)}
+    assert tasks.get(a, 0) and tasks.get(b, 0), tasks
+    return match.group()
+
+
+def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
-    def move(x, y):
+    def move(x, y, delay=.13):
         qmp.call("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / size)}}
             for axis, v, size in [("x", x, 1920), ("y", y, 1080)]])
-        time.sleep(.13)
+        time.sleep(delay)
 
     def button(down):
         qmp.call("input-send-event", events=[
@@ -40,7 +59,8 @@ def exercise(qmp, serial, out, boot=None):
 
     def command(text):
         for c in text:
-            keys({" ": "spc", "/": "slash", ".": "dot", "-": "minus"}.get(c, c))
+            keys({" ": "spc", "/": "slash", ".": "dot", "-": "minus",
+                  ";": "semicolon"}.get(c, c))
         keys("ret")
         time.sleep(.3)
 
@@ -58,6 +78,20 @@ def exercise(qmp, serial, out, boot=None):
                         for i in range(y + 60, y + 390))
 
     log = wait("gui timings backend=gop")
+    if smp:
+        keys("ctrl", "alt", "t")
+        time.sleep(.8)
+        command("bg cpu-probe 1; bg cpu-probe 2")
+        log = wait_for(serial, 45, lambda s: s.count("desktop job cpu-probe exit=") >= 2,
+                       "completion of both CPU workloads")
+        print(check_overlap(log))
+        command("bg cpu-probe fault")
+        log = wait("desktop job cpu-probe exit=139")
+        command("bg cpu-probe 1")
+        log = wait("desktop job cpu-probe exit=0", len(log))
+        assert log.count("UEFI entry reached") == 1 and "panic" not in log.lower()
+        print("concurrent ring3, preemption and fault recovery passed")
+        return
     if boot is not None:
         # Use a normal kernel, a fresh writable disk and the real launcher.
         assert f"boots={boot} " in log
@@ -90,7 +124,8 @@ def exercise(qmp, serial, out, boot=None):
     order = re.findall(r"desktop: native window opened (\w+) pid=", log)
     assert len(order) == 6 and set(order) == APPS, order
     assert "native slot busy" not in log and "desktop job " not in log
-    assert "gui parallel raster complete (2 AP bands)" in log
+    if not measure:
+        assert re.search(r"gui parallel raster complete \([2-8] APs, \d+ bands\)", log)
     assert log.count("desktop: label updated updates ") >= 2
     assert "desktop: label updated size 96 × 60" in log
     positions = {}
@@ -98,13 +133,70 @@ def exercise(qmp, serial, out, boot=None):
     for i, target in zip(reversed(range(6)), [
         (1200, 68), (1200, 533), (360, 68), (360, 533), (780, 533), (780, 68)
     ]):
+        if measure:
+            # Process startup order depends on CPU scheduling. Keep the
+            # measured tool, its neighbours and the trajectory identical.
+            target = {"images": (1200, 68), "calculator": (1200, 533),
+                      "settings": (360, 68), "files": (360, 533),
+                      "monitor": (780, 533), "about": (0, 68)}[order[i]]
         positions[order[i]] = target
         move(720 + 32 * i + 100, 290 + 28 * i + 22)
         button(True)
         move(target[0] + 100, target[1] + 22)
         button(False)
+    if measure:
+        # The upper middle cell overlaps the initial cascade.
+        move(100, 90)
+        button(True)
+        move(880, 90)
+        button(False)
+        positions["about"] = (780, 68)
     print("windows", positions, flush=True)
     capture("arranged")
+    if measure:
+        # Start on a fresh reporting interval so launcher, boot and arranging
+        # windows are excluded. Use identical input for old and new kernels.
+        def sample(label, step):
+            previous = len(intervals(read_serial(serial)))
+            log = wait_for(serial, 30, lambda s: len(intervals(s)) > previous,
+                           "start of a fresh timing interval")
+            number = len(intervals(log))
+            start = time.monotonic()
+            n = 0
+            while time.monotonic() - start < 30:
+                step(n)
+                n += 1
+                log = read_serial(serial)
+                completed = intervals(log)
+                if len(completed) > number:
+                    line = completed[number].strip()
+                    assert "input_samples=0 " not in line and "panic" not in log.lower(), line
+                    print(f"{label} steps={n} {line}", flush=True)
+                    return
+            raise AssertionError(f"no completed timing interval during {label}")
+
+        sx, sy = positions["settings"]
+        before_drag = patch(capture("stationary"), (sx, sy))
+        move(sx + 96, sy + 21)
+        button(True)
+        move(sx + 216, sy + 21)
+        shifted = capture("shifted")
+        assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
+        move(sx + 96, sy + 21)
+        sample("drag", lambda i: move(sx + 96 + (30 - abs(i % 60 - 30)) * 4, sy + 21, .016))
+        move(sx + 96, sy + 21)
+        button(False)
+
+        def toggle(i):
+            offset = len(read_serial(serial))
+            keys("d" if i % 2 else "l")
+            wait("desktop: preference theme " + ("dark" if i % 2 else "light"), offset)
+            time.sleep(.18)
+
+        sample("theme", toggle)
+        assert read_serial(serial).count("UEFI entry reached") == 1
+        print("desktop measurement passed")
+        return
     x, y = positions["calculator"]
     click(x + 96, y + 21)
     offset = len(read_serial(serial))
@@ -163,9 +255,29 @@ def exercise(qmp, serial, out, boot=None):
         keys(key)
     wait("desktop: label updated result 5", offset)
     log = wait("2/16", offset)
+    click(x + 224, y + 380)
+    log = wait("desktop: clipboard bytes=1", offset)
     assert log.count("UEFI entry reached") == 1
     assert "exit=139" not in log and "panic" not in log.lower()
     capture("after")
+    # Reach the full SDK panels via registered actions in both compact apps.
+    fx, fy = positions["files"]
+    click(fx + 96, fy + 21)
+    keys("e")
+    wait("desktop: SDK open explorer", offset)
+    capture("explorer-panel")
+    keys("ctrl", "w")
+    time.sleep(.6)
+    keys("ctrl", "alt", "t")
+    time.sleep(.7)
+    offset = len(read_serial(serial))
+    command("bg settings")
+    wait("desktop: native window opened settings pid=", offset)
+    time.sleep(.6)
+    keys("i")
+    log = wait("desktop: SDK open settings", offset)
+    capture("settings-panel")
+    assert "panic" not in read_serial(serial).lower()
     print("\n".join(line for line in log.splitlines() if "gui timings" in line))
     print("parallel desktop passed")
 
@@ -174,7 +286,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--persistence", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--measure", action="store_true",
+                      help="measure continuous window movement and repeated theme changes separately")
+    mode.add_argument("--smp", action="store_true",
+                      help="verify two cpu-probe processes on a normal kernel")
+    mode.add_argument("--persistence", action="store_true",
                         help="boot a normal kernel twice on the same disposable disk")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
@@ -183,7 +300,8 @@ def main():
         with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
-                return exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output, boot)
+                return exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output,
+                                boot, args.smp, args.measure)
             finally:
                 proc.terminate()
 

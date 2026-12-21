@@ -8,8 +8,8 @@ const MAX_BYTES: usize = 32 * 1024;
 pub(crate) enum Tag { Work, Archive }
 
 impl Tag {
-    pub(crate) fn title(self) -> &'static str {
-        match self { Self::Work => "Рабочие", Self::Archive => "Архив" }
+    pub(crate) fn title(self, lang: orbita_abi::appearance::Language) -> &'static str {
+        match self { Self::Work => lang.text("Рабочие", "Work"), Self::Archive => lang.text("Архив", "Archive") }
     }
 }
 

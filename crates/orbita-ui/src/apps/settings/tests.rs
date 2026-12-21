@@ -1,0 +1,126 @@
+use super::*;
+use crate::{FrameInput, MouseButtons, Vec2, shell::Settings, system::NullSystem, tokens::ThemeMode, ui::Ui};
+use alloc::{string::String, vec::Vec};
+
+struct Harness {
+    app: SettingsApp,
+    settings: Settings,
+    ui: Ui,
+    requests: Vec<crate::apps::Request>,
+}
+
+impl Harness {
+    fn new(section: &str) -> Self {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        Self {
+            app: SettingsApp::new(Some(section)),
+            settings: Settings::default(),
+            ui,
+            requests: Vec::new(),
+        }
+    }
+
+    fn draw(&mut self, input: FrameInput) {
+        self.ui.begin(&FrameInput {
+            width: 900,
+            height: 560,
+            scale: 1.,
+            ..input
+        });
+        let rect = self.ui.screen();
+        self.app.ui(
+            &mut AppCx {
+                ui: &mut self.ui,
+                sys: &mut NullSystem,
+                settings: &mut self.settings,
+                stats: &Default::default(),
+                requests: &mut self.requests,
+                focused: true,
+                wid: 99,
+            },
+            rect,
+        );
+        self.ui.end();
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        for buttons in [0, MouseButtons::LEFT, 0] {
+            self.draw(FrameInput {
+                mouse: Some(Vec2::new(x, y)),
+                buttons: MouseButtons(buttons),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[test]
+fn settings_sections_mount_in_both_languages_and_keep_control_bindings() {
+    let mut d = Harness::new("unknown");
+    assert_eq!(d.app.section, Section::Appearance);
+    for section in Section::ALL {
+        d.app = SettingsApp::new(Some(section.key()));
+        for language in [Language::English, Language::Russian] {
+            d.settings.language = language;
+            d.draw(Default::default());
+            assert_eq!(d.app.section_key(), section.key());
+            assert!(!d.ui.p.frame().instances.is_empty());
+        }
+    }
+    let (html, css) = d.app.panel.original_design();
+    let (html, css) = (String::from(html), String::from(css));
+    assert!(
+        !d.app
+            .panel
+            .replace_design(&html.replace("id=\"theme\"", "id=\"unknown\""), &css)
+    );
+    assert!(!d.app.panel.replace_design(&html.replace("</column>", ""), &css));
+    assert!(!d.app.panel.replace_design(&html, "#wallpaper { height: 721px; }"));
+    assert!(d.app.panel.replace_design(&html, &css));
+}
+
+#[test]
+fn layout_moves_real_settings_widgets_without_losing_search_or_the_active_section() {
+    let mut d = Harness::new("appearance");
+    d.click(800., 478.);
+    assert_eq!(d.settings.mode, ThemeMode::Light);
+    let (html, css) = d.app.panel.original_design();
+    let (html, css) = (
+        String::from(html),
+        alloc::format!("{css}\n#wallpapers {{ display: none; }}"),
+    );
+    assert!(d.app.panel.replace_design(&html, &css));
+    d.click(680., 92.);
+    assert_eq!(d.settings.mode, ThemeMode::Dark);
+    d.click(108., 336.);
+    assert_eq!(d.app.section, Section::Language);
+    d.click(800., 92.);
+    assert_eq!(d.settings.language, Language::English);
+    d.click(110., 28.);
+    d.draw(FrameInput {
+        text: "net".into(),
+        ..Default::default()
+    });
+    assert_eq!(d.app.search.text, "net");
+    assert!(d.app.panel.replace_design(&html, &css));
+    assert_eq!(d.app.section, Section::Language);
+    d.click(105., 70.);
+    assert_eq!(d.app.section, Section::Network);
+    d.click(832., 92.);
+    assert!(!d.settings.wifi);
+}
+
+#[test]
+fn notification_test_delivers_four_real_requests_and_preserves_dnd() {
+    let mut d = Harness::new("notifications");
+    d.click(832., 92.);
+    assert!(d.settings.dnd);
+    d.click(792., 164.);
+    assert_eq!(d.requests.len(), 4);
+    assert!(
+        d.requests
+            .iter()
+            .all(|r| matches!(r, crate::apps::Request::Notify(_)))
+    );
+}

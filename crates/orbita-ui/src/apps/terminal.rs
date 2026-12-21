@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{AppCx, AppKind, Request, native::NativeView};
+use super::{AppCx, AppKind, Request, hosted::Panel};
 use crate::color::Color;
 use crate::geom::{Rect, Vec2};
 use crate::gfx::Paint;
@@ -82,9 +82,12 @@ pub fn classify(s: &str) -> Tone {
 
 const MAX_SCROLL_LINES: usize = 2000;
 
+#[derive(Clone, Copy)]
+pub(super) enum Action { Older, Newer, Search, Clear }
+
 /// Состояние терминала.
 pub struct TerminalApp {
-    pub(super) panel: NativeView,
+    pub(super) panel: Panel<Action>,
     rows: Vec<(usize, usize, usize)>,
     /// Буфер вывода.
     pub lines: Vec<Line>,
@@ -126,10 +129,11 @@ impl TerminalApp {
             None => sys.cwd(),
         };
         TerminalApp {
-            panel: NativeView::panel(
+            panel: Panel::new(
                 include_str!("../../../../assets/ui/terminal/layout.html"),
                 include_str!("../../../../assets/ui/terminal/style.css"),
-                &["terminal.older", "terminal.newer", "terminal.search", "terminal.clear"],
+                &[("terminal.older", Action::Older), ("terminal.newer", Action::Newer),
+                  ("terminal.search", Action::Search), ("terminal.clear", Action::Clear)],
             ),
             rows: Vec::new(),
             lines,
@@ -332,23 +336,22 @@ impl TerminalApp {
         let workspace = self.panel.draw_panel(cx, body);
         let style = workspace.style;
         let area = workspace.rect;
-        if let Some(action) = self.panel.take_panel_action() {
+        if let Some(action) = self.panel.take() {
             self.output_selection = None;
             self.follow = true;
             match action {
-                "terminal.older" => {
+                Action::Older => {
                     self.search = None;
                     self.history.older(&mut self.input);
                 }
-                "terminal.newer" => {
+                Action::Newer => {
                     self.search = None;
                     self.history.newer(&mut self.input);
                 }
-                "terminal.search" => {
+                Action::Search => {
                     self.search = if self.search.is_some() { None } else { Some(HistorySearch::default()) };
                 }
-                "terminal.clear" => self.lines.clear(),
-                _ => {}
+                Action::Clear => self.lines.clear(),
             }
         }
         let line_h = style.line;

@@ -8,3 +8,4 @@ p { height: 20px; color: var(--ink); font-size: 12px; text-align: left; padding:
 #status { color: var(--accent-text); font-size: 11px; }
 button { height: 30px; color: var(--ink); background: var(--surface-sunken); font-size: 12px; padding: 2px; border-radius: 9px; transition-duration: 100ms; }
 #key-refresh { color: var(--on-accent); background: var(--accent); }
+#frames { height: 44px; font-size: 11px; color: var(--ink-muted); padding: 4px; }

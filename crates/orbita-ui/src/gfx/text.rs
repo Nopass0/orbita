@@ -12,7 +12,6 @@
 extern crate alloc;
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, VariableFont, point};
-use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
@@ -114,14 +113,18 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    fn new() -> Atlas {
-        Atlas {
-            pixels: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+    fn try_new() -> Option<Atlas> {
+        let mut pixels = Vec::new();
+        let len = (ATLAS_SIZE * ATLAS_SIZE) as usize;
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.resize(len, 0);
+        Some(Atlas {
+            pixels,
             shelves: Vec::new(),
             next_y: 0,
             dirty: None,
             generation: 1,
-        }
+        })
     }
 
     fn clear(&mut self) {
@@ -219,6 +222,11 @@ impl Fonts {
     /// assert!(fonts.measure(&orbita_ui::tokens::text::BODY_MD, "Проводник", 1.0) > 40.0);
     /// ```
     pub fn new() -> Fonts {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Fonts> {
+        let atlas = Atlas::try_new()?;
         let mut faces = Vec::new();
         let mut upem = [1000.0; 6];
         for (i, face) in Face::ALL.iter().enumerate() {
@@ -228,7 +236,7 @@ impl Fonts {
             upem[i] = f.units_per_em().unwrap_or(1000.0);
             faces.push(f);
         }
-        Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas: Atlas::new() }
+        Some(Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas })
     }
 
     fn font(&self, face: Face) -> &FontRef<'static> {

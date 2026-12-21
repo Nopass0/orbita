@@ -3,3 +3,5 @@ h1 { height: 26px; font-size: 17px; color: var(--ink); text-align: left; }
 #photo { height: 208px; border-radius: 12px; background: var(--surface-sunken); color: var(--ink); font-size: 14px; object-fit: contain; }
 #size { height: 20px; font-size: 13px; color: var(--ink-muted); }
 button { height: 34px; background: var(--accent); color: var(--on-accent); font-size: 14px; border-radius: 10px; transition-duration: 100ms; }
+#folder { background: var(--surface-raised); color: var(--ink); }
+#close { flex-grow: 2; }

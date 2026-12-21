@@ -1,0 +1,15 @@
+:root { padding: 16px; gap: 8px; background: var(--surface-base); }
+#sidebar { width: 220px; padding: 12px; gap: 4px; background: var(--surface-sunken); }
+#search { height: 36px; }
+button { font-size: 14px; border-radius: 10px; height: 34px; padding: 8px; transition-duration: 90ms; }
+h1 { height: 36px; font-size: 23px; padding: 12px; text-align: left; }
+#workspace { padding: 8px; }
+widget { height: 64px; padding: 14px; background: var(--surface-raised); border-radius: 14px; font-size: 14px; color: var(--ink); }
+#wallpapers { height: 378px; padding: 8px; background: var(--surface-base); }
+#frames { height: 92px; background: var(--accent-soft); }
+#hardware { height: 176px; }
+#wired { height: 94px; }
+#shortcut { height: 82px; }
+#protection { height: 158px; }
+#profile { height: 242px; }
+#facts { height: 384px; background: var(--surface-base); }

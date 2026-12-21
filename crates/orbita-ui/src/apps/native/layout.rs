@@ -20,6 +20,7 @@ impl NativeView {
             }
             let group = &mut self.nodes[start..end];
             start = end;
+            if group[0].titlebar || group[0].sidebar || group[0].tag == "widget" { continue; }
             let mut count = 0;
             let mut weight = 0.;
             let mut height = 0.0_f32;
@@ -50,7 +51,7 @@ impl NativeView {
         for _ in 0..count {
             i = if reverse { (i + count - 1) % count } else { (i + 1) % count };
             let n = &self.nodes[i];
-            if n.hidden || n.action.is_none() { continue; }
+            if n.hidden || !n.enabled || n.action.is_none() { continue; }
             self.focused = Some(i);
             let margin = self.root.padding.min((height - n.rect.h).max(0.) * 0.5);
             self.scroll = self.scroll.max(n.rect.bottom() + margin - height).min(n.rect.y - margin);
@@ -61,11 +62,30 @@ impl NativeView {
     fn shortcut(&mut self, key: Key) {
         let focus = self.focused.and_then(|i| self.nodes.get(i))
             .filter(|_| matches!(key, Key::Enter | Key::Space));
-        let target = focus.or_else(|| self.nodes.iter().find(|n| !n.hidden && n.shortcut == Some(key)));
-        if let Some(action) = target.and_then(|n: &Node| n.action) {
+        let target = focus.or_else(|| self.nodes.iter().find(|n| !n.hidden &&
+            (n.shortcut == Some(key) || n.alternate == Some(key))));
+        if let Some(action) = target.filter(|n| n.enabled).and_then(|n: &Node| n.action) {
             if self.events.len() < 32 { self.events.push_back(action); }
             if focus.is_none() { self.focused = None; }
         }
+    }
+
+    // Paste is an explicit user gesture. Validate the entire sequence before
+    // enqueuing anything. No raw clipboard contents cross the ABI.
+    pub(super) fn paste_keys(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() || text.len() > 32 - self.events.len() { return false; }
+        let mut pending = [0u64; 32];
+        for (i, c) in text.chars().enumerate() {
+            let action = self.nodes.iter().find(|n|
+                n.paste && n.enabled && !n.hidden && n.shortcut == Some(Key::Char(c))
+            ).and_then(|n| n.action);
+            let Some(code) = action else { return false; };
+            pending[i] = code;
+        }
+        self.focused = None;
+        self.events.extend(&pending[..text.len()]);
+        true
     }
 
     pub(super) fn keyboard(&mut self, input: &FrameInput, height: f32) {
@@ -77,10 +97,15 @@ impl NativeView {
             }
         }
         for k in &input.keys {
+            if k.down && k.mods.ctrl && !k.mods.alt && !k.mods.logo && k.key == Key::Char('c') {
+                if let Some(code) = self.nodes.iter().find(|n| n.enabled && !n.hidden && n.copy_key).and_then(|n| n.action) {
+                    if self.events.len() < 32 { self.events.push_back(code); }
+                }
+            }
             if !k.down || k.mods.alt || k.mods.ctrl || k.mods.logo { continue; }
             match k.key {
                 Key::Tab => self.tab(k.mods.shift, height),
-                Key::Enter | Key::Backspace | Key::Space => self.shortcut(k.key),
+                Key::Enter | Key::Backspace | Key::Space | Key::Escape | Key::Up | Key::Down => self.shortcut(k.key),
                 Key::PageUp => self.scroll -= height,
                 Key::PageDown => self.scroll += height,
                 Key::Home => self.scroll = 0.,

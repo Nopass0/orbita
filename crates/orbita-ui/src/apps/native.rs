@@ -10,8 +10,10 @@ use style::{Root, Tint};
 
 mod design;
 mod layout;
+mod meter;
 mod paint;
 mod panel;
+pub(crate) use panel::Widget;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,24 @@ struct Resources {
     actions: Vec<String>,
     images: Vec<(String, Image)>,
     panel: bool,
+    titlebar: bool,
+    widgets: bool,
+    paste_keys: Vec<(String, Option<u64>, Option<Key>)>,
+}
+
+impl Resources {
+    fn add_image(&mut self, name: &str, bytes: &[u8]) -> Option<()> {
+        if self.images.len() >= 8 || !ident(name) || self.images.iter().any(|(n, _)| n == name) {
+            return None;
+        }
+        for dim in bytes.get(16..24)?.chunks_exact(4) {
+            if u32::from_be_bytes(dim.try_into().ok()?) > 512 { return None; }
+        }
+        let image = Arc::new(BitmapWallpaper::decode_png(bytes).ok()?);
+        let hash = bytes.iter().fold(17usize, |h, b| h.wrapping_mul(31) ^ *b as usize);
+        self.images.push((name.into(), (hash, image)));
+        Some(())
+    }
 }
 
 /// Retained scene for one native window.
@@ -38,6 +58,7 @@ pub struct NativeView {
     width: Option<f32>,
     content_h: f32,
     scroll: f32,
+    side_scroll: f32,
     focused: Option<usize>,
     events: VecDeque<u64>,
 }
@@ -51,6 +72,17 @@ struct Node {
     required: bool,
     action: Option<u64>,
     shortcut: Option<Key>,
+    alternate: Option<Key>,
+    copy_key: bool,
+    paste: bool,
+    meter: Option<meter::Meter>,
+    enabled: bool,
+    active: bool,
+    titlebar: bool,
+    sidebar: bool,
+    filtered: bool,
+    icon: Option<crate::icons::Icon>,
+    fixed_width: Option<f32>,
     image: Option<Image>,
     contain: bool,
     height: f32,
@@ -66,6 +98,7 @@ struct Node {
     align: f32,
     padding: f32,
     mono: bool,
+    overflow: paint::Overflow,
     changed: bool,
     rect: Rect,
     paint: paint::State,
@@ -76,9 +109,14 @@ impl Node {
         Self {
             id: id.into(), tag, label: String::new(), english: None, bound: false, required: false,
             action: None, shortcut: None, image: None, contain: false,
+            alternate: None, copy_key: false, paste: false,
+            meter: None,
+            enabled: true, active: false, titlebar: false, sidebar: false, filtered: false,
+            icon: None, fixed_width: None,
             height: 36., size: 16., radius: 0., duration: 0., color: None, bg: None, hidden: false,
             row, row_gap: 6., grow: 1., align: 0.5, padding: 0., mono: false, changed: false,
             rect: Rect::ZERO, paint: paint::State::default(),
+            overflow: paint::Overflow::Ellipsis,
         }
     }
 }
@@ -135,20 +173,19 @@ impl NativeView {
             if !action_name(name) || actions.iter().any(|a| a == name) { return None; }
             actions.push(name.into());
         }
-        let mut images: Vec<(String, Image)> = Vec::new();
+        let mut resources = Resources { layout: layout.into(), css: css.into(), actions, ..Resources::default() };
         while !data.is_empty() {
             let name = string(&mut data)?;
             let bytes = field(&mut data)?;
-            if images.len() >= 8 || !ident(name) || images.iter().any(|(n, _)| n == name) { return None; }
-            for dim in bytes.get(16..24)?.chunks_exact(4) {
-                if u32::from_be_bytes(dim.try_into().ok()?) > 512 { return None; }
-            }
-            let image = Arc::new(BitmapWallpaper::decode_png(bytes).ok()?);
-            let hash = bytes.iter().fold(17usize, |h, b| h.wrapping_mul(31) ^ *b as usize);
-            images.push((name.into(), (hash, image)));
+            resources.add_image(name, bytes)?;
         }
-        let resources = Resources { layout: layout.into(), css: css.into(), actions, images, panel: false };
-        let (mut nodes, root) = design::parse(layout, css, &resources)?;
+        Self::build(title, resources)
+    }
+
+    fn build(title: &str, mut resources: Resources) -> Option<Self> {
+        let (mut nodes, root) = design::parse(&resources.layout, &resources.css, &resources)?;
+        resources.paste_keys = nodes.iter().filter(|n| n.paste)
+            .map(|n| (n.id.clone(), n.action, n.shortcut)).collect();
         for node in &mut nodes { node.required = node.image.is_none(); }
         Some(Self { title: title.into(), resources, nodes, root, ..Self::default() })
     }
@@ -162,14 +199,25 @@ impl NativeView {
     /// decoded images. Invalid input or missing package labels leaves the scene intact.
     pub fn replace_design(&mut self, layout: &str, css: &str) -> bool {
         let Some((mut nodes, root)) = design::parse(layout, css, &self.resources) else { return false };
+        if nodes.iter().filter(|n| n.paste).any(|n| !self.resources.paste_keys.iter()
+            .any(|(id, action, key)| *id == n.id && *action == n.action && *key == n.shortcut)) {
+            return false;
+        }
         let mut focused = None;
         for (idx, old) in self.nodes.iter().enumerate() {
             let Some((next, new)) = nodes.iter_mut().enumerate().find(|(_, n)| n.id == old.id) else {
                 if old.required { return false; }
                 continue;
             };
-            if old.required && new.image.is_some() { return false; }
+            if old.required && (new.image.is_some() || old.titlebar != new.titlebar
+                || old.sidebar != new.sidebar
+                || (new.tag == "slot") != (old.tag == "slot")
+                || new.meter.is_some() != old.meter.is_some()
+                || (new.tag == "widget") != (old.tag == "widget")) { return false; }
             new.required = old.required;
+            new.enabled = old.enabled;
+            new.active = old.active;
+            new.filtered = old.filtered;
             if old.bound && new.image.is_none() {
                 new.label.clone_from(&old.label);
                 new.english = None;
@@ -188,7 +236,7 @@ impl NativeView {
 
     /// Return the IDs of controls that accept text updates.
     pub fn label_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().filter(|n| n.image.is_none() && n.tag != "slot").map(|n| n.id.as_str())
+        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button")).map(|n| n.id.as_str())
     }
 
     /// Check a target before applying a group of label changes.
@@ -198,17 +246,22 @@ impl NativeView {
 
     /// Update a label in place, preserving layout and animation identity.
     pub fn text(&mut self, id: &str, label: String) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && n.image.is_none() && n.tag != "slot") {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button")) {
             n.bound = true;
             if n.english.take().is_some() || n.label != label {
                 n.label = label;
                 n.changed = true;
+                for meter in self.nodes.iter_mut().filter_map(|n| n.meter.as_mut()) {
+                    meter.invalidate(id);
+                }
             }
         }
     }
 
     /// Consume the oldest pending action. At most 32 events are queued per window.
     pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
+
+    pub(super) fn pending(&self) -> bool { !self.events.is_empty() }
 
     pub(super) fn background(&self, theme: &Theme) -> Option<Color> {
         self.root.bg.map(|color| color.resolve(theme))
@@ -218,6 +271,7 @@ impl NativeView {
         if body.is_empty() { return; }
         self.layout(body.w);
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
+            if cx.ui.input.ctrl('v') { self.paste_keys(cx.ui.clipboard.text()); }
             self.keyboard(&cx.ui.input, body.h);
             cx.ui.keys_taken = true;
         }
@@ -227,9 +281,21 @@ impl NativeView {
         let offset = cx.ui.scroll(scroll_id, body, self.content_h, &mut self.scroll)
             .clamp(0., (self.content_h - body.h).max(0.));
         let origin = crate::Vec2::new(body.x, body.y - offset);
+        let count = self.nodes.len();
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            let r = node.rect.translate(origin);
+            let mut r = node.rect.translate(origin);
             if node.hidden || r.intersect(&body).is_empty() { continue; }
+            if let Some(meter) = &mut node.meter {
+                if i + 1 == count && node.row.is_none() {
+                    r.h += (body.h - self.content_h).max(0.);
+                }
+                let color = node.color.map_or(cx.ui.theme.ink, |c| c.resolve(&cx.ui.theme));
+                if let Some(bg) = node.bg {
+                    cx.ui.p.rect(r, node.radius, crate::gfx::Paint::Solid(bg.resolve(&cx.ui.theme)));
+                }
+                meter.draw(cx, r.inset_xy(node.padding, 0.), color, node.size);
+                continue;
+            }
             let focused = cx.focused && self.focused == Some(i);
             if let Some(action) = paint::draw_node(cx, node, r, focused) {
                 self.focused = None;

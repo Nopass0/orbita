@@ -1,6 +1,7 @@
 //! Typed context actions and literal script command encoding.
 
 use alloc::{string::String, vec::Vec};
+use orbita_abi::appearance::Language;
 use crate::{icons::Icon, system::DirEntry, ui::MenuItem};
 use super::tags::{Tag, Tags};
 
@@ -37,22 +38,22 @@ impl Target {
         }
     }
 
-    pub(crate) fn items(&self, tags: &Tags) -> Vec<MenuItem> {
+    pub(crate) fn items(&self, tags: &Tags, lang: Language) -> Vec<MenuItem> {
         use Action::*;
         self.actions().iter().map(|a| match a {
-            Open if matches!(self, Self::Directory(_)) => MenuItem::new("Открыть папку", Some(Icon::IFolder)).kbd("Enter"),
-            Open if self.path().is_some_and(super::image_path) => MenuItem::new("Открыть в Изображениях", Some(Icon::IImage)),
-            Open => MenuItem::new("Открыть в редакторе", Some(Icon::ICode)).kbd("Enter"),
-            Run => MenuItem::new("Запустить скрипт", Some(Icon::ITerminal)),
-            Copy => MenuItem::new("Копировать путь", Some(Icon::ICopy)),
-            Tag(tag) => MenuItem::new(tag.title(), None)
+            Open if matches!(self, Self::Directory(_)) => MenuItem::new(lang.text("Открыть папку", "Open folder"), Some(Icon::IFolder)).kbd("Enter"),
+            Open if self.path().is_some_and(super::image_path) => MenuItem::new(lang.text("Открыть в Изображениях", "Open in Images"), Some(Icon::IImage)),
+            Open => MenuItem::new(lang.text("Открыть в редакторе", "Open in editor"), Some(Icon::ICode)).kbd("Enter"),
+            Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
+            Copy => MenuItem::new(lang.text("Копировать путь", "Copy path"), Some(Icon::ICopy)),
+            Tag(tag) => MenuItem::new(tag.title(lang), None)
                 .checked(self.path().is_some_and(|path| tags.has(*tag, path))),
-            Delete => MenuItem::new("Удалить", Some(Icon::ITrash)).kbd("Del").danger(),
+            Delete => MenuItem::new(lang.text("Удалить", "Delete"), Some(Icon::ITrash)).kbd("Del").danger(),
             Separator => MenuItem::sep(),
-            NewDir => MenuItem::new("Новая папка", Some(Icon::IPlus)),
-            NewFile => MenuItem::new("Новый файл", Some(Icon::IFile)),
-            Refresh => MenuItem::new("Обновить", Some(Icon::IRestore)),
-            Terminal => MenuItem::new("Открыть терминал здесь", Some(Icon::ITerminal)),
+            NewDir => MenuItem::new(lang.text("Новая папка", "New folder"), Some(Icon::IPlus)),
+            NewFile => MenuItem::new(lang.text("Новый файл", "New file"), Some(Icon::IFile)),
+            Refresh => MenuItem::new(lang.text("Обновить", "Refresh"), Some(Icon::IRestore)),
+            Terminal => MenuItem::new(lang.text("Открыть терминал здесь", "Open terminal here"), Some(Icon::ITerminal)),
         }).collect()
     }
 
@@ -91,6 +92,18 @@ mod tests {
         assert_eq!(Target::File { path: "/x.sh".into(), script: true }.choice(1), Some(Action::Run));
         assert_eq!(script_command("relative.sh"), None);
         assert_eq!(script_command("/a\nb.sh"), None);
+    }
+
+    #[test]
+    fn image_menu_and_tag_labels_follow_the_desktop_language() {
+        let photo = Target::File { path: "/Photo.PNG".into(), script: false };
+        let en = photo.items(&Tags::default(), Language::English);
+        let ru = photo.items(&Tags::default(), Language::Russian);
+        assert_eq!(en[0].label, "Open in Images");
+        assert_eq!(ru[0].label, "Открыть в Изображениях");
+        assert_eq!(en[2].label, "Work");
+        assert_eq!(ru[2].label, "Рабочие");
+        assert_eq!(en.len(), ru.len());
     }
 
     #[test]

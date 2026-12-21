@@ -10,7 +10,7 @@ use orbita_sdk::view::{Event, Ui, ViewError};
 use std::io::Read;
 
 /// Зарегистрированные действия окна в порядке, объявленном для `View`.
-const ACTIONS: [&str; 14] = [
+const ACTIONS: [&str; 17] = [
     "files.home",
     "files.up",
     "files.root",
@@ -25,6 +25,9 @@ const ACTIONS: [&str; 14] = [
     "files.entry.7",
     "files.previous",
     "files.next",
+    "files.open",
+    "files.explorer",
+    "files.terminal",
 ];
 
 /// Идентификаторы динамических подписей строк списка.
@@ -54,6 +57,7 @@ struct State {
     /// Полный список каталога (каталоги с `/` на конце).
     entries: Vec<String>,
     page: usize,
+    selected: Option<String>,
     /// Текст статусной строки.
     status: String,
     /// Текст области предпросмотра.
@@ -78,9 +82,21 @@ impl State {
             return false;
         }
         self.page = next;
+        self.selected = None;
         self.preview = DEFAULT_PREVIEW.to_string();
         self.status = format!("{} элементов · {}", self.entries.len(), self.path);
         true
+    }
+
+    // Keep the full original name. Visible labels can be truncated or contain
+    // spaces and are never suitable as launch arguments.
+    fn destination(&self, action: &str) -> Option<(&'static str, &str)> {
+        match action {
+            "files.open" => Some(("file", self.selected.as_deref()?)),
+            "files.explorer" => Some(("explorer", &self.path)),
+            "files.terminal" => Some(("terminal", &self.path)),
+            _ => None,
+        }
     }
 }
 
@@ -194,6 +210,7 @@ fn load_state(path: &str) -> Result<State, FsError> {
         path: path.to_string(),
         entries,
         page: 0,
+        selected: None,
         status: format!("{total} элементов · {path}"),
         preview: DEFAULT_PREVIEW.to_string(),
     })
@@ -229,6 +246,7 @@ fn error_state(path: &str, message: String) -> State {
         path: path.to_string(),
         entries: Vec::new(),
         page: 0,
+        selected: None,
         status: message,
         preview: DEFAULT_PREVIEW.to_string(),
     }
@@ -249,6 +267,17 @@ fn load_home() -> Result<State, FsError> {
 /// Обрабатывает действие окна и обновляет состояние проводника.
 fn handle_action(action: &str, state: &mut State) -> bool {
     match action {
+        "files.open" | "files.explorer" | "files.terminal" => {
+            let Some((target, path)) = state.destination(action) else {
+                state.status = "Сначала выберите файл".into();
+                return true;
+            };
+            if orbita_sdk::view::open(target, path) {
+                return false;
+            }
+            state.status = "Не удалось открыть окно".into();
+            true
+        }
         "files.previous" => state.set_page(state.page.saturating_sub(1)),
         "files.next" => state.set_page(state.page + 1),
         "files.home" => {
@@ -320,9 +349,11 @@ fn handle_action(action: &str, state: &mut State) -> bool {
                 match file_preview(&target) {
                     Ok((size, preview)) => {
                         state.preview = preview;
+                        state.selected = Some(target);
                         state.status = format!("Файл · {name} · {size} байт");
                     }
                     Err(err) => {
+                        state.selected = None;
                         state.status = format!("Ошибка чтения: {err:?}");
                         state.preview = "—".to_string();
                     }
@@ -334,8 +365,8 @@ fn handle_action(action: &str, state: &mut State) -> bool {
 }
 
 /// Текстовый fallback для запуска без графического окна (`run files`, CI).
-fn fallback() -> i32 {
-    match fs::list_dir("/") {
+fn fallback(path: &str) -> i32 {
+    match fs::list_dir(path) {
         Ok(entries) => {
             if entries.is_empty() {
                 println!("files: (пусто)");
@@ -350,15 +381,33 @@ fn fallback() -> i32 {
     0
 }
 
-/// Точка входа: открывает native-окно или печатает листинг `/`.
+/// Путь к каталогу из `bg files [путь]` или `run files [путь]`.
+fn initial_path(arg: Option<&str>, cwd: &str) -> String {
+    let Some(path) = arg else { return "/".into() };
+    let mut parts = Vec::new();
+    let base = if path.starts_with('/') { "" } else { cwd };
+    for part in base.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => { parts.pop(); }
+            name => parts.push(name),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Точка входа: открывает native-окно или печатает листинг каталога.
 fn main() -> std::process::ExitCode {
-    let mut state = error_state("/", String::new());
+    let cwd = std::env::current_dir().ok();
+    let path = initial_path(std::env::args().nth(1).as_deref(),
+        cwd.as_deref().and_then(std::path::Path::to_str).unwrap_or("/"));
+    let mut state = error_state(&path, String::new());
     let result = orbita_sdk::window!("Проводник")
         .actions(&ACTIONS)
         .run(|event, ui| {
             match event {
                 Event::Mount => {
-                    state = load_state("/").unwrap_or_else(|err| error_state("/", format!("Ошибка: {err:?}")));
+                    state = load_state(&path).unwrap_or_else(|err| error_state(&path, format!("Ошибка: {err:?}")));
                 }
                 Event::Action(action) if handle_action(action, &mut state) => {}
                 _ => return,
@@ -367,7 +416,7 @@ fn main() -> std::process::ExitCode {
         });
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(ViewError::Unavailable) => std::process::ExitCode::from(fallback() as u8),
+        Err(ViewError::Unavailable) => std::process::ExitCode::from(fallback(&path) as u8),
         Err(_) => std::process::ExitCode::FAILURE,
     }
 }
@@ -395,8 +444,33 @@ mod tests {
                 "files.entry.7",
                 "files.previous",
                 "files.next",
+                "files.open",
+                "files.explorer",
+                "files.terminal",
             ]
         );
+    }
+
+    #[test]
+    fn path_argument_resolves_against_process_cwd_without_shell_expansion() {
+        assert_eq!(initial_path(None, "/home"), "/");
+        assert_eq!(initial_path(Some("/home//user"), "/other"), "/home/user");
+        assert_eq!(initial_path(Some("../Мои документы/$a"), "/home/user"), "/home/Мои документы/$a");
+        assert_eq!(initial_path(Some("../../tmp"), "/home"), "/tmp");
+    }
+
+    #[test]
+    fn open_targets_keep_literal_paths_and_never_reuse_an_old_page_selection() {
+        let mut state = error_state("/home", String::new());
+        state.entries = vec!["test".into(); MAX_ENTRIES + 1];
+        let name = "/home/очень длинное имя с ' и пробелом.png";
+        state.selected = Some(name.into());
+        assert_eq!(state.destination("files.open"), Some(("file", name)));
+        assert_eq!(state.destination("files.explorer"), Some(("explorer", "/home")));
+        assert_eq!(state.destination("files.terminal"), Some(("terminal", "/home")));
+        assert_eq!(state.destination("files.unknown"), None);
+        assert!(state.set_page(1));
+        assert_eq!(state.destination("files.open"), None);
     }
 
     #[test]

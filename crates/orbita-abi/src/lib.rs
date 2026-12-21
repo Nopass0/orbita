@@ -642,6 +642,15 @@ pub mod nr {
     /// an OP01 packet (magic followed by pairs of u32 LE length-prefixed
     /// UTF-8 id and text fields), `a3`/`a4` are zero. Returns 0 or u64::MAX.
     pub const VIEW_PATCH: u64 = 172;
+    /// Queue one desktop open request per delivered UI action. `a1`/`a2`
+    /// hold the target name and byte length (up to 16), `a3`/`a4` the
+    /// UTF-8 argument and length (up to 1024). Returns 0 or u64::MAX.
+    pub const VIEW_OPEN: u64 = 173;
+    /// Write UTF-8 to the desktop clipboard after one user action. `a1/a2`
+    /// carry pointer and length, `a3/a4` must be zero. Never returns text.
+    pub const VIEW_COPY: u64 = 174;
+    /// Maximal UTF-8 payload of one [`VIEW_COPY`] request.
+    pub const VIEW_COPY_LIMIT: usize = 4096;
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.

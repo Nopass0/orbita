@@ -86,7 +86,7 @@ pub fn desktop_icons(d: &mut Desktop) {
                 name: icon.name.clone(), is_dir:icon.is_dir, size:0,
             });
             d.file_tags = tags::Tags::decode(&d.sys.read_file(tags::FILE).unwrap_or_default());
-            d.ui.open_popup(menu, d.ui.mouse, 254., target.items(&d.file_tags));
+            d.ui.open_popup(menu, d.ui.mouse, 254., target.items(&d.file_tags, d.settings.language));
             d.file_menu = Some(target);
         }
         let sel = d.icons[i].selected;

@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{AppCx, native::NativeView};
+use super::{AppCx, hosted::Panel};
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::Paint;
 use crate::input::Key;
@@ -19,9 +19,12 @@ use crate::ui::{CursorKind, FloatExt};
 mod document;
 use document::{Newline, normalize_newlines};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Action { Save }
+
 /// Состояние редактора.
 pub struct EditorApp {
-    pub(super) panel: NativeView,
+    pub(super) panel: Panel<Action>,
     /// Путь файла (`None` — новый документ).
     pub path: Option<String>,
     /// Строки текста.
@@ -60,10 +63,10 @@ impl EditorApp {
         };
         let newline = Newline::detect(&text);
         let lines = normalize_newlines(&text).split('\n').map(String::from).collect();
-        let mut panel = NativeView::panel(
+        let mut panel = Panel::new(
             include_str!("../../../../assets/ui/editor/layout.html"),
             include_str!("../../../../assets/ui/editor/style.css"),
-            &["editor.save"],
+            &[("editor.save", Action::Save)],
         );
         if let Some(path) = path { panel.text("path", super::terminal::short_path(path)); }
         EditorApp { panel, path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
@@ -159,7 +162,7 @@ impl EditorApp {
         let workspace = self.panel.draw_panel(cx, body);
         let area = workspace.rect;
         let style = workspace.style;
-        if self.panel.take_panel_action() == Some("editor.save") && !save_requested { self.save(cx); }
+        if self.panel.take() == Some(Action::Save) && !save_requested { self.save(cx); }
         let gutter = 52.0;
         let text_area = Rect::new(area.x + gutter, area.y + 8.0, area.w - gutter - 12.0, area.h - 16.0);
         let line_h = style.line;

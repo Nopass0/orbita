@@ -1,9 +1,12 @@
 //! BSP publishes immutable commands and a private atlas. Only the BSP touches GOP.
 use alloc::{sync::Arc, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use orbita_arch_x86_64::smp_ap;
 use orbita_ui::{
     Rect,
-    gfx::{Frame, soft::{RasterScratch, SoftRenderer, parallel_damage}, text::Atlas, timing::FrameStamp},
+    gfx::{Frame, bands::Bands, soft::{RasterScratch, SoftRenderer}, text::Atlas, timing::FrameStamp},
+    shell::wallpaper,
+    tokens::{AccentChoice, Theme, ThemeMode},
 };
 use spin::Mutex;
 
@@ -20,8 +23,8 @@ impl Band {
 
 struct Work {
     renderer: SoftRenderer,
-    split: usize,
-    bands: [Mutex<Band>; 2],
+    plan: Bands,
+    bands: Vec<Mutex<Band>>,
     atlas: Option<Atlas>,
     frame: Frame,
     damage: Vec<Rect>,
@@ -29,28 +32,68 @@ struct Work {
     stamp: FrameStamp,
     elapsed: f32,
     clear: Option<[f32; 4]>,
-    parallel: bool,
+    painters: AtomicUsize,
 }
 
 static QUEUED: Mutex<Option<Work>> = Mutex::new(None);
-static SECOND: Mutex<Option<Arc<Work>>> = Mutex::new(None);
+static HELPERS: Mutex<Vec<Arc<Work>>> = Mutex::new(Vec::new());
 static DONE: Mutex<Option<Work>> = Mutex::new(None);
 
 enum Background {
     Idle,
     Queued(Frame, Atlas),
+    Warmup(Alternate),
     Building,
     Ready(SoftRenderer),
 }
 static BACKGROUND: Mutex<Background> = Mutex::new(Background::Idle);
+static REDRAW: AtomicBool = AtomicBool::new(false);
+
+// Wake the BSP without waiting for the next idle frame. Only repaint the
+// current selection, even if it changed while a worker was preparing it.
+pub(super) fn take_redraw() -> bool {
+    REDRAW.load(Ordering::Acquire) && REDRAW.swap(false, Ordering::AcqRel)
+}
+
+struct Alternate {
+    preset: Wallpaper,
+    mode: ThemeMode,
+    accent: AccentChoice,
+    noise: bool,
+    width: u32,
+    height: u32,
+    scale: f32,
+}
+
+impl Alternate {
+    fn prepare(self) -> Option<SoftRenderer> {
+        let (w, h) = (self.width, self.height);
+        let theme = Theme::for_mode(self.mode).with_accent(self.accent);
+        SoftRenderer::prewarm_background(w, h, crate::ALLOCATOR.stats().free_bytes, |p| {
+            p.begin_frame(w, h, self.scale, theme.surface_base);
+            p.begin_cached(wallpaper::cache_key(&theme, self.preset, w, h, self.noise));
+            wallpaper::draw(p, &theme, self.preset, p.screen, self.noise);
+            p.end_cached();
+            p.end_frame();
+        })
+    }
+}
 
 fn build_background() {
     let job = core::mem::replace(&mut *BACKGROUND.lock(), Background::Building);
-    let Background::Queued(frame, atlas) = job else {
-        unreachable!()
+    let next = match job {
+        Background::Queued(frame, atlas) => SoftRenderer::prepare_background(&frame, &atlas),
+        Background::Warmup(alt) => {
+            let result = alt.prepare();
+            if result.is_some() {
+                orbita_std::println!("Orbita OS: gui alternate wallpaper ready");
+            }
+            result
+        }
+        _ => unreachable!(),
     };
-    let next = SoftRenderer::prepare_background(&frame, &atlas).unwrap();
-    *BACKGROUND.lock() = Background::Ready(next);
+    *BACKGROUND.lock() = next.map_or(Background::Idle, Background::Ready);
+    REDRAW.store(true, Ordering::Release);
 }
 
 // Keep the previous cache and its blur as one unit. Only the private frame
@@ -63,17 +106,18 @@ fn background(work: &mut Work) {
         return;
     };
     let desired = work.frame.batches[i].cache_key;
-    let mut slot = BACKGROUND.lock();
-    if matches!(*slot, Background::Ready(_)) {
-        if let Background::Ready(next) = core::mem::replace(&mut *slot, Background::Idle) {
-            if next.background_key() == desired {
-                work.renderer = next;
-            }
-        }
-    }
     let current = work.renderer.background_key();
     if current == 0 || desired == current {
         return;
+    }
+    let mut slot = BACKGROUND.lock();
+    if let Background::Ready(next) = &mut *slot {
+        if work.renderer.exchange_background(desired, next) {
+            return;
+        }
+        // Release the spare pair before allocating another one. A third
+        // selection never retains three full wallpaper surfaces at once.
+        *slot = Background::Idle;
     }
     if matches!(*slot, Background::Idle) {
         let mut atlas = None;
@@ -98,7 +142,7 @@ fn paint(work: &Work, index: usize) {
     if pixels.is_empty() { return; }
     work.renderer.paint_rows(
         &work.frame, work.atlas.as_ref().unwrap(), &work.damage,
-        if index == 0 { 0 } else { work.split },
+        work.plan.rows(index).start,
         pixels, work.frame.width as usize, scratch,
     );
 }
@@ -108,18 +152,28 @@ fn publish(mut work: Work) {
     *DONE.lock() = Some(work);
 }
 
-fn paint_parallel(work: Arc<Work>, index: usize) {
-    paint(&work, index);
-    // Both workers relinquish their one strong reference here. Exactly the
-    // last one publishes the complete frame. No worker waits on another CPU.
+fn paint_available(work: &Work) {
+    if let Some(first) = work.plan.claim() {
+        work.painters.fetch_add(1, Ordering::Relaxed);
+        paint(work, first);
+        while let Some(index) = work.plan.claim() {
+            paint(work, index);
+        }
+    }
+}
+
+fn finish(work: Arc<Work>) {
+    paint_available(&work);
+    // Each admitted worker has one strong reference. The last one owns
+    // the frame and publishes all completed rows without a spin barrier.
     if let Some(work) = Arc::into_inner(work) {
         publish(work);
     }
 }
 
-fn paint_second() {
-    let work = SECOND.lock().take().expect("one band per submission");
-    paint_parallel(work, 1);
+fn assist() {
+    let work = HELPERS.lock().pop().expect("one frame per admitted painter");
+    finish(work);
 }
 
 fn render() {
@@ -128,37 +182,34 @@ fn render() {
     background(&mut work);
     work.clear = Some(work.frame.clear);
     work.damage = work.renderer.prepare_frame(&work.frame, work.atlas.as_ref().unwrap());
-    let workers = smp_ap::online_workers();
-    work.parallel = workers >= 2 && parallel_damage(&work.damage, work.split)
-        && !matches!(*BACKGROUND.lock(), Background::Queued(..) | Background::Building)
-        && (workers > 2 || !matches!(*WALL.lock(), Decode::Requested(_)));
-    if work.parallel {
-        let work = Arc::new(work);
-        *SECOND.lock() = Some(Arc::clone(&work));
-        if !smp_ap::submit_to(1, paint_second) {
-            // Queue full. Retain exclusive ownership and paint both bands here.
-            drop(SECOND.lock().take());
-            let mut work = Arc::into_inner(work).unwrap();
-            work.parallel = false;
-            paint(&work, 0);
-            paint(&work, 1);
-            publish(work);
-        } else {
-            paint_parallel(work, 0);
-        }
-    } else {
-        if !work.damage.is_empty() {
-            paint(&work, 0);
-            paint(&work, 1);
-        }
+    *work.painters.get_mut() = 0;
+    let painters = work.plan.prepare(&work.damage);
+    if painters < 2 {
+        paint_available(&work);
         publish(work);
+        return;
     }
+    let work = Arc::new(work);
+    {
+        // Never queue a band behind an app quantum or wallpaper decode.
+        // If all helpers are busy the primary drains the list on its own.
+        let mut slots = HELPERS.lock();
+        debug_assert!(slots.is_empty());
+        for cpu in 1..smp_ap::online_workers() as usize {
+            if slots.len() + 1 == painters { break; }
+            if smp_ap::submit_if_idle(cpu, assist) {
+                slots.push(Arc::clone(&work));
+            }
+        }
+    }
+    finish(work);
 }
 
 pub(super) struct Pipeline {
     idle: Option<Work>,
     pending: Option<FrameStamp>,
-    logged_parallel: bool,
+    logged_parallel: usize,
+    warmed: bool,
 }
 
 impl Pipeline {
@@ -172,14 +223,14 @@ impl Pipeline {
         {
             return None;
         }
-        let split = if workers >= 2 { height / 2 } else { height };
+        let plan = Bands::new(height, workers as usize);
+        let bands = (0..plan.count())
+            .map(|i| Mutex::new(Band::new(width * plan.rows(i).len())))
+            .collect();
         let work = Work {
             renderer: core::mem::replace(renderer, SoftRenderer::new(0, 0)),
-            split,
-            bands: [
-                Mutex::new(Band::new(width * split)),
-                Mutex::new(Band::new(width * (height - split))),
-            ],
+            plan,
+            bands,
             atlas: None,
             frame: Frame::default(),
             damage: Vec::new(),
@@ -187,21 +238,51 @@ impl Pipeline {
             stamp: FrameStamp::default(),
             elapsed: 0.,
             clear: None,
-            parallel: false,
+            painters: AtomicUsize::new(0),
         };
-        Some(Self { idle: Some(work), pending: None, logged_parallel: false })
+        Some(Self { idle: Some(work), pending: None, logged_parallel: 1, warmed: false })
+    }
+
+    // Called on an idle heartbeat after startup animations settle. Leave a
+    // busy AP, a pending real request or a previously prepared pair alone.
+    pub(super) fn warm_background(&mut self, desktop: &Desktop) {
+        if self.warmed || self.pending.is_some() || smp_ap::online_workers() < 2 { return; }
+        let Some(work) = &self.idle else { return; };
+        let preset = desktop.committed_wallpaper();
+        if work.renderer.background_key() == 0 || preset.png().is_some()
+            || preset != desktop.settings.wallpaper || !matches!(*WALL.lock(), Decode::Idle)
+        {
+            return;
+        }
+        let mut slot = BACKGROUND.lock();
+        if !matches!(*slot, Background::Idle) { return; }
+        *slot = Background::Warmup(Alternate {
+            preset,
+            mode: match desktop.settings.mode {
+                ThemeMode::Dark => ThemeMode::Light,
+                ThemeMode::Light => ThemeMode::Dark,
+            },
+            accent: desktop.settings.accent,
+            noise: desktop.settings.look.noise,
+            width: work.frame.width,
+            height: work.frame.height,
+            scale: desktop.ui.p.scale,
+        });
+        self.warmed = smp_ap::submit_if_idle(1, build_background);
+        if !self.warmed { *slot = Background::Idle; }
     }
 
     pub(super) fn present(&mut self, fb: &mut super::Framebuffer) -> Option<(bool, f32, FrameStamp)> {
         let mut work = DONE.lock().take()?;
-        if work.parallel && !self.logged_parallel {
-            self.logged_parallel = true;
-            orbita_std::println!("Orbita OS: gui parallel raster complete (2 AP bands)");
+        let painters = *work.painters.get_mut();
+        if painters > self.logged_parallel {
+            self.logged_parallel = painters;
+            orbita_std::println!("Orbita OS: gui parallel raster complete ({painters} APs, {} bands)", work.plan.count());
         }
         for (index, band) in work.bands.iter_mut().enumerate() {
             let pixels = &band.get_mut().pixels;
             if !pixels.is_empty() {
-                super::present_gop_rows(fb, pixels, work.frame.width, index * work.split, &work.damage);
+                super::present_gop_rows(fb, pixels, work.frame.width, work.plan.rows(index).start, &work.damage);
             }
         }
         let updated = (!work.damage.is_empty(), work.elapsed, work.stamp);
@@ -250,6 +331,7 @@ fn decode() {
         .png()
         .and_then(|data| BitmapWallpaper::decode_png(data).ok());
     *WALL.lock() = Decode::Ready(preset, image);
+    REDRAW.store(true, Ordering::Release);
 }
 
 /// Coalesce rapid selections. Stale results never replace a newer choice.
@@ -269,7 +351,9 @@ pub(super) fn prepare_wallpaper(desktop: &mut Desktop) -> Option<Wallpaper> {
     }
     if matches!(*slot, Decode::Idle) {
         *slot = Decode::Requested(desired);
-        if !smp_ap::submit_to((smp_ap::online_workers() - 1) as usize, decode) {
+        // Keep AP3 and later available for application execution.
+        let worker = usize::from(smp_ap::online_workers() >= 2);
+        if !smp_ap::submit_to(worker, decode) {
             *slot = Decode::Idle;
         }
     }

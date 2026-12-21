@@ -1,84 +1,45 @@
-//! Монитор производительности: обновления в госте, время рендера и сведения о GPU.
+//! Hosted monitor using the same report, controls and frame history as the package.
+use super::{
+    AppCx,
+    hosted::{Panel, Report, ReportAction},
+};
+use crate::Rect;
 
-extern crate alloc;
-
-use alloc::format;
-use alloc::vec::Vec;
-
-use super::AppCx;
-use super::settings::{attention, group};
-use crate::geom::{Rect, Vec2};
-use crate::gfx::Paint;
-use crate::math;
-use crate::tokens::{radius, text};
-
-/// Состояние монитора.
-pub struct MonitorApp;
+/// Independent snapshot and timer for a desktop monitor.
+pub struct MonitorApp {
+    pub(super) panel: Panel<ReportAction>,
+    report: Report,
+}
 
 impl MonitorApp {
-    /// Новый монитор.
-    pub fn new() -> MonitorApp {
-        MonitorApp
+    /// Mount the monitor with its registered refresh, pause and save controls.
+    pub fn new() -> Self {
+        let panel = Panel::mount(
+            include_str!("../../../../apps/monitor/ui/layout.html"),
+            include_str!("../../../../apps/monitor/ui/style.css"),
+            &[
+                ("monitor.refresh", ReportAction::Refresh),
+                ("monitor.toggle", ReportAction::Pause),
+                ("monitor.save", ReportAction::Save),
+            ],
+            &[],
+            false,
+        )
+        .expect("invalid bundled monitor");
+        Self {
+            panel,
+            report: Report::default(),
+        }
     }
 
-    /// Рисует монитор.
+    /// Render this window once with the desktop's current performance history.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        let t = cx.ui.theme;
-        let a = body.inset_xy(20.0, 8.0);
-        let s = cx.stats;
-        let title = format!("{:.0} обн/с", s.fps);
-        let sub = format!("Обновления в госте · {}", cx.sys.info().renderer);
-        attention(&mut cx.ui, Rect::new(a.x, a.y, a.w, 100.0), &title, &sub);
-
-        // История частоты обновлений в госте.
-        let g = Rect::new(a.x, a.y + 116.0, a.w, 180.0);
-        group(&mut cx.ui, g);
-        cx.ui.p.text(Vec2::new(g.x + 16.0, g.y + 12.0), &text::OVERLINE, "ОБНОВЛЕНИЯ В ГОСТЕ", t.ink_muted);
-        let plot = Rect::new(g.x + 16.0, g.y + 36.0, g.w - 32.0, g.h - 52.0);
-        let n = s.history.len();
-        let mut vals: Vec<f32> = Vec::with_capacity(n);
-        for i in 0..n {
-            vals.push(s.history[(s.head + i) % n]);
-        }
-        let max = math::max(vals.iter().copied().fold(0.0, math::max), 1.0);
-        let bw = plot.w / n as f32;
-        for (i, v) in vals.iter().enumerate() {
-            if *v <= 0.0 {
-                continue;
-            }
-            let h = plot.h * math::clamp(*v / max, 0.0, 1.0);
-            cx.ui.p.rect(Rect::new(plot.x + i as f32 * bw, plot.bottom() - h, math::max(bw - 0.5, 0.5), h), 0.0, Paint::Solid(t.accent_text.percent(0.75)));
-        }
-
-        // Метрики.
-        let info = cx.sys.info();
-        let rows = [
-            ("CPU-время кадра", format!("{:.2} мс", s.cpu_ms)),
-            ("Рендер в госте", format!("{:.2} мс", s.gpu_ms)),
-            ("Примитивов в кадре", format!("{}", s.instances)),
-            ("Снимков стекла (blur)", format!("{}", s.batches)),
-            ("Видеоадаптер", info.gpu.clone()),
-            ("Процессоров", format!("{}", info.cpus)),
-            ("Память", info.memory.clone()),
-            ("Время работы", format!("{:.0} с", s.uptime)),
-        ];
-        let m = Rect::new(a.x, g.bottom() + 16.0, a.w, rows.len().div_ceil(2) as f32 * 44.0 + 8.0);
-        group(&mut cx.ui, m);
-        let cw = (m.w - 32.0) * 0.5;
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let col = (i % 2) as f32;
-            let row = (i / 2) as f32;
-            let r = Rect::new(m.x + 16.0 + col * (cw + 0.0), m.y + 4.0 + row * 44.0, cw - 12.0, 44.0);
-            cx.ui.p.text_in(Rect::new(r.x, r.y, r.w * 0.5, r.h), &text::BODY_SM, k, t.ink_muted, 0.0);
-            cx.ui.p.text_in(Rect::new(r.x + r.w * 0.5, r.y, r.w * 0.5, r.h), &text::MONO_SM, v, t.ink, 1.0);
-        }
-        let _ = radius::LG;
-        cx.ui.anims.mark_active();
+        self.report.draw(&mut self.panel, cx, body, true);
     }
 }
 
 impl Default for MonitorApp {
     fn default() -> Self {
-        MonitorApp::new()
+        Self::new()
     }
 }

@@ -26,6 +26,7 @@ pub mod about;
 pub mod calculator;
 pub mod editor;
 pub mod explorer;
+pub mod hosted;
 pub mod monitor;
 pub mod native;
 pub mod settings;
@@ -199,6 +200,8 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
 pub enum Request {
     /// Открыть приложение (с аргументом: путь, раздел настроек).
     Open(AppKind, Option<String>),
+    /// Open a validated image path in the native image viewer.
+    OpenImage(String),
     /// Open a foreground terminal and execute an explicitly selected command.
     RunInTerminal {
         /// Absolute working directory of the new window.
@@ -318,9 +321,14 @@ impl App {
         }
     }
 
-    /// Design of a built-in application's controls around its text workspace.
+    /// Retained SDK scene for each built-in window, including its controls and workspace.
     pub fn panel_mut(&mut self) -> Option<&mut native::NativeView> {
         match self {
+            App::Files(app) => Some(&mut app.panel),
+            App::Settings(app) => Some(&mut app.panel),
+            App::Calculator(app) => Some(&mut app.panel),
+            App::About(app) => Some(&mut app.panel),
+            App::Monitor(app) => Some(&mut app.panel),
             App::Terminal(app) => Some(&mut app.panel),
             App::Editor(app) => Some(&mut app.panel),
             _ => None,
@@ -330,10 +338,14 @@ impl App {
     /// Фон окна для приложений с фоном в CSS.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
+            App::Files(app) => app.panel.background(&ui.theme),
+            App::Settings(app) => app.panel.background(&ui.theme),
+            App::Calculator(app) => app.panel.background(&ui.theme),
+            App::About(app) => app.panel.background(&ui.theme),
+            App::Monitor(app) => app.panel.background(&ui.theme),
             App::Terminal(app) => app.panel.background(&ui.theme),
             App::Editor(app) => app.panel.background(&ui.theme),
             App::Native(view) => view.background(&ui.theme),
-            _ => None,
         }
     }
 

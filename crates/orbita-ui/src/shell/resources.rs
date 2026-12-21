@@ -18,6 +18,8 @@ const STOCK: &[(&str, &str, &str)] = &[
     design!("shell", "../../../../assets/ui/shell"),
     design!("terminal", "../../../../assets/ui/terminal"),
     design!("editor", "../../../../assets/ui/editor"),
+    design!("explorer", "../../../../assets/ui/explorer"),
+    design!("settings-panel", "../../../../assets/ui/settings"),
     design!("calculator", "../../../../apps/calculator/ui"),
     design!("monitor", "../../../../apps/monitor/ui"),
     design!("about", "../../../../apps/about/ui"),
@@ -78,6 +80,9 @@ impl Window {
 pub(super) fn panel(kind: AppKind) -> Option<Design> {
     match kind {
         AppKind::Editor | AppKind::Terminal => Design::new(kind.key()),
+        AppKind::Files => Design::new("explorer"),
+        AppKind::Settings => Design::new("settings-panel"),
+        AppKind::About | AppKind::Monitor | AppKind::Calculator => Design::new(kind.key()),
         _ => None,
     }
 }

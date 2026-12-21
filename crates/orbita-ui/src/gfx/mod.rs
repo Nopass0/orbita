@@ -20,6 +20,7 @@
 //! Формат [`Instance`] — `#[repr(C)]`, это и есть граница между горячо
 //! перезагружаемой DLL оболочки и хостом эмулятора.
 
+pub mod bands;
 pub mod bitmap;
 pub mod painter;
 pub mod soft;

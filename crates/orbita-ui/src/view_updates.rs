@@ -79,11 +79,14 @@ impl Labels {
 pub struct Mailbox {
     event: Option<u64>,
     deadline: Option<u64>,
+    queued_input: Option<f64>,
+    delivered_input: Option<f64>,
 }
 
 impl Mailbox {
     /// Record a wait in monotonic milliseconds. Zero means no deadline.
     pub fn wait(&mut self, now: u64, timeout: u64) {
+        self.delivered_input = None;
         self.deadline = (timeout != 0).then(|| now.saturating_add(timeout));
     }
 
@@ -102,11 +105,26 @@ impl Mailbox {
 
     /// Read one action if the mailbox has space, or make close terminal.
     pub fn poll(&mut self, open: bool, action: impl FnOnce() -> Option<u64>) {
+        self.poll_timed(open, None, action);
+    }
+
+    /// Retain the original desktop input stamp across an asynchronous
+    /// trip through ring 3. A second action can already be queued while
+    /// the first is still being handled.
+    pub fn poll_timed(&mut self, open: bool, input: Option<f64>, action: impl FnOnce() -> Option<u64>) {
         if !open {
             self.event = Some(u64::MAX);
+            self.queued_input = None;
+            self.delivered_input = None;
         } else if self.event.is_none() {
             self.event = action();
+            self.queued_input = self.event.and(input);
         }
+    }
+
+    /// Attribute the first visible response to the delivered action once.
+    pub fn response_time(&mut self) -> Option<f64> {
+        self.delivered_input.take()
     }
 
     /// Whether a parked request has a result.
@@ -123,6 +141,7 @@ impl Mailbox {
         if self.closed() {
             return self.event;
         }
+        self.delivered_input = self.queued_input.take();
         Some(self.event.take().unwrap_or(0))
     }
 }
@@ -139,6 +158,26 @@ mod tests {
             buf.extend_from_slice(field.as_bytes());
         }
         buf
+    }
+
+    #[test]
+    fn response_follows_delivery_even_with_another_click_queued() {
+        let mut b = Mailbox::default();
+        b.poll_timed(true, Some(0.01), || Some(2));
+        assert_eq!(b.response_time(), None);
+        assert_eq!(b.take(20), Some(2));
+        b.poll_timed(true, Some(0.03), || Some(3));
+        assert_eq!(b.response_time(), Some(0.01));
+        assert_eq!(b.response_time(), None);
+        assert_eq!(b.take(40), Some(3));
+        assert_eq!(b.response_time(), Some(0.03));
+        b.wait(45, 5);
+        assert_eq!(b.take(50), Some(0));
+        assert_eq!(b.response_time(), None);
+        b.poll_timed(true, Some(0.06), || Some(4));
+        assert_eq!(b.take(62), Some(4));
+        b.poll(false, || None);
+        assert_eq!(b.response_time(), None);
     }
 
     #[test]

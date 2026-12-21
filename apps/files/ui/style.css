@@ -1,9 +1,11 @@
 :root { padding: 20px; gap: 8px; background: var(--surface-base); }
-h1 { height: 22px; color: var(--ink); font-size: 20px; text-align: left; }
 p { height: 14px; color: var(--ink-muted); font-size: 11px; text-align: left; padding: 2px; }
 #path { color: var(--accent-text); height: 18px; font-size: 13px; font-family: mono; }
 #preview { color: var(--ink); background: var(--surface-sunken); height: 28px; border-radius: 7px; padding: 8px; }
 button { height: 24px; color: var(--ink); background: var(--surface-raised); font-size: 12px; text-align: left; padding: 8px; border-radius: 7px; transition-duration: 90ms; }
+#explorer { height: 22px; padding: 2px; text-align: center; background: var(--accent-soft); color: var(--accent-text); }
+#terminal { height: 22px; padding: 2px; text-align: center; }
+#open { height: 22px; padding: 2px; text-align: center; background: var(--accent); color: var(--on-accent); }
 #key-home { height: 28px; text-align: center; padding: 2px; }
 #key-up { height: 28px; text-align: center; padding: 2px; }
 #key-root { height: 28px; text-align: center; padding: 2px; }

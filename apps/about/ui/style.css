@@ -6,3 +6,4 @@ p { color: var(--ink); background: var(--surface-raised); height: 20px; font-siz
 #status { color: var(--accent-text); background: var(--surface-base); height: 18px; font-size: 11px; }
 button { height: 30px; color: var(--ink); background: var(--surface-sunken); font-size: 13px; border-radius: 9px; transition-duration: 100ms; }
 #key-refresh { background: var(--accent); color: var(--on-accent); }
+#adapter { height: 20px; font-size: 11px; color: var(--ink-muted); padding: 8px; }

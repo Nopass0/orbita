@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod smp_ap;
+pub mod ap_user;
 pub mod gdt;
 pub mod syscall;
 pub mod user_timer;

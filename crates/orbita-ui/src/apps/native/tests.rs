@@ -288,24 +288,160 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     }, 374.);
     for code in [3, 15, 20, 9, 4, 12, 14, 24] { assert_eq!(calculator.take_action(), Some(code)); }
     assert_eq!(calculator.take_action(), None);
+    assert!(calculator.paste_keys("1.0+2,0"));
+    assert_eq!(calculator.events, [13, 19, 17, 20, 14, 18, 17]);
+    calculator.events.clear();
+    let mut copy = down(Key::Char('c'));
+    copy.mods.ctrl = true;
+    calculator.keyboard(&crate::FrameInput {
+        text: "=".into(), keys: alloc::vec![down(Key::Up), down(Key::Down), copy, down(Key::Escape)],
+        ..Default::default()
+    }, 374.);
+    assert_eq!(calculator.events, [24, 21, 22, 23, 1]);
     check!("apps/monitor", &["monitor.refresh", "monitor.toggle", "monitor.save"],
         ["uptime", "cpu", "renderer", "memory", "network", "updates", "status", "key-toggle"]);
     let mut files = check!("apps/files", &["files.home", "files.up", "files.root", "files.refresh",
         "files.entry.0", "files.entry.1", "files.entry.2", "files.entry.3",
-        "files.entry.4", "files.entry.5", "files.entry.6", "files.entry.7", "files.previous", "files.next"],
+        "files.entry.4", "files.entry.5", "files.entry.6", "files.entry.7", "files.previous", "files.next",
+        "files.open", "files.explorer", "files.terminal"],
         ["path", "status", "preview", "page", "entry0", "entry1", "entry2", "entry3", "entry4", "entry5", "entry6", "entry7"]);
-    files.keyboard(&crate::FrameInput { text: "]1[".into(), ..Default::default() }, 374.);
-    for code in [14, 5, 13] { assert_eq!(files.take_action(), Some(code)); }
+    files.keyboard(&crate::FrameInput { text: "]1[oet".into(), ..Default::default() }, 374.);
+    for code in [14, 5, 13, 15, 16, 17] { assert_eq!(files.take_action(), Some(code)); }
+    assert_eq!(files.take_action(), None);
+    // A single click on the first toolbar button opens the full SDK view.
+    let mut ui = crate::ui::Ui::new();
+    for buttons in [0, 1, 0] {
+        frame(&mut files, &mut ui, crate::FrameInput {
+            mouse: Some(crate::Vec2::new(64., 31.)),
+            buttons: crate::MouseButtons(buttons), ..Default::default()
+        });
+    }
+    assert_eq!(files.take_action(), Some(16));
     assert_eq!(files.take_action(), None);
     check!("apps/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
-        "on", "off", "audio", "mute", "wall"], ["title"]);
-    let photo = check!("apps/images", &["close"], ["name", "size"], "photo", &TINY_PNG);
+        "on", "off", "audio", "mute", "wall", "all", "language"], ["title"]);
+    let mut photo = check!("apps/images", &["close", "images.folder"], ["name", "size"], "photo", &TINY_PNG);
+    photo.keyboard(&crate::FrameInput { text: "f".into(), ..Default::default() }, 374.);
+    assert_eq!(photo.take_action(), Some(2));
     assert!(!photo.has_label("photo"));
     let error = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/error.html"),
-        photo.original_design().1, &["close"])).unwrap();
+        photo.original_design().1, &["close", "images.folder"])).unwrap();
     assert!(error.has_label("photo"));
     check!("sdk/ui-template", &["climb", "reset"], ["altitude"],
         "alpine", include_bytes!("../../../../../sdk/ui-template/assets/alpine.png"));
+}
+
+#[test]
+fn numeric_paste_is_atomic_opt_in_and_cannot_be_rebound_by_markup() {
+    let html = r#"<button id="a" accesskey="1" data-paste="keys">1</button>
+<button id="b" accesskey="2">2</button>"#;
+    let mut view = NativeView::parse(&packet(html, "", &["a", "b"])).unwrap();
+    for text in ["", "12", "1x", "1=", "1\n1", "111111111111111111111111111111111"] {
+        assert!(!view.paste_keys(text));
+        assert!(view.events.is_empty());
+    }
+    assert!(!view.replace_design(&html.replace("id=\"a\"", "id=\"a\" data-action=\"b\""), ""));
+    assert!(!view.replace_design(&html.replace("accesskey=\"2\"", "accesskey=\"2\" data-paste=\"keys\""), ""));
+    assert!(view.replace_design(&html.replace(" data-paste=\"keys\"", ""), ""));
+    assert!(!view.paste_keys("1"));
+    assert!(view.replace_design(html, ""));
+    assert!(view.paste_keys(&"1".repeat(31)));
+    assert!(!view.paste_keys("11"));
+    assert_eq!(view.events.len(), 31);
+    assert!(view.paste_keys("1"));
+    assert_eq!(view.events.len(), 32);
+}
+
+#[test]
+fn all_hosted_windows_mount_and_keep_their_design_after_a_bad_edit() {
+    use crate::apps::{App, AppKind};
+    let mut ui = crate::ui::Ui::new();
+    for kind in AppKind::ALL {
+        let mut app = App::new(kind, None, &mut crate::system::NullSystem);
+        let scene = app.panel_mut().expect(kind.key());
+        let (layout, css) = scene.original_design();
+        let (layout, css) = (String::from(layout), String::from(css));
+        assert!(!scene.replace_design(&layout, "#missing { height: 12px; }"));
+        assert!(scene.replace_design(&layout, &css));
+        for (w, h) in [(360, 240), (900, 560)] {
+            ui.begin(&crate::FrameInput { width: w, height: h, scale: 1., ..Default::default() });
+            let area = ui.screen();
+            app.ui(&mut AppCx {
+                ui: &mut ui, sys: &mut crate::system::NullSystem, focused: true, wid: 42,
+                requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+            }, area);
+            ui.end();
+        }
+    }
+}
+
+#[test]
+fn metrics_must_watch_real_labels_and_cannot_be_patched_as_text() {
+    let layout = r#"<p id="updates">0</p>
+<meter id="graph" source="frames" data-watch="updates">"#;
+    let mut view = NativeView::parse(&packet(layout, "", &[])).unwrap();
+    assert_eq!(view.label_ids().collect::<Vec<_>>(), ["updates"]);
+    assert!(!view.replace_design(&layout.replace("frames", "files"), ""));
+    assert!(!view.replace_design(&layout.replace("data-watch=\"updates\"", "data-watch=\"none\""), ""));
+    let mut ui = crate::ui::Ui::new();
+    frame(&mut view, &mut ui, Default::default());
+    view.text("updates", "1".into());
+    frame(&mut view, &mut ui, Default::default());
+}
+
+#[test]
+fn host_monitor_timer_pauses_resumes_and_refreshes_independently() {
+    use crate::apps::monitor::MonitorApp;
+    let mut app = MonitorApp::new();
+    let mut ui = crate::ui::Ui::new();
+    let mut tick = |time, key: &str| {
+        ui.begin(&crate::FrameInput {
+            width: 720, height: 520, scale: 1., time, text: key.into(), ..Default::default()
+        });
+        let area = ui.screen();
+        app.ui(&mut AppCx {
+            ui: &mut ui, sys: &mut crate::system::NullSystem, focused: true, wid: 10,
+            requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+        }, area);
+        ui.end();
+        app.panel.nodes.iter().find(|n| n.id == "updates").unwrap().label.clone()
+    };
+    assert_eq!(tick(1., ""), "Обновлений · 0");
+    assert_eq!(tick(2., "p"), "Обновлений · 1");
+    assert_eq!(tick(2.1, ""), "Обновлений · 1");
+    assert_eq!(tick(12., "r"), "Обновлений · 1");
+    assert_eq!(tick(12.1, ""), "Обновлений · 2");
+    assert_eq!(tick(14., "p"), "Обновлений · 2");
+    assert_eq!(tick(14.1, ""), "Обновлений · 2");
+    assert_eq!(tick(15.2, ""), "Обновлений · 3");
+}
+
+#[test]
+fn hosted_calculator_keeps_precision_and_history_through_live_edits() {
+    use crate::{FrameInput, apps::calculator::CalculatorApp};
+    let mut app = CalculatorApp::default();
+    let mut ui = crate::ui::Ui::new();
+    let calc_frame = |app: &mut CalculatorApp, ui: &mut crate::ui::Ui, input: FrameInput| {
+        ui.begin(&FrameInput { width: 360, height: 374, scale: 1., ..input });
+        let area = ui.screen();
+        app.ui(&mut AppCx {
+            ui, sys: &mut crate::system::NullSystem, focused: true, wid: 42,
+            requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
+        }, area);
+        ui.end();
+    };
+    calc_frame(&mut app, &mut ui, FrameInput { text: "0.123456789012345678901234+1,2".into(),
+        keys: alloc::vec![down(Key::Enter)], ..Default::default() });
+    let (html, css) = app.panel.original_design();
+    let (html, css) = (String::from(html), alloc::format!("{css}\n#result {{ font-size: 33px; }}"));
+    assert!(app.panel.replace_design(&html, &css));
+    for key in [Key::Escape, Key::Up, Key::Char('c')] {
+        let mut k = down(key);
+        k.mods.ctrl = k.key == Key::Char('c');
+        calc_frame(&mut app, &mut ui, FrameInput { keys: alloc::vec![k], ..Default::default() });
+    }
+    assert_eq!(ui.clipboard.text(), "1.323456789012345678901234");
+    assert_eq!(app.panel.nodes.iter().find(|n| n.id == "result").unwrap().label, ui.clipboard.text());
 }
 
 fn down(key: Key) -> crate::KeyEvent {
