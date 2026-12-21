@@ -1,8 +1,15 @@
-//! Classic JavaScript for small documents. Every navigation gets an empty
-//! runtime. Only a UTF-8 serialization comes back to the normal HTML reader.
-use crate::{devtools::Network, net};
-use html5gum::{Span, Tokenizer, emitters::callback::{CallbackEmitter, CallbackEvent}};
-use std::{fmt::Write, time::Instant};
+//! Classic scripts and user interaction for one document. The interpreter
+//! returns serialized HTML, a navigation or a same-origin GET request.
+use crate::{
+    devtools::{Cache, Network},
+    engine::Realm,
+    net,
+};
+use html5gum::{
+    Span, Tokenizer,
+    emitters::callback::{CallbackEmitter, CallbackEvent},
+};
+use std::{fmt::Write, rc::Rc, time::Instant};
 use url::Url;
 
 const MAX_DOCUMENT: usize = 256 * 1024;
@@ -26,14 +33,23 @@ struct Tag {
 
 impl Tag {
     fn eligible(&self) -> bool {
-        !self.skip && matches!(self.kind.trim(), "" | "text/javascript" | "application/javascript")
+        !self.skip
+            && matches!(
+                self.kind.trim(),
+                "" | "text/javascript" | "application/javascript"
+            )
     }
 }
 
 // Parse using the same raw-text rules as the page. No downloads take place
 // until the entire document has been checked for a restrictive meta tag.
 fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
-    if input.len() > MAX_DOCUMENT || !input.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"<script")) {
+    if input.len() > MAX_DOCUMENT
+        || !input.as_bytes().windows(3).any(|w| {
+            w.eq_ignore_ascii_case(b"<sc")
+                || (w[0].is_ascii_whitespace() && w[1..].eq_ignore_ascii_case(b"on"))
+        })
+    {
         return None;
     }
     let mut scripts = Vec::new();
@@ -44,6 +60,7 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
     let mut tag = Tag::default();
     let mut inline = None;
     let mut inert = 0usize;
+    let mut handlers = false;
     let mut emitter = CallbackEmitter::new(|event: CallbackEvent<'_>, _: Span<()>| -> Option<()> {
         match event {
             CallbackEvent::OpenStartTag { name: raw } => {
@@ -53,6 +70,9 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
             CallbackEvent::AttributeName { name } => {
                 tag.attr = String::from_utf8_lossy(name).to_ascii_lowercase();
                 match tag.attr.as_str() {
+                    "onclick" | "onsubmit" | "oninput" | "onchange" | "onkeydown" if inert == 0 => {
+                        handlers = true
+                    }
                     "integrity" => tag.skip = true, // no unverified SRI resources
                     "defer" => tag.defer = true,
                     "src" => tag.source = Some(String::new()),
@@ -62,7 +82,12 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
             CallbackEvent::AttributeValue { value } => {
                 let value = String::from_utf8_lossy(value);
                 match tag.attr.as_str() {
-                    "http-equiv" if name == "meta" && value.trim().eq_ignore_ascii_case("content-security-policy") => canceled = true,
+                    "http-equiv"
+                        if name == "meta"
+                            && value.trim().eq_ignore_ascii_case("content-security-policy") =>
+                    {
+                        canceled = true
+                    }
                     "type" => tag.kind = value.to_ascii_lowercase(),
                     "src" => tag.source = Some(value.into_owned()),
                     _ => {}
@@ -72,10 +97,16 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
                 "template" | "noscript" | "svg" => inert += 1,
                 "script" if inert == 0 && tag.eligible() => {
                     if let Some(src) = &tag.source {
-                        if !src.is_empty() && let Some(url) = net::link(page, src)
-                            && url.origin() == page.origin() {
+                        if !src.is_empty()
+                            && let Some(url) = net::link(page, src)
+                            && url.origin() == page.origin()
+                        {
                             external += 1;
-                            let list = if tag.defer { &mut deferred } else { &mut scripts };
+                            let list = if tag.defer {
+                                &mut deferred
+                            } else {
+                                &mut scripts
+                            };
                             list.push(Source::Url(url));
                         }
                     } else {
@@ -85,13 +116,19 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
                 _ => {}
             },
             CallbackEvent::String { value } => {
-                if let Some(s) = &mut inline { s.push_str(&String::from_utf8_lossy(value)); }
+                if let Some(s) = &mut inline {
+                    s.push_str(&String::from_utf8_lossy(value));
+                }
             }
             CallbackEvent::EndTag { name } => match name {
                 b"template" | b"noscript" | b"svg" => inert = inert.saturating_sub(1),
-                b"script" => if let Some(s) = inline.take() && !s.trim().is_empty() {
-                    scripts.push(Source::Inline(s));
-                },
+                b"script" => {
+                    if let Some(s) = inline.take()
+                        && !s.trim().is_empty()
+                    {
+                        scripts.push(Source::Inline(s));
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -102,7 +139,7 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
     emitter.naively_switch_states(true);
     let _ = Tokenizer::new_with_emitter(input, emitter).next();
     scripts.extend(deferred);
-    (!canceled && !scripts.is_empty()).then_some(scripts)
+    (!canceled && (handlers || !scripts.is_empty())).then_some(scripts)
 }
 
 // Feed data as string literals, including any embedded JS line separators.
@@ -110,7 +147,10 @@ fn quoted(input: &str, output: &mut String) {
     output.push('"');
     for c in input.chars() {
         match c {
-            '"' | '\\' => { output.push('\\'); output.push(c); }
+            '"' | '\\' => {
+                output.push('\\');
+                output.push(c);
+            }
             '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
                 let _ = write!(output, "\\u{:04x}", c as u32);
             }
@@ -120,36 +160,123 @@ fn quoted(input: &str, output: &mut String) {
     output.push('"');
 }
 
-pub(crate) fn execute(page: &Url, html: &str, network: &mut Network) -> Option<String> {
-    let list = sources(page, html)?;
-    let mut bootstrap = String::from("globalThis.__url=");
-    quoted(page.as_str(), &mut bootstrap);
-    bootstrap.push_str(";globalThis.__html=");
-    quoted(html, &mut bootstrap);
-    bootstrap.push(';');
-    let mut remaining = MAX_SCRIPT;
-    let mut scripts = Vec::new();
-    for source in list {
-        let text = match source {
-            Source::Inline(s) => s,
-            Source::Url(src) => {
-                let start = Instant::now();
-                let response = net::resource(page, src.clone()).map_err(|e|
-                    network.failure(src.as_str(), start, &e)).ok()?;
-                network.response(&response, "script");
-                let mime = response.content_type.split(';').next()?.trim();
-                if response.status != 200 || !matches!(mime, "text/javascript" | "application/javascript")
-                    || response.body.len() > remaining { return None; }
-                String::from_utf8(response.body).ok()?
-            }
+pub(crate) struct Session {
+    realm: Realm,
+    page: Url,
+    remaining: usize,
+}
+
+pub(crate) enum Outcome {
+    Page(String),
+    Navigate(Url),
+}
+
+impl Session {
+    pub(crate) fn open(
+        page: &Url,
+        html: &str,
+        network: &mut Network,
+        cache: &mut Cache,
+    ) -> Option<(Self, String)> {
+        let list = sources(page, html)?;
+        let mut bootstrap = String::from("globalThis.__url=");
+        quoted(page.as_str(), &mut bootstrap);
+        bootstrap.push_str(";globalThis.__html=");
+        quoted(html, &mut bootstrap);
+        bootstrap.push(';');
+        let mut remaining = MAX_SCRIPT;
+        let mut scripts = Vec::new();
+        for source in list {
+            let text = match source {
+                Source::Inline(s) => Rc::<str>::from(s),
+                Source::Url(src) => cache.asset(page, src, "script", remaining, network)?,
+            };
+            remaining = remaining.checked_sub(text.len())?;
+            scripts.push(text);
+        }
+        let mut batch = vec![
+            bootstrap.as_str(),
+            include_str!("dom.js"),
+            include_str!("web.js"),
+        ];
+        batch.extend(scripts.iter().map(|s| s.as_ref()));
+        let mut session = Self {
+            realm: Realm::new()?,
+            page: page.clone(),
+            remaining: 16,
         };
-        remaining = remaining.checked_sub(text.len())?;
-        scripts.push(text);
+        let Outcome::Page(html) = session.turn(batch, network)? else {
+            return None;
+        };
+        Some((session, html))
     }
-    let mut batch = vec![bootstrap.as_str(), include_str!("dom.js")];
-    batch.extend(scripts.iter().map(String::as_str));
-    let html = crate::engine::execute(&batch, "globalThis.__render()")?;
-    (!html.is_empty() && html.len() <= MAX_DOCUMENT).then_some(html)
+
+    pub(crate) fn event(
+        &mut self,
+        id: u32,
+        fields: &[(u32, &str)],
+        network: &mut Network,
+    ) -> Option<Outcome> {
+        let mut code = format!("globalThis.__event({id},[");
+        for &(field, value) in fields {
+            let _ = write!(code, "[{field},");
+            quoted(value, &mut code);
+            code.push_str("],");
+        }
+        code.push_str("]);");
+        self.turn(vec![&code], network)
+    }
+
+    fn turn(&mut self, mut batch: Vec<&str>, network: &mut Network) -> Option<Outcome> {
+        batch.push("globalThis.__flush()");
+        let mut result = self.realm.evaluate(&batch, "globalThis.__tick()")?;
+        for request in 0..=4 {
+            let (kind, payload) = result.split_once('\n')?;
+            match kind {
+                "page" if !payload.is_empty() => return Some(Outcome::Page(payload.into())),
+                "go" => return Some(Outcome::Navigate(net::link(&self.page, payload)?)),
+                "fetch" if request < 4 => {
+                    let code = self
+                        .reply(payload, network)
+                        .unwrap_or_else(|| "globalThis.__reply(null,null)".into());
+                    result = self
+                        .realm
+                        .evaluate(&[&code, "globalThis.__flush()"], "globalThis.__tick()")?;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn reply(&mut self, payload: &str, network: &mut Network) -> Option<String> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        let url = net::link(&self.page, payload)?;
+        if url.origin() != self.page.origin() {
+            return None;
+        }
+        let start = Instant::now();
+        let response = net::resource(&self.page, url.clone())
+            .map_err(|e| network.failure(url.as_str(), start, &e))
+            .ok()?;
+        network.response(&response, "fetch");
+        if response.body.len() > 64 * 1024 {
+            return None;
+        }
+        let mut out = String::from("globalThis.__reply(");
+        quoted(std::str::from_utf8(&response.body).ok()?, &mut out);
+        let _ = write!(out, ",{{status:{},url:", response.status);
+        quoted(response.url.as_str(), &mut out);
+        out.push_str(",type:");
+        quoted(&response.content_type, &mut out);
+        out.push_str("});");
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+fn execute(page: &Url, html: &str, network: &mut Network) -> Option<String> {
+    Session::open(page, html, network, &mut Cache::default()).map(|(_, html)| html)
 }
 
 #[cfg(test)]
@@ -167,7 +294,11 @@ mod tests {
         ] {
             assert!(sources(&page, html).is_none(), "{html}");
         }
-        let src = sources(&page, "<script defer src='/b.js'></script><script>let x=2<3;</script>").unwrap();
+        let src = sources(
+            &page,
+            "<script defer src='/b.js'></script><script>let x=2<3;</script>",
+        )
+        .unwrap();
         assert!(matches!(&src[0],Source::Inline(s) if s == "let x=2<3;"));
         assert!(matches!(&src[1],Source::Url(u) if u.path() == "/b.js"));
     }
@@ -177,6 +308,13 @@ mod tests {
         let html = r#"<div id="root">Loading</div><script>document.getElementById('root').textContent = 'sum ' + (40 + 2)</script>"#;
         let out = execute(&page, html, &mut Network::default()).unwrap();
         assert!(out.contains(">sum 42<"), "{out}");
-        assert!(execute(&page,"<script>while(true){}</script>",&mut Network::default()).is_none());
+        assert!(
+            execute(
+                &page,
+                "<script>while(true){}</script>",
+                &mut Network::default()
+            )
+            .is_none()
+        );
     }
 }

@@ -10,6 +10,10 @@ extern crate alloc;
 /// Fixed-size serialization for a wallpaper preference.
 pub mod preference;
 
+/// Installation and migration of the example photograph.
+#[cfg(feature = "system")]
+pub mod sample;
+
 use alloc::{sync::Arc, vec::Vec};
 
 use crate::color::Color;
@@ -47,11 +51,17 @@ pub enum Wallpaper {
     CloudCastle,
     /// Абстрактная иллюстрация «Ледяной изгиб».
     GlacierArc,
+    /// Рассвет.
+    Dawn,
+    /// Кольца.
+    Orbit,
+    /// Лагуна.
+    Lagoon,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 13] = [
+    pub const ALL: [Wallpaper; 16] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -65,6 +75,9 @@ impl Wallpaper {
         Wallpaper::PixelCastle,
         Wallpaper::CloudCastle,
         Wallpaper::GlacierArc,
+        Wallpaper::Dawn,
+        Wallpaper::Orbit,
+        Wallpaper::Lagoon,
     ];
 
     /// Stable ASCII preset key, independent of its title and menu position.
@@ -86,6 +99,9 @@ impl Wallpaper {
             Self::PixelCastle => "pixel-castle",
             Self::CloudCastle => "cloud-castle",
             Self::GlacierArc => "glacier-arc",
+            Self::Dawn => "dawn",
+            Self::Orbit => "orbit",
+            Self::Lagoon => "lagoon",
         }
     }
 
@@ -116,6 +132,9 @@ impl Wallpaper {
             Wallpaper::PixelCastle => "Пиксельный замок · PNG",
             Wallpaper::CloudCastle => "Замок над облаками · PNG",
             Wallpaper::GlacierArc => "Ледяной изгиб · PNG",
+            Wallpaper::Dawn => "Рассвет · PNG",
+            Wallpaper::Orbit => "Кольца · PNG",
+            Wallpaper::Lagoon => "Лагуна · PNG",
         }
     }
 
@@ -145,6 +164,9 @@ impl Wallpaper {
             Self::PixelCastle => Some(CASTLE),
             Self::CloudCastle => Some(CLOUD),
             Self::GlacierArc => Some(GLACIER_ARC),
+            Self::Dawn => Some(include_bytes!("../../../../assets/wallpapers/dawn.png")),
+            Self::Orbit => Some(include_bytes!("../../../../assets/wallpapers/orbit.png")),
+            Self::Lagoon => Some(include_bytes!("../../../../assets/wallpapers/lagoon.png")),
             _ => None,
         }
     }
@@ -162,6 +184,9 @@ impl Wallpaper {
             Self::PixelCastle => include_bytes!("../../../../assets/wallpapers/previews/pixel-castle.png"),
             Self::CloudCastle => include_bytes!("../../../../assets/wallpapers/previews/cloud-castle.png"),
             Self::GlacierArc => include_bytes!("../../../../assets/wallpapers/previews/glacier-arc.png"),
+            Self::Dawn => include_bytes!("../../../../assets/wallpapers/previews/dawn.png"),
+            Self::Orbit => include_bytes!("../../../../assets/wallpapers/previews/orbit.png"),
+            Self::Lagoon => include_bytes!("../../../../assets/wallpapers/previews/lagoon.png"),
             _ => return None,
         };
         Some(bytes)
@@ -173,10 +198,26 @@ impl Wallpaper {
 /// separate from the selected full-screen bitmap and never reads its bytes.
 #[derive(Default)]
 pub struct PreviewCache {
-    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 6],
+    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 9],
+    procedural: [Option<Arc<BitmapWallpaper>>; 14],
 }
 
 impl PreviewCache {
+    /// Cached painter output for the seven theme-dependent choices. Avoid
+    /// recording the full desktop wave meshes under a thumbnail transform.
+    pub(crate) fn procedural(&mut self, wp: Wallpaper, theme: &Theme) -> Option<(usize, Arc<BitmapWallpaper>)> {
+        const SIZE: usize = 96 * 60 * 3;
+        const TILES: &[u8; SIZE * 14] = include_bytes!("../../../../assets/wallpapers/previews/procedural.rgb");
+        let index = wp.index();
+        if index >= 7 { return None; }
+        let i = index + 7 * usize::from(theme.mode == crate::tokens::ThemeMode::Light);
+        let tile = &mut self.procedural[i];
+        if tile.is_none() {
+            *tile = Some(Arc::new(BitmapWallpaper::from_rgb24(96, 60, &TILES[i * SIZE..][..SIZE])?));
+        }
+        Some((Wallpaper::ALL.len() + i, tile.as_ref()?.clone()))
+    }
+
     /// Return a shared cached thumbnail for `wallpaper`, or `None` for a
     /// procedural style or invalid preview. Failures are remembered for this
     /// cache lifetime; no image is retried on a subsequent frame.
@@ -195,6 +236,9 @@ impl PreviewCache {
             Wallpaper::PixelCastle => 3,
             Wallpaper::CloudCastle => 4,
             Wallpaper::GlacierArc => 5,
+            Wallpaper::Dawn => 6,
+            Wallpaper::Orbit => 7,
+            Wallpaper::Lagoon => 8,
             _ => return None,
         };
         self.thumbnails[slot].get_or_insert_with(|| {
@@ -208,11 +252,13 @@ impl PreviewCache {
     }
 }
 
-/// One committed background and the set of rejected immutable presets.
+/// One committed background, its most recent image and rejected immutable
+/// presets. A new decode evicts the spare before allocating another surface.
 pub(super) struct BitmapCache {
     active: Wallpaper,
     rejected: [bool; Wallpaper::ALL.len()],
     bitmap: Option<Arc<BitmapWallpaper>>,
+    spare: Option<(Wallpaper, Arc<BitmapWallpaper>)>,
 }
 
 impl Default for BitmapCache {
@@ -221,6 +267,7 @@ impl Default for BitmapCache {
             active: Wallpaper::WallA,
             rejected: [false; Wallpaper::ALL.len()],
             bitmap: None,
+            spare: None,
         }
     }
 }
@@ -242,24 +289,39 @@ impl BitmapCache {
         self.select_with(&mut requested, |_| bitmap);
     }
 
+    pub(super) fn release_spare(&mut self) {
+        self.spare = None;
+    }
+
+    fn commit(&mut self, preset: Wallpaper, next: Option<Arc<BitmapWallpaper>>) {
+        self.spare = self.bitmap.take().map(|old| (self.active, old));
+        self.active = preset;
+        self.bitmap = next;
+    }
+
+    /// Reuse a recently displayed image, or release it before a different
+    /// decode. Never allocate on this path.
+    pub(super) fn restore(&mut self, preset: Wallpaper) -> bool {
+        if self.active == preset { return true; }
+        if let Some((old, pixels)) = self.spare.take() && old == preset {
+            self.commit(preset, Some(pixels));
+            return true;
+        }
+        false
+    }
+
     fn select_with(
         &mut self,
         requested: &mut Wallpaper,
         decode: impl FnOnce(&[u8]) -> Option<BitmapWallpaper>,
     ) -> Option<Arc<BitmapWallpaper>> {
-        if *requested != self.active {
+        if !self.restore(*requested) {
             let index = requested.index();
             if !self.rejected[index] {
                 match requested.png() {
-                    None => {
-                        self.bitmap = None;
-                        self.active = *requested;
-                    }
+                    None => self.commit(*requested, None),
                     Some(bytes) => match decode(bytes) {
-                        Some(bitmap) => {
-                            self.bitmap = Some(Arc::new(bitmap));
-                            self.active = *requested;
-                        }
+                        Some(bitmap) => self.commit(*requested, Some(Arc::new(bitmap))),
                         None => self.rejected[index] = true,
                     },
                 }
@@ -352,7 +414,7 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc => {}
+        _ => {}
     }
     if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
@@ -453,7 +515,9 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat => mix_palette(None, &[t.surface_base]),
+        // Opaque image files contain the entire background in either theme.
+        _ => {}
     }
     k | 1
 }
@@ -517,6 +581,7 @@ mod tests {
         let expected = [
             "wall-a", "wall-b", "aurora", "mesh", "spot", "linear", "flat", "alpine",
             "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc",
+            "dawn", "orbit", "lagoon",
         ];
         assert_eq!(Wallpaper::ALL.len(), expected.len());
         for (index, (preset, key)) in Wallpaper::ALL.into_iter().zip(expected).enumerate() {
@@ -567,7 +632,7 @@ mod tests {
                 _ => panic!("bitmap without its own preview"),
             }
         }
-        assert_eq!(seen.len(), 6);
+        assert_eq!(seen.len(), 9);
     }
 
     #[test]
@@ -576,7 +641,9 @@ mod tests {
         let mut background = BitmapCache::default();
         let mut selected = Wallpaper::Alpine;
         let full_before = background.select(&mut selected).unwrap();
-        let bitmap_choices = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces, Wallpaper::PixelCastle, Wallpaper::CloudCastle, Wallpaper::GlacierArc];
+        let bitmap_choices = [Wallpaper::Alpine, Wallpaper::Rainforest, Wallpaper::RiceTerraces,
+            Wallpaper::PixelCastle, Wallpaper::CloudCastle, Wallpaper::GlacierArc,
+            Wallpaper::Dawn, Wallpaper::Orbit, Wallpaper::Lagoon];
         let objects = bitmap_choices.map(|kind| previews.get(kind).unwrap().clone());
         for (kind, expected) in bitmap_choices.into_iter().zip(objects.iter()) {
             assert!(Arc::ptr_eq(previews.get(kind).unwrap(), expected));
@@ -585,6 +652,42 @@ mod tests {
         }
         assert!(previews.get(Wallpaper::WallA).is_none());
         assert!(Arc::ptr_eq(&background.select(&mut selected).unwrap(), &full_before));
+    }
+
+    #[test]
+    fn both_procedural_palettes_reuse_independent_preview_cards() {
+        let mut cache = PreviewCache::default();
+        for wp in Wallpaper::ALL {
+            if wp.png().is_some() {
+                assert!(cache.procedural(wp, &crate::tokens::DARK).is_none());
+                continue;
+            }
+            let (dark, a) = cache.procedural(wp, &crate::tokens::DARK).unwrap();
+            let (light, b) = cache.procedural(wp, &crate::tokens::LIGHT).unwrap();
+            assert_ne!(dark, light);
+            assert_eq!(a.dimensions(), (96, 60));
+            assert!(!Arc::ptr_eq(&a, &b));
+            assert!(Arc::ptr_eq(&a, &cache.procedural(wp, &crate::tokens::DARK).unwrap().1));
+        }
+    }
+
+    #[test]
+    fn revisiting_a_bitmap_skips_decode_and_responds_to_memory_pressure() {
+        let mut cache = BitmapCache::default();
+        let mut current = Wallpaper::Alpine;
+        let a = cache.select(&mut current).unwrap();
+        current = Wallpaper::Dawn;
+        let b = cache.select(&mut current).unwrap();
+        for (mut choice, reference) in [(Wallpaper::Alpine, &a), (Wallpaper::Dawn, &b)] {
+            let restored = cache.select_with(&mut choice, |_| panic!("unnecessary decode")).unwrap();
+            assert!(Arc::ptr_eq(&restored, reference));
+        }
+        cache.release_spare();
+        assert!(!cache.restore(Wallpaper::Alpine));
+        assert_eq!(cache.committed(), Wallpaper::Dawn);
+        current = Wallpaper::Flat;
+        assert!(cache.select(&mut current).is_none());
+        assert!(cache.restore(Wallpaper::Dawn));
     }
 
     #[test]
@@ -629,6 +732,9 @@ mod tests {
             (10, Wallpaper::PixelCastle, (960, 540)),
             (11, Wallpaper::CloudCastle, (1152, 648)),
             (12, Wallpaper::GlacierArc, (960, 540)),
+            (13, Wallpaper::Dawn, (1920, 1080)),
+            (14, Wallpaper::Orbit, (1920, 1080)),
+            (15, Wallpaper::Lagoon, (1920, 1080)),
         ] {
             assert_eq!(Wallpaper::from_index(index), variant);
             assert_eq!(variant.index(), index);
@@ -655,6 +761,16 @@ mod tests {
             };
             software.render(&static_only, atlas, &mut on_screen, 320);
             assert_eq!(bg_bgra, on_screen, "both renderers receive the same static image");
+            let key = static_only.batches[0].cache_key;
+            assert_eq!(cache_key(&crate::tokens::LIGHT, variant, 320, 180, false), key);
+            let mut prepared = SoftRenderer::prepare_image(320, 180, key, frame.bitmap_background.as_ref().unwrap()).unwrap();
+            let mut next = static_only;
+            for clear in [[0., 0., 0., 1.], [1., 1., 1., 1.]] {
+                next.clear = clear;
+                on_screen.fill(0);
+                prepared.render_with_cache_observer(&next, atlas, &mut on_screen, 320, |_| panic!("unexpected rebuild"));
+                assert_eq!(bg_bgra, on_screen);
+            }
             assert!(rendered.iter().all(|previous| previous != &bg_bgra));
             rendered.push(bg_bgra);
             let photo = frame.bitmap_background.as_ref().unwrap().clone();

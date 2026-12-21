@@ -100,9 +100,11 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
     let new_pd = memory.alloc_frame()?;
 
     // Copy entry by entry: the kernel syscall stack is only 16 KiB, so whole
-    // 4 KiB tables must never be held in locals.
+    // 4 KiB tables must never be held in locals. The caller owns any
+    // private arena. A fresh root must never alias that subtree, even
+    // temporarily while a fork or launch is being assembled.
     for index in 0..ENTRIES {
-        let value = memory.frame(source_pml4)?[index];
+        let value = if index == arena::SLOT { 0 } else { memory.frame(source_pml4)?[index] };
         memory.frame_mut(new_pml4)?[index] = value;
     }
     memory.frame_mut(new_pml4)?[0] = new_pdpt | PRESENT | WRITABLE | USER;
@@ -121,6 +123,8 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
 
 /// Copy-on-write mappings for the low application region.
 pub mod cow;
+/// A growable, per-process arena in a separate user PML4 slot.
+pub mod arena;
 
 /// Builds a fresh PML4 that clones the kernel's low-half chain and maps the
 /// app region with private 4 KiB frames copied from `source`.
@@ -418,6 +422,29 @@ mod tests {
             mapper.map_page(&mut mem, Virt(va), Phys(va), WRITABLE | USER | NO_EXEC).unwrap();
         }
         (mem, cow::CowRegion::new(layout).unwrap(), root)
+    }
+
+    #[test]
+    fn fresh_roots_exclude_the_private_arena_for_launch_and_fork() {
+        let (mut mem, mut cow, source) = cow_fixture(24);
+        let frames: Vec<_> = (0..arena::footprint(1).unwrap())
+            .map(|_| mem.alloc_frame().unwrap()).collect();
+        arena::publish(&mut mem, source, 0, 1, &frames).unwrap();
+        let layout = UserSpaceLayout { base: 0x1000_0000, size: PAGE_SIZE_2M };
+        let launched = map_private_user_space(&mut mem, source, layout,
+            |_, addr| Some(addr + 0x200_0000)).unwrap();
+        let forked = cow.fork(&mut mem, source).unwrap();
+        for child in [launched, forked] {
+            assert_eq!(mem.frame(child).unwrap()[arena::SLOT], 0);
+            assert!(!arena::contains(&mem, child, arena::BASE, 1));
+        }
+        let own: Vec<_> = (0..arena::footprint(1).unwrap())
+            .map(|_| mem.alloc_frame().unwrap()).collect();
+        arena::publish(&mut mem, forked, 0, 1, &own).unwrap();
+        assert!(arena::contains(&mem, source, arena::BASE, 1));
+        let page = |root| PageTableMapper::new(root).translate(&mem, Virt(arena::BASE)).unwrap().0;
+        assert_ne!(page(source), page(forked));
+        assert!(!arena::contains(&mem, launched, arena::BASE, 1));
     }
 
     #[test]

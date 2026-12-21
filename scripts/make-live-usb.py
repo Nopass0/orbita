@@ -20,12 +20,13 @@ CLUSTERS = ESP_SECTORS - DATA
 EOC = 0x0FFFFFFF
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 LIVE_MARKER = b"Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)"
+MAX_LOADER = 56 * 1024 * 1024
 README = b"Orbita OS Live\r\nx86-64 UEFI only. No installer. This session uses RAM only.\r\n"
 
 
 def verify_loader(data):
     """Reject ordinary kernels and malformed/non-x64/non-application EFI files."""
-    if not 256 <= len(data) <= 16 * 1024 * 1024 or data[:2] != b"MZ" or LIVE_MARKER not in data:
+    if not 256 <= len(data) <= MAX_LOADER or data[:2] != b"MZ" or LIVE_MARKER not in data:
         raise ValueError("expected the disk-isolated live-usb EFI, not the standard kernel")
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if pe + 94 > len(data) or data[pe:pe + 4] != b"PE\0\0":
@@ -137,8 +138,8 @@ def main():
     args = parser.parse_args()
     if args.output.suffix != ".img":
         parser.error("output must be a new .img file")
-    if not args.efi.is_file() or args.efi.stat().st_size > 16 * 1024 * 1024:
-        parser.error("EFI must be a regular file no larger than 16 MiB")
+    if not args.efi.is_file() or args.efi.stat().st_size > MAX_LOADER:
+        parser.error("EFI must be a regular file no larger than 56 MiB")
     loader = args.efi.read_bytes()
     verify_loader(loader)
     with args.output.open("xb") as stream:

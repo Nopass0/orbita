@@ -1,5 +1,5 @@
-// Orbita reader's document realm. The only input is the current document.
-// __render returns a snapshot; there is no native I/O or desktop API.
+// Orbita's document realm. Only bounded serialized data crosses the interpreter
+// boundary. Scripts receive no native objects or desktop API.
 (() => {
   "use strict";
   const win = globalThis;
@@ -52,7 +52,7 @@
   }
   function invoke(fn, owner, args) {
     try {
-      if (typeof fn === "function") fn.apply(owner, args);
+      if (typeof fn === "function") return fn.apply(owner, args);
       else if (fn && typeof fn.handleEvent === "function") fn.handleEvent(args[0]);
     } catch (e) {
       // One failed listener must not prevent the remaining load events.
@@ -63,28 +63,47 @@
     addEventListener(type, listener, options) {
       if (!listener || subscriptions >= 2048) return;
       const handlers = (this._events ||= new Map());
-      if (!handlers.has(type)) handlers.set(type, new Map());
-      if (!handlers.get(type).has(listener)) subscriptions++;
-      handlers.get(type).set(listener, !!options?.once);
+      const key = (options===true || options?.capture ? "+" : "-")+type;
+      if (!handlers.has(key)) handlers.set(key,new Map());
+      if (handlers.get(key).has(listener)) return;
+      subscriptions++;
+      handlers.get(key).set(listener, !!options?.once);
     }
-    removeEventListener(type, listener) {
-      if (this._events?.get(type)?.delete(listener)) subscriptions--;
+    removeEventListener(type, listener, options) {
+      const key = (options===true || options?.capture ? "+" : "-")+type;
+      if (this._events?.get(key)?.delete(listener)) subscriptions--;
     }
     dispatchEvent(e) {
       e.target = this;
-      let target = this;
-      for (let i = 0; target && i < 84; i++) {
+      const path=[];
+      for(let n=this;n && path.length<84;n=n===doc?win:n.parentNode) path.push(n);
+      e.composedPath=()=>path.slice();
+      const dispatch=(target,capture)=>{
         e.currentTarget = target;
-        const handlers = target._events?.get(e.type);
+        e.eventPhase = target===this ? 2 : capture ? 1 : 3;
+        const handlers = target._events?.get((capture ? "+" : "-")+e.type);
         if (handlers) for (const [fn, once] of Array.from(handlers)) {
-          if (once) target.removeEventListener(e.type, fn);
+          if (!handlers.has(fn)) continue;
+          if (once) target.removeEventListener(e.type, fn, capture);
           invoke(fn, target, [e]);
           if (e._stop) break;
         }
-        if (!e._stop) invoke(target["on" + e.type], target, [e]);
-        if (!e.bubbles || e.cancelBubble) break;
-        target = target === doc ? win : target.parentNode;
+        if (!capture && !e._stop) {
+          let fn = target["on"+e.type];
+          const inline=target.getAttribute?.("on"+e.type);
+          if (!fn && inline && win.__interactive) {
+            try { fn=Function("event", inline); } catch (_) { return; }
+          }
+          if (invoke(fn,target,[e])===false) e.preventDefault();
+        }
+      };
+      for(let i=path.length-1;i>0 && !e.cancelBubble;i--) dispatch(path[i],true);
+      if(!e.cancelBubble) {
+        dispatch(this,true);
+        if(!e._stop) dispatch(this,false);
       }
+      for(let i=1;e.bubbles && !e.cancelBubble && i<path.length;i++) dispatch(path[i],false);
+      e.eventPhase=0;
       e.currentTarget = null;
       return !e.defaultPrevented;
     }
@@ -455,8 +474,12 @@
         // The reader resolves inline and embedded CSS together, after mutations.
         if (snapshot && (name==="script" || name==="noscript" || n.hidden)) return;
         add("<"+name);
+        if (snapshot && win.__mark) {
+          const id = win.__mark(n);
+          if (id) add(' data-oid="'+id+'"');
+        }
         for (const key of n.getAttributeNames()) {
-          if (snapshot && key.startsWith("on")) continue;
+          if (snapshot && (key.startsWith("on") || key==="data-oid")) continue;
           add(" "+key+'="'+escape(n.getAttribute(key)).replace(/"/g,"&quot;")+'"');
         }
         add(">");
@@ -489,7 +512,7 @@
   dirty=false;
 
   // Virtual time advances only while rendering. No real waits and no native
-  // timer handles. Budgets apply across repeated __render calls in this realm.
+  // timer handles. Each UI interaction starts a bounded virtual time slice.
   let now=0, id=0, remaining=96, loaded=false;
   const timers=new Map(), micro=[];
   function timer(fn,delay,args,repeat) {
@@ -527,7 +550,17 @@
     getComputedStyle:node=>node.style,
   });
   if (!win.console) win.console={log(){},warn(){},error(){},info(){},debug(){}};
-  win.__render=()=>{
+  // A script can run without changing the DOM. Keep the original tokenizer
+  // output when there are no event handlers that need a retained document.
+  win.__listeners=()=>{
+    const active=n=>["click","input","change","submit","keydown"].some(name=>
+      n._events?.get("+"+name)?.size || n._events?.get("-"+name)?.size ||
+      typeof n["on"+name]==="function" || n.hasAttribute?.("on"+name));
+    return active(win) || active(doc) || !!visit(doc,n=>n.nodeType===1 && active(n));
+  };
+  let until=1000;
+  win.__advance=()=>{remaining=96;until=now+1000;};
+  win.__flush=()=>{
     flush();
     if (!loaded) {
       loaded=true;
@@ -544,7 +577,7 @@
     while (remaining>0 && timers.size) {
       let selected=null, key;
       for (const [k,t] of timers) if (!selected || t.at<selected.at) {key=k;selected=t;}
-      if (selected.at>1000) break;
+      if (selected.at>until) break;
       remaining--;
       now=selected.at;
       if (selected.repeat && ++selected.ticks<4) selected.at+=selected.repeat;
@@ -552,7 +585,10 @@
       invoke(selected.fn,win,selected.args);
       flush();
     }
-    if (!dirty) return "";
+  };
+  win.__render=(force=false, flushed=false)=>{
+    if (!flushed) win.__flush();
+    if (!dirty && !force) return "";
     const result=serialize(doc,false,true);
     dirty=false;
     return result;

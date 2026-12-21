@@ -401,8 +401,8 @@ def main():
                 serial, args.timeout,
                 lambda text: ("Orbita OS: native images smoke" in text and
                               "desktop: native window opened images pid=" in text and
-                              "desktop: media image 640x400" in text),
-                "native images window with the seeded Alpine.png preview",
+                              "desktop: media image 1280x720" in text),
+                "native images window with the original Alpine.png",
             )
             time.sleep(1.0)
             capture("images-before")

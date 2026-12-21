@@ -911,7 +911,10 @@ impl SoftRenderer {
         for b in &frame.batches {
             if b.cache_key != 0 {
                 cached_batch = Some((b.start as usize, b.end as usize));
-                if clear_changed || b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
+                // An opaque image covers the clear colour. Its cache and
+                // frosted-glass blur remain valid across theme changes.
+                if (clear_changed && frame.bitmap_background.is_none())
+                    || b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
                     self.build_cache(frame, atlas, b.start as usize, b.end as usize);
                     self.cache_key = b.cache_key;
                     self.force_full = true;
@@ -1141,10 +1144,10 @@ impl SoftRenderer {
         let (w, h) = (self.width, self.height);
         let clear = pack(Px::premul(frame.clear));
         let len = (w * h) as usize;
-        if self.cache.len() == len {
-            self.cache.fill(clear);
-        } else {
+        if self.cache.len() != len {
             self.cache = vec![clear; len];
+        } else if frame.bitmap_background.is_none() {
+            self.cache.fill(clear);
         }
         if let Some(image) = &frame.bitmap_background {
             image.fill_cover(&mut self.cache, w as usize, h as usize);
@@ -1211,6 +1214,21 @@ impl SoftRenderer {
         self.force_full = true;
         other.force_full = true;
         true
+    }
+
+    /// Build an opaque image and its blur off the presentation path. No
+    /// display list or private copy of the font atlas is needed.
+    pub fn prepare_image(width: u32, height: u32, key: u32, image: &super::bitmap::BitmapWallpaper) -> Option<Self> {
+        if key == 0 || width == 0 || height == 0 { return None; }
+        let size = width.checked_mul(height)? as usize;
+        let mut next = Self::new(width, height);
+        next.cache.try_reserve_exact(size).ok()?;
+        next.cache.resize(size, 0);
+        image.fill_cover(&mut next.cache, width as usize, height as usize);
+        next.build_blur();
+        next.cache_key = key;
+        next.force_full = true;
+        Some(next)
     }
 
     /// Prepare a new compositor off the presentation path. No dynamic work or

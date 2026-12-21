@@ -84,6 +84,7 @@ linter:
   duplicates: true
 
 aliases:
+  live: 'python scripts\build-live.py'
   vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
   run: 'set "ORBITA_SKIP_BUILD=0" && scripts\qemu-run.cmd'
   os: "dm start --only=qemu"

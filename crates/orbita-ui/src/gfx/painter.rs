@@ -877,14 +877,32 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
     {
         return false;
     }
-    let side_corner = card.x < clip.x + radius || card.right() > clip.right() - radius;
-    let end_corner = card.y < clip.y + radius || card.bottom() > clip.bottom() - radius;
-    !(side_corner && end_corner)
+    // The corner square includes perfectly visible pixels. Test the most
+    // exposed point against the arc, otherwise four outer gallery tiles
+    // disappear even though their entire bounds fit the rounded viewport.
+    let inset_x = (card.x - clip.x).min(clip.right() - card.right());
+    let inset_y = (card.y - clip.y).min(clip.bottom() - card.bottom());
+    let dx = (radius - inset_x).max(0.);
+    let dy = (radius - inset_y).max(0.);
+    dx * dx + dy * dy <= radius * radius
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_corners_inside_clip_arc_keep_their_bitmaps() {
+        let area = Rect::new(702., 306., 607., 378.);
+        for x in [712., 1167.] {
+            for y in [312., 595.5] {
+                let tile = Rect::new(x, y, 132., 82.5);
+                assert!(card_inside_rounded_clip(tile, area, 24.));
+            }
+        }
+        assert!(!card_inside_rounded_clip(Rect::new(704., 308., 132., 82.), area, 24.));
+        assert!(!card_inside_rounded_clip(Rect::new(701., 440., 132., 82.), area, 24.));
+    }
 
     #[test]
     fn glass_requests_capture() {

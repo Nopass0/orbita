@@ -288,13 +288,15 @@ impl ExplorerApp {
                 cx.ui.p.rect(r, radius::XS, Paint::Solid(t.accent_soft.fade(h)));
                 let c = if parts.peek().is_none() { t.ink } else { t.ink_muted };
                 cx.ui.p.text_in(r, &style, label, c, 0.5);
-                if resp.clicked {
-                    target = Some(self.path.split('/').filter(|s| !s.is_empty()).take(i + 1)
+                if resp.clicked || cx.ui.drag_hover(r) {
+                    let path = self.path.split('/').filter(|s| !s.is_empty()).take(i + 1)
                         .fold(String::new(), |mut path, name| {
                             path.push('/');
                             path.push_str(name);
                             path
-                        }));
+                        });
+                    if resp.clicked { target = Some(path); }
+                    else { cx.ui.drop_folder(r, &path, Some(cx.wid)); }
                 }
                 cxp += w;
                 if parts.peek().is_some() {
@@ -322,6 +324,10 @@ impl ExplorerApp {
         let language = cx.settings.language;
         self.sync_controls(language);
         let workspace = self.panel.draw_panel(cx, body);
+        if let Some((index, rect)) = workspace.sidebar_hover
+            && let Some(panel::Tool::Place(path)) = self.panel.parts().1.get(index) {
+            cx.ui.drop_folder(rect, path, Some(cx.wid));
+        }
         self.take_controls(cx);
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none()
             && self.location.is_none() && cx.ui.input.ctrl('i') {
@@ -425,11 +431,15 @@ impl ExplorerApp {
         let mut ctx_for: Option<Option<usize>> = None;
         let mut over_entry = false;
         let mut pick = None;
+        if self.error.is_none() {
+            cx.ui.drop_folder(main_area, &self.path, Some(cx.wid));
+        }
         match self.view {
             View::Grid => {
                 let rows = self.entries.len().div_ceil(cols);
                 let content_h = rows as f32 * pitch;
                 let sid = cx.id("grid-scroll");
+                cx.ui.drag_scroll(inner, content_h, &mut self.scroll);
                 let off = cx.ui.scroll(sid, inner, content_h, &mut self.scroll).min((content_h - height).max(0.));
                 cx.ui.push_clip(inner.inset(-4.0), 0.0);
                 let start = (off / pitch) as usize * cols;
@@ -442,6 +452,7 @@ impl ExplorerApp {
                         continue;
                     }
                     let id = id2(cx.id("tile"), i as u64);
+                    cx.ui.drop_entry(r.intersect(&inner), &self.path, e, cx.wid);
                     over_entry |= cx.ui.hovering(r);
                     let resp = cx.ui.interact(id, r);
                     let h = cx.ui.hover_t(id, resp.hovered);
@@ -485,6 +496,7 @@ impl ExplorerApp {
                 let list = Rect::new(inner.x, inner.y + 32.0, inner.w, height);
                 let content_h = self.entries.len() as f32 * pitch;
                 let sid = cx.id("list-scroll");
+                cx.ui.drag_scroll(list, content_h, &mut self.scroll);
                 let off = cx.ui.scroll(sid, list, content_h, &mut self.scroll).min((content_h - height).max(0.));
                 cx.ui.push_clip(list, 0.0);
                 let start = (off / pitch) as usize;
@@ -494,6 +506,7 @@ impl ExplorerApp {
                         continue;
                     }
                     let id = id2(cx.id("row"), i as u64);
+                    cx.ui.drop_entry(r.intersect(&list), &self.path, e, cx.wid);
                     over_entry |= cx.ui.hovering(r);
                     let resp = cx.ui.interact(id, r);
                     let h = cx.ui.hover_t(id, resp.hovered);
@@ -524,7 +537,17 @@ impl ExplorerApp {
                 cx.ui.pop_clip();
             }
         }
-        if let Some((i, ctrl, shift)) = pick { self.pick(i, ctrl, shift); }
+        if let Some((i, ctrl, shift)) = pick {
+            let start = ctx_for.is_none() && open_idx.is_none();
+            if !start || ctrl || shift || !self.picked.contains(&i) {
+                self.pick(i, ctrl, shift);
+            }
+            if start && self.picked.contains(&i) {
+                let names = self.picked.iter().filter_map(|&j| self.entries.get(j))
+                    .map(|e| e.name.clone()).collect();
+                cx.ui.files.arm(cx.ui.mouse, Some(cx.wid), &self.path, names);
+            }
+        }
         // Клик/правый клик по пустому месту.
         let bg_id = cx.id("bg");
         if !over_entry {
@@ -714,8 +737,16 @@ fn launch_video(path: String, requests: &mut Vec<Request>) {
 
 pub(crate) fn thumbnail(sys: &mut dyn SystemPort, path: &str) -> Option<Thumb> {
     let bytes = sys.read_file(path).ok()?;
-    let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(&bytes)?;
-    Some((crate::gfx::bitmap::crc32(&bytes) as usize, alloc::sync::Arc::new(image)))
+    // The desktop may request the stock photo before the first frame. Reuse
+    // its thumbnail only for the exact bundled file, never by filename alone.
+    let alpine = crate::shell::Wallpaper::Alpine;
+    let source = if Some(bytes.as_slice()) == alpine.png() {
+        alpine.preview_png()?
+    } else {
+        &bytes
+    };
+    let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(source)?;
+    Some((crate::gfx::bitmap::crc32(source) as usize, alloc::sync::Arc::new(image)))
 }
 
 fn draw_file(ui: &mut crate::ui::Ui, e: &DirEntry, r: Rect, ink: crate::Color, thumb: Option<&Thumb>) {

@@ -1,10 +1,13 @@
 //! Back/forward moves parsed documents into and out of this window's cache.
 //! Only decoded, ready-to-display picture messages are cloned on a cache hit.
-use crate::html::Document;
+use super::Network;
+use crate::{html::Document, net};
 use std::{
     collections::VecDeque,
+    rc::Rc,
     time::{Duration, Instant},
 };
+use url::Url;
 
 fn key(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
@@ -69,6 +72,7 @@ impl<T, const ITEMS: usize, const BYTES: usize> Pool<T, ITEMS, BYTES> {
 pub(crate) struct Cache {
     pages: Pool<Document, 6, { 1024 * 1024 }>,
     images: Pool<String, 12, { 640 * 1024 }>,
+    assets: Pool<Rc<str>, 8, { 384 * 1024 }>,
 }
 
 impl Cache {
@@ -98,6 +102,56 @@ impl Cache {
 
     pub(crate) fn refresh_images(&mut self) {
         self.images.items.clear();
+        self.assets.items.clear();
+    }
+
+    /// Cache only verified script and stylesheet responses. Check the origin
+    /// on hits too, including the port. Redirect hops are checked in net.
+    pub(crate) fn asset(
+        &mut self,
+        page: &Url,
+        url: Url,
+        kind: &str,
+        max: usize,
+        network: &mut Network,
+    ) -> Option<Rc<str>> {
+        if !net::valid(&url) || page.origin() != url.origin() {
+            return None;
+        }
+        let key = format!("{kind}:{url}");
+        if let Some(entry) = self.assets.take(&key) {
+            network.hit(kind, url.as_str());
+            let copy = entry.data.clone();
+            self.assets.items.push_back(entry);
+            return (copy.len() <= max).then_some(copy);
+        }
+        let start = Instant::now();
+        let response = net::resource(page, url.clone())
+            .map_err(|err| network.failure(url.as_str(), start, &err))
+            .ok()?;
+        network.response(&response, kind);
+        let mime = response.content_type.split(';').next()?.trim();
+        if response.status != 200
+            || response.body.len() > max
+            || !matches!(
+                (kind, mime),
+                ("style", "text/css") | ("script", "text/javascript" | "application/javascript")
+            )
+        {
+            return None;
+        }
+        let text = Rc::<str>::from(
+            std::str::from_utf8(&response.body)
+                .ok()?
+                .trim_start_matches('\u{feff}'),
+        );
+        self.assets.put(
+            &key,
+            Self::expiry(200, response.meta.cache_seconds),
+            text.len(),
+            text.clone(),
+        );
+        Some(text)
     }
 
     pub(crate) fn preview(&mut self, url: &str) -> Option<String> {

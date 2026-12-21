@@ -2,6 +2,14 @@ use super::*;
 use alloc::{format, vec};
 
 #[test]
+fn fixed_size_survives_typed_bindings() {
+    let win = Window::new("Example", "", "");
+    assert!(!win.fixed_size);
+    let bound = win.fixed_size().bindings(&[("accept", 1u32)]);
+    assert!(bound.fixed_size);
+}
+
+#[test]
 fn progress_is_attached_only_to_the_current_action() {
     let mut input = [
         orbita_abi::view_action::progress(2, 0).unwrap(),

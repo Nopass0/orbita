@@ -361,7 +361,6 @@ impl State {
             return;
         }
         let theme = cx.ui.theme;
-        let screen = cx.ui.screen();
         for (i, wp) in Wallpaper::ALL.into_iter().enumerate() {
             let cell = Rect::new(
                 area.x + (i % columns) as f32 * cell_w,
@@ -375,15 +374,8 @@ impl State {
                 cx.ui
                     .p
                     .wallpaper_preview(r, radius::MD, theme.accent, wp, &mut self.gallery);
-            } else if screen.w > 0. {
-                cx.ui.push_clip(r, radius::MD);
-                cx.ui
-                    .p
-                    .push_transform(Vec2::ZERO, w / screen.w, Vec2::new(r.x, r.y));
-                let full = Rect::new(0., 0., screen.w, screen.w / 1.6);
-                wallpaper::draw(&mut cx.ui.p, &theme, wp, full, false);
-                cx.ui.p.pop_transform();
-                cx.ui.pop_clip();
+            } else {
+                cx.ui.p.bitmap_card(r, radius::MD, theme.accent, || self.gallery.procedural(wp, &theme));
             }
             if cx.settings.wallpaper == wp {
                 cx.ui

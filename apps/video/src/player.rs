@@ -89,6 +89,15 @@ impl Clock {
     pub fn stamp(&self) -> u64 { self.stamp }
     pub fn rebase(&mut self, now: u64) { self.stamp = now; }
 
+    // AAC is queued roughly 100 ms ahead. Reserve 30 ms for jitter while
+    // allowing one wakeup per frame at 15 fps or higher.
+    pub fn delay(&self, deadline: u64, audio: bool, now: u64) -> u32 {
+        if !self.playing { return 0; }
+        let due=deadline.saturating_sub(self.position);
+        let interval=if audio { due.min(70) } else { due };
+        interval.saturating_sub(now.wrapping_sub(self.stamp())).clamp(1,60_000) as u32
+    }
+
     pub fn start(duration: u64, repeat: bool, now: u64) -> Self {
         Self { position: 0, duration, playing: duration != 0, repeat, stamp: now }
     }
@@ -141,6 +150,17 @@ pub fn timestamp(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_timer_accounts_for_work_and_reserves_time_for_audio() {
+        let mut clock=Clock::start(8000,true,100);
+        assert_eq!(clock.delay(67,true,110),57);
+        assert_eq!(clock.delay(67,true,172),1);
+        assert_eq!(clock.delay(500,true,100),70);
+        assert_eq!(clock.delay(500,false,100),500);
+        clock.control(Action::Toggle);
+        assert_eq!(clock.delay(67,true,100),0);
+    }
 
     #[test]
     fn playlist_filters_folders_preserves_explicit_paths_and_wraps() {

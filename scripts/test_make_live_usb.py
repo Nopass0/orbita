@@ -1,6 +1,10 @@
 import importlib.util
 import io
 import struct
+import hashlib
+import runpy
+import tempfile
+import zipfile
 import unittest
 import zlib
 from pathlib import Path
@@ -24,6 +28,32 @@ def sample_efi():
 
 
 class LiveImageTests(unittest.TestCase):
+    def test_archive_contains_only_current_live_files(self):
+        build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
+        with tempfile.TemporaryDirectory(dir=build["ROOT"]) as work:
+            folder = Path(work) / "Live"
+            folder.mkdir()
+            (folder / "unrelated").write_bytes(b"user")
+            source = Path(work) / "sample.efi"
+            source.write_bytes(sample_efi())
+            build["publish"](source, folder)
+            with zipfile.ZipFile(Path(work) / "Orbita-Live-USB.zip") as bundle:
+                self.assertEqual(set(bundle.namelist()), {"BOOTX64.EFI", "BOOTX64.sha256",
+                    "Orbita-USB.ps1", "live-usb.md", "SHA256SUMS", "Orbita-Live-x86_64.img"})
+                self.assertEqual(bundle.read("BOOTX64.EFI"), source.read_bytes())
+                self.assertEqual(bundle.read("BOOTX64.sha256").decode(), hashlib.sha256(sample_efi()).hexdigest())
+                with bundle.open("Orbita-Live-x86_64.img") as image:
+                    self.assertEqual(hashlib.file_digest(image, "sha256").hexdigest(),
+                                     bundle.read("SHA256SUMS").decode().split()[0])
+            self.assertEqual((folder / "unrelated").read_bytes(), b"user")
+
+    def test_large_embedded_packages_still_fit_the_esp(self):
+        source = sample_efi() + bytes(17 * 1024 * 1024)
+        live.verify_loader(source)
+        self.assertLess(live.MAX_LOADER + 4 * live.S, live.CLUSTERS * live.S)
+        with self.assertRaises(ValueError):
+            live.verify_loader(source + bytes(live.MAX_LOADER - len(source) + 1))
+
     def test_standard_kernel_is_rejected(self):
         d = sample_efi()
         d[300] = 0

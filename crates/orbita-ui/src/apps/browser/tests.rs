@@ -359,6 +359,73 @@ fn form_fields_are_independent_and_enter_submits_once() {
 }
 
 #[test]
+fn wide_articles_center_lines_and_measure_independent_buttons() {
+    let (mut app, mut ui) = with_page(alloc::vec![
+        Run {
+            role: Role::Heading,
+            text: "Heading".into(),
+            target: String::new()
+        },
+        Run {
+            role: Role::Submit,
+            text: "Send".into(),
+            target: "dom:1".into()
+        }
+    ]);
+    let styles = Styles::new(&app.panel, &ui, 100);
+    app.flow.measure(&app.page, &styles, &mut ui, 1740.);
+    let x = app.flow.pieces[0].rect.x;
+    let button = app.flow.pieces[1].rect;
+    assert!(x > 300. && button.x == x && button.w < 200.);
+    app.flow.measure(&app.page, &styles, &mut ui, 246.);
+    assert!(app.flow.pieces.iter().all(|p| p.rect.right() <= 246.));
+}
+
+#[test]
+fn live_field_roundtrip_updates_text_without_restarting_scroll() {
+    let mut runs = alloc::vec![
+        Run {
+            role: Role::Field,
+            text: "Query".into(),
+            target: "dom:11\tstart".into()
+        },
+        Run {
+            role: Role::Submit,
+            text: "Update".into(),
+            target: "dom:12\t".into()
+        },
+        Run {
+            role: Role::Code,
+            text: "line\n".repeat(100),
+            target: String::new()
+        },
+    ];
+    let (mut app, mut ui) = with_page(runs.clone());
+    assert_eq!(app.forms[&0].edit.text, "start");
+    app.forms.get_mut(&0).unwrap().edit.set("Мир");
+    app.follow(1);
+    let q = app.remote.as_mut().unwrap();
+    assert_eq!(q.take().unwrap(), "event\n1\n0\tМир".as_bytes());
+    runs[0].target = "dom:11\tМИР".into();
+    q.reply(
+        Page {
+            url: "http://localhost/".into(),
+            runs,
+            ..Default::default()
+        }
+        .encode()
+        .unwrap()
+        .into_bytes(),
+    );
+    let generation = app.generation;
+    app.scroll = 20.;
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.forms[&0].edit.text, "МИР");
+    assert_eq!(app.generation, generation);
+    assert!(app.scroll > 0.);
+}
+
+#[test]
 fn a_lazy_preview_cannot_swap_the_page_or_delay_queueing_a_click() {
     let (mut app, mut ui) = with_page(alloc::vec![
         Run {

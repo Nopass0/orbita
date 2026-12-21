@@ -1,12 +1,42 @@
 //! Streaming H.264. MP4 supplies decode order, composition timestamps and
 //! random access points. Annex B elementary streams are scanned incrementally.
-use super::{Codec, Error, Index, MAX_FRAMES, MAX_HEIGHT, MAX_JPEG, MAX_WIDTH, Rate, Reader, Result,
-    Sample, allocate, audio::Audio, y4m};
+use super::{Codec, Error, Index, MAX_FRAMES, MAX_HEIGHT, MAX_JPEG, MAX_WIDTH, Packets, Rate, Reader, Result,
+    Sample, allocate, audio::Audio};
 use rusty_h264_common::{YuvFrame, nal::{emulation_unprevent, split_annex_b}};
 use rusty_h264_decoder::{Decoder, Sps};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 
 const SC: [u8; 4] = [0, 0, 0, 1];
+
+// Four luma samples share one chroma pair in the supported H.264 4:2:0
+// profile. Accumulate the three signed channel offsets once per 2x2 tile.
+pub(super) fn paint_420(w: usize, y: &[u8], u: &[u8], v: &[u8], rgb: &mut [u8]) -> Result<()> {
+    let n = rgb.len() / 3;
+    if w == 0 || w % 2 != 0 || n % (2 * w) != 0 || y.len() < n || u.len() < n/4 || v.len() < n/4 {
+        return Err(Error::Invalid);
+    }
+    for (row, dst) in rgb.chunks_exact_mut(6*w).enumerate() {
+        let uv = row*w/2;
+        let luma = &y[row*2*w..][..2*w];
+        let (upper, lower) = dst.split_at_mut(3*w);
+        for x in 0..w/2 {
+            let cb = i32::from(u[uv+x])-128;
+            let cr = i32::from(v[uv+x])-128;
+            let offsets = [409*cr, -100*cb-208*cr, 516*cb];
+            let pixel = |value: u8| {
+                let brightness = (i32::from(value)-16)*298 + 128;
+                offsets.map(|ch| ((brightness+ch)>>8).clamp(0,255) as u8)
+            };
+            let a = &mut upper[6*x..][..6];
+            let b = &mut lower[6*x..][..6];
+            a[..3].copy_from_slice(&pixel(luma[2*x]));
+            a[3..].copy_from_slice(&pixel(luma[2*x+1]));
+            b[..3].copy_from_slice(&pixel(luma[w+2*x]));
+            b[3..].copy_from_slice(&pixel(luma[w+2*x+1]));
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct Video {
     pub audio: Option<Audio>,
@@ -101,20 +131,14 @@ impl Video {
         let (w, h) = (frame.width, frame.height);
         if w % 2 != 0 || h % 2 != 0 || w == 0 || h == 0 { return Err(Error::Codec); }
         allocate(pixels, w as u32, h as u32)?;
-        for (y, row) in pixels.chunks_exact_mut(w * 3).enumerate() {
-            let uv = (y / 2) * (w / 2);
-            for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
-                let index = uv + x / 2;
-                pixel.copy_from_slice(&y4m::convert(frame.y[y*w+x], frame.u[index], frame.v[index], false));
-            }
-        }
+        paint_420(w, &frame.y, &frame.u, &frame.v, pixels)?;
         self.decoder.recycle_frame(frame);
         Ok((w as u32, h as u32))
     }
 
     /// Decode at most `budget` samples per interactive tick. On an expensive
     /// seek the event loop can service a pause or a newer seek between batches.
-    pub fn decode(&mut self, reader: &mut Reader, frames: &[Sample], encoded: &mut [u8],
+    pub fn decode(&mut self, reader: &mut Packets, frames: &[Sample], encoded: &mut [u8],
                   pixels: &mut Vec<u8>, target: usize, budget: usize) -> Result<Option<(u32, u32)>> {
         if let Some(i) = self.future.iter().position(|(i, _)| *i == target) {
             let (_, frame) = self.future.swap_remove(i);
@@ -130,12 +154,17 @@ impl Video {
                 self.next = key;
             }
         }
-        self.future.retain(|(i, _)| *i > target);
+        // Recycle stale reordered frames when late ticks skip over them.
+        for i in (0..self.future.len()).rev() {
+            if self.future[i].0 <= target {
+                let (_, old) = self.future.swap_remove(i);
+                self.decoder.recycle_frame(old);
+            }
+        }
         for _ in 0..budget {
             let sample = frames[self.next];
-            reader.seek(SeekFrom::Start(sample.start as u64))?;
             let input = &mut encoded[..sample.len as usize];
-            reader.read_exact(input)?;
+            reader.read(sample, input)?;
             let frame = self.packet(input)?;
             let show = self.display[self.next];
             self.next += 1;

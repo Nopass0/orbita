@@ -1,6 +1,7 @@
 //! Decode a single picture in its own process. The desktop owns resizing,
 //! aspect ratio and the title bar. No second PNG copy is encoded or sent.
-use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader};
+mod formats;
+use image::{DynamicImage, GenericImageView};
 use orbita_sdk::view::{Event, ViewError, Window, media};
 use std::io::{BufRead, BufReader, Seek};
 use std::process::ExitCode;
@@ -12,16 +13,7 @@ struct Picture {
 }
 
 fn preview(input: impl BufRead + Seek, path: &str) -> Option<Picture> {
-    let mut reader = ImageReader::new(input).with_guessed_format().ok()?;
-    if reader.format().is_none() {
-        reader.set_format(ImageFormat::from_path(path).ok()?);
-    }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(3 * 1024 * 1024);
-    reader.limits(limits);
-    render(reader.decode().ok()?)
+    render(formats::decode(input, path, (media::MAX_PICTURE_WIDTH, media::MAX_HEIGHT))?)
 }
 
 fn opaque(px: [u8; 4]) -> [u8; 3] {
@@ -31,7 +23,7 @@ fn opaque(px: [u8; 4]) -> [u8; 3] {
 fn render(image: DynamicImage) -> Option<Picture> {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 { return None; }
-    if w <= media::MAX_WIDTH && h <= media::MAX_HEIGHT {
+    if w <= media::MAX_PICTURE_WIDTH && h <= media::MAX_HEIGHT {
         match image {
             DynamicImage::ImageRgb8(rgb) => {
                 return Some(Picture { width: w, height: h, rgb: rgb.into_raw() });
@@ -49,13 +41,13 @@ fn render(image: DynamicImage) -> Option<Picture> {
             _ => {}
         }
     }
-    // Keep the source and the final RGB buffer inside the 4 MiB guest heap.
+    // Keep the source and the final RGB buffer inside the 12 MiB guest heap.
     // Do not allocate an intermediate full-size RGBA conversion.
-    let scale = (media::MAX_WIDTH as f32 / w as f32)
+    let scale = (media::MAX_PICTURE_WIDTH as f32 / w as f32)
         .min(media::MAX_HEIGHT as f32 / h as f32).min(1.);
     let mut width = ((w as f32 * scale) as u32).max(1);
     let mut height = ((h as f32 * scale) as u32).max(1);
-    let budget = (3584 * 1024usize).checked_sub(image.as_bytes().len())?;
+    let budget = (11 * 1024 * 1024usize).checked_sub(image.as_bytes().len())?;
     while (3 * width * height) as usize > budget {
         if width == 1 && height == 1 { return None; }
         width = width.div_ceil(2);
@@ -145,9 +137,17 @@ mod tests {
         let src = image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 20, 0, 255, 128]).unwrap();
         assert_eq!(render(src.into()).unwrap().rgb, [10, 20, 30, 10, 0, 128]);
         let large = render(DynamicImage::new_luma8(1920, 1080)).unwrap();
-        assert_eq!((large.width, large.height), (960, 540));
-        assert_eq!(large.rgb.len(), 960 * 540 * 3);
+        assert_eq!((large.width, large.height), (1280, 720));
+        assert_eq!(large.rgb.len(), 1280 * 720 * 3);
         assert!(render(DynamicImage::new_rgb8(0, 1)).is_none());
+    }
+
+    #[test]
+    fn bundled_alpine_passes_full_resolution_pixels_to_the_window() {
+        let bytes = include_bytes!("../../../assets/wallpapers/alpine.png");
+        let picture = preview(Cursor::new(bytes), "Alpine.png").unwrap();
+        assert_eq!((picture.width, picture.height), (1280, 720));
+        assert_eq!(picture.rgb, image::load_from_memory(bytes).unwrap().into_rgb8().into_raw());
     }
 
     #[test]

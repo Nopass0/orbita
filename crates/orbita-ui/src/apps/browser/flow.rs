@@ -106,12 +106,21 @@ impl Flow {
         if key == self.key {
             return;
         }
-        let padding = styles.metrics[0].padding.min(width * 0.15);
+        let paragraph = styles.metrics[0];
+        let padding = paragraph.padding.min(width * 0.15);
+        let available = (width - 2. * padding - 8.).max(1.);
+        // Limit line length in reading mode. The inspector uses zero padding
+        // and can consume the entire viewport, including on a wide screen.
+        let column = if padding > 0. {
+            available.min(54. * paragraph.style.size)
+        } else {
+            available
+        };
         let default_line = styles.metrics[0].style.line;
         *self = Self {
             key,
-            width: (width - 2. * padding - 8.).max(1.),
-            left: padding,
+            width: column,
+            left: padding + (available - column) * 0.5,
             top: padding,
             ..Self::default()
         };
@@ -124,7 +133,12 @@ impl Flow {
                 Role::Anchor => {}
                 Role::Image => {
                     self.next(0.);
-                    self.push(i, 0..run.text.len(), self.width, metrics.height);
+                    self.push(
+                        i,
+                        0..run.text.len(),
+                        self.width,
+                        metrics.height.min(self.width * 0.7),
+                    );
                     self.next(default_line * 0.35);
                 }
                 Role::Field => {
@@ -143,16 +157,17 @@ impl Flow {
                     }
                 }
                 Role::Submit => {
-                    if i == 0 || page.runs[i - 1].role != Role::Field {
+                    let attached = i != 0 && page.runs[i - 1].role == Role::Field;
+                    if !attached {
                         self.next(0.);
                     }
-                    self.push(
-                        i,
-                        0..run.text.len(),
-                        (self.width - self.x).max(1.),
-                        metrics.height.max(24.),
-                    );
-                    self.next(0.);
+                    let mut width = (self.width - self.x).max(1.);
+                    if !attached {
+                        width = width
+                            .min(ui.p.measure(&metrics.style, &run.text) + 2. * metrics.padding);
+                    }
+                    self.push(i, 0..run.text.len(), width, metrics.height.max(24.));
+                    self.next(default_line * 0.35);
                 }
                 _ => self.text(i, &run.text, &metrics.style, ui, run.role == Role::Code),
             }

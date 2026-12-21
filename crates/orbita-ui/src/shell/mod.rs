@@ -42,6 +42,7 @@ pub mod chrome;
 pub mod resources;
 mod design;
 mod dock;
+pub(crate) mod transfer;
 mod window_controls;
 mod view_open;
 pub use view_open::ViewOpen;
@@ -255,6 +256,17 @@ pub struct Window {
 }
 
 impl Window {
+    /// The process declares this policy separately from replaceable HTML/CSS.
+    pub fn resizable(&self) -> bool {
+        match &self.app {
+            // Until the first VIEW_SHOW the loading placeholder has no
+            // policy yet, so do not allow a resize during process startup.
+            App::Native(v) => !v.fixed_size && !(v.title.is_empty() && self.package.as_deref() == Some("calculator")),
+            App::Calculator(_) => false,
+            _ => true,
+        }
+    }
+
     /// Group installed apps with their launcher icon even after a caption change.
     pub fn kind(&self) -> AppKind {
         match self.package.as_deref() {
@@ -335,6 +347,8 @@ pub struct Desktop {
     pending_screenshot_open: Option<u64>,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
+    icon_positions: alloc::collections::BTreeMap<String, usize>,
+    pending_placement: Option<(orbita_sdk::view::workspace::transfer::Move, Vec2)>,
     marquee: Option<Vec2>,
     /// Статистика.
     pub stats: Stats,
@@ -352,6 +366,14 @@ impl Desktop {
     /// Returns the committed background preset, not a pending settings request.
     pub fn committed_wallpaper(&self) -> Wallpaper {
         self.bitmap_wallpaper.committed()
+    }
+
+    /// Try the previous decoded surface before queueing a full PNG decode.
+    /// Reclaim the spare under memory pressure.
+    pub fn restore_wallpaper(&mut self, low_memory: bool) -> bool {
+        let found = self.bitmap_wallpaper.restore(self.settings.wallpaper);
+        if low_memory { self.bitmap_wallpaper.release_spare(); }
+        found
     }
 
     /// Consume the exact selection captured by an explicit Save menu action.
@@ -377,23 +399,23 @@ impl Desktop {
 
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
-        let mut icons = alloc::vec![
-            DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("readme.md"), path: String::from("/home/user/readme.md"), icon: Icon::FiDoc, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("hello.sh"), path: String::from("/home/user/hello.sh"), icon: Icon::FiCode, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("Загрузки"), path: String::from("/home/user/Загрузки"), icon: Icon::FiFolder, is_dir: true, selected: false },
-        ];
+        let mut icons = Vec::new();
         let mut photos = Vec::new();
-        for e in sys.list_dir("/home/user").unwrap_or_default().into_iter()
-            .filter(|e| !e.is_dir && crate::apps::explorer::image_path(&e.name)).take(8) {
-            let path = crate::system::join_path("/home/user",&e.name);
-            if e.size <= 1024*1024 {
-                if let Some(thumb) = crate::apps::explorer::thumbnail(sys.as_mut(),&path) {
-                    photos.push((path.clone(),thumb));
-                }
+        let mut entries = sys.list_dir(transfer::HOME).unwrap_or_default();
+        let priority = ["Проекты", "Документы", "readme.md", "hello.sh", "Загрузки"];
+        entries.sort_by_key(|e| priority.iter().position(|&s| e.name == s)
+            .unwrap_or(if crate::apps::explorer::image_path(&e.name) { 5 } else { 6 }));
+        for e in entries.into_iter().filter(|e| !e.name.starts_with('.')) {
+            let path = crate::system::join_path(transfer::HOME, &e.name);
+            if !e.is_dir && photos.len() < 8 && e.size <= 2*1024*1024
+                && crate::apps::explorer::image_path(&e.name)
+                && let Some(thumb) = crate::apps::explorer::thumbnail(sys.as_mut(), &path) {
+                photos.push((path.clone(), thumb));
             }
-            icons.push(DesktopIcon {name:e.name,path,icon:Icon::FiImg,is_dir:false,selected:false});
+            icons.push(DesktopIcon {
+                icon: crate::apps::explorer::file_icon(&e.name, e.is_dir), path,
+                name: e.name, is_dir: e.is_dir, selected: false,
+            });
         }
         let design = design::ShellDesign::bundled();
         let dock = dock::Dock::new(&design.pins, sys.as_mut());
@@ -424,6 +446,8 @@ impl Desktop {
             screenshot_notice_open: false,
             pending_screenshot_open: None,
             icons,
+            icon_positions: Default::default(),
+            pending_placement: None,
             marquee: None,
             stats: Stats::default(),
             start_time: None,
@@ -536,8 +560,15 @@ impl Desktop {
     /// Открывает окно с заданным прямоугольником (восстановление сессии).
     pub fn open_at(&mut self, kind: AppKind, arg: Option<&str>, rect: Rect, maximized: bool) -> u64 {
         let id = self.open(kind, arg);
+        let mut maximized = maximized;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.rect = rect;
+            if w.resizable() {
+                w.rect = rect;
+            } else {
+                w.rect.x = rect.x;
+                w.rect.y = rect.y;
+                maximized = false;
+            }
             w.maximized = maximized;
         }
         let now = self.ui.now;
@@ -590,7 +621,7 @@ impl Desktop {
     /// Разворачивает/восстанавливает окно.
     pub fn toggle_maximize(&mut self, id: u64) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.maximized = !w.maximized;
+            if w.resizable() { w.maximized = !w.maximized; }
         }
     }
 
@@ -800,6 +831,7 @@ impl Desktop {
         self.ui.draw_popup();
         self.ui.draw_tooltip();
         chrome::intro(self);
+        self.finish_file_drag();
 
         // 6. Запросы приложений.
         let reqs = core::mem::take(&mut self.requests);
@@ -825,6 +857,7 @@ impl Desktop {
                     }
                 }
                 Request::Notify(n) => self.notify(n),
+                Request::Moved(plan, status) => self.finish_move(plan, status),
             }
         }
 
@@ -981,6 +1014,11 @@ impl Desktop {
         if min_t > 0.999 && minimized {
             return;
         }
+        let resizable = self.windows[idx].resizable();
+        if !resizable && self.windows[idx].maximized {
+            self.windows[idx].maximized = false;
+            self.ui.anims.remove(win_key(wid, 2));
+        }
         let maximized = self.windows[idx].maximized;
         let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
         let normal = self.windows[idx].rect;
@@ -1002,7 +1040,7 @@ impl Desktop {
         let t = self.ui.theme;
 
         // Слой ввода: окно целиком + полоса для изменения размера.
-        self.ui.layer(layer, r.inset(-6.0));
+        self.ui.layer(layer, if resizable { r.inset(-6.0) } else { r });
 
         // Анимации появления/закрытия/сворачивания: прозрачность и масштаб.
         let dock_target = Vec2::new(self.ui.screen().w * 0.5, self.ui.screen().h - 30.0);
@@ -1051,7 +1089,7 @@ impl Desktop {
         self.ui.p.text_in(Rect::new(tx, bar.y, math::min(tw + 4.0, bar.w * 0.4), bar.h), &text::TITLE_SM, &title, title_color, 0.0);
 
         // Кнопки окна.
-        let ctrl_w = 36.0 * 3.0 + 4.0;
+        let ctrl_w = if resizable { 112.0 } else { 74.0 };
         let cx = bar.right() - 8.0 - ctrl_w;
         let cy = bar.y + (bar.h - 30.0) * 0.5;
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
@@ -1061,10 +1099,10 @@ impl Desktop {
                 self.set_minimized(wid, true);
             }
             let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
+            if resizable && window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
                 self.toggle_maximize(wid);
             }
-            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked {
+            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(bar.right() - 44.0, cy, 36.0, 30.0), Icon::IClose).clicked {
                 self.close(wid);
             }
         }
@@ -1091,7 +1129,7 @@ impl Desktop {
             }
         }
         // Изменение размера за правый нижний угол и края.
-        if !maximized {
+        if resizable && !maximized {
             let grip = Rect::new(r.right() - 14.0, r.bottom() - 14.0, 20.0, 20.0);
             let left = Rect::new(r.x - 4., r.y + 20., 10., r.h - 40.);
             let top = Rect::new(r.x + 20., r.y - 4., r.w - 40., 9.);

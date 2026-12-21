@@ -109,7 +109,8 @@ impl SystemPort for KernelPort {
                 | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video") {
                 return Err(String::from("Unknown window package"));
             }
-            let path = format!("/apps/{name}.orbpkg");
+            let ext = if cfg!(feature = "live-usb") { "orbexec" } else { "orbpkg" };
+            let path = format!("/apps/{name}.{ext}");
             // SAFETY: window launches occur in desktop.frame on the BSP, outside
             // of the ABI and with no other live RAM volume borrow.
             let raw = unsafe { (&mut *self.k.fs).read_file_path(&path) }.map_err(|_| format!("Missing {path}"))?;
@@ -190,6 +191,10 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.fs).remove_path(path).map_err(|e| format!("{e:?}")) }
     }
 
+    fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+        unsafe { (*self.k.fs).rename_path(old, new).map_err(|e| format!("{e:?}")) }
+    }
+
     fn mkdir(&mut self, path: &str) -> Result<(), String> {
         unsafe { (*self.k.fs).create_dir_all(path).map_err(|e| format!("{e:?}")) }
     }
@@ -230,8 +235,14 @@ fn seed_home(fs: &mut MemoryVolume, mirror: &mut orbita_fs::mirror::RamMirror) {
             let _ = fs.create_file_path(&keep, b"");
         }
     }
-    let files: [(&str, &[u8]); 4] = [
-        ("/home/user/Alpine.png", include_bytes!(concat!(env!("OUT_DIR"), "/Alpine.png"))),
+    // A reproducible factory photo need not stall boot with a disk write.
+    // Subsequent edits change its generation and are mirrored as usual.
+    orbita_ui::shell::wallpaper::sample::install(
+        fs, mirror, include_bytes!(concat!(env!("OUT_DIR"), "/legacy-alpine.png")),
+    );
+    let files: [(&str, &[u8]); 5] = [
+        ("/home/user/Изображения/Globe.svg", include_bytes!("../../../assets/icons/lucide/globe.svg")),
+        ("/home/user/Изображения/Orbita.ico", include_bytes!("../../../assets/icons/orbita.ico")),
         ("/home/user/readme.md", "# Orbita OS
 
 Добро пожаловать. Файлы в /home сохраняются на диск.
@@ -245,10 +256,8 @@ for i in 1 2 3; do echo \"step $i\"; done
 ".as_bytes()),
     ];
     for (path, data) in files {
-        if fs.stat_path_nofollow(path).is_err() && fs.create_file_path(path, data).is_ok() {
-            // The bundled photo is reproducible on every boot. A synchronous
-            // first write of its 750 KiB would stall input on a fresh disk.
-            if path == "/home/user/Alpine.png" { mirror.seed(fs, path); }
+        if fs.stat_path_nofollow(path).is_err() {
+            let _ = fs.create_file_path(path, data);
         }
     }
 }
@@ -827,9 +836,7 @@ pub(crate) fn run(
     let mut animating = true;
     let mut rendered = false;
     use orbita_hw::audio;
-    let mut player = audio::Player::default();
     let mut audible = None;
-    let mut player_active = false;
     let mut next_pcm_poll = 0.0;
     #[cfg(feature = "desktop-job-smoke")]
     {
@@ -874,17 +881,16 @@ pub(crate) fn run(
             crate::drivers::pcm_poll(if enabled { desktop.settings.volume } else { 0. });
             next_pcm_poll = audio_now + 0.005;
         }
-        if audible != Some(enabled) || player_active {
-            let ms = (now() * 1000.) as u64;
-            if enabled && audible != Some(true) {
-                player.play(ms, if audible.is_none() { audio::STARTUP } else { audio::CONFIRM });
+        if audible != Some(enabled) {
+            // PID zero is reserved for system audio. A PC speaker has no
+            // reliable volume control, so stay silent without a PCM output.
+            crate::drivers::pcm_clear(0);
+            if enabled {
+                for chunk in audio::cue(audible.is_none()).chunks(8192) {
+                    if !crate::drivers::pcm_push(0, audio::CUE_RATE, chunk) { break; }
+                }
             }
             audible = Some(enabled);
-            if let Some(hz) = player.tick(ms, enabled) {
-                player_active = hz != 0;
-                // SAFETY: only this BSP loop owns the speaker and PIT2.
-                unsafe { audio::speaker(hz); }
-            }
         }
         if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
             if updated { timings.presented(stamp, now()); }

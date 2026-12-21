@@ -254,16 +254,38 @@ impl BrowserApp {
             self.pictures.clear();
         }
         if page.url != self.page.url || page.runs != self.page.runs {
+            let updated = page.url == self.page.url
+                && (request.starts_with("event\n") || request.starts_with("link\n"));
             self.flow = Flow::default();
             self.forms.clear();
-            self.pictures.clear();
-            self.tab = None;
             self.select_all = false;
             self.hovered = None;
-            self.search = None;
-            self.scroll = 0.;
-            self.generation = self.generation.wrapping_add(1);
-            self.jump = page.scroll_to;
+            if updated {
+                // A script can insert content above the button being activated.
+                // Preserve reading position and previews for unchanged image URLs.
+                self.pictures
+                    .retain(|&index, _| page.runs.get(index) == self.page.runs.get(index));
+                self.tab = self.tab.filter(|&i| {
+                    page.runs
+                        .get(i)
+                        .zip(self.page.runs.get(i))
+                        .is_some_and(|(a, b)| {
+                            a.role == b.role
+                                && a.target.split('\t').next() == b.target.split('\t').next()
+                        })
+                });
+                if let Some(search) = &mut self.search {
+                    search.update(&page);
+                }
+                self.jump = None;
+            } else {
+                self.pictures.clear();
+                self.tab = None;
+                self.search = None;
+                self.scroll = 0.;
+                self.generation = self.generation.wrapping_add(1);
+                self.jump = page.scroll_to;
+            }
         }
         self.page = page;
         if self.inspector.open && request != "bookmark" {
@@ -687,7 +709,30 @@ impl BrowserApp {
             return;
         };
         match run.role {
-            Role::Link => self.command(format!("link\n{index}")),
+            Role::Link | Role::Field | Role::Submit
+                if run.role == Role::Link || run.target.starts_with("dom:") =>
+            {
+                let verb = if run.role == Role::Link {
+                    "link"
+                } else {
+                    "event"
+                };
+                let mut command = format!("{verb}\n{index}");
+                for (&i, e) in &self.forms {
+                    if self
+                        .page
+                        .runs
+                        .get(i)
+                        .is_some_and(|r| r.role == Role::Field && r.target.starts_with("dom:"))
+                    {
+                        command.push_str(&format!(
+                            "\n{i}\t{}",
+                            e.edit.text.replace(['\n', '\r'], " ")
+                        ));
+                    }
+                }
+                self.command(command);
+            }
             Role::Submit | Role::Field => {
                 let form = run.target.split(':').next().unwrap_or("");
                 if form.parse::<usize>().is_err() {
@@ -738,7 +783,17 @@ impl BrowserApp {
             }
             match run.role {
                 Role::Field => {
-                    let entry = self.forms.entry(i).or_default();
+                    let entry = self.forms.entry(i).or_insert_with(|| {
+                        let initial = run
+                            .target
+                            .strip_prefix("dom:")
+                            .and_then(|v| v.split_once('\t'))
+                            .map_or("", |(_, v)| v);
+                        Entry {
+                            edit: TextEdit::new(initial),
+                            offset: 0.,
+                        }
+                    });
                     let resp = ui.scrolling_field(
                         id,
                         r,
@@ -762,21 +817,30 @@ impl BrowserApp {
                     }
                 }
                 Role::Image => {
+                    let (bg, round, pad, _, _) = self
+                        .panel
+                        .document_box("picture", &ui.theme)
+                        .unwrap_or((ui.theme.surface_raised, 0., 0., 0., 0.));
+                    ui.p.rect(
+                        r,
+                        round,
+                        Paint::linear(125., bg.mix(ui.theme.accent_soft, 0.45), bg),
+                    );
+                    let content = r.inset(pad.min(r.h * 0.2).min(r.w * 0.2));
                     if let Some(Some(image)) = self.pictures.get(&i) {
                         let (w, h) = image.dimensions();
-                        let fit = (r.w / w as f32).min(r.h / h as f32).min(2.);
-                        let rect = r.center_box(w as f32 * fit, h as f32 * fit);
+                        let fit = (content.w / w as f32).min(content.h / h as f32).min(4.);
+                        let rect = content.center_box(w as f32 * fit, h as f32 * fit);
                         ui.p.media_card(
                             rect,
-                            6.,
-                            ui.theme.surface_raised,
+                            round * 0.6,
+                            bg,
                             (Arc::as_ptr(image) as usize, image.clone()),
                         );
                     } else {
                         if !self.pictures.contains_key(&i) && next_image.is_none() {
                             next_image = Some(i);
                         }
-                        ui.p.rect(r, 6., Paint::Solid(ui.theme.surface_raised));
                         let alt = ui.p.ellipsize(&style, &run.text, (r.w - 12.).max(0.));
                         ui.p.text_in(r, &style, &alt, ink, 0.5);
                     }

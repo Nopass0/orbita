@@ -389,6 +389,11 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args, false),
+            "cc" => {
+                let mut launch = Vec::from([String::from("cc")]);
+                launch.extend(args.iter().cloned());
+                command_run(env, fs, host, &launch, false)
+            }
             "js" | "ports" => {
                 let catalog = name.word == "ports";
                 let option = if catalog { "--ports" } else { "--js" };
@@ -517,6 +522,7 @@ fn help_text() -> CommandResult {
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
             "ports [--wait] build node-libs [commit]   ports test node-libs",
+            "cc file.c [-o output.orbexec] | cc --demo | cc --memory",
             "ui path|edit|reset <shell|app>",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
@@ -1109,7 +1115,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd", "js", "ports",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd", "js", "ports", "cc",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1814,7 +1820,7 @@ mod file_command_tests {
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
-            if path == "/apps/browser.orbpkg" { return Ok((0, args.join("|"))); }
+            if matches!(path, "/apps/browser.orbpkg" | "/apps/cc.orbpkg") { return Ok((0, args.join("|"))); }
             Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
@@ -1850,12 +1856,14 @@ mod file_command_tests {
         let mut fs = volume();
         fs.create_dir_all("/apps").unwrap();
         fs.create_file_path("/apps/browser.orbpkg", b"fixture").unwrap();
+        fs.create_file_path("/apps/cc.orbpkg", b"fixture").unwrap();
         let mut host = ManualTestHost::default();
         for (cmd, expected) in [
             ("js -e '6 * 7'", "--js|-e|6 * 7"),
             ("js --node-libs -e '6 * 7'", "--js|--node-libs|-e|6 * 7"),
             ("ports check servo", "--ports|check|servo"),
             ("ports build node-libs", "--ports|build|node-libs"),
+            ("cc 'my app.c' -o prog.orbexec", "my app.c|-o|prog.orbexec"),
         ] {
             let (code, output) = run_with_host(&mut fs, &mut host, cmd);
             assert_eq!(code, 0);

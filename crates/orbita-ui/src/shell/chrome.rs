@@ -15,7 +15,7 @@ use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{GlassStyle, Paint, Shadow};
 use crate::icons::Icon;
-use crate::input::{MouseButtons, layout_shortcut::KeyboardLayout};
+use crate::input::{Key, MouseButtons, layout_shortcut::KeyboardLayout};
 use crate::math;
 use crate::system::WallClock;
 use crate::tokens::{ThemeMode, blur, motion, radius, text};
@@ -58,26 +58,47 @@ pub fn desktop_icons(d: &mut Desktop) {
     use crate::apps::Request;
     use crate::system::parent_path;
     let menu = id("desktop-file");
-    let mut x = 18.;
-    let start_y = d.work_area().y + 16.0;
-    let mut y = start_y;
+    let home = super::transfer::HOME;
+    if d.ui.input.pressed(Key::F(5)) { d.refresh_icons(); }
+    let (rows, capacity) = d.grid();
+    if d.icon_positions.values().any(|&slot| slot >= capacity) { d.icon_positions.clear(); }
+    if d.design.icons { d.ui.drop_folder(screen, home, None); }
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
-    let count = if d.design.icons { d.icons.len() } else { 0 };
+    let count = if d.design.icons { d.icons.len().min(capacity) } else { 0 };
+    let mut free = 0;
     for i in 0..count {
-        if y+98. > screen.h-80. { x+=100.; y=start_y; }
-        let r = Rect::new(x, y, 92.0, 98.0);
+        let slot = if let Some(&slot) = d.icon_positions.get(&d.icons[i].path) { slot } else {
+            while d.icon_positions.values().any(|&slot| slot == free) { free += 1; }
+            d.icon_positions.insert(d.icons[i].path.clone(), free);
+            free
+        };
+        let r = d.icon_rect(slot, rows);
+        if d.ui.drag_hover(r) {
+            if d.icons[i].is_dir {
+                d.ui.drop_folder(r, &d.icons[i].path, None);
+            } else {
+                d.ui.files.reject();
+            }
+        }
         let rid = id2(id("dicon"), i as u64);
         let resp = d.ui.interact(rid, r);
         if let Some(m) = marquee_rect {
             d.icons[i].selected = !m.intersect(&r).is_empty();
         }
         if resp.pressed {
-            for (j, ic) in d.icons.iter_mut().enumerate() {
-                ic.selected = j == i;
+            if d.ui.input.mods.ctrl {
+                d.icons[i].selected ^= true;
+            } else if !d.icons[i].selected {
+                for (j, ic) in d.icons.iter_mut().enumerate() {
+                    ic.selected = j == i;
+                }
             }
-            if resp.double_clicked {
+            if resp.double_clicked && !d.ui.input.mods.ctrl {
                 open = Some((d.icons[i].path.clone(), d.icons[i].is_dir));
+            } else if d.icons[i].selected {
+                let names = d.icons.iter().filter(|i| i.selected).map(|i| i.name.clone()).collect();
+                d.ui.files.arm(d.ui.mouse, None, home, names);
             }
         }
         if resp.right_clicked {
@@ -114,7 +135,6 @@ pub fn desktop_icons(d: &mut Desktop) {
             d.ui.p.rect(nr, radius::PILL, Paint::Solid(d.design.label_background));
             d.ui.p.text_in(nr, &text::LABEL_SM, &name, d.design.label_ink, 0.5);
         }
-        y += 104.0;
     }
     if let Some(index) = d.ui.take_popup_result(menu) {
         if let Some(target) = d.file_menu.take() {
@@ -135,7 +155,7 @@ pub fn desktop_icons(d: &mut Desktop) {
                         }
                     }
                     Some(Action::Delete) => match d.sys.remove(path) {
-                        Ok(()) => d.icons.retain(|i| i.path != path),
+                        Ok(()) => d.refresh_icons(),
                         Err(e) => d.notify(Notice::new("Удаление",&e,Status::Danger)),
                     },
                     _ => {}
@@ -206,7 +226,10 @@ pub fn desktop_icons(d: &mut Desktop) {
                     n += 1;
                 };
                 match d.sys.mkdir(&path) {
-                    Ok(()) => d.notify(Notice::new("Папка создана", &path, Status::Success)),
+                    Ok(()) => {
+                        d.refresh_icons();
+                        d.notify(Notice::new("Папка создана", &path, Status::Success));
+                    }
                     Err(e) => d.notify(Notice::new("Ошибка", &e, Status::Danger)),
                 }
             }
@@ -1113,9 +1136,12 @@ pub fn cursor(d: &mut Desktop) {
     let key = id("cursor-transition");
     if d.last_cursor != d.ui.cursor {
         d.last_cursor = d.ui.cursor;
-        d.ui.anims.start(key, 0.76, 1., 0.115, Ease::Out, d.ui.now);
+        d.ui.anims.start(key, 0., 1., if d.ui.look.animations { 0.125 } else { 0. }, Ease::Soft, d.ui.now);
     }
-    let size = d.settings.cursor_size * d.ui.anims.get(key,d.ui.now).unwrap_or(1.);
+    // Preserve pointer alignment. A small ease-in/out pulse replaces the
+    // abrupt size jump on each transition between text, links, and arrows.
+    let t = d.ui.anims.get(key, d.ui.now).unwrap_or(1.);
+    let size = d.settings.cursor_size * (1. - 0.24 * t * (1. - t));
     if !d.ui.anims.finished(key, d.ui.now) { d.ui.anims.mark_active(); }
     let m = d.ui.mouse;
     d.ui.layer(u32::MAX, Rect::ZERO);
@@ -1137,6 +1163,7 @@ pub fn cursor(d: &mut Desktop) {
         CursorKind::Hand => (if accent { Icon::CHandA } else { Icon::CHand }, Vec2::new(14.0, 4.0)),
         CursorKind::Text => (if accent { Icon::CTextA } else { Icon::CText }, Vec2::new(16.0, 16.0)),
         CursorKind::Move => (if accent { Icon::CMoveA } else { Icon::CMove }, Vec2::new(16.0, 16.0)),
+        CursorKind::Forbidden => (if accent { Icon::CNoA } else { Icon::CNo }, Vec2::new(16., 16.)),
         CursorKind::ResizeH | CursorKind::ResizeV | CursorKind::ResizeDown | CursorKind::ResizeUp => unreachable!(),
         CursorKind::Busy => (if accent { Icon::CBusyA } else { Icon::CBusy }, Vec2::new(16.0, 16.0)),
     };

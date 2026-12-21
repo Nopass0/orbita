@@ -13,7 +13,7 @@ const BYTES: usize = (WIDTH * HEIGHT * 3) as usize;
 pub fn viewer(path: &str) -> &'static str {
     let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
     let matches = |types: &[&str]| types.iter().any(|x| ext.eq_ignore_ascii_case(x));
-    if matches(&["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga", "qoi"]) {
+    if matches(&["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "pnm", "ppm", "pgm", "pbm", "tga", "qoi"]) {
         "images"
     } else if matches(&["avi", "mjpg", "mjpeg", "y4m", "mp4", "m4v", "h264", "264"]) {
         "video"
@@ -62,5 +62,8 @@ mod tests {
         assert_eq!(viewer("/x.y/a.MP4"), "video");
         assert_eq!(viewer("/a.png.txt"), "editor");
         assert_eq!(viewer("/a.PNG"), "images");
+        assert_eq!(viewer("/a.svg"), "images");
+        assert_eq!(viewer("/a.IcO"), "images");
+        assert_eq!(viewer("/a.svg.sh"), "editor");
     }
 }

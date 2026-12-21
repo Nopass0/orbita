@@ -50,6 +50,27 @@ impl Tags {
         if !valid(path) { return None; }
         let target = match tag { Tag::Work => &mut self.work, Tag::Archive => &mut self.archive };
         if !target.remove(path) { target.insert(path.into()); }
+        self.serialize()
+    }
+
+    /// Carry tags along with a completed move, including tagged descendants.
+    /// Return no bytes if the existing index is unaffected.
+    pub fn moved(mut self, plan: &super::transfer::Move) -> Option<String> {
+        let mut changed = false;
+        for group in [&mut self.work, &mut self.archive] {
+            for path in core::mem::take(group) {
+                if let Some(new) = plan.relocated(&path) {
+                    changed = true;
+                    group.insert(new);
+                } else {
+                    group.insert(path);
+                }
+            }
+        }
+        if changed { self.serialize() } else { None }
+    }
+
+    fn serialize(self) -> Option<String> {
         let mut out = String::new();
         for (key, paths) in [("work", self.work), ("archive", self.archive)] {
             for path in paths {
@@ -69,6 +90,17 @@ fn valid(path: &str) -> bool { path.starts_with('/') && !path.chars().any(char::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_updates_tagged_descendants_and_keeps_prefix_siblings() {
+        let plan = super::super::transfer::Move::parse("/a\n/b\ndoc").unwrap();
+        let index = Tags::decode(b"work\t/a/doc\narchive\t/a/doc/part\nwork\t/a/docs\n");
+        let moved = Tags::decode(index.moved(&plan).unwrap().as_bytes());
+        assert!(moved.has(Tag::Work, "/b/doc"));
+        assert!(moved.has(Tag::Archive, "/b/doc/part"));
+        assert!(moved.has(Tag::Work, "/a/docs"));
+        assert!(!moved.has(Tag::Work, "/a/doc"));
+    }
 
     #[test]
     fn serializes_and_removes_literal_unicode_entries_with_a_bound() {

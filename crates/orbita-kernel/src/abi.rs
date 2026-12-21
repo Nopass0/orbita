@@ -849,7 +849,13 @@ fn user_range_ok(ptr: u64, len: u64) -> bool {
     if !RING3_EXEC.load(Ordering::Relaxed) {
         return ptr != 0 && len <= isize::MAX as u64 && ptr.checked_add(len).is_some();
     }
+    mapped_user_buffer(ptr, len)
+}
+
+fn mapped_user_buffer(ptr: u64, len: u64) -> bool {
     orbita_abi::buffer_fits(USER_REGION, ptr, len)
+        || orbita_mm::paging::arena::contains(
+            &CloneFrames::new(), orbita_arch_x86_64::cpu::read_cr3(), ptr, len)
 }
 
 /// Reads and validates the caller's bounded UTF-8 text. An invalid range
@@ -1809,6 +1815,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
         }
+        op::HEAP_GROW => {
+            if RING3_EXEC.load(Ordering::Relaxed) && req.a2 | req.a3 | req.a4 == 0 {
+                crate::scheduler::grow_heap(req.a1).unwrap_or(0)
+            } else { 0 }
+        }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
                 APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
@@ -2419,22 +2430,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
         op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
-        op::FS_FD_WRITE_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        // All descriptor writes below terminate in the caller's MemoryVolume.
+        // Live has no storage driver, mirror or on-disk writeback task.
+        op::FS_FD_WRITE_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
             op::FS_FD_WRITE_V1
         }
-        op::FS_FD_APPEND_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        op::FS_FD_APPEND_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
             op::FS_FD_APPEND_V1
         }
-        op::FS_FD_APPEND_CREATE_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        op::FS_FD_APPEND_CREATE_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
@@ -2442,7 +2452,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE |
         op::FS_FD_WRITE | op::FS_FD_WRITE_POSITION => {
-            if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
             if req.a4 != 0 {

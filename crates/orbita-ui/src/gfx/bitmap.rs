@@ -85,6 +85,7 @@ impl BitmapWallpaper {
         let mut chunks = png.strip_prefix(SIGNATURE).ok_or(PngError::Format)?;
         let mut dims = None;
         let mut compressed = Vec::new();
+        compressed.try_reserve_exact(png.len()).map_err(|_| PngError::Limit)?;
         let mut idat_seen = false;
         let mut idat_closed = false;
         let mut end = false;
@@ -146,7 +147,9 @@ impl BitmapWallpaper {
         }
         let (width, height) = dims.ok_or(PngError::Format)?;
         let stride = 1 + width * channels;
-        let mut scanlines = vec![0; stride * height];
+        let mut scanlines = Vec::new();
+        scanlines.try_reserve_exact(stride * height).map_err(|_| PngError::Limit)?;
+        scanlines.resize(stride * height, 0);
         let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
         let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
             | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
@@ -155,7 +158,8 @@ impl BitmapWallpaper {
             return Err(PngError::Data);
         }
         drop(compressed);
-        let mut pixels = Vec::with_capacity(width * height);
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(width * height).map_err(|_| PngError::Limit)?;
         for y in 0..height {
             let (prev, current) = scanlines.split_at_mut(y * stride);
             let filter = current[0];
@@ -163,17 +167,27 @@ impl BitmapWallpaper {
                 return Err(PngError::Data);
             }
             let row = &mut current[1..stride];
-            for x in 0..row.len() {
-                let left = if x >= channels { row[x - channels] } else { 0 };
-                let up = if y > 0 { prev[prev.len() - stride + 1 + x] } else { 0 };
-                let corner = if x >= channels && y > 0 { prev[prev.len() - stride + 1 + x - channels] } else { 0 };
-                row[x] = row[x].wrapping_add(match filter {
-                    0 => 0,
-                    1 => left,
-                    2 => up,
-                    3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                    _ => paeth(left, up, corner),
-                });
+            // The common None, Sub and Up filters need no per-byte predictor
+            // dispatch. Up is a contiguous byte sum the compiler can vectorize.
+            let previous = &prev[prev.len().saturating_sub(stride - 1)..];
+            if filter == 1 {
+                for x in channels..row.len() {
+                    row[x] = row[x].wrapping_add(row[x - channels]);
+                }
+            } else if filter == 2 {
+                for (value, &above) in row.iter_mut().zip(previous) {
+                    *value = value.wrapping_add(above);
+                }
+            } else if filter >= 3 {
+                for x in 0..row.len() {
+                    let left = if x >= channels { row[x - channels] } else { 0 };
+                    let up = if y > 0 { previous[x] } else { 0 };
+                    let corner = if x >= channels && y > 0 { previous[x - channels] } else { 0 };
+                    row[x] = row[x].wrapping_add(match filter {
+                        3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                        _ => paeth(left, up, corner),
+                    });
+                }
             }
             pixels.extend(row.chunks_exact(channels).map(|rgb| {
                 if channels == 4 {

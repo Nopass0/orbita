@@ -650,28 +650,23 @@ fn kernel_main(
                                 continue;
                             };
                             println!("Orbita OS: autorun parsed {} auto={:?}", binary.name(), binary.manifest().get("auto"));
-                            if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
-                                // Install non-autorun fixtures so programs can
-                                // spawn them by path.
-                                if !LIVE_USB {
-                                    let _ = shell_fs.create_dir_all("/apps");
-                                    let target = alloc::format!("/apps/{}", entry.name);
-                                    let _ = shell_fs.create_file_path(&target, &bytes);
-                                }
-                                continue;
-                            }
+                            // Live uses the same volatile names as pkg install/remove.
+                            // Desktop-only packages must be staged even without auto=1.
                             let _ = shell_fs.create_dir_all("/apps");
-                            if LIVE_USB {
-                                // The shell resolves installed programs as .orbexec.
-                                // Never autorun a live package with kernel privileges.
-                                if let Some(stem) = entry.name.strip_suffix(".orbpkg") {
-                                    let target = alloc::format!("/apps/{stem}.orbexec");
-                                    let _ = shell_fs.create_file_path(&target, &bytes);
-                                }
+                            let target = if LIVE_USB {
+                                let Some(stem) = entry.name.strip_suffix(".orbpkg") else { continue };
+                                alloc::format!("/apps/{stem}.orbexec")
+                            } else {
+                                alloc::format!("/apps/{}", entry.name)
+                            };
+                            if shell_fs.create_file_path(&target, &bytes).is_err() {
+                                println!("Orbita OS: package staging failed {target}");
                                 continue;
                             }
-                            let target = alloc::format!("/apps/{}", entry.name);
-                            let _ = shell_fs.create_file_path(&target, &bytes);
+                            // Never autorun a live package with kernel privileges.
+                            if LIVE_USB || !binary.manifest().get("auto").is_some_and(|v| v == "1") {
+                                continue;
+                            }
                             let setuid = binary.manifest().get("setuid")
                                 .and_then(|value| value.parse::<u32>().ok());
                             let setgid = binary.manifest().get("setgid")
@@ -967,6 +962,11 @@ fn kernel_main(
             &mut frame_allocator, boot_info.memory_regions(),
             Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(),
         ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
+            // The standard disk boot hands over the frame pool in its own
+            // branch. Live needs the same hand-off for private process roots
+            // and heap growth after all bootstrap tables have been allocated.
+            let (region, next) = frame_allocator.cursor();
+            orbita_mm::init_persistent_frames(boot_info.memory_regions(), region, next);
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
             println!("Orbita OS: live native applications disabled (ring 3 unavailable)");

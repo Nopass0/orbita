@@ -595,8 +595,10 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             b.mount(view);
             0
         }
+        // On a single CPU SHOW and WAIT can run in one slice. The desktop
+        // mounts the workspace only after the job first yields to it.
         nr::VIEW_EVENT | nr::VIEW_WAIT
-            if (b.window.is_some() || b.view.is_some())
+            if (b.workspace || b.window.is_some() || b.view.is_some())
                 && (op == nr::VIEW_EVENT
                     || (r.a2 == 0 && r.a3 == 0 && r.a4 == 0 && r.a1 <= 60_000)) =>
         {

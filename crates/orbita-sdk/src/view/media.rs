@@ -2,8 +2,10 @@
 //! surface. The application keeps control of decoding, timing and seeking.
 use super::{call, nr};
 
-/// Largest supported frame width in pixels.
+/// Conservative width limit used by the video decoders.
 pub const MAX_WIDTH: u32 = 960;
+/// Largest supported width of a single RGB24 picture.
+pub const MAX_PICTURE_WIDTH: u32 = 1280;
 /// Largest supported frame height in pixels.
 pub const MAX_HEIGHT: u32 = 720;
 
@@ -55,7 +57,8 @@ mod tests {
         for (len, w, h) in [(0, 0, 1), (0, 1, 0), (3, 2, 1), (7, 1, 2), (6, u32::MAX, u32::MAX)] {
             assert!(!submit(&[0; 7][..len], w, h, |_, _, _, _, _| panic!("invalid frame sent")));
         }
-        assert!(!submit(&[0; 2883], 961, 1, |_, _, _, _, _| unreachable!()));
+        assert!(!submit(&[0; 3843], 1281, 1, |_, _, _, _, _| unreachable!()));
+        assert!(submit(&[0; 3840], MAX_PICTURE_WIDTH, 1, |_, _, _, _, _| 0));
         assert!(!submit(&[0; 2163], 1, 721, |_, _, _, _, _| unreachable!()));
     }
 

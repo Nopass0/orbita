@@ -36,6 +36,32 @@ pub trait Input: Read + Seek {}
 impl<T: Read + Seek> Input for T {}
 type Reader = BufReader<Box<dyn Input>>;
 
+// Audio packets and video frames are typically interleaved. A plain absolute
+// seek on BufReader discards its buffer, even if both samples are in it.
+struct Packets {
+    reader: Reader,
+    next: Option<u64>,
+}
+
+impl Packets {
+    fn at(&mut self, sample: Sample) -> Result<&mut Reader> {
+        let start = u64::from(sample.start);
+        if let Some(next) = self.next.take() {
+            self.reader.seek_relative(start as i64 - next as i64)?;
+        } else {
+            self.reader.seek(SeekFrom::Start(start))?;
+        }
+        Ok(&mut self.reader)
+    }
+
+    fn read(&mut self, sample: Sample, bytes: &mut [u8]) -> Result<()> {
+        if bytes.len() != sample.len as usize { return Err(Error::Invalid); }
+        self.at(sample)?.read_exact(bytes)?;
+        self.next = Some(u64::from(sample.start) + u64::from(sample.len));
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Sample {
     start: u32,
@@ -92,7 +118,7 @@ impl Index {
 }
 
 pub struct Movie {
-    reader: Reader,
+    reader: Packets,
     index: Index,
     encoded: Vec<u8>,
     pub pixels: Vec<u8>,
@@ -103,7 +129,7 @@ pub struct Movie {
 
 impl Movie {
     pub fn open(input: impl Input + 'static) -> Result<Self> {
-        let mut reader: Reader = BufReader::new(Box::new(input));
+        let mut reader: Reader = BufReader::with_capacity(64 * 1024, Box::new(input));
         let len = reader.seek(SeekFrom::End(0))?;
         if len > MAX_FILE { return Err(Error::Limit); }
         reader.rewind()?;
@@ -128,7 +154,7 @@ impl Movie {
         encoded.try_reserve_exact(largest).map_err(|_| Error::Limit)?;
         encoded.resize(largest, 0);
         Ok(Self {
-            reader, index, encoded, pixels: Vec::new(),
+            reader: Packets { reader, next: None }, index, encoded, pixels: Vec::new(),
             width: 0, height: 0, current: None,
         })
     }
@@ -189,9 +215,6 @@ impl Movie {
     pub fn decode_step(&mut self, index: usize, budget: usize) -> Result<bool> {
         if self.current == Some(index) { return Ok(false); }
         let sample = *self.index.frames.get(index).ok_or(Error::Invalid)?;
-        if !matches!(self.index.codec, Codec::Avc(_)) {
-            self.reader.seek(SeekFrom::Start(u64::from(sample.start)))?;
-        }
         self.current = None;
         let (w, h) = match &mut self.index.codec {
             Codec::Avc(video) => {
@@ -201,10 +224,14 @@ impl Movie {
             }
             Codec::Jpeg => {
                 let jpeg = &mut self.encoded[..sample.len as usize];
-                self.reader.read_exact(jpeg)?;
+                self.reader.read(sample, jpeg)?;
                 decode_jpeg(jpeg, &mut self.pixels)?
             }
-            Codec::Yuv(format) => format.decode(&mut self.reader, &mut self.pixels)?,
+            Codec::Yuv(format) => {
+                let dims = format.decode(self.reader.at(sample)?, &mut self.pixels)?;
+                self.reader.next = Some(u64::from(sample.start) + u64::from(sample.len));
+                dims
+            }
         };
         self.width = w;
         self.height = h;

@@ -18,6 +18,15 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
 }
 
 #[test]
+fn drag_rule_is_optional_and_validated_for_live_overrides() {
+    let css = STYLE.replace("max-width: 350px", "max-width: 284px");
+    assert_eq!(ShellDesign::parse(LAYOUT, &css).unwrap().drag_width, 284.);
+    assert!(ShellDesign::parse(LAYOUT, &css.replace("284px", "20px")).is_none());
+    let old = STYLE.lines().filter(|line| !line.starts_with("#drag")).collect::<String>();
+    assert_eq!(ShellDesign::parse(LAYOUT, &old).unwrap().drag_width, 350.);
+}
+
+#[test]
 fn desktop_labels_keep_contrast_on_light_and_dark_wallpapers() {
     let stock = ShellDesign::bundled();
     assert_eq!(stock.label_ink, Color::WHITE);

@@ -10,6 +10,17 @@ picture, changed = media["picture"], media["changed"]
 
 
 class MediaTests(unittest.TestCase):
+    def test_pcm_before_video_does_not_pass_a_silent_playback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cue.wav"
+            with wave.open(str(path), "wb") as stream:
+                stream.setparams((2, 2, 48000, 0, "NONE", ""))
+                stream.writeframes(b"\x10\x01"*9000 + b"\0"*32000)
+            media["check_wave"](path)
+            end = path.stat().st_size
+            with self.assertRaises(AssertionError):
+                media["check_wave"](path, (end-32000, end))
+
     def test_line_out_rejects_empty_and_silent_dma(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "capture.wav"

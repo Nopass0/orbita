@@ -28,6 +28,10 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn reset_elements(&mut self) {
+        self.elements.clear();
+        self.partial_tree = false;
+    }
     pub(crate) fn size(&self) -> usize {
         self.source.capacity() + self.elements.capacity()
     }
@@ -56,6 +60,7 @@ impl Snapshot {
         // not add artificial nodes to the tree. Full values remain in Source.
         let _ = write!(self.elements, "{:indent$}<{name}", "", indent = depth * 2);
         for (key, value) in attrs {
+            if key=="data-oid" { continue; }
             if self.elements.len() >= TREE_LIMIT {
                 self.partial_tree = true;
                 break;

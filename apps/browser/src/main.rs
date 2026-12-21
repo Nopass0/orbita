@@ -307,6 +307,7 @@ impl Browser {
                     }
                     // Restore only when traversing the existing history. F5
                     // and typed URLs always use the network.
+                    self.document.live.take();
                     if !push
                         && value != current
                         && let Some(doc) = self.cache.restore(url.as_str())
@@ -321,7 +322,12 @@ impl Browser {
                                 web = true;
                                 self.cache.discard(response.url.as_str());
                                 self.network.response(&response, "document");
-                                html::render_page(response, self.lang, &mut self.network)
+                                html::render_page(
+                                    response,
+                                    self.lang,
+                                    &mut self.network,
+                                    &mut self.cache,
+                                )
                             }
                             Err(e) => {
                                 self.network.failure(url.as_str(), start, &e);
@@ -377,14 +383,20 @@ impl Browser {
     }
 
     fn open_movie(&mut self) {
-        let Some(bytes) = &self.document.video else { return };
+        let Some(bytes) = &self.document.video else {
+            return;
+        };
         let Some(root) = &self.root else { return };
         let save = || -> Option<String> {
             let mut nonce = [0u8; 8];
             getrandom::fill(&mut nonce).ok()?;
-            let path = root.join("Загрузки").join(format!("Movie-{:016x}.mp4", u64::from_le_bytes(nonce)));
+            let path = root
+                .join("Загрузки")
+                .join(format!("Movie-{:016x}.mp4", u64::from_le_bytes(nonce)));
             let metadata = fs::symlink_metadata(&path);
-            if !metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { return None; }
+            if !metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return None;
+            }
             fs::write(&path, bytes).ok()?;
             path.to_str().map(String::from)
         };
@@ -395,7 +407,9 @@ impl Browser {
                 orbita_sdk::view::open("video", &path);
                 format!("{} · {path}", l.text("Сохранено", "Saved"))
             }
-            None => l.text("Не удалось сохранить видео", "Video could not be saved").into(),
+            None => l
+                .text("Не удалось сохранить видео", "Video could not be saved")
+                .into(),
         };
     }
 
@@ -447,7 +461,7 @@ impl Browser {
                 .preview(value)
                 .unwrap_or_else(|| String::from("unavailable"));
         }
-        if self.root.is_some() {
+        if self.root.is_some() && !matches!(event, "event" | "link" | "submit") {
             self.bookmarks = read_list(self.root.as_ref(), BOOK_FILE);
             if [HOME, HISTORY].contains(&value) {
                 self.history = read_list(self.root.as_ref(), HIST_FILE);
@@ -476,45 +490,60 @@ impl Browser {
                 }
             }
             "bookmark" => self.bookmark(),
-            "link" => {
-                if let Some(run) = value
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|i| self.document.page.runs.get(i))
-                    .filter(|r| r.role == Role::Link)
+            "event" | "link" => {
+                let (index, data) = workspace::split(value);
+                if let Ok(index) = index.parse::<usize>()
+                    && self.document.interactive(index)
                 {
-                    match run.target.as_str() {
-                        "orbita:play" if self.document.video.is_some() => self.open_movie(),
-                        "orbita:confirm-clear" if current == HISTORY => {
-                            let mut doc = self.local(HISTORY);
-                            doc.page.runs.clear();
-                            doc.push(
-                                Role::Heading,
-                                self.lang.text("Удалить всю историю?", "Clear all history?"),
-                                "",
-                            );
-                            doc.push(Role::Gap, "", "");
-                            doc.push(
-                                Role::Link,
-                                self.lang.text("Удалить", "Clear"),
-                                "orbita:clear",
-                            );
-                            doc.push(Role::Gap, "", "");
-                            doc.push(Role::Link, self.lang.text("Отмена", "Cancel"), HISTORY);
-                            self.document = doc;
-                        }
-                        "orbita:clear" if current == HISTORY => {
-                            self.history.clear();
-                            self.past.clear();
-                            self.future.clear();
-                            self.cache = devtools::Cache::default();
-                            self.network = devtools::Network::default();
-                            self.document = self.local(HISTORY);
-                            if !store(self.root.as_ref(), HIST_FILE, &self.history) {
-                                self.write_error();
+                    if let Some(url) = self.document.event(
+                        index,
+                        data,
+                        self.lang,
+                        &mut self.network,
+                        &mut self.cache,
+                    ) {
+                        self.navigate(url.as_str(), true);
+                    }
+                } else if event == "link" {
+                    if let Some(run) = value
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| self.document.page.runs.get(i))
+                        .filter(|r| r.role == Role::Link)
+                    {
+                        match run.target.as_str() {
+                            "orbita:play" if self.document.video.is_some() => self.open_movie(),
+                            "orbita:confirm-clear" if current == HISTORY => {
+                                let mut doc = self.local(HISTORY);
+                                doc.page.runs.clear();
+                                doc.push(
+                                    Role::Heading,
+                                    self.lang.text("Удалить всю историю?", "Clear all history?"),
+                                    "",
+                                );
+                                doc.push(Role::Gap, "", "");
+                                doc.push(
+                                    Role::Link,
+                                    self.lang.text("Удалить", "Clear"),
+                                    "orbita:clear",
+                                );
+                                doc.push(Role::Gap, "", "");
+                                doc.push(Role::Link, self.lang.text("Отмена", "Cancel"), HISTORY);
+                                self.document = doc;
                             }
+                            "orbita:clear" if current == HISTORY => {
+                                self.history.clear();
+                                self.past.clear();
+                                self.future.clear();
+                                self.cache = devtools::Cache::default();
+                                self.network = devtools::Network::default();
+                                self.document = self.local(HISTORY);
+                                if !store(self.root.as_ref(), HIST_FILE, &self.history) {
+                                    self.write_error();
+                                }
+                            }
+                            _ => self.navigate(&run.target.clone(), true),
                         }
-                        _ => self.navigate(&run.target.clone(), true),
                     }
                 }
             }
@@ -591,7 +620,9 @@ fn script(args: &[String]) -> Option<String> {
     let mut scripts = vec![CONSOLE];
     let bundle;
     let mut args = args;
-    if let [flag, rest @ ..] = args && flag == "--node-libs" {
+    if let [flag, rest @ ..] = args
+        && flag == "--node-libs"
+    {
         bundle = ports::installed().ok()?;
         scripts.push(&bundle);
         args = rest;
@@ -602,7 +633,11 @@ fn script(args: &[String]) -> Option<String> {
         }
         [path] => {
             let mut source = String::new();
-            fs::File::open(path).ok()?.take(512 * 1024 + 1).read_to_string(&mut source).ok()?;
+            fs::File::open(path)
+                .ok()?
+                .take(512 * 1024 + 1)
+                .read_to_string(&mut source)
+                .ok()?;
             scripts.push(&source);
             engine::execute(&scripts, "__lines.join('\\n')")
         }
@@ -621,7 +656,9 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_default();
     if first == "--ports" {
-        if !ports::cli(args) { std::process::exit(1); }
+        if !ports::cli(args) {
+            std::process::exit(1);
+        }
         return;
     }
     if first == "--js" {
@@ -629,7 +666,9 @@ fn main() {
             println!("{text}");
             return;
         }
-        println!("js: script unavailable, exception or limit reached. Use js [--node-libs] <file.js> or -e <expression>");
+        println!(
+            "js: script unavailable, exception or limit reached. Use js [--node-libs] <file.js> or -e <expression>"
+        );
         std::process::exit(1);
     }
     if first == "--devtools" {
@@ -678,3 +717,5 @@ fn main() {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod interactive_tests;

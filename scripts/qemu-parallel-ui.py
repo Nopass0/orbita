@@ -129,7 +129,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
     if not measure:
         assert re.search(r"gui parallel raster complete \([2-8] APs, \d+ bands\)", log)
     assert log.count("desktop: label updated updates ") >= 2
-    assert "desktop: media image 640x400" in log
+    assert "desktop: media image 1280x720" in log
     # The very first timing line precedes the initial disk writeback.
     # Keep pointer edges separate from provisioning a fresh guest.
     wait("vfs sync wrote")

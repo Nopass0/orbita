@@ -25,6 +25,26 @@ fn listing(path: &str, response: &str) -> Option<(Vec<DirEntry>, Tags)> {
 }
 
 impl ExplorerApp {
+    pub(crate) fn post_move(&mut self, plan: &orbita_sdk::view::workspace::transfer::Move) -> Option<bool> {
+        self.remote.as_mut().map(|r| r.post(plan.request()))
+    }
+
+    pub(crate) fn refresh_move(&mut self, plan: &orbita_sdk::view::workspace::transfer::Move,
+        moved: bool, sys: &mut dyn crate::system::SystemPort) {
+        let relocated = moved.then(|| plan.relocated(&self.path)).flatten();
+        if moved {
+            for path in self.back.iter_mut().chain(&mut self.forward) {
+                if let Some(new) = plan.relocated(path) { *path = new; }
+            }
+        }
+        if let Some(new) = relocated {
+            self.path = new;
+        } else if self.path == plan.target() {
+            if moved { self.select_after_refresh = plan.names().first().cloned(); }
+        } else if self.path != plan.source() { return; }
+        self.reload(sys);
+    }
+
     pub(super) fn list_operation(&self) -> &'static str {
         match self.tag {
             Some(super::Tag::Work) => "list-work",
@@ -42,6 +62,14 @@ impl ExplorerApp {
     pub(super) fn apply_reply(&mut self, cx: &mut AppCx, request: &str, response: &str) {
         let (op, path) = split(request);
         let (kind, data) = split(response);
+        if op == "move" {
+            if let Some(plan) = orbita_sdk::view::workspace::transfer::Move::parse(path) {
+                let status = ["moved", "untagged", "partial", "conflict"].into_iter()
+                    .find(|s| *s == response).unwrap_or("failed");
+                cx.requests.push(super::Request::Moved(plan, status));
+            }
+            return;
+        }
         if op == "thumbnail" {
             let Some(i) = self.reading else { return };
             let Some(entry) = self.entries.get(i) else { return };

@@ -75,7 +75,7 @@ jobs:
       - name: Test native Rust std application packages
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --bin calculator --locked
-          for app in about monitor files settings images video terminal editor explorer preferences browser; do
+          for app in about monitor files settings images video terminal editor explorer preferences browser cc; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
       - name: Compare SDK string operations with host reference
@@ -331,7 +331,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 15"
+          check "pkg delivery staged 16"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="
@@ -456,10 +456,8 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
           ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
-          mkdir live-output
-          python3 -B scripts/make-live-usb.py \
-            --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
-            --output live-output/Orbita-Live-x86_64.img | tee live-output/SHA256SUMS
+          python3 -B -c "import runpy, pathlib; runpy.run_path('scripts/build-live.py')['publish'](pathlib.Path('target/x86_64-orbita-uefi/release/orbita-kernel.efi'), pathlib.Path('live-output'))"
+          (cd live-output && sha256sum -c SHA256SUMS)
       - name: Install QEMU + OVMF
         timeout-minutes: 8
         run: |
@@ -487,6 +485,10 @@ jobs:
           path: |
             live-output/Orbita-Live-x86_64.img
             live-output/SHA256SUMS
+            live-output/BOOTX64.EFI
+            live-output/BOOTX64.sha256
+            live-output/Orbita-USB.ps1
+            live-output/live-usb.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -46,6 +46,7 @@ pub struct Window<'a, A = &'a str> {
     html: &'a str,
     css: &'a str,
     images: &'a [(&'a str, &'a [u8])],
+    fixed_size: bool,
     actions: Vec<(&'a str, A)>,
 }
 
@@ -57,6 +58,7 @@ impl<'a> Window<'a> {
             html,
             css,
             images: &[],
+            fixed_size: false,
             actions: Vec::new(),
         }
     }
@@ -75,12 +77,20 @@ impl<'a> Window<'a> {
             html: self.html,
             css: self.css,
             images: self.images,
+            fixed_size: self.fixed_size,
             actions: actions.to_vec(),
         }
     }
 }
 
 impl<'a, A: Copy> Window<'a, A> {
+    /// Keep the launch size and hide maximize and resize controls. The
+    /// window can still be moved, minimized, restored and closed.
+    pub fn fixed_size(mut self) -> Self {
+        self.fixed_size = true;
+        self
+    }
+
     /// Supply named RGB PNG images for `<img src="…">` elements.
     pub fn images(mut self, images: &'a [(&'a str, &'a [u8])]) -> Self {
         self.images = images;
@@ -91,7 +101,7 @@ impl<'a, A: Copy> Window<'a, A> {
     /// one batch of changed labels. Returns `Ok(())` on a normal close.
     pub fn run(self, handle: impl FnMut(Event<A>, &mut Ui)) -> Result<(), ViewError> {
         let names: Vec<_> = self.actions.iter().map(|(name, _)| *name).collect();
-        View::show(self.title, self.html, self.css, &names, self.images)
+        View::show_with_options(self.title, self.html, self.css, &names, self.images, self.fixed_size)
             .ok_or(ViewError::Unavailable)?;
         dispatch(
             &self.actions,

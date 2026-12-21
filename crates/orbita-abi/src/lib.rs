@@ -702,6 +702,9 @@ pub mod nr {
     pub const MEDIA_AUDIO: u64 = 179;
     /// Discard queued samples for this media window on pause, seek or close.
     pub const MEDIA_SILENCE: u64 = 180;
+    /// Grow the calling process's private heap by a1 bytes, rounded up to pages.
+    /// Returns the first new address or zero on failure. Remaining arguments are zero.
+    pub const HEAP_GROW: u64 = 181;
     /// Length of one bounded audio buffer, after checking count and sample rate.
     pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
         if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {
@@ -717,13 +720,14 @@ pub mod nr {
     fn bounded_rgb24_length_checks_dimensions_before_multiplying() {
         assert_eq!(frame_len(960, 720), Some(2_073_600));
         assert_eq!(frame_len(1, 1), Some(3));
-        for (w, h) in [(0, 1), (1, 0), (961, 1), (1, 721), (u64::MAX, u64::MAX)] {
+        assert_eq!(frame_len(1280, 720), Some(2_764_800));
+        for (w, h) in [(0, 1), (1, 0), (1281, 1), (1, 721), (u64::MAX, u64::MAX)] {
             assert_eq!(frame_len(w, h), None);
         }
     }
     /// Exact size of a supported RGB24 frame, in bytes.
     pub const fn frame_len(width: u64, height: u64) -> Option<usize> {
-        if width == 0 || height == 0 || width > 960 || height > 720 {
+        if width == 0 || height == 0 || width > 1280 || height > 720 {
             None
         } else {
             Some((width * height * 3) as usize)
@@ -784,7 +788,8 @@ pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
 
 /// Fixed identity-mapped base for classic and extended applications.
 pub const APP_BASE: u64 = 0x1000_0000;
-/// Exclusive upper bound of the complete application reservation, including stack.
+/// End of the initial ELF and stack reservation. Private heap growth uses
+/// a separate user range and never moves the original image.
 pub const APP_END: u64 = APP_BASE + (16 << 20);
 /// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);

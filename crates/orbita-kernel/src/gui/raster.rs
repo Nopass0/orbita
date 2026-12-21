@@ -48,6 +48,7 @@ static DONE: Mutex<Option<Work>> = Mutex::new(None);
 enum Background {
     Idle,
     Queued(Frame, Atlas),
+    Image(u32, u32, u32, Arc<BitmapWallpaper>),
     Warmup(Alternate),
     Preview(SavedScene, ThemePreview),
     Building,
@@ -91,6 +92,7 @@ fn build_background() {
     let job = core::mem::replace(&mut *BACKGROUND.lock(), Background::Building);
     let next = match job {
         Background::Queued(frame, atlas) => SoftRenderer::prepare_background(&frame, &atlas),
+        Background::Image(w, h, key, image) => SoftRenderer::prepare_image(w, h, key, &image),
         Background::Warmup(alt) => {
             let result = alt.prepare();
             if result.is_some() {
@@ -146,9 +148,15 @@ fn background(work: &mut Work) {
         *slot = Background::Idle;
     }
     if matches!(*slot, Background::Idle) {
-        let mut atlas = None;
-        work.atlas.as_mut().unwrap().sync_raster(&mut atlas);
-        *slot = Background::Queued(work.frame.clone(), atlas.unwrap());
+        let batch = work.frame.batches[i];
+        *slot = if let Some(image) = &work.frame.bitmap_background && batch.start == batch.end {
+            // No glyphs, windows or picker cards are needed to cover the screen.
+            Background::Image(work.frame.width, work.frame.height, desired, image.clone())
+        } else {
+            let mut atlas = None;
+            work.atlas.as_mut().unwrap().sync_raster(&mut atlas);
+            Background::Queued(work.frame.clone(), atlas.unwrap())
+        };
         if !smp_ap::submit_to(1, build_background) {
             *slot = Background::Idle;
             return;
@@ -458,13 +466,18 @@ pub(super) fn prepare_wallpaper(desktop: &mut Desktop) -> Option<Wallpaper> {
         return None;
     }
     let mut slot = WALL.lock();
-    if matches!(*slot, Decode::Ready(..)) {
+    let updated = matches!(*slot, Decode::Ready(..));
+    if updated {
         if let Decode::Ready(preset, image) = core::mem::replace(&mut *slot, Decode::Idle) {
             desktop.install_wallpaper(preset, image);
         }
     }
     let desired = desktop.settings.wallpaper;
-    if desired == desktop.committed_wallpaper() || desired.png().is_none() {
+    if !updated && desired == desktop.committed_wallpaper() {
+        return None;
+    }
+    let low_memory = crate::ALLOCATOR.stats().free_bytes < 28 * 1024 * 1024;
+    if desktop.restore_wallpaper(low_memory) || desired.png().is_none() {
         return None;
     }
     if matches!(*slot, Decode::Idle) {

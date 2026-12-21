@@ -1,6 +1,7 @@
 #panel { display: flex; height: 40px; }
 #desktop { display: flex; }
 #desktop label { color: #ffffffff; background: #090d1bad; }
+#drag { max-width: 350px; height: 32px; border-radius: 12px; }
 #dock { display: flex; gap: 10px; margin-bottom: 14px; border-radius: 26px; }
 #dock button { width: 44px; }
 #launcher { width: 814px; border-radius: 26px; }

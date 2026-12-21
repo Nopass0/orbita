@@ -1591,6 +1591,15 @@ impl FilesystemVolume for MemoryVolume {
         let old_parent_inode = self.inode_for_handle(old_parent.0)?;
         let new_parent_inode = self.inode_for_handle(new_parent.0)?;
         let moved_inode = self.lookup_child(old_parent_inode, old_name)?.ok_or(FsError::NotFound)?;
+        // Check resolved ancestors before detaching anything. Lexical path
+        // comparisons miss links that point back into the directory.
+        if matches!(self.node(moved_inode)?.data, MemoryNodeData::Directory(_)) {
+            let mut ancestor = new_parent_inode;
+            while ancestor.0 != self.superblock.root_inode {
+                if ancestor == moved_inode { return Err(FsError::InvalidPath); }
+                ancestor = self.node(ancestor)?.parent.ok_or(FsError::InvalidPath)?;
+            }
+        }
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
         }
@@ -1796,6 +1805,20 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn rename_rejects_self_and_descendants_through_aliases_before_detaching() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/tree/child").unwrap();
+        fs.create_symlink_path("/alias", "/tree/child").unwrap();
+        for destination in ["/tree/self", "/tree/child/tree", "/alias/tree"] {
+            assert_eq!(fs.rename_path("/tree", destination), Err(FsError::InvalidPath));
+            assert!(fs.stat_path("/tree/child").is_ok());
+        }
+        fs.rename_path("/tree", "/new").unwrap();
+        assert!(fs.stat_path("/new/child").is_ok());
+    }
 
     #[test]
     fn revision_tracks_in_place_saves_renames_and_deletes_but_not_reads() {

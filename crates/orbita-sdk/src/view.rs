@@ -61,7 +61,12 @@ impl<'a> View<'a> {
     /// Invalid updates leave the last accepted view intact.
     pub fn show(title: &str, layout: &str, css: &str, actions: &'a [&'a str],
                 images: &[(&str, &[u8])]) -> Option<Self> {
-        let mut packet = Vec::from(*b"OV01");
+        Self::show_with_options(title, layout, css, actions, images, false)
+    }
+
+    fn show_with_options(title: &str, layout: &str, css: &str, actions: &'a [&'a str],
+                         images: &[(&str, &[u8])], fixed_size: bool) -> Option<Self> {
+        let mut packet = if fixed_size { Vec::from(*b"OV02\x01") } else { Vec::from(*b"OV01") };
         for s in [title, layout, css] { field(&mut packet, s.as_bytes()); }
         packet.push(u8::try_from(actions.len()).ok()?);
         for name in actions { field(&mut packet, name.as_bytes()); }

@@ -149,6 +149,9 @@ pub(super) struct ShellDesign {
     pub icons: bool,
     pub label_ink: Color,
     pub label_background: Color,
+    pub drag_width: f32,
+    pub drag_height: f32,
+    pub drag_radius: f32,
     pub panel: bool,
     pub panel_height: f32,
     pub title_height: f32,
@@ -259,7 +262,7 @@ impl ShellDesign {
                 .unwrap_or(body.trim())
                 .split(';')
             {
-                if declarations.len() >= 16 {
+                if declarations.len() >= 20 {
                     return None;
                 }
                 let (key, value) = pair.split_once(':')?;
@@ -301,6 +304,9 @@ impl ShellDesign {
             icons: display(take("#desktop", "display")?)?,
             label_ink: rgba(take("#desktop label", "color")?)?,
             label_background: rgba(take("#desktop label", "background")?)?,
+            drag_width: px(take("#drag", "max-width").unwrap_or("350px"), 160, 512)?,
+            drag_height: px(take("#drag", "height").unwrap_or("32px"), 24, 64)?,
+            drag_radius: px(take("#drag", "border-radius").unwrap_or("12px"), 0, 32)?,
             panel_height: px(take("#panel", "height")?, 34, 64)?,
             title_height: px(take("#window header", "height")?, 36, 64)?,
             window_radius: px(take("#window", "border-radius")?, 0, 32)?,

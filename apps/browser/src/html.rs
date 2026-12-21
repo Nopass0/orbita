@@ -4,6 +4,7 @@ use crate::{
     css::{Sheet, Visibility},
     devtools::{Cache, Snapshot},
     net,
+    scripts::{Outcome, Session},
 };
 use encoding_rs::{Encoding, UTF_8};
 use html5gum::{
@@ -14,6 +15,7 @@ use orbita_sdk::{
     sys::appearance::Language,
     view::workspace::document::{MAX_RUNS, Page, Role, Run},
 };
+use std::{collections::BTreeMap, rc::Rc};
 use url::Url;
 
 const MAX_CONTENT: usize = 224 * 1024;
@@ -27,6 +29,9 @@ pub struct Document {
     pub video: Option<Vec<u8>>,
     pub(crate) inspector: Snapshot,
     pub(crate) expires: Option<std::time::Instant>,
+    pub(crate) live: Option<Session>,
+    controls: BTreeMap<usize, u32>,
+    styles: BTreeMap<String, Option<Rc<str>>>,
     used: usize,
     clipped: bool,
 }
@@ -74,6 +79,112 @@ impl Form {
 }
 
 impl Document {
+    pub(crate) fn interactive(&self, run: usize) -> bool {
+        self.live.is_some() && self.controls.contains_key(&run)
+    }
+
+    /// Resolve only run indices belonging to the current live page. A page
+    /// never chooses a native action. A failed turn drops the entire realm.
+    pub(crate) fn event(
+        &mut self,
+        index: usize,
+        data: &str,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) -> Option<Url> {
+        let node = *self.controls.get(&index)?;
+        if data.len() > 32768 {
+            return None;
+        }
+        let mut fields = Vec::new();
+        for line in data.lines().take(MAX_FORM_FIELDS) {
+            let (i, value) = line.split_once('\t')?;
+            let i = i.parse::<usize>().ok()?;
+            if self.page.runs.get(i)?.role != Role::Field || value.len() > 8192 {
+                return None;
+            }
+            fields.push((*self.controls.get(&i)?, value));
+        }
+        let mut live = self.live.take()?;
+        match live.event(node, &fields, network) {
+            Some(Outcome::Navigate(url)) => {
+                self.live = Some(live);
+                let page = Url::parse(&self.page.url).ok()?;
+                let clicked = &self.page.runs[index];
+                (url.origin() == page.origin()
+                    || (clicked.role == Role::Link && clicked.target == url.as_str()))
+                .then_some(url)
+            }
+            Some(Outcome::Page(html)) => {
+                self.live = Some(live);
+                let url = Url::parse(&self.page.url).ok()?;
+                self.page.title.clear();
+                self.page.runs.clear();
+                self.forms.clear();
+                self.controls.clear();
+                self.inspector.reset_elements();
+                self.clipped = false;
+                self.used = 0;
+                self.read_html(&url, &html, lang, true, network, cache);
+                self.finish(lang);
+                None
+            }
+            None => {
+                self.page.status = lang
+                    .text(
+                        "Сценарий остановлен. F5 для перезагрузки.",
+                        "Script stopped. Press F5 to reload.",
+                    )
+                    .into();
+                None
+            }
+        }
+    }
+
+    fn read_html(
+        &mut self,
+        url: &Url,
+        input: &str,
+        lang: Language,
+        external: bool,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) {
+        let sheet = Sheet::with_links(input, |href, limit| {
+            if !external {
+                return None;
+            }
+            let src = net::link(url, href)?;
+            if let Some(text) = self.styles.get(src.as_str()) {
+                return text.clone();
+            }
+            if self.styles.len() >= 4 {
+                return None;
+            }
+            // Parsed pages depending on a stylesheet may outlive its cache
+            // lifetime. Rebuild those on navigation, reusing fresh resources.
+            self.expires = None;
+            let text = cache.asset(url, src.clone(), "style", limit, network);
+            self.styles.insert(src.into(), text.clone());
+            text
+        });
+        Reader {
+            result: self,
+            base: url.clone(),
+            url,
+            lang,
+            base_set: false,
+            stack: vec![],
+            title: false,
+            link: None,
+            link_node: None,
+            form: None,
+            submit: None,
+            submit_node: None,
+        }
+        .parse(input, &sheet);
+    }
     /// Allocated buffer capacities plus a small allowance for each URL.
     pub(crate) fn cache_size(&self) -> usize {
         let page = &self.page;
@@ -251,8 +362,10 @@ struct Reader<'a> {
     stack: Vec<(String, Role)>,
     title: bool,
     link: Option<Url>,
+    link_node: Option<u32>,
     form: Option<usize>,
     submit: Option<String>,
+    submit_node: Option<(String, u32)>,
 }
 
 fn block(name: &str) -> Option<Role> {
@@ -301,7 +414,13 @@ impl Reader<'_> {
             return;
         }
         if let Some(url) = &self.link {
+            let before = self.result.page.runs.len();
             self.result.plain(Role::Link, s, url.as_str());
+            if let Some(id) = self.link_node {
+                for i in before..self.result.page.runs.len() {
+                    self.result.controls.insert(i, id);
+                }
+            }
         } else {
             self.result.plain(role, s, "");
         }
@@ -309,6 +428,14 @@ impl Reader<'_> {
 
     fn start(&mut self, tag: &Tag) {
         let name = tag.name.as_str();
+        let node = if self.result.live.is_some() && !tag.has("disabled") {
+            tag.get("data-oid")
+                .parse::<u32>()
+                .ok()
+                .filter(|id| *id != 0)
+        } else {
+            None
+        };
         if let Some(gap) = block(name) {
             self.result.gap(gap);
         }
@@ -319,6 +446,40 @@ impl Reader<'_> {
         };
         if !anchor.is_empty() && anchor.len() <= 512 {
             self.result.push(Role::Anchor, "", anchor);
+        }
+        if let Some(id) = node {
+            if name == "input" {
+                match tag.get("type").to_ascii_lowercase().as_str() {
+                    "" | "text" | "search" => {
+                        let placeholder = if tag.get("placeholder").is_empty() {
+                            tag.get("name")
+                        } else {
+                            tag.get("placeholder")
+                        };
+                        self.control(id, Role::Field, placeholder, tag.get("value"));
+                        return;
+                    }
+                    "submit" | "button" => {
+                        let label = if tag.get("value").is_empty() {
+                            self.lang.text("Отправить", "Submit")
+                        } else {
+                            tag.get("value")
+                        };
+                        self.control(id, Role::Submit, label, "");
+                        return;
+                    }
+                    _ => {}
+                }
+            } else if self.submit.is_none()
+                && (name == "button"
+                    || (name == "a" && !tag.has("href"))
+                    || tag.get("role") == "button"
+                    || matches!(name, "span" | "strong" | "p"))
+            {
+                self.submit = Some(String::new());
+                self.submit_node = Some((name.into(), id));
+                return;
+            }
         }
         let role = match name {
             "h1" => Some(Role::Heading),
@@ -343,6 +504,7 @@ impl Reader<'_> {
                 }
             }
             "a" => {
+                self.link_node = node;
                 self.link = tag
                     .has("href")
                     .then(|| net::link(&self.base, tag.get("href")))
@@ -352,11 +514,15 @@ impl Reader<'_> {
             "td" | "th" => self.text("    "),
             "video" | "source" if tag.has("src") => {
                 if let Some(url) = net::link(&self.base, tag.get("src"))
-                    && (name == "video" || tag.get("type").starts_with("video/")
+                    && (name == "video"
+                        || tag.get("type").starts_with("video/")
                         || url.path().to_ascii_lowercase().ends_with(".mp4"))
                 {
-                    self.result.push(Role::Link,
-                        self.lang.text("Открыть видео", "Open video"), url.as_str());
+                    self.result.push(
+                        Role::Link,
+                        self.lang.text("Открыть видео", "Open video"),
+                        url.as_str(),
+                    );
                 }
             }
             "img" => {
@@ -450,7 +616,27 @@ impl Reader<'_> {
         }
     }
 
+    fn control(&mut self, id: u32, role: Role, text: &str, value: &str) {
+        let index = self.result.page.runs.len();
+        self.result
+            .push(role, text, &format!("dom:{id}\t{}", short(value, 2048)));
+        if self.result.page.runs.len() > index {
+            self.result.controls.insert(index, id);
+        }
+    }
+
     fn end(&mut self, name: &str) {
+        if self.submit_node.as_ref().is_some_and(|(n, _)| n == name) {
+            let (_, id) = self.submit_node.take().unwrap();
+            let label = self.submit.take().unwrap_or_default();
+            let label = if label.trim().is_empty() {
+                self.lang.text("Кнопка", "Button")
+            } else {
+                label.trim()
+            };
+            self.control(id, Role::Submit, label, "");
+            return;
+        }
         if let Some(pos) = self.stack.iter().rposition(|(n, _)| n == name) {
             self.stack.truncate(pos);
         }
@@ -458,7 +644,10 @@ impl Reader<'_> {
             self.result.gap(gap);
         }
         match name {
-            "a" => self.link = None,
+            "a" => {
+                self.link = None;
+                self.link_node = None;
+            }
             "title" => self.title = false,
             "form" => self.form = None,
             "button" => {
@@ -470,8 +659,7 @@ impl Reader<'_> {
         }
     }
 
-    fn parse(mut self, input: &str) {
-        let sheet = Sheet::collect(input);
+    fn parse(mut self, input: &str, sheet: &Sheet) {
         let mut tag = Tag::default();
         let mut attr = String::new();
         let mut ancestors = Vec::<(String, Visibility)>::new();
@@ -516,21 +704,51 @@ impl Reader<'_> {
                             self_closing,
                         );
                         let parent = ancestors.last().map_or(Visibility::Visible, |a| a.1);
-                        let hidden_field = name == "input" && tag.get("type").eq_ignore_ascii_case("hidden");
+                        let hidden_field =
+                            name == "input" && tag.get("type").eq_ignore_ascii_case("hidden");
                         let visibility = if hidden_field {
                             // Hidden form data is submitted even if CSS hides the input.
                             parent
-                        } else if matches!(name, "script" | "style" | "template" | "svg" |
-                            "iframe" | "canvas" | "object" | "textarea") || tag.has("hidden")
+                        } else if matches!(
+                            name,
+                            "script"
+                                | "style"
+                                | "template"
+                                | "svg"
+                                | "iframe"
+                                | "canvas"
+                                | "object"
+                                | "textarea"
+                        ) || tag.has("hidden")
                             || tag.get("aria-hidden").eq_ignore_ascii_case("true")
                         {
                             Visibility::Suppressed
                         } else {
-                            sheet.resolve(parent, name, tag.get("id"), tag.get("class"), tag.get("style"))
+                            sheet.resolve(
+                                parent,
+                                name,
+                                tag.get("id"),
+                                tag.get("class"),
+                                tag.get("style"),
+                            )
                         };
-                        let void = matches!(name, "area" | "base" | "br" | "col" | "embed"
-                            | "hr" | "img" | "input" | "link" | "meta" | "param" | "source"
-                            | "track" | "wbr");
+                        let void = matches!(
+                            name,
+                            "area"
+                                | "base"
+                                | "br"
+                                | "col"
+                                | "embed"
+                                | "hr"
+                                | "img"
+                                | "input"
+                                | "link"
+                                | "meta"
+                                | "param"
+                                | "source"
+                                | "track"
+                                | "wbr"
+                        );
                         if !self_closing && !void {
                             if ancestors.len() == 256 {
                                 // Never forget a hidden parent and expose its subtree.
@@ -577,10 +795,20 @@ impl Reader<'_> {
 
 #[cfg(test)]
 pub fn render(response: net::Response, lang: Language) -> Document {
-    render_page(response, lang, &mut crate::devtools::Network::default())
+    render_page(
+        response,
+        lang,
+        &mut crate::devtools::Network::default(),
+        &mut Cache::default(),
+    )
 }
 
-pub fn render_page(response: net::Response, lang: Language, network: &mut crate::devtools::Network) -> Document {
+pub fn render_page(
+    response: net::Response,
+    lang: Language,
+    network: &mut crate::devtools::Network,
+    cache: &mut Cache,
+) -> Document {
     let net::Response {
         url,
         status,
@@ -619,35 +847,53 @@ pub fn render_page(response: net::Response, lang: Language, network: &mut crate:
         if html {
             // The inspector keeps the original response. Only the DOM
             // snapshot feeds the tokenizer, and never the desktop SDK parser.
-            let rendered = if status == 200 && !meta.scripts_blocked {
-                crate::scripts::execute(&url, &input, network)
-            } else { None };
-            if rendered.is_some() { doc.expires = None; }
-            Reader {
-                result: &mut doc,
-                base: url.clone(),
-                url: &url,
+            let external = status == 200
+                && !meta.scripts_blocked
+                && !input
+                    .as_bytes()
+                    .windows(23)
+                    .any(|w| w.eq_ignore_ascii_case(b"content-security-policy"));
+            let rendered = if external {
+                Session::open(&url, &input, network, cache).map(|(session, markup)| {
+                    doc.live = Some(session);
+                    doc.expires = None;
+                    markup
+                })
+            } else {
+                None
+            };
+            doc.read_html(
+                &url,
+                rendered.as_deref().unwrap_or(&input),
                 lang,
-                base_set: false,
-                stack: vec![],
-                title: false,
-                link: None,
-                form: None,
-                submit: None,
-            }
-            .parse(rendered.as_deref().unwrap_or(&input));
+                external,
+                network,
+                cache,
+            );
         } else {
             doc.plain(Role::Code, &input, "");
         }
-    } else if status == 200 && matches!(mime, "video/mp4" | "video/x-m4v" | "application/mp4")
+    } else if status == 200
+        && matches!(mime, "video/mp4" | "video/x-m4v" | "application/mp4")
         && body.get(4..8) == Some(b"ftyp")
     {
-        doc.page.title = short(url.path_segments().and_then(|mut s| s.next_back()).unwrap_or("MP4"), 120);
+        doc.page.title = short(
+            url.path_segments()
+                .and_then(|mut s| s.next_back())
+                .unwrap_or("MP4"),
+            120,
+        );
         doc.push(Role::Heading, &doc.page.title.clone(), "");
         doc.push(Role::Note, &doc.page.status.clone(), "");
         doc.push(Role::Gap, "", "");
-        doc.push(Role::Link, lang.text("Сохранить в Загрузки и открыть в Видео",
-            "Save to Downloads and open in Video"), "orbita:play");
+        doc.push(
+            Role::Link,
+            lang.text(
+                "Сохранить в Загрузки и открыть в Видео",
+                "Save to Downloads and open in Video",
+            ),
+            "orbita:play",
+        );
         doc.expires = None;
         doc.video = Some(body);
     } else if mime.starts_with("image/")

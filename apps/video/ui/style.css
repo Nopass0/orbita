@@ -1,13 +1,17 @@
 :root { padding: 14px; gap: 9px; background: var(--surface-base); }
-#media { height: 96px; object-fit: contain; background: #0c0f19; border-radius: 12px; transition-duration: 160ms; }
-#track { height: 26px; font-size: 17px; color: var(--ink); text-align: left; padding: 6px; flex-grow: 4; }
-#format { height: 26px; font-size: 12px; color: var(--ink-muted); text-align: right; padding: 6px; flex-grow: 5; }
+#media { height: 96px; object-fit: contain; background: #0c0f19; border-radius: 15px; transition-duration: 140ms; }
+#track { height: 26px; font-size: 15px; font-weight: 600; color: var(--ink); text-align: left; padding: 4px; flex-grow: 4; text-overflow: tail; }
+#format { height: 26px; font-size: 12px; color: var(--ink-muted); text-align: right; padding: 6px; flex-grow: 5; text-overflow: shrink; }
 #position { height: 16px; font-family: mono; color: var(--ink); font-size: 12px; }
 #duration { height: 16px; font-family: mono; color: var(--ink-muted); font-size: 12px; }
-#progress { height: 12px; color: var(--accent); background: var(--surface-sunken); flex-grow: 9; border-radius: 6px; transition-duration: 80ms; }
-button { height: 40px; font-size: 13px; color: var(--ink); background: var(--surface-raised); border-radius: 12px; transition-duration: 120ms; }
-#toggle { flex-grow: 2; font-size: 15px; background: var(--accent); color: var(--on-accent); }
-#repeat { background: var(--accent-soft); color: var(--accent-text); }
-#folder { background: var(--surface-sunken); }
-#mute { height: 26px; color: var(--accent-text); background: var(--accent-soft); flex-grow: 2; font-size: 12px; }
+#progress { height: 16px; color: var(--accent); background: var(--surface-sunken); flex-grow: 9; border-radius: 6px; transition-duration: 55ms; }
+button { height: 40px; font-size: 13px; font-weight: 500; text-overflow: shrink; color: var(--ink); background: var(--surface-raised); border-radius: 13px; transition-duration: 125ms; }
+#previous { icon: i-chev-l; icon-color: var(--accent-text); }
+#next { icon: i-chev-r; icon-color: var(--accent-text); }
+#back { background: var(--surface-sunken); font-family: mono; }
+#forward { background: var(--surface-sunken); font-family: mono; }
+#toggle { flex-grow: 2; font-size: 15px; font-weight: 600; background: linear-gradient(115deg, var(--accent), var(--accent-hover)); color: var(--on-accent); border-radius: 20px; }
+#repeat { background: var(--accent-soft); color: var(--accent-text); font-size: 12px; }
+#folder { icon: i-folder; icon-color: var(--accent-text); }
+#mute { height: 26px; icon: i-volume; color: var(--accent-text); background: var(--accent-soft); flex-grow: 2; font-size: 12px; }
 #volume { height: 26px; color: var(--accent); background: var(--surface-sunken); flex-grow: 2; border-radius: 6px; transition-duration: 80ms; }

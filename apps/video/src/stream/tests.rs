@@ -7,6 +7,53 @@ fn open(bytes: impl Into<Vec<u8>>) -> Result<Movie> {
 }
 
 #[test]
+fn tiled_chroma_conversion_matches_scalar_pixels_and_rejects_short_planes() {
+    let y:Vec<_> = (0..=255).collect();
+    let v:Vec<_> = (0..64).map(|i| (i*47) as u8).collect();
+    let u:Vec<_> = (0..64).map(|i| (i*61) as u8).collect();
+    let mut rgb = vec![0; 256*3];
+    avc::paint_420(16,&y,&u,&v,&mut rgb).unwrap();
+    for (i,p) in rgb.chunks_exact(3).enumerate() {
+        let chroma = i/32*8+(i%16)/2;
+        assert_eq!(p,y4m::convert(y[i],u[chroma],v[chroma],false));
+    }
+    assert_eq!(avc::paint_420(16,&y,&u[..63],&v,&mut rgb), Err(Error::Invalid));
+}
+
+#[test]
+fn interleaved_video_and_audio_reuse_buffered_file_ranges() {
+    use std::{cell::Cell, rc::Rc};
+    struct InputProbe {
+        bytes: Cursor<&'static [u8]>,
+        calls: Rc<Cell<usize>>,
+    }
+    impl Read for InputProbe {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            self.calls.set(self.calls.get()+1);
+            self.bytes.read(bytes)
+        }
+    }
+    impl Seek for InputProbe {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.calls.set(self.calls.get()+1);
+            self.bytes.seek(pos)
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let mut movie=Movie::open(InputProbe {
+        bytes:Cursor::new(crate::player::DEMO),
+        calls:calls.clone(),
+    }).unwrap();
+    calls.set(0);
+    for i in 0..30 {
+        movie.decode(i).unwrap();
+        movie.audio(movie.rate().time(i), 700, |_, _| true);
+    }
+    println!("30 MP4 frames plus AAC, file read/seek calls: {}",calls.get());
+    assert!(calls.get()<25, "{} underlying file calls", calls.get());
+}
+
+#[test]
 fn mp4_streams_real_baseline_frames_and_the_aac_track_in_lockstep() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/orbit.mp4");
     let mut movie = Movie::open(std::fs::File::open(path).unwrap()).unwrap();

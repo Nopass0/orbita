@@ -51,6 +51,7 @@ impl Resources {
 /// Retained scene for one native window.
 #[derive(Default)]
 pub struct NativeView {
+    pub(crate) fixed_size: bool,
     /// Caption for the window manager.
     pub title: String,
     resources: Resources,
@@ -166,7 +167,11 @@ impl NativeView {
     /// Validate the entire SDK packet before replacing a live window.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         if packet.len() > 512 * 1024 { return None; }
-        let mut data = packet.strip_prefix(b"OV01")?;
+        let (mut data, fixed_size) = if let Some(data) = packet.strip_prefix(b"OV01") {
+            (data, false)
+        } else {
+            (packet.strip_prefix(b"OV02\x01")?, true)
+        };
         let title = string(&mut data)?;
         let layout = string(&mut data)?;
         let css = string(&mut data)?;
@@ -186,7 +191,9 @@ impl NativeView {
             let bytes = field(&mut data)?;
             resources.add_image(name, bytes)?;
         }
-        Self::build(title, resources)
+        let mut view = Self::build(title, resources)?;
+        view.fixed_size = fixed_size;
+        Some(view)
     }
 
     fn build(title: &str, mut resources: Resources) -> Option<Self> {

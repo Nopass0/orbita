@@ -183,7 +183,16 @@ pub(crate) fn init_persistent_disk(
     let mut fs = match OrbitaDiskFs::mount(&mut device) {
         Ok(fs) => fs,
         Err(_) => {
-            // First boot: format using the whole image capacity.
+            // A mount error alone is never permission to format a disk.
+            // Only provision the development VM's blank data image.
+            let mut header = [0u8; 1024];
+            if !device.inner.is_emulated_disk()
+                || !device.inner.read_sectors(0, 2, &mut header)
+                || header.iter().any(|byte| *byte != 0)
+            {
+                orbita_platform::log_line("Orbita OS: refused automatic disk initialization");
+                return None;
+            }
             let blocks = sectors.min(u32::MAX as u64) as u32;
             if OrbitaDiskFs::format(&mut device, blocks).is_err() {
                 return None;

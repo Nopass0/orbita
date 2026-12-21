@@ -42,6 +42,24 @@ fn encode(path: &str, mut entries: Vec<String>, tags: &Tags, filter: Option<Tag>
 }
 
 fn handle(op: &str, path: &str) -> Result<String, FsError> {
+    if op == "move" {
+        let plan = workspace::transfer::Move::parse(path).ok_or(FsError::InvalidArgument)?;
+        let existing = fs::list_dir(plan.target())?;
+        if plan.names().iter().any(|name| existing.iter().any(|e| e.trim_end_matches('/') == name)) {
+            return Ok("conflict".into());
+        }
+        // Orbita FS_RENAME also rejects collisions at commit time. Run the
+        // whole group under the same credentials as the listing process.
+        if let Err((_, restored)) = plan.apply(|a, b| std::fs::rename(a, b)) {
+            return Ok(if restored { "failed" } else { "partial" }.into());
+        }
+        if let Ok(index) = read_tags()
+            && let Some(text) = Tags::decode(&index).moved(&plan)
+            && fs::write(tags::FILE, text.as_bytes()).is_err() {
+            return Ok("untagged".into());
+        }
+        return Ok("moved".into());
+    }
     if !path.starts_with('/') || path.chars().any(char::is_control) {
         return Err(FsError::InvalidArgument);
     }
@@ -103,6 +121,8 @@ mod tests {
     }
     #[test]
     fn paths_and_new_names_are_literal() {
+        assert!(handle("move", "/x\n/x/y\ny").is_err());
+        assert!(handle("move", "/x\n/z\n../y").is_err());
         let entries = ["Новая папка/".into(), "Новая папка 2".into(), "Новый файл.txt".into()];
         assert_eq!(next_name(&entries, true), "Новая папка 3");
         assert_eq!(next_name(&entries, false), "Новый файл.txt 2");

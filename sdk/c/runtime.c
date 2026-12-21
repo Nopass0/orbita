@@ -47,6 +47,14 @@ static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
     return result;
 }
 
+/* Zero and small values are errors, including responses from older kernels. */
+uintptr_t orb_heap_grow(size_t bytes) {
+    uintptr_t result = orb_call(181, bytes, 0, 0, 0);
+    const uintptr_t base = UINT64_C(64) << 39;
+    return result >= base && result < base + (UINT64_C(1) << 39)
+           && !(result & 4095) ? result : 0;
+}
+
 uint64_t orb_start_section(unsigned section, char *out, size_t size) {
     return orb_call(47, section, (uintptr_t)out, size, 0);
 }

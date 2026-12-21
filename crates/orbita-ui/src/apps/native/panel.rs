@@ -17,6 +17,8 @@ pub(crate) struct Workspace {
     pub style: TextStyle,
     pub ink: Color,
     pub sidebar_tail: Option<Rect>,
+    /// The typed binding index under a captured drag, clipped by the sidebar.
+    pub sidebar_hover: Option<(usize, Rect)>,
     pub search: Option<Rect>,
 }
 
@@ -173,6 +175,10 @@ impl NativeView {
             if node.tag == "slot" {
                 work.search = Some(rect.intersect(&area));
             } else if !rect.intersect(&area).is_empty() {
+                if cx.ui.drag_hover(rect) {
+                    work.sidebar_hover = node.action.and_then(|a| a.checked_sub(1))
+                        .map(|i| (i as usize, rect.intersect(&area)));
+                }
                 self.context.target(cx, i, node, rect);
                 if let Some(action) = self.context.draw(cx, i, node, rect, false) {
                     if self.events.len() < 32 { self.events.push_back(action); }
@@ -222,7 +228,7 @@ impl NativeView {
             if node.id == slot {
                 workspace = Some(Workspace { rect: r.inset_xy(node.padding.min(w / 2.), 0.),
                     radius: node.radius, style: text::LABEL_MD, ink: cx.ui.theme.ink,
-                    sidebar_tail: None, search: None });
+                    sidebar_tail: None, sidebar_hover: None, search: None });
             } else if let Some(action) = self.context.draw(cx, i, node, r, false) {
                 if self.events.len() < 32 { self.events.push_back(action); }
             }
@@ -236,7 +242,7 @@ impl NativeView {
     pub(crate) fn draw_panel(&mut self, cx: &mut AppCx, body: Rect) -> Workspace {
         let mut workspace = Workspace {
             rect: body, radius: 0., style: text::MONO_MD, ink: cx.ui.theme.ink,
-            sidebar_tail: None, search: None,
+            sidebar_tail: None, sidebar_hover: None, search: None,
         };
         self.sync_menu(cx);
         let body = self.sidebar(cx, body, &mut workspace);

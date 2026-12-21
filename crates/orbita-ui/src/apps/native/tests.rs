@@ -6,6 +6,17 @@ fn put(packet: &mut Vec<u8>, s: &str) {
     packet.extend_from_slice(s.as_bytes());
 }
 
+#[test]
+fn fixed_window_flag_is_explicit_and_unknown_flags_are_rejected() {
+    let old = packet("<p id=\"n\">0</p>", "", &[]);
+    assert!(!NativeView::parse(&old).unwrap().fixed_size);
+    let mut new = Vec::from(*b"OV02\x01");
+    new.extend_from_slice(&old[4..]);
+    assert!(NativeView::parse(&new).unwrap().fixed_size);
+    new[4] = 3;
+    assert!(NativeView::parse(&new).is_none());
+}
+
 fn packet(layout: &str, css: &str, actions: &[&str]) -> Vec<u8> {
     let mut p = Vec::from(*b"OV01");
     put(&mut p, "Test");

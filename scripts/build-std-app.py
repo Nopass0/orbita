@@ -174,7 +174,7 @@ def build(manifest, name, output):
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
                    "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
-        if name in ("video", "browser", "explorer"):
+        if name in ("video", "browser", "explorer", "images"):
             command.insert(command.index("-Clink-arg=-T" + str(PORT / "app.ld")),
                            "-Clink-arg=--defsym=__orb_large_heap=1")
         # JSON events identify the artifact for this invocation even when other

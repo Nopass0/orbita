@@ -1,5 +1,5 @@
 /* The embedded interpreter has no JS std/os library, loader or native
- * objects. All memory and execution state belongs to this invocation. */
+ * objects. Each document owns one arena and interpreter, including callbacks. */
 #include "quickjs.h"
 #include <stdlib.h>
 #include <string.h>
@@ -120,28 +120,56 @@ static int interrupt(JSRuntime *rt, void *opaque) {
     return budget->stopped;
 }
 
-/* Scripts are NUL-terminated UTF-8. The last one evaluates the result
- * expression after all earlier script jobs. No JS object escapes the realm. */
-size_t orbita_js_eval(const char *const *scripts, size_t count, uint8_t *out,
-                      size_t limit, Expired expired, const void *deadline) {
+typedef struct Realm {
+    Arena arena;
+    JSRuntime *rt;
+    JSContext *ctx;
+    Block *mem;
+} Realm;
+
+void orbita_js_close(Realm *realm) {
+    if (realm->rt) {
+        JS_UpdateStackTop(realm->rt);
+        if (realm->ctx) JS_FreeContext(realm->ctx);
+        JS_FreeRuntime(realm->rt);
+    }
+    free(realm->mem);
+    free(realm);
+}
+
+Realm *orbita_js_open(void) {
     const size_t heap = 3u * 1024 * 1024;
+    Realm *realm = malloc(sizeof(*realm));
+    if (!realm) return NULL;
+    *realm = (Realm){0};
     Block *mem = malloc(heap);
-    if (!mem) return SIZE_MAX;
-    Arena arena = { .end = (uint8_t *)mem + heap };
+    if (!mem) { free(realm); return NULL; }
+    realm->mem = mem;
+    realm->arena.end = (uint8_t *)mem + heap;
     *mem = (Block){ .size = heap };
-    link_free(&arena, mem);
-    Budget budget = { expired, deadline, 12000, 0 };
+    link_free(&realm->arena, mem);
     const JSMallocFunctions allocator = {
         take_memory, release_memory, resize_memory, capacity
     };
-    size_t result = SIZE_MAX;
-    JSRuntime *rt = JS_NewRuntime2(&allocator, &arena);
-    if (!rt) { free(mem); return result; }
+    JSRuntime *rt = realm->rt = JS_NewRuntime2(&allocator, &realm->arena);
+    if (!rt) { orbita_js_close(realm); return NULL; }
     JS_SetMemoryLimit(rt, heap);
     JS_SetMaxStackSize(rt, 192 * 1024);
+    realm->ctx = JS_NewContext(rt);
+    if (!realm->ctx) { orbita_js_close(realm); return NULL; }
+    return realm;
+}
+
+/* Scripts are NUL-terminated UTF-8. The final expression follows pending
+ * promise jobs. No JS object or pointer to the Rust deadline escapes. */
+size_t orbita_js_eval(Realm *realm, const char *const *scripts, size_t count,
+                      uint8_t *out, size_t limit, Expired expired, const void *deadline) {
+    Budget budget = { expired, deadline, 12000, 0 };
+    JSRuntime *rt = realm->rt;
+    JSContext *ctx = realm->ctx;
+    size_t result = SIZE_MAX;
+    JS_UpdateStackTop(rt);
     JS_SetInterruptHandler(rt, interrupt, &budget);
-    JSContext *ctx = JS_NewContext(rt);
-    if (!ctx) goto done;
     unsigned jobs = 256;
     for (size_t i = 0; i < count; i++) {
         if (interrupt(rt, &budget)) goto done;
@@ -169,8 +197,6 @@ size_t orbita_js_eval(const char *const *scripts, size_t count, uint8_t *out,
         }
     }
 done:
-    if (ctx) JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
-    free(mem);
+    JS_SetInterruptHandler(rt, NULL, NULL);
     return result;
 }

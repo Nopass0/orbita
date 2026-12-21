@@ -103,6 +103,10 @@ pub trait SystemPort {
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// Удалить файл или пустой каталог.
     fn remove(&mut self, path: &str) -> Result<(), String>;
+    /// Move an existing entry, rejecting an existing destination.
+    fn rename(&mut self, _old: &str, _new: &str) -> Result<(), String> {
+        Err(String::from("rename unavailable"))
+    }
     /// Создать каталог (с родителями).
     fn mkdir(&mut self, path: &str) -> Result<(), String>;
     /// Занято / всего байт на томе.
@@ -329,6 +333,10 @@ mod shell_port {
 
         fn remove(&mut self, path: &str) -> Result<(), String> {
             self.fs.remove_path(path).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+            self.fs.rename_path(old, new).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn mkdir(&mut self, path: &str) -> Result<(), String> {

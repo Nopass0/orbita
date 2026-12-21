@@ -240,6 +240,8 @@ pub enum Request {
     CloseSelf,
     /// Показать уведомление.
     Notify(Notice),
+    /// Result bound to the original Explorer request.
+    Moved(orbita_sdk::view::workspace::transfer::Move, &'static str),
 }
 
 /// Контекст, который оболочка передаёт приложению каждый кадр.

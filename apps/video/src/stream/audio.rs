@@ -1,7 +1,6 @@
 //! Bounded AAC-LC playback. Synchronize packet selection with the same
 //! monotonic clock as video, keeping a short lead over the output device.
-use super::{Error, Reader, Result, Sample};
-use std::io::{Read, Seek, SeekFrom};
+use super::{Error, Packets, Result, Sample};
 use symphonia_codec_aac::AacDecoder;
 use symphonia_core::{
     audio::{AudioBufferRef, Signal},
@@ -49,11 +48,10 @@ impl Audio {
         self.decoder.reset();
     }
 
-    fn decode(&mut self, reader: &mut Reader, index: usize, volume: u16) -> Result<()> {
+    fn decode(&mut self, reader: &mut Packets, index: usize, volume: u16) -> Result<()> {
         let frame = self.frames.get(index).ok_or(Error::Invalid)?;
-        reader.seek(SeekFrom::Start(frame.start as u64))?;
         self.compressed.resize(frame.len as usize, 0);
-        reader.read_exact(&mut self.compressed)?;
+        reader.read(*frame, &mut self.compressed)?;
         let packet = Packet::new_from_slice(1, index as u64 * SAMPLES, SAMPLES, &self.compressed);
         let AudioBufferRef::F32(buf) = self.decoder.decode(&packet).map_err(|_| Error::Invalid)?
             else { return Err(Error::Codec) };
@@ -66,7 +64,7 @@ impl Audio {
         Ok(())
     }
 
-    pub fn pump(&mut self, reader: &mut Reader, ms: u64, duration: u64, volume: u16,
+    pub fn pump(&mut self, reader: &mut Packets, ms: u64, duration: u64, volume: u16,
                 mut submit: impl FnMut(&[i16], u32) -> bool) -> Result<()> {
         let rate = self.rate as u64;
         let now = self.trim + ms * rate / 1000;

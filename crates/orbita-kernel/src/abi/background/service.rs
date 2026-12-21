@@ -3,7 +3,7 @@
 use super::*;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, AtomicBool};
-use orbita_abi::{nr, SyscallReq, buffer_fits};
+use orbita_abi::{nr, SyscallReq};
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
 
 pub(super) struct Port {
@@ -49,7 +49,7 @@ impl Port {
     /// references into that memory are retained after this call.
     unsafe fn request(&mut self, op: u64, r: SyscallReq) -> Option<u64> {
         let bytes = |address, len| {
-            if !buffer_fits(USER_REGION, address, len) { return None; }
+            if !mapped_user_buffer(address, len) { return None; }
             // SAFETY: the worker owns the private mapping and checked the
             // entire byte range. No user thread is running in this root.
             Some(unsafe { core::slice::from_raw_parts(address as *const u8, len as usize) })
@@ -66,7 +66,7 @@ impl Port {
             nr::FS_FD_CAPS => nr::FS_FD_V1,
             nr::FS_SEEK if r.a4 == 0 => self.files.seek(r.a1, r.a2 as i64, r.a3)?,
             nr::FS_FD_READ if r.a4 == 0 && r.a3 <= nr::FS_FD_READ_MAX => {
-                if r.a3 != 0 && !buffer_fits(USER_REGION, r.a2, r.a3) { return None; }
+                if r.a3 != 0 && !mapped_user_buffer(r.a2, r.a3) { return None; }
                 let source = self.files.read(r.a1, r.a3 as usize)?;
                 if !source.is_empty() {
                     // SAFETY: bounds checked, private stopped process. The
@@ -91,7 +91,7 @@ impl Port {
                 };
                 let n = data.len() as u64;
                 if r.a2 == 0 && r.a3 == 0 { return Some(n); }
-                if r.a3 < n || !buffer_fits(USER_REGION, r.a2, n) { return Some(u64::MAX); }
+                if r.a3 < n || !mapped_user_buffer(r.a2, n) { return Some(u64::MAX); }
                 // SAFETY: private APP destination checked above. Source is kernel-owned.
                 unsafe { ptr::copy_nonoverlapping(data.as_ptr(), r.a2 as *mut u8, data.len()) };
                 n
@@ -129,7 +129,7 @@ pub(super) unsafe fn dispatch(slot: usize, owner: u32, op: u64, address: u64) ->
         | nr::APPEARANCE_SNAPSHOT | nr::TIME_MS | nr::FS_SIGNED_CAPS | nr::FS_SEEK_CAPS
         | nr::FS_FD_CAPS | nr::FS_FD_READ | nr::FS_SEEK | nr::FS_FD_WRITE
         | nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME)
-        || !buffer_fits(USER_REGION, address, core::mem::size_of::<SyscallReq>() as u64)
+        || !mapped_user_buffer(address, core::mem::size_of::<SyscallReq>() as u64)
     {
         return None;
     }

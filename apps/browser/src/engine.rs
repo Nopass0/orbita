@@ -1,8 +1,9 @@
-//! One disposable QuickJS runtime per render attempt. The only data crossing
+//! One isolated QuickJS runtime per document or CLI command. The only data crossing
 //! this boundary are script source, a result expression and bounded UTF-8.
 //! The host exposes neither native objects nor a module loader.
 use std::{
     ffi::{CString, c_char, c_void},
+    ptr::NonNull,
     time::{Duration, Instant},
 };
 
@@ -12,7 +13,10 @@ const RESULT: usize = 224 * 1024;
 const TIME: Duration = Duration::from_millis(500);
 
 unsafe extern "C" {
+    fn orbita_js_open() -> *mut c_void;
+    fn orbita_js_close(realm: *mut c_void);
     fn orbita_js_eval(
+        realm: *mut c_void,
         sources: *const *const c_char,
         count: usize,
         output: *mut u8,
@@ -33,38 +37,61 @@ unsafe extern "C" fn expired(opaque: *const c_void) -> i32 {
 /// scripts. The final expression should return a string (e.g. via JSON.stringify).
 /// Failure, resource limits or an invalid UTF-8 result discard the entire realm.
 pub fn execute(scripts: &[&str], result: &str) -> Option<String> {
-    let deadline = Instant::now().checked_add(TIME)?;
-    if scripts.len() > SOURCES || result.is_empty() {
-        return None;
+    Realm::new()?.evaluate(scripts, result)
+}
+
+/// An exclusively owned, thread-local QuickJS interpreter. Drop on evaluation
+/// failure or navigation. Memory is never shared with a subsequent document.
+pub(crate) struct Realm(NonNull<c_void>);
+
+impl Drop for Realm {
+    fn drop(&mut self) {
+        // SAFETY: NonNull is returned only by orbita_js_open and owned once.
+        unsafe { orbita_js_close(self.0.as_ptr()) }
     }
-    let mut budget = BYTES;
-    let mut sources = Vec::with_capacity(scripts.len() + 1);
-    for source in scripts.iter().copied().chain([result]) {
-        budget = budget.checked_sub(source.len())?;
-        sources.push(CString::new(source).ok()?);
+}
+
+impl Realm {
+    pub(crate) fn new() -> Option<Self> {
+        // SAFETY: no inputs and allocation failure is represented by NULL.
+        NonNull::new(unsafe { orbita_js_open() }).map(Self)
     }
-    let pointers = sources.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(RESULT).ok()?;
-    // SAFETY: each source is a live NUL-terminated CString. engine.c reads
-    // count pointers, writes at most RESULT bytes and owns all interpreter
-    // values until it returns. SIZE_MAX denotes a rejected execution.
-    let len = unsafe {
-        orbita_js_eval(
-            pointers.as_ptr(),
-            pointers.len(),
-            bytes.as_mut_ptr(),
-            RESULT,
-            expired,
-            (&raw const deadline).cast(),
-        )
-    };
-    if len > RESULT {
-        return None;
+
+    pub(crate) fn evaluate(&mut self, scripts: &[&str], result: &str) -> Option<String> {
+        let deadline = Instant::now().checked_add(TIME)?;
+        if scripts.len() > SOURCES || result.is_empty() {
+            return None;
+        }
+        let mut budget = BYTES;
+        let mut sources = Vec::with_capacity(scripts.len() + 1);
+        for source in scripts.iter().copied().chain([result]) {
+            budget = budget.checked_sub(source.len())?;
+            sources.push(CString::new(source).ok()?);
+        }
+        let pointers = sources.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(RESULT).ok()?;
+        // SAFETY: each source is a live NUL-terminated CString. engine.c reads
+        // count pointers, writes at most RESULT bytes and owns all interpreter
+        // values until it returns. SIZE_MAX denotes a rejected execution.
+        let len = unsafe {
+            orbita_js_eval(
+                self.0.as_ptr(),
+                pointers.as_ptr(),
+                pointers.len(),
+                bytes.as_mut_ptr(),
+                RESULT,
+                expired,
+                (&raw const deadline).cast(),
+            )
+        };
+        if len > RESULT {
+            return None;
+        }
+        // SAFETY: len bytes have been initialized by the successful C call.
+        unsafe { bytes.set_len(len) };
+        String::from_utf8(bytes).ok()
     }
-    // SAFETY: len bytes have been initialized by the successful C call.
-    unsafe { bytes.set_len(len) };
-    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]

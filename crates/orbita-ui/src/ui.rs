@@ -75,6 +75,8 @@ pub enum CursorKind {
     Text,
     /// Перемещение (перетаскивание окна).
     Move,
+    /// Drop is not allowed at the pointer.
+    Forbidden,
     /// Изменение размера по горизонтали.
     ResizeH,
     /// Vertical resize.
@@ -410,6 +412,7 @@ impl Default for Look {
 
 /// Контекст интерфейса на кадр.
 pub struct Ui {
+    pub(crate) files: crate::shell::transfer::DragState,
     /// Рисовальщик.
     pub p: Painter,
     /// Текущая тема (с учётом акцента).
@@ -464,6 +467,7 @@ impl Ui {
     pub fn new() -> Ui {
         Ui {
             p: Painter::new(),
+            files: Default::default(),
             theme: tokens::DARK,
             look: Look::default(),
             anims: Anims::new(),
@@ -502,6 +506,7 @@ impl Ui {
         self.dt = math::clamp((self.now - prev_time) as f32, 0.0, 0.1);
         self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
         self.mouse = input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
+        self.files.begin(input);
         self.hot = None;
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
@@ -580,6 +585,18 @@ impl Ui {
     /// Текущий слой.
     pub fn current_layer(&self) -> u32 {
         self.layer
+    }
+
+    pub(crate) fn unobscured(&self, layer: u32) -> bool {
+        !self.layers_cur.iter().any(|(z, r)| *z > layer && r.contains(self.mouse))
+    }
+
+    /// Capture may have raised the source window since the press. The
+    /// previous frame's layer index is then stale. Drop targets use this
+    /// frame's clips and are checked for occlusion again after all windows.
+    pub(crate) fn drag_hover(&self, rect: Rect) -> bool {
+        self.files.active() && rect.contains(self.mouse)
+            && self.hit_clip.last().is_none_or(|clip| clip.contains(self.mouse))
     }
 
     /// Находится ли курсор над текущим слоем (и он верхний под курсором).

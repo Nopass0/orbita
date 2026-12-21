@@ -29,11 +29,13 @@ def changed(a, b):
     return sum(abs(x - y) > 8 for x, y in zip(a, b))
 
 
-def check_wave(path):
-    """Validate actual emulated line-out. A queued buffer alone proves no sound."""
+def check_wave(path, window=None):
+    """Validate emulated line-out during playback, excluding desktop cues."""
     content = path.read_bytes()
     assert content[:4] == b"RIFF" and content[8:12] == b"WAVE"
-    data = content[content.index(b"data", 36) + 8:]
+    offset = content.index(b"data", 36) + 8
+    start, end = window if window else (offset, len(content))
+    data = content[max(offset, start + start % 2):end]
     samples = array("h", data[:len(data) & ~1])
     import sys
     if sys.byteorder != "little":
@@ -60,7 +62,7 @@ def exercise(qmp, serial, out, audio=False):
         keys("ret")
         wait(f"desktop: native window opened {name} pid=", offset)
         if name == "images":
-            wait("desktop: media image 640x400", offset)
+            wait("desktop: media image 1280x720", offset)
         time.sleep(.9)
 
     def move(x, y):
@@ -157,7 +159,14 @@ def exercise(qmp, serial, out, audio=False):
     assert changed(start, middle) > len(start) // 200, "timeline click did not seek"
     keys("spc")
     time.sleep(.5)
+    # The first queued buffer can belong to a system chime. Measure sound
+    # exclusively between resume and close, away from button presses.
+    wave = out / "line-out.wav"
+    start_audio = wave.stat().st_size if audio else 0
     motion("resumed")
+    if audio:
+        time.sleep(.65)
+    window = (start_audio, wave.stat().st_size) if audio else None
     close("video")
 
     launch("images")
@@ -170,6 +179,7 @@ def exercise(qmp, serial, out, audio=False):
     assert log.count("UEFI entry reached") == 1
     assert "exit=139" not in log and "panic" not in log.lower()
     print("media windows, motion, pause, seek, resume and clean exits passed")
+    return window
 
 
 def main():
@@ -188,11 +198,11 @@ def main():
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             qmp = Qmp(proc.stdout, proc.stdin)
-            exercise(qmp, args.serial, args.output, args.audio)
+            window = exercise(qmp, args.serial, args.output, args.audio)
             if args.audio:
                 qmp.call("quit")
                 proc.wait(timeout=10)
-                check_wave(wave)
+                check_wave(wave, window)
         finally:
             proc.terminate()
 

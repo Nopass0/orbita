@@ -113,7 +113,7 @@ impl Player {
             Event::Timer => {}
         }
         let mut refresh = !matches!(event, Event::Timer)
-            || self.last_second != self.clock.position / 1000 || playing != self.clock.playing;
+            || self.buffering || playing != self.clock.playing;
         let mut delay = 0;
         let reset = self.clock.position < before || playing != self.clock.playing
             || matches!(event, Event::Action(Action::Seek | Action::Forward | Action::Back |
@@ -145,18 +145,21 @@ impl Player {
                 if self.clock.playing {
                     let sound = movie.sound() && !self.muted;
                     if sound { movie.audio(self.clock.position, self.volume, media::audio); }
-                    let due = movie.deadline(index).saturating_sub(self.clock.position);
-                    let interval = if sound { due.min(40) } else { due };
-                    delay = interval.saturating_sub(now_ms().wrapping_sub(self.clock.stamp())).max(1) as u32;
+                    delay = self.clock.delay(movie.deadline(index), sound, now_ms());
                 }
             }
         }
         ui.timer(delay);
         ui.text("progress", self.clock.progress().to_string());
-        if refresh {
+        if refresh || self.last_second != self.clock.position / 1000 {
             self.last_second = self.clock.position / 1000;
-            self.lang = language();
-            self.labels(ui);
+            let language=language();
+            if refresh || self.lang!=language {
+                self.lang=language;
+                self.labels(ui);
+            } else {
+                ui.text("position",timestamp(self.clock.position));
+            }
         }
     }
 
@@ -174,8 +177,12 @@ impl Player {
             else { format!("{}%", (self.volume + 5) / 10) });
         match &self.movie {
             Ok(movie) => {
-                ui.text("format", format!("{}  ·  {} × {}  ·  {:.1} fps",
-                    movie.codec(), movie.width, movie.height, movie.rate().fps()));
+                if self.buffering {
+                    ui.text("format",lang.text("Поиск кадра…","Seeking…"));
+                } else {
+                    ui.text("format", format!("{} · {}×{} · {:.1} fps",
+                        movie.codec(), movie.width, movie.height, movie.rate().fps()));
+                }
                 let button = if self.clock.playing { lang.text("Пауза", "Pause") }
                     else if self.clock.position == self.clock.duration { lang.text("Сначала", "Replay") }
                     else { lang.text("Смотреть", "Play") };

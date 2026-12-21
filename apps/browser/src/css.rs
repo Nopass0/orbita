@@ -10,6 +10,7 @@ use html5gum::{
     emitters::callback::{CallbackEmitter, CallbackEvent},
 };
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const MAX_CSS: usize = 96 * 1024;
 const MAX_SELECTORS: u16 = 256;
@@ -220,20 +221,32 @@ impl<'i> QualifiedRuleParser<'i> for Sheet {
 }
 
 impl Sheet {
-    /// A stylesheet may follow the content it affects. Gather only style text
-    /// before the streaming renderer; no DOM or external resource is needed.
+    #[cfg(test)]
     pub(super) fn collect(html: &str) -> Self {
+        Self::with_links(html, |_, _| None)
+    }
+
+    /// Collect in source order, including rules following the affected text.
+    /// The caller owns transport policy and per-document resource limits.
+    pub(super) fn with_links(
+        html: &str,
+        mut load: impl FnMut(&str, usize) -> Option<Rc<str>>,
+    ) -> Self {
         let mut sheet = Self::default();
         if !html
             .as_bytes()
-            .windows(6)
-            .any(|s| s.eq_ignore_ascii_case(b"<style"))
+            .windows(4)
+            .any(|s| s.eq_ignore_ascii_case(b"<sty") || s.eq_ignore_ascii_case(b"<lin"))
         {
             return sheet;
         }
         let mut budget = MAX_CSS;
         let mut template = 0usize;
         let mut active = false;
+        let mut link = false;
+        let mut href = String::new();
+        let mut sheet_link = false;
+        let mut count = 0;
         let mut attr = None;
         let mut emitter = CallbackEmitter::new(|event: CallbackEvent<'_>, _: Span<()>| {
             match event {
@@ -241,14 +254,19 @@ impl Sheet {
                     if name == b"template" {
                         template += 1;
                     }
-                    active = template == 0 && name == b"style";
+                    link = name == b"link";
+                    active = template == 0 && (name == b"style" || link);
+                    sheet_link = false;
+                    href.clear();
                     attr = None;
                 }
                 CallbackEvent::AttributeName { name } if active => {
                     attr = match name {
-                        b"type" => Some(true),
-                        b"media" => Some(false),
-                        b"disabled" => {
+                        b"type" => Some("type"),
+                        b"media" => Some("media"),
+                        b"href" => Some("href"),
+                        b"rel" => Some("rel"),
+                        b"disabled" | b"integrity" => {
                             active = false;
                             None
                         }
@@ -259,13 +277,34 @@ impl Sheet {
                     let value = value.trim_ascii();
                     if !value.is_empty() {
                         active = match attr {
-                            Some(true) => value.eq_ignore_ascii_case(b"text/css"),
-                            Some(false) => {
+                            Some("type") => value.eq_ignore_ascii_case(b"text/css"),
+                            Some("media") => {
                                 value.eq_ignore_ascii_case(b"screen")
                                     || value.eq_ignore_ascii_case(b"all")
                             }
-                            None => true,
+                            Some("href") if value.len() <= 4096 => {
+                                href = String::from_utf8_lossy(value).into_owned();
+                                true
+                            }
+                            Some("rel") => {
+                                sheet_link = value.eq_ignore_ascii_case(b"stylesheet");
+                                true
+                            }
+                            _ => true,
                         };
+                    }
+                }
+                CallbackEvent::CloseStartTag { .. } if active && link => {
+                    active = false;
+                    if sheet_link && !href.is_empty() && count < 4 {
+                        count += 1;
+                        if let Some(css) = load(&href, budget)
+                            && css.len() <= budget
+                        {
+                            budget -= css.len();
+                            let mut parser = Parser::new(&css);
+                            for _ in StyleSheetParser::new(&mut parser, &mut sheet) {}
+                        }
                     }
                 }
                 CallbackEvent::String { value } if active => {

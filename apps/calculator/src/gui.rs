@@ -154,6 +154,7 @@ fn initial_labels() -> Labels {
 pub(super) fn run() -> Option<i32> {
     let mut session = Session::default();
     let result = orbita_sdk::window!("Калькулятор")
+        .fixed_size()
         .actions(&ACTIONS)
         .run(|event, ui| {
             let labels = match event {
