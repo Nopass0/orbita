@@ -473,6 +473,7 @@ jobs:
               vars="${base}_VARS${suffix}.fd"
               if [ -f "$code" ] && [ -f "$vars" ]; then
                 bash scripts/qemu-live-usb.sh live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/proof
+                python3 -B scripts/qemu-live-compiler.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/portable --persistent
                 exit
               fi
             done
@@ -499,3 +500,6 @@ jobs:
             live-output/proof/gui/result.json
             live-output/proof/gui/live-calculator.ppm
             live-output/proof/gui/live-native-files.ppm
+            live-output/portable/serial.log
+            live-output/portable/restart/serial.log
+            live-output/portable/restart/compiler.ppm

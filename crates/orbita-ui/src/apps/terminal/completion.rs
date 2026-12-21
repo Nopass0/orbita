@@ -5,7 +5,8 @@ use crate::{input::{FrameInput, Key}, system::{SystemPort, join_path}, ui::TextE
 
 const DESKTOP_COMMANDS: &[&str] = &[
     "accent", "anim", "blur", "edit", "exit", "fps", "nano", "notify",
-    "open", "theme", "vim", "vsync", "wallpaper",
+    "open", "theme", "vim", "vsync", "wallpaper", "history", "panel", "launcher",
+    "sound", "timezone", "cursor", "lang",
 ];
 const DISPLAY_LIMIT: usize = 12;
 
@@ -217,6 +218,10 @@ fn complete_from(
             if name.starts_with(prefix) {
                 matches.add(name, false);
             }
+        }
+    } else if !word.redirect && word.index == 1 && word.first == "history" {
+        for arg in ["--find", "-c"] {
+            if arg.starts_with(prefix) { matches.add(arg, false); }
         }
     } else if !word.redirect && word.index == 1 && word.first == "open" {
         for app in crate::apps::AppKind::ALL {

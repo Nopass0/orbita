@@ -15,20 +15,20 @@ button { height: 28px; font-size: 16px; color: var(--ink); border-radius: 8px; t
 #more { width: 28px; }
 #workspace { font-size: 15px; padding: 0px; background: var(--surface-base); border-radius: 0px; }
 widget { color: var(--ink); font-size: 15px; font-weight: 400; }
-#paragraph { padding: 28px; font-size: 16px; }
+#paragraph { padding: 30px; font-size: 17px; }
 #heading { font-size: 32px; font-weight: 700; }
 #section { font-size: 23px; font-weight: 600; }
 #strong { font-weight: 600; }
-#quote { color: var(--ink-muted); }
-#code { font-family: mono; font-size: 14px; }
-#link { color: var(--accent-text); font-size: 16px; font-weight: 500; }
-#note { color: var(--ink-muted); font-size: 13px; }
-#field { height: 42px; }
-#submit { height: 42px; padding: 24px; }
+#quote { color: var(--ink-muted); font-size: 16px; }
+#code { font-family: mono; font-size: 15px; }
+#link { color: var(--accent-text); font-size: 17px; font-weight: 500; }
+#note { color: var(--ink-muted); font-size: 14px; }
+#field { height: 40px; }
+#submit { height: 40px; padding: 20px; font-weight: 600; }
 #picture { height: 218px; color: var(--ink-muted); background: var(--surface-sunken); border-radius: 16px; padding: 10px; transition-duration: 170ms; }
-#welcome { padding: 24px; height: 650px; background: var(--surface-base); transition-duration: 200ms; }
-#wordmark { color: var(--ink); font-size: 40px; font-weight: 700; height: 54px; padding: 12px; }
-#shortcut { color: var(--ink); background: var(--surface-raised); height: 80px; padding: 14px; border-radius: 16px; font-size: 13px; font-weight: 600; transition-duration: 150ms; }
+#welcome { padding: 24px; height: 660px; background: var(--surface-base); transition-duration: 180ms; }
+#wordmark { color: var(--ink); font-size: 38px; font-weight: 600; height: 52px; padding: 12px; }
+#shortcut { color: var(--ink); background: var(--surface-raised); height: 86px; padding: 12px; border-radius: 14px; font-size: 14px; font-weight: 600; transition-duration: 130ms; }
 #status { height: 25px; padding: 10px; color: var(--ink-muted); font-size: 12px; background: var(--surface-overlay); border-radius: 8px; }
 #loader { height: 2px; background: var(--accent); transition-duration: 950ms; }
 #inspector { background: var(--surface-sunken); height: 264px; padding: 8px; transition-duration: 140ms; }

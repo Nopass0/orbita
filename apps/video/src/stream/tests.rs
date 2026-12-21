@@ -103,6 +103,20 @@ fn refused_audio_packets_are_retried_and_paused_seek_can_run_in_small_batches() 
 }
 
 #[test]
+fn scrubbing_handles_boundaries_and_reordered_presentation_timestamps() {
+    for data in [DEMO, include_bytes!("../../assets/reordered.mp4").as_slice()] {
+        let movie = open(data).unwrap();
+        let last = movie.frame_at(movie.duration());
+        assert_eq!(movie.frame_start(usize::MAX), movie.frame_start(last));
+        for i in 0..=last {
+            let start = movie.frame_start(i);
+            assert_eq!(movie.frame_at(start), i);
+            if i > 0 { assert_eq!(movie.deadline(i - 1), start); }
+        }
+    }
+}
+
+#[test]
 fn b_frames_are_presented_by_composition_time_instead_of_decode_order() {
     let data = include_bytes!("../../assets/reordered.mp4");
     let mut movie = open(&data[..]).unwrap();

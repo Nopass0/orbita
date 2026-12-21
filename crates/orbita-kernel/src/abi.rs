@@ -2431,7 +2431,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
         op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
         // All descriptor writes below terminate in the caller's MemoryVolume.
-        // Live has no storage driver, mirror or on-disk writeback task.
+        // Live persists user files separately via the verified USB session.
         op::FS_FD_WRITE_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>

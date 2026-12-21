@@ -12,7 +12,7 @@ KEYS = {
 }
 
 
-def exercise(qmp, serial, out, catalog):
+def exercise(qmp, serial, out, catalog, sources=False):
     def keys(*codes):
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
                  **{"hold-time": 35})
@@ -40,7 +40,12 @@ def exercise(qmp, serial, out, catalog):
     keys("ctrl", "alt", "t")
     wait("desktop: workspace terminal pid=")
     time.sleep(1)
-    assert "QuickJS tests passed" in command("ports build node-libs", True)
+    if sources:
+        assert command("ports source all", True).count("verified 4 files") == 5
+        assert command("ports verify all").count("verified 4 files") == 5
+        qmp.call("screendump", filename=str((out / "sources.ppm").resolve()))
+    mode = " --offline" if sources else ""
+    assert "QuickJS tests passed" in command("ports build node-libs" + mode, True)
     assert "QuickJS tests passed" in command("ports test node-libs")
     result = command("""js --node-libs -e 'require("querystring").parse("ok=42").ok'""")
     assert "[app] 42" in result
@@ -56,6 +61,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--sources", action="store_true", help="verify five pinned source sets and build offline")
     parser.add_argument("--catalog", action="store_true", help="also fetch all ten project files")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
@@ -63,7 +69,7 @@ def main():
     with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            exercise(ui["Qmp"](proc.stdout, proc.stdin), args.serial, args.output, args.catalog)
+            exercise(ui["Qmp"](proc.stdout, proc.stdin), args.serial, args.output, args.catalog, args.sources)
         finally:
             proc.terminate()
 

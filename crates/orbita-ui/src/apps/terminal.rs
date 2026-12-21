@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod completion;
+mod find;
 mod history;
 mod search;
 mod selection;
@@ -83,7 +84,7 @@ pub fn classify(s: &str) -> Tone {
 const MAX_SCROLL_LINES: usize = 2000;
 
 #[derive(Clone, Copy)]
-pub(super) enum Action { Older, Newer, Search, Clear }
+pub(super) enum Action { Older, Newer, Search, Clear, Find, Folder, Bottom }
 
 /// Состояние терминала.
 pub struct TerminalApp {
@@ -96,6 +97,8 @@ pub struct TerminalApp {
     pub input: TextEdit,
     history: History,
     search: Option<HistorySearch>,
+    find: Option<find::Find>,
+    killed: String,
     search_enter_held: bool,
     output_selection: Option<selection::OutputSelection>,
     dragging_input: bool,
@@ -119,7 +122,7 @@ impl TerminalApp {
         let mut lines = Vec::new();
         let mut push = |t: &str, tone: Tone| lines.push(Line { text: String::from(t), tone, cwd: String::new() });
         push(&format!("{} — {}", info.os, info.machine), Tone::Dim);
-        push("Введите help — список команд shell'а. Команды оболочки: theme, wallpaper, accent, blur, fps, vsync, open, notify.", Tone::Dim);
+        push("help  ·  Tab — дополнить  ·  Ctrl+R — история  ·  Ctrl+F — найти", Tone::Dim);
         push("", Tone::Normal);
         let cwd = match path {
             Some(p) if p.starts_with('/') && sys.list_dir(p).is_ok() => String::from(p),
@@ -135,13 +138,17 @@ impl TerminalApp {
                 include_str!("../../../../assets/ui/terminal/layout.html"),
                 include_str!("../../../../assets/ui/terminal/style.css"),
                 &[("terminal.older", Action::Older), ("terminal.newer", Action::Newer),
-                  ("terminal.search", Action::Search), ("terminal.clear", Action::Clear)],
+                  ("terminal.search", Action::Search), ("terminal.clear", Action::Clear),
+                  ("terminal.find", Action::Find), ("terminal.folder", Action::Folder),
+                  ("terminal.bottom", Action::Bottom)],
             ),
             rows: Vec::new(),
             lines,
             input: TextEdit::default(),
             history: History::default(),
             search: None,
+            find: None,
+            killed: String::new(),
             search_enter_held: false,
             output_selection: None,
             dragging_input: false,
@@ -162,6 +169,7 @@ impl TerminalApp {
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
         let trimmed = line.trim();
         self.search = None;
+        self.find = None;
         self.search_enter_held = false;
         self.output_selection = None;
         self.follow = true;
@@ -243,6 +251,7 @@ impl TerminalApp {
     /// Drops oldest logical output lines beyond the terminal's limit.
     /// Returns `()`; history and the editable prompt are unchanged.
     fn trim_scrollback(&mut self) {
+        if let Some(find) = self.find.as_mut() { find.dirty = true; }
         let overflow = self.lines.len().saturating_sub(MAX_SCROLL_LINES);
         if overflow != 0 {
             self.lines.drain(..overflow);
@@ -266,6 +275,9 @@ impl TerminalApp {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "history" => {
+                for text in self.history.listing(rest).lines() { self.output(text, Tone::Normal); }
+            }
             "exit" => requests.push(Request::CloseSelf),
             "open" => self.launch(rest, requests),
             "notify" => Self::notify(rest, requests),
@@ -339,6 +351,50 @@ impl TerminalApp {
                 }
             }
             self.output_selection = None;
+            if key.mods.ctrl && !key.mods.alt && !key.mods.logo {
+                match key.key {
+                    Key::Char('u' | 'k') => {
+                        if self.input.anchor == self.input.cursor {
+                            self.input.anchor = if key.key == Key::Char('u') { 0 }
+                                else { self.input.text.chars().count() };
+                        }
+                        if self.input.cursor != self.input.anchor {
+                            self.killed = String::from(self.input.selected());
+                            part.keys.push(crate::input::KeyEvent { key: Key::Backspace, ..*key });
+                            self.input.apply(&part, clipboard);
+                            part.keys.clear();
+                        }
+                        continue;
+                    }
+                    Key::Char('y') if !self.killed.is_empty() => {
+                        part.text.clone_from(&self.killed);
+                        self.input.apply(&part, clipboard);
+                        part.text.clear();
+                        continue;
+                    }
+                    Key::Left | Key::Right => {
+                        let cursor = self.input.cursor;
+                        let chars = self.input.text.chars();
+                        if key.key == Key::Left {
+                            let mut head = char_range(&self.input.text, 0, cursor).chars().rev().peekable();
+                            while head.next_if(|c| c.is_whitespace()).is_some() { self.input.cursor -= 1; }
+                            while head.next_if(|c| !c.is_whitespace()).is_some() { self.input.cursor -= 1; }
+                        } else {
+                            let mut tail = chars.skip(cursor).peekable();
+                            while tail.next_if(|c| !c.is_whitespace()).is_some() { self.input.cursor += 1; }
+                            while tail.next_if(|c| c.is_whitespace()).is_some() { self.input.cursor += 1; }
+                        }
+                        if !key.mods.shift { self.input.anchor = self.input.cursor; }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if key.key == Key::Right && !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.logo
+                && let Some(suffix) = self.history.suggestion(&self.input) {
+                self.input.insert(suffix);
+                continue;
+            }
             part.keys.push(*key);
             self.input.apply(&part, clipboard);
             part.keys.clear();
@@ -407,37 +463,90 @@ impl TerminalApp {
         }
     }
 
+    fn toggle_find(&mut self) {
+        if let Some(f) = self.find.take() {
+            (self.scroll, self.follow) = f.original;
+        } else {
+            self.search = None;
+            self.output_selection = None;
+            self.find = Some(find::Find::new(self.scroll, self.follow));
+        }
+    }
+
+    fn find_frame(&mut self, input: &crate::FrameInput, clipboard: &mut crate::clipboard::Clipboard) -> bool {
+        let start = input.ctrl('f');
+        if start && self.find.is_none() { self.toggle_find(); }
+        let Some(find) = &mut self.find else { return false; };
+        if let Some(k) = input.keys.iter().rev().find(|k| k.key == Key::Enter) {
+            self.search_enter_held = k.down;
+        }
+        if input.pressed(Key::Escape) {
+            self.toggle_find();
+        } else {
+            find.update(input, clipboard, &self.lines);
+        }
+        true
+    }
+
     /// Рисует терминал.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         if let Some((request, response)) = self.remote.as_mut().and_then(|r| r.received()) {
             self.apply_reply(&request, &response, cx);
         }
         let t = cx.ui.theme;
+        let keyboard = cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none();
+        let found = keyboard && self.find_frame(&cx.ui.input, &mut cx.ui.clipboard);
+        let lang = cx.settings.language;
+        self.panel.active("find", self.find.is_some());
+        self.panel.active("search", self.search.is_some());
+        self.panel.text("find", self.find.as_ref().map_or_else(
+            || String::from(lang.text("Найти в выводе · Ctrl+F", "Find in output · Ctrl+F")),
+            |find| find.label(lang.text("Введите текст · Esc", "Type to find · Esc"))));
         let workspace = self.panel.draw_panel(cx, body);
         let style = workspace.style;
         let area = workspace.rect;
         if let Some(action) = self.panel.take() {
             self.output_selection = None;
-            self.follow = true;
             match action {
+                Action::Find => self.toggle_find(),
+                Action::Folder => cx.requests.push(Request::Open(AppKind::Files, Some(self.cwd.clone()))),
+                Action::Bottom => {
+                    self.find = None;
+                    self.follow = true;
+                }
+                Action::Older | Action::Newer if self.find.is_some() => {
+                    self.find.as_mut().unwrap().step(matches!(action, Action::Older));
+                }
                 Action::Older => {
+                    self.follow = true;
                     self.search = None;
                     self.history.older(&mut self.input);
                 }
                 Action::Newer => {
+                    self.follow = true;
                     self.search = None;
                     self.history.newer(&mut self.input);
                 }
                 Action::Search => {
+                    self.follow = true;
+                    self.find = None;
                     self.search = if self.search.is_some() { None } else { Some(HistorySearch::default()) };
                 }
-                Action::Clear => self.lines.clear(),
+                Action::Clear => {
+                    self.find = None;
+                    self.lines.clear();
+                    self.follow = true;
+                }
             }
         }
         let line_h = style.line;
         // Ввод.
-        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
+        if keyboard && !found {
             let input = cx.ui.input.clone();
+            if !input.text.is_empty() || input.keys.iter().any(|k| k.down &&
+                matches!(k.key, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Backspace)) {
+                self.follow = true;
+            }
             if !self.search_frame(&input, &mut cx.ui.clipboard) {
                 for k in &input.keys {
                     if !k.down {
@@ -459,11 +568,17 @@ impl TerminalApp {
                             self.follow = false;
                         }
                         Key::PageDown => self.scroll += area.h * 0.8,
+                        Key::Home if k.mods.ctrl => {
+                            self.scroll = 0.;
+                            self.follow = false;
+                        }
+                        Key::End if k.mods.ctrl => self.follow = true,
                         _ => {}
                     }
                 }
                 let tab = completion::pressed(&input);
                 let mut edit_input = input;
+                edit_input.keys.retain(|k| !(k.mods.ctrl && matches!(k.key, Key::Home | Key::End)));
                 if tab {
                     edit_input.keys.retain(|key| key.key != Key::Enter);
                 }
@@ -474,8 +589,8 @@ impl TerminalApp {
                     self.complete_prompt(cx.sys);
                 }
             }
-            cx.ui.keys_taken = true;
         }
+        if keyboard { cx.ui.keys_taken = true; }
 
         // Раскладка: строки → визуальные строки с переносом по ширине.
         let char_w = cx.ui.p.measure(&style, "M");
@@ -505,10 +620,13 @@ impl TerminalApp {
         let max = math::max(0.0, content_h - area.h);
         // Start at the last reachable row so the first wheel delta survives clamping.
         if self.follow { self.scroll = max; }
+        if let Some(row) = self.find.as_mut().and_then(|f| f.reveal_row(rows)) {
+            self.scroll = (row as f32 * line_h - (area.h - line_h) * 0.5).clamp(0., max);
+        }
         let id = cx.id("term-scroll");
         let off = cx.ui.scroll(id, area, content_h, &mut self.scroll);
         self.follow = self.scroll >= max - 1.0;
-        if mode.is_none() && cx.focused && cx.ui.popup.is_none() {
+        if mode.is_none() && self.find.is_none() && cx.focused && cx.ui.popup.is_none() {
             let select = cx.ui.interact(cx.id("term-select"), area);
             if select.hovered {
                 cx.ui.cursor = CursorKind::Text;
@@ -547,10 +665,11 @@ impl TerminalApp {
         cx.ui.push_clip(Rect::new(area.x - 6.0, area.y - 2.0, area.w + 12.0, area.h + 4.0), 0.0);
         let first = (off / line_h) as usize;
         let visible = (area.h / line_h) as usize + 2;
+        let selection = self.find.as_ref().and_then(find::Find::hit).or(self.output_selection);
         for (vi, (li, s, e)) in rows.iter().enumerate().skip(first).take(visible) {
             let y = area.y + vi as f32 * line_h - off;
             let l = &self.lines[*li];
-            if let Some((a, b)) = self.output_selection.and_then(|sel| sel.row(*li, *s, *e)) {
+            if let Some((a, b)) = selection.and_then(|sel| sel.row(*li, *s, *e)) {
                 cx.ui.p.rect(Rect::new(area.x + (a - s) as f32 * char_w, y,
                     (b - a) as f32 * char_w, line_h), 2.0, Paint::Solid(t.term_selection));
             }
@@ -594,6 +713,15 @@ impl TerminalApp {
         let cur = plen + input.cursor;
         let cy = area.y + (base_row + cur / cols) as f32 * line_h - off;
         let cx_ = area.x + (cur % cols) as f32 * char_w;
+        if self.find.is_some() {
+            cx.ui.pop_clip();
+            return;
+        }
+        if cx.focused && mode.is_none() && self.output_selection.is_none()
+            && let Some(suffix) = self.history.suggestion(input) {
+            let hint = char_range(suffix, 0, cols - cur % cols);
+            cx.ui.p.text(Vec2::new(cx_, cy), &style, hint, t.term_dim);
+        }
         if cx.focused {
             let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
             // The desktop's idle heartbeat advances the blink phase.
@@ -783,6 +911,56 @@ mod tests {
             }).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn find_handles_held_enter_without_submitting_and_restores_the_draft_and_scroll() {
+        let mut term = TerminalApp::new(&mut crate::system::NullSystem);
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.input.set("echo draft");
+        term.input.anchor = 3;
+        term.output("Первая строка", Tone::Ok);
+        term.scroll = 87.;
+        term.follow = false;
+        let lines = term.lines.len();
+        assert!(term.find_frame(&frame("строка", Some((Key::Char('f'), true))), &mut clip));
+        assert!(term.find_frame(&frame("", Some((Key::Enter, false))), &mut clip));
+        assert!(term.find_frame(&frame("", Some((Key::Char('c'), true))), &mut clip));
+        assert_eq!(clip.text(), "строка");
+        term.scroll = 0.;
+        assert!(term.find_frame(&frame("", Some((Key::Escape, false))), &mut clip));
+        assert!(term.edit_frame(&frame("", Some((Key::Enter, false))), &mut clip).is_none());
+        assert_eq!(term.scroll, 87.);
+        assert_eq!(term.input.text, "echo draft");
+        assert_eq!(term.input.anchor, 3);
+        assert_eq!(term.lines.len(), lines);
+    }
+
+    #[test]
+    fn prompt_word_motion_kill_yank_and_completion_preserve_unicode_boundaries() {
+        let mut term = TerminalApp::new(&mut crate::system::NullSystem);
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.history.submit("echo пчёлы");
+        term.input.set("echo п");
+        assert_eq!(term.history.suggestion(&term.input), Some("чёлы"));
+        for (key, ctrl, text, cursor) in [
+            (Key::Right, false, "echo пчёлы", 10),
+            (Key::Left, true, "echo пчёлы", 5),
+            (Key::Char('k'), true, "echo ", 5),
+            (Key::Char('y'), true, "echo пчёлы", 10),
+            (Key::Left, true, "echo пчёлы", 5),
+            (Key::Char('u'), true, "пчёлы", 0),
+            (Key::Char('y'), true, "echo пчёлы", 5),
+            (Key::Right, true, "echo пчёлы", 10),
+        ] {
+            assert!(term.edit_frame(&frame("", Some((key, ctrl))), &mut clip).is_none());
+            assert_eq!(term.input.text, text);
+            assert_eq!(term.input.cursor, cursor);
+            assert_eq!(term.input.anchor, cursor);
+        }
+        term.history.submit("history -c");
+        term.input.set("echo п");
+        assert_eq!(term.history.suggestion(&term.input), None);
     }
 
     #[test]

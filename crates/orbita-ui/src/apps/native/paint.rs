@@ -118,17 +118,39 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
         let highlight = if c.a < 0.5 || c.r + c.g + c.b > 2.4 { ink } else { Color::WHITE };
         c.mix(highlight, 0.10 * hover).mix(Color::BLACK, 0.16 * press)
     };
-    if (n.action.is_some() || n.popup) && n.enabled {
+    let interactive = (n.action.is_some() || n.popup) && n.enabled;
+    let button_motion = interactive && n.tag == "button";
+    let mut scrub = None;
+    if interactive {
         let resp = ui.interact(key, r);
         hovered = resp.hovered;
         // Zero is reserved for a local popup button, consumed by context::State.
-        if resp.clicked { clicked = Some(n.action.unwrap_or(0)); }
-        if resp.hovered { ui.cursor = CursorKind::Hand; }
-        hover = animate(ui, &mut n.paint.hover, resp.hovered, n.duration, Ease::Soft);
-        press = animate(ui, &mut n.paint.press, resp.down && resp.hovered, n.duration * 0.55, Ease::Out);
-        bg = tint(bg, ui.theme.ink, hover, press);
-        let lift = if n.duration > 0. && ui.look.animations { press - 0.7 * hover } else { 0. };
-        ui.p.push_transform(r.center(), 1.0 + 0.008 * hover - 0.035 * press, Vec2::new(0., lift));
+        if n.tag == "progress" && ui.active == Some(key) {
+            // Snapshot only the final position for the process. Seeking while
+            // moving would flood the decoder and repeatedly flush its audio.
+            if ui.input.pressed(crate::Key::Escape) {
+                ui.active = None;
+            } else {
+                let offset = (ui.mouse.x - r.x).max(0.);
+                let fraction = if offset < 1. { 0. } else if offset >= r.w - 1. { 1. }
+                    else { offset / r.w };
+                scrub = Some(fraction);
+                if ui.left_released() {
+                    clicked = n.action.and_then(|code| orbita_abi::view_action::progress(
+                        code, (fraction * 1000. + 0.5) as u16));
+                }
+            }
+        } else if resp.clicked {
+            clicked = Some(n.action.unwrap_or(0));
+        }
+        if resp.hovered || scrub.is_some() { ui.cursor = CursorKind::Hand; }
+        if button_motion {
+            hover = animate(ui, &mut n.paint.hover, resp.hovered, n.duration, Ease::Soft);
+            press = animate(ui, &mut n.paint.press, resp.down && resp.hovered, n.duration * 0.55, Ease::Out);
+            bg = tint(bg, ui.theme.ink, hover, press);
+            let lift = if n.duration > 0. && ui.look.animations { press - 0.7 * hover } else { 0. };
+            ui.p.push_transform(r.center(), 1.0 + 0.008 * hover - 0.035 * press, Vec2::new(0., lift));
+        }
     }
     if matches!(n.tag, "button" | "p" | "h1") {
         if let Some((angle, end)) = n.decor.gradient {
@@ -140,21 +162,17 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
         }
     }
     if n.tag == "progress" {
-        if let Some(code) = clicked {
-            // Logical pointer coordinates already include window translation.
-            // Both ends remain reachable on narrow tracks and at high DPI.
-            let offset = (ui.mouse.x - r.x).max(0.);
-            let fraction = if offset < 1. { 0. } else if offset >= r.w - 1. { 1. }
-                else { offset / r.w };
-            clicked = orbita_abi::view_action::progress(code, (fraction * 1000. + 0.5) as u16);
-        }
         // Preserve the full layout box as an easy pointer target.
         let line = r.center_box(r.w, (r.h * 0.34).max(1.).min(r.h));
         let rounding = radius.min(line.h * 0.5);
         ui.p.rect(line, rounding, Paint::Solid(bg));
         let value = n.label.parse::<u16>().unwrap_or(0).min(1000) as f32 / 1000.;
         let duration = if ui.look.animations { n.duration } else { 0. };
-        n.paint.progress.retarget(value, ui.now, duration, Ease::Soft);
+        if let Some(fraction) = scrub {
+            n.paint.progress = Tween::fixed(fraction);
+        } else {
+            n.paint.progress.retarget(value, ui.now, duration, Ease::Soft);
+        }
         if !n.paint.progress.done(ui.now) { ui.anims.mark_active(); }
         let filled = r.w * n.paint.progress.value(ui.now).clamp(0., 1.);
         let color = n.color.map_or(ui.theme.accent, |c| c.resolve(&ui.theme));
@@ -228,7 +246,7 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
         n.paint.text(ui, tr, &style, label, color, n.align, english, n.overflow, leading);
         if pop < 1. { ui.p.pop_transform(); }
     }
-    if (n.action.is_some() || n.popup) && n.enabled { ui.p.pop_transform(); }
+    if button_motion { ui.p.pop_transform(); }
     if focused && n.enabled { ui.focus_ring(r, radius, 1.); }
     if !n.enabled { ui.p.pop_opacity(); }
     clicked

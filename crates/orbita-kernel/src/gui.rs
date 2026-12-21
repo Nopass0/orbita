@@ -749,6 +749,16 @@ pub(crate) fn run(
         })
     };
     let mut persisted_layout = restored_layout.unwrap_or_default();
+    #[cfg(feature = "live-usb")]
+    // SAFETY: desktop setup on the BSP precedes launching any user processes.
+    let mut usb_session = crate::live::session::Session::mount(unsafe { &mut *k.fs }, &mut desktop);
+    #[cfg(feature = "live-usb")]
+    if usb_session.is_some() {
+        persisted_layout = LayoutPreference {
+            layout: desktop.settings.keyboard_layout,
+            shortcut: desktop.settings.layout_shortcut,
+        };
+    }
     let mut reported_layout = persisted_layout.layout;
     let mut reported_session = None;
     desktop.settings.keyboard_layout = persisted_layout.layout;
@@ -761,7 +771,16 @@ pub(crate) fn run(
         .iter()
         .find(|d| d.virtio_device_type == Some(VirtioDeviceType::Input))
         .and_then(|d| VirtioTablet::init(d).ok());
-    println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" });
+    #[cfg(feature = "live-usb")]
+    let mut usb_cursor: Option<Vec2> = None;
+    #[cfg(feature = "live-usb")]
+    let mut last_tablet = None;
+    #[cfg(feature = "live-usb")]
+    let usb_mouse = crate::usb::has_mouse();
+    #[cfg(not(feature = "live-usb"))]
+    let usb_mouse = false;
+    println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" }
+        else if usb_mouse { "USB HID mouse" } else { "PS/2 keyboard fallback (Ctrl+Alt)" });
 
     let mut gpu = match virgl {
         Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
@@ -938,6 +957,12 @@ pub(crate) fn run(
             budget -= 1;
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
+        #[cfg(feature = "live-usb")]
+        let usb = crate::usb::poll(input.time);
+        #[cfg(feature = "live-usb")]
+        for &sc in &usb.keys {
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
+        }
         input.mods = keys.mods.logical();
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
@@ -945,8 +970,32 @@ pub(crate) fn run(
             input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
             input.buttons = MouseButtons(s.buttons);
             input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+            #[cfg(feature = "live-usb")]
+            {
+                let sample = (s.x, s.y, s.buttons);
+                if last_tablet != Some(sample) { usb_cursor = None; }
+                last_tablet = Some(sample);
+            }
         } else {
+            #[cfg(feature = "live-usb")]
+            if !usb.mouse { keyboard_pointer.apply(&mut input); }
+            #[cfg(not(feature = "live-usb"))]
             keyboard_pointer.apply(&mut input);
+        }
+        #[cfg(feature = "live-usb")]
+        if usb.mouse {
+            let w = width as f32 / scale;
+            let h = height as f32 / scale;
+            if tablet.is_none() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
+                let p = usb_cursor.get_or_insert_with(|| input.mouse.unwrap_or(Vec2::new(w * 0.5, h * 0.5)));
+                p.x = (p.x + usb.dx as f32 / scale).clamp(0., (w - 1.).max(0.));
+                p.y = (p.y + usb.dy as f32 / scale).clamp(0., (h - 1.).max(0.));
+            }
+            if let Some(p) = usb_cursor { input.mouse = Some(p); }
+            input.buttons.0 |= usb.buttons;
+            input.wheel.y -= usb.wheel as f32 * 48.;
+        } else {
+            usb_cursor = None;
         }
         #[cfg(feature = "screenshot-notice-open-pilot")]
         if viewer.route(&input, framebuffer, &mut back) { continue; }
@@ -1010,6 +1059,10 @@ pub(crate) fn run(
         // SAFETY: no process or SystemPort call borrows the RAM volume here.
         // Only revisions and per-file generations are compared for a stable design.
         let design_changed = desktop.refresh_designs(&mut shell_design, unsafe { &*k.fs });
+        // Keep block transfers moving while the renderer skips idle frames.
+        // SAFETY: neither the ABI nor the design loader retains a volume borrow.
+        #[cfg(feature = "live-usb")]
+        crate::live::session::Session::poll(&mut usb_session, unsafe { &*k.fs }, &mut desktop, now());
         let state = (input.mouse, input.buttons.0, width, height);
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
             mouse != input.mouse || buttons != input.buttons.0

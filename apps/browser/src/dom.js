@@ -138,7 +138,7 @@
       s = s.slice(name[0].length);
     }
     while (s) {
-      const token = s.match(/^(?:([.#])([\w-]+)|\[([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]|:(first-child|last-child))/);
+      const token = s.match(/^(?:([.#])([\w-]+)|\[([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]|:(first-child|last-child|checked|disabled|enabled))/);
       if (!token) return false;
       const [, kind, value, key, dq, sq, bare, pseudo] = token;
       if (kind === "#" && n.id !== value) return false;
@@ -149,6 +149,9 @@
       }
       if (pseudo === "first-child" && n.previousElementSibling) return false;
       if (pseudo === "last-child" && n.nextElementSibling) return false;
+      if (pseudo === "checked" && !(n.checked || n.selected)) return false;
+      if (pseudo === "disabled" && !n.disabled) return false;
+      if (pseudo === "enabled" && (n.disabled || !["input","button","select","option"].includes(n.localName))) return false;
       s = s.slice(token[0].length);
     }
     return true;
@@ -431,6 +434,8 @@
         for (let j=stack.length-1;j>0;j--) if(stack[j].localName===name){stack.length=j;break;}
         continue;
       }
+      // Option end tags are optional in HTML.
+      if (name==="option" && stack.at(-1).localName==="option") stack.pop();
       const node=doc.createElement(name);
       const attrs=input.slice(tags.lastIndex,end);
       attr.lastIndex=0;
@@ -477,9 +482,14 @@
         if (snapshot && win.__mark) {
           const id = win.__mark(n);
           if (id) add(' data-oid="'+id+'"');
+          if (id && name==="select") {
+            const option=n.options[n.selectedIndex];
+            const caption=option?.getAttribute("label") || option?.textContent.trim() || "";
+            add(' data-option="'+escape(caption.slice(0,256)).replace(/"/g,"&quot;")+'"');
+          }
         }
         for (const key of n.getAttributeNames()) {
-          if (snapshot && (key.startsWith("on") || key==="data-oid")) continue;
+          if (snapshot && (key.startsWith("on") || key==="data-oid" || key==="data-option")) continue;
           add(" "+key+'="'+escape(n.getAttribute(key)).replace(/"/g,"&quot;")+'"');
         }
         add(">");

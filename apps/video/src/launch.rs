@@ -2,12 +2,13 @@
 use crate::player::Clock;
 
 pub(super) const USAGE: &str =
-    "video [--volume 0..100] [--start seconds] [--paused] [--loop|--once] [--] [file|folder]";
+    "video [--volume 0..100] [--start seconds|--frame 1..] [--paused] [--loop|--once] [--] [file|folder]";
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Launch {
     pub(super) volume: Option<u16>,
     pub(super) start_ms: u64,
+    pub(super) frame: Option<usize>,
     paused: bool,
     repeat: Option<bool>,
 }
@@ -15,6 +16,7 @@ pub(super) struct Launch {
 impl Launch {
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Option<(Self, Option<String>)> {
         let mut launch = Self::default();
+        let mut positioned = false;
         let mut source = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -23,7 +25,15 @@ impl Launch {
                     if percent > 100 { return None; }
                     launch.volume = Some(percent * 10);
                 }
-                "--start" => launch.start_ms = args.next()?.parse::<u64>().ok()?.checked_mul(1000)?,
+                "--start" if !positioned => {
+                    launch.start_ms = args.next()?.parse::<u64>().ok()?.checked_mul(1000)?;
+                    positioned = true;
+                }
+                "--frame" if !positioned => {
+                    launch.frame = Some(args.next()?.parse::<usize>().ok()?.checked_sub(1)?);
+                    launch.paused = true;
+                    positioned = true;
+                }
                 "--paused" => launch.paused = true,
                 "--loop" => launch.repeat = Some(true),
                 "--once" => launch.repeat = Some(false),
@@ -53,6 +63,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Option<(Launch, Option<String>)> {
         Launch::parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn frame_numbers_are_one_based_and_exclusive_with_start() {
+        let (opts, _) = parse(&["--frame", "1"]).unwrap();
+        assert_eq!(opts.frame, Some(0));
+        assert!(opts.paused);
+        for args in [["--start", "0", "--frame", "1"], ["--frame", "5", "--start", "1"]] {
+            assert!(parse(&args).is_none());
+        }
+        assert!(parse(&["--frame", "0"]).is_none());
     }
 
     #[test]

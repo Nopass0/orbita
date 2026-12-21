@@ -1,7 +1,8 @@
 # Каталог исходных проектов
 
-В терминале Orbita пакет `browser` умеет проверять версии upstream и
-загружать небольшие документы для оценки портирования.
+В терминале Orbita пакет `browser` умеет проверять версии upstream,
+сохранять документацию и загружать выбранные компоненты из официальных
+репозиториев.
 
 ```sh
 ports list
@@ -10,9 +11,15 @@ jobs
 ports --wait get node
 cat /home/user/ports/node/snapshot.txt
 cat /home/user/ports/node/BUILDING.md
+ports --wait source node
+ports verify node
+cat /home/user/ports/node/source/active.txt
+ports --wait build node-libs --offline
+ports test node-libs
 ```
 
-`list` работает без сети. На рабочем столе `check` и `get` запускают
+`list` и `verify` работают без сети. На рабочем столе `check`, `get`,
+`source` и `build` запускают
 фоновый процесс. Для последовательного сценария используйте `ports --wait`
 или прямой вызов `run browser --ports` перед именем операции.
 Для `check` можно опустить `all` или указать
@@ -44,7 +51,35 @@ URL, размер и SHA-256 файла версии. Значение може�
 GET один раз. Для смены формата манифеста может понадобиться обновить
 [разбор версии](../apps/browser/src/ports.rs).
 
-Команды `check` и `get` не скачивают целые деревья исходников и не
-запускают полученный код. Для двух JS-библиотек Node.js есть отдельная
-[сборка из исходников](web-ports.md) через `ports build node-libs`.
-Для нативного запуска каждого проекта ещё требуется портирование.
+## Версии компонентов
+
+`ports --wait source all` запрашивает 20 файлов, всего 304 413 байт
+в закреплённых ревизиях. `ports verify all` перечитывает локальные
+наборы и проверяет их содержимое. Для одной цели укажите имя проекта
+вместо `all`. Команда `ports list` показывает полные ревизии и пути.
+
+| Снимок | Что загружается | Байт |
+| --- | --- | ---: |
+| [Node.js](https://github.com/nodejs/node/tree/df1bc0270d54f554ff79842dd2301271151f05f5/lib) | `lib/path.js`, `lib/punycode.js`, `lib/querystring.js` и `lib/internal/querystring.js` | 87 351 |
+| [Bun](https://github.com/oven-sh/bun/tree/17e422faab768e31eebbcbdb6902a9cf4fbd71c2/src/js/node) | `path.ts`, `util.ts` и `querystring.ts` из `src/js/node`, `LICENSE.md` | 67 755 |
+| [Servo](https://github.com/servo/servo/tree/875075355c13ed501ee9018ed0ba992d526addb6/components/servo) | `lib.rs`, `webview.rs` и `Cargo.toml` из `components/servo`, `LICENSE` | 86 524 |
+| [V8](https://github.com/v8/v8/tree/0811b5a8edf89deb60ec03e29784b35c605d9a52) | `src/base/strings.cc`, `src/base/strings.h`, `include/v8.h` и `LICENSE` | 9 248 |
+| [Chromium](https://github.com/chromium/chromium/tree/9a452273828e08511997164d9b4d875656e808c2/base/strings) | `string_util.cc`, `string_util.h` и `string_split.cc` из `base/strings`, `LICENSE` | 53 535 |
+
+Команда `ports source node <коммит>` принимает 40 шестнадцатеричных
+знаков. Так же можно выбрать ревизию любого другого проекта из таблицы.
+Список файлов остаётся фиксированным. Проверенная копия заданной в
+каталоге ревизии используется повторно без загрузки.
+
+Каталог `/home/user/ports/<имя>/source/<коммит>/` сохраняет относительные
+пути. В `manifest.txt` первая строка содержит репозиторий и коммит через `@`,
+далее следуют SHA-256, два пробела и путь каждого файла. После сохранения
+и повторной проверки в `source/active.txt` записываются коммит и SHA-256
+манифеста. Для штатной версии этот хеш сверяется со значением в
+[каталоге браузера](../apps/browser/src/ports/source.rs). Для пользовательской
+ревизии сумма вычисляется при загрузке и защищает от случайного повреждения.
+Она не подтверждает авторство. Загрузка не исполняет полученные файлы.
+
+У Node.js доступна [сборка трёх JS-библиотек](web-ports.md). Остальные
+компоненты можно изучать как исходные тексты. Для нативного запуска
+пяти проектов нужны полные деревья, зависимости и портирование под Orbita.

@@ -14,7 +14,10 @@ use std::process::ExitCode;
 use stream::{Error, Movie};
 
 #[derive(Clone, Copy)]
-enum Action { Previous, Back, Toggle, Forward, Next, Repeat, Folder, Seek, Volume, Mute }
+enum Action {
+    Previous, Back, Toggle, Forward, Next, Repeat, Folder, Seek, Volume, Mute,
+    StepBack, StepNext, Quieter, Louder, Start, End,
+}
 
 const ACTIONS: &[(&str, Action)] = &[
     ("video.previous", Action::Previous),
@@ -27,6 +30,12 @@ const ACTIONS: &[(&str, Action)] = &[
     ("video.seek", Action::Seek),
     ("video.volume", Action::Volume),
     ("video.mute", Action::Mute),
+    ("video.step-back", Action::StepBack),
+    ("video.step-next", Action::StepNext),
+    ("video.quieter", Action::Quieter),
+    ("video.louder", Action::Louder),
+    ("video.start", Action::Start),
+    ("video.end", Action::End),
 ];
 
 fn language() -> Language {
@@ -81,6 +90,16 @@ impl Player {
         ui.text("track", self.playlist.title());
     }
 
+    fn set_volume(&mut self, value: u16) {
+        self.muted = value == 0;
+        if !self.muted { self.volume = value.min(1000); }
+    }
+
+    fn change_volume(&mut self, louder: bool) {
+        let level = if self.muted { 0 } else { self.volume };
+        self.set_volume(if louder { level + 50 } else { level.saturating_sub(50) });
+    }
+
     fn event(&mut self, event: Event<Action>, ui: &mut Ui) {
         let playing = self.clock.playing;
         let before = self.clock.position;
@@ -90,6 +109,9 @@ impl Player {
             Event::Mount => {
                 self.select(ui);
                 self.launch.apply(&mut self.clock);
+                if let (Some(frame), Ok(movie)) = (self.launch.frame, self.movie.as_ref()) {
+                    self.clock.cue(movie.frame_start(frame));
+                }
             }
             Event::Action(action @ (Action::Previous | Action::Next)) => {
                 self.playlist.change(matches!(action, Action::Next));
@@ -102,10 +124,26 @@ impl Player {
                 if let Some(position) = ui.progress_value() { self.clock.seek(position); }
             }
             Event::Action(Action::Mute) => self.muted = !self.muted,
+            Event::Action(action @ (Action::StepBack | Action::StepNext)) => {
+                if let Ok(movie) = &self.movie {
+                    // Step from the frame the user actually saw. Decode and
+                    // scheduling time must not silently skip the next frame.
+                    let i = movie.frame_at(before);
+                    let next = if matches!(action, Action::StepNext) { i + 1 } else { i.saturating_sub(1) };
+                    self.clock.cue(movie.frame_start(next));
+                }
+            }
+            Event::Action(Action::End) => {
+                if let Ok(movie) = &self.movie {
+                    self.clock.cue(movie.frame_start(usize::MAX));
+                }
+            }
+            Event::Action(Action::Start) => self.clock.seek(0),
+            Event::Action(Action::Quieter) => self.change_volume(false),
+            Event::Action(Action::Louder) => self.change_volume(true),
             Event::Action(Action::Volume) => {
                 if let Some(volume) = ui.progress_value() {
-                    self.muted = volume == 0;
-                    if !self.muted { self.volume = volume; }
+                    self.set_volume(volume);
                 }
             }
             Event::Action(Action::Toggle) if self.movie.is_err() => self.select(ui),
@@ -117,7 +155,9 @@ impl Player {
         let mut delay = 0;
         let reset = self.clock.position < before || playing != self.clock.playing
             || matches!(event, Event::Action(Action::Seek | Action::Forward | Action::Back |
-                Action::Previous | Action::Next | Action::Mute | Action::Volume));
+                Action::Previous | Action::Next | Action::Mute | Action::Volume |
+                Action::StepBack | Action::StepNext | Action::Start | Action::End |
+                Action::Quieter | Action::Louder));
         if reset { media::audio_clear(); }
         if let Ok(movie) = self.movie.as_mut() {
             if reset { movie.reset_audio(); }
@@ -167,8 +207,8 @@ impl Player {
         let lang = self.lang;
         ui.text("position", timestamp(self.clock.position));
         ui.text("duration", timestamp(self.clock.duration));
-        let repeat = if self.clock.repeat { lang.text("Цикл вкл", "Loop on") }
-            else { lang.text("Цикл выкл", "Loop off") };
+        let repeat = if self.clock.repeat { lang.text("По кругу", "Loop") }
+            else { lang.text("Один раз", "Once") };
         ui.text("repeat", repeat);
         let sound = self.movie.as_ref().is_ok_and(Movie::sound);
         ui.text("volume", if self.muted || !sound { 0 } else { self.volume }.to_string());
@@ -179,6 +219,11 @@ impl Player {
             Ok(movie) => {
                 if self.buffering {
                     ui.text("format",lang.text("Поиск кадра…","Seeking…"));
+                } else if !self.clock.playing {
+                    let frame = movie.frame_at(self.clock.position);
+                    let ms = movie.frame_start(frame);
+                    ui.text("format", format!("{} {} · {}.{:03}",
+                        lang.text("Кадр", "Frame"), frame + 1, timestamp(ms), ms % 1000));
                 } else {
                     ui.text("format", format!("{} · {}×{} · {:.1} fps",
                         movie.codec(), movie.width, movie.height, movie.rate().fps()));
@@ -217,7 +262,8 @@ fn main() -> ExitCode {
         Err(ViewError::Unavailable) => {
             // Console launches can verify the source and report its duration.
             match player.playlist.open().and_then(|mut movie| {
-                movie.decode(movie.frame_at(launch.start_ms.min(movie.duration())))?;
+                let start = launch.frame.map_or(launch.start_ms, |i| movie.frame_start(i));
+                movie.decode(movie.frame_at(start.min(movie.duration())))?;
                 println!("{} {}x{} {}", movie.codec(), movie.width, movie.height, timestamp(movie.duration()));
                 Ok(())
             }) {
@@ -226,5 +272,28 @@ fn main() -> ExitCode {
             }
         }
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_steps_keep_a_restore_point_and_never_overflow() {
+        let list = Playlist { folder: "/".into(), items: vec![None], selected: 0 };
+        let mut player = Player::new(list, Launch::default());
+        player.set_volume(830);
+        player.set_volume(0);
+        assert!(player.muted);
+        assert_eq!(player.volume, 830);
+        player.change_volume(true);
+        assert!(!player.muted);
+        assert_eq!(player.volume, 50);
+        player.change_volume(false);
+        assert!(player.muted);
+        assert_eq!(player.volume, 50);
+        for _ in 0..30 { player.change_volume(true); }
+        assert_eq!(player.volume, 1000);
     }
 }

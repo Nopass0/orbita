@@ -2,7 +2,7 @@
 . "$PSScriptRoot/Orbita-USB.ps1"
 $disk = @{Number=9; BusType='USB'; IsBoot=$false; IsSystem=$false; IsOffline=$false
     IsReadOnly=$false; PartitionStyle='GPT'; NumberOfPartitions=1; SerialNumber='UNIT'
-    UniqueId='D9'; Size=4GB}
+    UniqueId='D9'; Size=4GB; LogicalSectorSize=512}
 $p = @{DiskNumber=9; DriveLetter='E'; IsSystem=$false; IsBoot=$false; IsReadOnly=$false
     IsOffline=$false; IsHidden=$false; Size=3GB; Offset=1MB
     GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'}
@@ -11,6 +11,7 @@ $hw = @{Index=9; MediaType='Removable Media'}
 if (!(Assert-OrbitaUsbTarget $disk $p $v $hw 'E')) {throw 'Valid fixture failed'}
 $cases = 1
 foreach ($pair in @(
+    @($disk, 'LogicalSectorSize', 4096), @($disk, 'Size', 2TB),
     @($disk, 'BusType', 'SATA'), @($disk,'BusType','NVMe'), @($disk,'IsBoot',$true),
     @($disk,'IsSystem',$true), @($disk,'SerialNumber',''), @($disk,'UniqueId',''),
     @($disk,'NumberOfPartitions',2), @($p,'IsSystem',$true), @($p,'Size',128GB),
@@ -29,7 +30,7 @@ foreach ($pair in @(
 $bytes=New-Object byte[] 512
 $bytes[0]=77; $bytes[1]=90; $bytes[60]=128; $bytes[128]=80; $bytes[129]=69
 $bytes[132]=100; $bytes[133]=134; $bytes[152]=11; $bytes[153]=2; $bytes[220]=10
-[Text.Encoding]::ASCII.GetBytes('Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)').CopyTo($bytes,300)
+[Text.Encoding]::ASCII.GetBytes('Orbita OS: live USB (internal storage disabled; verified USB profile only)').CopyTo($bytes,300)
 function Get-TestDigest([byte[]]$Data) {
     $sha=[Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash($Data)).Replace('-','') }
@@ -44,3 +45,17 @@ foreach ($mode in 'checksum','production') {
     if (!$refused) {throw "Expected rejection of $mode"}
 }
 Write-Host "$cases storage guard cases and 3 EFI checks passed."
+
+$guid = [guid]::NewGuid()
+$marker = New-OrbitaProfileHeader 128MB $guid
+if ($marker.Length -ne 512 -or [Text.Encoding]::ASCII.GetString($marker,0,16) -ne 'ORBITA-PERSIST-1' -or
+    [BitConverter]::ToUInt32($marker,32) -ne 128MB -or [BitConverter]::ToUInt32($marker,36) -ne 0xf7ffffffL -or
+    [BitConverter]::ToString($marker,16,16) -ne [BitConverter]::ToString($guid.ToByteArray())) {
+    throw 'Bad ORBITA.DAT header'
+}
+foreach ($size in @(0,3MB,4194305,129MB)) {
+    $refused=$false
+    try {New-OrbitaProfileHeader $size $guid | Out-Null} catch { $refused = $true }
+    if (!$refused) { throw "Invalid profile size accepted $size" }
+}
+Write-Host '5 profile header checks passed.'

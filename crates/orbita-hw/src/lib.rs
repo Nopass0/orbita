@@ -23,10 +23,12 @@ pub mod audio;
 pub mod usb_config;
 pub mod usb_control;
 pub mod usb_hid;
+pub mod usb_storage;
 pub mod virtio;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod xhci_layout;
+pub mod xhci;
 pub mod xhci_observation;
 
 pub use ahci::{AhciDisk, AhciError, StorageKind, set_debug_hook};

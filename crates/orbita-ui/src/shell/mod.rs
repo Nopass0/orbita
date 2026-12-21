@@ -48,6 +48,7 @@ mod view_open;
 pub use view_open::ViewOpen;
 pub mod logo;
 pub mod wallpaper;
+mod preferences;
 
 pub use wallpaper::Wallpaper;
 

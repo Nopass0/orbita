@@ -132,15 +132,20 @@ def exercise(qmp, serial, out, audio=False):
     motion("video")
     keys("spc")
     paused = still("paused")
-    quiet = volume("quiet", 1185)
-    loud = volume("loud", 1234)
-    muted = volume("muted", 1106)
+    quiet = volume("quiet", 1128)
+    loud = volume("loud", 1215)
+    muted = volume("muted", 1030)  # speaker button
     assert changed(quiet, loud) > 50 and changed(loud, muted) > 50, "volume controls"
     keys("m")
     # Two 5s steps put the 8s demo at the start, regardless of boot speed.
     keys("left")
     keys("left")
     start = still("start")
+    keys("dot")
+    next_frame = still("one-frame")
+    assert next_frame != start, "single-frame advance did not change the picture"
+    keys("comma")
+    assert still("frame-zero") == start, "previous frame was not restored"
     keys("right")
     forward = still("forward")
     assert changed(start, forward) > len(paused) // 200, "Right did not change the picture"
@@ -149,15 +154,24 @@ def exercise(qmp, serial, out, audio=False):
     assert backward == start, "Left did not restore the first frame"
     # Halfway along the timeline, still paused. Exclude the controls from
     # the image comparison so the focus ring cannot count as a seek.
-    move(932, 725)
+    move(755, 725)
     for down in (True, False):
         qmp.call("input-send-event", events=[
             {"type": "btn", "data": {"button": "left", "down": down}}])
         time.sleep(.18)
+        if down:
+            move(932, 725)
+            assert capture("drag-preview") == backward, "drag decoded before release"
     move(1480, 852)
     middle = still("timeline")
-    assert changed(start, middle) > len(start) // 200, "timeline click did not seek"
-    keys("spc")
+    assert changed(start, middle) > len(start) // 200, "timeline drag did not seek"
+    # A click on the picture itself resumes playback.
+    move(900, 500)
+    for down in (True, False):
+        qmp.call("input-send-event", events=[
+            {"type": "btn", "data": {"button": "left", "down": down}}])
+        time.sleep(.12)
+    move(1480, 852)
     time.sleep(.5)
     # The first queued buffer can belong to a system chime. Measure sound
     # exclusively between resume and close, away from button presses.

@@ -96,6 +96,98 @@ fn forms_handle_quoted_unicode_input_inline_and_registered_events() {
     assert_eq!(text(&page(&mut inline, "event", "0")), "clicked");
 }
 
+fn control(browser: &Browser, label: &str) -> String {
+    browser
+        .document
+        .page
+        .runs
+        .iter()
+        .position(|run| run.role == Role::Submit && run.text.contains(label))
+        .unwrap_or_else(|| panic!("missing {label}: {:?}", browser.document.page))
+        .to_string()
+}
+
+#[test]
+fn choice_controls_dispatch_events_and_revert_cancelled_clicks() {
+    let mut b = fixture(
+        r#"
+        <form>
+        <input type="checkbox" name="star" aria-label="Star">
+        <input type="radio" name="side" value="left" checked>
+        <input type="radio" name="side" value="right">
+        <input type="radio" name="side" value="cancel" onclick="return false">
+        <select name="lang" aria-label="Язык"><option value="ru">Русский<option disabled>Skip<option value="en">English</select>
+        <button>Save</button></form><p></p>
+        <script>
+          const f=document.forms[0], p=document.querySelector("p");
+          let log="";
+          f.oninput=()=>log+="I";
+          f.onchange=()=>log+="C";
+          f.onsubmit=e=>{
+            e.preventDefault();
+            p.textContent=log+" "+new URLSearchParams(new FormData(f))+" "+f.querySelector("input:checked").value;
+          };
+        </script>
+    "#,
+    );
+    for label in [
+        "[ ] Star",
+        "( ) right",
+        "( ) cancel",
+        "Язык · Русский",
+        "Save",
+    ] {
+        let i = control(&b, label);
+        page(&mut b, "event", &i);
+    }
+    let result = text(&b.document.page);
+    assert!(
+        result.contains("[x] Star") && result.contains("(•) right"),
+        "{result}"
+    );
+    assert!(
+        result.contains("Язык · English") && !result.contains("Skip"),
+        "{result}"
+    );
+    assert!(
+        result.contains("ICICIC star=on&side=right&lang=en on"),
+        "{result}"
+    );
+}
+
+#[test]
+fn scriptless_get_choices_keep_entered_text_and_submit_with_the_named_button() {
+    let (origin, worker) = server(vec![
+        ("/", "text/html",r#"<form action="/results?old=1">
+            <input name="q" value="before"><input type="checkbox" name="tag" value="rust">
+            <select name="view"><option>One</option><option selected value="two">Second</option></select>
+            <input type="password" name="password" value="secret">
+            <input type="checkbox" name="disabled" disabled checked>
+            <button name="go" value="find">Search</button></form>"#.into()),
+        ("/results?q=abc+%26+x&tag=rust&view=two&go=find", "text/html", "Results".into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let first = page(&mut b, "open", &origin);
+    let field = index(&first, Role::Field);
+    assert!(
+        first
+            .runs
+            .iter()
+            .any(|run| run.target.ends_with("\tbefore"))
+    );
+    let toggle = control(&b, "[ ] rust");
+    let second = page(&mut b, "event", &format!("{toggle}\n{field}\tabc & x"));
+    assert!(
+        second
+            .runs
+            .iter()
+            .any(|run| run.target.ends_with("\tabc & x"))
+    );
+    let result = page(&mut b, "event", &index(&second, Role::Field));
+    worker.join().unwrap();
+    assert_eq!(text(&result), "Results");
+}
+
 #[test]
 fn rejected_fetches_are_observable_and_cannot_open_system_urls() {
     let mut b = fixture(

@@ -85,10 +85,10 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         node.titlebar = titlebar;
         node.sidebar = sidebar;
         if matches!(tag, "video" | "progress") {
-            if tag == "progress" && rest != ">" {
+            if rest != ">" {
                 let action = rest.strip_prefix(" data-action=\"")?.strip_suffix("\">")?;
                 node.action = Some(resources.actions.iter().position(|a| a == action)? as u64 + 1);
-            } else if rest != ">" { return None; }
+            }
             node.contain = tag == "video";
             node.height = if node.contain { 160. } else { 4. };
         } else if tag == "slot" {

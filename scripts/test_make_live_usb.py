@@ -88,6 +88,16 @@ class LiveImageTests(unittest.TestCase):
         self.assertEqual(b[base+2*512+64:base+2*512+75], b"BOOTX64 EFI")
         self.assertEqual(list(struct.unpack_from("<III", b, f1+6*4)), [7, 8, live.EOC])
         self.assertEqual(b[base+4*512:base+4*512+len(source)], source)
+        entry = b[base+96:base+128]
+        self.assertEqual(entry[:11], b"ORBITA  DAT")
+        first = (struct.unpack_from("<H", entry, 20)[0] << 16) | struct.unpack_from("<H", entry, 26)[0]
+        offset = base + (first-2)*512
+        size = struct.unpack_from("<I",entry,28)[0]
+        self.assertEqual(size, live.PROFILE_BYTES)
+        self.assertEqual(b[offset:offset+16], b"ORBITA-PERSIST-1")
+        self.assertEqual(struct.unpack_from("<II",b,offset+32), (size, size ^ 0xffffffff))
+        self.assertEqual(struct.unpack_from("<I",b,f1+(first+size//512-1)*4)[0],live.EOC)
+        self.assertLessEqual(offset+size,(live.ESP_START+live.ESP_SECTORS)*512)
 
 
 if __name__ == "__main__":

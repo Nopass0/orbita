@@ -29,11 +29,14 @@ def exercise(qmp, serial, out):
         for c in text:
             keys(*KEYS.get(c, (c,)))
 
-    def click(x, y):
+    def move(x, y):
         qmp.call("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
             for axis, pos, size in [("x", x, 1920), ("y", y, 1080)]])
         time.sleep(.16)
+
+    def click(x, y):
+        move(x, y)
         for down in (True, False):
             qmp.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": "left", "down": down}}])
@@ -89,10 +92,42 @@ def exercise(qmp, serial, out):
     log = wait_for(serial, 60, lambda s: "gui timings backend=gop" in s, "ready desktop")
     assert "boots=1 " in log, "use a fresh disposable disk"
     assert "pointer = virtio-tablet" in log, "Settings tabs require a virtio tablet"
+    move(1480, 852)
     launch("terminal")
     path = "/home/user/ws" + secrets.token_hex(4) + ".txt"
     print("guest test file", path, flush=True)
     type_text(f"write {path} seed")
+    keys("ret")
+    time.sleep(.5)
+    # Overwrite the test file first so silently losing the whole draft
+    # cannot pass the editor readback.
+    for command in (f"write {path} pending", "pwd", "history 3"):
+        type_text(command)
+        keys("ret")
+        time.sleep(.45)
+    # Search the transcript with a partial command in the prompt. There
+    # are two copies of "seed", in the prompt and in history 3.
+    type_text(f"write {path} se")
+    before = shot("terminal-draft")
+    keys("ctrl", "f")
+    type_text("seed")
+    found = shot("terminal-find")
+    keys("ret")
+    older = shot("terminal-find-older")
+    for label, a, b in (("find output", before, found), ("older match", found, older)):
+        diff = changed(a, b)
+        # A blinking 9x22 prompt cursor alone changes at most 594 components.
+        assert diff > 1200, f"terminal {label}: only {diff} RGB components changed"
+        print("terminal", label, diff, "changed components", flush=True)
+    keys("esc")
+    keys("ctrl", "u")
+    type_text("pwd")
+    keys("ret")
+    time.sleep(.45)
+    keys("ctrl", "y")
+    # Complete "se" to "seed" with the suggestion. The editor readback
+    # below will see "sesaved" instead if Right did not accept the suffix.
+    keys("right")
     keys("ret")
     time.sleep(.5)
     launch("editor", f"bg editor {path}")

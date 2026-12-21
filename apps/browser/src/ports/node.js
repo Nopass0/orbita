@@ -4,16 +4,28 @@ const uncurry = fn => Function.prototype.call.bind(fn);
 const primordials = Object.freeze({
   Array, Int8Array, String, decodeURIComponent,
   ArrayIsArray: Array.isArray,
+  ArrayPrototypeIncludes: uncurry(Array.prototype.includes),
+  ArrayPrototypeJoin: uncurry(Array.prototype.join),
+  ArrayPrototypePush: uncurry(Array.prototype.push),
+  ArrayPrototypeSlice: uncurry(Array.prototype.slice),
+  FunctionPrototypeBind: uncurry(Function.prototype.bind),
   MathAbs: Math.abs,
   NumberIsFinite: Number.isFinite,
   NumberPrototypeToString: uncurry(Number.prototype.toString),
   ObjectKeys: Object.keys,
   StringPrototypeCharCodeAt: uncurry(String.prototype.charCodeAt),
+  StringPrototypeIncludes: uncurry(String.prototype.includes),
   StringPrototypeIndexOf: uncurry(String.prototype.indexOf),
+  StringPrototypeLastIndexOf: uncurry(String.prototype.lastIndexOf),
+  StringPrototypeRepeat: uncurry(String.prototype.repeat),
+  StringPrototypeReplace: uncurry(String.prototype.replace),
   StringPrototypeSlice: uncurry(String.prototype.slice),
+  StringPrototypeSplit: uncurry(String.prototype.split),
+  StringPrototypeToLowerCase: uncurry(String.prototype.toLowerCase),
   StringPrototypeToUpperCase: uncurry(String.prototype.toUpperCase),
 });
-const process = Object.freeze({ emitWarning() {} });
+// Virtual working directory for lexical path operations. No filesystem I/O.
+const process = Object.freeze({ emitWarning() {}, cwd: () => '/', env: Object.freeze({}) });
 function internalBinding(name) {
   if (name === 'util') return { isInsideNodeModules: () => false };
   throw new Error('Unavailable internal binding');
@@ -76,4 +88,34 @@ class InvalidURI extends URIError {
   constructor() { super('URI malformed'); this.code = 'ERR_INVALID_URI'; }
 }
 register('buffer', (_, exports) => { exports.Buffer = Bytes; });
-register('internal/errors', (_, exports) => { exports.codes = { ERR_INVALID_URI: InvalidURI }; });
+class InvalidArgument extends TypeError {
+  constructor(name, type) {
+    super('Expected ' + type + ' for ' + name);
+    this.code = 'ERR_INVALID_ARG_TYPE';
+  }
+}
+register('internal/errors', (_, exports) => {
+  exports.codes = { ERR_INVALID_URI: InvalidURI, ERR_INVALID_ARG_TYPE: InvalidArgument };
+});
+register('internal/constants', (_, exports) => Object.assign(exports, {
+  CHAR_UPPERCASE_A: 65, CHAR_LOWERCASE_A: 97, CHAR_UPPERCASE_Z: 90, CHAR_LOWERCASE_Z: 122,
+  CHAR_DOT: 46, CHAR_FORWARD_SLASH: 47, CHAR_BACKWARD_SLASH: 92, CHAR_COLON: 58, CHAR_QUESTION_MARK: 63,
+}));
+register('internal/validators', (_, exports) => {
+  exports.validateString = (value, name) => {
+    if (typeof value !== 'string') throw new InvalidArgument(name, 'string');
+  };
+  exports.validateObject = (value, name) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new InvalidArgument(name, 'object');
+  };
+});
+register('internal/util', (_, exports) => {
+  exports.isWindows = false;
+  exports.getLazy = init => {
+    let cached;
+    return () => cached ??= init();
+  };
+});
+for (const kind of ['posix', 'win32'])
+  register('path/' + kind, mod => { mod.exports = load('path')[kind]; });

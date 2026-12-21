@@ -43,17 +43,27 @@ fn picture(bytes: &[u8]) -> Option<String> {
         width = (width * 9 / 10).max(1);
         height = (height * 9 / 10).max(1);
     }
+    // A bounded two-by-two sample grid smooths small previews without a
+    // full-size converted RGBA buffer. Preserve native-size images exactly.
+    let nx = if w > width { 2 } else { 1 };
+    let ny = if h > height { 2 } else { 1 };
+    let weight = nx * ny * 255;
     let mut rgb = Vec::with_capacity((width * height * 3) as usize);
     for y in 0..height {
         for x in 0..width {
-            let pixel = image.get_pixel(
-                (x * 2 + 1) * w / (2 * width),
-                (y * 2 + 1) * h / (2 * height),
-            );
-            let alpha = pixel.0[3] as u16;
-            for c in &pixel.0[..3] {
-                rgb.push(((*c as u16 * alpha + 255 * (255 - alpha) + 127) / 255) as u8);
+            let mut channels = [weight / 2; 3];
+            for dy in 0..ny {
+                let sy = ((y * ny + dy) * 2 + 1) * h / (2 * ny * height);
+                for dx in 0..nx {
+                    let sx = ((x * nx + dx) * 2 + 1) * w / (2 * nx * width);
+                    let pixel = image.get_pixel(sx, sy).0;
+                    let alpha = u32::from(pixel[3]);
+                    for (sum, c) in channels.iter_mut().zip(pixel) {
+                        *sum += u32::from(c) * alpha + 255 * (255 - alpha);
+                    }
+                }
             }
+            rgb.extend(channels.map(|sum| (sum / weight) as u8));
         }
     }
     workspace::document::picture(width as usize, height as usize, &rgb)
@@ -716,6 +726,6 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod interactive_tests;
+#[cfg(test)]
+mod tests;

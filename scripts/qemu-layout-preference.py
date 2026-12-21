@@ -249,7 +249,7 @@ def test_boot(args, phase, disk, esp):
                 gui["wait_for_disk_sync"](serial, previous)
                 wait_line(serial, "Orbita OS: keyboard layout saved=EN")
             elif phase == "live":
-                wait_line(serial, "Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)")
+                wait_line(serial, "Orbita OS: live USB (internal storage disabled; verified USB profile only)")
                 send("alt", "shift")
                 wait_line(serial, "Orbita OS: keyboard layout active=RU")
                 tick()

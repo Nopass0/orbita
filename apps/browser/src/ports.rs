@@ -1,9 +1,15 @@
-//! Version and document probes are data only. An explicit node-libs build
-//! downloads three CommonJS sources and tests them inside isolated QuickJS.
+//! Catalog probes and source snapshots are data only. An explicit node-libs
+//! build assembles CommonJS sources and tests them inside isolated QuickJS.
 mod node;
+mod source;
 use super::net;
 pub use node::installed;
-use std::{fmt::Write, fs, io, path::Path};
+use std::{
+    fmt::Write,
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 use url::Url;
 
 const ORIGIN: &str = "https://raw.githubusercontent.com";
@@ -15,6 +21,7 @@ struct Project {
     version: &'static str,
     document: &'static str,
     marker: &'static str,
+    source: source::Recipe,
 }
 
 const PROJECTS: &[Project] = &[
@@ -24,6 +31,7 @@ const PROJECTS: &[Project] = &[
         version: "src/node_version.h",
         document: "BUILDING.md",
         marker: "Building Node.js",
+        source: source::NODE,
     },
     Project {
         name: "bun",
@@ -31,6 +39,7 @@ const PROJECTS: &[Project] = &[
         version: "package.json",
         document: "LICENSE.md",
         marker: "JavaScriptCore",
+        source: source::BUN,
     },
     Project {
         name: "servo",
@@ -38,6 +47,7 @@ const PROJECTS: &[Project] = &[
         version: "Cargo.toml",
         document: "LICENSE",
         marker: "Mozilla Public License",
+        source: source::SERVO,
     },
     Project {
         name: "v8",
@@ -45,6 +55,7 @@ const PROJECTS: &[Project] = &[
         version: "include/v8-version.h",
         document: "LICENSE",
         marker: "parts of V8",
+        source: source::V8,
     },
     Project {
         name: "chromium",
@@ -52,11 +63,27 @@ const PROJECTS: &[Project] = &[
         version: "chrome/VERSION",
         document: "LICENSE",
         marker: "Chromium Authors",
+        source: source::CHROMIUM,
     },
 ];
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn read_bounded(path: &Path, max: usize) -> io::Result<String> {
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(max as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > max {
+        return Err(invalid("installed file too large"));
+    }
+    Ok(text)
+}
+
+fn commit(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // Parse only numeric versions in the known upstream file formats. A changed
@@ -259,24 +286,37 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> bool {
     let command = args.next().unwrap_or_else(|| "list".into());
     let target = args.next();
     if matches!(command.as_str(), "build" | "test") && target.as_deref() == Some("node-libs") {
-        let revision = args.next();
+        let revision = args.next().map(|s| s.to_ascii_lowercase());
         if args.next().is_some() || (command == "test" && revision.is_some()) {
             return false;
         }
-        return node::cli(command == "build", revision.as_deref().unwrap_or("main"));
+        let node = PROJECTS.iter().find(|p| p.name == "node").unwrap();
+        return node::cli(
+            node,
+            command == "build",
+            revision.as_deref().unwrap_or(node.source.revision),
+        );
     }
     let name = match target.as_deref().unwrap_or("all") {
         "nodejs" | "node.js" => "node",
         other => other,
     };
+    let revision = args.next().map(|s| s.to_ascii_lowercase());
     if args.next().is_some()
-        || !matches!(command.as_str(), "list" | "check" | "get")
-        || command == "get" && target.is_none()
+        || !matches!(
+            command.as_str(),
+            "list" | "check" | "get" | "source" | "verify"
+        )
+        || matches!(command.as_str(), "get" | "source" | "verify") && target.is_none()
+        || revision
+            .as_deref()
+            .is_some_and(|s| command != "source" || name == "all" || !commit(s))
         || name != "all" && !PROJECTS.iter().any(|p| p.name == name)
     {
         println!("browser --ports list | check [NAME] | get NAME");
+        println!("browser --ports source NAME [commit] | verify NAME");
         println!("NAME: node bun servo v8 chromium all");
-        println!("browser --ports build node-libs [commit] | test node-libs");
+        println!("browser --ports build node-libs [main|commit|--offline] | test node-libs");
         return false;
     }
     let root = root();
@@ -287,6 +327,34 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> bool {
                 "{}  {ORIGIN}/{}/main/{}  {}",
                 p.name, p.repo, p.version, p.document
             );
+            println!(
+                "  source {}  {}",
+                p.source.revision,
+                p.source.files.join(" ")
+            );
+            continue;
+        }
+        if matches!(command.as_str(), "source" | "verify") {
+            let snapshot = if command == "source" {
+                let revision = revision.as_deref().unwrap_or(p.source.revision);
+                println!("{}  source {revision}", p.name);
+                source::install(p, root, revision, |url| net::resource(url, url.clone()))
+            } else {
+                source::read(p, root)
+            };
+            match snapshot {
+                Ok(set) => println!(
+                    "{}  verified {} files  {} bytes  {}",
+                    p.name,
+                    set.files.len(),
+                    set.bytes(),
+                    set.folder(p, root).display()
+                ),
+                Err(e) => {
+                    println!("{}  failed: {e}", p.name);
+                    ok = false;
+                }
+            }
             continue;
         }
         println!("{}  checking main", p.name);

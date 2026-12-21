@@ -182,6 +182,16 @@ impl Movie {
         }
     }
 
+    /// Presentation time of a zero-based frame. Clamp at both ends of the
+    /// timeline and follow presentation order even for reordered AVC frames.
+    pub fn frame_start(&self, index: usize) -> u64 {
+        let i = index.min(self.index.frames.len() - 1);
+        match &self.index.codec {
+            Codec::Avc(v) => u64::from(v.order[i].0),
+            _ => self.rate().time(i),
+        }
+    }
+
     pub fn sound(&self) -> bool {
         matches!(&self.index.codec, Codec::Avc(v) if v.audio.is_some())
     }

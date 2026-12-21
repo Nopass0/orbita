@@ -16,6 +16,7 @@ function Assert-OrbitaUsbTarget {
     param($Disk, $Partition, $Volume, $Hardware, [char]$Letter)
     if ($Letter -eq 'C' -or "$Letter" + ':' -eq $env:SystemDrive -or
         $Disk.BusType -ne 'USB' -or $Volume.DriveType -ne 'Removable' -or
+        $Disk.LogicalSectorSize -ne 512 -or $Disk.Size -ge 2TB -or
         $Hardware.MediaType -notmatch 'Removable' -or $Hardware.Index -ne $Disk.Number -or
         $Disk.Number -ne $Partition.DiskNumber -or $Partition.DriveLetter -ne $Letter -or
         $Volume.DriveLetter -ne $Letter -or $Disk.NumberOfPartitions -ne 1 -or
@@ -27,7 +28,7 @@ function Assert-OrbitaUsbTarget {
         [string]::IsNullOrWhiteSpace($Disk.UniqueId) -or
         [string]::IsNullOrWhiteSpace($Disk.SerialNumber) -or
         [string]::IsNullOrWhiteSpace($Volume.UniqueId)) {
-        throw 'Нужна отдельная съёмная USB-флешка с одним обычным разделом 128 МиБ – 32 ГиБ. Системные и неопределённые устройства исключены.'
+        throw 'Нужна съёмная USB-флешка с сектором 512 байт и одним обычным разделом 128 МиБ – 32 ГиБ. Системные и неопределённые устройства исключены.'
     }
     if (($Disk.PartitionStyle -eq 'GPT' -and
          $Partition.GptType -ne '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}') -or
@@ -63,13 +64,26 @@ function Test-OrbitaLiveLoader {
         [BitConverter]::ToUInt16($Bytes,$pos + 4) -ne 0x8664 -or
         [BitConverter]::ToUInt16($Bytes,$pos + 24) -ne 0x20b -or
         [BitConverter]::ToUInt16($Bytes,$pos + 92) -ne 10 -or
-        ![Text.Encoding]::ASCII.GetString($Bytes).Contains('Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)')) {
+        ![Text.Encoding]::ASCII.GetString($Bytes).Contains('Orbita OS: live USB (internal storage disabled; verified USB profile only)')) {
         throw 'Допускается только сборка Orbita Live x64 для UEFI.'
     }
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $actual = [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','') }
     finally { $sha.Dispose() }
     if ($Hash -notmatch '^[a-fA-F0-9]{64}$' -or $Hash -ne $actual) { throw 'Ошибка проверки SHA-256.' }
+}
+
+function New-OrbitaProfileHeader {
+    param([uint32]$Size, [guid]$Installation)
+    if ($Size -lt 4MB -or $Size -gt 128MB -or ($Size % 1MB) -ne 0 -or $Installation -eq [guid]::Empty) {
+        throw 'Неверный размер или идентификатор файла данных.'
+    }
+    $header = [byte[]]::new(512)
+    [Text.Encoding]::ASCII.GetBytes('ORBITA-PERSIST-1').CopyTo($header, 0)
+    $Installation.ToByteArray().CopyTo($header, 16)
+    [BitConverter]::GetBytes($Size).CopyTo($header, 32)
+    [BitConverter]::GetBytes([uint32]([uint32]::MaxValue - $Size)).CopyTo($header, 36)
+    return ,$header
 }
 
 # Dot sourcing exposes the pure guards for tests without enumerating any drives.
@@ -111,9 +125,30 @@ if ($ready.Identity -cne $target.Identity -or $ready.Volume.FileSystem -ne 'FAT3
 # Use the confirmed volume GUID, never a reassignable drive letter.
 $root = [string]$ready.Volume.Path
 if ($root -notmatch '^\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}\\$') { throw 'Нет однозначного пути тома.' }
+$size = [uint32]([Math]::Min(128.0, [Math]::Floor(($ready.Volume.SizeRemaining - $bytes.Length - 8MB) / 1MB)) * 1MB)
+$header = New-OrbitaProfileHeader $size ([guid]::NewGuid())
+# Reserve a contiguous file before copying the EFI. CreateNew cannot overwrite
+# a previous installation. Allocate sequentially and publish the marker last.
+$stream = [IO.File]::Open(($root + 'ORBITA.DAT'), [IO.FileMode]::CreateNew,
+                          [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $chunk = [byte[]]::new(1MB)
+    for ($i = 0; $i -lt $size; $i += $chunk.Length) { $stream.Write($chunk,0,$chunk.Length) }
+    $stream.Flush($true)
+    $stream.Position = 0
+    $stream.Write($header,0,512)
+    $stream.Flush($true)
+    $stream.Position = 0
+    $back = [byte[]]::new(512)
+    if ($stream.Length -ne $size -or $stream.Read($back,0,512) -ne 512 -or
+        [Convert]::ToBase64String($header) -cne [Convert]::ToBase64String($back)) {
+        throw 'Не удалось проверить файл данных на USB.'
+    }
+} finally { $stream.Dispose() }
 $folder = $root + 'EFI\BOOT'
 [IO.Directory]::CreateDirectory($folder) | Out-Null
 $file = $folder + '\BOOTX64.EFI'
 [IO.File]::WriteAllBytes($file,$bytes)
 Test-OrbitaLiveLoader ([IO.File]::ReadAllBytes($file)) $hash
 Write-Host 'Orbita Live записана. Извлеките флешку безопасно и выберите её в разовом меню UEFI.'
+Write-Host 'После загрузки проверьте usb status. При RAM only изменения не сохраняются.'

@@ -62,6 +62,8 @@ mod gui;
 mod xhci_firmware;
 #[cfg(feature = "live-usb")]
 mod live;
+#[cfg(feature = "live-usb")]
+mod usb;
 
 const LIVE_USB: bool = cfg!(feature = "live-usb");
 
@@ -146,6 +148,8 @@ fn main() -> Status {
     platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
 
     drop(gop);
+    #[cfg(feature = "live-usb")]
+    live::session::identify();
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     let xhci_observation = xhci_firmware::probe_qemu_xhci();
 
@@ -303,7 +307,7 @@ fn kernel_main(
     let mut device_probes = drivers::pci_probes(&pci_inventory);
     device_probes.push(orbita_drivers::DeviceProbe::legacy("ps2-keyboard"));
     if LIVE_USB {
-        println!("Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)");
+        println!("Orbita OS: live USB (internal storage disabled; verified USB profile only)");
     }
     let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB);
     drivers::log_bind_report(&bind_report);
@@ -477,6 +481,28 @@ fn kernel_main(
                           nic, &mut net_stack);
         }
     }
+    // Both paths must have installed the kernel identity map before this
+    // one-shot handoff. The USB path never opens a system volume.
+    let start_workers = || {
+        if !_trampoline_reserved || !lapic_timer.configured || !persistent_conf_flag("smp") {
+            return;
+        }
+        // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
+        let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
+            _ap_ids, local_apic.physical_base,
+        ) };
+        println!(
+            "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
+        );
+        update_os_summary(started);
+        if started > 1 {
+            let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
+            println!(
+                "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
+                report.workers, report.completed, report.foreign_cpus, report.checksum_ok
+            );
+        }
+    };
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
         "Orbita OS: timer source={} quantum_hz={} preemptive_ready={}",
@@ -650,7 +676,7 @@ fn kernel_main(
                                 continue;
                             };
                             println!("Orbita OS: autorun parsed {} auto={:?}", binary.name(), binary.manifest().get("auto"));
-                            // Live uses the same volatile names as pkg install/remove.
+                            // Live uses the same package paths as pkg install/remove.
                             // Desktop-only packages must be staged even without auto=1.
                             let _ = shell_fs.create_dir_all("/apps");
                             let target = if LIVE_USB {
@@ -842,22 +868,8 @@ fn kernel_main(
                 },
                 &conf_text,
             );
-            if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
-                // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
-                let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
-                    _ap_ids, local_apic.physical_base,
-                ) };
-                println!(
-                    "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
-                );
-                update_os_summary(started);
-                if started > 1 {
-                    let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
-                    println!(
-                        "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
-                        report.workers, report.completed, report.foreign_cpus, report.checksum_ok
-                    );
-                }
+            if switched {
+                start_workers();
             }
 
             // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
@@ -943,8 +955,6 @@ fn kernel_main(
         None => println!("Orbita OS: persistent disk unavailable"),
     }
 
-    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
-
     #[cfg(feature = "live-usb")]
     if _apps_reserved {
         // The normal mode establishes app paging after opening its persistent
@@ -967,11 +977,17 @@ fn kernel_main(
             // and heap growth after all bootstrap tables have been allocated.
             let (region, next) = frame_allocator.cursor();
             orbita_mm::init_persistent_frames(boot_info.memory_regions(), region, next);
+            // Only trusted built-in defaults can select CPU startup. Restore
+            // the user profile later, after all bootstrap work has finished.
+            apply_orbita_conf(orbita_conf_default(), &mut console, &mut shell_fs);
+            start_workers();
+            usb::init(&pci_inventory);
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
             println!("Orbita OS: live native applications disabled (ring 3 unavailable)");
         }
     }
+    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
 
     // ------------------------------------------------------------------
     // Compile the shell into an ORBEXEC binary BY OS RULES, install it

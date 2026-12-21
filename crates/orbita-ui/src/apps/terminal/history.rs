@@ -3,10 +3,8 @@
 use alloc::{collections::VecDeque, string::String};
 use crate::ui::TextEdit;
 
-/// The most recent successful submissions to the interpreter, regardless of exit status.
-const MAX_COMMANDS: usize = 128;
-/// Limit retained command size independently of the editable prompt.
-const MAX_COMMAND_BYTES: usize = 4096;
+#[cfg(test)]
+use orbita_sdk::view::workspace::history::{MAX_COMMANDS, MAX_COMMAND_BYTES};
 
 /// Holds recent commands and the exact draft displaced by history navigation.
 #[derive(Default)]
@@ -22,14 +20,22 @@ impl History {
     /// Returns `()` and ends any active navigation even if not recorded.
     pub(super) fn submit(&mut self, command: &str) {
         self.cancel();
-        if command.is_empty() || command.len() > MAX_COMMAND_BYTES ||
-            self.recent.back().is_some_and(|last| last == command) {
-            return;
-        }
-        if self.recent.len() == MAX_COMMANDS {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(String::from(command));
+        orbita_sdk::view::workspace::history::record(&mut self.recent, command);
+    }
+
+    pub(super) fn listing(&self, args: &str) -> String {
+        orbita_sdk::view::workspace::history::listing(&self.recent, args)
+    }
+
+    /// A suggestion is only the suffix of a previously submitted literal. It
+    /// is never sent to the interpreter until the user submits the prompt.
+    pub(super) fn suggestion(&self, edit: &TextEdit) -> Option<&str> {
+        if self.position.is_some() || edit.text.is_empty() || edit.cursor != edit.anchor
+            || edit.text.len() >= orbita_sdk::view::workspace::history::MAX_COMMAND_BYTES
+            || edit.cursor != edit.text.chars().count() { return None; }
+        self.recent.iter().rev().find_map(|s| {
+            s.strip_prefix(edit.text.as_str()).filter(|suffix| !suffix.is_empty())
+        })
     }
 
     /// Moves to an older command, preserving `entry: &mut TextEdit` as the

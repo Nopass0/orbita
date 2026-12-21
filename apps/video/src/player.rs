@@ -73,7 +73,8 @@ impl Playlist {
     pub fn title(&self) -> String {
         let name = self.current().and_then(|path| path.rsplit('/').next()).unwrap_or("Orbit.mp4");
         let short = &name[..name.floor_char_boundary(210)];
-        format!("{:02} / {:02}   ·   {}", self.selected + 1, self.items.len(), short)
+        if self.items.len() == 1 { return String::from(short); }
+        format!("{} / {}   ·   {}", self.selected + 1, self.items.len(), short)
     }
 }
 
@@ -133,6 +134,11 @@ impl Clock {
         if value > 1000 { return; }
         self.position = ((self.duration as u128 * u128::from(value)) / 1000) as u64;
         if self.position == self.duration { self.playing = false; }
+    }
+
+    pub fn cue(&mut self, position: u64) {
+        self.position = position.min(self.duration);
+        self.playing = false;
     }
 
     pub fn progress(&self) -> u64 {

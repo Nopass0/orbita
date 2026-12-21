@@ -11,7 +11,8 @@ from pathlib import Path
 
 S = 512
 ESP_START = 2048
-ESP_SECTORS = 131072
+PROFILE_BYTES = 128 * 1024 * 1024
+ESP_SECTORS = 131072 + PROFILE_BYTES // S
 DISK_SECTORS = ESP_START + ESP_SECTORS + 2048
 RESERVED = 32
 FAT_SECTORS = (ESP_SECTORS + 127) // 128
@@ -19,9 +20,9 @@ DATA = RESERVED + 2 * FAT_SECTORS
 CLUSTERS = ESP_SECTORS - DATA
 EOC = 0x0FFFFFFF
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
-LIVE_MARKER = b"Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)"
+LIVE_MARKER = b"Orbita OS: live USB (internal storage disabled; verified USB profile only)"
 MAX_LOADER = 56 * 1024 * 1024
-README = b"Orbita OS Live\r\nx86-64 UEFI only. No installer. This session uses RAM only.\r\n"
+README = b"Orbita OS Live\r\nx86-64 UEFI only. Keep ORBITA.DAT in place for persistent sessions.\r\n"
 
 
 def verify_loader(data):
@@ -75,7 +76,7 @@ def fat_entry(name, attributes, cluster, size=0):
 
 
 def write_image(stream, loader):
-    """Write the fixed 66-MiB image to an already verified, regular file."""
+    """Write a GPT image with the ESP and a reserved portable profile."""
     verify_loader(loader)
     image_hash = hashlib.sha256(loader).hexdigest()
     disk_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"orbita-live:{image_hash}")
@@ -103,7 +104,11 @@ def write_image(stream, loader):
     boot[82:90] = b"FAT32   "
     boot[90:93] = b"\xfa\xeb\xfe"
     boot[510:] = b"\x55\xaa"
-    used = 4 + (len(loader) + S - 1) // S
+    app_clusters = 4 + (len(loader) + S - 1) // S
+    profile = app_clusters + 2
+    used = app_clusters + PROFILE_BYTES // S
+    if used > CLUSTERS:
+        raise ValueError("profile and EFI exceed the ESP")
     info = bytearray(S)
     struct.pack_into("<I", info, 0, 0x41615252)
     struct.pack_into("<III", info, 484, 0x61417272, CLUSTERS-used, used+2)
@@ -115,19 +120,22 @@ def write_image(stream, loader):
     for c,val in enumerate([0x0FFFFFF8, EOC, EOC, EOC, EOC, EOC]):
         struct.pack_into("<I", fat, c*4, val)
     for c in range(6, used+2):
-        struct.pack_into("<I", fat, c*4, EOC if c==used+1 else c+1)
+        struct.pack_into("<I", fat, c*4, EOC if c in (profile-1, used+1) else c+1)
     for i in range(2):
         put(ESP_START+RESERVED+i*FAT_SECTORS, fat)
     def cluster(c, data):
         put(ESP_START+DATA+c-2, data)
     cluster(2, fat_entry(b"ORBITALIVE ",8,0) + fat_entry(b"EFI        ",16,3)
-            + fat_entry(b"README  TXT",32,5,len(README)))
+            + fat_entry(b"README  TXT",32,5,len(README))
+            + fat_entry(b"ORBITA  DAT",32,profile,PROFILE_BYTES))
     dots3 = fat_entry(b".          ",16,3)+fat_entry(b"..         ",16,0)
     cluster(3, dots3 + fat_entry(b"BOOT       ",16,4))
     dots4 = fat_entry(b".          ",16,4)+fat_entry(b"..         ",16,3)
     cluster(4, dots4 + fat_entry(b"BOOTX64 EFI",32,6,len(loader)))
     cluster(5, README)
     cluster(6, loader)
+    cluster(profile, struct.pack("<16s16sII", b"ORBITA-PERSIST-1", disk_uuid.bytes_le,
+                                 PROFILE_BYTES, PROFILE_BYTES ^ 0xffffffff))
 
 
 def main():

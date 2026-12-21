@@ -450,13 +450,37 @@ impl Reader<'_> {
         if let Some(id) = node {
             if name == "input" {
                 match tag.get("type").to_ascii_lowercase().as_str() {
-                    "" | "text" | "search" => {
+                    "" | "text" | "search" | "email" | "url" | "tel" | "number" => {
                         let placeholder = if tag.get("placeholder").is_empty() {
                             tag.get("name")
                         } else {
                             tag.get("placeholder")
                         };
                         self.control(id, Role::Field, placeholder, tag.get("value"));
+                        return;
+                    }
+                    "checkbox" | "radio" => {
+                        let mark = match (
+                            tag.get("type").eq_ignore_ascii_case("radio"),
+                            tag.has("checked"),
+                        ) {
+                            (true, true) => "(•)",
+                            (true, false) => "( )",
+                            (false, true) => "[x]",
+                            (false, false) => "[ ]",
+                        };
+                        let title = ["aria-label", "title", "value", "name"]
+                            .iter()
+                            .map(|k| tag.get(k))
+                            .find(|v| !v.is_empty())
+                            .unwrap_or_default();
+                        self.result.gap(Role::Break);
+                        self.control(
+                            id,
+                            Role::Submit,
+                            &format!("{mark} {}", short(title, 256)),
+                            "",
+                        );
                         return;
                     }
                     "submit" | "button" => {
@@ -470,6 +494,21 @@ impl Reader<'_> {
                     }
                     _ => {}
                 }
+            } else if name == "select" {
+                let label = if tag.get("aria-label").is_empty() {
+                    tag.get("name")
+                } else {
+                    tag.get("aria-label")
+                };
+                let value = normalized(tag.get("data-option"));
+                let caption = if label.is_empty() {
+                    format!("{} ›", value.trim())
+                } else {
+                    format!("{} · {} ›", short(label, 128), value.trim())
+                };
+                self.result.gap(Role::Break);
+                self.control(id, Role::Submit, &caption, "");
+                return;
             } else if self.submit.is_none()
                 && (name == "button"
                     || (name == "a" && !tag.has("href"))
@@ -755,7 +794,18 @@ impl Reader<'_> {
                                 self.result.clipped = true;
                                 return Some(());
                             }
-                            ancestors.push((tag.name.clone(), visibility));
+                            // The snapshot carries the current single choice
+                            // in data-option. Keep options in the inspector
+                            // without duplicating them as paragraph text.
+                            let children = if name == "select"
+                                && self.result.live.is_some()
+                                && tag.has("data-option")
+                            {
+                                Visibility::Suppressed
+                            } else {
+                                visibility
+                            };
+                            ancestors.push((tag.name.clone(), children));
                         }
                         if visibility == Visibility::Visible {
                             self.start(&tag);

@@ -1,19 +1,23 @@
-//! Build the JavaScript-only part of two Node.js libraries on the guest.
+//! Build the JavaScript-only part of three Node.js libraries on the guest.
 //! Keep portable source, never deserialize externally writable JS bytecode.
-use super::{ORIGIN, digest, download, invalid, net, root};
+use super::{ORIGIN, Project, digest, download, invalid, net, read_bounded, root, source};
 use crate::engine;
-use std::{
-    fmt::Write,
-    fs,
-    io::{self, Read},
-    path::Path,
-};
+use std::{fmt::Write, fs, io, path::Path};
 use url::Url;
 
-const MODULES: [&str; 3] = ["internal/querystring", "querystring", "punycode"];
 const LIMIT: usize = 320 * 1024;
 const SMOKE: &str = r#"(() => {
     const p = require('node:punycode'), q = require('querystring');
+    const path = require('node:path');
+    let bad = false;
+    try { path.join('a', 1); } catch (e) { bad = e.code === 'ERR_INVALID_ARG_TYPE'; }
+    if (!bad || path !== require('path/posix') ||
+        path.join('/opt', '..', 'два', './file.js') !== '/два/file.js' ||
+        path.resolve('folder') !== '/folder' ||
+        path.relative('/tmp/app', '/tmp/lib/test.js') !== '../lib/test.js' ||
+        path.parse('src/lib.rs').ext !== '.rs' ||
+        path.format({dir: 'src', name: 'app', ext: 'c'}) !== 'src/app.c' ||
+        require('node:path/win32').basename('C:\\data\\file.js') !== 'file.js') return 'failed';
     const ascii = p.toASCII('bücher.de');
     const text = q.stringify({city: 'Москва', n: [1, 2]});
     const parsed = q.parse(text);
@@ -30,22 +34,35 @@ fn verify(source: &str) -> io::Result<()> {
 }
 
 fn build(
-    dir: &Path,
+    project: &Project,
+    root: &Path,
     revision: &str,
     mut fetch: impl FnMut(&Url) -> io::Result<net::Response>,
 ) -> io::Result<()> {
-    if revision != "main"
-        && !(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        return Err(invalid("expected main or full 40-digit commit id"));
-    }
+    let tree = match revision {
+        "--offline" => source::read(project, root)?,
+        "main" => {
+            let mut files = Vec::new();
+            for &path in project.source.files {
+                let url = Url::parse(&format!("{ORIGIN}/{}/main/{path}", project.repo))
+                    .map_err(|_| invalid("invalid module URL"))?;
+                files.push((path, download(&url, &mut fetch)?));
+            }
+            source::Snapshot {
+                revision: "main".into(),
+                files,
+            }
+        }
+        other => source::install(project, root, other, &mut fetch)?,
+    };
     let mut code = String::from("const require = (() => {\n");
     code.push_str(include_str!("node.js"));
-    for name in MODULES {
-        let url = Url::parse(&format!("{ORIGIN}/nodejs/node/{revision}/lib/{name}.js"))
-            .map_err(|_| invalid("invalid module URL"))?;
-        let source = download(&url, &mut fetch)
-            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+    for (path, source) in tree.files {
+        let name = path
+            .strip_prefix("lib/")
+            .and_then(|s| s.strip_suffix(".js"))
+            .ok_or_else(|| invalid("invalid catalog module"))?;
+        let url = format!("{ORIGIN}/{}/{}/{path}", project.repo, tree.revision);
         writeln!(code, "\n// {url} sha256={}\nregister('{name}', function(module, exports, require) {{\n{source}\n}});", digest(source.as_bytes())).unwrap();
     }
     code.push_str("return load;\n})();\n");
@@ -53,9 +70,10 @@ fn build(
         return Err(invalid("module bundle too large"));
     }
     verify(&code)?;
+    let dir = root.join("node-libs");
     // A failed download or test leaves the current selection intact. Keep
     // previous source bundles so a pinned revision can be selected again.
-    fs::create_dir_all(dir)?;
+    fs::create_dir_all(&dir)?;
     let key = digest(code.as_bytes());
     let path = dir.join(format!("{key}.js"));
     fs::write(&path, &code)?;
@@ -63,17 +81,6 @@ fn build(
         return Err(invalid("module bundle readback failed"));
     }
     fs::write(dir.join("active.txt"), key)
-}
-
-fn read_bounded(path: &Path, max: usize) -> io::Result<String> {
-    let mut text = String::new();
-    fs::File::open(path)?
-        .take(max as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > max {
-        return Err(invalid("installed file too large"));
-    }
-    Ok(text)
 }
 
 fn read_bundle(dir: &Path) -> io::Result<String> {
@@ -93,10 +100,10 @@ pub fn installed() -> io::Result<String> {
     read_bundle(&root().join("node-libs"))
 }
 
-pub(super) fn cli(compile: bool, revision: &str) -> bool {
+pub(super) fn cli(project: &Project, compile: bool, revision: &str) -> bool {
     let result = if compile {
         println!("node-libs  building {revision}");
-        build(&root().join("node-libs"), revision, |url| {
+        build(project, root(), revision, |url| {
             net::resource(url, url.clone())
         })
     } else {
@@ -104,7 +111,7 @@ pub(super) fn cli(compile: bool, revision: &str) -> bool {
     };
     match result {
         Ok(()) => {
-            println!("node-libs  querystring + punycode  QuickJS tests passed");
+            println!("node-libs  path + querystring + punycode  QuickJS tests passed");
             true
         }
         Err(e) => {
@@ -121,22 +128,26 @@ mod tests {
     #[test]
     fn reject_non_commit_paths_and_keep_active_selection_on_compile_failure() {
         let dir = std::env::temp_dir().join(format!("orbita-node-bad-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let active = dir.join("active.txt");
+        let project = super::super::PROJECTS
+            .iter()
+            .find(|p| p.name == "node")
+            .unwrap();
+        fs::create_dir_all(dir.join("node-libs")).unwrap();
+        let active = dir.join("node-libs/active.txt");
         fs::write(&active, "../other.js").unwrap();
-        assert!(read_bundle(&dir).is_err());
-        for rev in ["../main", "main?x", "abcd", ""] {
-            assert!(build(&dir, rev, |_| panic!("unexpected network I/O")).is_err());
+        assert!(read_bundle(&dir.join("node-libs")).is_err());
+        for rev in ["../main", "main?x", "abcd", "", "--offline"] {
+            assert!(build(project, &dir, rev, |_| panic!("unexpected network I/O")).is_err());
         }
         let mut n = 0;
         assert!(
-            build(&dir, &"a".repeat(40), |url| {
+            build(project, &dir, &"a".repeat(40), |url| {
                 assert_eq!(
                     url.as_str(),
                     format!(
-                        "{ORIGIN}/nodejs/node/{}/lib/{}.js",
+                        "{ORIGIN}/nodejs/node/{}/{}",
                         "a".repeat(40),
-                        MODULES[n]
+                        project.source.files[n]
                     )
                 );
                 n += 1;
@@ -150,7 +161,12 @@ mod tests {
             })
             .is_err()
         );
-        assert_eq!(n, 3);
+        assert_eq!(n, project.source.files.len());
+        let error = build(project, &dir, "--offline", |_| {
+            panic!("offline used network")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("QuickJS"));
         assert_eq!(fs::read_to_string(active).unwrap(), "../other.js");
         fs::remove_dir_all(dir).unwrap();
     }

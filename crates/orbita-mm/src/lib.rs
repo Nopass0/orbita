@@ -399,7 +399,9 @@ impl FreeList {
                     // list position; nothing to relink.
                     unsafe {
                         (*block).size = gap;
-                        set_next_of(block, tail.map(|t| NonNull::new_unchecked(t)));
+                        // If alignment leaves a front gap but no usable
+                        // tail, the gap must still link to later free blocks.
+                        set_next_of(block, tail.map(|t| NonNull::new_unchecked(t)).or(next));
                     }
                 } else {
                     // No usable front gap: the whole region [block, need_end)
@@ -693,6 +695,36 @@ mod tests {
             assert!(merged.free_blocks < fragmented + 2, "coalescing must merge");
             assert!(merged.free_bytes <= 4096);
         });
+    }
+
+    #[test]
+    fn reconnecting_page_aligned_dma_keeps_later_free_regions_reachable() {
+        #[repr(align(4096))]
+        struct Backing([u8; 4 * PAGE_SIZE]);
+        let mut backing = Backing([0; 4 * PAGE_SIZE]);
+        let allocator = KernelAllocator::new();
+        let plain = Layout::from_size_align(2 * PAGE_SIZE - BLOCK_OVERHEAD, 8).unwrap();
+        let barrier = Layout::from_size_align(64, 8).unwrap();
+        let dma = Layout::from_size_align(PAGE_SIZE, PAGE_SIZE).unwrap();
+        // SAFETY: the aligned backing outlives the heap and all its blocks.
+        unsafe {
+            allocator.init(NonNull::new(backing.0.as_mut_ptr()).unwrap(), backing.0.len());
+            let first = allocator.alloc(plain);
+            let live = allocator.alloc(barrier);
+            assert!(!first.is_null() && !live.is_null());
+            allocator.dealloc(first, plain);
+            for _ in 0..16 {
+                // A DMA page fits the first hole exactly after alignment.
+                // The next page can only come from the hole after 'live'.
+                let a = allocator.alloc(dma);
+                let b = allocator.alloc(dma);
+                assert!(!a.is_null() && !b.is_null());
+                allocator.dealloc(a, dma);
+                allocator.dealloc(b, dma);
+            }
+            allocator.dealloc(live, barrier);
+            assert_eq!(allocator.stats().free_bytes, backing.0.len());
+        }
     }
 
     #[test]

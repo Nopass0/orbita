@@ -175,6 +175,11 @@ pub trait ShellHost {
     fn background(&mut self, _enabled: bool) -> bool { false }
     /// Current native job or the most recently collected result.
     fn jobs(&self) -> String { String::from("idle") }
+
+    /// Query the portable disk, or ask the desktop to flush its latest state.
+    fn usb_profile(&self, _operation: &str) -> Result<String, &'static str> {
+        Err("USB profile requires Orbita Live")
+    }
     /// Return authoritative package names, or None in volatile mode.
     fn manual_packages(&mut self) -> Option<Vec<String>> { None }
     /// Validate and save a named delivery image to persistent storage.
@@ -401,7 +406,7 @@ impl ShellRuntime {
                 // Network checks can take many seconds. The desktop may run
                 // them independently. Scripts can request a blocking result.
                 let background = catalog && !wait
-                    && matches!(args.first().map(String::as_str), Some("get" | "check" | "build"))
+                    && matches!(args.first().map(String::as_str), Some("get" | "check" | "build" | "source"))
                     && host.background(true);
                 let mut launch = Vec::from([String::from("browser"), String::from(option)]);
                 launch.extend(args.iter().skip(usize::from(wait)).cloned());
@@ -413,6 +418,17 @@ impl ShellRuntime {
                 result
             }
             "jobs" => CommandResult::ok(host.jobs(), None),
+            "usb" => {
+                let operation = match args.first().map(String::as_str) {
+                    None => "status",
+                    Some(op @ ("status" | "sync" | "eject" | "devices")) if args.len() == 1 => op,
+                    _ => return CommandResult::err("usb [status|sync|eject|devices]", None),
+                };
+                match host.usb_profile(operation) {
+                    Ok(line) => CommandResult::ok(line, None),
+                    Err(message) => CommandResult::err(message, None),
+                }
+            }
             "ui" => match crate::design::command(fs, &args) {
                 Ok(path) => CommandResult::ok(path, None),
                 Err(message) => CommandResult::err(message, None),
@@ -520,8 +536,10 @@ fn help_text() -> CommandResult {
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
+            "usb status | usb sync | usb eject | usb devices  (Live USB)",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
-            "ports [--wait] build node-libs [commit]   ports test node-libs",
+            "ports [--wait] source NAME [commit]   ports verify NAME",
+            "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
             "cc file.c [-o output.orbexec] | cc --demo | cc --memory",
             "ui path|edit|reset <shell|app>",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
@@ -1115,7 +1133,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd", "js", "ports", "cc",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1849,6 +1867,10 @@ mod file_command_tests {
         let result = run_result(true, "hello", Ok((0, String::from("started"))));
         assert_eq!(result.stdout, "started");
         assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
+        assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync").0, 0);
+        assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb eject").0, 0);
+        assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb status").1.contains("Live"));
+        assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync all").1.contains("status|sync"));
     }
 
     #[test]
@@ -1862,7 +1884,9 @@ mod file_command_tests {
             ("js -e '6 * 7'", "--js|-e|6 * 7"),
             ("js --node-libs -e '6 * 7'", "--js|--node-libs|-e|6 * 7"),
             ("ports check servo", "--ports|check|servo"),
+            ("ports source servo", "--ports|source|servo"),
             ("ports build node-libs", "--ports|build|node-libs"),
+            ("ports build node-libs --offline", "--ports|build|node-libs|--offline"),
             ("cc 'my app.c' -o prog.orbexec", "my app.c|-o|prog.orbexec"),
         ] {
             let (code, output) = run_with_host(&mut fs, &mut host, cmd);
@@ -1874,6 +1898,9 @@ mod file_command_tests {
         let (_, waiting) = run_with_host(&mut fs, &mut host, "ports --wait get bun");
         assert_eq!(waiting.lines().next(), Some("--ports|get|bun"));
         assert!(!waiting.contains("ports: jobs"));
+        let (_, verified) = run_with_host(&mut fs, &mut host, "ports verify all");
+        assert_eq!(verified.lines().next(), Some("--ports|verify|all"));
+        assert!(!verified.contains("ports: jobs"));
         assert!(!host.background);
     }
 

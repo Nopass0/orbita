@@ -51,21 +51,14 @@ impl Session {
         }
         let line = line.trim();
         if line.is_empty() { return "empty".into(); }
-        if line.len() <= 4096 && self.history.back().is_none_or(|s| s != line) {
-            if self.history.len() == 128 { self.history.pop_front(); }
-            self.history.push_back(line.to_owned());
-        }
+        workspace::history::record(&mut self.history, line);
         let (command, args) = line.split_once(' ').unwrap_or((line, ""));
         match command {
             "exit" => "close".into(),
             "open" => format!("launch\n{}", args.trim()),
             "edit" | "nano" | "vim" => format!("edit\n{}", args.trim()),
             "notify" => format!("notify\n{}", args.trim()),
-            "history" if args.is_empty() => {
-                let lines = self.history.iter().enumerate().map(|(i, s)| format!("{:3}  {s}", i + 1))
-                    .collect::<Vec<_>>().join("\n");
-                format!("output\n{lines}")
-            }
+            "history" => format!("output\n{}", workspace::history::listing(&self.history, args)),
             _ => match line.split_whitespace().next().unwrap_or_default() {
                 "panel" | "launcher" | "sound" | "timezone" | "cursor" | "theme" | "lang" |
                 "wallpaper" | "accent" | "fps" | "vsync" | "blur" | "anim" => "desktop".into(),
@@ -119,6 +112,17 @@ mod tests {
         assert_eq!(s.handle("execute", "theme\tlight"), "desktop");
         assert_eq!(s.handle("execute", "exit"), "close");
     }
+    #[test]
+    fn history_queries_are_private_and_clear_resets_reverse_search() {
+        let mut s = Session::default();
+        s.handle("execute", "echo привет");
+        s.handle("execute", "ls");
+        assert_eq!(s.handle("execute", "history --find привет"), "output\n  1  echo привет");
+        assert_eq!(s.handle("execute", "history 1"), "output\n  2  ls");
+        assert_eq!(s.handle("execute", "history -c"), "output\n");
+        assert_eq!(s.handle("reverse", "привет"), "matches\n0");
+    }
+
     #[test]
     fn command_history_is_bounded_deduplicated_and_private() {
         let mut s = Session::default();

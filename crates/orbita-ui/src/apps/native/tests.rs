@@ -378,12 +378,34 @@ fn progress_clicks_reach_the_wait_mailbox_with_the_registered_action_and_fractio
 }
 
 #[test]
+fn dragging_progress_previews_locally_commits_once_outside_and_escape_cancels() {
+    let mut view = NativeView::parse(&packet(
+        "<progress id=\"p\" data-action=\"seek\">", "#p { height: 20px; }", &["seek"])).unwrap();
+    let mut ui = crate::ui::Ui::new();
+    for (x, held, cancel, target) in [
+        (85., true, false, None), (211., true, false, None), (318., false, false, Some(1000)),
+        (200., true, false, None), (4., false, false, Some(0)),
+        (220., true, false, None), (235., true, true, None), (260., false, false, None),
+    ] {
+        frame(&mut view, &mut ui, crate::FrameInput {
+            mouse: Some(crate::Vec2::new(x, 30.)),
+            buttons: crate::MouseButtons(u8::from(held) as _),
+            keys: if cancel { alloc::vec![down(Key::Escape)] } else { Vec::new() },
+            ..Default::default()
+        });
+        assert_eq!(view.take_action(), target.and_then(|v| orbita_abi::view_action::progress(1, v)));
+        assert!(view.events.is_empty());
+    }
+}
+
+#[test]
 fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
     let layout = include_str!("../../../../../apps/video/ui/layout.html");
     let css = include_str!("../../../../../apps/video/ui/style.css");
     let mut view = NativeView::parse(&packet(layout, css, &[
         "video.previous", "video.back", "video.toggle", "video.forward", "video.next",
         "video.repeat", "video.folder", "video.seek", "video.volume", "video.mute",
+        "video.step-back", "video.step-next", "video.quieter", "video.louder", "video.start", "video.end",
     ])).unwrap();
     assert!(view.accepts_frame());
     assert!(!view.has_label("media"));
@@ -392,22 +414,23 @@ fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
     }
     view.layout(680.);
     assert!(view.content_h <= 540. - crate::shell::WINDOW_BAR_H);
-    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 10);
+    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 15);
+    assert_eq!(view.nodes.iter().find(|n| n.tag == "video").unwrap().action, Some(3));
 
     // A space character and its physical key often arrive in the same frame.
     let mut launcher = down(Key::Space);
     launcher.mods.ctrl = true;
     view.keyboard(&crate::FrameInput {
-        text: "[]rom ".into(),
-        keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), launcher],
+        text: "[]rom ,.jkl".into(),
+        keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), down(Key::Up), down(Key::Down), launcher],
         ..Default::default()
     }, 496.);
-    assert_eq!(view.events, [1, 5, 6, 7, 10, 2, 3, 4]);
+    assert_eq!(view.events, [1, 5, 6, 7, 10, 11, 12, 2, 3, 4, 2, 3, 4, 14, 13]);
 
     let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[1, 2, 3, 4, 5, 6]).unwrap());
     assert!(view.present_frame(frame.clone()));
     view.text("progress", "525".into());
-    assert!(!view.replace_design(&layout.replace("<video id=\"media\">", "<p id=\"media\">X</p>"), css));
+    assert!(!view.replace_design(&layout.replace(layout.lines().next().unwrap(), "<p id=\"media\">X</p>"), css));
     assert!(view.replace_design(layout, "#progress { height: 14px; }"));
     let media = view.nodes.iter().find(|n| n.id == "media").unwrap();
     assert!(Arc::ptr_eq(&frame, &media.image.as_ref().unwrap().1));
@@ -692,14 +715,16 @@ fn terminal_panel_history_search_and_clear_keep_the_draft_and_never_execute_it()
         }
     };
     let before = term.lines.len();
-    click(&mut term, 92.);
+    click(&mut term, 38.);
     assert_eq!(term.input.text, "echo command");
-    click(&mut term, 274.);
+    click(&mut term, 99.);
     assert_eq!(term.input.text, "черновик");
-    click(&mut term, 448.);
-    click(&mut term, 448.);
+    click(&mut term, 187.);
+    click(&mut term, 187.);
+    click(&mut term, 388.);
+    click(&mut term, 388.);
     assert_eq!(term.lines.len(), before);
-    click(&mut term, 620.);
+    click(&mut term, 662.);
     assert!(term.lines.is_empty());
     assert_eq!(term.input.text, "черновик");
 }

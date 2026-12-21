@@ -416,3 +416,38 @@ GET через fetch и загрузка внешних стилей с кэши
 Отмена перехода, GET /counter, обновление состояния и переход на /mounted-42
 проверены с ReactDOM 18. Полные CSS, Web API и потоковое видео ещё требуют
 работы. [Границы реализации](../browser.md).
+
+## 2026-12-22 · 🔄 Наборы исходников, офлайн-сборка и интерактивные формы
+
+- ✅ `apps/browser/src/ports/source.rs`, `ports.rs` и `orbita-shell/src/runtime.rs`.
+  Команды `ports source` и `ports verify` сохраняют выбранные файлы
+  с относительными путями и сверяют их с манифестом. Для штатных ревизий
+  SHA-256 манифеста закреплён в [каталоге](../ports-catalog.md). На хосте
+  `browser --ports source all` загрузил по HTTPS 20 файлов из Node.js,
+  Bun, Servo, V8 и Chromium, всего 304 413 байт. Проверка с диска прошла.
+- ✅ `apps/browser/src/ports/node.{rs,js}`. Установлена сборка `path`,
+  `punycode` и `querystring` из фактических исходников Node.js. На хосте
+  проверены обычная и автономная сборки из каталога, `ports test node-libs`
+  и результат `/home/file` при вызове `require("node:path").join`.
+- ✅ `apps/browser/src/{scripts,html,main}.rs`, `dom.js`, `web.js`,
+  `assets/ui/browser`. Добавлены флажки, группы переключателей,
+  одиночный выбор, обработка отмены и подтверждение ввода клавишей Enter.
+  Превью учитывают прозрачность при уменьшении. Обновлены типографика и
+  иконки истории и перезагрузки.
+- ✅ На хосте прошли 44 теста браузера с `--include-ignored`, включая
+  ReactDOM 18 в QuickJS и GET на локальный сервер. Прошли 8 тестов
+  `apps::browser` в `orbita-ui`, 7 тестов DOM в Node и проверка передачи
+  аргументов shell.
+- ✅ В QEMU/WHPX [проверка исходников](../../scripts/qemu-web-ports.py)
+  с `--sources` загрузила по HTTPS 20 файлов пяти проектов, всего 304 413 байт.
+  `ports verify all` сверил все пять наборов. В госте успешно прошли
+  `ports build node-libs --offline` и `ports test node-libs` для `path`,
+  `querystring` и `punycode`. Разбор `ok=42` через `js --node-libs` вернул
+  `42`. [Кадры и условия проверки](../screenshots.md#проверка-исходников-и-сборка-в-quickjs).
+- ✅ В [проверке формы](../../scripts/qemu-browser-forms.py) сервер получил
+  `/plan?stops=yes&train=night&date=tomorrow&show=yes`. В отдельном
+  [прогоне браузера](../../scripts/qemu-browser.py) обработчик ReactDOM 18
+  отменил исходный переход, получил JSON от `/counter` и обновил ссылку.
+  Сервер подтвердил переход на `/mounted-42`.
+- 🔄 Дальше остаются нативные движки, бинарные библиотеки Node.js и полная
+  поддержка API форм. [Границы сборки](../web-ports.md).

@@ -8,6 +8,7 @@ pub mod tags;
 pub mod transfer;
 pub mod files;
 pub mod document;
+pub mod history;
 
 /// Maximum encoded message in either direction, including the command.
 pub const LIMIT: usize = nr::WORKSPACE_LIMIT;

@@ -21,6 +21,25 @@ fn document(html: &str) -> Document {
 }
 
 #[test]
+fn image_preview_filters_stripes_with_transparency() {
+    let stripes = image::RgbaImage::from_fn(768, 2, |x, _| {
+        if x % 2 == 0 {
+            image::Rgba([0, 0, 0, 255])
+        } else {
+            image::Rgba([255, 0, 0, 0])
+        }
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    stripes
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let encoded = picture(bytes.get_ref()).unwrap();
+    let (w, h, rgb) = workspace::document::read_picture(&encoded).unwrap();
+    assert_eq!((w, h), (384, 1));
+    assert!(rgb.iter().all(|&c| c == 128));
+}
+
+#[test]
 fn pictures_are_resolved_by_the_document_and_decoded_in_the_process() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", socket.local_addr().unwrap());
@@ -238,13 +257,21 @@ fn js_cli_evaluates_expressions_and_rejects_invalid_invocations() {
 fn video_needs_an_explicit_click_and_an_mp4_signature() {
     let url = Url::parse("https://example.org/video.mp4").unwrap();
     let response = |body: &[u8]| net::Response {
-        url: url.clone(), status: 200, meta: Default::default(),
-        body: body.to_vec(), content_type: "video/mp4".into(),
+        url: url.clone(),
+        status: 200,
+        meta: Default::default(),
+        body: body.to_vec(),
+        content_type: "video/mp4".into(),
     };
     let bad = html::render(response(b"bogus"), Language::English);
     assert!(bad.video.is_none());
     let file = b"\x00\x00\x00\x10ftypmp42";
     let good = html::render(response(file), Language::English);
     assert_eq!(good.video.as_deref(), Some(&file[..]));
-    assert!(good.page.runs.iter().any(|r| r.role == Role::Link && r.target == "orbita:play"));
+    assert!(
+        good.page
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Link && r.target == "orbita:play")
+    );
 }

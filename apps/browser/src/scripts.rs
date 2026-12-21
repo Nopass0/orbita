@@ -29,6 +29,7 @@ struct Tag {
     source: Option<String>,
     skip: bool,
     defer: bool,
+    has_value: bool,
 }
 
 impl Tag {
@@ -47,6 +48,8 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
     if input.len() > MAX_DOCUMENT
         || !input.as_bytes().windows(3).any(|w| {
             w.eq_ignore_ascii_case(b"<sc")
+                || w.eq_ignore_ascii_case(b"<in")
+                || w.eq_ignore_ascii_case(b"<se")
                 || (w[0].is_ascii_whitespace() && w[1..].eq_ignore_ascii_case(b"on"))
         })
     {
@@ -76,6 +79,7 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
                     "integrity" => tag.skip = true, // no unverified SRI resources
                     "defer" => tag.defer = true,
                     "src" => tag.source = Some(String::new()),
+                    "value" => tag.has_value = true,
                     _ => {}
                 }
             }
@@ -95,6 +99,16 @@ fn sources(page: &Url, input: &str) -> Option<Vec<Source>> {
             }
             CallbackEvent::CloseStartTag { .. } => match name.as_str() {
                 "template" | "noscript" | "svg" => inert += 1,
+                // These controls keep mutable state across clicks even on
+                // pages with no site scripts. Plain search forms stay static.
+                "select" if inert == 0 => handlers = true,
+                "input" if inert == 0 => {
+                    handlers |= match tag.kind.as_str() {
+                        "checkbox" | "radio" | "email" | "url" | "tel" | "number" => true,
+                        "" | "text" | "search" => tag.has_value,
+                        _ => false,
+                    };
+                }
                 "script" if inert == 0 && tag.eligible() => {
                     if let Some(src) = &tag.source {
                         if !src.is_empty()

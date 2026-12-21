@@ -1,4 +1,5 @@
 use alloc::collections::BTreeMap;
+pub(crate) mod profile;
 use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use alloc::vec;
