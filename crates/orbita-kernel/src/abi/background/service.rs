@@ -12,6 +12,8 @@ pub(super) struct Port {
     pub media: bool,
     pub update: Option<Update>,
     pub count: u64,
+    pub files: orbita_fs::WorkerFiles,
+    pub write: Option<orbita_fs::PreparedWrite>,
 }
 
 pub(super) enum Update {
@@ -24,6 +26,8 @@ pub(super) enum Update {
 static PORTS: [Mutex<Option<Box<Port>>>; 8] = [const { Mutex::new(None) }; 8];
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static REPORTED: AtomicBool = AtomicBool::new(false);
+static FILES_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static FILES_REPORTED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn deliver(slot: usize, port: Box<Port>) {
     let mut cell = PORTS[slot].lock();
@@ -38,7 +42,7 @@ pub(super) fn reclaim(slot: usize) -> Box<Port> {
 impl Port {
     pub fn new(launch: &Startup) -> Self {
         Self { launch: Arc::new(launch.clone()), labels: Labels::default(), media: false,
-            update: None, count: 0 }
+            update: None, count: 0, files: Default::default(), write: None }
     }
 
     /// All user memory belongs exclusively to this stopped root. No
@@ -60,6 +64,24 @@ impl Port {
             nr::FS_SIGNED_CAPS => nr::FS_SIGNED_V1,
             nr::FS_SEEK_CAPS => nr::FS_SEEK_V1,
             nr::FS_FD_CAPS => nr::FS_FD_V1,
+            nr::FS_SEEK if r.a4 == 0 => self.files.seek(r.a1, r.a2 as i64, r.a3)?,
+            nr::FS_FD_READ if r.a4 == 0 && r.a3 <= nr::FS_FD_READ_MAX => {
+                if r.a3 != 0 && !buffer_fits(USER_REGION, r.a2, r.a3) { return None; }
+                let source = self.files.read(r.a1, r.a3 as usize)?;
+                if !source.is_empty() {
+                    // SAFETY: bounds checked, private stopped process. The
+                    // source version is pinned outside the user mapping.
+                    unsafe { ptr::copy_nonoverlapping(source.as_ptr(), r.a2 as *mut u8, source.len()) };
+                }
+                source.len() as u64
+            }
+            nr::FS_FD_WRITE if !cfg!(feature = "live-usb") && r.a4 == 0
+                && (1..=nr::FS_FD_WRITE_MAX).contains(&r.a3) => {
+                self.write = self.files.prepare(r.a1, bytes(r.a2, r.a3)?);
+                // Publish on collect. Conflicts use the regular dispatcher
+                // with the original stopped frame and unchanged cursor.
+                return None;
+            }
             nr::PROCESS_START => {
                 let data = match r.a1 {
                     0 => &self.launch.arguments,
@@ -105,7 +127,8 @@ impl Port {
 pub(super) unsafe fn dispatch(slot: usize, owner: u32, op: u64, address: u64) -> Option<u64> {
     if !matches!(op, nr::PROCESS_ID | nr::PROCESS_CPU_COUNT | nr::PROCESS_START
         | nr::APPEARANCE_SNAPSHOT | nr::TIME_MS | nr::FS_SIGNED_CAPS | nr::FS_SEEK_CAPS
-        | nr::FS_FD_CAPS | nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME)
+        | nr::FS_FD_CAPS | nr::FS_FD_READ | nr::FS_SEEK | nr::FS_FD_WRITE
+        | nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME)
         || !buffer_fits(USER_REGION, address, core::mem::size_of::<SyscallReq>() as u64)
     {
         return None;
@@ -115,8 +138,19 @@ pub(super) unsafe fn dispatch(slot: usize, owner: u32, op: u64, address: u64) ->
     // SAFETY: bounds checked above, only integer fields, unaligned read.
     let req = unsafe { ptr::read_unaligned(address as *const SyscallReq) };
     let active = ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
+    let io = matches!(op, nr::FS_FD_READ | nr::FS_FD_WRITE);
+    let parallel = io && FILES_ACTIVE.fetch_add(1, Ordering::AcqRel) != 0;
     // SAFETY: no BSP state or other task can access this address space or port.
     let result = unsafe { port.request(op, req) };
+    if io {
+        FILES_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        if parallel && (result.is_some() || port.write.is_some())
+            && !FILES_REPORTED.swap(true, Ordering::Relaxed) {
+            orbita_platform::log_line_fmt(format_args!(
+                "desktop: parallel file operations pid={owner} ap={} op={op}", slot + 1
+            ));
+        }
+    }
     ACTIVE.fetch_sub(1, Ordering::AcqRel);
     if active >= 2 && !REPORTED.swap(true, Ordering::Relaxed) {
         orbita_platform::log_line_fmt(format_args!(

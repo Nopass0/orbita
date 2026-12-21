@@ -1,0 +1,156 @@
+// Host-side conformance probes for Orbita's document realm. Production
+// React tests are optional and use already installed packages, never a CDN.
+import {readFileSync, existsSync} from "node:fs";
+import {resolve, dirname} from "node:path";
+import {fileURLToPath} from "node:url";
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createContext, runInContext} from "node:vm";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const dom = readFileSync(resolve(root,"apps/browser/src/dom.js"),"utf8");
+function realm(html = "<!doctype html><html><head><title>Start</title></head><body><main id='root'></main></body></html>") {
+  const context = createContext({__html:html,__url:"https://example.org/news?page=1#post"});
+  const run = (s,filename="document.js") => runInContext(s,context,{filename,timeout:2000});
+  run(dom, "dom.js");
+  return run;
+}
+
+test("unchanged pages, location and no native bridge",()=>{
+  const run=realm();
+  assert.equal(run("document.title"),"Start");
+  assert.equal(run("location.hostname"),"example.org");
+  assert.equal(run("document.baseURI"),"https://example.org/news?page=1#post");
+  assert.equal(run("typeof process + typeof require + typeof fetch"),"undefinedundefinedundefined");
+  run("const detached=document.createElement('div');detached.innerHTML='<b>inert</b>';detached.id='probe';");
+  assert.equal(run("__render()"),"");
+  assert.equal(run("__render()"),"");
+});
+
+test("selectors, mutation, attributes, escaping and document.write",()=>{
+  const run=realm("<div id='a'><p>x &amp; y</p><p class='extra' data-key='123'>z</p></div>");
+  run(String.raw`
+    document.title = "А < Б";
+    const first = document.querySelector("#a > p:first-child");
+    first.classList.add("item");
+    first.setAttribute("title", '"quoted"');
+    first.dataset.note = "a > b";
+    first.append(" & two");
+    const e = document.createElement("a");
+    e.href = "/search?q=test&next=1";
+    e.textContent = "link";
+    document.querySelector('div p.extra[data-key="123"]').replaceWith(e);
+    document.getElementById("a").insertAdjacentHTML("beforeend", "<b><em>да</em></b>");
+    document.write("<p>after</p>");
+  `);
+  assert.equal(run("document.querySelectorAll('#a > p.item, #a em').length"),2);
+  const html=run("__render()");
+  assert.match(html,/<title>А &lt; Б<\/title>/);
+  assert.match(html,/title="&quot;quoted&quot;" data-note="a &gt; b"/);
+  assert.match(html,/x &amp; y &amp; two/);
+  assert.match(html,/<a href="\/search\?q=test&amp;next=1">link<\/a>/);
+  assert.match(html,/<b><em>да<\/em><\/b><\/div><p>after<\/p>/);
+  assert.equal(run("__render()"),"");
+});
+
+test("lifecycle, scripts, microtasks, bounded timers and cancellation",()=>{
+  const run=realm("<div id='root'></div><script>load('<b>inert</b>')</script><noscript>fallback</noscript>");
+  run(String.raw`
+    const root=document.getElementById("root");
+    const add=x=>root.append(x);
+    queueMicrotask(()=>add("a"));
+    document.addEventListener("DOMContentLoaded",()=>add("b"));
+    window.onload=()=>{add("c"); setTimeout(add,1,"d");};
+    requestAnimationFrame(()=>add("f"));
+    clearTimeout(setTimeout(add,0,"bad"));
+    setTimeout(add,1200,"late");
+    setInterval(add,100,"!");
+  `);
+  const result=run("__render()");
+  assert.match(result,/abcdf!!!!/);
+  assert.doesNotMatch(result,/inert|fallback|bad|late/);
+  assert.equal(run("__render()"),"");
+  assert.equal(run("document.readyState"),"complete");
+});
+
+test("replacing children, fragments, template text and inline visibility",()=>{
+  const run=realm();
+  run(String.raw`
+    const root=document.getElementById("root");
+    root.innerHTML="<div><b>discard</b></div><input name='x' disabled>";
+    const f=document.createDocumentFragment();
+    f.append(document.createElement("small"),document.createTextNode("<b>escaped</b>"));
+    root.firstChild.replaceChildren(f);
+    root.lastChild.style.display="none";
+    const stylesheet=document.createElement("style");
+    stylesheet.textContent="input { display: block !important }";
+    document.head.appendChild(stylesheet);
+    const u=document.createElement("span");
+    u.innerText="done";
+    root.appendChild(u);
+  `);
+  assert.equal(run("f.childNodes.length"),0);
+  assert.equal(run("root.children.length"),3);
+  assert.throws(()=>run("root.appendChild(root)"));
+  const html=run("__render()");
+  assert.match(html,/<style>input { display: block !important }<\/style>/);
+  assert.match(html,/<div><small><\/small>&lt;b&gt;escaped&lt;\/b&gt;<\/div><input [^>]*style="display: none"><span>done<\/span>/);
+});
+
+test("document limits bound repeated creation and self-scheduling",()=>{
+  const run=realm();
+  assert.throws(()=>run("for(let i=0;i<5000;i++)document.createElement('p')"), /document budget/);
+  const timer=realm();
+  timer("let calls=0; function again(){calls++;queueMicrotask(again)}; again();");
+  timer("__render()");
+  assert.ok(timer("calls")<=97);
+});
+
+function mount(run) {
+  run(String.raw`
+    function Demo() {
+      const [label,setLabel]=React.useState("initial");
+      React.useEffect(()=>{setLabel("updated")},[]);
+      return React.createElement("article",{className:"test"},
+        React.createElement("h1",null,"Hello from React"),
+        React.createElement("a",{href:"/next"},label));
+    }
+    const mount=ReactDOM.createRoot(document.getElementById("root"));
+    mount.render(React.createElement(Demo));
+  `);
+  const result=run("__render()");
+  assert.equal(run("globalThis.__lastError"),undefined);
+  assert.match(result,/<article class="test"><h1>Hello from React<\/h1><a href="\/next">updated<\/a><\/article>/);
+  run("mount.unmount()");
+  assert.doesNotMatch(run("__render()"),/Hello from React/);
+}
+
+const umd = resolve(process.env.ORBITA_REACT_UMD || resolve(root,"target/react-check/node_modules"));
+const scripts = ["react/umd/react.production.min.js","react-dom/umd/react-dom.production.min.js"];
+test("production ReactDOM UMD mounts real hooks and unmounts",{
+  skip:!scripts.every(file=>existsSync(resolve(umd,file))) && !process.env.ORBITA_REACT_UMD
+},()=>{
+  const run=realm();
+  for(const file of scripts) run(readFileSync(resolve(umd,file),"utf8"),file);
+  mount(run);
+});
+
+const cjs=resolve(process.env.ORBITA_REACT_CJS || resolve(root,"target/browser-js/node_modules"));
+const modules={
+  react:"react/cjs/react.production.js",
+  scheduler:"scheduler/cjs/scheduler.production.js",
+  "react-dom":"react-dom/cjs/react-dom.production.js",
+  client:"react-dom/cjs/react-dom-client.production.js"
+};
+test("production React DOM client CJS mounts real hooks and unmounts",{
+  skip: !Object.values(modules).every(file=>existsSync(resolve(cjs,file))) && !process.env.ORBITA_REACT_CJS
+},()=>{
+  const run=realm();
+  run("const packages=Object.create(null); const require=name=>packages[name];");
+  for (const [key,file] of Object.entries(modules)) {
+    const js=readFileSync(resolve(cjs,file),"utf8");
+    run("(function(exports){"+js+"\n})(packages["+JSON.stringify(key)+"]={});",file);
+  }
+  run("const React=packages.react, ReactDOM=packages.client;");
+  mount(run);
+});

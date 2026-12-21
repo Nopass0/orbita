@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod ahci;
+pub mod ac97;
 mod apic;
 mod e1000;
 mod irq;

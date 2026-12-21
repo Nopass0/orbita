@@ -22,6 +22,7 @@ SECTIONS {
     .orbita_heap 0x10300000 (NOLOAD) : {
         __orb_heap_start = .;
         . += 0x400000;
+        . += DEFINED(__orb_large_heap) ? 0x800000 : 0;
         __orb_heap_end = .;
     } :heap
     /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment*) }

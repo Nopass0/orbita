@@ -2,6 +2,7 @@
 //! from the window's private channel are accepted; no command interpreter.
 use orbita_sdk::{sys::fs::{self, FsError}, view::workspace::{self, tags::{self, Tag, Tags}}};
 use std::fmt::Write;
+mod preview;
 
 fn child(dir: &str, name: &str) -> String {
     format!("{}/{name}", dir.trim_end_matches('/'))
@@ -22,7 +23,7 @@ fn read_tags() -> Result<Vec<u8>, FsError> {
     }
 }
 
-fn encode(path: &str, mut entries: Vec<String>, tags: &Tags, size: impl Fn(&str) -> u64) -> String {
+fn encode(path: &str, mut entries: Vec<String>, tags: &Tags, filter: Option<Tag>, size: impl Fn(&str) -> u64) -> String {
     entries.sort_by(|a, b| b.ends_with('/').cmp(&a.ends_with('/'))
         .then(a.trim_end_matches('/').cmp(b.trim_end_matches('/'))));
     let mut response = String::from("entries\n");
@@ -31,6 +32,7 @@ fn encode(path: &str, mut entries: Vec<String>, tags: &Tags, size: impl Fn(&str)
         let name = entry.trim_end_matches('/');
         if name.is_empty() || name.contains('/') || name.chars().any(char::is_control) { continue; }
         let full = child(path, name);
+        if filter.is_some_and(|tag| !tags.has(tag, &full)) { continue; }
         let bits = u8::from(directory) | u8::from(tags.has(Tag::Work, &full)) << 1
             | u8::from(tags.has(Tag::Archive, &full)) << 2;
         let len = if directory { 0 } else { size(&full) };
@@ -44,10 +46,17 @@ fn handle(op: &str, path: &str) -> Result<String, FsError> {
         return Err(FsError::InvalidArgument);
     }
     match op {
-        "list" | "visit" => {
+        "thumbnail" => Ok(preview::read(path).unwrap_or_else(|| "unavailable".into())),
+        "open" => Ok(format!("viewer\n{}", workspace::files::viewer(path))),
+        "list" | "visit" | "list-work" | "list-archive" => {
             let entries = fs::list_dir(path)?;
             let index = Tags::decode(&read_tags().unwrap_or_default());
-            Ok(encode(path, entries, &index, |p| std::fs::metadata(p).map_or(0, |m| m.len())))
+            let filter = match op {
+                "list-work" => Some(Tag::Work),
+                "list-archive" => Some(Tag::Archive),
+                _ => None,
+            };
+            Ok(encode(path, entries, &index, filter, |p| std::fs::metadata(p).map_or(0, |m| m.len())))
         }
         "work" | "archive" => {
             let index = Tags::decode(&read_tags()?);
@@ -85,8 +94,12 @@ mod tests {
     #[test]
     fn listings_match_folder_first_order_and_keep_unicode_tags() {
         let tags = Tags::decode("work\t/документ\narchive\t/a\n".as_bytes());
-        let data = encode("/", vec!["документ".into(), "b/".into(), "a/".into()], &tags, |_| 42);
+        let data = encode("/", vec!["документ".into(), "b/".into(), "a/".into()], &tags, None, |_| 42);
         assert_eq!(data, "entries\n5\t0\ta\n1\t0\tb\n2\t42\tдокумент\n");
+        let work = encode("/", vec!["документ".into(), "b".into()], &tags, Some(Tag::Work),
+            |path| { assert_eq!(path, "/документ"); 42 });
+        assert_eq!(work, "entries\n2\t42\tдокумент\n");
+        assert_eq!(handle("open", "/x.Mp4").unwrap(), "viewer\nvideo");
     }
     #[test]
     fn paths_and_new_names_are_literal() {

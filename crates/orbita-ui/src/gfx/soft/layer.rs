@@ -32,13 +32,17 @@ pub(super) fn stable_prefix(
     let (end, _) = layers.next()?;
     layers.next()?;
     let count = end - offset;
-    (old.get(..count)? == new.get(..count)?).then_some((end, count))
+    // A changing label behind a moving window may perturb the prefix.
+    // A retained layer can repair that span without discarding all rows.
+    let explicit = frame.foreground.as_ref().is_some_and(|r| r.start == end);
+    (explicit || old.get(..count)? == new.get(..count)?).then_some((end, count))
 }
 
 #[derive(Default)]
 pub(super) struct Retained {
     pixels: Vec<u32>,
     order: Vec<u64>,
+    bounds: Vec<Rect>,
     valid: Rect,
     dimensions: (usize, usize, usize),
     background: (u32, Option<u32>, u32),
@@ -61,8 +65,9 @@ impl Retained {
             return;
         };
         let width = renderer.width as usize;
-        if area.w * area.h < MIN_AREA
-            || width.saturating_mul(renderer.height as usize) > PIXEL_BUDGET
+        // Thin bands at the ends of a large shadow still overlap several
+        // lower windows. Keep them cached even for short exposed strips.
+        if area.w * area.h < 8192. || width.saturating_mul(renderer.height as usize) > PIXEL_BUDGET
         {
             paint(target, area, 0..total);
             return;
@@ -74,28 +79,69 @@ impl Retained {
             renderer.atlas_gen,
         );
         let prefix = &renderer.prev_order[..count];
-        if self.dimensions != dimensions || self.background != background || self.order != prefix {
+        if self.dimensions != dimensions || self.background != background {
             self.valid = Rect::ZERO;
             let len = width * height;
             if self
                 .pixels
                 .try_reserve_exact(len.saturating_sub(self.pixels.len()))
                 .is_err()
-                || self
-                    .order
-                    .try_reserve_exact(count.saturating_sub(self.order.len()))
-                    .is_err()
             {
                 paint(target, area, 0..total);
                 return;
             }
             self.pixels.resize(len, 0);
-            self.order.clear();
-            self.order.extend_from_slice(prefix);
             self.dimensions = dimensions;
             self.background = background;
         }
         let overlap = area.intersect(&self.valid);
+        let changed = self.order != prefix;
+        let mut repair = Rect::ZERO;
+        if changed {
+            if self
+                .order
+                .try_reserve_exact(count.saturating_sub(self.order.len()))
+                .is_err()
+                || self
+                    .bounds
+                    .try_reserve_exact(count.saturating_sub(self.bounds.len()))
+                    .is_err()
+            {
+                paint(target, area, 0..total);
+                return;
+            }
+            let bounds = |key: &u64| renderer.prev[key].1;
+            if !overlap.is_empty() {
+                let first = self
+                    .order
+                    .iter()
+                    .zip(prefix)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let tail = self.order[first..]
+                    .iter()
+                    .rev()
+                    .zip(prefix[first..].iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let old = self.bounds[first..self.order.len() - tail].iter().copied();
+                let new = prefix[first..count - tail].iter().map(bounds);
+                for r in old.chain(new).filter(|r| !r.is_empty()) {
+                    let r = super::snap_out(r.inset(-1.)).intersect(&overlap);
+                    if !r.is_empty() {
+                        repair = if repair.is_empty() {
+                            r
+                        } else {
+                            repair.union(&r)
+                        };
+                    }
+                }
+            }
+            self.order.clear();
+            self.order.extend_from_slice(prefix);
+            self.bounds.clear();
+            self.bounds.extend(prefix.iter().map(bounds));
+        }
         let copy = |rect: Rect, dst: &mut [u32], out: Rows, src: &[u32], input: Rows| {
             let (x, end) = (rect.x as usize, rect.right() as usize);
             for y in rect.y as usize..rect.bottom() as usize {
@@ -118,8 +164,22 @@ impl Retained {
             fill(area);
         } else {
             outside_core(area, overlap, fill);
+            if !repair.is_empty() {
+                paint(target, repair, 0..split);
+                copy(repair, &mut self.pixels, cache_rows, target, rows);
+            }
         }
-        self.valid = area;
+        // Preserve previously exposed rows across direction reversals only
+        // if the union is a solid rectangle without missing corner pixels.
+        self.valid = if !changed
+            && !overlap.is_empty()
+            && ((self.valid.y == area.y && self.valid.h == area.h)
+                || (self.valid.x == area.x && self.valid.w == area.w))
+        {
+            self.valid.union(&area)
+        } else {
+            area
+        };
         paint(target, area, split..total);
     }
 }
@@ -134,6 +194,54 @@ mod tests {
         tokens::text,
     };
     use alloc::vec;
+
+    #[test]
+    fn small_label_changes_repair_a_moving_prefix_across_direction_reversals() {
+        let (w, h) = (560usize, 277usize);
+        let mut painter = Painter::new();
+        let mut fast = SoftRenderer::new(w as u32, h as u32);
+        let mut slow = SoftRenderer::new(w as u32, h as u32);
+        let mut actual = vec![0; w * h];
+        let mut oracle = actual.clone();
+        let mut scratch = [RasterScratch::default(), RasterScratch::default()];
+        let shadow = Shadow::new(0., 2., 12., -1., Color::BLACK);
+        for (i, x) in [38., 50., 65., 88., 108., 84., 55., 45., 66.]
+            .into_iter()
+            .enumerate()
+        {
+            painter.begin_frame(w as u32, h as u32, 1., Color::BLACK);
+            let back = Rect::new(15., 14., 432., 242.);
+            painter.shadow(back, 12., shadow);
+            painter.rect(back, 12., Paint::Solid(Color::WHITE));
+            painter.text(
+                Vec2::new(55., 140.),
+                &text::BODY_MD,
+                if (3..6).contains(&i) {
+                    "updated label"
+                } else {
+                    "old"
+                },
+                Color::BLACK,
+            );
+            let first = painter.instance_count();
+            let window = Rect::new(x, 50., 306., 184.);
+            painter.shadow(window, 10., shadow);
+            painter.rect(window, 10., Paint::Solid(Color::hex(0x25397fbe)));
+            painter.window_surface(first);
+            painter.end_frame();
+            let (frame, atlas) = (painter.frame(), &painter.fonts.atlas);
+            let damage = fast.prepare_frame(frame, atlas);
+            for (n, band) in actual.chunks_mut(161 * w).enumerate() {
+                fast.paint_rows(frame, atlas, &damage, n * 161, band, w, &mut scratch[n]);
+            }
+            if i >= 1 {
+                assert!(scratch.iter().all(|s| !s.layer.valid.is_empty()));
+            }
+            slow.force_full = true;
+            slow.render(frame, atlas, &mut oracle, w);
+            assert!(actual == oracle, "frame {i}");
+        }
+    }
 
     #[test]
     fn moving_translucent_window_matches_fresh_raster_in_both_bands() {

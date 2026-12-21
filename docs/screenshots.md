@@ -1,5 +1,25 @@
 # Галерея Orbita OS
 
+## Браузер, SDK и звук, 21–22 декабря 2026
+
+QEMU WHPX, q35, OVMF, 4 vCPU, 512 МиБ, Software/GOP 1920×1080, масштаб
+1×. Кадры получены через QMP `screendump` на отдельных чистых дисках.
+Для внешнего HTTPS выбрана модель CPU max и включена сеть e1000.
+
+| Кадр | Действия и наблюдения |
+| --- | --- |
+| [Браузер](media/orbita-browser.png) и [инспектор](media/orbita-devtools.png) | В [qemu-browser.py](../scripts/qemu-browser.py) HTTP-сервер отдаёт HTML и PNG. F12 открывает и закрывает панель, Tab и Enter переводят на маршрут. Проверены переход назад и закладки. |
+| [React 18.3.1](media/orbita-react.png) | С флагом `--react` укажите каталог node_modules с production UMD React и ReactDOM 18. Страница создаёт ссылку с помощью `useState`. После нажатия Enter сервер зарегистрировал GET на `/mounted-42`. |
+| [Google](media/orbita-google.png) | В адресной строке введён `https://www.google.com/`. Виден логотип, форма и русские подписи. Часть глифов отсутствует. На YouTube появились только служебные ссылки. |
+| [Проверка версий](media/orbita-ports.png) | Сетевой запрос к пяти upstream-проектам. На кадре синхронная проверка из ранней сборки. Сейчас для того же режима доступен `ports --wait check all`. |
+| [Два модуля Node.js](media/orbita-node-libs.png) | [qemu-web-ports.py](../scripts/qemu-web-ports.py) запрашивает сборку из терминала гостя. Журнал подтверждает выход фоновой задачи с кодом 0, повторный тест с диска и значение 42 при разборе строки. |
+| [Меню Summit](media/orbita-menu.png) | Образ с hello, sysinfo, terminal и orbit-note из `sdk/ui-template`. После `bg orbit-note` клавиши Tab и Shift+F10 открыли меню на картинке. Enter изменил значение с 0 м на 100 м. |
+| [Плеер MP4](media/orbita-mp4.png) | [qemu-media-ui.py](../scripts/qemu-media-ui.py) с `--audio` включает AC’97 и записывает WAV. Движение и пауза проверены по области видео, громкость по выходному сигналу. Флаг `--video` в тесте браузера проверяет передачу файла отдельному процессу. |
+
+Для сетевых тестов хост только отдаёт файлы или предоставляет сетевое
+подключение QEMU. Вёрстка страницы, исполнение JavaScript и декодирование
+изображений выполняются пакетом browser внутри гостевой системы.
+
 ## Видео и фотографии, 21 декабря 2026
 
 QEMU WHPX, q35, OVMF, четыре vCPU, 512 МиБ, Software/GOP, 1920×1080,

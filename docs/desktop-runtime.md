@@ -34,10 +34,12 @@ use orbita_sdk::view::Event;
 
 let mut altitude = 0u32;
 orbita_sdk::window!("Summit")
-    .actions(&["climb", "reset"])
+    .images(&[("alpine", include_bytes!("../assets/alpine.png"))])
+    .actions(&["climb", "descend", "reset"])
     .run(|event, ui| {
         match event {
             Event::Action("climb") => altitude = altitude.saturating_add(100),
+            Event::Action("descend") => altitude = altitude.saturating_sub(100),
             Event::Action("reset") => altitude = 0,
             _ => {}
         }
@@ -53,7 +55,7 @@ orbita_sdk::window!("Summit")
 [Смена HTML и CSS](ui-customization.md) сохраняет состояние процесса.
 
 `bg` запускает до 16 независимых фоновых задач. Каждая получает
-приватную область APP размером 8 МиБ, свой корень таблиц страниц,
+приватную область APP размером 16 МиБ, свой корень таблиц страниц,
 дескрипторы, состояние планировщика, таймер и очередь событий. Память
 выделяется при старте. При её нехватке запуск вернёт ошибку.
 `jobs` выводит активные задачи и процессор. Несколько процессов

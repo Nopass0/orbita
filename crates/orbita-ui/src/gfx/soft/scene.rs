@@ -10,6 +10,7 @@ pub struct SavedScene {
     renderer: SoftRenderer,
     pixels: Vec<Vec<u32>>,
     displayed: bool,
+    completed_layout: Option<u64>,
 }
 
 /// Immutable inputs for a best-effort first render of the opposite theme.
@@ -210,6 +211,7 @@ mod tests {
                 .collect();
             let (f, a) = (p.frame(), &p.fonts.atlas);
             let signature = ThemePreview::layout_key(f).unwrap();
+            assert!(saved.needs_preview(signature));
             assert!(saved.preview(f, a, DARK, LIGHT, 2, 0).is_none());
             assert!(saved.preview(f, a, DARK, LIGHT, 3, usize::MAX).is_none());
             let job = saved.preview(f, a, DARK, LIGHT, 2, usize::MAX).unwrap();
@@ -219,7 +221,14 @@ mod tests {
                 interrupted && checks.get() == 3
             });
             assert_eq!(complete, !interrupted);
-            assert!(saved.exchange(2, &mut active, &mut output, |v| v, usize::MAX));
+            assert_eq!(saved.needs_preview(signature), interrupted);
+            assert!(saved.exchange_with_budget(
+                2,
+                &mut active,
+                &mut output,
+                |v| v,
+                || panic!("already allocated scenes must not scan the free list")
+            ));
             paint(&mut p, LIGHT, 2, true);
             let (f, a) = (p.frame(), &p.fonts.atlas);
             assert_eq!(ThemePreview::layout_key(f), Some(signature));
@@ -241,6 +250,49 @@ mod tests {
             SoftRenderer::new(240, 191).render(f, a, &mut oracle, 240);
             assert!(output.concat() == oracle);
             assert!(saved.preview(f, a, LIGHT, DARK, 1, usize::MAX).is_none());
+            assert!(!saved.needs_preview(signature.wrapping_add(1)));
+        }
+    }
+
+    #[test]
+    fn alternate_scene_retries_a_cancelled_move_and_repairs_the_next_move() {
+        use crate::tokens::{DARK, LIGHT};
+        let mut p = Painter::new();
+        let draw = |p: &mut Painter, x: f32, theme: Theme, key| {
+            p.begin_frame(390, 270, 1., theme.surface_base);
+            p.begin_cached(key);
+            p.rect(p.screen, 0., Paint::Solid(theme.surface_sunken));
+            p.end_cached();
+            let start = p.instance_count();
+            let r = Rect::new(x, 30., 205., 162.);
+            p.shadow(r, 12., crate::shell::window_shadow(theme.mode, 1.));
+            p.rect(r, 12., Paint::Solid(theme.surface_raised));
+            p.window_surface(start);
+            p.end_frame();
+        };
+        draw(&mut p, 20., LIGHT, 2);
+        let mut saved =
+            SavedScene::new(SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap());
+        for (x, cancel) in [(20., false), (49., true), (49., false), (55., false)] {
+            draw(&mut p, x, DARK, 1);
+            let key = ThemePreview::layout_key(p.frame()).unwrap();
+            assert!(saved.needs_preview(key));
+            let preview = saved
+                .preview(p.frame(), &p.fonts.atlas, DARK, LIGHT, 2, usize::MAX)
+                .unwrap();
+            let checks = core::cell::Cell::new(0);
+            let completed = saved.precompose(preview, 2, usize::MAX, || {
+                checks.set(checks.get() + 1);
+                cancel && checks.get() == 3
+            });
+            assert_eq!(completed, !cancel);
+            assert_eq!(saved.needs_preview(key), cancel);
+            if !cancel {
+                draw(&mut p, x, LIGHT, 2);
+                let mut expected = vec![0; 390 * 270];
+                SoftRenderer::new(390, 270).render(p.frame(), &p.fonts.atlas, &mut expected, 390);
+                assert!(saved.pixels.concat() == expected);
+            }
         }
     }
 
@@ -310,7 +362,15 @@ impl SavedScene {
             renderer,
             pixels: Vec::new(),
             displayed: false,
+            completed_layout: None,
         }
+    }
+
+    /// Suppress repeated speculative work only for a completed layout.
+    /// A cancelled render must remain eligible after the next idle period.
+    /// A real displayed scene always takes precedence over a prediction.
+    pub fn needs_preview(&self, layout: u64) -> bool {
+        !self.displayed && self.completed_layout != Some(layout)
     }
 
     /// Snapshot a settled desktop for an unused alternate wallpaper. Bound
@@ -397,7 +457,10 @@ impl SavedScene {
         {
             return false;
         }
-        self.renderer.force_full = true;
+        // A complete projection already has matching history and band
+        // pixels. Reconcile only changed windows when their positions move.
+        // Fresh allocations and interrupted work retain force_full.
+        self.completed_layout = None;
         preview.recolor();
         let (frame, atlas) = (&preview.frame, &preview.atlas);
         let damage = self.renderer.prepare_frame(frame, atlas);
@@ -417,6 +480,7 @@ impl SavedScene {
                 &mut scratch,
             );
         }
+        self.completed_layout = ThemePreview::layout_key(frame);
         true
     }
 
@@ -426,6 +490,7 @@ impl SavedScene {
         free_bytes: usize,
     ) -> bool {
         self.pixels.clear();
+        self.completed_layout = None;
         self.renderer.force_full = true;
         let size = (self.renderer.width as usize).saturating_mul(self.renderer.height as usize);
         let reserve = || {
@@ -464,6 +529,20 @@ impl SavedScene {
         pixels: fn(&mut B) -> &mut Vec<u32>,
         free_bytes: usize,
     ) -> bool {
+        self.exchange_with_budget(key, current, bands, pixels, || free_bytes)
+    }
+
+    /// Same as [Self::exchange], querying the free heap only when a new
+    /// surface is necessary. Switching prepared scenes stays independent of
+    /// heap fragmentation and concurrent allocations on application CPUs.
+    pub fn exchange_with_budget<B>(
+        &mut self,
+        key: u32,
+        current: &mut SoftRenderer,
+        bands: &mut [B],
+        pixels: fn(&mut B) -> &mut Vec<u32>,
+        free_bytes: impl FnOnce() -> usize,
+    ) -> bool {
         let other = &mut self.renderer;
         if key == 0
             || key != other.cache_key
@@ -479,7 +558,7 @@ impl SavedScene {
                 .iter()
                 .zip(bands.iter_mut())
                 .all(|(v, band)| v.len() == pixels(band).len());
-        if !aligned && !self.allocate(bands.iter_mut().map(|b| pixels(b).len()), free_bytes) {
+        if !aligned && !self.allocate(bands.iter_mut().map(|b| pixels(b).len()), free_bytes()) {
             return current.exchange_background(key, &mut self.renderer);
         }
         for (saved, band) in self.pixels.iter_mut().zip(bands) {

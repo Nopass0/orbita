@@ -43,7 +43,7 @@ mod tests {
     fn workspace_registration_is_separate_from_ordinary_desktop_apps() {
         let sys = &mut crate::system::NullSystem;
         assert!(App::remote("unregistered", None, sys).is_none());
-        for name in ["editor", "terminal", "explorer", "preferences"] {
+        for name in ["editor", "terminal", "explorer", "preferences", "browser"] {
             let mut app = App::remote(name, None, sys).unwrap();
             assert!(app.endpoint_mut().unwrap().has_work());
             assert!(App::new(app.kind(), None, sys).endpoint_mut().is_none());
@@ -52,6 +52,10 @@ mod tests {
 }
 
 impl Endpoint {
+    /// Low-priority work (e.g. thumbnails) may start only after all pending
+    /// input and replies, including a directory change, have been applied.
+    pub(super) fn idle(&self) -> bool { self.queue.is_empty() }
+
     pub(super) fn post(&mut self, request: String) -> bool {
         if request.is_empty() || request.len() > LIMIT || self.queue.len() >= 32 { return false; }
         self.queue.push_back(request);
@@ -100,9 +104,14 @@ impl App {
     pub fn remote(name: &str, arg: Option<&str>, sys: &mut dyn SystemPort) -> Option<Self> {
         let mut channel = Endpoint::default();
         Some(match name {
+            "browser" => Self::Browser(super::browser::BrowserApp::connect(arg)),
             "terminal" => {
-                let mut t = super::terminal::TerminalApp::new_at(arg, sys);
-                channel.post(String::from("start"));
+                let mut t = super::terminal::TerminalApp::new(sys);
+                let start = match arg {
+                    Some(path) => alloc::format!("start\n{path}"),
+                    None => String::from("start"),
+                };
+                if !channel.post(start) { return None; }
                 t.remote = Some(channel);
                 Self::Terminal(t)
             }
@@ -128,6 +137,7 @@ impl App {
     /// Private mailbox for this window, absent for ordinary OV01 views.
     pub fn endpoint_mut(&mut self) -> Option<&mut Endpoint> {
         match self {
+            Self::Browser(b) => b.remote.as_mut(),
             Self::Terminal(t) => t.remote.as_mut(),
             Self::Editor(e) => e.remote.as_mut(),
             Self::Files(e) => e.remote.as_mut(),

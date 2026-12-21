@@ -8,6 +8,26 @@ const PAGES: [(&str, &str); 8] = [
     ("account", "аккаунт"), ("about", "о системе"), ("language", "язык"),
 ];
 
+// The worker selects the controls for a page. The user's layout still
+// determines their order, visibility, size and wording.
+const FIELDS: [&str; PAGES.len()] = [
+    "frames fps vsync hardware",
+    "wallpapers theme swatches wallpaper blur noise anim cursor panel launcher sounds",
+    "wifi wired",
+    "dnd notify",
+    "protection",
+    "profile",
+    "facts",
+    "locale shortcut",
+];
+
+fn network(interfaces: impl Iterator<Item = String>) -> String {
+    let info = interfaces.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .find(|text| !text.starts_with("lo ") && !text.starts_with("lo:"))
+        .unwrap_or_else(|| String::from("e1000 · —"));
+    info[..info.floor_char_boundary(512)].to_owned()
+}
+
 #[derive(Default)]
 struct Preferences {
     page: usize,
@@ -54,7 +74,7 @@ impl Preferences {
         };
         if let Some(i) = page {
             self.page = i;
-            format!("show\n{}", PAGES[i].0)
+            format!("show\n{}\n{}", PAGES[i].0, FIELDS[i])
         } else {
             "ignored".into()
         }
@@ -63,7 +83,15 @@ impl Preferences {
 
 fn main() {
     let mut state = Preferences::default();
-    workspace::run(|event, value| state.handle(event, value));
+    workspace::run(|event, value| {
+        let mut answer = state.handle(event, value);
+        if answer.starts_with("show\nnetwork\n") {
+            let interfaces = orbita_sdk::sys::net::interfaces();
+            answer.push('\n');
+            answer.push_str(&network(interfaces.into_iter().map(|i| i.summary)));
+        }
+        answer
+    });
 }
 
 #[cfg(test)]
@@ -73,11 +101,25 @@ mod tests {
     #[test]
     fn bilingual_search_and_navigation() {
         let mut state = Preferences::default();
-        assert_eq!(state.handle("find", "ru\nОфор"), "show\nappearance");
+        assert_eq!(state.handle("find", "ru\nОфор"), format!("show\nappearance\n{}", FIELDS[1]));
         assert_eq!(state.handle("query", "en\nnet"), "mask\n4");
-        assert_eq!(state.handle("find", "en\nnetwork"), "show\nnetwork");
+        assert_eq!(state.handle("find", "en\nnetwork"), "show\nnetwork\nwifi wired");
         assert_eq!(state.handle("find", "ru\nнеизвестно"), "ignored");
         assert_eq!(state.handle("change", "wifi 0"), "apply");
+    }
+
+    #[test]
+    fn each_widget_is_on_one_page_and_interface_text_is_a_single_bounded_line() {
+        let mut widgets = std::collections::BTreeSet::new();
+        let html = include_str!("../../../assets/ui/settings/layout.html");
+        for name in FIELDS.iter().flat_map(|s| s.split_whitespace()) {
+            assert!(widgets.insert(name));
+            assert!(html.contains(&format!("<widget id=\"{name}\"")));
+        }
+        assert_eq!(html.matches("<widget ").count(), widgets.len());
+        let input = ["lo: 127.0.0.1", "bad\nline", "e1000: 10.0.2.15"];
+        assert_eq!(network(input.into_iter().map(String::from)), input[2]);
+        assert!(network(std::iter::once("я".repeat(4096))).len() <= 512);
     }
 
     #[test]

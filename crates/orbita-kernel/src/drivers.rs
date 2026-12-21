@@ -18,6 +18,50 @@ use orbita_platform as platform;
 
 use crate::disk::AhciSectorDisk;
 
+// Only the device owner touches the DMA registers. PCM enters through checked
+// media operations and is drained from the normal desktop service loop.
+static PCM: spin::Mutex<Option<orbita_hw::ac97::Ac97>> = spin::Mutex::new(None);
+
+struct Ac97Driver;
+
+impl orbita_drivers::DriverTrait for Ac97Driver {
+    fn name(&self) -> &'static str { "ac97" }
+    fn class(&self) -> DeviceClass { DeviceClass::Sound }
+    fn probe(&self, dev: &DeviceProbe) -> bool { dev.is_pci_id(0x8086, 0x2415) }
+    fn attach(&mut self, dev: &DeviceProbe) -> Result<(), &'static str> {
+        let address = orbita_hw::PciAddress { segment: 0, bus: dev.bus, device: dev.device, function: dev.function };
+        let mut output = PCM.lock();
+        if output.is_some() { return Err("ac97: controller already bound"); }
+        // SAFETY: driver manager exclusively binds a matching device during boot.
+        *output = Some(unsafe { orbita_hw::ac97::Ac97::start(address)? });
+        Ok(())
+    }
+    fn start(&mut self) -> Result<(), &'static str> {
+        if PCM.lock().is_none() { return Err("ac97: not attached"); }
+        platform::log_line("Orbita OS: ac97 stereo 48000 Hz ready");
+        Ok(())
+    }
+    fn as_any(&mut self) -> &mut dyn core::any::Any { self }
+}
+
+pub(crate) fn pcm_push(pid: u32, rate: u32, data: &[u8]) -> bool {
+    PCM.lock().as_mut().is_some_and(|dev| dev.submit(pid, rate, data))
+}
+
+pub(crate) fn pcm_clear(pid: u32) {
+    if let Some(dev) = PCM.lock().as_mut() { dev.clear(pid); }
+}
+
+pub(crate) fn pcm_poll(volume: f32) {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    if let Some(dev) = PCM.lock().as_mut()
+        && dev.pump(volume) != 0 && !REPORTED.swap(true, Ordering::Relaxed)
+    {
+        platform::log_line("Orbita OS: ac97 PCM queued");
+    }
+}
+
 /// PCI storage driver: claims the dedicated SATA/AHCI controller and
 /// brings its disks online — port 0 carries the persistent OrbitaFS
 /// disk, port 1 the firmware ESP (FAT delivery channel for `/pkg`).
@@ -279,6 +323,9 @@ pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) 
     }
     manager.register(orbita_std::Box::new(Ps2KeyboardDriver::new()));
     manager.register(orbita_std::Box::new(E1000NetDriver::new()));
+    if probes.iter().any(|p| p.is_pci_id(0x8086, 0x2415)) {
+        manager.register(orbita_std::Box::new(Ac97Driver));
+    }
     let report = manager.bind_all(probes);
     (manager, report)
 }

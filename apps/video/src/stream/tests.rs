@@ -1,9 +1,121 @@
 use super::*;
-use crate::player::DEMO;
+const DEMO: &[u8] = include_bytes!("../../assets/orbit.avi");
 use std::io::Cursor;
 
 fn open(bytes: impl Into<Vec<u8>>) -> Result<Movie> {
     Movie::open(Cursor::new(bytes.into()))
+}
+
+#[test]
+fn mp4_streams_real_baseline_frames_and_the_aac_track_in_lockstep() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/orbit.mp4");
+    let mut movie = Movie::open(std::fs::File::open(path).unwrap()).unwrap();
+    assert_eq!(movie.codec(), "H.264 + AAC");
+    assert_eq!(movie.duration(), 8000);
+    assert_eq!(movie.frame_at(3999), 59);
+    assert_eq!(movie.frame_at(4000), 60);
+    assert_eq!(movie.deadline(0), 67);
+    let mut pcm = Vec::new();
+    let mut mid = None;
+    for i in 0..120 {
+        movie.decode(i).unwrap();
+        assert_eq!((movie.width, movie.height), (320, 180));
+        if i == 60 { mid = Some(movie.pixels.clone()); }
+        movie.audio(movie.rate().time(i), 1000, |chunk, hz| {
+            assert_eq!(hz, 24000);
+            assert!(!chunk.is_empty() && chunk.len() <= 1024);
+            pcm.extend_from_slice(chunk);
+            true
+        });
+    }
+    assert_eq!(pcm.len(), 8 * 24000);
+    assert!(pcm.iter().any(|x| x.unsigned_abs() > 2000));
+    movie.decode(60).unwrap();
+    assert_eq!(movie.pixels, mid.unwrap());
+    movie.reset_audio();
+    let mut half = Vec::new();
+    movie.audio(4000, 500, |chunk, _| { half.extend_from_slice(chunk); true });
+    assert!(half.len() >= 2400);
+    let diff = pcm[96000..].iter().zip(&half).map(|(&x,&y)|
+        (i32::from(x) - 2 * i32::from(y)).unsigned_abs() as u64).sum::<u64>();
+    assert!(diff / (half.len() as u64) < 150);
+}
+
+#[test]
+fn refused_audio_packets_are_retried_and_paused_seek_can_run_in_small_batches() {
+    let mut movie = Movie::open(Cursor::new(crate::player::DEMO)).unwrap();
+    let mut pending = Vec::new();
+    movie.audio(325, 800, |chunk, _| { pending.extend_from_slice(chunk); false });
+    assert!(!pending.is_empty());
+    movie.audio(326, 800, |chunk, _| { assert_eq!(chunk, &pending); false });
+    assert!(!movie.decode_step(14, 3).unwrap());
+    assert!(movie.current.is_none());
+    for _ in 0..4 { movie.decode_step(14, 3).unwrap(); }
+    assert_eq!(movie.current, Some(14));
+    assert!(movie.decode_step(75, 1).unwrap()); // random access point
+}
+
+#[test]
+fn b_frames_are_presented_by_composition_time_instead_of_decode_order() {
+    let data = include_bytes!("../../assets/reordered.mp4");
+    let mut movie = open(&data[..]).unwrap();
+    let Codec::Avc(video) = &movie.index.codec else { panic!() };
+    assert!(video.order.iter().enumerate().any(|(i, &(_, d))| i != d));
+    let mut frames = Vec::new();
+    for i in 0..15 {
+        assert!(movie.decode(i).unwrap());
+        frames.push(movie.pixels.clone());
+    }
+    for i in [4, 2, 9, 7, 3, 14] {
+        movie.decode(i).unwrap();
+        assert_eq!(movie.pixels, frames[i]);
+    }
+}
+
+#[test]
+fn truncated_tables_and_bad_chunk_offsets_do_not_escape_the_file() {
+    let data = crate::player::DEMO;
+    for prefix in [8, 81, 4096, data.len() / 2] { assert!(open(&data[..prefix]).is_err()); }
+    for (atom, offset) in [(b"stsz", 12), (b"stco", 12), (b"stsc", 16), (b"stts", 12)] {
+        let mut modified = data.to_vec();
+        let start = modified.windows(4).position(|w| w == atom).unwrap() + offset;
+        modified[start..start + 4].fill(255);
+        assert!(open(modified).is_err());
+    }
+}
+
+#[test]
+fn annex_b_start_codes_crossing_io_boundaries_are_indexed() {
+    let bytes = crate::player::DEMO;
+    let mut mp4 = Movie::open(Cursor::new(bytes)).unwrap();
+    let start = bytes.windows(4).position(|w| w == b"avcC").unwrap() + 4;
+    let mut extra = &bytes[start+6..];
+    let mut elementary = Vec::new();
+    for kind in [7, 8] {
+        let n = u16::from_be_bytes([extra[0], extra[1]]) as usize;
+        assert_eq!(extra[2] & 31, kind);
+        elementary.extend([0, 0, 0, 1]);
+        elementary.extend_from_slice(&extra[2..2+n]);
+        extra = &extra[2+n+1..];
+    }
+    for sample in &mp4.index.frames[..9] {
+        let mut data = &bytes[sample.start as usize..(sample.start + sample.len) as usize];
+        while !data.is_empty() {
+            let n = u32::from_be_bytes(data[..4].try_into().unwrap()) as usize;
+            elementary.extend([0, 0, 1]);
+            elementary.extend_from_slice(&data[4..4+n]);
+            data = &data[n+4..];
+        }
+    }
+    assert!(elementary.len() > 16384);
+    let mut raw = open(elementary).unwrap();
+    assert_eq!(raw.index.frames.len(), 9);
+    assert_eq!(raw.codec(), "H.264");
+    for i in [0, 1, 7, 8, 0] {
+        raw.decode(i).unwrap();
+        mp4.decode(i).unwrap();
+        assert!(raw.pixels == mp4.pixels, "mismatched picture {i}");
+    }
 }
 
 fn ordinal(needle: &[u8]) -> usize {

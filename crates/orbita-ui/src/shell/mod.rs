@@ -482,7 +482,7 @@ impl Desktop {
                     return 0;
                 }
             };
-            if matches!(kind, AppKind::Files | AppKind::Editor | AppKind::Terminal | AppKind::Settings) {
+            if matches!(kind, AppKind::Files | AppKind::Editor | AppKind::Terminal | AppKind::Settings | AppKind::Browser) {
                 if let Some(id) = self.mount_workspace(pid, name, arg) { return id; }
                 // Never reuse a reserved ID while its failed process is exiting.
                 self.next_id += 1;
@@ -949,6 +949,29 @@ impl Desktop {
         let wid = self.windows[idx].id;
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
+        let base = win_key(wid, 10);
+        let drag_id = id2(base, 4);
+        // Apply captured motion before recording any geometry. The mouse
+        // release may carry a final delta in the same input batch.
+        if self.ui.active == Some(drag_id) {
+            if let Some(mouse) = self.ui.input.mouse {
+                let w = &mut self.windows[idx];
+                let delta = mouse.sub(w.drag_prev);
+                w.drag_prev = mouse;
+                if delta != Vec2::ZERO {
+                    if w.maximized {
+                        w.maximized = false;
+                        w.rect.x = mouse.x - w.rect.w * 0.5;
+                        w.rect.y = (mouse.y - 20.).max(work.y);
+                        self.ui.anims.remove(win_key(wid, 2));
+                    } else {
+                        w.rect.x += delta.x;
+                        w.rect.y = (w.rect.y + delta.y).max(work.y);
+                    }
+                }
+                if !self.ui.left_released() { self.ui.cursor = CursorKind::Move; }
+            }
+        }
         let open_t = self.ui.anims.get(win_key(wid, 1), now).unwrap_or(1.0);
         if !self.ui.anims.finished(win_key(wid, 1), now) {
             self.ui.anims.mark_active();
@@ -961,7 +984,20 @@ impl Desktop {
         let maximized = self.windows[idx].maximized;
         let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
         let normal = self.windows[idx].rect;
-        let r = normal.lerp(&work, max_t);
+        let mut r = normal.lerp(&work, max_t);
+        // Absolute tablets quantize the pointer to their own range (e.g.
+        // 0..32767). Keep the fractional drag accumulator on Window, but
+        // paint and hit-test the settled surface on physical pixel boundaries.
+        // Otherwise tiny conversion errors prevent all translation reuse.
+        if max_t == 0. && min_t == 0. && open_t == 1. {
+            let scale = self.ui.p.scale;
+            r.x = math::round(r.x * scale) / scale;
+            r.y = math::round(r.y * scale) / scale;
+            // Resize deltas come from the same absolute device. Quantize
+            // extents independently so translating never changes layout.
+            r.w = math::round(r.w * scale) / scale;
+            r.h = math::round(r.h * scale) / scale;
+        }
         let rad = self.design.window_radius * (1.0 - max_t);
         let t = self.ui.theme;
 
@@ -1018,7 +1054,6 @@ impl Desktop {
         let ctrl_w = 36.0 * 3.0 + 4.0;
         let cx = bar.right() - 8.0 - ctrl_w;
         let cy = bar.y + (bar.h - 30.0) * 0.5;
-        let base = win_key(wid, 10);
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
         if max_t < 0.5 || !self.design.panel {
@@ -1045,32 +1080,15 @@ impl Desktop {
         };
 
         // Перетаскивание за заголовок (двойной клик — развернуть).
-        let drag_id = id2(base, 4);
         let drag_right = extra.filter(|r| r.w > 0.0).map_or(cx - 4.0, |r| r.x);
         let drag_area = Rect::new(bar.x, bar.y, (drag_right - bar.x).max(0.0), bar.h);
-        let mut prev = self.windows[idx].drag_prev;
-        let resp = self.ui.drag_area(drag_id, drag_area, &mut prev);
-        self.windows[idx].drag_prev = prev;
+        let resp = self.ui.interact(drag_id, drag_area);
         if resp.pressed {
+            self.windows[idx].drag_prev = self.ui.mouse;
             self.focus_pending(wid);
             if resp.double_clicked {
                 self.toggle_maximize(wid);
             }
-        }
-        if (resp.drag.x != 0.0 || resp.drag.y != 0.0) && resp.down {
-            let w = &mut self.windows[idx];
-            if w.maximized {
-                // Перетаскивание развёрнутого окна «отрывает» его.
-                w.maximized = false;
-                let m = self.ui.mouse;
-                w.rect.x = m.x - w.rect.w * 0.5;
-                w.rect.y = m.y - 20.0;
-                self.ui.anims.start(win_key(wid, 2), 0.0, 0.0, 0.0, Ease::Out, now);
-            } else {
-                w.rect.x += resp.drag.x;
-                w.rect.y = math::max(work.y, w.rect.y + resp.drag.y);
-            }
-            self.ui.cursor = CursorKind::Move;
         }
         // Изменение размера за правый нижний угол и края.
         if !maximized {
@@ -1300,6 +1318,89 @@ mod focus_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn fractional_grip_resize_keeps_the_surface_pixel_aligned_on_the_next_drag() {
+        use crate::input::MouseButtons;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.settings.dnd = true;
+        d.open_native("settings");
+        d.windows.last_mut().unwrap().rect = Rect::new(360., 68., 360., 420.);
+        for (i, (x, y, down)) in [
+            (716., 484., false), (716., 484., true),
+            (729.25, 493.75, true), (729.25, 493.75, false),
+            (456., 90., true), (460.375, 91.75, true), (464.625, 93.25, false),
+        ].into_iter().enumerate() {
+            let frame = d.frame(&FrameInput {
+                width: 1920, height: 1080, scale: 1., time: 10. + i as f64 * 0.02,
+                mouse: Some(Vec2::new(x, y)),
+                buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+                ..FrameInput::default()
+            });
+            if i >= 3 {
+                let first = frame.foreground.as_ref().unwrap().start;
+                let rect = frame.instances[first].grad0;
+                assert_eq!(&rect[2..], &[373., 430.]);
+                assert_eq!(rect[0], math::round(rect[0]));
+                assert_eq!(rect[1], math::round(rect[1]));
+            }
+        }
+        assert_eq!(d.windows.last().unwrap().rect, Rect::new(368.625, 71.25, 373.25, 429.75));
+    }
+
+    #[test]
+    fn absolute_tablet_retains_subpixel_motion_and_paints_on_physical_pixels() {
+        use crate::input::MouseButtons;
+        for scale in [1., 1.5] {
+            let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+            d.settings.look.animations = false;
+            d.settings.dnd = true;
+            d.open_native("settings");
+            d.windows.last_mut().unwrap().rect = Rect::new(360., 68., 360., 420.);
+            for i in 0..20 {
+                let x = 456. + (i as f32 - 1.).max(0.) * 0.25;
+                let tablet = |v: f32, size: f32| math::round(v * scale * 32767. / size) / 32767. * size / scale;
+                let input = FrameInput {
+                    width: 1920, height: 1080, scale, time: 10. + i as f64 * 0.02,
+                    mouse: Some(Vec2::new(tablet(x, 1920.), tablet(90., 1080.))),
+                    buttons: MouseButtons(if i > 0 { MouseButtons::LEFT } else { 0 }),
+                    ..FrameInput::default()
+                };
+                let frame = d.frame(&input);
+                let first = frame.foreground.as_ref().unwrap().start;
+                let origin = frame.instances[first].grad0;
+                let position = d.windows.last().unwrap().rect.x;
+                assert!((position - (x - 96.)).abs() < 0.07);
+                assert_eq!(origin[0], math::round(position * scale));
+            }
+        }
+    }
+
+    #[test]
+    fn captured_title_tracks_the_pointer_in_the_same_frame_including_release() {
+        use crate::input::MouseButtons;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.settings.dnd = true;
+        let id = d.open_native("settings");
+        d.windows.last_mut().unwrap().rect = Rect::new(155., 110., 460., 388.);
+        for (i, (held, dx, dy)) in [
+            (false, 0., 0.), (true, 0., 0.), (true, 4., 3.), (true, 16., 5.), (false, 30., 5.),
+        ].into_iter().enumerate() {
+            let input = FrameInput {
+                width: 1200, height: 810, scale: 1., time: 10. + i as f64 * 0.02,
+                mouse: Some(Vec2::new(220. + dx, 127. + dy)),
+                buttons: MouseButtons(if held { MouseButtons::LEFT } else { 0 }),
+                ..FrameInput::default()
+            };
+            let frame = d.frame(&input);
+            let first = frame.foreground.as_ref().unwrap().start;
+            let origin = frame.instances[first].grad0;
+            assert_eq!(&origin[..2], &[155. + dx, 110. + dy], "frame {i}");
+            assert_eq!(d.ui.active, held.then_some(id2(win_key(id, 10), 4)));
+        }
+    }
 
     #[test]
     fn capture_frame_omits_only_the_final_cursor_and_does_not_latch() {

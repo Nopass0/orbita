@@ -719,6 +719,14 @@ pub struct RasterScratch {
     window: window::Cache,
 }
 
+impl RasterScratch {
+    /// Return and reset the counts of reused and fully replayed eligible
+    /// foreground bands. Ineligible surfaces contribute to neither count.
+    pub fn take_window_stats(&mut self) -> (usize, usize) {
+        (core::mem::take(&mut self.window.hits), core::mem::take(&mut self.window.misses))
+    }
+}
+
 /// Whether both sides of scanline `split` have enough work for a second
 /// worker. Small cursor, caret and label changes stay on one worker.
 pub fn parallel_damage(damage: &[Rect], split: usize) -> bool {
@@ -2181,16 +2189,19 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
     let start = inst.seg[0] as usize;
     let count = inst.seg[1] as usize;
     for s in &segs[start.min(segs.len())..(start + count).min(segs.len())] {
-        let d = [ox + s[0] * sc, oy + s[1] * sc, ox + s[2] * sc, oy + s[3] * sc];
-        let bx0 = ((math::min(d[0], d[2]) - reach) as i32 - x0).max(0);
-        let bx1 = ((math::max(d[0], d[2]) + reach) as i32 + 1 - x0).min(w);
-        let by0 = ((math::min(d[1], d[3]) - reach) as i32 - y0).max(0);
-        let by1 = ((math::max(d[1], d[3]) + reach) as i32 + 1 - y0).min(h);
+        // Distances in local coordinates keep subpixel stroke coverage
+        // stable when an icon crosses x=512, 1024, etc. Rounding endpoints
+        // in screen space previously made cached pixels differ from replay.
+        let d = s.map(|v| v * sc);
+        let bx0 = ((ox + math::min(d[0], d[2]) - reach) as i32 - x0).max(0);
+        let bx1 = ((ox + math::max(d[0], d[2]) + reach) as i32 + 1 - x0).min(w);
+        let by0 = ((oy + math::min(d[1], d[3]) - reach) as i32 - y0).max(0);
+        let by1 = ((oy + math::max(d[1], d[3]) + reach) as i32 + 1 - y0).min(h);
         for y in by0..by1 {
-            let py = (y0 + y) as f32 + 0.5;
+            let py = (y0 + y) as f32 + 0.5 - oy;
             let row = (y * w) as usize;
             for x in bx0..bx1 {
-                let px = (x0 + x) as f32 + 0.5;
+                let px = (x0 + x) as f32 + 0.5 - ox;
                 let dd = seg_distance(px, py, d);
                 let cell = &mut dist[row + x as usize];
                 if dd < *cell {

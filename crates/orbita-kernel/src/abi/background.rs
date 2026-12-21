@@ -1,6 +1,6 @@
 //! Independent desktop process families. User instructions run on APs with
-//! private roots. A stopped frame visits the BSP for one syscall. The BSP
-//! retains ownership of kernel state, process trees, I/O and window events.
+//! private roots. Workers read pinned versions and prepare bounded writes.
+//! The BSP owns metadata, publication, process trees and window events.
 use super::*;
 use alloc::{boxed::Box, collections::VecDeque};
 use alloc::sync::Arc;
@@ -15,6 +15,29 @@ use orbita_ui::{
 };
 
 const MAX_JOBS: usize = 16;
+
+// Only the BSP feeds the cache, between frames, with no scheduler active.
+// Never allocate against another family's outstanding COW reservations.
+static LAUNCH_CACHE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static WARM: AtomicBool = AtomicBool::new(false);
+
+/// Prepare at most 64 KiB per idle iteration and two private roots in total.
+/// Leave two further roots free for forks and foreground commands.
+pub(crate) fn warm_launch() {
+    if WARM.load(Ordering::Relaxed) { return; }
+    const PAGES: usize = crate::paging_setup::APP_REGION_PAGES;
+    let mut cache = LAUNCH_CACHE.lock();
+    let n = (2 * PAGES - cache.len()).min(16);
+    if crate::scheduler::available_frames() < (2 * PAGES + n + 32) as u64
+        || cache.try_reserve(n).is_err() {
+        WARM.store(true, Ordering::Relaxed);
+        return;
+    }
+    let mut pages = [0; 16];
+    let filled = orbita_mm::allocate_persistent_batch(&mut pages[..n]);
+    cache.extend_from_slice(&pages[..filled]);
+    WARM.store(cache.len() == 2 * PAGES || filled != n, Ordering::Relaxed);
+}
 static JOBS: Mutex<VecDeque<Box<Job>>> = Mutex::new(VecDeque::new());
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
@@ -46,6 +69,7 @@ struct Job {
 #[derive(Default)]
 struct Bridge {
     owner: u32,
+    started: u64,
     reserved: Option<u64>,
     window: Option<u64>,
     view: Option<NativeView>,
@@ -102,6 +126,7 @@ pub(crate) fn start_background(
     startup: Startup,
     reserved: Option<u64>,
 ) -> Result<u32, String> {
+    let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
     if !user_timer::available() {
         return Err(String::from("bg: LAPIC unavailable"));
@@ -117,12 +142,28 @@ pub(crate) fn start_background(
         size: crate::paging_setup::APP_REGION_SIZE as u64,
     };
     let pages = layout.size / orbita_mm::PAGE_SIZE as u64;
-    if crate::scheduler::available_frames() < pages + 3 + pages.div_ceil(512) {
+    let mut cache = LAUNCH_CACHE.lock();
+    let warmed = cache.len().min(pages as usize);
+    if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + pages.div_ceil(512) {
         return Err(String::from("bg: insufficient physical memory"));
     }
     let mut tables = CloneFrames::new();
     let mut data = CloneFrames::new();
-    let Some(root) = map_private_user_space(&mut tables, source, layout, |_, _| data.alloc_frame())
+    data.frames.try_reserve_exact(pages as usize).map_err(|_| "bg: allocation failed")?;
+    let from = cache.len() - warmed;
+    data.frames.extend(cache.drain(from..));
+    drop(cache);
+    WARM.store(false, Ordering::Relaxed);
+    data.frames.resize(pages as usize, 0);
+    let mut allocated = warmed;
+    for chunk in data.frames[warmed..].chunks_mut(64) {
+        let n = orbita_mm::allocate_persistent_batch(chunk);
+        allocated += n;
+        if n != chunk.len() { break; }
+    }
+    data.frames.truncate(allocated);
+    let mut leaves = data.frames.iter().copied();
+    let Some(root) = map_private_user_space(&mut tables, source, layout, |_, _| leaves.next())
     else {
         data.release();
         tables.release();
@@ -131,7 +172,7 @@ pub(crate) fn start_background(
     // SAFETY: the private mapping changes only the reserved APP range. The
     // ELF payload, kernel stack and all kernel allocations remain mapped.
     unsafe { crate::paging_setup::switch_cr3(root) };
-    let result = load_elf(payload);
+    let result = load_elf_image(payload, false, true);
     crate::paging_setup::restore_kernel_address_space();
     let entry = match result {
         Ok(entry) => entry,
@@ -145,7 +186,7 @@ pub(crate) fn start_background(
     // the temporary rollback list, never the pages it describes.
     drop(data);
     let pid = startup.pid;
-    let workspace_name = ["terminal", "editor", "explorer", "preferences"].into_iter().find(|s| *s == name);
+    let workspace_name = ["terminal", "editor", "explorer", "preferences", "browser"].into_iter().find(|s| *s == name);
     let argument = startup.arguments.split(|b| *b == 0).nth(1)
         .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);
     // SAFETY: the AP owns its private port until collection.
@@ -173,6 +214,7 @@ pub(crate) fn start_background(
         resume: None,
         bridge: Some(Box::new(Bridge {
             owner: pid,
+            started,
             reserved,
             workspace_name,
             argument,
@@ -180,6 +222,9 @@ pub(crate) fn start_background(
         })),
     });
     JOBS.lock().push_back(job);
+    orbita_platform::log_line_fmt(format_args!(
+        "desktop: load {name} pid={pid} mapping+elf={}ms warm={warmed}", monotonic_ms().saturating_sub(started)
+    ));
     Ok(pid)
 }
 
@@ -209,7 +254,7 @@ impl Job {
         }
     }
 
-    fn send(&mut self, slot: usize, now: u64) -> bool {
+    fn send(&mut self, slot: usize, now: u64, fs: &MemoryVolume) -> bool {
         self.wake(now);
         let frame = self.resume.get_or_insert_with(|| {
             ap_user::initial(self.root, self.entry, USER_STACK_TOP)
@@ -217,6 +262,7 @@ impl Job {
         let bridge = self.bridge.as_mut().unwrap();
         let pid = bridge.owner;
         let mut port = self.port.take().unwrap();
+        port.files.refresh(&self.files, fs);
         port.media = bridge.media && !bridge.inbox.closed();
         port.labels = core::mem::take(&mut bridge.labels);
         service::deliver(slot, port);
@@ -233,6 +279,7 @@ impl Job {
 
     fn reclaim(&mut self, slot: usize) {
         let mut port = service::reclaim(slot);
+        port.files.clear();
         let b = self.bridge.as_mut().unwrap();
         b.labels = core::mem::take(&mut port.labels);
         match port.update.take() {
@@ -350,7 +397,7 @@ fn observe(jobs: &VecDeque<Box<Job>>, job: &mut Job, interval: ap_user::Interval
 }
 
 /// The volume is lent to at most one stopped family per desktop iteration.
-pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u64>)> {
+pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Option<(String, Option<u64>, i64)> {
     let mut jobs = JOBS.lock();
     if jobs.is_empty() {
         return None;
@@ -359,15 +406,15 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
     let workers = smp_ap::online_workers() as usize;
     // Prefer dedicated APs. With fewer than five logical processors
     // share workers with short raster jobs rather than waiting for a core.
-    for slot in ap_user::worker_range(workers).rev() {
+    for slot in ap_user::admissions(workers, starting_frame).rev() {
         if jobs.iter().any(|j| j.worker == Some(slot)) { continue; }
         let Some(job) = jobs.iter_mut().find(|j| !j.local && j.worker.is_none() && j.ready(now)) else {
             break;
         };
-        job.send(slot, now);
+        job.send(slot, now, fs);
     }
     let _reservation = NATIVE_EXECUTIONS.begin().ok()?;
-    let (index, remote) = jobs.iter().enumerate().find_map(|(i, j)| {
+    let (index, mut remote) = jobs.iter().enumerate().find_map(|(i, j)| {
         if let Some(slot) = j.worker {
             let pid = j.bridge.as_ref().unwrap().owner;
             ap_user::collect(slot, pid).map(|frame| (i, Some(frame)))
@@ -376,9 +423,17 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
         }
     })?;
     let mut job = jobs.remove(index)?;
-    if let Some(result) = &remote {
+    if let Some(result) = &mut remote {
         let slot = job.worker.take().unwrap();
         job.reclaim(slot);
+        if let Some(write) = job.port.as_mut().unwrap().write.take() {
+            if result.reason == ap_user::Stop::Request {
+                if let Some(count) = job.files.commit(fs, write) {
+                    result.frame.rax = count as u64;
+                    result.reason = ap_user::Stop::Serviced;
+                }
+            }
+        }
         observe(&jobs, &mut job, result.interval);
         if result.reason == ap_user::Stop::Serviced {
             job.resume = Some(result.frame);
@@ -397,13 +452,15 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume) -> Option<(String, Option<u
     let bridge = job.bridge.as_ref().unwrap();
     let window = bridge.window.or(bridge.reserved);
     let pid = job.bridge.as_ref().unwrap().owner;
+    crate::drivers::pcm_clear(pid);
     let line = format!("{} exit={} slices={} pid={pid} ap_ticks={} ap_calls={}",
         job.name, status, job.slices, job.preemptions, job.port.as_ref().unwrap().count);
     orbita_platform::log_line_fmt(format_args!("desktop job {line}"));
     job.output.push(line.clone());
     *RESULT.lock() = Some(job.output.join("\n"));
     job.tables.release();
-    Some((line, window))
+    WARM.store(false, Ordering::Relaxed);
+    Some((line, window, status))
 }
 
 impl Bridge {
@@ -439,6 +496,9 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
         nr::WORKSPACE_RECV if b.workspace && !b.inbox.closed() && r.a3 == 0 && r.a4 == 0
             && r.a2 <= nr::WORKSPACE_LIMIT as u64 && user_range_ok(r.a1, r.a2) => {
             let Some(bytes) = b.exchange.receive(r.a2 as usize) else { return u64::MAX };
+            // Only an explicit link activation may hand a downloaded movie
+            // to the media player. Image loads and automatic refreshes cannot.
+            b.clicked = b.workspace_name == Some("browser") && bytes.starts_with(b"link\n");
             // SAFETY: exclusive APP range with validated capacity.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), r.a1 as *mut u8, bytes.len()) };
             bytes.len() as u64
@@ -448,6 +508,17 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             // SAFETY: the stopped caller's checked range is copied by reply.
             let packet = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
             if b.exchange.reply(packet) { 0 } else { u64::MAX }
+        }
+        nr::MEDIA_AUDIO if b.media && !b.inbox.closed() && r.a4 == 0 => {
+            let Some(n) = nr::pcm_bytes(r.a2, r.a3) else { return u64::MAX };
+            if !user_range_ok(r.a1, n as u64) { return u64::MAX; }
+            // SAFETY: stopped caller, bounded range. The mixer immediately copies it.
+            let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, n) };
+            if crate::drivers::pcm_push(b.owner, r.a3 as u32, bytes) { 0 } else { u64::MAX }
+        }
+        nr::MEDIA_SILENCE if b.media && r.a1 | r.a2 | r.a3 | r.a4 == 0 => {
+            crate::drivers::pcm_clear(b.owner);
+            0
         }
         nr::VIEW_FRAME if b.media && !b.inbox.closed()
             && nr::frame_len(r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
@@ -478,6 +549,7 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             let Some(arg) = (unsafe { user_text(r.a3, r.a4) }) else {
                 return u64::MAX;
             };
+            if b.workspace && target != "video" { return u64::MAX; }
             let Some(open) = orbita_ui::shell::ViewOpen::parse(target, arg) else {
                 return u64::MAX;
             };
@@ -575,9 +647,9 @@ pub(crate) fn mount_workspace(desktop: &mut Desktop) -> bool {
     let pending = JOBS.lock().iter().find_map(|j| {
         let b = j.bridge.as_ref()?;
         (b.workspace && b.window.is_none() && !b.inbox.closed())
-            .then(|| (b.owner, b.workspace_name.unwrap(), b.argument.clone(), b.reserved))
+            .then(|| (b.owner, b.workspace_name.unwrap(), b.argument.clone(), b.reserved, b.started))
     });
-    let Some((pid, name, arg, reserved)) = pending else { return false };
+    let Some((pid, name, arg, reserved, started)) = pending else { return false };
     // A launcher may have closed its window while the package was loading.
     // Only terminal-initiated jobs can allocate a new window here.
     let id = match reserved {
@@ -589,7 +661,8 @@ pub(crate) fn mount_workspace(desktop: &mut Desktop) -> bool {
         b.window = id;
         if id.is_none() { b.inbox.poll(false, || None); }
     }
-    orbita_platform::log_line_fmt(format_args!("desktop: workspace {name} pid={pid} window={id:?}"));
+    orbita_platform::log_line_fmt(format_args!("desktop: workspace {name} pid={pid} window={id:?} mount_ms={}",
+        monotonic_ms().saturating_sub(started)));
     true
 }
 
@@ -616,8 +689,8 @@ pub(crate) fn sync_windows(
                 id
             });
             orbita_platform::log_line_fmt(format_args!(
-                "desktop: native window opened {} pid={}",
-                job.name, b.owner
+                "desktop: native window opened {} pid={} mount_ms={}",
+                job.name, b.owner, monotonic_ms().saturating_sub(b.started)
             ));
         }
         let Some(id) = b.window else { continue };
@@ -630,6 +703,11 @@ pub(crate) fn sync_windows(
             continue;
         };
         if b.workspace {
+            if let Some(open) = b.open.take() {
+                desktop.queue_view_open(open);
+                dirty = true;
+                continue;
+            }
             if let Some(endpoint) = window.app.endpoint_mut() {
                 if let Some(reply) = b.exchange.collect() {
                     endpoint.reply(reply);

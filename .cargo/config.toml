@@ -4,3 +4,8 @@
 # медленнее. Использование: `cargo kernel`.
 [alias]
 kernel = "build --release -p orbita-kernel --target targets/x86_64-orbita-uefi.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
+
+# The application target has no OS entropy API. getrandom checks CPUID and
+# the hardware RNG before first use and returns an error if unavailable.
+[target.x86_64-unknown-orbita]
+rustflags = ["--cfg", 'getrandom_backend="rdrand"']

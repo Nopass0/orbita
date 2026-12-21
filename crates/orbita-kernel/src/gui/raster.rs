@@ -1,10 +1,10 @@
 //! BSP publishes immutable commands and a private atlas. Only the BSP touches GOP.
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::{Arc, Weak}, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use orbita_arch_x86_64::smp_ap;
 use orbita_ui::{
     Rect,
-    gfx::{Frame, bands::Bands, soft::{RasterScratch, SavedScene, SoftRenderer, ThemePreview}, text::Atlas, timing::FrameStamp},
+    gfx::{Frame, bands::Bands, soft::{RasterScratch, SavedScene, SoftRenderer, ThemePreview}, text::Atlas, timing::{FrameStamp, RasterTimings}},
     shell::wallpaper,
     tokens::{AccentChoice, Theme, ThemeMode},
 };
@@ -29,15 +29,20 @@ struct Work {
     frame: Frame,
     damage: Vec<Rect>,
     switched: bool,
+    pixels: usize,
+    recorded: f64,
+    queued: f64,
     start: f64,
+    ready: f64,
     stamp: FrameStamp,
-    elapsed: f32,
     clear: Option<[f32; 4]>,
     painters: AtomicUsize,
 }
 
 static QUEUED: Mutex<Option<Work>> = Mutex::new(None);
-static HELPERS: Mutex<Vec<Arc<Work>>> = Mutex::new(Vec::new());
+// Dispatching a callback does not make it a participant in this frame.
+// Under host CPU contention an AP can wake up after all bands were painted.
+static HELPERS: Mutex<Weak<Work>> = Mutex::new(Weak::new());
 static DONE: Mutex<Option<Work>> = Mutex::new(None);
 
 enum Background {
@@ -130,8 +135,8 @@ fn background(work: &mut Work) {
     }
     let mut slot = BACKGROUND.lock();
     if let Background::Ready(next) = &mut *slot {
-        if next.exchange(desired, &mut work.renderer, &mut work.bands,
-            |band| &mut band.get_mut().pixels, crate::ALLOCATOR.stats().free_bytes)
+        if next.exchange_with_budget(desired, &mut work.renderer, &mut work.bands,
+            |band| &mut band.get_mut().pixels, || crate::ALLOCATOR.stats().free_bytes)
         {
             work.switched = true;
             return;
@@ -169,6 +174,7 @@ fn paint(work: &Work, index: usize) {
 }
 
 fn publish(mut work: Work) {
+    work.pixels = work.damage.iter().map(|r| (r.w * r.h) as usize).sum();
     // Raster damage is relative to the saved theme. The display still
     // contains the other theme, including when the saved frame was exact.
     if work.switched {
@@ -176,7 +182,7 @@ fn publish(mut work: Work) {
         work.damage.push(Rect::new(0., 0., work.frame.width as f32, work.frame.height as f32));
         work.switched = false;
     }
-    work.elapsed = ((super::now_s() - work.start) * 1000.) as f32;
+    work.ready = super::now_s();
     *DONE.lock() = Some(work);
 }
 
@@ -200,8 +206,10 @@ fn finish(work: Arc<Work>) {
 }
 
 fn assist() {
-    let work = HELPERS.lock().pop().expect("one frame per admitted painter");
-    finish(work);
+    // A delayed callback can join the current frame, never a published
+    // one. Release the slot before touching any band or publishing.
+    let work = HELPERS.lock().upgrade();
+    if let Some(work) = work { finish(work); }
 }
 
 fn render() {
@@ -221,28 +229,36 @@ fn render() {
         return;
     }
     let work = Arc::new(work);
-    {
-        // Never queue a band behind an app quantum or wallpaper decode.
-        // If all helpers are busy the primary drains the list on its own.
-        let mut slots = HELPERS.lock();
-        debug_assert!(slots.is_empty());
-        for cpu in 1..smp_ap::online_workers() as usize {
-            if slots.len() + 1 == painters { break; }
-            if smp_ap::submit_if_idle(cpu, assist) {
-                slots.push(Arc::clone(&work));
-            }
-        }
+    *HELPERS.lock() = Arc::downgrade(&work);
+    // Never queue a band behind an app quantum or wallpaper decode.
+    // If all helpers are busy the primary drains the list on its own.
+    let mut admitted = 1;
+    for cpu in 1..smp_ap::online_workers() as usize {
+        if admitted == painters { break; }
+        admitted += usize::from(smp_ap::submit_if_idle(cpu, assist));
     }
     finish(work);
+}
+
+#[derive(Default)]
+struct RasterStats {
+    frames: usize,
+    parallel: usize,
+    hits: usize,
+    misses: usize,
+    pixels: usize,
+    peak: usize,
 }
 
 pub(super) struct Pipeline {
     idle: Option<Work>,
     pending: Option<FrameStamp>,
+    recorded: f64,
+    timings: Box<RasterTimings>,
+    stats: RasterStats,
     logged_parallel: usize,
     warmed: bool,
     settled: Option<u64>,
-    predicted: Option<u64>,
 }
 
 impl Pipeline {
@@ -268,14 +284,19 @@ impl Pipeline {
             frame: Frame::default(),
             damage: Vec::new(),
             switched: false,
+            pixels: 0,
+            recorded: 0.,
+            queued: 0.,
             start: 0.,
+            ready: 0.,
             stamp: FrameStamp::default(),
-            elapsed: 0.,
             clear: None,
             painters: AtomicUsize::new(0),
         };
-        Some(Self { idle: Some(work), pending: None, logged_parallel: 1, warmed: false,
-            settled: None, predicted: None })
+        Some(Self { idle: Some(work), pending: None, recorded: 0., timings: Box::default(),
+            stats: RasterStats::default(),
+            logged_parallel: 1, warmed: false,
+            settled: None })
     }
 
     // Called on an idle heartbeat after startup animations settle. Leave a
@@ -306,7 +327,7 @@ impl Pipeline {
             if !work.damage.is_empty() { return; }
             let Some(layout) = ThemePreview::layout_key(&work.frame) else { return; };
             // Wait for two quiet heartbeats at the same window positions.
-            if self.settled.replace(layout) != Some(layout) || self.predicted == Some(layout) {
+            if self.settled.replace(layout) != Some(layout) || !scene.needs_preview(layout) {
                 return;
             }
             let target = Theme::for_mode(alternate.mode).with_accent(alternate.accent);
@@ -314,14 +335,12 @@ impl Pipeline {
             let Some(atlas) = &work.atlas else { return; };
             let Some(input) = scene.preview(&work.frame, atlas, desktop.ui.theme, target,
                 key, crate::ALLOCATOR.stats().free_bytes) else { return; };
+            self.settled = None;
             if smp_ap::submit_if_idle(1, prepare_scene) {
                 let Background::Ready(scene) = core::mem::replace(&mut *slot, Background::Idle)
                     else { unreachable!() };
                 CANCEL_PREVIEW.store(false, Ordering::Release);
                 *slot = Background::Preview(scene, input);
-                self.predicted = Some(layout);
-            } else {
-                self.settled = None;
             }
             return;
         }
@@ -338,20 +357,58 @@ impl Pipeline {
             self.logged_parallel = painters;
             orbita_std::println!("Orbita OS: gui parallel raster complete ({painters} APs, {} bands)", work.plan.count());
         }
+        let displaying = super::now_s();
         for (index, band) in work.bands.iter_mut().enumerate() {
-            let pixels = &band.get_mut().pixels;
+            let Band { pixels, scratch } = band.get_mut();
+            let (hits, misses) = scratch.take_window_stats();
+            self.stats.hits += hits;
+            self.stats.misses += misses;
             if !pixels.is_empty() {
                 super::present_gop_rows(fb, pixels, work.frame.width, work.plan.rows(index).start, &work.damage);
             }
         }
-        let updated = (!work.damage.is_empty(), work.elapsed, work.stamp);
+        if !work.damage.is_empty() {
+            self.stats.frames += 1;
+            self.stats.parallel += usize::from(painters > 1);
+            self.stats.pixels += work.pixels;
+            self.stats.peak = self.stats.peak.max(work.pixels);
+            self.timings.presented([work.stamp.started(), work.recorded, work.queued,
+                work.start, work.ready, displaying, super::now_s()]);
+        }
+        let updated = (!work.damage.is_empty(), ((work.ready - work.start) * 1000.) as f32, work.stamp);
         self.idle = Some(work);
         Some(updated)
     }
 
     pub(super) fn submit(&mut self, painter: &mut orbita_ui::gfx::Painter, stamp: FrameStamp) {
         self.pending = Some(stamp.replacing(self.pending));
+        self.recorded = super::now_s();
         self.flush_pending(painter);
+    }
+
+    // The renderer determines damage before it can claim helpers. A short
+    // priority interval prevents continuous file readers from winning every
+    // idle slot in that gap. The BSP continues to collect all completions.
+    pub(super) fn starting_frame(&self, now: f64) -> bool {
+        self.idle.is_none() && now - self.recorded < 0.002
+    }
+
+    pub(super) fn report(&mut self) {
+        let stats = core::mem::take(&mut self.stats);
+        if stats.frames != 0 {
+            orbita_std::println!(
+                "Orbita OS: gui raster frames={} parallel={} window_hits={} window_misses={} pixels_avg={} pixels_max={}",
+                stats.frames, stats.parallel, stats.hits, stats.misses, stats.pixels / stats.frames, stats.peak
+            );
+        }
+        if let Some((p95, worst)) = self.timings.take() {
+            for (kind, [ui, pending, queue, raster, wait, gop]) in [("p95", p95), ("slowest", worst)] {
+                orbita_std::println!(
+                    "Orbita OS: gui phases {} ui_ms={:.2} pending_ms={:.2} queue_ms={:.2} raster_ms={:.2} wait_ms={:.2} gop_ms={:.2}",
+                    kind, ui, pending, queue, raster, wait, gop
+                );
+            }
+        }
     }
 
     // The BSP owns the latest painter. Leave it untouched while busy and
@@ -364,6 +421,8 @@ impl Pipeline {
         painter.fonts.atlas.sync_raster(&mut work.atlas);
         work.frame.clone_from(painter.frame());
         work.stamp = stamp;
+        work.recorded = self.recorded;
+        work.queued = super::now_s();
         *QUEUED.lock() = Some(work);
         if smp_ap::submit_to(0, render) {
             self.pending = None;

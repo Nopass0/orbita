@@ -1,5 +1,5 @@
 //! Application-owned workspaces with OV01 chrome. Text editing keeps its own keyboard.
-use super::{AppCx, NativeView, Node, Resources, Root, paint};
+use super::{AppCx, NativeView, Node, Resources, Root};
 use crate::{Color, Rect, Vec2, gfx::Paint, tokens::{text, TextStyle}};
 
 /// The visible content box for a custom control registered by a hosted window.
@@ -31,7 +31,7 @@ pub(super) fn validate(nodes: &[Node], root: &Root) -> Option<()> {
     let mut fixed = 2. * root.padding;
     let mut last = None;
     let mut height = 0.0_f32;
-    for n in nodes.iter().filter(|n| !n.hidden && !n.titlebar && !n.sidebar && n.tag != "widget") {
+    for n in nodes.iter().filter(|n| !n.hidden && !n.titlebar && !n.sidebar && n.tag != "widget" && !n.in_menu()) {
         if n.row.is_none() || last != n.row {
             fixed += root.gap + height;
             height = 0.;
@@ -60,6 +60,43 @@ impl orbita_sdk::view::HostedSurface for NativeView {
 }
 
 impl NativeView {
+    /// Optional palette and size for a document-owned overlay or card.
+    pub(crate) fn document_box(&self, id: &str, theme: &crate::tokens::Theme) -> Option<(Color, f32, f32, f32, f32)> {
+        let node = self.nodes.iter().find(|n| n.id == id && !n.hidden)?;
+        let bg = node.bg.map_or(theme.surface_base, |color|color.resolve(theme));
+        Some((bg, node.radius, node.padding, node.height, node.duration))
+    }
+
+    /// Local, trusted label and icon for a menu entry.
+    pub(crate) fn control_label(&self, id: &str, lang: orbita_abi::appearance::Language)
+        -> Option<(&str, Option<crate::icons::Icon>)> {
+        let n = self.nodes.iter().find(|n| n.id == id && !n.hidden)?;
+        let label = if lang == orbita_abi::appearance::Language::English {
+            n.english.as_deref().unwrap_or(&n.label)
+        } else { &n.label };
+        Some((label, n.icon))
+    }
+
+    /// Suppress a low-priority control on narrow headers. The resource
+    /// remains mounted, so it may still supply its label to an overflow menu.
+    pub(crate) fn compact(&mut self, id: &str, omit: bool) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && n.row.is_some()) {
+            n.filtered = omit;
+        }
+    }
+
+    /// Resolve typography for process-supplied document runs. The stylesheet
+    /// comes from local resources, never from the document itself.
+    pub(crate) fn document_style(&self, id: &str, theme: &crate::tokens::Theme) -> Option<(TextStyle, Color, f32, f32)> {
+        let node = self.nodes.iter().find(|n| n.tag == "widget" && n.id == id)?;
+        let style = TextStyle {
+            size: node.size, line: node.size * 1.45, face: node.decor.face(node.mono),
+            ..text::BODY_MD
+        };
+        let ink = node.color.map_or(theme.ink, |color| color.resolve(theme));
+        Some((style, ink, node.padding, node.height))
+    }
+
     /// Draw registered controls in document order. Only the visible rows
     /// of the current page execute their Rust rendering callbacks.
     pub(crate) fn draw_widgets<A: Copy>(&self, cx: &mut AppCx, area: Rect, scroll: &mut f32,
@@ -97,7 +134,10 @@ impl NativeView {
 
     /// Disable hit testing as well as keyboard activation of a registered action.
     pub fn enabled(&mut self, id: &str, enabled: bool) {
-        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) { node.enabled = enabled; }
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == id) {
+            if node.in_menu() && node.enabled != enabled { self.context.invalidate(); }
+            node.enabled = enabled;
+        }
     }
 
     /// Highlight a selected toggle in the current theme.
@@ -127,13 +167,14 @@ impl NativeView {
         let offset = cx.ui.scroll(cx.id("native.sidebar"), area, content_h, &mut self.side_scroll)
             .min((content_h - area.h).max(0.));
         let mut y = area.y + pad - offset;
-        for node in self.nodes.iter_mut().filter(|n| n.sidebar && !n.hidden && !n.filtered) {
+        for (i, node) in self.nodes.iter_mut().enumerate().filter(|(_, n)| n.sidebar && !n.hidden && !n.filtered) {
             let rect = Rect::new(area.x + pad, y, area.w - 2. * pad, node.height);
             y += node.height + side.gap;
             if node.tag == "slot" {
                 work.search = Some(rect.intersect(&area));
             } else if !rect.intersect(&area).is_empty() {
-                if let Some(action) = paint::draw_node(cx, node, rect, false) {
+                self.context.target(cx, i, node, rect);
+                if let Some(action) = self.context.draw(cx, i, node, rect, false) {
                     if self.events.len() < 32 { self.events.push_back(action); }
                 }
             }
@@ -148,7 +189,17 @@ impl NativeView {
     /// Lay out the dedicated header row without reducing the size of the body.
     /// Buttons shrink together when the window is narrower than its controls.
     pub(crate) fn draw_titlebar(&mut self, cx: &mut AppCx, area: Rect) -> Option<Workspace> {
-        let visible = |n: &&Node| n.titlebar && !n.hidden;
+        self.draw_control_row(cx, area, "address", "address")
+    }
+
+    /// Render a floating control row from the retained layout. The caller
+    /// may fill one named placeholder with its own editable input.
+    pub(crate) fn draw_control_row(&mut self, cx: &mut AppCx, area: Rect, anchor: &str, slot: &str) -> Option<Workspace> {
+        self.sync_menu(cx);
+        let row = self.nodes.iter().find(|n| n.id == anchor)?.row?;
+        let visible = |n: &&Node| n.row == Some(row) && !n.hidden && !n.filtered;
+        let width = |n: &Node| n.fixed_width.or_else(||
+            (!n.titlebar && n.icon.is_some()).then(|| n.height.min(area.h)));
         let mut slots = self.nodes.iter().filter(visible);
         let first = slots.next()?;
         let count = slots.count() + 1;
@@ -157,25 +208,27 @@ impl NativeView {
         let mut fixed = 0.;
         let mut weight = 0.;
         for node in self.nodes.iter().filter(visible) {
-            if let Some(w) = node.fixed_width { fixed += w; } else { weight += node.grow; }
+            if let Some(w) = width(node) { fixed += w; } else { weight += node.grow; }
         }
         let scale = ((available * 0.8) / fixed.max(1.)).min(1.);
         let unit = (available - fixed * scale) / weight.max(1.);
         let mut x = area.x;
         let mut workspace = None;
-        for node in self.nodes.iter_mut().filter(|n| n.titlebar && !n.hidden) {
-            let w = node.fixed_width.map_or(unit * node.grow, |v| v * scale);
+        for (i, node) in self.nodes.iter_mut().enumerate().filter(|(_, n)| n.row == Some(row) && !n.hidden && !n.filtered) {
+            let w = width(node).map_or(unit * node.grow, |v| v * scale);
             let h = if node.tag == "slot" { area.h } else { node.height.min(area.h) };
             let r = Rect::new(x, area.y + (area.h - h) * 0.5, w, h);
-            if node.tag == "slot" {
+            self.context.target(cx, i, node, r);
+            if node.id == slot {
                 workspace = Some(Workspace { rect: r.inset_xy(node.padding.min(w / 2.), 0.),
                     radius: node.radius, style: text::LABEL_MD, ink: cx.ui.theme.ink,
                     sidebar_tail: None, search: None });
-            } else if let Some(action) = paint::draw_node(cx, node, r, false) {
+            } else if let Some(action) = self.context.draw(cx, i, node, r, false) {
                 if self.events.len() < 32 { self.events.push_back(action); }
             }
             x += w + gap;
         }
+        self.open_menu(cx);
         workspace
     }
 
@@ -185,13 +238,15 @@ impl NativeView {
             rect: body, radius: 0., style: text::MONO_MD, ink: cx.ui.theme.ink,
             sidebar_tail: None, search: None,
         };
+        self.sync_menu(cx);
         let body = self.sidebar(cx, body, &mut workspace);
         self.layout(body.w);
         let flexible = (body.h - self.content_h).max(0.);
         let mut origin = Vec2::new(body.x, body.y);
-        for node in &mut self.nodes {
-            if node.hidden || node.titlebar || node.sidebar || node.tag == "widget" { continue; }
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            if node.hidden || node.titlebar || node.sidebar || node.tag == "widget" || node.in_menu() { continue; }
             let mut r = node.rect.translate(origin);
+            self.context.target(cx, i, node, r);
             if node.tag == "slot" {
                 r.h = flexible;
                 workspace.rect = r.inset_xy(node.padding, 0.);
@@ -203,10 +258,11 @@ impl NativeView {
                     cx.ui.p.rect(workspace.rect, node.radius, Paint::Solid(bg.resolve(&cx.ui.theme)));
                 }
                 origin.y += flexible;
-            } else if let Some(action) = paint::draw_node(cx, node, r, false) {
+            } else if let Some(action) = self.context.draw(cx, i, node, r, false) {
                 if self.events.len() < 32 { self.events.push_back(action); }
             }
         }
+        self.open_menu(cx);
         workspace
     }
 }

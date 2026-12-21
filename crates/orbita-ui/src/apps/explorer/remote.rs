@@ -2,7 +2,7 @@
 //! single-component names are joined to a path owned by the window.
 use super::{AppCx, DirEntry, ExplorerApp, Notice, Status, Tags, join_path, parent_path};
 use alloc::{format, string::String, vec::Vec};
-use orbita_sdk::view::workspace::split;
+use orbita_sdk::view::workspace::{files, split};
 
 fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains('/') && !name.chars().any(char::is_control)
@@ -25,6 +25,14 @@ fn listing(path: &str, response: &str) -> Option<(Vec<DirEntry>, Tags)> {
 }
 
 impl ExplorerApp {
+    pub(super) fn list_operation(&self) -> &'static str {
+        match self.tag {
+            Some(super::Tag::Work) => "list-work",
+            Some(super::Tag::Archive) => "list-archive",
+            None => "list",
+        }
+    }
+
     pub(super) fn send_operation(&mut self, op: &str, path: &str, cx: &mut AppCx) {
         if !self.remote.as_mut().is_some_and(|r| r.post(format!("{op}\n{path}"))) {
             cx.notify(Notice::new("Проводник", "Очередь занята", Status::Warning));
@@ -34,8 +42,33 @@ impl ExplorerApp {
     pub(super) fn apply_reply(&mut self, cx: &mut AppCx, request: &str, response: &str) {
         let (op, path) = split(request);
         let (kind, data) = split(response);
-        if matches!(op, "list" | "visit") {
-            if op == "list" && path != self.path { return; }
+        if op == "thumbnail" {
+            let Some(i) = self.reading else { return };
+            let Some(entry) = self.entries.get(i) else { return };
+            if join_path(&self.path, &entry.name) != path { return; }
+            self.reading = None;
+            let bitmap = (kind == "rgb").then(|| files::pixels(data)).flatten().and_then(|rgb| {
+                use crate::gfx::bitmap::{BitmapWallpaper, crc32};
+                let image = BitmapWallpaper::from_rgb24(files::WIDTH as u64, files::HEIGHT as u64, &rgb)?;
+                Some((crc32(&rgb) as usize, alloc::sync::Arc::new(image)))
+            });
+            self.thumbnails[i] = super::Thumbnail::Cached(bitmap);
+            return;
+        }
+        if op == "open" {
+            if kind != "viewer" || data != files::viewer(path) { return; }
+            let path = String::from(path);
+            use super::{Request, AppKind};
+            match data {
+                "images" => cx.requests.push(Request::OpenImage(path)),
+                "video" => super::launch_video(path, cx.requests),
+                "editor" => cx.requests.push(Request::Open(AppKind::Editor, Some(path))),
+                _ => {}
+            }
+            return;
+        }
+        if matches!(op, "list" | "list-work" | "list-archive" | "visit") {
+            if op != "visit" && (path != self.path || op != self.list_operation()) { return; }
             let result = (kind == "entries").then(|| listing(path, data)).flatten();
             let error = if kind == "error" { data } else { "invalid folder listing" };
             if op == "visit" && !self.finish_visit(path, result.is_none().then_some(error), cx) {

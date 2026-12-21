@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise both media processes on a fresh 1920x1080 desktop, normal kernel."""
 import argparse
+from array import array
 from pathlib import Path
 import runpy
 import subprocess
@@ -28,7 +29,22 @@ def changed(a, b):
     return sum(abs(x - y) > 8 for x, y in zip(a, b))
 
 
-def exercise(qmp, serial, out):
+def check_wave(path):
+    """Validate actual emulated line-out. A queued buffer alone proves no sound."""
+    content = path.read_bytes()
+    assert content[:4] == b"RIFF" and content[8:12] == b"WAVE"
+    data = content[content.index(b"data", 36) + 8:]
+    samples = array("h", data[:len(data) & ~1])
+    import sys
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peak = max(map(abs, samples), default=0)
+    audible = sum(abs(value) > 64 for value in samples)
+    assert peak > 128 and audible > 4800, (peak, audible, len(samples))
+    print(f"AC97 capture peak={peak} audible_samples={audible} samples={len(samples)}")
+
+
+def exercise(qmp, serial, out, audio=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -78,6 +94,19 @@ def exercise(qmp, serial, out):
                 return
         raise AssertionError(f"{name}: no motion in the video surface")
 
+    def volume(name, x):
+        move(x, 697)
+        for down in (True, False):
+            qmp.call("input-send-event", events=[
+                {"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(.16)
+        move(1480, 852)
+        time.sleep(.5)
+        capture(name)
+        rgb = read_ppm(out / (name + ".ppm"))[2]
+        return b"".join(rgb[(y * 1920 + 1060) * 3:(y * 1920 + 1258) * 3]
+                        for y in range(684, 710))
+
     def still(name):
         # Allow a final in-flight decode to reach the display.
         time.sleep(.5)
@@ -96,9 +125,16 @@ def exercise(qmp, serial, out):
     keys("ctrl", "alt", "t")
     time.sleep(.9)
     launch("video")
+    if audio:
+        wait("ac97 PCM queued")
     motion("video")
     keys("spc")
     paused = still("paused")
+    quiet = volume("quiet", 1185)
+    loud = volume("loud", 1234)
+    muted = volume("muted", 1106)
+    assert changed(quiet, loud) > 50 and changed(loud, muted) > 50, "volume controls"
+    keys("m")
     # Two 5s steps put the 8s demo at the start, regardless of boot speed.
     keys("left")
     keys("left")
@@ -140,13 +176,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--audio", action="store_true", help="add AC97 and verify its WAV output")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
+    wave = args.output / "line-out.wav"
+    if args.audio:
+        args.qemu.extend(["-audiodev", f"wav,id=media,path={wave},out.frequency=48000",
+                          "-device", "AC97,audiodev=media"])
     with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output)
+            qmp = Qmp(proc.stdout, proc.stdin)
+            exercise(qmp, args.serial, args.output, args.audio)
+            if args.audio:
+                qmp.call("quit")
+                proc.wait(timeout=10)
+                check_wave(wave)
         finally:
             proc.terminate()
 

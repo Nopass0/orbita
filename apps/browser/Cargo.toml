@@ -1,0 +1,36 @@
+[package]
+name = "browser"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
+
+[dependencies]
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+html5gum = { version = "0.8", default-features = false }
+cssparser = { version = "0.38", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+url = "2.5"
+getrandom = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "=0.1.0-pre.0"
+webpki-roots = "1"
+encoding_rs = "0.8"
+percent-encoding = "2.3"
+
+[target.'cfg(not(target_os = "orbita"))'.dev-dependencies]
+rcgen = "0.14"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+codegen-units = 1
+lto = true
+
+[package.metadata.orbita]
+auto = false
+rust_std = true

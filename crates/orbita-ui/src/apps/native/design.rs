@@ -2,15 +2,23 @@
 use super::{Node, Resources, ident, style::{self, Root}};
 use alloc::vec::Vec;
 use crate::Key;
+use orbita_sdk::view::menu::{Trigger, MAX_ITEMS};
 
 pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(Vec<Node>, Root)> {
     if layout.len() > 8192 || css.len() > 8192 { return None; }
     let mut nodes: Vec<Node> = Vec::new();
     let mut row_ids = Vec::new();
     let mut open_row = None;
+    let mut open_menu = None;
+    let mut references = Vec::new();
     let mut sidebar = false;
     let mut has_sidebar = false;
     for line in layout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if line == "</menu>" {
+            let start = open_menu.take()?;
+            if !(1..=MAX_ITEMS).contains(&(nodes.len() - start - 1)) { return None; }
+            continue;
+        }
         if line == "</column>" {
             if !sidebar || !nodes.last()?.sidebar { return None; }
             sidebar = false;
@@ -23,6 +31,7 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         }
         let (tag, rest) = line.strip_prefix('<')?.split_once(" id=\"")?;
         let (id, rest) = rest.split_once('"')?;
+        if open_menu.is_some() && tag != "button" { return None; }
         if !ident(id) || row_ids.contains(&id) || nodes.iter().any(|n| n.id == id) { return None; }
         if id == "sidebar" && resources.panel {
             if tag != "column" || rest != ">" || open_row.is_some() || has_sidebar { return None; }
@@ -37,6 +46,12 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
             continue;
         }
         if nodes.len() == if resources.panel { 64 } else { 32 } { return None; }
+        if tag == "menu" {
+            if rest != ">" || sidebar || open_row.is_some() { return None; }
+            open_menu = Some(nodes.len());
+            nodes.push(Node::new(id, "menu", None));
+            continue;
+        }
         let titlebar = resources.panel && open_row.is_some_and(|row| row_ids[row as usize] == "titlebar");
         let (tag, end) = match tag {
             "button" => ("button", "</button>"),
@@ -54,6 +69,19 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
             _ => return None,
         };
         let mut node = Node::new(id, tag, open_row);
+        let (trigger, rest) = Trigger::parse(rest)?;
+        if let Some(trigger) = trigger {
+            if open_menu.is_some() || matches!(tag, "slot" | "widget") { return None; }
+            let name = match trigger {
+                Trigger::Context(name) => name,
+                Trigger::Popup(name) if tag == "button" => {
+                    node.popup = true;
+                    name
+                }
+                Trigger::Popup(_) => return None,
+            };
+            references.push((nodes.len(), name));
+        }
         node.titlebar = titlebar;
         node.sidebar = sidebar;
         if matches!(tag, "video" | "progress") {
@@ -119,12 +147,21 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
                     node.shortcut = Some(key);
                     attrs = head;
                 }
-                // Only a registered name or the exact name() form is permitted.
-                let name = if attrs.is_empty() { id }
-                    else if let Some(value) = attrs.strip_prefix(" onclick=\"") {
-                        value.strip_suffix("()\"")?
-                    } else { attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')? };
-                node.action = Some(resources.actions.iter().position(|a| a == name)? as u64 + 1);
+                if open_menu.is_some() || node.popup {
+                    if node.paste || node.copy_key || node.alternate.is_some() || node.shortcut.is_some() {
+                        return None;
+                    }
+                }
+                if node.popup {
+                    if !attrs.is_empty() { return None; }
+                } else {
+                    // Only a registered name or the exact name() form is permitted.
+                    let name = if attrs.is_empty() { id }
+                        else if let Some(value) = attrs.strip_prefix(" onclick=\"") {
+                            value.strip_suffix("()\"")?
+                        } else { attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')? };
+                    node.action = Some(resources.actions.iter().position(|a| a == name)? as u64 + 1);
+                }
                 if node.paste && !matches!(node.shortcut, Some(Key::Char('0'..='9' | '+' | '-' | '*' | '/' | '(' | ')' | '.' | ','))) {
                     return None;
                 }
@@ -132,16 +169,28 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
             let label = content.strip_suffix(end)?;
             if label.contains('<') || label.len() > 256 { return None; }
             node.label = label.into();
+            if let Some(menu) = open_menu {
+                if label.trim().is_empty() { return None; }
+                node.tag = "menuitem";
+                node.menu = Some(menu);
+            }
         }
         nodes.push(node);
     }
-    if open_row.is_some() || sidebar || nodes.is_empty() { return None; }
+    if open_row.is_some() || open_menu.is_some() || sidebar || nodes.iter().all(Node::in_menu) { return None; }
+    for (index, name) in references {
+        nodes[index].menu = Some(nodes.iter().position(|n| n.tag == "menu" && n.id == name)?);
+    }
     for meter in nodes.iter().filter_map(|n| n.meter.as_ref()) {
         if !nodes.iter().any(|n| n.id == meter.watch && matches!(n.tag, "button" | "p" | "h1")) {
             return None;
         }
     }
     let root = style::apply(css, &mut nodes, &row_ids)?;
+    for (index, node) in nodes.iter().enumerate().filter(|(_, n)| n.tag == "menu") {
+        let visible = nodes.iter().any(|n| n.tag == "menuitem" && n.menu == Some(index) && !n.hidden);
+        if !visible || node.hidden { return None; }
+    }
     if resources.panel {
         super::panel::validate(&nodes, &root)?;
     }

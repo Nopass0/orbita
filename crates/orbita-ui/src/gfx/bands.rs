@@ -124,6 +124,27 @@ mod tests {
     }
 
     #[test]
+    fn late_helper_never_delays_or_reopens_a_published_frame() {
+        use alloc::sync::Arc;
+        for early in [false, true] {
+            let mut plan = Bands::new(1080, 3);
+            plan.prepare(&[Rect::new(0., 0., 1920., 1080.)]);
+            let owner = Arc::new(plan);
+            let ticket = Arc::downgrade(&owner);
+            let helper = early.then(|| ticket.upgrade().unwrap());
+            let mut claimed = Vec::new();
+            if let Some(ap) = &helper { claimed.push(ap.claim().unwrap()); }
+            claimed.extend(core::iter::from_fn(|| owner.claim()));
+            let done = Arc::into_inner(owner);
+            assert_eq!(done.is_some(), !early);
+            let complete = done.or_else(|| Arc::into_inner(helper.unwrap())).unwrap();
+            assert!(ticket.upgrade().is_none());
+            claimed.sort_unstable();
+            assert!(claimed.into_iter().eq(0..complete.count()));
+        }
+    }
+
+    #[test]
     fn scattered_controls_share_work_but_small_markers_stay_local() {
         let mut bands = Bands::new(1080, 3);
         let mut regions: Vec<_> = (0..6)

@@ -8,6 +8,9 @@ pub struct FrameStamp {
 }
 
 impl FrameStamp {
+    /// Time at which the desktop started recording this exact snapshot.
+    pub fn started(self) -> f64 { self.started }
+
     /// Record the start of UI composition and the poll time for user input,
     /// if any. Heartbeats and timer-only frames use `None`.
     pub fn new(started: f64, input: Option<f64>) -> Self {
@@ -22,6 +25,45 @@ impl FrameStamp {
             input: pending.and_then(|old| old.input).or(self.input),
             ..self
         }
+    }
+}
+
+/// Phase durations in milliseconds, from desktop recording through GOP.
+/// Positions are UI, pending snapshot, AP queue, raster, completed-frame
+/// wait, and display copy. The slowest frame retains its own six durations.
+#[derive(Default)]
+pub struct RasterTimings {
+    phases: [Samples; 6],
+    longest: f64,
+    slowest_ms: [f64; 6],
+}
+
+impl RasterTimings {
+    /// Record one presented frame from its seven monotonic boundaries.
+    /// Reject unordered timestamps together so each phase has the same set
+    /// of frames, even if two CPUs temporarily disagree about the clock.
+    pub fn presented(&mut self, boundaries: [f64; 7]) {
+        if !boundaries.iter().all(|t| t.is_finite())
+            || boundaries.windows(2).any(|pair| pair[0] > pair[1])
+        {
+            return;
+        }
+        let total = boundaries[6] - boundaries[0];
+        for (i, pair) in boundaries.windows(2).enumerate() {
+            let duration = pair[1] - pair[0];
+            self.phases[i].push(duration);
+            if total > self.longest { self.slowest_ms[i] = duration * 1000.; }
+        }
+        self.longest = self.longest.max(total);
+    }
+
+    /// Return the independent phase p95s and the phases of the single
+    /// longest presentation in the reporting interval, then reset both.
+    pub fn take(&mut self) -> Option<([f64; 6], [f64; 6])> {
+        if self.phases[0].count == 0 { return None; }
+        self.longest = 0.;
+        let p95 = core::array::from_fn(|i| self.phases[i].take().1);
+        Some((p95, core::mem::take(&mut self.slowest_ms)))
     }
 }
 
@@ -103,6 +145,22 @@ impl FrameTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raster_phases_keep_one_slow_frames_costs_and_reject_clock_skew() {
+        let mut t = RasterTimings::default();
+        for _ in 0..300 {
+            t.presented([0., 0.001, 0.002, 0.004, 0.010, 0.011, 0.012]);
+        }
+        t.presented([0., 0.002, 0.003, 0.053, 0.060, 0.061, 0.065]);
+        t.presented([0., 0.001, 0.002, 0., 0.1, 0.2, 0.3]);
+        let (p95, slowest) = t.take().unwrap();
+        assert_eq!(p95, [1., 1., 2., 6., 1., 1.]);
+        for (actual, expected) in slowest.into_iter().zip([2., 1., 50., 7., 1., 4.]) {
+            assert!((actual - expected).abs() < 0.001);
+        }
+        assert!(t.take().is_none());
+    }
 
     #[test]
     fn every_present_counts_even_after_percentile_window_wraps() {

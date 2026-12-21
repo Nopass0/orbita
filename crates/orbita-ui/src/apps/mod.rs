@@ -23,6 +23,7 @@ use crate::system::SystemPort;
 use crate::ui::Ui;
 
 pub mod about;
+pub mod browser;
 pub mod calculator;
 pub mod editor;
 pub mod explorer;
@@ -55,14 +56,16 @@ pub enum AppKind {
     Images,
     /// Standalone video player.
     Video,
+    /// Browser workspace with navigation, links and address entry.
+    Browser,
     /// A live view supplied by a native process.
     Native,
 }
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 9] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Images, AppKind::Video];
+    pub const ALL: [AppKind; 10] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Images, AppKind::Video, AppKind::Browser];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 6] =
@@ -84,6 +87,7 @@ impl AppKind {
             AppKind::Calculator => "Калькулятор",
             AppKind::Images => "Фото",
             AppKind::Video => "Видеоплеер",
+            AppKind::Browser => "Браузер",
             AppKind::Native => "Приложение",
         }
     }
@@ -102,6 +106,7 @@ impl AppKind {
             Self::Calculator => "Calculator",
             Self::Images => "Photos",
             Self::Video => "Video",
+            Self::Browser => "Browser",
             Self::Native => "Application",
         }
     }
@@ -118,6 +123,7 @@ impl AppKind {
             AppKind::Calculator => Icon::IPlus,
             AppKind::Images => Icon::IImage,
             AppKind::Video => Icon::IDisplay,
+            AppKind::Browser => Icon::IGlobe,
             AppKind::Native => Icon::IOrbit,
         }
     }
@@ -134,6 +140,7 @@ impl AppKind {
             AppKind::Calculator => "calculator",
             AppKind::Images => "images",
             AppKind::Video => "video",
+            AppKind::Browser => "browser",
             AppKind::Native => "native",
         }
     }
@@ -162,6 +169,7 @@ impl AppKind {
             AppKind::Calculator => (380.0, 400.0),
             AppKind::Images => (640.0, 444.0),
             AppKind::Video => (680.0, 540.0),
+            AppKind::Browser => (1160.0, 760.0),
             AppKind::Native => (360.0, 420.0),
         }
     }
@@ -195,6 +203,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
         AppKind::Images => Paint::linear(145.0, t.amb_teal, t.amb_indigo),
         AppKind::Video => Paint::linear(145.0, t.amb_rose, t.accent_deep),
+        AppKind::Browser => Paint::linear(145.0, t.amb_cyan, t.amb_indigo),
     };
     let shadow = if dock {
         Shadow::new(0.0, 2.0, 8.0, 0.0, Color::hex(0x00000033))
@@ -271,6 +280,8 @@ pub enum App {
     Files(explorer::ExplorerApp),
     /// Терминал.
     Terminal(terminal::TerminalApp),
+    /// Render controls and text supplied by the browser process.
+    Browser(browser::BrowserApp),
     /// Редактор.
     Editor(editor::EditorApp),
     /// Монитор.
@@ -292,6 +303,7 @@ impl App {
             AppKind::About => App::About(about::AboutApp::new()),
             AppKind::Files => App::Files(explorer::ExplorerApp::new(arg.unwrap_or("/home/user"), sys)),
             AppKind::Terminal => App::Terminal(terminal::TerminalApp::new_at(arg, sys)),
+            AppKind::Browser => App::Browser(browser::BrowserApp::new(arg)),
             AppKind::Editor => App::Editor(editor::EditorApp::new(arg, sys)),
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
@@ -306,6 +318,7 @@ impl App {
             App::About(_) => AppKind::About,
             App::Files(_) => AppKind::Files,
             App::Terminal(_) => AppKind::Terminal,
+            App::Browser(_) => AppKind::Browser,
             App::Editor(_) => AppKind::Editor,
             App::Monitor(_) => AppKind::Monitor,
             App::Settings(_) => AppKind::Settings,
@@ -334,6 +347,7 @@ impl App {
         match self {
             App::Files(e) => Some(e.path.clone()),
             App::Editor(e) => e.path.clone(),
+            App::Browser(b) => b.session_arg(),
             App::Settings(s) => Some(String::from(s.section_key())),
             _ => None,
         }
@@ -348,6 +362,7 @@ impl App {
             App::About(app) => Some(&mut app.panel),
             App::Monitor(app) => Some(&mut app.panel),
             App::Terminal(app) => Some(&mut app.panel),
+            App::Browser(app) => Some(&mut app.panel),
             App::Editor(app) => Some(&mut app.panel),
             _ => None,
         }
@@ -362,6 +377,7 @@ impl App {
             App::About(app) => app.panel.background(&ui.theme),
             App::Monitor(app) => app.panel.background(&ui.theme),
             App::Terminal(app) => app.panel.background(&ui.theme),
+            App::Browser(app) => app.panel.background(&ui.theme),
             App::Editor(app) => app.panel.background(&ui.theme),
             App::Native(view) => view.background(&ui.theme),
         }
@@ -371,6 +387,8 @@ impl App {
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         if let App::Files(e) = self {
             e.title_bar(cx, area)
+        } else if let App::Browser(b) = self {
+            b.title_bar(cx, area)
         }
     }
 
@@ -378,6 +396,7 @@ impl App {
     pub fn title_bar_width(&self) -> f32 {
         match self {
             App::Files(_) => 460.0,
+            App::Browser(_) => 920.0,
             _ => 0.0,
         }
     }
@@ -388,6 +407,7 @@ impl App {
             App::About(a) => a.ui(cx, body),
             App::Files(a) => a.ui(cx, body),
             App::Terminal(a) => a.ui(cx, body),
+            App::Browser(a) => a.ui(cx, body),
             App::Editor(a) => a.ui(cx, body),
             App::Monitor(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),

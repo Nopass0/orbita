@@ -1,4 +1,5 @@
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,7 +16,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 enum MemoryNodeData {
-    File(Vec<u8>),
+    File(Arc<Vec<u8>>),
     Directory(BTreeMap<String, InodeId>),
     Symlink(String),
 }
@@ -48,7 +49,7 @@ impl MemoryNode {
                 generation: 0,
             },
             parent: Some(parent),
-            data: MemoryNodeData::File(Vec::new()),
+            data: MemoryNodeData::File(Arc::new(Vec::new())),
             acl: None,
             default_acl: None,
             capabilities: 0,
@@ -324,7 +325,7 @@ impl MemoryVolume {
             }
         };
         let node = self.node_mut(inode)?;
-        node.data = MemoryNodeData::File(replacement);
+        node.data = MemoryNodeData::File(Arc::new(replacement));
         Self::update_file_blocks(node, block_size);
         Ok(inode)
     }
@@ -384,8 +385,8 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
+        let data = Self::editable(data, grow)?;
         if grow != 0 {
-            data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
             data.resize(end, 0);
         }
         data[offset..end].copy_from_slice(bytes);
@@ -417,8 +418,43 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+        let data = Self::editable(data, contents.len())?;
         data.extend_from_slice(contents);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
+    // A worker may own an immutable version for one quantum. Copy only
+    // on conflict, using fallible allocation so the old version survives.
+    fn editable(data: &mut Arc<Vec<u8>>, grow: usize) -> Result<&mut Vec<u8>, FsError> {
+        if Arc::get_mut(data).is_none() {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(data.len().checked_add(grow).ok_or(FsError::NoSpace)?)
+                .map_err(|_| FsError::NoSpace)?;
+            copy.extend_from_slice(data);
+            *data = Arc::new(copy);
+        }
+        let data = Arc::get_mut(data).unwrap();
+        data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
+        Ok(data)
+    }
+
+    pub(crate) fn version(&self, inode: InodeId) -> Result<&Arc<Vec<u8>>, FsError> {
+        match &self.node(inode)?.data {
+            MemoryNodeData::File(data) => Ok(data),
+            _ => Err(FsError::IsDirectory),
+        }
+    }
+
+    pub(crate) fn publish(&mut self, inode: InodeId, bytes: Arc<Vec<u8>>) -> Result<(), FsError> {
+        let block_size = self.geometry.block_size;
+        let blocks = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
+        let old = self.node(inode)?.metadata.blocks;
+        if blocks > old && blocks - old > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let node = self.node_mut(inode)?;
+        node.data = MemoryNodeData::File(bytes);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -1391,7 +1427,7 @@ impl FilesystemVolume for MemoryVolume {
             let block_size = self.geometry.block_size;
             let node = self.node_mut(inode)?;
             if let MemoryNodeData::File(data) = &mut node.data {
-                data.clear();
+                *data = Arc::new(Vec::new());
                 Self::update_file_blocks(node, block_size);
             }
         }
@@ -1488,6 +1524,8 @@ impl FilesystemVolume for MemoryVolume {
         };
 
         let offset = offset as usize;
+        let grow = offset.saturating_add(src.len()).saturating_sub(data.len());
+        let data = Self::editable(data, grow)?;
         if data.len() < offset {
             data.resize(offset, 0);
         }
@@ -1511,7 +1549,8 @@ impl FilesystemVolume for MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.resize(size as usize, 0);
+        let grow = (size as usize).saturating_sub(data.len());
+        Self::editable(data, grow)?.resize(size as usize, 0);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }

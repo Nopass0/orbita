@@ -123,6 +123,7 @@ pub struct SettingsApp {
     pub(super) remote: Option<super::workspace::Endpoint>,
     filter: Option<(Language, alloc::string::String)>,
     visible: u8,
+    fields: u32,
     pub(super) panel: Panel<Action>,
     section: Section,
     search: TextEdit,
@@ -141,13 +142,14 @@ impl SettingsApp {
             remote: None,
             filter: None,
             visible: u8::MAX,
+            fields: u32::MAX,
             panel: Panel::new(
                 include_str!("../../../../assets/ui/settings/layout.html"),
                 include_str!("../../../../assets/ui/settings/style.css"),
                 BINDINGS,
             ),
             section, search: TextEdit::default(), scroll: 0., last_page: None,
-            state: State { gallery: wallpaper::PreviewCache::default(),
+            state: State { gallery: wallpaper::PreviewCache::default(), network: None,
                 auto_login: true, sync: false, remote: false },
         }
     }
@@ -165,7 +167,7 @@ impl SettingsApp {
             self.last_page = Some((self.section, language));
             self.panel.text("title", self.section.title(language).into());
         }
-        let query = self.search.text.to_lowercase();
+        let query = self.remote.is_none().then(|| self.search.text.to_lowercase()).unwrap_or_default();
         for (i, page) in Section::ALL.into_iter().enumerate() {
             self.panel.active(page.key(), self.section == page);
             let hidden = if self.remote.is_some() { self.visible & (1 << i) == 0 }
@@ -179,8 +181,12 @@ impl SettingsApp {
                 language.text("Поиск", "Search"), Some(Icon::ISearch));
             if let Some(remote) = &mut self.remote {
                 if self.filter.as_ref().is_none_or(|(l, text)| *l != language || *text != self.search.text) {
-                    self.filter = Some((language, self.search.text.clone()));
-                    remote.latest("query\n", alloc::format!("query\n{}\n{}", language.key(), self.search.text));
+                    if self.search.text.is_empty() {
+                        self.visible = u8::MAX;
+                        self.filter = Some((language, self.search.text.clone()));
+                    } else if remote.latest("query\n", alloc::format!("query\n{}\n{}", language.key(), self.search.text)) {
+                        self.filter = Some((language, self.search.text.clone()));
+                    }
                 }
                 if response.clicked && !self.search.text.is_empty() {
                     remote.post(alloc::format!("find\n{}\n{}", language.key(), self.search.text));
@@ -208,8 +214,9 @@ impl SettingsApp {
         let profile = (self.state.auto_login, self.state.sync, self.state.remote);
         let (view, bindings) = self.panel.parts();
         let current = self.section;
+        let fields = self.fields;
         view.draw_widgets(cx, work.rect, &mut self.scroll, bindings,
-            |action| matches!(action, Action::Field(s, _) if s == current),
+            |action| matches!(action, Action::Field(s, c) if s == current && fields & (1 << c as u32) != 0),
             |cx, action, widget| {
                 if let Action::Field(_, control) = action {
                     self.state.draw(cx, widget, control, self.remote.as_mut());

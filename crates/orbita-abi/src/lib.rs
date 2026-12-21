@@ -698,6 +698,18 @@ pub mod nr {
     pub const WORKSPACE_RECV: u64 = 177;
     /// Return a response to a pending workspace packet, by address and length.
     pub const WORKSPACE_SEND: u64 = 178;
+    /// Submit 1..=4096 mono i16 PCM samples at 8..=48 kHz to a media stream.
+    pub const MEDIA_AUDIO: u64 = 179;
+    /// Discard queued samples for this media window on pause, seek or close.
+    pub const MEDIA_SILENCE: u64 = 180;
+    /// Length of one bounded audio buffer, after checking count and sample rate.
+    pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
+        if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {
+            None
+        } else {
+            Some(count as usize * 2)
+        }
+    }
     /// Maximum number of bytes in either direction of a workspace message.
     pub const WORKSPACE_LIMIT: usize = 256 * 1024;
 
@@ -773,16 +785,18 @@ pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
 /// Fixed identity-mapped base for classic and extended applications.
 pub const APP_BASE: u64 = 0x1000_0000;
 /// Exclusive upper bound of the complete application reservation, including stack.
-pub const APP_END: u64 = APP_BASE + (8 << 20);
+pub const APP_END: u64 = APP_BASE + (16 << 20);
 /// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
 /// Bytes reserved by the std linker for heap allocations and worker stacks.
 pub const STD_HEAP_SIZE: u64 = 4 << 20;
+/// Extended heap for the video decoder and browser. The last MiB is stack.
+pub const LARGE_HEAP_SIZE: u64 = 12 << 20;
 
 /// Identify an extended std heap segment by its address, permissions and geometry.
 /// The kernel retains the original image limit for binaries without this segment.
 pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
-    address == STD_HEAP_BASE && file_size == 0 && memory_size == STD_HEAP_SIZE && flags == 6
+    address == STD_HEAP_BASE && file_size == 0 && matches!(memory_size, STD_HEAP_SIZE | LARGE_HEAP_SIZE) && flags == 6
 }
 
 
@@ -864,8 +878,10 @@ mod memory_tests {
         use super::*;
         let huge = 2 << 20;
         assert_eq!(APP_BASE % huge, 0);
-        assert_eq!(APP_END - APP_BASE, 4 * huge);
-        assert_eq!(APP_END - STD_HEAP_BASE - STD_HEAP_SIZE, 1 << 20);
+        assert_eq!(APP_END - APP_BASE, 8 * huge);
+        assert_eq!(APP_END - STD_HEAP_BASE - LARGE_HEAP_SIZE, 1 << 20);
+        assert!(is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE + 1, 6));
         let script = include_str!("../../../sdk/rust-std/app.ld");
         assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
         assert!(script.contains(". += 0x400000;"));

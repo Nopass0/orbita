@@ -20,7 +20,7 @@ impl NativeView {
             }
             let group = &mut self.nodes[start..end];
             start = end;
-            if group[0].titlebar || group[0].sidebar || group[0].tag == "widget" { continue; }
+            if group[0].titlebar || group[0].sidebar || group[0].tag == "widget" || group[0].in_menu() { continue; }
             let mut count = 0;
             let mut weight = 0.;
             let mut height = 0.0_f32;
@@ -51,7 +51,8 @@ impl NativeView {
         for _ in 0..count {
             i = if reverse { (i + count - 1) % count } else { (i + 1) % count };
             let n = &self.nodes[i];
-            if n.hidden || !n.enabled || n.action.is_none() || n.tag == "progress" { continue; }
+            if n.hidden || !n.enabled || n.in_menu() ||
+                (n.menu.is_none() && (n.action.is_none() || n.tag == "progress")) { continue; }
             self.focused = Some(i);
             let margin = self.root.padding.min((height - n.rect.h).max(0.) * 0.5);
             self.scroll = self.scroll.max(n.rect.bottom() + margin - height).min(n.rect.y - margin);
@@ -64,7 +65,9 @@ impl NativeView {
             .filter(|_| matches!(key, Key::Enter | Key::Space));
         let target = focus.or_else(|| self.nodes.iter().find(|n| !n.hidden &&
             (n.shortcut == Some(key) || n.alternate == Some(key))));
-        if let Some(action) = target.filter(|n| n.enabled).and_then(|n: &Node| n.action) {
+        if focus.is_some_and(|n| n.popup && n.enabled) {
+            self.context.keyboard = self.focused;
+        } else if let Some(action) = target.filter(|n| n.enabled && n.tag != "progress").and_then(|n: &Node| n.action) {
             if self.events.len() < 32 { self.events.push_back(action); }
             if focus.is_none() { self.focused = None; }
         }
@@ -105,6 +108,7 @@ impl NativeView {
             if !k.down || k.mods.alt || k.mods.ctrl || k.mods.logo { continue; }
             match k.key {
                 Key::Tab => self.tab(k.mods.shift, height),
+                Key::F(10) if k.mods.shift => self.context.keyboard = self.focused,
                 Key::Enter | Key::Backspace | Key::Space | Key::Escape | Key::Up | Key::Down
                 | Key::Left | Key::Right => self.shortcut(k.key),
                 Key::PageUp => self.scroll -= height,
@@ -113,6 +117,7 @@ impl NativeView {
                 Key::End => self.scroll = self.content_h,
                 _ => {}
             }
+            if self.context.keyboard.is_some() { break; }
         }
     }
 }

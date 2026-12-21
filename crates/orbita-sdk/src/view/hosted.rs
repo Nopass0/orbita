@@ -36,6 +36,7 @@ impl<S: HostedSurface, A: Copy> HostedWindow<S, A> {
 
     /// Create a page or panel and bind registered actions to Rust values.
     /// Duplicate and malformed names are rejected before creating a scene.
+    /// A local workspace panel may register 64 bindings, a page up to 32.
     pub fn mount(
         html: &str,
         css: &str,
@@ -43,7 +44,8 @@ impl<S: HostedSurface, A: Copy> HostedWindow<S, A> {
         images: &[(&str, &[u8])],
         panel: bool,
     ) -> Option<Self> {
-        if bindings.len() > 32 || html.len() > 8192 || css.len() > 8192 || images.len() > 8 {
+        let max_bindings = if panel { 64 } else { 32 };
+        if bindings.len() > max_bindings || html.len() > 8192 || css.len() > 8192 || images.len() > 8 {
             return None;
         }
         let mut names = Vec::with_capacity(bindings.len());
@@ -104,6 +106,24 @@ mod tests {
         }
         fn take_action(&mut self) -> Option<u64> {
             Some(core::mem::take(&mut self.0))
+        }
+    }
+
+    #[test]
+    fn local_panels_accept_64_bindings_while_pages_remain_limited_to_32() {
+        struct Last(u64);
+        impl HostedSurface for Last {
+            fn mount(_: &str, _: &str, names: &[&str], _: &[(&str, &[u8])], _: bool) -> Option<Self> {
+                Some(Self(names.len() as u64))
+            }
+            fn take_action(&mut self) -> Option<u64> { Some(self.0) }
+        }
+        let names = (1..=65).map(|n| alloc::format!("browser.{n}")).collect::<Vec<_>>();
+        let table = names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect::<Vec<_>>();
+        for (panel, limit) in [(false, 32), (true, 64)] {
+            let mount = |n| HostedWindow::<Last, _>::mount("", "", &table[..n], &[], panel);
+            assert_eq!(mount(limit).unwrap().take(), Some(limit - 1));
+            assert!(mount(limit + 1).is_none());
         }
     }
 

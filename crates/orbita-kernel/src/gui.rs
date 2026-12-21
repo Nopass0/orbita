@@ -105,7 +105,7 @@ impl SystemPort for KernelPort {
         // Take literal arguments to the loader. A path containing spaces or
         // shell punctuation must never be evaluated as a command line.
         Some((|| {
-            if !matches!(name, "terminal" | "editor" | "explorer" | "preferences"
+            if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
                 | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video") {
                 return Err(String::from("Unknown window package"));
             }
@@ -830,6 +830,7 @@ pub(crate) fn run(
     let mut player = audio::Player::default();
     let mut audible = None;
     let mut player_active = false;
+    let mut next_pcm_poll = 0.0;
     #[cfg(feature = "desktop-job-smoke")]
     {
         let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
@@ -868,6 +869,11 @@ pub(crate) fn run(
 
     loop {
         let enabled = desktop.settings.sounds && desktop.settings.volume > 0.;
+        let audio_now = now();
+        if audio_now >= next_pcm_poll {
+            crate::drivers::pcm_poll(if enabled { desktop.settings.volume } else { 0. });
+            next_pcm_poll = audio_now + 0.005;
+        }
         if audible != Some(enabled) || player_active {
             let ms = (now() * 1000.) as u64;
             if enabled && audible != Some(true) {
@@ -985,13 +991,14 @@ pub(crate) fn run(
         // The first layout establishes the physical viewport. Mounting a
         // fast native view before that would position it for 1280x800.
         let completed = if pointer.is_some() {
-            unsafe { crate::abi::poll_background(&mut *k.fs) }
+            let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
+            unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) }
         } else { None };
         // SAFETY: the ABI released the RAM volume before returning. Native
         // window mounting does not call into the shell or SystemPort.
         let mounted = crate::abi::mount_workspace(&mut desktop);
         let (window_changed, response) = crate::abi::sync_windows(
-            &mut desktop, completed.as_ref().and_then(|(_, id)| *id), unsafe { &mut *k.fs },
+            &mut desktop, completed.as_ref().and_then(|(_, id, _)| *id), unsafe { &mut *k.fs },
             frame_input.take(),
         );
         // SAFETY: no process or SystemPort call borrows the RAM volume here.
@@ -1008,10 +1015,13 @@ pub(crate) fn run(
             if let Some(pipeline) = &mut pipeline {
                 pipeline.flush_pending(&mut desktop.ui.p);
             }
+            if !changed && input.buttons.0 == 0 {
+                crate::abi::warm_launch();
+            }
             core::hint::spin_loop();
             continue;
         }
-        if let Some((line, _)) = completed {
+        if let Some((line, _, _)) = completed.filter(|(_, id, status)| id.is_none() || *status != 0) {
             desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
         }
         frame_input = user_input.then_some(input.time);
@@ -1163,6 +1173,7 @@ pub(crate) fn run(
                 "Orbita OS: gui timings backend={} frame_samples={} frame_p95_ms={:.2} input_samples={} input_p95_ms={:.2}",
                 if gpu.is_some() { "virgl-submit" } else { "gop" }, frames, frame_ms, inputs, input_ms
             );
+            if let Some(pipeline) = &mut pipeline { pipeline.report(); }
             if let Some((dev, r)) = gpu.as_mut() {
                 let q = dev.gpu.take_queue_stats();
                 let uploads = core::mem::take(&mut dev.upload_drains);

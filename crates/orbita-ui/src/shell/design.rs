@@ -81,6 +81,13 @@ const ACTIONS: &[LaunchEntry] = &[
         style: 5,
     },
     LaunchEntry {
+        name: "browser",
+        kind: AppKind::Browser,
+        arg: None,
+        glyph: Icon::IGlobe,
+        style: 1,
+    },
+    LaunchEntry {
         name: "archives",
         kind: AppKind::Files,
         arg: Some("/home/user/Загрузки"),

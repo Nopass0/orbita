@@ -155,7 +155,10 @@ mod frames {
         h.frame(&[], "", true);
         assert_eq!(h.app.entries[0].name, "clip.Y4M");
         h.frame(&[(Key::Home, false)], "", true);
-        let requests = h.frame(&[(Key::Enter, false)], "", true);
+        assert!(h.frame(&[(Key::Enter, false)], "", true).is_empty());
+        assert_eq!(take(&mut h.app), "open\n/home/user/clip.Y4M");
+        h.app.remote.as_mut().unwrap().reply(b"viewer\nvideo".to_vec());
+        let requests = h.frame(&[], "", true);
         assert!(matches!(&requests[..], [Request::Open(AppKind::Video, Some(path))] if path == "/home/user/clip.Y4M"));
         h.frame(&[(Key::Delete, false)], "", true);
         assert_eq!(take(&mut h.app), "delete\n/home/user/clip.Y4M");
@@ -255,6 +258,36 @@ mod frames {
         assert!(!h.app.panel.replace_design(&invalid, &css));
         assert_eq!(h.click(760., 322.), [Request::Open(AppKind::Editor,
             Some("/home/user/Новый файл.txt".into()))]);
+    }
+
+    #[test]
+    fn process_thumbnails_and_viewers_are_not_reissued_on_repaints() {
+        let mut h = Harness::new();
+        h.app.remote = Some(Default::default());
+        h.app.reload(h.sys.as_mut());
+        let take = |h: &mut Harness| String::from_utf8(h.app.remote.as_mut().unwrap().take().unwrap()).unwrap();
+        assert_eq!(take(&mut h), "list\n/home/user");
+        h.app.remote.as_mut().unwrap().reply(b"entries\n0\t1\ta.png\n0\t1\tb.jpg\n".to_vec());
+        h.frame(&[], "", true);
+        assert_eq!(take(&mut h), "thumbnail\n/home/user/a.png");
+        for _ in 0..20 { h.frame(&[], "", true); }
+        let card = orbita_sdk::view::workspace::files::thumbnail(&[123; 96 * 60 * 3]).unwrap();
+        h.app.remote.as_mut().unwrap().reply(card.into_bytes());
+        h.frame(&[], "", true);
+        assert!(h.app.thumbnails[0].get().is_some());
+        assert_eq!(take(&mut h), "thumbnail\n/home/user/b.jpg");
+        h.app.remote.as_mut().unwrap().reply(b"rgb\nmalformed".to_vec());
+        for _ in 0..20 { h.frame(&[], "", true); }
+        assert!(h.app.remote.as_ref().unwrap().idle());
+        assert_eq!(h.image_reads.get(), 0);
+        assert!(h.frame(&[(Key::Home, false), (Key::Enter, false)], "", true).is_empty());
+        assert_eq!(take(&mut h), "open\n/home/user/a.png");
+        h.app.remote.as_mut().unwrap().reply(b"viewer\nvideo".to_vec());
+        assert!(h.frame(&[], "", true).is_empty());
+        h.frame(&[(Key::Enter, false)], "", true);
+        assert_eq!(take(&mut h), "open\n/home/user/a.png");
+        h.app.remote.as_mut().unwrap().reply(b"viewer\nimages".to_vec());
+        assert!(matches!(&h.frame(&[], "", true)[..], [Request::OpenImage(path)] if path == "/home/user/a.png"));
     }
 
     #[test]

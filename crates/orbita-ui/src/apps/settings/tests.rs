@@ -67,8 +67,7 @@ fn process_approves_only_the_clicked_setting_and_does_not_restore_a_stale_snapsh
         endpoint.reply(reply.as_bytes().to_vec());
         d.draw(Default::default());
     };
-    exchange(&mut d, "page\nappearance", "show\nappearance");
-    exchange(&mut d, "query\nru\n", "mask\n255");
+    exchange(&mut d, "page\nappearance", "show\nappearance\nwallpapers theme");
     d.click(800., 478.);
     assert_eq!(d.settings.mode, ThemeMode::Dark);
     d.settings.wifi = false;
@@ -77,8 +76,32 @@ fn process_approves_only_the_clicked_setting_and_does_not_restore_a_stale_snapsh
     assert!(!d.settings.wifi);
     d.click(108., 336.);
     assert_eq!(d.app.section, Section::Appearance);
-    exchange(&mut d, "page\nlanguage", "show\nlanguage");
+    exchange(&mut d, "page\nlanguage", "show\nlanguage\nlocale shortcut");
     assert_eq!(d.app.section, Section::Language);
+}
+
+#[test]
+fn process_rejects_foreign_controls_and_does_not_poll_the_network_on_redraw() {
+    let mut d = Harness::new("appearance");
+    let Some(crate::apps::App::Settings(app)) = crate::apps::App::remote(
+        "preferences", Some("appearance"), &mut NullSystem) else { panic!() };
+    d.app = app;
+    let reply = |d: &mut Harness, answer: &str| {
+        let e = d.app.remote.as_mut().unwrap();
+        e.take().unwrap();
+        e.reply(answer.as_bytes().to_vec());
+        d.draw(Default::default());
+    };
+    reply(&mut d, "show\nappearance\nwallpapers theme");
+    d.click(108., 145.);
+    reply(&mut d, "show\nnetwork\nwifi language");
+    assert_eq!(d.app.section, Section::Appearance);
+    d.click(108., 145.);
+    reply(&mut d, "show\nnetwork\nwifi wired\ne1000");
+    assert_eq!(d.app.section, Section::Network);
+    assert_eq!(d.app.state.network.as_deref(), Some("e1000"));
+    for _ in 0..30 { d.draw(Default::default()); }
+    assert!(d.app.remote.as_ref().unwrap().idle());
 }
 
 #[test]

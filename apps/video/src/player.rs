@@ -4,7 +4,7 @@ use super::{Action, stream::{Error, Movie}};
 use orbita_sdk::sys::fs;
 use std::{fs::File, io::Cursor};
 
-pub const DEMO: &[u8] = include_bytes!("../assets/orbit.avi");
+pub const DEMO: &[u8] = include_bytes!("../assets/orbit.mp4");
 
 pub struct Playlist {
     pub folder: String,
@@ -14,7 +14,7 @@ pub struct Playlist {
 
 fn supported(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
-        ["avi", "mjpg", "mjpeg", "y4m"].iter().any(|s| ext.eq_ignore_ascii_case(s))
+        ["avi", "mjpg", "mjpeg", "y4m", "mp4", "m4v", "h264", "264"].iter().any(|s| ext.eq_ignore_ascii_case(s))
     })
 }
 
@@ -71,7 +71,7 @@ impl Playlist {
     }
 
     pub fn title(&self) -> String {
-        let name = self.current().and_then(|path| path.rsplit('/').next()).unwrap_or("Orbit.avi");
+        let name = self.current().and_then(|path| path.rsplit('/').next()).unwrap_or("Orbit.mp4");
         let short = &name[..name.floor_char_boundary(210)];
         format!("{:02} / {:02}   ·   {}", self.selected + 1, self.items.len(), short)
     }
@@ -87,6 +87,7 @@ pub struct Clock {
 
 impl Clock {
     pub fn stamp(&self) -> u64 { self.stamp }
+    pub fn rebase(&mut self, now: u64) { self.stamp = now; }
 
     pub fn start(duration: u64, repeat: bool, now: u64) -> Self {
         Self { position: 0, duration, playing: duration != 0, repeat, stamp: now }

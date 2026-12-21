@@ -1,4 +1,5 @@
 use super::*;
+mod menus;
 
 fn put(packet: &mut Vec<u8>, s: &str) {
     packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
@@ -267,7 +268,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
             for (idx, name) in actions.iter().enumerate() {
                 let action = idx as u64 + 1;
                 let button = view.nodes.iter().find(|n| n.action == Some(action)).expect(name);
-                assert!(!button.rect.is_empty(), "{} {name}", $name);
+                assert!(!button.rect.is_empty() || button.tag == "menuitem", "{} {name}", $name);
             }
             view
         }};
@@ -331,7 +332,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
         text: "f".into(), keys: alloc::vec![down(Key::Enter)], ..Default::default()
     }, 400.);
     assert_eq!(error.events, [1, 2]);
-    check!("sdk/ui-template", &["climb", "reset"], ["altitude"],
+    check!("sdk/ui-template", &["climb", "descend", "reset"], ["altitude", "lower"],
         "alpine", include_bytes!("../../../../../sdk/ui-template/assets/alpine.png"));
 }
 
@@ -371,26 +372,26 @@ fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
     let css = include_str!("../../../../../apps/video/ui/style.css");
     let mut view = NativeView::parse(&packet(layout, css, &[
         "video.previous", "video.back", "video.toggle", "video.forward", "video.next",
-        "video.repeat", "video.folder", "video.seek",
+        "video.repeat", "video.folder", "video.seek", "video.volume", "video.mute",
     ])).unwrap();
     assert!(view.accepts_frame());
     assert!(!view.has_label("media"));
-    for id in ["track", "format", "position", "duration", "toggle", "repeat", "progress"] {
+    for id in ["track", "format", "position", "duration", "toggle", "repeat", "progress", "volume", "mute"] {
         assert!(view.has_label(id), "{id}");
     }
     view.layout(680.);
     assert!(view.content_h <= 540. - crate::shell::WINDOW_BAR_H);
-    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 8);
+    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 10);
 
     // A space character and its physical key often arrive in the same frame.
     let mut launcher = down(Key::Space);
     launcher.mods.ctrl = true;
     view.keyboard(&crate::FrameInput {
-        text: "[]ro ".into(),
+        text: "[]rom ".into(),
         keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), launcher],
         ..Default::default()
     }, 496.);
-    assert_eq!(view.events, [1, 5, 6, 7, 2, 3, 4]);
+    assert_eq!(view.events, [1, 5, 6, 7, 10, 2, 3, 4]);
 
     let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[1, 2, 3, 4, 5, 6]).unwrap());
     assert!(view.present_frame(frame.clone()));

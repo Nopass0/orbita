@@ -32,7 +32,7 @@ def check_overlap(log):
     return match.group()
 
 
-def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
+def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -158,6 +158,16 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
     print("windows", positions, flush=True)
     capture("arranged")
     if measure:
+        if load:
+            keys("ctrl", "alt", "t")
+            time.sleep(.9)
+            command("bg cpu-probe io; bg cpu-probe io")
+            log = wait_for(serial, 15, lambda s: s.count("desktop: load cpu-probe pid=") >= 2,
+                           "two concurrent file readers")
+            keys("ctrl", "w")
+            wait("desktop job terminal exit=0")
+            time.sleep(.7)
+            assert "desktop job cpu-probe exit=" not in log
         # Start on a fresh reporting interval so launcher, boot and arranging
         # windows are excluded. Use identical input for old and new kernels.
         def sample(label, step):
@@ -190,7 +200,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
         shifted = capture("shifted")
         assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
         move(sx + 96, sy + 21)
-        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2, sy + 21, .006))
+        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2, sy + 21, .003))
         move(sx + 96, sy + 21)
         button(False)
 
@@ -201,6 +211,11 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False):
             time.sleep(.18)
 
         sample("theme", toggle)
+        if load:
+            log = read_serial(serial)
+            assert "desktop job cpu-probe exit=" not in log, "I/O workload ended too early"
+            assert "desktop: parallel file operations" in log, "no overlap of worker I/O"
+            print("two file readers active across both samples")
         assert read_serial(serial).count("UEFI entry reached") == 1
         print("desktop measurement passed")
         return
@@ -301,6 +316,8 @@ def main():
                       help="measure continuous window movement and repeated theme changes separately")
     mode.add_argument("--smp", action="store_true",
                       help="verify two cpu-probe processes on a normal kernel")
+    mode.add_argument("--load", action="store_true",
+                      help="measure with two concurrent 64 KiB readers, requires --load-smoke image")
     mode.add_argument("--persistence", action="store_true",
                         help="boot a normal kernel twice on the same disposable disk")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
@@ -311,7 +328,7 @@ def main():
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
                 return exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output,
-                                boot, args.smp, args.measure)
+                                boot, args.smp, args.measure or args.load, args.load)
             finally:
                 proc.terminate()
 

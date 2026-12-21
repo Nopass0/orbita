@@ -1,0 +1,91 @@
+//! Validate the command line before opening a window or touching the playlist.
+use crate::player::Clock;
+
+pub(super) const USAGE: &str =
+    "video [--volume 0..100] [--start seconds] [--paused] [--loop|--once] [--] [file|folder]";
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Launch {
+    pub(super) volume: Option<u16>,
+    pub(super) start_ms: u64,
+    paused: bool,
+    repeat: Option<bool>,
+}
+
+impl Launch {
+    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Option<(Self, Option<String>)> {
+        let mut launch = Self::default();
+        let mut source = None;
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--volume" => {
+                    let percent: u16 = args.next()?.parse().ok()?;
+                    if percent > 100 { return None; }
+                    launch.volume = Some(percent * 10);
+                }
+                "--start" => launch.start_ms = args.next()?.parse::<u64>().ok()?.checked_mul(1000)?,
+                "--paused" => launch.paused = true,
+                "--loop" => launch.repeat = Some(true),
+                "--once" => launch.repeat = Some(false),
+                "--" if source.is_none() => {
+                    source = Some(args.next()?);
+                    if args.next().is_some() { return None; }
+                    break;
+                }
+                _ if arg.starts_with('-') || source.is_some() => return None,
+                _ => source = Some(arg),
+            }
+        }
+        if source.as_deref() == Some("") { return None; }
+        Some((launch, source))
+    }
+
+    pub(super) fn apply(self, clock: &mut Clock) {
+        clock.position = self.start_ms.min(clock.duration);
+        clock.playing = !self.paused && clock.position < clock.duration;
+        if let Some(repeat) = self.repeat { clock.repeat = repeat; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Option<(Launch, Option<String>)> {
+        Launch::parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn launch_keeps_the_source_and_applies_the_initial_position_and_volume() {
+        let (options, path) = parse(&["--volume", "40", "--start", "2", "--paused",
+            "--loop", "/home/user/Мой клип.mp4"]).unwrap();
+        assert_eq!(path.as_deref(), Some("/home/user/Мой клип.mp4"));
+        assert_eq!(options.volume, Some(400));
+        let mut clock = Clock::start(8000, false, 10);
+        options.apply(&mut clock);
+        clock.advance(2010);
+        assert_eq!(clock.position, 2000);
+        assert!(clock.repeat && !clock.playing);
+        let (options, path) = parse(&["--start", "10", "--volume", "0", "--once"]).unwrap();
+        assert_eq!(path, None);
+        assert_eq!(options.volume, Some(0));
+        options.apply(&mut clock);
+        assert_eq!(clock.position, 8000);
+        assert!(!clock.repeat && !clock.playing);
+    }
+
+    #[test]
+    fn defaults_preserve_playback_and_invalid_options_never_become_file_names() {
+        let mut clock = Clock::start(8000, true, 10);
+        parse(&[]).unwrap().0.apply(&mut clock);
+        assert!(clock.playing && clock.repeat);
+        assert_eq!(parse(&["--", "--clip.mp4"]).unwrap().1.as_deref(), Some("--clip.mp4"));
+        for args in [&["--volume", "101"], &["--volume", "-1"], &["--start", "-1"],
+            &["--start", "18446744073709551615"], &["a.mp4", "b.mp4"]] {
+            assert!(parse(args).is_none());
+        }
+        for arg in ["--", "--start", "--volume", "--unknown", ""] {
+            assert!(parse(&[arg]).is_none());
+        }
+    }
+}

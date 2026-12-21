@@ -238,6 +238,30 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     if let Some((owner, wid)) = secondary { launch_menu(d, kind, Some(wid), owner); }
 }
 
+// Keep the existing centre, neighbouring and resting sizes. Interpolating
+// between them avoids a step when the pointer crosses adjacent cells.
+fn magnification(distance: f32) -> f32 {
+    if distance < 1. {
+        math::lerp(1., 0.42, math::smoothstep(0., 1., distance))
+    } else {
+        0.42 * (1. - math::smoothstep(1., 1.5, distance))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dock_magnification_is_continuous_across_cell_edges() {
+    assert_eq!(magnification(0.), 1.);
+    assert_eq!(magnification(1.), 0.42);
+    assert_eq!(magnification(1.5), 0.);
+    let mut prev = 1.;
+    for i in 1..=200 {
+        let current = magnification(i as f32 / 100.);
+        assert!(current <= prev && prev - current < 0.014);
+        prev = current;
+    }
+}
+
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
 pub(super) fn draw(d: &mut Desktop) {
     perform_menu(d);
@@ -269,7 +293,7 @@ pub(super) fn draw(d: &mut Desktop) {
         let key = id2(id("dock"), id(kind.key()));
         let resp = d.ui.interact(key, cell);
         let dist = math::abs(d.ui.mouse.x - cell.center().x) / (item + gap);
-        let target = if over && dist < 0.5 { 1.0 } else if over && dist < 1.5 { 0.42 } else { 0.0 };
+        let target = if over { magnification(dist) } else { 0.0 };
         let m = d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out);
         let size = item * (1.0 + 0.16 * m);
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - 8.0 * m, size, size);

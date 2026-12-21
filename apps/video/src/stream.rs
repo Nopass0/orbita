@@ -6,6 +6,9 @@ use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOpt
 use zune_jpeg::JpegDecoder;
 
 mod avi;
+mod avc;
+mod mp4;
+mod audio;
 mod y4m;
 #[cfg(test)]
 mod tests;
@@ -68,6 +71,7 @@ impl Rate {
 enum Codec {
     Jpeg,
     Yuv(y4m::Format),
+    Avc(Box<avc::Video>),
 }
 
 struct Index {
@@ -103,19 +107,22 @@ impl Movie {
         let len = reader.seek(SeekFrom::End(0))?;
         if len > MAX_FILE { return Err(Error::Limit); }
         reader.rewind()?;
-        let mut magic = [0; 4];
+        let mut magic = [0; 8];
         reader.read_exact(&mut magic)?;
         reader.rewind()?;
-        let index = match &magic {
+        let index = match &magic[..4] {
             b"RIFF" => avi::index(&mut reader, len as u32)?,
             b"YUV4" => y4m::index(&mut reader, len as u32)?,
             [0xff, 0xd8, ..] => raw_index(&mut reader)?,
+            _ if matches!(&magic[4..], b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide") =>
+                mp4::index(&mut reader, len as u32)?,
+            [0, 0, 0, 1] | [0, 0, 1, _] => avc::raw(&mut reader, len as u32)?,
             _ => return Err(Error::Codec),
         };
         if index.frames.is_empty() { return Err(Error::Invalid); }
         let largest = match index.codec {
             Codec::Yuv(_) => 0,
-            Codec::Jpeg => index.frames.iter().map(|f| f.len as usize).max().unwrap(),
+            Codec::Jpeg | Codec::Avc(_) => index.frames.iter().map(|f| f.len as usize).max().unwrap(),
         };
         let mut encoded = Vec::new();
         encoded.try_reserve_exact(largest).map_err(|_| Error::Limit)?;
@@ -128,22 +135,70 @@ impl Movie {
 
     pub fn rate(&self) -> Rate { self.index.rate }
 
-    pub fn duration(&self) -> u64 { self.rate().time(self.index.frames.len()) }
+    pub fn duration(&self) -> u64 {
+        match &self.index.codec {
+            Codec::Avc(v) => v.duration as u64,
+            _ => self.rate().time(self.index.frames.len()),
+        }
+    }
 
     pub fn frame_at(&self, ms: u64) -> usize {
+        if let Codec::Avc(v) = &self.index.codec {
+            return v.order.partition_point(|&(t, _)| t as u64 <= ms).saturating_sub(1);
+        }
         self.rate().index(ms).min(self.index.frames.len() - 1)
     }
 
+    pub fn deadline(&self, index: usize) -> u64 {
+        match &self.index.codec {
+            Codec::Avc(v) => v.order.get(index + 1).map_or(v.duration as u64, |&(t, _)| t as u64),
+            _ => self.rate().time(index + 1),
+        }
+    }
+
+    pub fn sound(&self) -> bool {
+        matches!(&self.index.codec, Codec::Avc(v) if v.audio.is_some())
+    }
+
+    pub fn reset_audio(&mut self) {
+        if let Codec::Avc(v) = &mut self.index.codec
+            && let Some(audio) = &mut v.audio { audio.reset(); }
+    }
+
+    pub fn audio(&mut self, ms: u64, volume: u16, submit: impl FnMut(&[i16], u32) -> bool) {
+        if let Codec::Avc(v) = &mut self.index.codec
+            && let Some(audio) = &mut v.audio
+            && audio.pump(&mut self.reader, ms, v.duration as u64, volume, submit).is_err() {
+            v.audio = None;
+        }
+    }
+
     pub fn codec(&self) -> &'static str {
-        match self.index.codec { Codec::Jpeg => "MJPEG", Codec::Yuv(_) => "Y4M" }
+        match self.index.codec {
+            Codec::Jpeg => "MJPEG",
+            Codec::Yuv(_) => "Y4M",
+            Codec::Avc(_) if self.sound() => "H.264 + AAC",
+            Codec::Avc(_) => "H.264",
+        }
     }
 
     pub fn decode(&mut self, index: usize) -> Result<bool> {
+        self.decode_step(index, MAX_FRAMES)
+    }
+
+    pub fn decode_step(&mut self, index: usize, budget: usize) -> Result<bool> {
         if self.current == Some(index) { return Ok(false); }
         let sample = *self.index.frames.get(index).ok_or(Error::Invalid)?;
-        self.reader.seek(SeekFrom::Start(u64::from(sample.start)))?;
+        if !matches!(self.index.codec, Codec::Avc(_)) {
+            self.reader.seek(SeekFrom::Start(u64::from(sample.start)))?;
+        }
         self.current = None;
-        let (w, h) = match self.index.codec {
+        let (w, h) = match &mut self.index.codec {
+            Codec::Avc(video) => {
+                let Some(size) = video.decode(&mut self.reader, &self.index.frames, &mut self.encoded,
+                    &mut self.pixels, index, budget)? else { return Ok(false) };
+                size
+            }
             Codec::Jpeg => {
                 let jpeg = &mut self.encoded[..sample.len as usize];
                 self.reader.read_exact(jpeg)?;

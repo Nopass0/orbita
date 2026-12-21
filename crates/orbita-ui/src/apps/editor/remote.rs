@@ -2,19 +2,23 @@
 //! clear the dirty flag; the user can keep typing while a write is in flight.
 use super::{AppCx, EditorApp, SystemPort};
 use crate::{apps::workspace::Endpoint, input::FrameInput};
-use alloc::{collections::VecDeque, format, string::String};
+use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 use orbita_sdk::view::workspace::{chunk, split};
 
 #[derive(Default)]
 pub(super) struct Transfer {
     pub loading: bool,
     pub deferred: VecDeque<FrameInput>,
+    rows: Vec<String>,
+    loaded: usize,
     text: String,
     sent: usize,
     saving: bool,
     again: bool,
     edits: usize,
     stale: bool,
+    revision: u64,
+    saving_revision: u64,
 }
 
 impl EditorApp {
@@ -37,6 +41,7 @@ impl EditorApp {
     pub(super) fn sync_rows(&mut self, first: usize, removed: usize, inserted: usize) {
         let Some(remote) = &mut self.remote else { return };
         let state = &mut self.transfer;
+        state.revision = state.revision.wrapping_add(1);
         if state.loading || state.saving || state.edits >= 30 || state.stale {
             state.stale = true;
             return;
@@ -59,12 +64,13 @@ impl EditorApp {
             return;
         }
         self.transfer.saving = true;
-        self.transfer.text = self.lines.join("\n");
+        self.transfer.saving_revision = self.transfer.revision;
         self.transfer.sent = 0;
         self.message = Some(String::from("…"));
         if !self.transfer.stale && self.transfer.edits == 0 {
             self.remote.as_mut().unwrap().post(String::from("commit"));
         } else {
+            self.transfer.text = self.lines.join("\n");
             self.send_next();
         }
     }
@@ -88,7 +94,7 @@ impl EditorApp {
             return Err(String::from("invalid document path"));
         }
         self.path = Some(String::from(path));
-        self.dirty = self.lines.iter().map(String::as_str).ne(self.transfer.text.split('\n'));
+        self.dirty = self.transfer.revision != self.transfer.saving_revision;
         self.transfer.stale = self.dirty;
         Ok(())
     }
@@ -102,18 +108,24 @@ impl EditorApp {
             self.transfer.stale |= kind != "edited";
         } else if self.transfer.loading {
             if matches!(op, "load" | "more") && matches!(kind, "piece" | "loaded")
-                && !value.contains('\0') && self.transfer.text.len().saturating_add(value.len()) <= 32 * 1024 * 1024 {
-                self.transfer.text.push_str(value);
+                && !value.contains('\0') && self.transfer.loaded.saturating_add(value.len()) <= 32 * 1024 * 1024 {
+                self.transfer.loaded += value.len();
+                let mut pieces = value.split('\n');
+                if let Some(last) = self.transfer.rows.last_mut() {
+                    last.push_str(pieces.next().unwrap_or_default());
+                }
+                self.transfer.rows.extend(pieces.map(String::from));
                 if kind == "piece" && !value.is_empty() {
                     self.remote.as_mut().unwrap().post(String::from("more"));
                     return;
                 }
-                self.lines = self.transfer.text.split('\n').map(String::from).collect();
+                self.lines = core::mem::take(&mut self.transfer.rows);
                 self.cur = (0, 0);
                 self.anchor = None;
                 self.message = None;
             } else {
                 self.read_only = true;
+                self.transfer.rows = Vec::new();
                 self.message = Some(failure());
             }
             self.transfer.loading = false;
@@ -151,7 +163,7 @@ mod tests {
         e.saved("/a").unwrap();
         assert!(e.dirty);
         assert_eq!(e.lines[0], "first second");
-        e.transfer.text = e.lines.join("\n");
+        e.transfer.saving_revision = e.transfer.revision;
         e.saved("/a").unwrap();
         assert!(!e.dirty);
     }

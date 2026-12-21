@@ -19,7 +19,7 @@ pub(super) struct State {
     selected: Tween,
     pop: Tween,
     progress: Tween,
-    measured: Option<(f32, bool)>,
+    measured: Option<(f32, f32, bool)>,
     shortened: Option<String>,
     advance: f32,
     size: f32,
@@ -43,8 +43,11 @@ impl State {
         if rect.is_empty() { return; }
         let p = &mut ui.p;
         let mut style = *style;
-        if self.measured != Some((rect.w, english)) {
-            self.measured = Some((rect.w, english));
+        // A row may grow vertically at fixed width. Cache the requested
+        // size (before optional text fitting), not the previous output size.
+        let key = (rect.w, style.size, english);
+        if self.measured != Some(key) {
+            self.measured = Some(key);
             self.advance = p.measure(&style, label);
             self.shortened = None;
             if self.advance > rect.w && overflow == Overflow::Shrink {
@@ -115,10 +118,11 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
         let highlight = if c.a < 0.5 || c.r + c.g + c.b > 2.4 { ink } else { Color::WHITE };
         c.mix(highlight, 0.10 * hover).mix(Color::BLACK, 0.16 * press)
     };
-    if let Some(code) = n.action.filter(|_| n.enabled) {
+    if (n.action.is_some() || n.popup) && n.enabled {
         let resp = ui.interact(key, r);
         hovered = resp.hovered;
-        if resp.clicked { clicked = Some(code); }
+        // Zero is reserved for a local popup button, consumed by context::State.
+        if resp.clicked { clicked = Some(n.action.unwrap_or(0)); }
         if resp.hovered { ui.cursor = CursorKind::Hand; }
         hover = animate(ui, &mut n.paint.hover, resp.hovered, n.duration, Ease::Soft);
         press = animate(ui, &mut n.paint.press, resp.down && resp.hovered, n.duration * 0.55, Ease::Out);
@@ -224,7 +228,7 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
         n.paint.text(ui, tr, &style, label, color, n.align, english, n.overflow, leading);
         if pop < 1. { ui.p.pop_transform(); }
     }
-    if n.action.is_some() && n.enabled { ui.p.pop_transform(); }
+    if (n.action.is_some() || n.popup) && n.enabled { ui.p.pop_transform(); }
     if focused && n.enabled { ui.focus_ring(r, radius, 1.); }
     if !n.enabled { ui.p.pop_opacity(); }
     clicked
@@ -235,6 +239,26 @@ mod tests {
     use super::*;
     use crate::{FrameInput, gfx::text::Face, shell::Settings, tokens::{DARK, LIGHT}};
     use orbita_abi::appearance::Language;
+
+    #[test]
+    fn animated_tab_restores_its_measured_font_after_a_short_first_frame() {
+        let mut tab = Node::new("elements", "button", None);
+        tab.label = "Элементы".into();
+        tab.size = 13.;
+        let mut ui = Ui::new();
+        for (height, size) in [(2., 2.), (28., 13.), (8., 8.), (28., 13.)] {
+            ui.begin(&FrameInput { width: 320, height: 120, scale: 1., ..Default::default() });
+            draw_node(&mut AppCx {
+                ui: &mut ui, settings: &mut Settings::default(), requests: &mut alloc::vec::Vec::new(),
+                focused: true, wid: 1, sys: &mut crate::system::NullSystem, stats: &Default::default(),
+            }, &mut tab, Rect::new(0., 0., 122., height), false);
+            ui.end();
+            assert_eq!(tab.paint.size, size);
+            assert_eq!(tab.paint.advance, ui.p.measure(&TextStyle {
+                size, face: tab.decor.face(false), ..text::LABEL_SM
+            }, &tab.label));
+        }
+    }
 
     #[test]
     fn optional_icons_yield_to_bilingual_labels_and_do_not_move_hit_targets() {

@@ -3,12 +3,18 @@
 use super::{Frame, Kind, Rect, Rows, Vec, inst_bounds, inst_hash, math};
 use core::ops::Range;
 
+#[derive(Clone, Copy)]
+struct Command {
+    key: u64,
+    bounds: Rect,
+}
+
 pub(super) struct Surface {
     pub start: usize,
     pub end: usize,
     rect: Rect,
     corner: usize,
-    content: Vec<u64>,
+    content: Vec<Command>,
 }
 
 impl Surface {
@@ -96,7 +102,10 @@ impl Surface {
                     inst.grad1[1] -= y;
                 }
             }
-            content.push(inst_hash(&inst, &frame.segments));
+            content.push(Command {
+                key: inst_hash(&inst, &frame.segments),
+                bounds: Rect::new(bounds.x - x, bounds.y - y, bounds.w, bounds.h),
+            });
         }
         Some(Self {
             start,
@@ -110,15 +119,50 @@ impl Surface {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    content: Vec<u64>,
+    content: Vec<Command>,
     atlas: u32,
     rows: Range<usize>,
     pixels: Vec<u32>,
-    #[cfg(test)]
-    hits: usize,
+    pub(super) hits: usize,
+    pub(super) misses: usize,
 }
 
 impl Cache {
+    // A subpixel icon position or a changing clock can alter just a few
+    // primitives during translation. Replay their old and new bounds on top
+    // of the opaque fill. Leave translucent corner pixels to the normal pass.
+    fn repair(&self, s: &Surface, first: usize, end: usize) -> Option<Rect> {
+        if self.content.len() != s.content.len() || self.content[0].key != s.content[0].key {
+            return None;
+        }
+        let band = Rect::new(0., first as f32, s.rect.w, (end - first) as f32);
+        let mut dirty = Rect::ZERO;
+        for (old, new) in self.content.iter().zip(&s.content) {
+            if old.key == new.key {
+                continue;
+            }
+            for bounds in [old.bounds, new.bounds] {
+                if bounds.is_empty() {
+                    continue;
+                }
+                let r = super::snap_out(bounds.inset(-1.)).intersect(&band);
+                if r.is_empty() {
+                    continue;
+                }
+                dirty = if dirty.is_empty() { r } else { dirty.union(&r) };
+            }
+        }
+        let c = s.corner as f32;
+        if !dirty.is_empty()
+            && (dirty.w * dirty.h > band.w * band.h * 0.5
+                || ((dirty.x < c || dirty.right() > s.rect.w - c)
+                    && (dirty.y < c || dirty.bottom() > s.rect.h - c)))
+        {
+            return None;
+        }
+        Some(dirty)
+    }
+
     pub fn draw(
         &mut self,
         s: &Surface,
@@ -153,11 +197,11 @@ impl Cache {
         }
         paint(target, damage, from..s.start + 1);
         let fill = s.start + 1..s.end;
-        if first < end && self.content == s.content && self.atlas == atlas {
-            #[cfg(test)]
-            {
-                self.hits += 1;
-            }
+        if first < end
+            && self.atlas == atlas
+            && let Some(repair) = self.repair(s, first, end)
+        {
+            self.hits += 1;
             for j in first..end {
                 let inset = if j < s.corner || j >= h - s.corner {
                     s.corner
@@ -190,10 +234,18 @@ impl Cache {
                 patch(0, a, s.corner, b);
                 patch(w - s.corner, a, w, b);
             }
-            if self.rows == current {
+            if !repair.is_empty() {
+                patch(
+                    repair.x as usize,
+                    repair.y as usize,
+                    repair.right() as usize,
+                    repair.bottom() as usize,
+                );
+            } else if self.rows == current {
                 return true;
             }
         } else {
+            self.misses += 1;
             paint(target, visible, fill);
         }
         self.content.clone_from(&s.content);
@@ -219,7 +271,77 @@ mod tests {
         },
         tokens::text,
     };
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn fractional_icon_stroke_keeps_coverage_while_crossing_pixel_512() {
+        use crate::{icons::Icon, tokens::DARK};
+        let mut painter = Painter::new();
+        let mut first = Vec::new();
+        for x in [477, 501, 505] {
+            painter.begin_frame(540, 25, 1., Color::rgb_hex(0x2e5de0));
+            painter.icon(
+                Icon::IImage,
+                Rect::new(x as f32 + 0.34, 5.5, 15., 15.),
+                Color::WHITE,
+                &DARK,
+                1.,
+            );
+            painter.end_frame();
+            let mut pixels = vec![0; 540 * 25];
+            SoftRenderer::new(540, 25).render(
+                painter.frame(),
+                &painter.fonts.atlas,
+                &mut pixels,
+                540,
+            );
+            let icon: Vec<_> = pixels
+                .chunks_exact(540)
+                .flat_map(|row| row[x..x + 16].iter().copied())
+                .collect();
+            assert!(icon.iter().any(|v| *v != icon[0]));
+            if first.is_empty() {
+                first = icon;
+            } else {
+                assert_eq!(first, icon);
+            }
+        }
+    }
+
+    #[test]
+    fn moving_surface_repairs_old_and_new_marks_without_invalidating_the_whole_window() {
+        let mut p = Painter::new();
+        let (w, h) = (440usize, 239usize);
+        let mut renderer = SoftRenderer::new(w as u32, h as u32);
+        let mut actual = vec![0; w * h];
+        let mut reference = actual.clone();
+        let mut scratch = RasterScratch::default();
+        for i in 0..5 {
+            let x = 25. + 8. * i as f32;
+            let r = Rect::new(x, 29., 301., 168.);
+            p.begin_frame(w as u32, h as u32, 1., Color::BLACK);
+            let start = p.instance_count();
+            p.shadow(r, 16., Shadow::new(0., 4., 14., -3., Color::BLACK));
+            p.rect(r, 16., Paint::Solid(Color::WHITE));
+            p.rect(
+                Rect::new(x + 21. + i as f32 * 12., 104., 44., 18.),
+                4.,
+                Paint::Solid(Color::hex(0x056973bb)),
+            );
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            renderer.paint_rows(frame, atlas, &damage, 0, &mut actual, w, &mut scratch);
+            SoftRenderer::new(w as u32, h as u32).render(frame, atlas, &mut reference, w);
+            assert!(actual == reference);
+        }
+        // The first frame is a forced repaint. The next seeds the moving
+        // surface, then all three translations reuse and repair that cache.
+        assert_eq!(scratch.window.hits, 3);
+        assert_eq!(scratch.take_window_stats(), (3, 1));
+        assert_eq!(scratch.take_window_stats(), (0, 0));
+    }
 
     #[test]
     fn translated_surface_matches_full_replay_on_uneven_bands_and_rejects_edits() {

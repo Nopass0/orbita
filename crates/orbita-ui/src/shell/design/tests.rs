@@ -3,7 +3,8 @@ use super::*;
 #[test]
 fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
-    assert_eq!(d.shortcuts.len(), 14);
+    assert_eq!(d.shortcuts.len(), 15);
+    assert_eq!(d.shortcuts[9].action.kind, AppKind::Browser);
     assert_eq!(d.shortcuts[8].action.kind, AppKind::Video);
     assert_eq!(d.pins, AppKind::DOCK);
     assert_eq!(d.panel_height, super::super::TOPBAR_H);

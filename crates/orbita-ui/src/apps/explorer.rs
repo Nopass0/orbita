@@ -68,6 +68,7 @@ pub struct ExplorerApp {
     tag: Option<Tag>,
     tags: Tags,
     thumbnails: Vec<Thumbnail>,
+    reading: Option<usize>,
     location: Option<Location>,
 }
 
@@ -140,18 +141,21 @@ impl ExplorerApp {
             tag: None,
             tags: Tags::default(),
             thumbnails: Vec::new(),
+            reading: None,
             location: None,
         }
     }
 
     /// Refresh through the system port; the view handles failed listings.
     fn reload(&mut self, sys: &mut dyn SystemPort) {
+        let operation = self.list_operation();
         if let Some(remote) = &mut self.remote {
             self.panel.text("path", self.path.clone());
-            self.error = (!remote.post(format!("list\n{}", self.path))).then(|| String::from("busy"));
+            self.error = (!remote.post(format!("{operation}\n{}", self.path))).then(|| String::from("busy"));
             if self.selected.is_none() {
                 self.entries.clear();
                 self.thumbnails.clear();
+                self.reading = None;
                 self.directory_count = 0;
             }
             return;
@@ -175,7 +179,7 @@ impl ExplorerApp {
         match listing {
             Ok(v) => {
                 self.entries = v;
-                if let Some(tag) = self.tag {
+                if self.remote.is_none() && let Some(tag) = self.tag {
                     self.entries.retain(|e| self.tags.has(tag, &join_path(&self.path, &e.name)));
                 }
                 self.error = None;
@@ -186,6 +190,7 @@ impl ExplorerApp {
             }
         }
         self.directory_count = self.entries.iter().filter(|e| e.is_dir).count();
+        self.reading = None;
         let mut budget = 4 * 1024 * 1024;
         self.thumbnails = self.entries.iter().map(|e| {
             if e.is_dir || !image_path(&e.name) || e.size > budget { return Thumbnail::Cached(None); }
@@ -241,17 +246,8 @@ impl ExplorerApp {
     }
 
     fn open_entry(&mut self, i: usize, cx: &mut AppCx) {
-        let e = self.entries[i].clone();
-        let full = join_path(&self.path, &e.name);
-        if e.is_dir {
-            self.go(&full, cx.sys);
-        } else if image_path(&full) {
-            cx.requests.push(Request::OpenImage(full));
-        } else if video_path(&full) {
-            launch_video(full, cx.requests);
-        } else {
-            cx.requests.push(Request::Open(AppKind::Editor, Some(full)));
-        }
+        let e = &self.entries[i];
+        self.dispatch(Target::entry(join_path(&self.path, &e.name), e), Action::Open, cx);
     }
 
     /// Кнопки навигации и «хлебные крошки» в строке заголовка окна.
@@ -455,7 +451,8 @@ impl ExplorerApp {
                     let bg = t.stroke_subtle.mix(t.accent_soft, math::max(h, s));
                     cx.ui.p.rect_ex(r, Radii::all(workspace.radius), Paint::Solid(bg), 1.5, t.accent_line.fade(s));
                     let ic = Rect::new(r.center().x - 24.0, r.y + 14.0, 48.0, 48.0);
-                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image);
+                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image,
+                        self.remote.as_mut(), &mut self.reading, i);
                     draw_file(cx.ui, e, ic, workspace.ink, thumb);
                     let st = if sel { text::BODY_SM.with_face(crate::gfx::text::Face::Sans600) } else { text::BODY_SM };
                     cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 8.0, r.w - 12.0, 18.0), &st, &e.name, workspace.ink, 0.5);
@@ -506,7 +503,8 @@ impl ExplorerApp {
                     cx.ui.p.rect(r, if sel { radius::LG } else { radius::SM }, Paint::Solid(bg));
                     let fg = if focus_sel { t.on_accent } else { workspace.ink };
                     let mg = if focus_sel { t.on_accent } else { t.ink_muted };
-                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image);
+                    let thumb = self.thumbnails[i].visible(cx, &self.path, e, &mut read_image,
+                        self.remote.as_mut(), &mut self.reading, i);
                     draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,thumb);
                     cx.ui.p.text_in(Rect::new(r.x + 44.0, r.y, (r.w - c2 - c3 - 58.0).max(0.0), r.h), &file_style, &e.name, fg, 0.0);
                     if c2 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - c2 - 4.0, r.y, c2, r.h), &text::BODY_SM, kind_text(e, language), mg, 0.0); }
@@ -576,6 +574,7 @@ impl ExplorerApp {
     fn dispatch(&mut self, target: Target, action: Action, cx: &mut AppCx) {
         if self.remote.is_some() {
             let operation = match action {
+                Action::Open if matches!(target, Target::File { .. }) => Some("open"),
                 Action::Delete => Some("delete"),
                 Action::NewDir => Some("folder"),
                 Action::NewFile => Some("file"),
@@ -671,8 +670,18 @@ enum Thumbnail {
 }
 
 impl Thumbnail {
-    fn visible(&mut self, cx: &mut AppCx, folder: &str, e: &DirEntry, busy: &mut bool) -> Option<&Thumb> {
+    fn visible(&mut self, cx: &mut AppCx, folder: &str, e: &DirEntry, busy: &mut bool,
+               remote: Option<&mut super::workspace::Endpoint>, reading: &mut Option<usize>,
+               index: usize) -> Option<&Thumb> {
         if matches!(self, Self::Pending) {
+            if let Some(endpoint) = remote {
+                // A response wakes the window. No polling, no duplicate work
+                // on extra paints or while the pointer is moving.
+                if reading.is_none() && endpoint.idle() && endpoint.post(format!("thumbnail\n{}", join_path(folder, &e.name))) {
+                    *reading = Some(index);
+                }
+                return None;
+            }
             if *busy {
                 cx.ui.anims.mark_active();
                 return None;
@@ -692,13 +701,11 @@ impl Thumbnail {
 }
 
 pub(crate) fn image_path(path: &str) -> bool {
-    const TYPES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga", "qoi"];
-    path.rsplit_once('.').is_some_and(|(_, ext)| TYPES.iter().any(|s| ext.eq_ignore_ascii_case(s)))
+    orbita_sdk::view::workspace::files::viewer(path) == "images"
 }
 
 pub(crate) fn video_path(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| ["avi", "mjpg", "mjpeg", "y4m"]
-        .iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
+    orbita_sdk::view::workspace::files::viewer(path) == "video"
 }
 
 fn launch_video(path: String, requests: &mut Vec<Request>) {

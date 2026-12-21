@@ -92,11 +92,21 @@ impl Default for Root {
 }
 
 fn style_node(node: &mut Node, property: &str, v: &str) -> Option<()> {
+    if node.tag == "menu" {
+        if property != "width" { return None; }
+        let width = unit(v, "px", 420)?;
+        if width < 120. { return None; }
+        node.fixed_width = Some(width);
+        return Some(());
+    }
+    if node.tag == "menuitem" && !matches!(property, "color" | "icon" | "icon-color" | "display") {
+        return None;
+    }
     if node.tag == "slot" && !(node.sidebar && property == "height")
         && !matches!(property, "background" | "color" | "padding" | "font-size" | "border-radius") {
         return None;
     }
-    let text = matches!(node.tag, "h1" | "p" | "button");
+    let text = matches!(node.tag, "h1" | "p" | "button" | "menuitem");
     match property {
         "color" => node.color = Some(Tint::parse(v)?),
         "background" if text && v.starts_with("linear-gradient(") => {
@@ -115,7 +125,7 @@ fn style_node(node: &mut Node, property: &str, v: &str) -> Option<()> {
             node.decor.leading = if v == "none" { None } else { Some(Icon::by_name(v)?) };
         }
         "icon-color" if text => node.decor.icon_color = Some(Tint::parse(v)?),
-        "font-weight" if text => node.decor.weight = match v {
+        "font-weight" if text || node.tag == "widget" => node.decor.weight = match v {
             "400" => 400, "500" => 500, "600" => 600, "700" => 700,
             _ => return None,
         },
@@ -167,6 +177,7 @@ pub(super) fn apply(css: &str, nodes: &mut [Node], rows: &[&str]) -> Option<Root
         let is_side = selector == "#sidebar" && nodes.iter().any(|n| n.sidebar);
         let matches = |n: &Node| match id {
             Some(id) => n.id == id,
+            None if selector == "menu button" => n.tag == "menuitem",
             None => n.tag == selector,
         };
         if !is_root && !is_side && row.is_none() && !nodes.iter().any(matches) { return None; }

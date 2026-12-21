@@ -106,7 +106,7 @@ def check_layout(image):
             continue
         if va != addr or size > memory or offset + size > len(image):
             raise ValueError("invalid load segment")
-        if (addr, size, memory, flags) == (0x10300000, 0, 0x400000, 6):
+        if (addr, size, flags) == (0x10300000, 0, 6) and memory in (0x400000, 0xC00000):
             heaps += 1
             continue
         if addr < 0x10000000 or addr + memory > 0x10300000:
@@ -114,6 +114,33 @@ def check_layout(image):
         executable |= bool(flags & 1 and addr <= entry < addr + size)
     if heaps != 1 or not executable:
         raise ValueError("expected one std heap and a file-backed executable entry")
+
+
+def runtime_objects(cache, cc, units, headers):
+    """Share immutable C objects between apps, including concurrent packers."""
+    digest = hashlib.sha256()
+    for arg in cc:
+        digest.update(os.fsencode(arg) + b"\0")
+    compiler = Path(cc[0]).stat()
+    digest.update(f"{compiler.st_mtime_ns}:{compiler.st_size}".encode())
+    for item in [*units, *sorted(headers)]:
+        digest.update(os.fsencode(item) + b"\0")
+        digest.update(hashlib.sha256(item.read_bytes()).digest())
+    output = cache / ("runtime-" + digest.hexdigest()[:24])
+    names = [f"{index}-{unit.stem}.o" for index, unit in enumerate(units)]
+    if not output.is_dir():
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            staged = Path(tmp) / "objects"
+            staged.mkdir()
+            for unit, name in zip(units, names):
+                start_tool(subprocess.run, [*cc, unit, "-o", staged / name],
+                           stage=f"compile C unit {unit.name}", check=True)
+            try:
+                staged.rename(output)
+            except OSError:
+                if not output.is_dir():
+                    raise
+    return [output / name for name in names]
 
 
 def build(manifest, name, output):
@@ -133,14 +160,11 @@ def build(manifest, name, output):
            "-I", ROOT / "sdk/c/include", "-c"]
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         work = Path(tmp)
-        objects = []
         sdk = ROOT / "sdk/c"
         units = [sdk / source for source in (sdk / "sources.txt").read_text().splitlines()]
-        for unit in [*units, sdk / "exit_handlers.c", PORT / "crt.c"]:
-            obj = work / (unit.stem + ".orbita-sdk.o")
-            start_tool(subprocess.run, [*cc, unit, "-o", obj],
-                       stage=f"compile C unit {unit.name}", check=True)
-            objects.append("-Clink-arg=" + str(obj))
+        units.extend([sdk / "exit_handlers.c", PORT / "crt.c"])
+        headers = [p for p in sdk.rglob("*") if p.suffix in (".h", ".inc")]
+        objects = ["-Clink-arg=" + str(obj) for obj in runtime_objects(cache, cc, units, headers)]
         # Use the build graph of this app, including its dependency lockfile.
         # Cargo's pinned nightly accepts a private source root for build-std.
         target_dir = cache / "cargo"
@@ -150,6 +174,9 @@ def build(manifest, name, output):
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
                    "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
+        if name in ("video", "browser", "explorer"):
+            command.insert(command.index("-Clink-arg=-T" + str(PORT / "app.ld")),
+                           "-Clink-arg=--defsym=__orb_large_heap=1")
         # JSON events identify the artifact for this invocation even when other
         # packages share its binary name. Keep the final executable private.
         command.insert(command.index("--"), "--message-format=json-render-diagnostics")

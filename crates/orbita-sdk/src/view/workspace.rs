@@ -5,6 +5,8 @@ use alloc::{string::String, vec};
 use crate::abi::{call, nr};
 
 pub mod tags;
+pub mod files;
+pub mod document;
 
 /// Maximum encoded message in either direction, including the command.
 pub const LIMIT: usize = nr::WORKSPACE_LIMIT;

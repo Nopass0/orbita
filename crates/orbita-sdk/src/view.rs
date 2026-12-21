@@ -4,6 +4,8 @@ use alloc::vec::Vec;
 
 mod window;
 mod hosted;
+/// Context menus and menu buttons in OV01 HTML.
+pub mod menu;
 /// Streaming RGB frames for media windows.
 pub mod media;
 /// Process-side workspace requests and replies.

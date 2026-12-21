@@ -21,7 +21,22 @@ struct Session {
 impl Session {
     fn handle(&mut self, event: &str, line: &str) -> String {
         match event {
-            "start" => return "ready".into(),
+            "start" => return if line.is_empty() || (line.starts_with('/')
+                && !line.chars().any(char::is_control)
+                && std::fs::metadata(line).is_ok_and(|m| m.is_dir())) {
+                "ready".into()
+            } else { "missing".into() },
+            "reverse" => {
+                // A 128-bit answer covers the entire history without sending
+                // command text back into the editable terminal control.
+                let mut hits = 0u128;
+                if !line.is_empty() && line.len() <= 256 {
+                    for (i, command) in self.history.iter().enumerate() {
+                        if command.contains(line) { hits |= 1 << i; }
+                    }
+                }
+                return format!("matches\n{hits:x}");
+            }
             "complete" => {
                 let (dir, rest) = workspace::split(line);
                 let (prefix, rest) = workspace::split(rest);
@@ -68,6 +83,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_rejects_relative_and_control_paths_before_the_prompt() {
+        let mut session = Session::default();
+        assert_eq!(session.handle("start", ""), "ready");
+        assert_eq!(session.handle("start", "relative"), "missing");
+        assert_eq!(session.handle("start", "/line\nseparator"), "missing");
+        assert!(session.history.is_empty());
+    }
+
+    #[test]
+    fn reverse_search_covers_only_the_retained_history_without_adding_to_it() {
+        let mut s = Session::default();
+        for i in 0..130 { s.handle("execute", &format!("echo поиск {i}")); }
+        assert_eq!(s.handle("reverse", "поиск"), format!("matches\n{:x}", u128::MAX));
+        assert_eq!(s.handle("reverse", "поиск 129"), format!("matches\n{:x}", 1u128 << 127));
+        assert_eq!(s.handle("reverse", "поиск 0"), "matches\n0");
+        assert_eq!(s.handle("reverse", ""), "matches\n0");
+        assert_eq!(s.history.len(), 128);
+    }
+
     #[test]
     fn completion_filters_before_sending_and_keeps_literal_names() {
         let entries = vec!["файл & foo".into(), "фото/".into(), "пропустить".into(), "ф\nb".into()];

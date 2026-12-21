@@ -75,7 +75,7 @@ jobs:
       - name: Test native Rust std application packages
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --bin calculator --locked
-          for app in about monitor files settings images video terminal editor explorer preferences; do
+          for app in about monitor files settings images video terminal editor explorer preferences browser; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
       - name: Compare SDK string operations with host reference
@@ -331,7 +331,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 14"
+          check "pkg delivery staged 15"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="

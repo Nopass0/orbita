@@ -26,6 +26,16 @@ pub fn worker_range(online: usize) -> core::ops::Range<usize> {
     end.saturating_sub(2).min(2)..end
 }
 
+/// Leave a just-submitted desktop frame room to claim a helper. This
+/// affects new admissions only. Never take away the last process core.
+pub fn admissions(online: usize, starting_frame: bool) -> core::ops::Range<usize> {
+    let mut range = worker_range(online);
+    if starting_frame {
+        range.start = range.end.saturating_sub(1).min(2);
+    }
+    range
+}
+
 #[repr(C, align(16))]
 struct Switch {
     frame: ResumeFrame,
@@ -464,6 +474,12 @@ mod tests {
         assert_eq!(worker_range(4), 2..4);
         assert_eq!(worker_range(6), 2..6);
         assert_eq!(worker_range(16), 2..8);
+        assert_eq!(admissions(0, true), 0..0);
+        assert_eq!(admissions(1, true), 0..1);
+        assert_eq!(admissions(2, true), 1..2);
+        assert_eq!(admissions(3, true), 2..3);
+        assert_eq!(admissions(3, false), 1..3);
+        assert_eq!(admissions(5, true), 2..5);
     }
 
     #[test]

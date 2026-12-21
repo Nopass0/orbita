@@ -40,6 +40,7 @@ pub(in crate::apps) enum Control {
 
 pub(super) struct State {
     pub gallery: wallpaper::PreviewCache,
+    pub network: Option<String>,
     pub auto_login: bool,
     pub sync: bool,
     pub remote: bool,
@@ -270,7 +271,7 @@ impl State {
                 );
             }
             Wired => {
-                let network = cx.sys.network();
+                let network = self.network.clone().unwrap_or_else(|| cx.sys.network());
                 rows(
                     cx,
                     &field,

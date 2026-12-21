@@ -23,6 +23,9 @@ class LayoutTests(unittest.TestCase):
 
     def test_extended_layout(self):
         TOOLS["check_layout"](self.image())
+        large = self.image()
+        struct.pack_into("<Q", large, 120 + 40, 12 * 1024 * 1024)
+        TOOLS["check_layout"](large)
 
     def test_wrong_heap_entry_and_truncated_images(self):
         for field, value in [(24, 0x10300000), (64 + 40, 0x300001), (120 + 40, 0x200000)]:

@@ -314,6 +314,10 @@ impl TextEdit {
 /// Пункт меню (`ob-menu__item`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
+    /// Optional text tint supplied by a retained menu stylesheet.
+    pub color: Option<Color>,
+    /// Optional icon tint supplied by a retained menu stylesheet.
+    pub icon_color: Option<Color>,
     /// Подпись.
     pub label: String,
     /// Иконка слева.
@@ -334,6 +338,8 @@ impl MenuItem {
     /// Обычный пункт.
     pub fn new(label: &str, icon: Option<Icon>) -> MenuItem {
         MenuItem {
+            color: None,
+            icon_color: None,
             label: String::from(label),
             icon,
             kbd: None,
@@ -442,6 +448,7 @@ pub struct Ui {
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
     popup_keyboard_row: Option<usize>,
+    app_popup_live: Option<bool>,
     popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
     pub keys_taken: bool,
@@ -480,6 +487,7 @@ impl Ui {
             popup: None,
             popup_result: None,
             popup_keyboard_row: None,
+            app_popup_live: None,
             popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
@@ -504,6 +512,12 @@ impl Ui {
             if r.contains(self.mouse) && *layer >= self.hover_layer {
                 self.hover_layer = *layer;
             }
+        }
+        if self.app_popup_live.is_some() && self.popup.is_some() {
+            // An outside press dismisses a native popup without activating
+            // the underlying window. The owner must renew it every frame.
+            self.hover_layer = LAYER_POPUP;
+            self.app_popup_live = Some(false);
         }
         self.layer = 0;
         self.hit_clip.clear();
@@ -672,6 +686,12 @@ impl Ui {
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
         self.popup = Some(Popup { owner, at, min_w, items, opened: now });
         self.popup_keyboard_row = None;
+        self.app_popup_live = None;
+    }
+
+    pub(crate) fn keep_app_popup(&mut self) {
+        self.app_popup_live = Some(true);
+        self.tooltip = None;
     }
 
     /// Opens a menu with arrow/Enter/Escape navigation. The checked enabled
@@ -1045,6 +1065,18 @@ impl Ui {
     ///
     /// Возвращает: [`Resp`]; `clicked` здесь означает Enter.
     pub fn text_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str, icon: Option<Icon>) -> Resp {
+        self.field_impl(id, r, edit, placeholder, icon, None)
+    }
+
+    /// A bounded single-line field with a caller-owned horizontal offset.
+    /// Pointer hit testing uses the same scroll position as the caret.
+    pub(crate) fn scrolling_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit,
+        placeholder: &str, icon: Option<Icon>, offset: &mut f32, limit: usize) -> Resp {
+        self.field_impl(id, r, edit, placeholder, icon, Some((offset, limit)))
+    }
+
+    fn field_impl(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str,
+        icon: Option<Icon>, scrolling: Option<(&mut f32, usize)>) -> Resp {
         let mut resp = self.interact(id, r);
         if resp.hovered {
             self.cursor = CursorKind::Text;
@@ -1073,7 +1105,7 @@ impl Ui {
         let area = Rect::new(x, r.y, r.right() - x - 8.0, r.h);
         if resp.pressed || resp.down {
             let carets = self.p.fonts.caret_positions(&style, &edit.text);
-            let hit_x = self.mouse.x - x;
+            let hit_x = self.mouse.x - x + scrolling.as_ref().map_or(0., |(offset, _)| **offset);
             let column = carets.windows(2).position(|pair| hit_x < (pair[0] + pair[1]) * 0.5)
                 .unwrap_or(carets.len().saturating_sub(1));
             if resp.pressed && !self.input.mods.shift {
@@ -1087,6 +1119,24 @@ impl Ui {
                 resp.clicked = true;
             }
             self.keys_taken = true;
+        }
+        if let Some((offset, limit)) = scrolling {
+            if edit.text.len() > limit {
+                edit.text.truncate(edit.text.floor_char_boundary(limit));
+                let len = edit.text.chars().count();
+                edit.cursor = edit.cursor.min(len);
+                edit.anchor = edit.anchor.min(len);
+            }
+            if focused {
+                let carets = self.p.fonts.caret_positions(&style, &edit.text);
+                let current = carets[edit.cursor.min(carets.len() - 1)];
+                let width = (area.w - 3.).max(0.);
+                let max = (carets.last().copied().unwrap_or(0.) - width).max(0.);
+                *offset = (*offset).max(current - width).min(current).min(max);
+                x -= *offset;
+            } else {
+                *offset = 0.;
+            }
         }
         self.push_clip(area, 0.0);
         if edit.text.is_empty() {
@@ -1176,8 +1226,8 @@ impl Ui {
         if item.disabled {
             self.p.push_opacity(0.45);
         }
-        let fg = if item.danger { t.danger } else { t.ink };
-        let ic = if item.danger { t.danger } else { t.ink_muted.mix(t.accent_text, h) };
+        let fg = if item.danger { t.danger } else { item.color.unwrap_or(t.ink) };
+        let ic = if item.danger { t.danger } else { item.icon_color.unwrap_or(t.ink_muted.mix(t.accent_text, h)) };
         let mut x = r.x + 12.0;
         if item.checked {
             self.icon(Icon::ICheck, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.accent_text);
@@ -1199,13 +1249,14 @@ impl Ui {
 
     /// Рисует открытое меню (вызывается оболочкой поверх всего).
     pub fn draw_popup(&mut self) {
+        if self.app_popup_live == Some(false) { self.popup = None; }
         let Some(popup) = self.popup.clone() else { return };
         let screen = self.screen();
         let t = self.theme;
         let st_kbd = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
         let mut label_w: f32 = 0.0;
         let mut kbd_w: f32 = 0.0;
-        let mut h = 12.0;
+        let mut h = 12.0_f32;
         for it in &popup.items {
             if it.separator {
                 h += 9.0;
@@ -1218,7 +1269,15 @@ impl Ui {
                 kbd_w = math::max(kbd_w, self.p.measure(&st_kbd, k));
             }
         }
-        let w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0));
+        let app_menu = self.app_popup_live.is_some();
+        let mut row_h = 36.0_f32;
+        let mut w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0));
+        if app_menu {
+            // Native menus contain only selectable rows and never separators.
+            w = popup.min_w.min((screen.w - 16.).max(1.));
+            h = h.min((screen.h - 16.).max(1.));
+            row_h = (h - 12.).max(0.) / popup.items.len().max(1) as f32;
+        }
         let mut x = popup.at.x;
         let mut y = popup.at.y;
         if x + w > screen.right() - 8.0 {
@@ -1226,6 +1285,10 @@ impl Ui {
         }
         if y + h > screen.bottom() - 8.0 {
             y = math::max(8.0, popup.at.y - h - 6.0);
+        }
+        if app_menu {
+            x = x.clamp(0., (screen.w - w).max(0.));
+            y = y.clamp(0., (screen.h - h).max(0.));
         }
         let r = Rect::new(x, y, w, h);
         self.layer(LAYER_POPUP, r);
@@ -1247,16 +1310,19 @@ impl Ui {
                 yy += 9.0;
                 continue;
             }
-            let row = Rect::new(r.x + 6.0, yy + 1.0, r.w - 12.0, 34.0);
+            let row = Rect::new(r.x + 6.0, yy + 1.0, (r.w - 12.).max(0.), (row_h - 2.).max(0.));
+            if app_menu { self.push_clip(row, 0.); }
             if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i)) {
                 chosen = Some(i);
             }
-            yy += 36.0;
+            if app_menu { self.pop_clip(); }
+            yy += row_h;
         }
         self.p.pop_transform();
         self.p.pop_opacity();
         if let Some(i) = chosen {
             self.popup_result = Some((popup.owner, i));
+            self.anims.mark_active();
             self.popup = None;
         } else if self.now != popup.opened
             && (self.left_pressed() || self.right_pressed()) && !r.contains(self.mouse) {

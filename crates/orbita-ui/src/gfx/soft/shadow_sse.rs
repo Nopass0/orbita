@@ -1,5 +1,5 @@
 //! Four independent exterior shadow samples. Preserve the scalar order of
-//! operations including division by 255 and the four weighted additions.
+//! operations including byte conversion and the four weighted additions.
 use super::{Px, ShadowRow};
 use core::arch::x86_64::*;
 
@@ -38,13 +38,23 @@ fn integral(x: __m128, extent: f32, scale: f32) -> __m128 {
 
 #[inline]
 #[target_feature(enable = "sse2")]
+fn normalized(bytes: __m128i) -> __m128 {
+    // 341 * 255 < 2^24. The first product is exact and the rounded
+    // reciprocal of 86955 gives the same f32 as byte / 255 for every
+    // byte. A single multiplication by 1/255 is not equivalent.
+    let scaled = _mm_mul_ps(_mm_cvtepi32_ps(bytes), _mm_set1_ps(341.));
+    _mm_mul_ps(scaled, _mm_set1_ps(1. / (341. * 255.)))
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
 fn over(rgb: __m128i, density: __m128, color: Px) -> __m128i {
     let unit = _mm_set1_ps(255.);
     let alpha = _mm_mul_ps(_mm_set1_ps(color.a), density);
     let keep = _mm_sub_ps(_mm_set1_ps(1.), alpha);
     let channel = |bytes, c| {
         let v = _mm_and_si128(bytes, _mm_set1_epi32(255));
-        let dst = _mm_div_ps(_mm_cvtepi32_ps(v), unit);
+        let dst = normalized(v);
         let src = _mm_mul_ps(_mm_set1_ps(c), density);
         let mixed = _mm_add_ps(src, _mm_mul_ps(dst, keep));
         let rounded = _mm_add_ps(_mm_mul_ps(mixed, unit), _mm_set1_ps(0.5));
@@ -86,6 +96,21 @@ fn shade(
     debug_assert_eq!(columns.len() % 4, 0);
     let step = _mm_set1_ps(row.step);
     let weights = row.weight.map(|w| _mm_set1_ps(w));
+    if row.uniform_extent && row.extent[0] == straight {
+        for (col, pixels) in columns.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            // SAFETY: one four-float input and four disjoint output words.
+            unsafe {
+                let horizontal = _mm_loadu_ps(col.as_ptr());
+                let mut density = _mm_setzero_ps();
+                for weight in weights {
+                    density = _mm_add_ps(density, _mm_mul_ps(_mm_mul_ps(horizontal, weight), step));
+                }
+                let p = pixels.as_mut_ptr().cast();
+                _mm_storeu_si128(p, over(_mm_loadu_si128(p), density, color));
+            }
+        }
+        return;
+    }
     for (j, (col, pixels)) in columns
         .chunks_exact(4)
         .zip(dst.chunks_exact_mut(4))
@@ -112,6 +137,22 @@ fn shade(
         unsafe {
             let p = pixels.as_mut_ptr().cast();
             _mm_storeu_si128(p, over(_mm_loadu_si128(p), density, color));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_normalized_byte_matches_scalar_division_exactly() {
+    for base in (0i32..256).step_by(4) {
+        let mut values = [0f32; 4];
+        // SAFETY: this module requires SSE2. The destination has four floats.
+        unsafe {
+            let v = _mm_setr_epi32(base, base + 1, base + 2, base + 3);
+            _mm_storeu_ps(values.as_mut_ptr(), normalized(v));
+        }
+        for (i, v) in values.into_iter().enumerate() {
+            assert_eq!(v.to_bits(), (((base + i as i32) as f32) / 255.).to_bits());
         }
     }
 }

@@ -103,7 +103,7 @@ impl Format {
     }
 }
 
-fn convert(y: u8, cb: u8, cr: u8, full: bool) -> [u8; 3] {
+pub(super) fn convert(y: u8, cb: u8, cr: u8, full: bool) -> [u8; 3] {
     let u = i32::from(cb) - 128;
     let v = i32::from(cr) - 128;
     let values = if full {

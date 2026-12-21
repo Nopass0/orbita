@@ -9,6 +9,7 @@ use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use style::{Root, Tint};
 
 mod design;
+mod context;
 mod layout;
 mod meter;
 mod paint;
@@ -60,6 +61,7 @@ pub struct NativeView {
     scroll: f32,
     side_scroll: f32,
     focused: Option<usize>,
+    context: context::State,
     events: VecDeque<u64>,
 }
 
@@ -71,6 +73,8 @@ struct Node {
     bound: bool,
     required: bool,
     action: Option<u64>,
+    menu: Option<usize>,
+    popup: bool,
     shortcut: Option<Key>,
     alternate: Option<Key>,
     copy_key: bool,
@@ -110,6 +114,7 @@ impl Node {
         Self {
             id: id.into(), tag, label: String::new(), english: None, bound: false, required: false,
             action: None, shortcut: None, image: None, contain: false,
+            menu: None, popup: false,
             alternate: None, copy_key: false, paste: false,
             meter: None,
             enabled: true, active: false, titlebar: false, sidebar: false, filtered: false,
@@ -213,6 +218,8 @@ impl NativeView {
             };
             if old.required && (new.image.is_some() || old.titlebar != new.titlebar
                 || old.sidebar != new.sidebar
+                || (new.tag == "menu") != (old.tag == "menu")
+                || (new.tag == "menuitem") != (old.tag == "menuitem")
                 || (new.tag == "slot") != (old.tag == "slot")
                 || (new.tag == "progress") != (old.tag == "progress")
                 || (new.tag == "video") != (old.tag == "video")
@@ -233,6 +240,7 @@ impl NativeView {
             }
         }
         self.nodes = nodes;
+        self.context.invalidate();
         self.root = root;
         self.width = None;
         self.focused = focused;
@@ -241,7 +249,7 @@ impl NativeView {
 
     /// Return the IDs of controls that accept text updates.
     pub fn label_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button" | "progress")).map(|n| n.id.as_str())
+        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button" | "progress" | "menuitem")).map(|n| n.id.as_str())
     }
 
     /// Check a target before applying a group of label changes.
@@ -251,11 +259,12 @@ impl NativeView {
 
     /// Update a label in place, preserving layout and animation identity.
     pub fn text(&mut self, id: &str, label: String) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button" | "progress")) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button" | "progress" | "menuitem")) {
             n.bound = true;
             if n.english.take().is_some() || n.label != label {
                 n.label = label;
                 n.changed = true;
+                if n.tag == "menuitem" { self.context.invalidate(); }
                 for meter in self.nodes.iter_mut().filter_map(|n| n.meter.as_mut()) {
                     meter.invalidate(id);
                 }
@@ -291,6 +300,7 @@ impl NativeView {
     pub(super) fn draw(&mut self, cx: &mut AppCx, body: Rect) {
         if body.is_empty() { return; }
         self.layout(body.w);
+        self.sync_menu(cx);
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             if cx.ui.input.ctrl('v') { self.paste_keys(cx.ui.clipboard.text()); }
             self.keyboard(&cx.ui.input, body.h);
@@ -307,18 +317,23 @@ impl NativeView {
         let offset = cx.ui.scroll(scroll_id, body, content, &mut self.scroll)
             .clamp(0., (content - body.h).max(0.));
         let mut origin = crate::Vec2::new(body.x, body.y - offset);
-        let count = self.nodes.len();
+        let last = self.nodes.iter().rposition(|n| !n.hidden && !n.in_menu());
         for (i, node) in self.nodes.iter_mut().enumerate() {
             let mut r = node.rect.translate(origin);
             if node.tag == "video" && !node.hidden {
                 r.h += stretch;
                 origin.y += stretch;
             }
-            if node.hidden || r.intersect(&body).is_empty() { continue; }
+            if node.hidden || node.in_menu() { continue; }
+            if node.meter.is_some() && last == Some(i) && node.row.is_none() {
+                r.h += (body.h - self.content_h).max(0.);
+            }
+            // Logical focus can advance before a scroll animation finishes.
+            let mut anchor = r;
+            if self.context.keyboard == Some(i) { anchor.y += offset - self.scroll; }
+            self.context.target(cx, i, node, anchor);
+            if r.intersect(&body).is_empty() { continue; }
             if let Some(meter) = &mut node.meter {
-                if i + 1 == count && node.row.is_none() {
-                    r.h += (body.h - self.content_h).max(0.);
-                }
                 let color = node.color.map_or(cx.ui.theme.ink, |c| c.resolve(&cx.ui.theme));
                 if let Some(bg) = node.bg {
                     cx.ui.p.rect(r, node.radius, crate::gfx::Paint::Solid(bg.resolve(&cx.ui.theme)));
@@ -327,11 +342,12 @@ impl NativeView {
                 continue;
             }
             let focused = cx.focused && self.focused == Some(i);
-            if let Some(action) = paint::draw_node(cx, node, r, focused) {
+            if let Some(action) = self.context.draw(cx, i, node, r, focused) {
                 self.focused = None;
                 if self.events.len() < 32 { self.events.push_back(action); }
             }
         }
         cx.ui.pop_clip();
+        self.open_menu(cx);
     }
 }

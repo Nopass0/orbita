@@ -292,6 +292,20 @@ impl Anims {
     pub fn to(&mut self, key: u64, target: f32, duration: f32, ease: Ease, now: f64) -> f32 {
         let dur = duration * self.speed;
         let tr = self.tracks.entry(key).or_insert_with(|| Tween::fixed(target));
+        // Turning motion off must also settle an already running transition
+        // whose target did not change.
+        if dur <= 0.0 {
+            *tr = Tween::fixed(target);
+            return target;
+        }
+        // Hover, focus, visibility and window progress use a unit interval.
+        // A reversal should traverse only the distance already covered. A
+        // short easing tail keeps rapid direction changes continuous.
+        let dur = if (target == 0. || target == 1.) && target != tr.to && !tr.done(now)
+            && (0.0..=1.0).contains(&tr.from) && (0.0..=1.0).contains(&tr.to)
+        {
+            dur * math::abs(tr.value(now) - target).max(0.2)
+        } else { dur };
         tr.retarget(target, now, dur, ease);
         if !tr.done(now) {
             self.active = true;
@@ -306,17 +320,17 @@ impl Anims {
             key,
             Tween { from, to, start: now, duration: duration * self.speed, ease },
         );
-        self.active = true;
+        self.active |= duration * self.speed > 0.0 && from != to;
     }
 
     /// Текущее значение без изменения цели (`None`, если ключа нет).
     pub fn get(&self, key: u64, now: f64) -> Option<f32> {
-        self.tracks.get(&key).map(|t| t.value(now))
+        self.tracks.get(&key).map(|t| if self.speed <= 0. { t.to } else { t.value(now) })
     }
 
     /// Завершён ли переход ключа (отсутствующий считается завершённым).
     pub fn finished(&self, key: u64, now: f64) -> bool {
-        self.tracks.get(&key).map(|t| t.done(now)).unwrap_or(true)
+        self.speed <= 0. || self.tracks.get(&key).map(|t| t.done(now)).unwrap_or(true)
     }
 
     /// Удаляет анимацию.
@@ -371,6 +385,22 @@ mod tests {
         a.to(7, 0.0, 1.0, Ease::Out, 0.0);
         assert_eq!(a.to(7, 1.0, 1.0, Ease::Out, 0.01), 1.0);
     }
+
+    #[test]
+    fn partially_completed_hover_reverses_without_a_full_duration_tail() {
+        let mut a = Anims::new();
+        a.start(1, 0., 1., 1., Ease::Linear, 0.);
+        assert_eq!(a.to(1, 0., 1., Ease::Linear, 0.25), 0.25);
+        assert_eq!(a.to(1, 0., 1., Ease::Linear, 0.375), 0.125);
+        assert!(a.finished(1, 0.5));
+        a.start(2, 0., 1., 1., Ease::Soft, 1.);
+        a.speed = 0.;
+        assert_eq!(a.get(2, 1.01), Some(1.));
+        assert!(a.finished(2, 1.01));
+        assert_eq!(a.to(2, 1., 1., Ease::Soft, 1.01), 1.);
+        a.speed = 1.;
+        assert_eq!(a.get(2, 1.02), Some(1.));
+    }
 }
 
 
@@ -387,8 +417,14 @@ impl FramePacer {
     pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
         if input { self.active_until = now + 0.3; }
         let period = if animating || now < self.active_until { 1.0 / 60.0 } else { 0.125 };
-        if !input && self.last.is_some_and(|last| now >= last && now - last < period) {
-            return false;
+        if !input && let Some(last) = self.last && now >= last {
+            if now - last < period { return false; }
+            // Preserve the cadence after a slightly late wakeup. Once a
+            // whole frame was missed, skip it instead of issuing a burst.
+            if animating && now - last < 1.5 * period {
+                self.last = Some(last + period);
+                return true;
+            }
         }
         self.last = Some(now);
         true
@@ -398,6 +434,17 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn animation_keeps_cadence_after_jitter_but_skips_missed_frames() {
+        let mut p = FramePacer::default();
+        assert!(p.due(0., false, true));
+        assert!(p.due(0.021, false, true));
+        assert!(p.due(0.034, false, true));
+        assert!(p.due(1.01, false, true));
+        assert!(!p.due(1.011, false, true));
+        assert!(p.due(1.012, true, true));
+    }
 
     #[test]
     fn idle_frames_skip_work_but_input_and_animation_do_not_wait_for_heartbeat() {

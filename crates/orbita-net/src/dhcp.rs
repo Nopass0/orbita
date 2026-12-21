@@ -69,6 +69,8 @@ pub struct DhcpMessage {
     pub lease_seconds: Option<u32>,
     /// Router (option 3).
     pub router: Option<Ipv4Address>,
+    /// Recursive IPv4 name servers from option 6, in preference order.
+    pub dns_servers: Vec<Ipv4Address>,
     /// Subnet mask (option 1).
     pub subnet_mask: Option<Ipv4Address>,
 }
@@ -87,7 +89,8 @@ pub fn build_message(
     out: &mut [u8],
 ) -> Option<usize> {
     const BASE: usize = 240; // BOOTP header + magic cookie
-    if out.len() < BASE + 6 + 3 {
+    let optional = 6 * (usize::from(requested_ip.is_some()) + usize::from(server_id.is_some()));
+    if out.len() < BASE + 9 + optional {
         return None;
     }
     out[..BASE].fill(0);
@@ -117,7 +120,7 @@ pub fn build_message(
         out[at + 2..at + 6].copy_from_slice(&server.0);
         at += 6;
     }
-    // Option 55: parameter request list (router + mask).
+    // Option 55: parameter request list (mask, router and DNS servers).
     out[at..at + 5].copy_from_slice(&[55, 3, 1, 3, 6]);
     at += 5;
     // End marker + padding.
@@ -144,6 +147,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
     let mut server_id = None;
     let mut lease = None;
     let mut router = None;
+    let mut dns_servers = Vec::new();
     let mut mask = None;
     let mut at = 240usize;
     while at + 1 < data.len() {
@@ -162,7 +166,21 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
             (51, 4) => {
                 lease = Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]))
             }
-            (3, 4) => router = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]])),
+            (3, n) if n >= 4 && n % 4 == 0 => {
+                router = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]]));
+            }
+            (6, n) if n >= 4 && n % 4 == 0 => {
+                // Do not let a long list amplify the resolver's timeout.
+                // Reject incomplete groups rather than using a partial address.
+                for raw in value.chunks_exact(4) {
+                    if dns_servers.len() == 3 { break; }
+                    let ip = Ipv4Address::new([raw[0], raw[1], raw[2], raw[3]]);
+                    if ip != Ipv4Address::ZERO && !ip.is_broadcast() && !ip.is_multicast()
+                        && !dns_servers.contains(&ip) {
+                        dns_servers.push(ip);
+                    }
+                }
+            }
             (1, 4) => mask = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]])),
             _ => {}
         }
@@ -174,6 +192,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
         server_id,
         lease_seconds: lease,
         router,
+        dns_servers,
         subnet_mask: mask,
     })
 }
@@ -202,6 +221,8 @@ pub enum DhcpAction {
     Bound {
         address: Ipv4Address,
         router: Option<Ipv4Address>,
+        /// Recursive IPv4 DNS servers confirmed by the DHCPACK.
+        dns_servers: Vec<Ipv4Address>,
         subnet_mask: Option<Ipv4Address>,
         lease_seconds: Option<u32>,
     },
@@ -272,6 +293,7 @@ impl DhcpClient {
                 DhcpAction::Bound {
                     address: message.your_address,
                     router: message.router,
+                    dns_servers: message.dns_servers.clone(),
                     subnet_mask: message.subnet_mask,
                     lease_seconds: message.lease_seconds,
                 }
@@ -330,6 +352,20 @@ mod tests {
     }
 
     #[test]
+    fn dns_list_is_ordered_bounded_and_ignores_malformed_options() {
+        let mut reply = server_reply(DhcpOp::Ack, 9, [10, 1, 2, 3], [10, 1, 2, 1]);
+        reply.truncate(261); // Keep the DHCP options before the end marker.
+        reply.extend_from_slice(&[6, 5, 1, 2, 3, 4, 5]); // Not a list of IPv4 addresses.
+        reply.extend_from_slice(&[6, 12, 0, 0, 0, 0, 192, 0, 2, 53, 192, 0, 2, 53]);
+        reply.extend_from_slice(&[6, 12, 192, 0, 2, 9, 192, 0, 2, 8, 192, 0, 2, 7, 255]);
+        let ack = parse_message(&reply, 9).unwrap();
+        assert_eq!(ack.dns_servers, [53, 9, 8].map(|n| Ipv4Address::new([192, 0, 2, n])));
+        let server = ack.server_id;
+        assert!(build_message(DhcpOp::Request, 9, [0; 6], Some(ack.your_address), server,
+            &mut [0; 260]).is_none());
+    }
+
+    #[test]
     fn discover_builds_and_parses_back() {
         let mut out = [0u8; 256];
         let len = build_message(DhcpOp::Discover, 0x11223344, [1, 2, 3, 4, 5, 6], None, None, &mut out).unwrap();
@@ -339,6 +375,7 @@ mod tests {
         assert_eq!(out[0], 1);
         assert_eq!(&out[236..240], &[0x63, 0x82, 0x53, 0x63]);
         assert_eq!(&out[28..34], &[1, 2, 3, 4, 5, 6]);
+        assert!(out[..len].windows(5).any(|v| v == [55, 3, 1, 3, 6]));
     }
 
     #[test]

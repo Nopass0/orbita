@@ -389,6 +389,24 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args, false),
+            "js" | "ports" => {
+                let catalog = name.word == "ports";
+                let option = if catalog { "--ports" } else { "--js" };
+                let wait = catalog && args.first().is_some_and(|s| s == "--wait");
+                // Network checks can take many seconds. The desktop may run
+                // them independently. Scripts can request a blocking result.
+                let background = catalog && !wait
+                    && matches!(args.first().map(String::as_str), Some("get" | "check" | "build"))
+                    && host.background(true);
+                let mut launch = Vec::from([String::from("browser"), String::from(option)]);
+                launch.extend(args.iter().skip(usize::from(wait)).cloned());
+                let mut result = command_run(env, fs, host, &launch, background);
+                if background {
+                    host.background(false);
+                    if result.status == 0 { result.stdout.push_str("\nports: jobs"); }
+                }
+                result
+            }
             "jobs" => CommandResult::ok(host.jobs(), None),
             "ui" => match crate::design::command(fs, &args) {
                 Ok(path) => CommandResult::ok(path, None),
@@ -497,6 +515,8 @@ fn help_text() -> CommandResult {
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
+            "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
+            "ports [--wait] build node-libs [commit]   ports test node-libs",
             "ui path|edit|reset <shell|app>",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
@@ -1089,7 +1109,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ui", "ps", "which", "type", "motd", "js", "ports",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1334,7 +1354,7 @@ fn command_run(
         format!("/bin/{}.orbexec", stem),
     ];
     for candidate in &candidates {
-        if fs.read_file_path(candidate).is_ok() {
+        if fs.resolve_regular_file(candidate).is_ok() {
             return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
     }
@@ -1783,12 +1803,18 @@ mod file_command_tests {
     struct ManualTestHost {
         images: BTreeMap<String, Vec<u8>>,
         fail: bool,
+        background: bool,
     }
 
     impl ShellHost for ManualTestHost {
-        fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, _: &[String])
+        fn background(&mut self, enabled: bool) -> bool {
+            self.background = enabled;
+            true
+        }
+        fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
+            if path == "/apps/browser.orbpkg" { return Ok((0, args.join("|"))); }
             Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
@@ -1817,6 +1843,30 @@ mod file_command_tests {
         let result = run_result(true, "hello", Ok((0, String::from("started"))));
         assert_eq!(result.stdout, "started");
         assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
+    }
+
+    #[test]
+    fn browser_tools_pass_literal_arguments_to_the_guest() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/browser.orbpkg", b"fixture").unwrap();
+        let mut host = ManualTestHost::default();
+        for (cmd, expected) in [
+            ("js -e '6 * 7'", "--js|-e|6 * 7"),
+            ("js --node-libs -e '6 * 7'", "--js|--node-libs|-e|6 * 7"),
+            ("ports check servo", "--ports|check|servo"),
+            ("ports build node-libs", "--ports|build|node-libs"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!(code, 0);
+            assert_eq!(output.lines().next(), Some(expected));
+            assert!(!host.background);
+            assert_eq!(output.contains("ports: jobs"), cmd.starts_with("ports"));
+        }
+        let (_, waiting) = run_with_host(&mut fs, &mut host, "ports --wait get bun");
+        assert_eq!(waiting.lines().next(), Some("--ports|get|bun"));
+        assert!(!waiting.contains("ports: jobs"));
+        assert!(!host.background);
     }
 
     #[test]

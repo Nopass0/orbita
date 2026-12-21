@@ -62,6 +62,8 @@ pub struct NetworkInterface {
     /// Default IPv6 router and its lifetime in seconds.
     pub ipv6_router: Option<Ipv6Addr>,
     pub ipv6_router_lifetime: u16,
+    /// Recursive IPv4 DNS servers in the current DHCPv4 lease (option 6).
+    pub ipv4_dns: Vec<Ipv4Address>,
     /// Recursive DNS servers learned from RA RDNSS or DHCPv6.
     pub ipv6_dns: Vec<Ipv6Addr>,
 }
@@ -80,6 +82,7 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv4_dns: Vec::new(),
             ipv6_dns: Vec::new(),
         }
     }
@@ -102,6 +105,7 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv4_dns: Vec::new(),
             ipv6_dns: Vec::new(),
         }
     }
@@ -908,7 +912,7 @@ impl NetworkStack {
                 self.udp_broadcast_frame(crate::dhcp::CLIENT_PORT, crate::dhcp::SERVER_PORT, &reply);
                 self.dhcp = Some(client);
             }
-            crate::dhcp::DhcpAction::Bound { address, router, subnet_mask, .. } => {
+            crate::dhcp::DhcpAction::Bound { address, router, dns_servers, subnet_mask, .. } => {
                 self.dhcp = Some(client);
                 self.dhcp_bound = true;
                 // Configure the requesting interface with the lease.
@@ -918,10 +922,11 @@ impl NetworkStack {
                 if let Some(interface) = self
                     .interfaces
                     .iter_mut()
-                    .find(|i| i.kind == InterfaceKind::Ethernet)
+                    .find(|i| i.kind == InterfaceKind::Ethernet && i.up)
                 {
                     interface.address = address;
                     interface.gateway = router;
+                    interface.ipv4_dns = dns_servers;
                     interface.prefix = prefix;
                 }
             }
@@ -1923,6 +1928,36 @@ mod tests {
             assert!(!stack.dhcp_start());
             assert!(stack.dhcp.is_none());
             assert!(stack.take_tx_frame().is_none());
+        }
+    }
+
+    #[test]
+    fn dhcp_dns_servers_are_installed_on_ack_and_replaced_with_the_lease() {
+        use crate::dhcp::{DhcpOp, build_message};
+        let mut stack = stack_with_nic();
+        for dns in [Some([192, 0, 2, 53]), None] {
+            assert!(stack.dhcp_start());
+            let xid = stack.dhcp.as_ref().unwrap().transaction_id();
+            let mut packet = [0u8; 288];
+            for op in [DhcpOp::Offer, DhcpOp::Ack] {
+                let n = build_message(op, xid, [0; 6], None, Some(Ipv4Address::new([10, 0, 2, 2])),
+                    &mut packet).unwrap();
+                packet[0] = 2;
+                packet[16..20].copy_from_slice(&[10, 0, 2, 15]);
+                let mut end = n - 1;
+                if let Some(ip) = dns {
+                    packet[end..end + 2].copy_from_slice(&[6, 4]);
+                    packet[end+2..end+6].copy_from_slice(&ip);
+                    end += 6;
+                }
+                packet[end] = 255;
+                stack.dhcp_input(&packet[..=end]);
+                if op == DhcpOp::Offer && dns.is_some() {
+                    assert!(stack.interfaces.iter().all(|i| i.ipv4_dns.is_empty()));
+                }
+            }
+            let eth = stack.interfaces.iter().find(|i| i.kind == InterfaceKind::Ethernet).unwrap();
+            assert_eq!(eth.ipv4_dns, dns.map(Ipv4Address::new).as_slice());
         }
     }
 

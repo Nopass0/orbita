@@ -161,7 +161,6 @@ impl TerminalApp {
     /// `()`; records a prompt line and trims the output on every exit path.
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
         let trimmed = line.trim();
-        self.history.submit(trimmed);
         self.search = None;
         self.search_enter_held = false;
         self.output_selection = None;
@@ -170,8 +169,11 @@ impl TerminalApp {
             if !remote.post(format!("execute\n{line}")) {
                 self.input.set(line);
                 self.output("Команда слишком длинная или очередь занята", Tone::Error);
+            } else {
+                self.history.submit(trimmed);
             }
         } else {
+            self.history.submit(trimmed);
             self.echo(line);
             self.run_command(trimmed, cx_sys, settings, requests);
         }
@@ -190,6 +192,23 @@ impl TerminalApp {
     // service. A worker can select a compatible operation, never supply a script.
     fn apply_reply(&mut self, request: &str, response: &str, cx: &mut AppCx) {
         use orbita_sdk::view::workspace::split;
+        if let Some(path) = request.strip_prefix("start\n") {
+            if response == "ready" && path.starts_with('/') && !path.chars().any(char::is_control) {
+                self.cwd = String::from(path);
+            } else {
+                self.output(&format!("Каталог недоступен: {path}"), Tone::Error);
+            }
+            return;
+        }
+        if let Some(query) = request.strip_prefix("reverse\n") {
+            if let Some(search) = self.search.as_mut()
+                && let Some(command) = search.accept(query, response, &self.history) {
+                self.input.set(command);
+                self.history.cancel();
+                self.search = None;
+            }
+            return;
+        }
         if request.starts_with("complete\n") {
             if let Some(hint) = completion::finish(&mut self.input, &self.cwd, request, response) {
                 self.output(&hint, Tone::Dim);
@@ -354,7 +373,11 @@ impl TerminalApp {
             self.follow = true;
         }
         let Some(search) = &mut self.search else { return false };
-        match search.update(input, clipboard, &self.history, started) {
+        if input.keys.iter().any(|k| k.key == Key::Enter && !k.down) {
+            self.search_enter_held = false;
+        }
+        match search.update(input, clipboard, &self.history, started, self.remote.as_mut()) {
+            SearchAction::Wait => self.search_enter_held = true,
             SearchAction::Stay => {}
             SearchAction::Cancel => self.search = None,
             SearchAction::Recall(command) => {
@@ -763,6 +786,43 @@ mod tests {
     }
 
     #[test]
+    fn worker_search_drops_stale_results_and_recalls_only_a_matching_local_entry() {
+        let mut sys = ShellPort::demo("test", "test");
+        let mut t = TerminalApp::new(&mut sys);
+        t.remote = Some(Default::default());
+        let mut clip = crate::clipboard::Clipboard::default();
+        for command in ["echo abc", "echo def", "echo abc newer"] { t.history.submit(command); }
+        let repeat = frame("", Some((Key::Char('r'), true)));
+        t.search_frame(&repeat, &mut clip);
+        t.search_frame(&frame("a", None), &mut clip);
+        assert_eq!(t.remote.as_mut().unwrap().take().unwrap(), b"reverse\na");
+        t.search_frame(&frame("b", None), &mut clip);
+        t.search_frame(&frame("c", None), &mut clip);
+        t.search_frame(&repeat, &mut clip);
+        t.search_frame(&frame("", Some((Key::Enter, false))), &mut clip);
+        let mut ui = crate::ui::Ui::new();
+        let mut requests = Vec::new();
+        let mut cx = crate::apps::AppCx {
+            ui: &mut ui, sys: &mut sys, settings: &mut Settings::default(),
+            stats: &Default::default(), requests: &mut requests, focused: true, wid: 1,
+        };
+        let mut reply = |t: &mut TerminalApp| {
+            let r = t.remote.as_mut().unwrap();
+            r.reply(b"matches\nffff".to_vec());
+            let (request, response) = r.received().unwrap();
+            t.apply_reply(&request, &response, &mut cx);
+        };
+        reply(&mut t);
+        assert!(t.search.is_some());
+        assert_eq!(t.remote.as_mut().unwrap().take().unwrap(), b"reverse\nabc");
+        reply(&mut t);
+        assert!(t.search.is_none());
+        assert_eq!(t.input.text, "echo abc");
+        assert!(t.remote.as_ref().unwrap().idle());
+        assert!(requests.is_empty());
+    }
+
+    #[test]
     fn reverse_search_can_recall_an_older_command_without_submitting_it() {
         let mut sys = ShellPort::demo("test", "test");
         let mut term = TerminalApp::new(&mut sys);
@@ -907,7 +967,8 @@ mod tests {
         }
         assert!(local_requests.is_empty());
         assert!(t.lines.iter().all(|l| l.tone != Tone::Prompt));
-        exchange(&mut t, "start", "ready");
+        exchange(&mut t, "start\n/home/user", "ready");
+        assert_eq!(t.cwd, "/home/user");
         exchange(&mut t, "execute\necho single", "interpreter\necho forged");
         assert_eq!(t.lines.iter().filter(|l| l.text == "single").count(), 1);
         assert!(!t.lines.iter().any(|l| l.text == "forged"));

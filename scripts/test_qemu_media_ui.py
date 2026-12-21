@@ -2,12 +2,27 @@
 from pathlib import Path
 import runpy
 import unittest
+import tempfile
+import wave
 
 media = runpy.run_path(str(Path(__file__).with_name("qemu-media-ui.py")))
 picture, changed = media["picture"], media["changed"]
 
 
 class MediaTests(unittest.TestCase):
+    def test_line_out_rejects_empty_and_silent_dma(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.wav"
+            for block in (b"", b"\0" * 20000, b"\x10\x01" * 10000):
+                with wave.open(str(path), "wb") as stream:
+                    stream.setparams((2, 2, 48000, 0, "NONE", ""))
+                    stream.writeframes(block)
+                if any(block):
+                    media["check_wave"](path)
+                else:
+                    with self.assertRaises(AssertionError):
+                        media["check_wave"](path)
+
     def test_video_excludes_chrome_timeline_and_background(self):
         screen = bytearray(1920 * 1080 * 3)
 

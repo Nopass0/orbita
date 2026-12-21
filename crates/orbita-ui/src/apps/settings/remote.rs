@@ -54,11 +54,28 @@ impl SettingsApp {
         let (op, body) = split(request);
         let (kind, data) = split(reply);
         match (op, kind) {
-            ("page" | "find", "show") if op == "find" || body == data => {
-                if let Some(section) = Section::ALL.iter().find(|s| s.key() == data) {
-                    self.section = *section;
-                    self.scroll = 0.;
+            ("page" | "find", "show") => {
+                let (key, fields) = split(data);
+                if (op == "page" && body != key)
+                    || (op == "find" && split(body) != (cx.settings.language.key(), &self.search.text)) {
+                    return;
                 }
+                let Some(section) = Section::ALL.into_iter().find(|s| s.key() == key) else { return };
+                let (names, network) = split(fields);
+                if network.len() > 512 || network.chars().any(char::is_control)
+                    || (!network.is_empty() && section != Section::Network) { return; }
+                let mut mask = 0u32;
+                for name in names.split_ascii_whitespace() {
+                    let Some((_, super::Action::Field(page, control))) =
+                        super::BINDINGS.iter().find(|(binding, _)| *binding == name) else { return };
+                    if *page != section { return; }
+                    mask |= 1 << *control as u32;
+                }
+                if mask == 0 { return; }
+                self.fields = mask;
+                self.state.network = (!network.is_empty()).then(|| network.into());
+                self.section = section;
+                self.scroll = 0.;
             }
             ("query", "mask") if split(body) == (cx.settings.language.key(), &self.search.text) => {
                 self.visible = data.parse().unwrap_or(u8::MAX);

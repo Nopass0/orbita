@@ -168,14 +168,49 @@ impl PersistentFrameAllocator {
         None
     }
 
-    /// Allocates one zeroed 4 KiB frame.
     /// Current usable-region walk position, for handing allocation over to
     /// [`PersistentFrameAllocator`] after boot.
     pub fn cursor(&self) -> (usize, u64) {
         (self.region_index, self.next_addr)
     }
 
+    /// Allocates one zeroed 4 KiB frame.
     pub fn allocate_frame(&mut self) -> Option<PageFrame> {
+        let mut address = 0;
+        (self.allocate_batch(core::slice::from_mut(&mut address)) == 1)
+            .then_some(PageFrame { start: PhysAddr(address) })
+    }
+
+    // Remove all free-list links before clearing a contiguous run. Fresh
+    // frames ascend, recycled frames are frequently in the reverse order.
+    fn allocate_batch(&mut self, output: &mut [u64]) -> usize {
+        let mut count = 0;
+        for address in output.iter_mut() {
+            let Some(frame) = self.take_frame() else { break };
+            *address = frame.start.0;
+            count += 1;
+        }
+        let mut rest = &output[..count];
+        while let Some(&first) = rest.first() {
+            let (mut low, mut high) = (first, first);
+            rest = &rest[1..];
+            while let Some(&next) = rest.first() {
+                if next == high + PAGE_SIZE as u64 {
+                    high = next;
+                } else if next + PAGE_SIZE as u64 == low {
+                    low = next;
+                } else {
+                    break;
+                }
+                rest = &rest[1..];
+            }
+            // SAFETY: every page in this run is identity mapped and exclusive.
+            unsafe { core::ptr::write_bytes(low as *mut u8, 0, (high - low) as usize + PAGE_SIZE) };
+        }
+        count
+    }
+
+    fn take_frame(&mut self) -> Option<PageFrame> {
         let frame = if self.free_head != 0 {
             let head = self.free_head;
             // SAFETY: free frames are identity mapped; allocate_frame is the
@@ -186,10 +221,6 @@ impl PersistentFrameAllocator {
         } else {
             self.bump()?
         };
-        // SAFETY: the frame is mapped and exclusively owned by the caller.
-        unsafe {
-            core::ptr::write_bytes(frame.start.0 as *mut u8, 0, PAGE_SIZE);
-        }
         self.allocated_frames += 1;
         Some(frame)
     }
@@ -507,6 +538,12 @@ pub fn allocate_persistent_frame() -> Option<PageFrame> {
     PERSISTENT_FRAMES.lock().as_mut()?.allocate_frame()
 }
 
+/// Fill a prefix with exclusively owned zeroed frame addresses. Short
+/// allocation is allowed. The caller owns exactly the returned count.
+pub fn allocate_persistent_batch(output: &mut [u64]) -> usize {
+    PERSISTENT_FRAMES.lock().as_mut().map_or(0, |p| p.allocate_batch(output))
+}
+
 pub fn free_persistent_frame(frame: PageFrame) -> bool {
     PERSISTENT_FRAMES
         .lock()
@@ -734,6 +771,21 @@ mod tests {
         let bytes = unsafe { core::slice::from_raw_parts(reused.start.0 as *const u8, PAGE_SIZE) };
         assert!(bytes.iter().all(|byte| *byte == 0));
         assert_eq!(frames.stats(), (0, 2));
+
+        let mut batch = [0; 7];
+        assert_eq!(frames.allocate_batch(&mut batch), 6);
+        for &address in &batch[..6] {
+            // SAFETY: each page belongs to this allocation.
+            unsafe { core::ptr::write_bytes(address as *mut u8, 0x7f, PAGE_SIZE) };
+            assert!(frames.free_frame(PageFrame { start: PhysAddr(address) }));
+        }
+        assert_eq!(frames.allocate_batch(&mut batch), 6);
+        assert_eq!(batch[6], 0);
+        for &address in &batch[..6] {
+            // SAFETY: returned pages are exclusively owned by the caller.
+            let page = unsafe { core::slice::from_raw_parts(address as *const u8, PAGE_SIZE) };
+            assert!(page.iter().all(|b| *b == 0));
+        }
 
         // Starting at a later cursor must never hand out earlier frames.
         let mut later = PersistentFrameAllocator::new(&[region], 0, base as u64 + 4 * PAGE_SIZE as u64);

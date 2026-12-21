@@ -411,10 +411,10 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
-    load_elf_image(image, false)
+    load_elf_image(image, false, false)
 }
 
-fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
+fn load_elf_image(image: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
@@ -488,7 +488,9 @@ fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
                 p_paddr as *mut u8,
                 p_filesz as usize,
             );
-            // Zero the .bss tail beyond the file image.
+            // Private roots were just cleared. The dedicated heap has no
+            // file bytes and is disjoint from every other LOAD segment.
+            if fresh && is_heap(ph) { continue; }
             ptr::write_bytes(
                 (p_paddr + p_filesz) as *mut u8,
                 0,
@@ -1042,10 +1044,13 @@ fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::reso
         }
     }
     if config.servers.is_empty() {
+        for address in &interface.ipv4_dns {
+            config.servers.push(NameServer::V4(*address, 53));
+        }
         for address in &interface.ipv6_dns {
             config.servers.push(NameServer::V6(*address, 53));
         }
-        if let Some(gateway) = interface.gateway {
+        if config.servers.is_empty() && let Some(gateway) = interface.gateway {
             config.servers.push(NameServer::V4(gateway, 53));
         }
     }
@@ -1800,7 +1805,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
     match nr {
         op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE | op::VIEW_PATCH
-        | op::VIEW_OPEN | op::VIEW_COPY | op::VIEW_FRAME | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
+        | op::VIEW_OPEN | op::VIEW_COPY | op::VIEW_FRAME | op::MEDIA_AUDIO | op::MEDIA_SILENCE
+        | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
         }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
@@ -2974,7 +2980,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
             let id = req.a1 as usize;
             let cap = match req.a4 {
-                0 | 1 => req.a3.min(512),
+                0 | 1 => req.a3.min(16 * 1024),
                 2 | 5 => req.a3,
                 3 | 4 => req.a3.min(1),
                 _ => return count_error(AbiStatus::InvalidArgument),
@@ -4302,7 +4308,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 privileged,
             );
             // Validate before dropping old mappings, then load into zero-backed APP.
-            let entry = match load_elf_image(executable.payload(), true) {
+            let entry = match load_elf_image(executable.payload(), true, false) {
                 Ok(entry) => entry,
                 Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),
@@ -4350,4 +4356,4 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
-pub(crate) use background::{start_background, poll_background, job_status, sync_windows, mount_workspace};
+pub(crate) use background::{start_background, poll_background, job_status, sync_windows, mount_workspace, warm_launch};

@@ -14,6 +14,7 @@
 //! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
 //! - `orbita-build pack-all --terminal-smoke` — create a test-only terminal fixture image
 //! - `orbita-build pack-all --smp-smoke` — create the isolated user-worker test image
+//! - `orbita-build pack-all --load-smoke` — stock desktop plus the I/O workload
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
 //! by the `dm` build; inside the OS `pkg install <name>` copies them to
@@ -55,6 +56,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--layout-smoke" => cmd_pack_all(Some(Smoke::Layout)),
         Some("pack-all") if args.len() == 2 && args[1] == "--terminal-smoke" => cmd_pack_all(Some(Smoke::Terminal)),
         Some("pack-all") if args.len() == 2 && args[1] == "--smp-smoke" => cmd_pack_all(Some(Smoke::Smp)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--load-smoke" => cmd_pack_all(Some(Smoke::Load)),
         Some("pack-all") if args.len() == 2 && args[1] == "--exit-smoke" => cmd_pack_all(Some(Smoke::ExitHandlers)),
         Some("pack-all") if args.len() == 1 => cmd_pack_all(None),
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
@@ -409,7 +411,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Layout, ExitHandlers }
+enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
@@ -492,10 +494,10 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             packed += 1;
             "orbita-layout-smoke-pkg.img"
         }
-        Some(Smoke::Smp) => {
+        Some(kind @ (Smoke::Smp | Smoke::Load)) => {
             pack_std(&root.join("tests/apps/cpu-probe"), "cpu-probe", false, None, &mut packed_files);
             packed += 1;
-            "orbita-smp-smoke-pkg.img"
+            if matches!(kind, Smoke::Load) { "orbita-load-smoke-pkg.img" } else { "orbita-smp-smoke-pkg.img" }
         }
         Some(Smoke::Terminal) => {
             pack_std(
@@ -531,7 +533,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
@@ -549,6 +551,12 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
     let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
     let img_path = root.join("target").join(image_name);
     fs::write(&img_path, &image).expect("write orbita-pkg.img");
+    // Test-only and one-off packages may coexist in the build directory.
+    // Publish only the ordered names actually included in the stock image.
+    if smoke.is_none() {
+        let names: Vec<_> = packed_files.iter().map(|(name, _)| name.as_str()).collect();
+        fs::write(root.join("target/orbita-pkg.list"), names.join("\n")).expect("write stock package list");
+    }
     println!(
         "packed {packed} app(s) into {} ({} bytes)",
         img_path.display(),

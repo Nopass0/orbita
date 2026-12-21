@@ -7,6 +7,27 @@ pub const MAX_WIDTH: u32 = 960;
 /// Largest supported frame height in pixels.
 pub const MAX_HEIGHT: u32 = 720;
 
+/// Queue a short mono signed PCM block. Returns false if the device is absent,
+/// the queue is full or the rate is outside 8000..=48000 Hz. Never waits for DMA.
+pub fn audio(samples: &[i16], rate: u32) -> bool {
+    nr::pcm_bytes(samples.len() as u64, rate as u64).is_some()
+        && call(nr::MEDIA_AUDIO, samples.as_ptr() as u64, samples.len() as u64, rate as u64, 0) == 0
+}
+
+/// Flush the active window's pending PCM on pause or discontinuous playback.
+pub fn audio_clear() {
+    let _ = call(nr::MEDIA_SILENCE, 0, 0, 0, 0);
+}
+
+#[test]
+fn audio_buffers_have_checked_lengths_and_supported_rates() {
+    assert_eq!(nr::pcm_bytes(4096, 48000), Some(8192));
+    assert_eq!(nr::pcm_bytes(1, 8000), Some(2));
+    for (samples, hz) in [(0, 44100), (1, 7999), (1, 48001), (4097, 22050), (u64::MAX, 10000)] {
+        assert!(nr::pcm_bytes(samples, hz).is_none());
+    }
+}
+
 /// Replace the current picture without rebuilding the scene. Rows must be
 /// packed from top to bottom, three bytes (red, green, blue) per pixel.
 /// The host copies accepted pixels before returning. A rejected update

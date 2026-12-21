@@ -34,10 +34,12 @@ fn view(name: &str) -> NativeView {
     let mut packet = b"OV01".to_vec();
     field(&mut packet, name.as_bytes());
     field(&mut packet, layout.as_bytes());
-    field(
-        &mut packet,
-        &std::fs::read(app.join("ui/style.css")).unwrap(),
-    );
+    let css = if name == "images" {
+        "ui/error.css"
+    } else {
+        "ui/style.css"
+    };
+    field(&mut packet, &std::fs::read(app.join(css)).unwrap());
     // Synthetic event IDs are never dispatched. The real parser checks
     // registered controls and loads the same font, image and CSS resources.
     let mut actions = Vec::new();
@@ -174,6 +176,11 @@ fn measure_bands(mut desktop: Desktop) {
         ..Default::default()
     };
     let mut plan = Bands::new(HEIGHT, 3);
+    let available = if std::env::args().any(|arg| arg == "--serial") {
+        1
+    } else {
+        3
+    };
     let mut bands: Vec<_> = (0..plan.count())
         .map(|i| {
             Mutex::new((
@@ -204,6 +211,9 @@ fn measure_bands(mut desktop: Desktop) {
     let mut other = orbita_ui::gfx::soft::SavedScene::new(other);
     let prewarm = std::env::args().any(|arg| arg == "--prewarm");
     let verify = std::env::args().any(|arg| arg == "--verify");
+    let tablet = std::env::args().any(|arg| arg == "--tablet");
+    let capture = tablet || std::env::args().any(|arg| arg == "--capture");
+    let updates = std::env::args().any(|arg| arg == "--updates");
     let mut reference =
         [ThemeMode::Dark, ThemeMode::Light].map(|_| SoftRenderer::new(WIDTH as u32, HEIGHT as u32));
     let mut expected = if verify {
@@ -214,24 +224,48 @@ fn measure_bands(mut desktop: Desktop) {
     let mut time = 20.;
     for (name, frames, period) in [("drag", 120, 1. / 60.), ("theme", 40, 0.18)] {
         let mut times = Vec::new();
+        let mut stages = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         let mut switched = 0;
         for i in 0..=frames {
-            let x = if name == "drag" {
+            let x = if tablet && name == "drag" {
+                360. + (60 - (i % 120 - 60i32).abs()) as f32 * 2.
+            } else if name == "drag" {
                 360. + (30 - (i % 60 - 30i32).abs()) as f32 * 4.
             } else {
                 360.
             };
-            desktop.windows.last_mut().unwrap().rect.x = x;
+            let mut event = input(time, x + 96.);
+            if tablet {
+                // QMP abs axis -> virtio tablet -> logical screen coordinates.
+                let abs =
+                    |v: f32, size: usize| (v * 32767. / size as f32).round() / 32767. * size as f32;
+                event.mouse = Some(Vec2::new(abs(x + 96., WIDTH), abs(89., HEIGHT)));
+            }
+            if capture {
+                if name == "drag" {
+                    event.buttons = orbita_ui::MouseButtons(orbita_ui::MouseButtons::LEFT);
+                }
+            } else {
+                desktop.windows.last_mut().unwrap().rect.x = x;
+            }
             desktop.settings.mode = if name == "theme" && i % 2 != 0 {
                 ThemeMode::Light
             } else {
                 ThemeMode::Dark
             };
             if let App::Native(monitor) = &mut desktop.windows[0].app {
-                monitor.text("updates", format!("Обновлений · {}", time as u32));
+                let counter = if updates { i as u32 } else { time as u32 };
+                monitor.text("updates", format!("Обновлений · {counter}"));
             }
             let start = Instant::now();
-            desktop.frame(&input(time, x + 96.));
+            desktop.frame(&event);
+            let recorded = Instant::now();
+            if capture {
+                assert!(
+                    (desktop.windows.last().unwrap().rect.x - x).abs() <= 0.06,
+                    "pointer capture lost on frame {i}"
+                );
+            }
             time += period;
             let p = &desktop.ui.p;
             let (frame, atlas) = (p.frame(), &p.fonts.atlas);
@@ -253,7 +287,8 @@ fn measure_bands(mut desktop: Desktop) {
                 switched += 1;
             }
             let damage = current.prepare_frame(frame, atlas);
-            let workers = plan.prepare(&damage).min(3);
+            let workers = plan.prepare(&damage).min(available);
+            let prepared = Instant::now();
             let draw = || {
                 while let Some(j) = plan.claim() {
                     let mut band = bands[j].lock().unwrap();
@@ -275,6 +310,7 @@ fn measure_bands(mut desktop: Desktop) {
                 }
                 draw();
             });
+            let painted = Instant::now();
             // Account for writes to a RAM target, including unchanged
             // regions restored from another theme. No guest GOP is touched.
             for (j, b) in bands.iter_mut().enumerate() {
@@ -295,7 +331,8 @@ fn measure_bands(mut desktop: Desktop) {
                     }
                 }
             }
-            let ms = start.elapsed().as_secs_f64() * 1000.;
+            let done = Instant::now();
+            let ms = (done - start).as_secs_f64() * 1000.;
             if prewarm && name == "theme" && i == 1 {
                 println!("first switch damage={damage:?}");
             }
@@ -337,6 +374,14 @@ fn measure_bands(mut desktop: Desktop) {
             }
             if i > 0 {
                 times.push(ms);
+                for (s, dt) in stages.iter_mut().zip([
+                    recorded - start,
+                    prepared - recorded,
+                    painted - prepared,
+                    done - painted,
+                ]) {
+                    s.push(dt.as_secs_f64() * 1000.);
+                }
             }
         }
         let first = times[0];
@@ -352,5 +397,13 @@ fn measure_bands(mut desktop: Desktop) {
             times[(n * 95).div_ceil(100) - 1],
             times[n - 1]
         );
+        for (phase, mut samples) in ["ui", "prepare", "paint", "copy"].into_iter().zip(stages) {
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "  {phase} p50={:.3} p95={:.3} ms",
+                samples[n / 2 - 1],
+                samples[(n * 95).div_ceil(100) - 1]
+            );
+        }
     }
 }
