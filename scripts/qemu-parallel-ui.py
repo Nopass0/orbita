@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Exercise concurrent user execution, six SDK windows, or a persistent override."""
 import argparse
+from contextlib import contextmanager, ExitStack
+import json
+import os
+import socket
 from pathlib import Path
 import re
 import runpy
@@ -19,6 +23,165 @@ def intervals(log):
                       r"input_samples=\d+ input_p95_ms=\d+\.\d+\r?(?=\n)", log)
 
 
+def reports(log, *, details=False):
+    """Pair one complete display budget with its own timing samples."""
+    result = []
+    for chunk in log.split("gui budget ")[1:]:
+        lines = intervals(chunk)
+        if not lines:
+            continue
+        head = chunk.splitlines()[0]
+        data = dict(re.findall(r"(\w+)=([\d.]+)", head + " " + lines[0]))
+        required = {"presented", "per_s", "over_60hz", "max_ms", "frame_samples",
+                    "frame_p95_ms", "input_samples", "input_p95_ms"}
+        if data.keys() >= required:
+            entry = {k: float(v) if "." in v else int(v) for k, v in data.items()}
+            if details:
+                raster = re.search(r"gui raster ([^\n]+)\n", chunk)
+                phases = re.findall(r"gui phases (p95|slowest) ([^\n]+)\n", chunk)
+                if not raster or {kind for kind, _ in phases} != {"p95", "slowest"}:
+                    continue
+                entry["raster"] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", raster[1])}
+                for kind, timing in phases:
+                    entry[kind] = {k: float(v) for k, v in re.findall(r"(\w+)=([\d.]+)", timing)}
+            result.append(entry)
+    return result
+
+
+def dispatch_durations(times):
+    """Host-side time between movement commands, including QMP and our own delays."""
+    ordered = sorted((b - a) * 1000 for a, b in zip(times, times[1:]))
+    if not ordered:
+        return {}
+    values = {f"dispatch_p{p}_ms": round(ordered[(p * len(ordered) - 1) // 100], 3)
+              for p in (50, 95)}
+    values["dispatch_max_ms"] = round(ordered[-1], 3)
+    return values
+
+
+def prime_motion(previous, step, row_count, clock=time.monotonic):
+    """Stay in motion while the previous report finishes on the serial worker."""
+    start = next_poll = clock()
+    n = 0
+    while clock() - start < 30:
+        step(n)
+        n += 1
+        now = clock()
+        if now < next_poll:
+            continue
+        next_poll = now + .025
+        seen = row_count()
+        if seen > previous:
+            return seen, n
+    raise TimeoutError("no display interval while starting motion")
+
+
+def visible_wallpaper(rgb):
+    """Sample the clear strip between desktop icons and the Settings shadow."""
+    points = ((y * 1920 + x) * 3 for y in range(150, 941, 40) for x in range(175, 236, 20))
+    return [rgb[p:p + 3] for p in points]
+
+
+def wallpaper_route(requested, trips):
+    """Each round-trip returns to the requested wallpaper before the drag test."""
+    other = "orbit" if requested == "lagoon" else "lagoon"
+    return [requested] + [other, requested] * trips
+
+
+def check_wallpaper_switch(history, value, previous, visible):
+    """Visible samples must change on a switch and match every return exactly."""
+    assert len(previous) == len(visible) > 0
+    changed = sum(a != b for a, b in zip(previous, visible))
+    assert changed > len(visible) // 2, f"no visible change for {value}"
+    assert history.setdefault(value, visible) == visible, f"stale pixels on return to {value}"
+
+
+def photo_samples(rgb, source, position, title_height=46):
+    """Check an edge-to-edge 640 by 360 photo against the 1280 by 720 original."""
+    def mix(a, b):
+        return (a + b + 1) // 2
+
+    left, top = position
+    checked = 0
+    # Avoid rounded corners, include the first/last image rows and both sides.
+    for x in [0, 1, 36, 97, 173, 290, 439, 578, 607, 638, 639]:
+        for y in [0, 1, 18, 53, 111, 171, 257, 307, 341, 358, 359]:
+            if (x < 32 or x >= 608) and (y < 32 or y >= 328):
+                continue
+            # Pixel-centred, bilinear sampling with rounding after each axis.
+            pixels = [source[2 * x + dx, 2 * y + dy] for dy in range(2) for dx in range(2)]
+            expected = bytes(mix(mix(a, b), mix(c, d)) for a, b, c, d in zip(*pixels))
+            start = 3 * ((top + title_height + y) * 1920 + left + x)
+            actual = rgb[start:start + 3]
+            assert actual == expected, (x, y, actual, expected)
+            checked += 1
+    return checked
+
+
+def check_theme_panels(views):
+    """Reject a stale panel or a theme change that only redrew a button."""
+    dark, light = views["dark"], views["light"]
+    assert len(dark) == len(light) > 0
+    assert sum(light) - sum(dark) > 48 * len(light), "Settings did not change theme"
+
+
+def check_deadlines(samples, changes=()):
+    """60 Hz requires both timely frames and enough actual presentations during drag."""
+    assert {"drag", "theme"} <= {row["scenario"] for row in samples}, samples
+    for row in samples:
+        assert row["input_samples"] and row["presented"], row
+        assert row["over_60hz"] == 0, row
+        if row["scenario"] in ("drag", "pointer"):
+            assert row["per_s"] >= 60, row
+            if "gaps_over_60hz" in row:
+                assert row["gap_samples"] and row["gaps_over_60hz"] == 0, row
+
+    for event in changes:
+        if event["kind"] == "theme":
+            assert event["total_ms"] <= 1000 / 60, event
+
+
+def displayed_changes(log):
+    """Only the GOP completion marker closes a selection, never its saved preference."""
+    pattern = (r"gui change kind=(theme|wallpaper) value=([a-z-]+) changed=(true|false) "
+               r"prepare_ms=([\d.]+) display_ms=([\d.]+) total_ms=([\d.]+)\r?\n")
+    return [
+        {"kind": kind, "value": value, "changed": changed == "true", "prepare_ms": float(prepare),
+         "display_ms": float(display), "total_ms": float(total)}
+        for kind, value, changed, prepare, display, total in re.findall(pattern, log)
+    ]
+
+
+def appearance_changes(log):
+    """Only complete, serialised snapshots count as published appearance events."""
+    return [(theme, int(revision)) for theme, revision in re.findall(
+        r"Orbita OS: appearance theme=(light|dark) lang=\w+ revision=(\d+)\r?\n", log)]
+
+
+def check_appearance(changes, requested):
+    """Every accepted switch must retain its own revision, including u32 wrap."""
+    assert [mode for mode, _ in changes] == requested, (changes, requested)
+    for (_, previous), (_, current) in zip(changes, changes[1:]):
+        assert current == (previous + 1) % (1 << 32), (previous, current)
+
+
+def check_markers(log, requested):
+    """Smoke labels and preferences share the ordered diagnostics queue."""
+    counts = [int(n) for n in re.findall(
+        r"desktop: label updated updates [^\r\n]+? (\d+)\r?\n", log)]
+    assert len(counts) >= 2 and counts == list(range(len(counts))), counts
+    events = re.findall(
+        r"(desktop: preference theme |Orbita OS: appearance theme=)(light|dark)"
+        r"(?: lang=\w+ revision=\d+)?\r?\n", log)
+    expected = [(prefix, mode) for mode in requested
+                for prefix in ("desktop: preference theme ", "Orbita OS: appearance theme=")]
+    # Boot may publish a restored setting. Our sample starts with the first
+    # explicit application preference and includes every later snapshot.
+    first = next((i for i, (name, _) in enumerate(events) if name.startswith("desktop:")), len(events))
+    assert events[first:] == expected, (events[first:], expected)
+    return len(counts)
+
+
 def check_overlap(log):
     """Require intersecting user intervals and real timer stops on both workers."""
     match = re.search(
@@ -32,7 +195,46 @@ def check_overlap(log):
     return match.group()
 
 
-def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
+@contextmanager
+def guest_qmp(argv, loopback=False):
+    """Let QEMU dial a loopback-only listener to avoid slow Windows stdio polling."""
+    with ExitStack() as stack:
+        endpoint = "stdio"
+        if loopback:
+            listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(.2)
+            endpoint = f"tcp:127.0.0.1:{listener.getsockname()[1]},server=off"
+        pipe = subprocess.DEVNULL if loopback else subprocess.PIPE
+        with subprocess.Popen([*argv, "-qmp", endpoint], stdin=pipe, stdout=pipe) as proc:
+            try:
+                if loopback:
+                    deadline = time.monotonic() + 30
+                    while True:
+                        try:
+                            channel, _ = listener.accept()
+                            break
+                        except socket.timeout:
+                            if proc.poll() is not None or time.monotonic() >= deadline:
+                                raise RuntimeError("QEMU did not connect to the local QMP socket")
+                    listener.close()
+                    stack.enter_context(channel)
+                    channel.settimeout(45)
+                    channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    reader = stack.enter_context(channel.makefile("rb"))
+                    writer = stack.enter_context(channel.makefile("wb"))
+                else:
+                    reader, writer = proc.stdout, proc.stdin
+                yield Qmp(reader, writer)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+
+
+def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
+             wallpaper=None, count=1, strict=False, pointer=False, delay_ms=3, transport="stdio", photo_fit=False,
+             wallpaper_roundtrips=0):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -40,7 +242,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
         qmp.call("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / size)}}
             for axis, v, size in [("x", x, 1920), ("y", y, 1080)]])
-        time.sleep(delay)
+        if delay:
+            time.sleep(delay)
 
     def button(down):
         qmp.call("input-send-event", events=[
@@ -52,17 +255,21 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
         button(True)
         button(False)
 
-    def keys(*codes):
+    def keys(*codes, delay=.11):
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
                  **{"hold-time": 35})
-        time.sleep(.11)
+        if delay:
+            time.sleep(delay)
 
-    def command(text):
+    def command(text, timed=False):
         for c in text:
             keys({" ": "spc", "/": "slash", ".": "dot", "-": "minus",
                   ";": "semicolon"}.get(c, c))
-        keys("ret")
-        time.sleep(.3)
+        start = time.monotonic()
+        keys("ret", delay=0 if timed else .11)
+        if not timed:
+            time.sleep(.3)
+        return start
 
     def capture(name):
         time.sleep(.45)
@@ -155,68 +362,221 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False):
     move(880, 90)
     button(False)
     positions["about"] = (780, 68)
+    if photo_fit:
+        # The shadow of the last raised window reaches the two leftmost
+        # columns of the photograph. Raise the viewer before comparing
+        # its pixels, including the edge columns, with the source image.
+        click(positions["images"][0] + 170, positions["images"][1] + 22)
+        move(880, 90)
     print("windows", positions, flush=True)
-    capture("arranged")
+    arranged = capture("arranged")
+    original_background = visible_wallpaper(arranged)
+    checked = 0
+    if photo_fit:
+        from PIL import Image
+        path = Path(__file__).resolve().parents[1] / "assets" / "wallpapers" / "alpine.png"
+        with Image.open(path) as original:
+            assert original.size == (1280, 720) and original.mode == "RGB"
+            checked = photo_samples(arranged, original.load(), positions["images"])
+            print(f"verified {checked} Alpine samples including edges", flush=True)
+    del arranged
     if measure:
-        if load:
+        changes = []
+        timed = "gap_samples=" in log
+        if strict:
+            assert timed, "strict measurement requires presentation gap telemetry"
+
+        def confirm(start, offset, kind, value):
+            # A receipt for the command or a disk write alone cannot prove
+            # that the matching wallpaper reached the framebuffer.
+            while time.monotonic() - start < 12:
+                complete = displayed_changes(read_serial(serial)[offset:])
+                if complete:
+                    event, = complete
+                    assert (event["kind"], event["value"], event["changed"]) == (kind, value, True), event
+                    event["host_confirmation_ms"] = round((time.monotonic() - start) * 1000, 3)
+                    changes.append(event)
+                    return
+                time.sleep(.005)
+            raise AssertionError(f"no matching presentation of {kind}={value}")
+
+        if load or wallpaper:
             keys("ctrl", "alt", "t")
             time.sleep(.9)
-            command("bg cpu-probe io; bg cpu-probe io")
-            log = wait_for(serial, 15, lambda s: s.count("desktop: load cpu-probe pid=") >= 2,
-                           "two concurrent file readers")
+            if wallpaper:
+                history = {}
+                previous = original_background
+                if wallpaper_roundtrips:
+                    assert timed, "wallpaper round-trips require presentation telemetry"
+                for i, value in enumerate(wallpaper_route(wallpaper, wallpaper_roundtrips)):
+                    offset = len(read_serial(serial))
+                    sent = command(f"wallpaper {value}", timed=timed)
+                    if timed:
+                        confirm(sent, offset, "wallpaper", value)
+                    # Require the disk-backed desktop to commit each choice
+                    # before starting either the readers or the sampled input.
+                    wait(f"wallpaper saved={value}", offset)
+                    if wallpaper_roundtrips:
+                        visible = visible_wallpaper(capture(f"wallpaper-{i}-{value}"))
+                        check_wallpaper_switch(history, value, previous, visible)
+                        previous = visible
+                        print(f"wallpaper {value} displayed in {changes[-1]['total_ms']} ms", flush=True)
+            if load:
+                command("bg cpu-probe io; bg cpu-probe io")
+                log = wait_for(serial, 15, lambda s: s.count("desktop: load cpu-probe pid=") >= 2,
+                               "two concurrent file readers")
             keys("ctrl", "w")
             wait("desktop job terminal exit=0")
             time.sleep(.7)
             assert "desktop job cpu-probe exit=" not in log
         # Start on a fresh reporting interval so launcher, boot and arranging
-        # windows are excluded. Use identical input for old and new kernels.
+        # windows are excluded. Keep input flowing across interval boundaries.
+        samples = []
+
+        def complete_rows(log):
+            return reports(log, details=True)
+
         def sample(label, step):
-            previous = len(intervals(read_serial(serial)))
-            log = wait_for(serial, 30, lambda s: len(intervals(s)) > previous,
-                           "start of a fresh timing interval")
-            number = len(intervals(log))
-            start = time.monotonic()
+            previous = len(complete_rows(read_serial(serial)))
             n = 0
-            while time.monotonic() - start < 30:
+            if label == "theme":
+                # Keep the first theme request in the recorded series.
+                log = wait_for(serial, 30, lambda s: len(complete_rows(s)) > previous,
+                               "start of a fresh timing interval")
+                number = len(complete_rows(log))
+            else:
+                # Serial output can be delayed. Waiting without moving at
+                # this boundary would count the tester's idle time as a gap.
+                number, n = prime_motion(previous, step,
+                                         lambda: len(complete_rows(read_serial(serial))))
+            start = next_poll = time.monotonic()
+            dispatches = []
+            steps = completed = 0
+            while time.monotonic() - start < 30 + 5 * count:
+                dispatches.append(time.monotonic())
                 step(n)
                 n += 1
+                steps += 1
+                # Reading and reparsing a long UTF-8 serial log after every
+                # mouse event can become the bottleneck on a busy host.
+                now = time.monotonic()
+                if now < next_poll:
+                    continue
+                next_poll = now + .025
                 log = read_serial(serial)
-                completed = intervals(log)
-                if len(completed) > number:
-                    line = completed[number].strip()
-                    assert "input_samples=0 " not in line and "panic" not in log.lower(), line
-                    print(f"{label} steps={n} {line}", flush=True)
-                    budgets = re.findall(r"gui budget [^\r\n]+", log)
-                    if budgets:
-                        print(f"{label} {budgets[-1]}", flush=True)
-                    return
-            raise AssertionError(f"no completed timing interval during {label}")
+                rows = complete_rows(log)
+                if len(rows) > number:
+                    assert len(rows) == number + 1, "missed an entire timing interval"
+                    row = rows[number]
+                    assert row["input_samples"] and "panic" not in log.lower(), row
+                    result = dict(row, scenario=label, steps=steps, interval=completed + 1)
+                    if label != "theme":
+                        durations = dispatch_durations(dispatches)
+                        result.update(durations)
+                        print(label, durations, flush=True)
+                    if label == "pointer":
+                        assert row["raster"].get("cursor_only", 0) > 0, row
+                    if "gap_p95_ms" in result:
+                        print(f"{label} gap p95={result['gap_p95_ms']} max={result['max_gap_ms']} "
+                              f"over={result['gaps_over_60hz']}", flush=True)
+                    dispatches.clear()
+                    samples.append(result)
+                    print(f"{label} steps={steps} {intervals(log)[-1].strip()}", flush=True)
+                    print(f"{label} gui budget presented={row['presented']} per_s={row['per_s']} "
+                          f"over_60hz={row['over_60hz']} max_ms={row['max_ms']}", flush=True)
+                    steps = 0
+                    number += 1
+                    completed += 1
+                    if completed == count:
+                        return
+            raise AssertionError(f"only {completed} complete timing intervals during {label}")
 
         sx, sy = positions["settings"]
-        before_drag = patch(capture("stationary"), (sx, sy))
+        stationary = capture("stationary")
+        if wallpaper:
+            visible = visible_wallpaper(stationary)
+            changed = sum(a != b for a, b in zip(original_background, visible))
+            assert changed > len(visible) // 2, "saved wallpaper was not presented on screen"
+        before_drag = patch(stationary, (sx, sy))
+        del stationary
         move(sx + 96, sy + 21)
         button(True)
         move(sx + 216, sy + 21)
         shifted = capture("shifted")
         assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
         move(sx + 96, sy + 21)
-        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2, sy + 21, .003))
+        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2,
+                                      sy + 21, delay_ms / 1000))
         move(sx + 96, sy + 21)
         button(False)
 
+        theme_start = len(read_serial(serial))
+        requested = []
+
         def toggle(i):
             offset = len(read_serial(serial))
-            keys("d" if i % 2 else "l")
-            wait("desktop: preference theme " + ("dark" if i % 2 else "light"), offset)
-            time.sleep(.18)
+            mode = "dark" if i % 2 else "light"
+            start = time.monotonic()
+            keys("d" if i % 2 else "l", delay=0 if timed else .11)
+            if timed:
+                confirm(start, offset, "theme", mode)
+            wait("desktop: preference theme " + mode, offset)
+            requested.append(mode)
+            time.sleep(max(0., start + .30 - time.monotonic()) if timed else .18)
 
         sample("theme", toggle)
+        log = wait_for(serial, 8, lambda s: len(appearance_changes(s[theme_start:])) >= len(requested),
+                       "ordered snapshots of all requested themes")
+        check_appearance(appearance_changes(log[theme_start:]), requested)
+        if pointer:
+            # This path never presses the mouse. It crosses the windows,
+            # the empty wallpaper, and multiple software raster bands.
+            sample("pointer", lambda i: move(150 + (180 - abs(i % 360 - 180)) * 9,
+                                             125 + (90 - abs(i % 180 - 90)) * 8, delay_ms / 1000))
         if load:
             log = read_serial(serial)
             assert "desktop job cpu-probe exit=" not in log, "I/O workload ended too early"
             assert "desktop: parallel file operations" in log, "no overlap of worker I/O"
-            print("two file readers active across both samples")
-        assert read_serial(serial).count("UEFI entry reached") == 1
+            print("two file readers active across both samples" if not pointer
+                  else "two file readers active across all samples")
+        visual_change = None
+        if photo_fit:
+            # Keep screenshots and the extra toggle out of every timing
+            # interval. Verify a real panel change in both directions of
+            # the colour scale while keeping the photograph unchanged.
+            move(sx + 96, sy + 21)
+            panels = {}
+            for i in range(2):
+                if i:
+                    toggle(len(requested))
+                    if timed:
+                        visual_change = changes.pop()
+                mode = requested[-1]
+                snapshot = capture(f"theme-{mode}")
+                panels[mode] = patch(snapshot, (sx, sy))
+                with Image.open(path) as original:
+                    assert photo_samples(snapshot, original.load(), positions["images"]) == checked
+                del snapshot
+            check_theme_panels(panels)
+            print("verified both Settings themes and photo edges", flush=True)
+        log = read_serial(serial)
+        assert log.count("UEFI entry reached") == 1
+        updates = check_markers(log, requested)
+        print(f"delivered {updates} monitor counters and {len(requested)} preference pairs")
+        (out / "metrics.json").write_text(json.dumps({
+            "wallpaper": wallpaper, "load": load, "delay_ms": delay_ms,
+            "wallpaper_roundtrips": wallpaper_roundtrips,
+            "qmp": transport, "samples": samples, "changes": changes,
+            "monitor_updates": updates, "photo_samples": checked,
+            "visual_change": visual_change,
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for kind in ("theme", "wallpaper"):
+            delays = sorted(e["total_ms"] for e in changes if e["kind"] == kind)
+            if delays:
+                print(f"{kind} request to GOP n={len(delays)} p95={delays[(95 * len(delays) - 1) // 100]} "
+                      f"max={delays[-1]} ms", flush=True)
+        if strict:
+            check_deadlines(samples, changes)
         print("desktop measurement passed")
         return
     x, y = positions["calculator"]
@@ -320,17 +680,43 @@ def main():
                       help="measure with two concurrent 64 KiB readers, requires --load-smoke image")
     mode.add_argument("--persistence", action="store_true",
                         help="boot a normal kernel twice on the same disposable disk")
+    parser.add_argument("--wallpaper", choices=("lagoon", "dawn", "orbit", "alpine"),
+                        help="select a PNG via the guest terminal on a fresh disposable disk")
+    parser.add_argument("--wallpaper-roundtrips", type=int, choices=range(5), default=0,
+                        help="alternate two images and verify each return before starting the readers")
+    parser.add_argument("--intervals", type=int, choices=range(1, 5), default=1,
+                        help="consecutive five-second intervals for each measurement")
+    parser.add_argument("--pointer", action="store_true",
+                        help="also move the pointer across windows and require cursor-only redraws")
+    parser.add_argument("--drag-delay-ms", type=int, choices=range(0, 21), default=3,
+                        help="host delay after QMP moves, set to 0 to send as fast as QMP accepts")
+    parser.add_argument("--strict-60", action="store_true",
+                        help="require timely frames and continuous 60 Hz presentation during motion")
+    parser.add_argument("--photo-fit", action="store_true",
+                        help="compare photo pixels with Alpine and verify both Settings themes (needs Pillow)")
+    parser.add_argument("--qmp-transport", choices=("stdio", "loopback"),
+                        help="use a local socket for Windows timing runs, stdio otherwise")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
+    if args.wallpaper_roundtrips and not args.wallpaper:
+        parser.error("--wallpaper-roundtrips requires --wallpaper")
+    if args.photo_fit and (args.smp or args.persistence):
+        parser.error("--photo-fit requires the six-window desktop")
+    if args.load and args.pointer and args.intervals > 3:
+        parser.error("at most three --pointer intervals fit within the I/O workload")
+    if (args.wallpaper or args.strict_60 or args.pointer or args.drag_delay_ms != 3
+            or args.intervals != 1) and not (args.load or args.measure):
+        parser.error("measurement options require --load or --measure")
     args.output.mkdir(exist_ok=True, parents=True)
+    timed = args.measure or args.load
+    transport = args.qmp_transport or ("loopback" if os.name == "nt" and timed else "stdio")
+
     def run(boot=None):
-        with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-            try:
-                return exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output,
-                                boot, args.smp, args.measure or args.load, args.load)
-            finally:
-                proc.terminate()
+        with guest_qmp(args.qemu, transport == "loopback") as qmp:
+            return exercise(qmp, args.serial, args.output, boot, args.smp, timed, args.load,
+                            args.wallpaper, args.intervals, args.strict_60,
+                            args.pointer, args.drag_delay_ms, transport, args.photo_fit,
+                            args.wallpaper_roundtrips)
 
     if args.persistence:
         stock, personal = run(1)

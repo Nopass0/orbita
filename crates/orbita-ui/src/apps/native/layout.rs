@@ -108,7 +108,12 @@ impl NativeView {
             if !k.down || k.mods.alt || k.mods.ctrl || k.mods.logo { continue; }
             match k.key {
                 Key::Tab => self.tab(k.mods.shift, height),
-                Key::F(10) if k.mods.shift => self.context.keyboard = self.focused,
+                Key::F(10) if k.mods.shift => {
+                    self.context.keyboard = self.focused.or_else(|| {
+                        let (i, media) = self.standalone_media()?;
+                        (media.enabled && media.menu.is_some()).then_some(i)
+                    });
+                }
                 Key::Enter | Key::Backspace | Key::Space | Key::Escape | Key::Up | Key::Down
                 | Key::Left | Key::Right => self.shortcut(k.key),
                 Key::PageUp => self.scroll -= height,

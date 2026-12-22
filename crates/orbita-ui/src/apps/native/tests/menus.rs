@@ -49,6 +49,43 @@ fn step(view: &mut NativeView, ui: &mut Ui, x: f32, y: f32, button: u8, keys: &[
 }
 
 #[test]
+fn one_media_node_accepts_registered_shortcuts_and_its_menu_without_a_tab_stop() {
+    let html = r#"<video id="media" data-menu="tools" data-action="images.toggle" accesskey="Space">
+<menu id="tools">
+  <button id="zoom" data-action="images.in">+</button>
+</menu>"#;
+    let css = ":root { padding: 0px; gap: 0px; }\n#media { height: 1px; object-fit: contain; }";
+    let mut view = NativeView::parse(&packet(html, css, PHOTO_ACTIONS)).unwrap();
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    let image = Arc::new(BitmapWallpaper::from_rgb24(16, 9, &[128; 16 * 9 * 3]).unwrap());
+    assert!(view.present_frame(image));
+    assert_eq!(view.intrinsic_media_size(), Some((16, 9)));
+    step(&mut view, &mut ui, 12., 12., 0, &[Key::Space]);
+    assert_eq!(view.take_action(), Some(1));
+    assert_eq!(view.focused, None);
+    step(&mut view, &mut ui, 12., 12., 0, &[Key::F(10)]);
+    assert_eq!(ui.popup.as_ref().unwrap().items.len(), 1);
+    step(&mut view, &mut ui, 12., 12., 0, &[Key::Down, Key::Enter]);
+    assert_eq!(view.take_action(), Some(2));
+    assert_eq!(view.take_action(), None);
+
+    let duplication = r#"<button id="zoom2" data-action="images.out" accesskey="Space">-</button>"#;
+    for invalid in [
+        html.replace("images.toggle", "unregistered"),
+        html.replace(" data-action=\"images.toggle\"", ""),
+        html.replace("Space", "Unknown"),
+        html.replace("video", "progress"),
+        alloc::format!("{html}\n{duplication}"),
+        alloc::format!("{duplication}\n{html}"),
+    ] {
+        assert!(!view.replace_design(&invalid, css), "{invalid}");
+    }
+    step(&mut view, &mut ui, 12., 12., 0, &[Key::Space]);
+    assert_eq!(view.take_action(), Some(1));
+}
+
+#[test]
 fn menu_buttons_are_typed_scoped_and_outside_layout() {
     let (mut view, mut ui) = make();
     step(&mut view, &mut ui, 280., 30., MouseButtons::RIGHT, &[]);

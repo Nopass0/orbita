@@ -1,5 +1,6 @@
 <video id="media" data-menu="playback" data-action="video.toggle">
 <row id="heading">
+<button id="folder" data-action="video.folder" accesskey="o" icon="i-folder" data-en="Browse files · O">Открыть папку · O</button>
 <h1 id="track">Orbit.mp4</h1>
 <p id="format">MP4</p>
 <button id="mute" data-action="video.mute" accesskey="m">70%</button>
@@ -13,7 +14,7 @@
 <p id="duration">00:08</p>
 </row>
 <row id="transport">
-<button id="folder" data-action="video.folder" accesskey="o" icon="i-folder" data-en="Browse files · O">Открыть папку · O</button>
+<button id="speed" data-action="video.speed" accesskey="s">1×</button>
 <button id="previous" data-action="video.previous" accesskey="[" icon="i-skip-back" data-en="Previous file · [">Предыдущий файл · [</button>
 <button id="back" data-action="video.back" accesskey="Left" data-key="j" data-en="−5 s">−5 с</button>
 <button id="step-back" data-action="video.step-back" accesskey="," icon="i-step-back" data-en="Previous frame · ,">Кадр назад · ,</button>
@@ -24,10 +25,12 @@
 <button id="repeat" data-action="video.repeat" accesskey="r">Повтор</button>
 </row>
 <menu id="playback">
-<button id="menu-play" data-action="video.toggle" data-en="Play or pause · Space">Старт или пауза · Пробел</button>
+<button id="menu-play" data-action="video.toggle" icon="i-display" data-en="Play or pause · Space">Старт или пауза · Пробел</button>
 <button id="menu-start" data-action="video.start" icon="i-skip-back" data-en="Beginning">В начало</button>
 <button id="menu-end" data-action="video.end" icon="i-skip-next" data-en="Last frame">Последний кадр</button>
 <button id="menu-mute" data-action="video.mute" icon="i-volume" data-en="Toggle sound · M">Переключить звук · M</button>
 <button id="menu-repeat" data-action="video.repeat" icon="i-repeat" data-en="Toggle loop · R">Повтор видео · R</button>
+<button id="menu-speed" data-action="video.speed" icon="i-clock" data-en="Change speed · S">Изменить скорость · S</button>
+<button id="menu-normal" data-action="video.normal" icon="i-history" data-en="Normal speed · 1×">Обычная скорость · 1×</button>
 <button id="menu-files" data-action="video.folder" icon="i-folder" data-en="Browse files · O">Открыть папку · O</button>
 </menu>

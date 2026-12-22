@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the real guest browser against an isolated host web server."""
 import argparse
+import base64
+import hashlib
 import http.server
 from pathlib import Path
 import runpy
@@ -30,6 +32,105 @@ ROUTE = """<!doctype html><html lang=ru><meta charset=utf-8>
 <a href="/">Вернуться к журналу</a></html>"""
 
 
+# Deliberately exercise actual style inheritance and independent resource fetches.
+STYLES = """<!doctype html><html lang=ru><meta charset=utf-8>
+<title>Атлас выходного дня</title>
+<link rel="stylesheet" href="/style/cards.css">
+<main>
+<div class="edition">ПУТЕВОЙ ЖУРНАЛ   /   02  —  ЗИМА</div>
+<h1>Два дня на севере</h1>
+<p class="intro">На электричке из города к озёрам и хвойным лесам.</p>
+<div class="cards">
+<section><div class="day">ДЕНЬ  01</div><h2>Озеро</h2>
+<div>Вдоль берега до старого маяка. На закате лёд становится синим.</div></section>
+<section><div class="day">ДЕНЬ  02</div><h2>Перевал</h2>
+<div>Тропой через перевал к тихой станции у подножия горы.</div></section>
+</div>
+<nav><a data-status="private" href="/wrong">Hidden by stylesheet</a>
+<a href="/style-ok">Посмотреть весь маршрут   →</a></nav>
+</main><script>
+const compact=matchMedia("(max-height: 500px)");
+compact.addEventListener("change", async event => {
+  if (!event.matches) return;
+  const next=new URL("/compact", document.baseURI);
+  next.searchParams.set("mode","narrow");
+  const answer=await fetch(new Request(next));
+  if ((await answer.clone().json()).matches)
+    document.querySelector(".edition").textContent="МОБИЛЬНАЯ ВЕРСИЯ";
+});
+</script></html>"""
+CARDS = """@import url('../tokens.css') screen;
+body { background: var(--paper); color: #132e39; }
+main { max-width: 854px; margin: 0 auto; padding: 32px 24px; }
+.edition { color: #27655b; font-weight: 700; font-size: 13px; }
+h1 { font-size: 44px; line-height: 1.2; font-weight: 700; }
+.intro { color: #436068; font-size: 18px; }
+.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin: 12px 0 26px; }
+.cards > section { border-radius: 22px; padding: 24px; color: white;
+                   background: var(--lagoon); font-size: 16px; line-height: 1.5; }
+.cards > section:nth-child(even) { background-color: var(--ridge); }
+.cards h2 { font-size: 28px; line-height: 1.2; }
+.day { font-size: 12px; font-weight: 600; color: #e2ecff; }
+@media screen and (max-height: 500px) {
+  .cards > section:first-child { background-color:#824451; }
+}
+@media screen and (min-width: 20em) {
+  nav > a[data-status="private"] { display: none !important; }
+  nav a { color: #115a51; font-weight: 600; text-decoration: underline; }
+}"""
+TOKENS = ":root { --paper:#f5f7f4; --lagoon:#126561; --ridge:#31517e }"
+
+MODULES = """<!doctype html><html lang=ru><meta charset=utf-8>
+<title>Модули Орбиты</title>
+<h1>Наблюдения на маршруте</h1>
+<p id="status">Собираем данные</p>
+<script>throw new Error('Демонстрация исключения')</script>
+<script type="module" src="/scripts/observations.js"></script>
+</html>"""
+OBSERVATIONS = """
+import {distance} from "./metrics.js";
+const label = await Promise.resolve(distance(6, 7));
+console.info("Расстояние", label);
+console.warn("Дождитесь загрузки прогноза");
+setTimeout(async () => {
+  const {message} = await import("./weather.js");
+  const status = document.querySelector("#status");
+  status.textContent = label + " км · " + message;
+  const link = document.createElement("a");
+  link.href = "/measure-" + label;
+  link.textContent = "Открыть сводку";
+  document.body.append(link);
+}, 420);
+"""
+
+COMPONENTS = """<!doctype html><html lang=ru><head><meta charset=utf-8>
+<title>Прогноз</title><link rel=stylesheet href="/forecast.css"></head><body>
+<h1>Прогноз на завтра</h1><orb-weather city="Самара">Получаем прогноз</orb-weather>
+<script src="/not-approved.js"></script>
+<script nonce="Ym91bmRlZA==" src="/station.js" id="station"></script>
+<script nonce="Ym91bmRlZA==" src="/view.js" id="view" defer></script>
+<script nonce="Ym91bmRlZA==" src="/sky.js" id="sky"></script>
+<script nonce="Ym91bmRlZA==" src="/wind.js" id="wind"></script>
+</body></html>"""
+PARTS = {
+    "/station.js": "const sequence=[document.currentScript.id]",
+    "/sky.js": "sequence.push(document.currentScript.id)",
+    "/wind.js": "sequence.push(document.currentScript.id)",
+    "/view.js": """
+      sequence.push(document.currentScript.id);
+      const safe=trustedTypes.createPolicy("forecast",{createHTML:v=>v});
+      customElements.define("orb-weather",class extends HTMLElement{
+        connectedCallback(){
+          this.innerHTML=safe.createHTML("<p>Ясно, ветер 4 м/с</p>");
+          const link=document.createElement("a");
+          link.textContent="Открыть карту · "+this.getAttribute("city");
+          link.href="/forecast-"+sequence.join("-");
+          this.append(link);
+        }
+      });
+    """,
+}
+
 REACT = """<!doctype html><html><head><title>React</title></head>
 <body><div id="root"></div>
 <script src="/react.js"></script><script src="/react-dom.js"></script>
@@ -52,14 +153,77 @@ const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(e(Journal));
 </script></body></html>"""
 
+ASSET_CSS = b".invisible { display: none }"
+ASSET_JS = b"document.querySelector('#details').href='/asset-ok'"
+
+
+def integrity(data):
+    return "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode("ascii")
+
+
+ASSETS = f"""<!doctype html><html lang=ru><meta charset=utf-8>
+<title>Маршрутный знак</title>
+<link rel=stylesheet href="/sign.css" integrity="{integrity(ASSET_CSS)}">
+<h1>Маршрутный знак</h1>
+<svg width="320" height="82" viewBox="0 0 320 82">
+  <rect fill="#bc4d2c" width="320" height="82" rx="16"/>
+  <path d="M 12 70 L 62 16 L 100 70 Z" fill="#eff3ef"/>
+</svg>
+<img src="/unused-small.png" srcset="/unused-small.png 160w, /chosen.png 440w">
+<a class="invisible" href="/wrong">Hidden by verified CSS</a>
+<a id="details" href="/wrong">Подробнее</a>
+<script src="/sign.js" integrity="{integrity(ASSET_JS)}"></script>
+<script src="/altered.js" integrity="{integrity(ASSET_JS)}"></script></html>"""
+
 
 class Site(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self):
+        self.server.connections[self.path] = self.client_address
         self.server.paths.append(self.path)
         path = self.path
         if path == "/movie.mp4":
-            body = (ROOT / "apps/video/assets/orbit.mp4").read_bytes()
+            body = self.server.video_file.read_bytes()
             mime = "video/mp4"
+        elif path == "/styles":
+            body, mime = STYLES.encode(), "text/html; charset=utf-8"
+        elif path == "/assets":
+            body, mime = ASSETS.encode(), "text/html; charset=utf-8"
+        elif path == "/sign.css":
+            body, mime = ASSET_CSS, "text/css"
+        elif path in ("/sign.js", "/altered.js"):
+            body = ASSET_JS if path == "/sign.js" else ASSET_JS.replace(b"/asset-ok", b"/wrong")
+            mime = "application/javascript"
+        elif path == "/asset-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/style/cards.css":
+            body, mime = CARDS.encode(), "text/css"
+        elif path == "/tokens.css":
+            # Brotli with one literal metablock, precomputed by node:zlib.
+            assert "br" in self.headers.get("Accept-Encoding", "")
+            assert len(TOKENS) == 60
+            body, mime = b"\x8b\x1d\x80" + TOKENS.encode() + b"\x03", "text/css"
+        elif path == "/compact?mode=narrow":
+            body, mime = b'{"matches":true}', "application/json"
+        elif path == "/style-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/modules":
+            body, mime = MODULES.encode(), "text/html; charset=utf-8"
+        elif path == "/components":
+            body, mime = COMPONENTS.encode(), "text/html; charset=utf-8"
+        elif path in PARTS:
+            body, mime = PARTS[path].encode(), "text/javascript"
+        elif path == "/forecast.css":
+            body, mime = b"body { color: #124754 }", "text/css"
+        elif path == "/scripts/observations.js":
+            body, mime = OBSERVATIONS.encode(), "text/javascript"
+        elif path == "/scripts/metrics.js":
+            body, mime = b"export function distance(k,m) { return k*m }", "text/javascript"
+        elif path == "/scripts/weather.js":
+            body, mime = 'export const message="Погода ясная";'.encode(), "application/javascript"
+        elif path == "/measure-42":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/react":
             body, mime = REACT.encode(), "text/html"
         elif path == "/journal.css":
@@ -70,13 +234,19 @@ class Site(http.server.BaseHTTPRequestHandler):
             library = path[1:-3]
             body = (self.server.react / library / "umd" / f"{library}.production.min.js").read_bytes()
             mime = "application/javascript"
-        elif path == "/alpine.png":
+        elif path in ("/alpine.png", "/chosen.png"):
             body = (ROOT / "assets/wallpapers/previews/alpine.png").read_bytes()
             mime = "image/png"
         else:
             body = (ROUTE if path == "/route" else INDEX).encode()
             mime = "text/html; charset=utf-8"
         self.send_response(200)
+        if path == "/components":
+            self.send_header("Content-Security-Policy",
+                             "script-src 'nonce-Ym91bmRlZA==' 'strict-dynamic'; "
+                             "require-trusted-types-for 'script'; object-src 'none'")
+        if path == "/tokens.css":
+            self.send_header("Content-Encoding", "br")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
         if path in ("/journal.css", "/alpine.png"):
@@ -143,6 +313,92 @@ def exercise(qmp, server, serial, out):
     keys("ctrl", "b")
     fourth = shot("bookmarks")
     assert ui["changed"](third, fourth) > 3000, "bookmarks did not open"
+    if server.styles:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/styles")
+        styled = received("/tokens.css", "styles")
+        # Require both independently selected backgrounds on the same row.
+        # Search solid interior spans so font rasterization is irrelevant.
+        def interior(frame, color):
+            mark = bytes.fromhex(color) * 20
+            return [(i, row.find(mark) // 3) for i in range(585)
+                    if mark in (row := frame[i*3000:(i+1)*3000])]
+        left = dict(interior(styled, "126561"))
+        right = dict(interior(styled, "31517e"))
+        shared = [y for y in left.keys() & right.keys() if left[y] + 120 < right[y]]
+        assert len(shared) >= 50, ("style columns missing", len(left), len(right), len(shared))
+        keys("f9")
+        plain = shot("styles-reader")
+        assert len(interior(plain, "126561")) < 5, "F9 did not disable web paint"
+        keys("f9")
+        restored = shot("styles-restored")
+        assert len(interior(restored, "31517e")) >= 50, "F9 did not restore styles"
+        keys("f12")
+        compact = received("/compact?mode=narrow", "styles-compact")
+        assert len(interior(compact, "824451")) >= 50, "CSS did not switch on inspector resize"
+        keys("f12")
+        expanded = shot("styles-wide")
+        assert len(interior(expanded, "126561")) >= 50, "CSS did not restore after inspector resize"
+        if server.zoom:
+            # Measure a card edge rather than the transient zoom badge.
+            # The centered 854 CSS px article grows to 939 px at 110%.
+            normal_x = min(x for _, x in interior(expanded, "126561"))
+            keys("ctrl", "equal")
+            zoomed = shot("styles-zoom")
+            zoom_x = min(x for _, x in interior(zoomed, "126561"))
+            assert zoom_x < normal_x - 24, ("Ctrl+= did not enlarge the page", normal_x, zoom_x)
+            keys("ctrl", "minus")
+            smaller = shot("styles-reset")
+            restored_x = min(x for _, x in interior(smaller, "126561"))
+            assert abs(restored_x - normal_x) <= 2, ("Ctrl+- did not reduce the page", restored_x)
+            print("Physical Ctrl+= and Ctrl+- restored article geometry")
+        assert server.paths.count("/compact?mode=narrow") == 1
+        assert server.paths.count("/style/cards.css") == server.paths.count("/tokens.css") == 1
+        peers = {server.connections[path] for path in ("/styles", "/style/cards.css", "/tokens.css")}
+        assert len(peers) == 1, ("HTTP/1.1 reuse failed", peers)
+        keys("tab")
+        keys("ret")
+        received("/style-ok", "styles-link")
+        assert "/wrong" not in server.paths
+        print("HTTP/1.1 reuse, Brotli CSS @import, grid, responsive viewport, reader toggle and keyboard focus passed")
+    if server.assets:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/assets")
+        assets = received("/chosen.png", "assets")
+        assert "/unused-small.png" not in server.paths
+        assert bytes.fromhex("bc4d2c") * 30 in assets, "inline SVG was not rasterized"
+        assert all(path in server.paths for path in ["/sign.js", "/altered.js", "/sign.css"])
+        keys("tab")
+        keys("ret")
+        received("/asset-ok", "asset-link")
+        assert "/wrong" not in server.paths
+        print("Inline SVG, srcset and integrity checks for CSS, JS and altered JS passed")
+    if server.components:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/components")
+        received("/forecast.css", "component")
+        assert "/not-approved.js" not in server.paths
+        assert [p for p in server.paths if p in PARTS] == [
+            "/station.js", "/sky.js", "/wind.js", "/view.js"
+        ]
+        keys("tab")
+        keys("ret")
+        received("/forecast-station-sky-wind-view", "component-link")
+        print("CSP, Trusted Types, custom elements, currentScript and defer passed")
+    if server.modules:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/modules")
+        active = received("/scripts/weather.js", "modules")
+        assert server.paths.count("/scripts/metrics.js") == 1
+        keys("ctrl", "shift", "j")
+        console = shot("console")
+        assert ui["changed"](active, console) > 3000, "console shortcut did not open tools"
+        keys("f12")
+        time.sleep(.6)
+        keys("tab")
+        keys("ret")
+        received("/measure-42", "modules-link")
+        print("QuickJS static and dynamic imports, timer, console and DOM navigation passed")
     if server.react:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/react")
@@ -182,14 +438,28 @@ def main():
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--react", type=Path, help="node_modules containing React and ReactDOM 18")
+    parser.add_argument("--modules", action="store_true", help="verify modules, timer and console")
+    parser.add_argument("--components", action="store_true", help="exercise custom elements and CSP")
+    parser.add_argument("--assets", action="store_true", help="verify SVG, responsive images and SRI")
+    parser.add_argument("--styles", action="store_true", help="verify CSS layout and reader toggle")
+    parser.add_argument("--zoom", action="store_true", help="also check Ctrl+= and Ctrl+- in the page")
     parser.add_argument("--video", action="store_true", help="exercise MP4 handoff to the player")
+    parser.add_argument("--video-file", type=Path, default=ROOT / "apps/video/assets/orbit.mp4",
+                        help="MP4 to serve when --video is specified")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.paths = []
+        server.connections = {}
         server.react = args.react
         server.video = args.video
+        server.video_file = args.video_file
+        server.styles = args.styles or args.zoom
+        server.zoom = args.zoom
+        server.modules = args.modules
+        server.components = args.components
+        server.assets = args.assets
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with subprocess.Popen([*args.qemu, "-qmp", "stdio"],

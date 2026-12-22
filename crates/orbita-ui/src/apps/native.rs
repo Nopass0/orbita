@@ -52,6 +52,7 @@ impl Resources {
 #[derive(Default)]
 pub struct NativeView {
     pub(crate) fixed_size: bool,
+    media_presented: bool,
     /// Caption for the window manager.
     pub title: String,
     resources: Resources,
@@ -293,12 +294,37 @@ impl NativeView {
         self.nodes.iter().any(|node| node.tag == "video")
     }
 
+    // The manager consumes the first frame even if the initial custom
+    // layout opted out of fitting. Subsequent edits must not resize it.
+    pub(crate) fn has_presented_media(&self) -> bool { self.media_presented }
+
+    // Context menu rows do not take up space in the document.
+    fn standalone_media(&self) -> Option<(usize, &Node)> {
+        let mut content = self.nodes.iter().enumerate().filter(|(_, node)| !node.in_menu());
+        let (i, node) = content.next()?;
+        (node.tag == "video" && !node.hidden && !node.filtered && content.next().is_none())
+            .then_some((i, node))
+    }
+
+    // Only a standalone, edge-to-edge media element has an intrinsic
+    // window size. A control strip, padding or object-fit: cover opts out.
+    pub(crate) fn intrinsic_media_size(&self) -> Option<(usize, usize)> {
+        let (_, node) = self.standalone_media()?;
+        if !node.contain || node.fixed_width.is_some()
+            || node.padding != 0. || self.root.padding != 0. || self.fixed_size
+        {
+            return None;
+        }
+        Some(node.image.as_ref()?.1.dimensions())
+    }
+
     /// Swap the displayed frame. A renderer can retain the old pixels until
     /// it finishes painting. A generation distinguishes reused allocations.
     pub fn present_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
         use core::sync::atomic::{AtomicUsize, Ordering};
         static GENERATION: AtomicUsize = AtomicUsize::new(1);
         let Some(node) = self.nodes.iter_mut().find(|n| n.tag == "video") else { return false };
+        self.media_presented = true;
         node.changed = node.image.is_none();
         node.image = Some((GENERATION.fetch_add(1, Ordering::Relaxed), image));
         true

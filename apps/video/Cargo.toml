@@ -22,6 +22,17 @@ panic = "abort"
 opt-level = "s"
 lto = true
 
+# Spend additional optimization only on pixel kernels and decoding. This
+# profile is local to the player and does not change the rest of Orbita.
+[profile.release.package.rusty_h264-decoder]
+opt-level = 3
+
+[profile.release.package.rusty_h264-common]
+opt-level = 3
+
+[profile.release.package.video]
+opt-level = 3
+
 [package.metadata.orbita]
 auto = false
 rust_std = true

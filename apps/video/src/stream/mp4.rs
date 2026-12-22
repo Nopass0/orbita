@@ -1,10 +1,10 @@
 //! Read non-fragmented ISO BMFF sample tables. The compressed tracks stay on
 //! disk; only the movie header and compact per-sample metadata are indexed.
 use super::{Codec, Error, Index, MAX_FRAMES, Rate, Reader, Result, Sample, audio::Audio, avc::Video};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 
-const HEADER_LIMIT: usize = 1536 * 1024;
-const AUDIO_LIMIT: usize = 65536;
+const HEADER_LIMIT: usize = 8 * 1024 * 1024;
+const AUDIO_LIMIT: usize = 262_144;
 
 fn bytes(b: &[u8], p: usize, n: usize) -> Result<&[u8]> {
     b.get(p..p.checked_add(n).ok_or(Error::Invalid)?).ok_or(Error::Invalid)
@@ -49,16 +49,20 @@ fn header(reader: &mut Reader, len: u32) -> Result<Vec<u8>> {
     let mut off = 0usize;
     while off + 8 <= len as usize {
         let mut head = [0u8; 16];
-        reader.seek(SeekFrom::Start(off as u64))?;
         reader.read_exact(&mut head[..8])?;
         if u32be(&head, 0)? == 1 { reader.read_exact(&mut head[8..])?; }
         let (total, skip) = size(&head, len as usize - off)?;
         if &head[4..8] == b"moov" {
             if total - skip > HEADER_LIMIT { return Err(Error::Limit); }
-            let mut data = vec![0; total - skip];
+            let mut data = Vec::new();
+            data.try_reserve_exact(total - skip).map_err(|_| Error::Limit)?;
+            data.resize(total - skip, 0);
             reader.read_exact(&mut data)?;
             return Ok(data);
         }
+        // Small atoms, including ftyp/free in a fast-start MP4, usually
+        // fit in the already buffered block. Skip a large mdat in one seek.
+        reader.seek_relative((total - skip) as i64)?;
         off += total;
     }
     Err(Error::Codec)
@@ -80,7 +84,8 @@ fn samples(stbl: &[u8], len: u32, limit: usize, max_size: u32) -> Result<Vec<Sam
     };
     let runs = table(get(stbl, b"stsc")?, 12)?;
     let mut run = 0;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(|_| Error::Limit)?;
     if u32be(runs, 0)? != 1 { return Err(Error::Invalid); }
     for (i, chunk) in chunks.chunks_exact(width).enumerate() {
         if run + 12 < runs.len() && u32be(runs, run + 12)? as usize == i + 1 { run += 12; }
@@ -103,7 +108,8 @@ fn samples(stbl: &[u8], len: u32, limit: usize, max_size: u32) -> Result<Vec<Sam
 }
 
 fn times(stbl: &[u8], scale: u32, n: usize) -> Result<(Vec<(u32, usize)>, u32, Rate)> {
-    let mut pts = Vec::with_capacity(n);
+    let mut pts = Vec::new();
+    pts.try_reserve_exact(n).map_err(|_| Error::Limit)?;
     let mut total = 0i64;
     for row in table(get(stbl, b"stts")?, 8)?.chunks_exact(8) {
         let delta = i64::from(u32be(row, 4)?);
@@ -187,7 +193,8 @@ pub(super) fn index(reader: &mut Reader, len: u32) -> Result<Index> {
         let (format, entry) = next(&mut stsd.get(8..).ok_or(Error::Invalid)?)?;
         match (handler, format) {
             (b"vide", b"avc1" | b"avc3") if video.is_none() => {
-                let avcc = get(entry.get(78..).ok_or(Error::Invalid)?, b"avcC")?;
+                let visual = entry.get(78..).ok_or(Error::Invalid)?;
+                let avcc = get(visual, b"avcC")?;
                 let samples = samples(stbl, len, MAX_FRAMES, super::MAX_JPEG)?;
                 let (order, duration, rate) = times(stbl, scale, samples.len())?;
                 let mut keys = vec![false; samples.len()];
@@ -198,7 +205,8 @@ pub(super) fn index(reader: &mut Reader, len: u32) -> Result<Index> {
                     }
                 }
                 keys[0] = true;
-                let decoder = Video::mp4(avcc, order, duration, keys)?;
+                let mut decoder = Video::mp4(avcc, order, duration, keys)?;
+                decoder.color = super::avc::Color::from_colr(find(visual, b"colr")?);
                 video = Some(Index { frames: samples, codec: Codec::Avc(Box::new(decoder)), rate });
             }
             (b"soun", b"mp4a") if sound.is_none() => {

@@ -2,6 +2,7 @@
 //! The encoder is a development dependency and is never linked into the player.
 use image::codecs::jpeg::JpegEncoder;
 use std::f32::consts::TAU;
+use std::io::{self, Write};
 use std::path::Path;
 
 const W: u32 = 320;
@@ -107,6 +108,32 @@ fn jpeg(frame: u32) -> Vec<u8> {
     bytes
 }
 
+// Feed the original scene to the MP4 encoder without a lossy JPEG pass.
+// All rays are traced in the same logical coordinates as the AVI fixture.
+// A frame at a time keeps higher resolutions and frame rates inexpensive
+// in memory even on a small development machine.
+fn render_rgb(mut out: impl Write, width: u32, fps: u32) -> io::Result<()> {
+    assert!(width % 32 == 0 && (160..=1280).contains(&width));
+    assert!((1..=60).contains(&fps));
+    let height = width * 9 / 16;
+    let scale = W as f32 / width as f32;
+    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    for n in 0..fps * 8 {
+        let t = TAU * n as f32 / (fps * 8) as f32;
+        rgb.clear();
+        for y in 0..height {
+            for x in 0..width {
+                let (x, y) = (x as f32, y as f32);
+                let a = pixel((x + 0.25) * scale, (y + 0.25) * scale, t);
+                let b = pixel((x + 0.75) * scale, (y + 0.75) * scale, t);
+                rgb.extend(mix(a, b, 0.5).map(|c| c as u8));
+            }
+        }
+        out.write_all(&rgb)?;
+    }
+    out.flush()
+}
+
 fn words(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|n| n.to_le_bytes()).collect()
 }
@@ -120,6 +147,13 @@ fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--rgb") {
+        let width = args.next().unwrap().parse().unwrap();
+        let fps = args.next().unwrap().parse().unwrap();
+        render_rgb(io::stdout().lock(), width, fps).unwrap();
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut movie = Vec::from(*b"movi");
     let mut index = Vec::new();

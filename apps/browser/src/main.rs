@@ -3,8 +3,13 @@
 mod css;
 mod devtools;
 mod engine;
+#[path = "../../images/src/formats.rs"]
+mod formats;
 mod html;
+mod integrity;
 mod net;
+mod pictures;
+mod policy;
 mod ports;
 mod scripts;
 
@@ -21,17 +26,50 @@ const HISTORY: &str = "orbita:history";
 const SAVED: &str = "orbita:bookmarks";
 const MAX_ITEMS: usize = 64;
 
-fn picture(bytes: &[u8]) -> Option<String> {
-    use image::{GenericImageView, ImageReader};
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(3 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
+fn write_movie(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // One exclusive create. Never truncate an existing download, including
+    // when another window chose the same name before our first write.
+    // File::create_new requests read access too. The Orbita descriptor is
+    // write-only and the player opens its own reader after this one closes.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    for chunk in bytes.chunks(64 * 1024) {
+        if let Err(error) = file.write_all(chunk) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn picture(bytes: &[u8], mime: &str) -> Option<String> {
+    raster(bytes, mime).map(|p| p.encoded)
+}
+
+#[derive(Clone)]
+struct Raster {
+    encoded: String,
+    width: u32,
+    height: u32,
+}
+
+fn raster(bytes: &[u8], mime: &str) -> Option<Raster> {
+    use image::GenericImageView;
+    let filename = match mime.split(';').next()?.trim() {
+        "image/svg+xml" => "preview.svg",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "preview.ico",
+        _ => "preview.img",
+    };
+    let image = formats::decode(
+        std::io::Cursor::new(bytes),
+        filename,
+        (384, 256),
+        formats::PREVIEW_BYTES,
+    )?;
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
         return None;
@@ -66,7 +104,47 @@ fn picture(bytes: &[u8]) -> Option<String> {
             rgb.extend(channels.map(|sum| (sum / weight) as u8));
         }
     }
-    workspace::document::picture(width as usize, height as usize, &rgb)
+    // The vector decoder fits its preview to a bounding box. The DOM
+    // exposes the source dimensions when the SVG declares pixel sizes.
+    let natural = if filename == "preview.svg" {
+        pictures::svg_dimensions(bytes)
+    } else {
+        None
+    };
+    let (w, h) = natural.unwrap_or((w, h));
+    Some(Raster {
+        encoded: workspace::document::picture(width as usize, height as usize, &rgb)?,
+        width: w,
+        height: h,
+    })
+}
+
+fn load_raster(
+    page: &Url,
+    url: Url,
+    network: &mut devtools::Network,
+    cache: &mut devtools::Cache,
+) -> Option<Raster> {
+    if !net::valid(&url) || page.origin() != url.origin() {
+        return None;
+    }
+    if let Some(image) = cache.preview(url.as_str()) {
+        network.hit("image", url.as_str());
+        return Some(image);
+    }
+    let start = Instant::now();
+    let response = network
+        .client
+        .resource(page, url.clone())
+        .map_err(|err| network.failure(url.as_str(), start, &err))
+        .ok()?;
+    network.response(&response, "image");
+    if response.status != 200 {
+        return None;
+    }
+    let image = raster(&response.body, &response.content_type)?;
+    cache.remember_image(url.as_str(), response.meta.cache_seconds, &image);
+    Some(image)
 }
 
 type Entries = Vec<(String, String)>;
@@ -320,14 +398,15 @@ impl Browser {
                     self.document.live.take();
                     if !push
                         && value != current
-                        && let Some(doc) = self.cache.restore(url.as_str())
+                        && let Some(mut doc) = self.cache.restore(url.as_str())
                     {
                         self.network.hit("document", url.as_str());
+                        doc.resize(self.lang, &mut self.network, &mut self.cache);
                         doc
                     } else {
                         self.cache.discard(url.as_str());
                         let start = Instant::now();
-                        match net::fetch(url.clone()) {
+                        match self.network.client.fetch(url.clone()) {
                             Ok(response) => {
                                 web = true;
                                 self.cache.discard(response.url.as_str());
@@ -403,11 +482,7 @@ impl Browser {
             let path = root
                 .join("Загрузки")
                 .join(format!("Movie-{:016x}.mp4", u64::from_le_bytes(nonce)));
-            let metadata = fs::symlink_metadata(&path);
-            if !metadata.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                return None;
-            }
-            fs::write(&path, bytes).ok()?;
+            write_movie(&path, bytes).ok()?;
             path.to_str().map(String::from)
         };
         let l = self.lang;
@@ -431,31 +506,12 @@ impl Browser {
         if let Some(image) = &self.document.image {
             return Some(image.clone());
         }
+        if run.target.starts_with("embedded:") {
+            return self.document.embedded.preview(&run.target);
+        }
         let base = Url::parse(&self.document.page.url).ok()?;
         let url = Url::parse(&run.target).ok()?;
-        if !net::valid(&url) || base.origin() != url.origin() {
-            return None;
-        }
-        if let Some(image) = self.cache.preview(&run.target) {
-            self.network.hit("image", &run.target);
-            return Some(image);
-        }
-        let start = Instant::now();
-        let response = match net::resource(&base, url) {
-            Ok(response) => response,
-            Err(e) => {
-                self.network.failure(&run.target, start, &e);
-                return None;
-            }
-        };
-        self.network.response(&response, "image");
-        if response.status != 200 {
-            return None;
-        }
-        let image = picture(&response.body)?;
-        self.cache
-            .remember_image(&run.target, response.meta.cache_seconds, &image);
-        Some(image)
+        load_raster(&base, url, &mut self.network, &mut self.cache).map(|r| r.encoded)
     }
 
     fn handle(&mut self, event: &str, value: &str) -> String {
@@ -471,7 +527,31 @@ impl Browser {
                 .preview(value)
                 .unwrap_or_else(|| String::from("unavailable"));
         }
-        if self.root.is_some() && !matches!(event, "event" | "link" | "submit") {
+        if event == "viewport" {
+            let Some(size) = css::Viewport::decode(value) else {
+                return "error\ninvalid viewport".into();
+            };
+            self.network.viewport = size;
+            if !self
+                .document
+                .resize(self.lang, &mut self.network, &mut self.cache)
+            {
+                return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
+            }
+        }
+        if event == "tick"
+            && !self
+                .document
+                .tick(self.lang, &mut self.network, &mut self.cache)
+        {
+            return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
+        }
+        if self.root.is_some()
+            && !matches!(
+                event,
+                "event" | "link" | "submit" | "tick" | "viewport" | "input"
+            )
+        {
             self.bookmarks = read_list(self.root.as_ref(), BOOK_FILE);
             if [HOME, HISTORY].contains(&value) {
                 self.history = read_list(self.root.as_ref(), HIST_FILE);
@@ -479,6 +559,14 @@ impl Browser {
         }
         let current = self.document.page.url.clone();
         match event {
+            "input" => {
+                if let Some((index, text)) = value.split_once('\n')
+                    && let Ok(index) = index.parse::<usize>()
+                {
+                    self.document
+                        .input(index, text, self.lang, &mut self.network, &mut self.cache);
+                }
+            }
             "open" => self.navigate(value, true),
             "reload" => {
                 self.cache.refresh_images();
@@ -596,6 +684,19 @@ fn dump(url: &str, lang: Language, tools: Option<&str>) -> bool {
     let mut browser = Browser::new(None, lang);
     browser.navigate(url, true);
     let fetched = browser.document.page.status.starts_with("HTTP");
+    // CLI snapshots have no frame clock. Drain only the finite parser queue.
+    // Do not advance page timers or otherwise simulate a desktop session.
+    while browser.document.page.next_tick.is_some()
+        && browser
+            .document
+            .live
+            .as_ref()
+            .is_some_and(scripts::Session::loading)
+    {
+        browser
+            .document
+            .tick(lang, &mut browser.network, &mut browser.cache);
+    }
     let page = if let Some(request) = tools {
         let Some(page) = browser
             .network
@@ -690,14 +791,18 @@ fn main() {
             .parse::<usize>()
             .unwrap_or(0);
         let filter = args.next().unwrap_or_default();
-        if !matches!(tab.as_str(), "source" | "network" | "elements")
-            || url.is_empty()
+        if !matches!(
+            tab.as_str(),
+            "source" | "network" | "elements" | "console" | "summary"
+        ) || url.is_empty()
             || page == 0
             || args.next().is_some()
             || filter.len() > 512
             || filter.chars().any(char::is_control)
         {
-            println!("browser --devtools elements|network|source URL [page] [filter]");
+            println!(
+                "browser --devtools elements|network|source|console|summary URL [page] [filter]"
+            );
             std::process::exit(2);
         }
         if !dump(&url, lang, Some(&format!("{tab}\n{}\n{filter}", page - 1))) {

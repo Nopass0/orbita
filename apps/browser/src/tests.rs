@@ -21,6 +21,78 @@ fn document(html: &str) -> Document {
 }
 
 #[test]
+fn metadata_is_labeled_and_used_only_for_an_empty_document() {
+    let doc = document(
+        r#"<html><head>
+        <meta property="og:title" content="Original title">
+        <meta name="Description" content="From &amp; only from the HTML">
+        </head><body style="background:#121212"><div hidden>secret</div></body></html>"#,
+    );
+    assert_eq!(doc.page.title, "Original title");
+    assert!(
+        doc.page
+            .runs
+            .iter()
+            .any(|r| r.text == "From & only from the HTML")
+    );
+    assert!(
+        doc.page
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Note && r.text.contains("F12"))
+    );
+    assert!(doc.page.appearance.is_empty());
+    let rendered = document(
+        r#"<meta name="description" content="Hidden">
+        <article>Actual</article>"#,
+    );
+    assert!(rendered.page.runs.iter().any(|r| r.text == "Actual"));
+    assert!(!rendered.page.runs.iter().any(|r| r.text == "Hidden"));
+}
+
+#[test]
+fn static_search_textarea_stays_usable_with_a_document_script_policy() {
+    let doc = document(
+        r#"<meta http-equiv="Content-Security-Policy" content="script-src 'none'">
+        <form action="/articles"><textarea name="search" role="searchbox" placeholder="Lookup"></textarea>
+        <button>Open</button></form>"#,
+    );
+    assert!(doc.live.is_none());
+    assert_eq!(doc.forms.len(), 1);
+    assert_eq!(
+        doc.forms[0].submit("0\torbit moon").unwrap().as_str(),
+        "https://example.org/articles?search=orbit+moon"
+    );
+    assert!(
+        doc.page
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Field && r.text == "Lookup")
+    );
+}
+
+#[test]
+fn centered_images_and_form_labels_use_html_hints() {
+    let doc = document(
+        r#"<center><img alt="Brand" src="/logo"></center>
+        <form><input name=q aria-label=Search></form>"#,
+    );
+    let i = doc
+        .page
+        .runs
+        .iter()
+        .position(|r| r.role == Role::Image)
+        .unwrap();
+    assert_eq!(doc.page.appearance.text(i).align, 2);
+    assert!(
+        doc.page
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Field && r.text == "Search")
+    );
+}
+
+#[test]
 fn image_preview_filters_stripes_with_transparency() {
     let stripes = image::RgbaImage::from_fn(768, 2, |x, _| {
         if x % 2 == 0 {
@@ -33,7 +105,7 @@ fn image_preview_filters_stripes_with_transparency() {
     stripes
         .write_to(&mut bytes, image::ImageFormat::Png)
         .unwrap();
-    let encoded = picture(bytes.get_ref()).unwrap();
+    let encoded = picture(bytes.get_ref(), "image/png").unwrap();
     let (w, h, rgb) = workspace::document::read_picture(&encoded).unwrap();
     assert_eq!((w, h), (384, 1));
     assert!(rgb.iter().all(|&c| c == 128));
@@ -254,6 +326,25 @@ fn js_cli_evaluates_expressions_and_rejects_invalid_invocations() {
 }
 
 #[test]
+fn movie_download_keeps_a_previous_file_and_writes_the_last_partial_chunk() {
+    let path = std::env::temp_dir().join(format!(
+        "orbita-movie-{}-{}.mp4",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bytes = vec![53; 129 * 1024 + 7];
+    write_movie(&path, &bytes).unwrap();
+    let second = write_movie(&path, b"replacement").unwrap_err();
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(second.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(saved, bytes);
+}
+
+#[test]
 fn video_needs_an_explicit_click_and_an_mp4_signature() {
     let url = Url::parse("https://example.org/video.mp4").unwrap();
     let response = |body: &[u8]| net::Response {
@@ -273,5 +364,61 @@ fn video_needs_an_explicit_click_and_an_mp4_signature() {
             .runs
             .iter()
             .any(|r| r.role == Role::Link && r.target == "orbita:play")
+    );
+}
+
+#[test]
+fn embedded_vectors_decode_in_process_without_exposing_markup_to_the_desktop() {
+    let mut b = Browser::new(None, Language::English);
+    b.document = document(
+        r##"
+      <svg viewBox="0 0 32 16" aria-label="banner"><rect width="32" height="16" fill="#12ab45"/></svg>
+      <img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='40'%20height='20'%3E%3Crect%20width='40'%20height='20'%20fill='%2312ab45'/%3E%3C/svg%3E">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><image href="file:///etc/passwd"/></svg>
+      <svg hidden><title>hidden label</title></svg>
+      <img src="data:text/html,private" alt="invalid">
+      "##,
+    );
+    let images: Vec<_> = b
+        .document
+        .page
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.role == Role::Image)
+        .map(|(i, r)| {
+            assert!(r.target.starts_with("embedded:"));
+            i
+        })
+        .collect();
+    assert_eq!(images.len(), 3);
+    let wire = b.document.page.encode().unwrap();
+    assert!(!wire.contains("<svg") && !wire.contains("file:") && !wire.contains("hidden label"));
+    for index in &images[..2] {
+        let reply = b.handle("image", &index.to_string());
+        let (w, h, pixels) = workspace::document::read_picture(&reply).expect("static SVG preview");
+        assert!(w > h);
+        assert_eq!(&pixels[3 * (w * h / 2 + w / 2)..][..3], &[0x12, 0xab, 0x45]);
+    }
+    assert_eq!(b.handle("image", &images[2].to_string()), "unavailable");
+}
+
+#[test]
+fn responsive_image_candidates_prefer_nearby_sizes_and_stay_on_origin() {
+    let doc = document(
+        r#"<img src="placeholder" srcset="/small 120w, /huge 2048w, /third 440w, https://cdn.invalid/x 384w">
+        <img src="/fallback" srcset="/retina 2x, /regular 1x">
+        <img srcset="http://example.org/different-scheme 1x" alt="third">"#,
+    );
+    let images: Vec<_> = doc
+        .page
+        .runs
+        .iter()
+        .filter(|r| r.role == Role::Image)
+        .map(|r| r.target.as_str())
+        .collect();
+    assert_eq!(
+        images,
+        ["https://example.org/third", "https://example.org/regular"]
     );
 }

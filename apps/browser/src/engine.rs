@@ -1,48 +1,168 @@
-//! One isolated QuickJS runtime per document or CLI command. The only data crossing
-//! this boundary are script source, a result expression and bounded UTF-8.
-//! The host exposes neither native objects nor a module loader.
+//! One isolated QuickJS runtime per document or CLI command. The source-only
+//! web loader is installed only during a browser turn. CLI realms have no
+//! loader. No JS native objects, file, process or system bindings are exposed.
 use std::{
-    ffi::{CString, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     ptr::NonNull,
     time::{Duration, Instant},
 };
 
 const SOURCES: usize = 32;
+const WEB_SOURCES: usize = 208;
 const BYTES: usize = 512 * 1024;
 const RESULT: usize = 224 * 1024;
 const TIME: Duration = Duration::from_millis(500);
 
+/// Execution policy for one script. Strict mode is used for the CLI and for
+/// host-side lifecycle code. The two web modes report errors to the page.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Mode {
+    Strict,
+    Classic,
+    Module,
+    /// Preload an HTML string as data, without JS quoting or compilation.
+    Document,
+}
+
+/// Source and origin label, copied into the engine for the current turn.
+#[derive(Clone, Copy)]
+pub(crate) struct Script<'a> {
+    pub code: &'a str,
+    pub name: &'a str,
+    pub mode: Mode,
+}
+
+impl<'a> Script<'a> {
+    pub fn strict(code: &'a str) -> Self {
+        Self {
+            code,
+            name: "orbita:runtime",
+            mode: Mode::Strict,
+        }
+    }
+}
+
+#[repr(C)]
+struct RawScript {
+    code: *const c_char,
+    name: *const c_char,
+    kind: u8,
+}
+
+type Resolve = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> *const c_char;
+type Loader<'a> = dyn FnMut(Option<&str>, &str) -> Option<String> + 'a;
+struct Turn<'a> {
+    deadline: Instant,
+    loader: Option<&'a mut Loader<'a>>,
+    result: Option<CString>,
+}
+
 unsafe extern "C" {
-    fn orbita_js_open() -> *mut c_void;
+    fn orbita_js_open(heap: usize) -> *mut c_void;
     fn orbita_js_close(realm: *mut c_void);
     fn orbita_js_eval(
         realm: *mut c_void,
-        sources: *const *const c_char,
+        sources: *const RawScript,
         count: usize,
         output: *mut u8,
         capacity: usize,
         expired: unsafe extern "C" fn(*const c_void) -> i32,
-        deadline: *const c_void,
+        turn: *mut c_void,
+        resolve: Option<Resolve>,
+        parse: Option<Resolve>,
     ) -> usize;
 }
 
 unsafe extern "C" fn expired(opaque: *const c_void) -> i32 {
-    // SAFETY: the interpreter is called synchronously on this thread. It
-    // neither retains this pointer nor invokes this function during teardown.
-    let deadline = unsafe { &*opaque.cast::<Instant>() };
-    i32::from(Instant::now() >= *deadline)
+    // SAFETY: all callbacks run synchronously on this thread, never during
+    // evaluation of a different callback or after the C entry point returns.
+    let turn = unsafe { &*opaque.cast::<Turn<'_>>() };
+    i32::from(Instant::now() >= turn.deadline)
 }
 
-/// Evaluate classic scripts in order, draining bounded promise jobs between
-/// scripts. The final expression should return a string (e.g. via JSON.stringify).
-/// Failure, resource limits or an invalid UTF-8 result discard the entire realm.
+unsafe extern "C" fn resolve(
+    opaque: *mut c_void,
+    base: *const c_char,
+    request: *const c_char,
+) -> *const c_char {
+    // SAFETY: QuickJS supplies immutable NUL-terminated strings. engine.c
+    // does not store the turn pointer and copies results before reentry.
+    let turn = unsafe { &mut *opaque.cast::<Turn<'_>>() };
+    let Some(loader) = turn.loader.as_deref_mut() else {
+        return std::ptr::null();
+    };
+    let base = if base.is_null() {
+        None
+    } else {
+        let Ok(base) = unsafe { CStr::from_ptr(base) }.to_str() else {
+            return std::ptr::null();
+        };
+        Some(base)
+    };
+    if request.is_null() {
+        return std::ptr::null();
+    }
+    let Ok(request) = unsafe { CStr::from_ptr(request) }.to_str() else {
+        return std::ptr::null();
+    };
+    if request.len() > 4096 {
+        return std::ptr::null();
+    }
+    let start = Instant::now();
+    if start >= turn.deadline {
+        return std::ptr::null();
+    }
+    let result = loader(base, request);
+    // Network reads have their own I/O deadlines and request count. Only
+    // actual loads (never name lookups) can suspend the JS watchdog.
+    if base.is_none() {
+        turn.deadline = turn
+            .deadline
+            .checked_add(start.elapsed())
+            .unwrap_or(turn.deadline);
+    }
+    turn.result = result.and_then(|s| CString::new(s).ok());
+    turn.result
+        .as_ref()
+        .map_or(std::ptr::null(), |s| s.as_ptr())
+}
+
+unsafe extern "C" fn parse(
+    opaque: *mut c_void,
+    head: *const c_char,
+    input: *const c_char,
+) -> *const c_char {
+    // SAFETY: web_parse validates both lengths and provides NUL terminated
+    // strings for this callback. The result is copied before JS can resume.
+    let turn = unsafe { &mut *opaque.cast::<Turn<'_>>() };
+    let head = unsafe { CStr::from_ptr(head) }.to_str().ok();
+    let input = unsafe { CStr::from_ptr(input) }.to_str().ok();
+    turn.result = head
+        .zip(input)
+        .filter(|_| Instant::now() < turn.deadline)
+        .and_then(|(head, input)| crate::scripts::parse_web(head, input))
+        .and_then(|s| CString::new(s).ok());
+    turn.result
+        .as_ref()
+        .map_or(std::ptr::null(), |v| v.as_ptr())
+}
+
+/// Evaluate a strict CLI batch. Any exception, timeout or invalid UTF-8 fails.
 pub fn execute(scripts: &[&str], result: &str) -> Option<String> {
-    Realm::new()?.evaluate(scripts, result)
+    if scripts.len() > SOURCES {
+        return None;
+    }
+    let batch = scripts
+        .iter()
+        .map(|s| Script::strict(s))
+        .collect::<Vec<_>>();
+    Realm::new(3)?.evaluate(&batch, result, None)
 }
 
 /// An exclusively owned, thread-local QuickJS interpreter. Drop on evaluation
 /// failure or navigation. Memory is never shared with a subsequent document.
-pub(crate) struct Realm(NonNull<c_void>);
+pub(crate) struct Realm(NonNull<c_void>, &'static str);
 
 impl Drop for Realm {
     fn drop(&mut self) {
@@ -52,44 +172,97 @@ impl Drop for Realm {
 }
 
 impl Realm {
-    pub(crate) fn new() -> Option<Self> {
-        // SAFETY: no inputs and allocation failure is represented by NULL.
-        NonNull::new(unsafe { orbita_js_open() }).map(Self)
+    pub(crate) fn new(mib: usize) -> Option<Self> {
+        let bytes = mib.checked_mul(1024 * 1024)?;
+        // SAFETY: engine.c validates the size and reports failure as NULL.
+        NonNull::new(unsafe { orbita_js_open(bytes) }).map(|raw| Self(raw, ""))
     }
 
-    pub(crate) fn evaluate(&mut self, scripts: &[&str], result: &str) -> Option<String> {
-        let deadline = Instant::now().checked_add(TIME)?;
-        if scripts.len() > SOURCES || result.is_empty() {
+    pub(crate) fn failure(&self) -> &'static str {
+        self.1
+    }
+
+    pub(crate) fn evaluate<'a>(
+        &mut self,
+        scripts: &[Script<'_>],
+        result: &str,
+        loader: Option<&'a mut Loader<'a>>,
+    ) -> Option<String> {
+        self.1 = "error  JavaScript input or response is invalid or too large";
+        let web = loader.is_some();
+        let initial_large_page = web
+            && scripts
+                .iter()
+                .any(|s| s.code.len() > 384 * 1024 && !matches!(s.mode, Mode::Strict));
+        let large_bundle = web
+            && scripts.iter().any(|s| {
+                matches!(s.mode, Mode::Module | Mode::Classic) && s.code.len() > 1024 * 1024
+            });
+        let deadline = Instant::now().checked_add(if large_bundle {
+            Duration::from_millis(2400)
+        } else if initial_large_page {
+            Duration::from_millis(1200)
+        } else {
+            TIME
+        })?;
+        let maximum = if web { WEB_SOURCES } else { SOURCES };
+        if scripts.len() > maximum || result.is_empty() {
             return None;
         }
-        let mut budget = BYTES;
+        let mut budget = if web { 6 * 1024 * 1024 } else { BYTES };
+        let mut storage = Vec::with_capacity(scripts.len() + 1);
         let mut sources = Vec::with_capacity(scripts.len() + 1);
-        for source in scripts.iter().copied().chain([result]) {
-            budget = budget.checked_sub(source.len())?;
-            sources.push(CString::new(source).ok()?);
+        for script in scripts.iter().copied().chain([Script::strict(result)]) {
+            budget = budget.checked_sub(script.code.len())?;
+            let code = CString::new(script.code).ok()?;
+            let name = CString::new(script.name).ok()?;
+            sources.push(RawScript {
+                code: code.as_ptr(),
+                name: name.as_ptr(),
+                kind: script.mode as u8,
+            });
+            storage.push((code, name));
         }
-        let pointers = sources.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+        let capacity = if web { 640 * 1024 } else { RESULT };
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(RESULT).ok()?;
-        // SAFETY: each source is a live NUL-terminated CString. engine.c reads
-        // count pointers, writes at most RESULT bytes and owns all interpreter
-        // values until it returns. SIZE_MAX denotes a rejected execution.
+        bytes.try_reserve_exact(capacity).ok()?;
+        let mut turn = Turn {
+            deadline,
+            loader,
+            result: None,
+        };
+        // SAFETY: storage owns all strings through return. The C call reads
+        // exactly sources.len() records, writes at most capacity bytes and
+        // clears both the loader and watchdog before returning. Values above
+        // capacity are failure codes and never interpreted as output lengths.
         let len = unsafe {
             orbita_js_eval(
                 self.0.as_ptr(),
-                pointers.as_ptr(),
-                pointers.len(),
+                sources.as_ptr(),
+                sources.len(),
                 bytes.as_mut_ptr(),
-                RESULT,
+                capacity,
                 expired,
-                (&raw const deadline).cast(),
+                (&raw mut turn).cast(),
+                if web { Some(resolve) } else { None },
+                if web { Some(parse) } else { None },
             )
         };
-        if len > RESULT {
+        if len > capacity {
+            self.1 = match usize::MAX - len {
+                1 if Instant::now() >= turn.deadline => "error  JavaScript time limit reached",
+                1 => "error  JavaScript instruction limit reached",
+                2 => "error  JavaScript heap exhausted",
+                3 => "error  JavaScript Promise job limit reached",
+                4 => "error  JavaScript response exceeds the output budget",
+                _ => "error  JavaScript failed while initializing or updating the document",
+            };
             return None;
         }
-        // SAFETY: len bytes have been initialized by the successful C call.
-        unsafe { bytes.set_len(len) };
+        // SAFETY: the successful call initialized len bytes.
+        unsafe {
+            bytes.set_len(len);
+        }
         String::from_utf8(bytes).ok()
     }
 }
@@ -144,6 +317,27 @@ mod tests {
         assert_eq!(execute(&["for(;;){}"], "1"), None);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(execute(&[], "'done'").as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn runtime_limits_report_a_category_without_replaying_an_exception() {
+        for (code, category) in [
+            ("new ArrayBuffer(8 * 1024 * 1024)", "heap"),
+            ("'x'.repeat(230000)", "output"),
+            ("for(;;){}", "limit reached"),
+        ] {
+            let mut realm = Realm::new(3).unwrap();
+            assert!(realm.evaluate(&[], code, None).is_none());
+            assert!(
+                realm.failure().contains(category),
+                "{code}: {}",
+                realm.failure()
+            );
+        }
+        let mut realm = Realm::new(3).unwrap();
+        let job = Script::strict("function q(){Promise.resolve().then(q)};q()");
+        assert!(realm.evaluate(&[job], "1", None).is_none());
+        assert!(realm.failure().contains("Promise"));
     }
 
     #[test]

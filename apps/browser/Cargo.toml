@@ -11,9 +11,19 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 [dependencies]
 orbita-sdk = { path = "../../crates/orbita-sdk" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = "6.4"
 html5gum = { version = "0.8", default-features = false }
 cssparser = { version = "0.38", default-features = false }
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+cssparser-color = { version = "0.6", default-features = false }
+content-security-policy = { version = "0.9.0", default-features = false }
+# scraper wraps Servo's html5ever tree builder and implements selectors::Element.
+scraper = { version = "0.29", default-features = false, features = ["deterministic"] }
+selectors = "0.41"
+ego-tree = "0.11"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+resvg = { version = "=0.49.0", default-features = false }
+base64 = "0.23"
+sha2 = "0.11"
 url = "2.5"
 getrandom = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }

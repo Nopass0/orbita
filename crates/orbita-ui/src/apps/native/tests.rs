@@ -1,6 +1,11 @@
 use super::*;
 mod menus;
 
+const PHOTO_ACTIONS: &[&str] = &[
+    "images.toggle", "images.in", "images.out", "images.fit", "images.left",
+    "images.right", "images.up", "images.down", "images.folder",
+];
+
 fn put(packet: &mut Vec<u8>, s: &str) {
     packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
     packet.extend_from_slice(s.as_bytes());
@@ -333,7 +338,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     check!("apps/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
         "on", "off", "audio", "mute", "wall", "all", "language"], ["title"]);
     let photo = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/layout.html"),
-        include_str!("../../../../../apps/images/ui/style.css"), &[])).unwrap();
+        include_str!("../../../../../apps/images/ui/style.css"), PHOTO_ACTIONS)).unwrap();
     assert!(photo.accepts_frame());
     assert!(!photo.has_label("photo"));
     let mut error = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/error.html"),
@@ -399,6 +404,57 @@ fn dragging_progress_previews_locally_commits_once_outside_and_escape_cancels() 
 }
 
 #[test]
+fn standalone_media_sizes_only_the_initial_window_and_respects_custom_layouts() {
+    use crate::{Desktop, apps::{App, AppKind}, shell::WINDOW_BAR_H};
+    let layout = include_str!("../../../../../apps/images/ui/layout.html");
+    let css = include_str!("../../../../../apps/images/ui/style.css");
+    let photo = Arc::new(BitmapWallpaper::from_rgb24(16, 9, &[0; 16 * 9 * 3]).unwrap());
+    let input = crate::FrameInput { width: 1920, height: 1080, scale: 1., time: 1., ..Default::default() };
+    for restored in [false, true] {
+        let mut d = Desktop::new(alloc::boxed::Box::new(crate::system::NullSystem));
+        d.settings.look.animations = false;
+        d.frame(&input);
+        let custom = Rect::new(50., 170., 820., 611.);
+        if restored {
+            d.open_at(AppKind::Images, None, custom, false);
+        } else {
+            d.open_native("images");
+        }
+        let before = d.windows[0].rect;
+        let mut view = NativeView::parse(&packet(layout, css, PHOTO_ACTIONS)).unwrap();
+        assert_eq!(view.intrinsic_media_size(), None);
+        assert!(view.present_frame(photo.clone()));
+        assert_eq!(view.intrinsic_media_size(), Some((16, 9)));
+        d.windows[0].app = App::Native(view);
+        d.frame(&input);
+        let expected = if restored { custom } else { Rect::new(before.x, before.y, 640., WINDOW_BAR_H + 360.) };
+        assert_eq!(d.windows[0].rect, expected);
+        let App::Native(view) = &mut d.windows[0].app else { unreachable!() };
+        assert!(view.present_frame(Arc::new(BitmapWallpaper::from_rgb24(1, 1, &[0; 3]).unwrap())));
+        d.frame(&input);
+        assert_eq!(d.windows[0].rect, expected);
+    }
+    for edit in [css.replace("contain", "cover"), css.replace("padding: 0px", "padding: 3px")] {
+        let mut d = Desktop::new(alloc::boxed::Box::new(crate::system::NullSystem));
+        d.settings.look.animations = false;
+        d.frame(&input);
+        d.open_native("images");
+        let before = d.windows[0].rect;
+        let mut view = NativeView::parse(&packet(layout, &edit, PHOTO_ACTIONS)).unwrap();
+        assert!(view.present_frame(photo.clone()));
+        assert_eq!(view.intrinsic_media_size(), None);
+        d.windows[0].app = App::Native(view);
+        d.frame(&input);
+        assert_eq!(d.windows[0].rect, before);
+        let App::Native(view) = &mut d.windows[0].app else { unreachable!() };
+        assert!(view.replace_design(layout, css));
+        assert_eq!(view.intrinsic_media_size(), Some((16, 9)));
+        d.frame(&input);
+        assert_eq!(d.windows[0].rect, before);
+    }
+}
+
+#[test]
 fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
     let layout = include_str!("../../../../../apps/video/ui/layout.html");
     let css = include_str!("../../../../../apps/video/ui/style.css");
@@ -406,29 +462,31 @@ fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
         "video.previous", "video.back", "video.toggle", "video.forward", "video.next",
         "video.repeat", "video.folder", "video.seek", "video.volume", "video.mute",
         "video.step-back", "video.step-next", "video.quieter", "video.louder", "video.start", "video.end",
+        "video.speed", "video.normal",
     ])).unwrap();
     assert!(view.accepts_frame());
     assert!(!view.has_label("media"));
-    for id in ["track", "format", "position", "duration", "toggle", "repeat", "progress", "volume", "mute"] {
+    for id in ["track", "format", "position", "duration", "toggle", "repeat", "progress", "volume", "mute", "speed"] {
         assert!(view.has_label(id), "{id}");
     }
     view.layout(680.);
     assert!(view.content_h <= 540. - crate::shell::WINDOW_BAR_H);
-    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 15);
+    assert_eq!(view.nodes.iter().filter(|n| n.action.is_some() && !n.rect.is_empty()).count(), 16);
     assert_eq!(view.nodes.iter().find(|n| n.tag == "video").unwrap().action, Some(3));
 
     // A space character and its physical key often arrive in the same frame.
     let mut launcher = down(Key::Space);
     launcher.mods.ctrl = true;
     view.keyboard(&crate::FrameInput {
-        text: "[]rom ,.jkl".into(),
+        text: "[]rom ,.jkls".into(),
         keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), down(Key::Up), down(Key::Down), launcher],
         ..Default::default()
     }, 496.);
-    assert_eq!(view.events, [1, 5, 6, 7, 10, 11, 12, 2, 3, 4, 2, 3, 4, 14, 13]);
+    assert_eq!(view.events, [1, 5, 6, 7, 10, 11, 12, 2, 3, 4, 17, 2, 3, 4, 14, 13]);
 
     let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[1, 2, 3, 4, 5, 6]).unwrap());
     assert!(view.present_frame(frame.clone()));
+    assert_eq!(view.intrinsic_media_size(), None);
     view.text("progress", "525".into());
     assert!(!view.replace_design(&layout.replace(layout.lines().next().unwrap(), "<p id=\"media\">X</p>"), css));
     assert!(view.replace_design(layout, "#progress { height: 14px; }"));

@@ -23,19 +23,45 @@ PAGE = """<!doctype html><html lang=ru><meta charset=utf-8>
 <button name="show" value="yes">Показать маршрут</button></form>
 </html>"""
 EXPECTED = "/plan?stops=yes&train=night&date=tomorrow&show=yes"
+PLAN = """<!doctype html><html lang=ru><meta charset=utf-8>
+<h1>Маршрут готов</h1><p>Ночной поезд · завтра · с остановками</p>
+<form action="/search"><input name="q" placeholder="Номер маршрута">
+<input type="hidden" name="station" value="unknown">
+<button>Найти</button></form><p id="result">Введите номер</p>
+<script>
+const field = document.querySelector('[name="q"]');
+field.oninput = () => {
+  if (field.value !== "42") return;
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", "/hint/" + field.value);
+  xhr.responseType = "json";
+  xhr.onload = () => {
+    document.querySelector('[name="station"]').value = xhr.response.id;
+    document.querySelector("#result").textContent = xhr.response.name;
+  };
+  xhr.send();
+};
+</script></html>"""
+SEARCH = "/search?q=42&station=lake"
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
+        content_type = "text/html; charset=utf-8"
         if self.path == "/":
             body = PAGE.encode()
         elif self.path == EXPECTED:
-            body = "<h1>Маршрут готов</h1><p>Ночной поезд · завтра · с остановками</p>".encode()
+            body = PLAN.encode()
+        elif self.path == "/hint/42":
+            body = '{"id":"lake","name":"Озеро"}'.encode()
+            content_type = "application/json"
+        elif self.path == SEARCH:
+            body = "<h1>Озеро</h1><p>Маршрут 42</p>".encode()
         else:
             return self.send_error(400, "Wrong form values")
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -82,10 +108,20 @@ def exercise(qmp, server, serial, out):
     received(EXPECTED)
     shot("plan")
     assert server.paths == ["/", EXPECTED], server.paths
+    keys("tab")
+    keys("4")
+    keys("2")
+    # The application must publish the edit before Enter or any click.
+    received("/hint/42")
+    shot("query")
+    keys("ret")
+    received(SEARCH)
+    shot("result")
+    assert server.paths == ["/", EXPECTED, "/hint/42", SEARCH], server.paths
     keys("ctrl", "w")
     log = wait("desktop job browser exit=0")
     assert log.count("UEFI entry reached") == 1 and "exit=139" not in log
-    print("GET form, checkbox, grouped radios, skipped disabled options and named submit passed")
+    print("GET form, checkbox, radios, disabled options, live input and XHR result passed")
 
 
 def main():

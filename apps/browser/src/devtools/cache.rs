@@ -71,7 +71,7 @@ impl<T, const ITEMS: usize, const BYTES: usize> Pool<T, ITEMS, BYTES> {
 #[derive(Default)]
 pub(crate) struct Cache {
     pages: Pool<Document, 6, { 1024 * 1024 }>,
-    images: Pool<String, 12, { 640 * 1024 }>,
+    images: Pool<crate::Raster, 12, { 640 * 1024 }>,
     assets: Pool<Rc<str>, 8, { 384 * 1024 }>,
 }
 
@@ -112,13 +112,22 @@ impl Cache {
         page: &Url,
         url: Url,
         kind: &str,
+        integrity: Option<&str>,
         max: usize,
         network: &mut Network,
     ) -> Option<Rc<str>> {
-        if !net::valid(&url) || page.origin() != url.origin() {
+        if !net::valid(&url)
+            || (page.origin() != url.origin()
+                && (!(kind == "style" || integrity.is_some()) || !net::public_asset(page, &url)))
+        {
             return None;
         }
-        let key = format!("{kind}:{url}");
+        let policy = crate::integrity::Integrity::parse(integrity)?;
+        let key = format!(
+            "{kind}:{}:{}:{url}",
+            page.origin().ascii_serialization(),
+            integrity.unwrap_or("")
+        );
         if let Some(entry) = self.assets.take(&key) {
             network.hit(kind, url.as_str());
             let copy = entry.data.clone();
@@ -126,7 +135,9 @@ impl Cache {
             return (copy.len() <= max).then_some(copy);
         }
         let start = Instant::now();
-        let response = net::resource(page, url.clone())
+        let response = network
+            .client
+            .static_file(page, url.clone(), max)
             .map_err(|err| network.failure(url.as_str(), start, &err))
             .ok()?;
         network.response(&response, kind);
@@ -138,6 +149,14 @@ impl Cache {
                 ("style", "text/css") | ("script", "text/javascript" | "application/javascript")
             )
         {
+            return None;
+        }
+        if !policy.verifies(&response.body) {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Subresource integrity mismatch",
+            );
+            network.failure(url.as_str(), start, &error);
             return None;
         }
         let text = Rc::<str>::from(
@@ -154,17 +173,17 @@ impl Cache {
         Some(text)
     }
 
-    pub(crate) fn preview(&mut self, url: &str) -> Option<String> {
+    pub(crate) fn preview(&mut self, url: &str) -> Option<crate::Raster> {
         let entry = self.images.take(url)?;
         let copy = entry.data.clone();
         self.images.items.push_back(entry);
         Some(copy)
     }
 
-    pub(crate) fn remember_image(&mut self, url: &str, ttl: u32, data: &str) {
+    pub(crate) fn remember_image(&mut self, url: &str, ttl: u32, data: &crate::Raster) {
         if let Some(deadline) = Self::expiry(200, ttl) {
             self.images
-                .put(url, Some(deadline), data.len(), data.into());
+                .put(url, Some(deadline), data.encoded.len(), data.clone());
         }
     }
 }

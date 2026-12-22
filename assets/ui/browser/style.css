@@ -12,10 +12,12 @@ button { height: 28px; font-size: 16px; color: var(--ink); border-radius: 8px; t
 #favorites { width: 28px; }
 #search { width: 28px; }
 #tools { width: 28px; }
+#reader { width: 28px; }
 #more { width: 28px; }
 #workspace { font-size: 15px; padding: 0px; background: var(--surface-base); border-radius: 0px; }
 widget { color: var(--ink); font-size: 15px; font-weight: 400; }
 #paragraph { padding: 30px; font-size: 17px; }
+#webpage { color: #182330; background: #ffffff; padding: 8px; }
 #heading { font-size: 32px; font-weight: 700; }
 #section { font-size: 23px; font-weight: 600; }
 #strong { font-weight: 600; }
@@ -38,6 +40,9 @@ widget { color: var(--ink); font-size: 15px; font-weight: 400; }
 #elements { font-size: 13px; font-weight: 600; flex-grow: 4; }
 #network { font-size: 13px; font-weight: 600; flex-grow: 3; }
 #source { font-size: 13px; font-weight: 600; flex-grow: 4; }
+#console { font-size: 13px; font-weight: 600; flex-grow: 4; }
+#console-error { color: var(--danger); }
+#console-warning { color: var(--warning); }
 #operations { gap: 2px; }
 #filter { height: 28px; flex-grow: 6; padding: 4px; }
 #counts { height: 28px; flex-grow: 3; color: var(--ink-muted); font-size: 12px; }

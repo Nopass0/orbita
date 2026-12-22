@@ -22,17 +22,21 @@
       }
     }
     get size(){return this._entries.length;}
-    append(key,v){this._entries.push([String(key),String(v)]);}
+    append(key,v){this._entries.push([String(key),String(v)]);this._update?.();}
     get(key){return this._entries.find(x=>x[0]===String(key))?.[1]??null;}
     getAll(key){return this._entries.filter(x=>x[0]===String(key)).map(x=>x[1]);}
-    has(key){return this.get(key)!==null;}
-    delete(key){this._entries=this._entries.filter(x=>x[0]!==String(key));}
+    has(key,value){return value===undefined?this.get(key)!==null:this.getAll(key).includes(String(value));}
+    delete(key,value){
+      this._entries=this._entries.filter(x=>x[0]!==String(key) || (value!==undefined && x[1]!==String(value)));
+      this._update?.();
+    }
     set(key,v){
       const i=this._entries.findIndex(x=>x[0]===String(key));
-      this.delete(key);
+      this._entries=this._entries.filter(x=>x[0]!==String(key));
       this._entries.splice(i<0?this.size:i,0,[String(key),String(v)]);
+      this._update?.();
     }
-    sort(){this._entries.sort(([a],[b])=>a<b?-1:a>b?1:0);}
+    sort(){this._entries.sort(([a],[b])=>a<b?-1:a>b?1:0);this._update?.();}
     *keys(){for(const [k] of this._entries) yield k;}
     *values(){for(const [,v] of this._entries) yield v;}
     *entries(){for(const [k,v] of this._entries) yield [k,v];}
@@ -42,6 +46,8 @@
   }
   const textTypes=["","text","search","email","number","url","tel"];
   const toggles=["radio","checkbox"];
+  const editable=node=>node?.localName==="textarea" ||
+    (node?.localName==="input" && textTypes.includes(node.type.toLowerCase()));
   const disabled=item=>item.disabled || !!item.closest("fieldset[disabled],optgroup[disabled]");
   const choices=select=>select.querySelectorAll("option");
   const activeOption=select=>{
@@ -62,6 +68,7 @@
       if(!form) return;
       for(const item of form.elements) {
         if(!item.name || disabled(item) || item.form!==form) continue;
+        if(item.localName==="textarea"){this.append(item.name,item.value);continue;}
         if(item.localName==="select"){
           const current=item.selectedIndex;
           item.options.forEach((o,i)=>{
@@ -89,11 +96,23 @@
     constructor(type,init={}) {super(type,init); this.submitter=init.submitter||null;}
   }
   class InputEvent extends Event {
-    constructor(type,init={}) {super(type,init); this.data=init.data??null;this.inputType="insertText";}
+    constructor(type,init={}) {
+      super(type,init); this.data=init.data??null;
+      this.inputType=init.inputType||"insertText";this.isComposing=!!init.isComposing;
+    }
+  }
+  class KeyboardEvent extends Event {
+    constructor(type,init={}){
+      super(type,init);
+      this.key=String(init.key||""); this.code=String(init.code||"");
+      this.keyCode=Number(init.keyCode)||0; this.which=this.keyCode;
+      for(const key of ["altKey","ctrlKey","metaKey","shiftKey","repeat","isComposing"])
+        this[key]=!!init[key];
+    }
   }
   Object.defineProperties(Element.prototype,{
     form:{get(){return this.closest("form");}},
-    elements:{get(){return this.querySelectorAll("input,button,select");}},
+    elements:{get(){return this.querySelectorAll("input,textarea,button,select");}},
     options:{get(){return choices(this);}},
     selectedIndex:{
       get(){return activeOption(this);},
@@ -109,46 +128,207 @@
     }
   });
   Object.defineProperty(Document.prototype,"forms",{get(){return this.querySelectorAll("form");}});
-  const requests=[];
+  class DOMException extends Error {
+    constructor(message="",name="Error"){super(message);this.name=String(name);}
+  }
+  class AbortSignal extends EventTarget {
+    constructor(){super();this.aborted=false;this.reason=undefined;}
+    throwIfAborted(){if(this.aborted)throw this.reason;}
+    static abort(reason){const c=new AbortController();c.abort(reason);return c.signal;}
+    static timeout(ms) {
+      ms=Number(ms);
+      if(!Number.isFinite(ms) || ms<0 || ms>2147483647)throw new RangeError("Invalid timeout");
+      const c=new AbortController();
+      setTimeout(()=>c.abort(new DOMException("The operation timed out","TimeoutError")),ms);
+      return c.signal;
+    }
+    static any(signals) {
+      const list=Array.from(signals);
+      if(list.some(s=>!(s instanceof AbortSignal)))throw new TypeError("Expected AbortSignal");
+      const direct=list.find(s=>s.aborted);
+      if(direct)return AbortSignal.abort(direct.reason);
+      const c=new AbortController();
+      const onAbort=e=>{
+        for(const item of list)item.removeEventListener("abort",onAbort);
+        c.abort(e.target.reason);
+      };
+      for(const item of list)item.addEventListener("abort",onAbort);
+      return c.signal;
+    }
+  }
+  class AbortController {
+    constructor(){this.signal=new AbortSignal();}
+    abort(reason=new DOMException("The operation was aborted","AbortError")){
+      if(this.signal.aborted)return;
+      this.signal.reason=reason;
+      this.signal.aborted=true;
+      this.signal.dispatchEvent(new Event("abort"));
+    }
+  }
+  function fieldName(name){
+    const key=String(name).toLowerCase();
+    if(!/^[a-z\d!#$%&'*+.^_|~-]+$/.test(key))throw new TypeError("Invalid header name");
+    return key;
+  }
+  function fieldValue(value){
+    const s=String(value);
+    if(/[\n\r\0]/.test(s))throw new TypeError("Invalid header value");
+    return s.trim();
+  }
+  class Headers {
+    constructor(init=[]){
+      this._map=new Map();
+      for(const pair of (init[Symbol.iterator] ? init : Object.entries(init))) {
+        const values=Array.from(pair);
+        if(values.length!==2)throw new TypeError("Invalid header pair");
+        this.append(...values);
+      }
+    }
+    append(key,v){
+      key=fieldName(key);
+      const value=fieldValue(v);
+      this._map.set(key,this._map.has(key)?this._map.get(key)+", "+value:value);
+    }
+    set(key,v){this._map.set(fieldName(key),fieldValue(v));}
+    get(key){return this._map.get(fieldName(key))??null;}
+    has(key){return this._map.has(fieldName(key));}
+    delete(key){this._map.delete(fieldName(key));}
+    *keys(){yield* [...this._map.keys()].sort();}
+    *values(){for(const key of this.keys())yield this._map.get(key);}
+    *entries(){for(const key of this.keys())yield [key,this._map.get(key)];}
+    [Symbol.iterator](){return this.entries();}
+    forEach(fn,owner){for(const [key,value] of this)fn.call(owner,value,key,this);}
+  }
+  class Request {
+    constructor(input,init={}){
+      const prev=input instanceof Request?input:null;
+      const url=new URL(prev?.url??input,document.baseURI);
+      if(url.username || url.password)throw new TypeError("Credentials in request URL");
+      this.url=url.href;
+      this.method=String(init.method??prev?.method??"GET").toUpperCase();
+      this.credentials=init.credentials??prev?.credentials??"same-origin";
+      this.mode=init.mode??prev?.mode??"cors";
+      this.headers=new Headers(init.headers??prev?.headers);
+      this.integrity=init.integrity??prev?.integrity??"";
+      this.signal=init.signal??prev?.signal??new AbortSignal();
+      if(!(this.signal instanceof AbortSignal))throw new TypeError("Expected AbortSignal");
+      if(this.method!=="GET" || init.body!=null)throw new TypeError("Only HTTP GET is available");
+      this.body=null;this.bodyUsed=false;
+    }
+    clone(){return new Request(this);}
+  }
   class Response {
     constructor(text="",init={}) {
-      this._text=String(text);
-      this.status=init.status??200;
+      if(init.binary){
+        this._bytes=new Uint8Array(text.length);
+        for(let i=0;i<text.length;i++)this._bytes[i]=text.charCodeAt(i);
+      } else if(text instanceof ArrayBuffer || ArrayBuffer.isView(text)) {
+        this._bytes=new Uint8Array(text.buffer||text,text.byteOffset||0,text.byteLength).slice();
+      } else this._text=String(text??"");
+      this.status=Number(init.status??200);
+      if(!Number.isInteger(this.status) || this.status<200 || this.status>599)
+        throw new RangeError("Invalid response status");
+      this.statusText=String(init.statusText||"");
       this.ok=this.status>=200 && this.status<300;
       this.url=init.url||"";
+      this.redirected=!!init.redirected;
+      this.type=this.url?"basic":"default";
       this.bodyUsed=false;
-      this.headers={get:key=>String(key).toLowerCase()==="content-type" ? init.type||null : null};
+      this.headers=new Headers(init.headers);
+      if(!this.headers.has("content-type") && !this._bytes && text!=null)
+        this.headers.set("content-type",init.type||"text/plain;charset=UTF-8");
     }
     async text() {
       if(this.bodyUsed) throw new TypeError("body already read");
       this.bodyUsed=true;
-      return this._text;
+      return this._bytes?new TextDecoder().decode(this._bytes):this._text;
     }
     async json(){return JSON.parse(await this.text());}
+    async bytes(){
+      if(this.bodyUsed)throw new TypeError("body already read");
+      this.bodyUsed=true;
+      return this._bytes?.slice()??new TextEncoder().encode(this._text);
+    }
+    async arrayBuffer(){return (await this.bytes()).buffer;}
+    clone(){
+      if(this.bodyUsed)throw new TypeError("body already read");
+      return new Response(this._bytes??this._text,this);
+    }
+    static json(value,init={}){
+      const headers=new Headers(init.headers);
+      if(!headers.has("content-type"))headers.set("content-type","application/json");
+      return new Response(JSON.stringify(value),{...init,headers});
+    }
   }
+  const requests=[];
   function fetch(input,options={}) {
     return new Promise((resolve,reject)=>{
-      const url=String(input?.url??input);
-      if (String(options.method||"GET").toUpperCase()!=="GET" || options.body!=null ||
-          options.headers || options.credentials==="include" || options.integrity ||
-          requests.length>=4 || url.length>4096 || /[\r\n\0]/.test(url))
+      const req=new Request(input,options);
+      req.signal.throwIfAborted();
+      if (req.headers._map.size || req.credentials==="include" || req.integrity ||
+          requests.length>=4 || !/^https?:/.test(req.url) || req.url.length>4096)
         throw new TypeError("Only same-origin GET is available");
-      requests.push({url,resolve,reject});
+      const pending={url:req.url,resolve,reject,signal:req.signal};
+      pending.cancel=()=>{
+        const i=requests.indexOf(pending);
+        if(i>=0 && !pending.sent)requests.splice(i,1);
+        reject(req.signal.reason);
+      };
+      req.signal.addEventListener("abort",pending.cancel,{once:true});
+      requests.push(pending);
     });
   }
   win.__reply=(body,init)=>{
     const request=requests.shift();
-    if(!request) return;
-    if(!init) request.reject(new TypeError("Resource unavailable"));
-    else request.resolve(new Response(body,init));
+    if(!request)return;
+    request.signal.removeEventListener("abort",request.cancel);
+    if(request.signal.aborted)return;
+    try{
+      if(!init)throw new TypeError("Resource unavailable");
+      request.resolve(new Response(body,init));
+    }catch(error){request.reject(error);}
   };
-  Object.assign(win,{URLSearchParams,FormData,Response,fetch,MouseEvent,SubmitEvent,InputEvent});
+  Object.assign(win,{URLSearchParams,FormData,Response,Request,Headers,fetch,DOMException,
+    AbortController,AbortSignal,MouseEvent,SubmitEvent,InputEvent,KeyboardEvent});
+  const loading=[];
+  const images=[];
+  win.__installImageLoader((node,done)=>{
+    const previous=images.findIndex(item=>!item.sent && item.node===node);
+    if(previous>=0)images.splice(previous,1);
+    const value=node.getAttribute("src");
+    const url=/^data:image\//i.test(value)?value:URL.parse(value,document.baseURI)?.href;
+    if(!url || url.length>262144 || images.length>=12){
+      queueMicrotask(()=>done(0,0));
+      return;
+    }
+    images.push({node,url,done});
+  });
+  delete win.__installImageLoader;
+  win.__imageLoaded=(width,height)=>images.shift()?.done(width,height);
+  win.__installScriptLoader(node=>{
+    const type=node.type.trim().toLowerCase();
+    if (node.noModule || !["","text/javascript","application/javascript","text/ecmascript",
+        "application/ecmascript","module"].includes(type)) return;
+    const url=URL.parse(node.getAttribute("src"),document.baseURI);
+    if (!url || !node.getAttribute("src").trim() || loading.length>=12 ||
+        node.integrity.length>1024 || /[\r\n\0]/.test(node.integrity)) {
+      queueMicrotask(()=>node.dispatchEvent(new Event("error")));
+      return;
+    }
+    loading.push({node,url:url.href,module:type==="module",integrity:node.integrity});
+  });
+  delete win.__installScriptLoader;
+  win.__resourceLoaded=ok=>{
+    const task=loading.shift();
+    document.currentScript=null;
+    if (task) task.node.dispatchEvent(new Event(ok?"load":"error"));
+  };
   // Keys survive mutations and changes of run index, but not navigation.
   const keys=new WeakMap(), targets=new Map();
-  let next=1, navigation=null, interactive=false;
+  let next=1, navigation=null, interactive=false, published=false;
   win.__mark=n=>{
     if(n.localName==="select" && n.multiple) return;
-    if(!["input","button","a","select"].includes(n.localName) && n.getAttribute("role")!=="button" && !n.hasAttribute("onclick")) return;
+    if(!["input","textarea","button","a","select"].includes(n.localName) && n.getAttribute("role")!=="button" && !n.hasAttribute("onclick")) return;
     let id=keys.get(n);
     if(id==null) keys.set(n,id=next++);
     targets.set(id,n);
@@ -209,46 +389,83 @@
     if(button && button.form!==this) throw new TypeError("Different form");
     if(this.localName==="form") submit(this,button);
   };
+  const edited=new WeakSet();
+  function edit(node,text) {
+    if(!editable(node) || disabled(node) || node.hasAttribute("readonly") || node.value===text) return;
+    node.focus();
+    const old=node.value;
+    let start=0,tail=0;
+    while(start<old.length && old[start]===text[start])start++;
+    while(start+tail<Math.min(old.length,text.length) && old.at(-1-tail)===text.at(-1-tail))tail++;
+    const data=text.slice(start,text.length-tail);
+    const props={bubbles:true,data:data||null,inputType:data?"insertText":"deleteContentBackward"};
+    if(!node.dispatchEvent(new InputEvent("beforeinput",{...props,cancelable:true})))return;
+    if(node.localName==="textarea")node.value=text;
+    else setValue.call(node,text);
+    edited.add(node);
+    node.dispatchEvent(new InputEvent("input",props));
+  }
+  win.__input=(id,text)=>{
+    const node=targets.get(id);
+    if(node?.isConnected)edit(node,text);
+  };
   win.__event=(id,fields)=>{
     win.__advance();
     const target=targets.get(id);
     if (!target?.isConnected || disabled(target)) return;
     for (const [key,text] of fields) {
       const n=targets.get(key);
-      if(n?.localName!=="input" || disabled(n) || !textTypes.includes(n.type.toLowerCase()) || n.value===text) continue;
-      setValue.call(n,text);
-      n.dispatchEvent(new InputEvent("input",{bubbles:true,data:text}));
-      n.dispatchEvent(new Event("change",{bubbles:true}));
+      if(!n?.isConnected)continue;
+      edit(n,text);
+      if(edited.delete(n)) n.dispatchEvent(new Event("change",{bubbles:true}));
     }
     if (!target.isConnected || disabled(target)) return;
     target.focus();
     const kind=target.type.toLowerCase();
-    if(target.localName==="input" && textTypes.includes(kind)) {
-      const key=new Event("keydown",options);
-      Object.assign(key,{key:"Enter",code:"Enter",keyCode:13,which:13});
+    if(editable(target)) {
+      const enter={...options,key:"Enter",code:"Enter",keyCode:13};
+      const key=new KeyboardEvent("keydown",enter);
       if(target.dispatchEvent(key) && target.form) {
         const button=target.form.elements.find(n=>!disabled(n) &&
           (n.type.toLowerCase()==="submit" || (!n.type && n.localName==="button")));
         if(button) activate(button); else submit(target.form,null);
       }
+      if(target.isConnected)target.dispatchEvent(new KeyboardEvent("keyup",enter));
       return;
     }
     activate(target);
   };
-  win.__tick=()=>{
+  win.__tick=(pollNetwork=true)=>{
     if(navigation!=null) {
       const next=navigation;
       navigation=null;
       return "go\n"+next;
     }
-    if(requests.length) return "fetch\n"+requests[0].url;
-    targets.clear();
-    interactive ||= win.__listeners() || !!document.querySelector("select") ||
+    if(pollNetwork && requests.length){
+      requests[0].sent=true;
+      return "fetch\n"+requests[0].url;
+    }
+    if(pollNetwork && loading.length) {
+      const {node,url,module,integrity}=loading[0];
+      document.currentScript=module?null:node;
+      return "script\n"+(module?"module":"classic")+"\n"+integrity+"\n"+url;
+    }
+    if(pollNetwork && images.length){
+      images[0].sent=true;
+      return "image\n"+images[0].url;
+    }
+    const previous=interactive;
+    interactive ||= win.__listeners() || !!document.querySelector("select,textarea") ||
       document.querySelectorAll("input").some(n=>{
         const type=n.type.toLowerCase();
         return toggles.includes(type) || (textTypes.includes(type) &&
           (n.hasAttribute("value") || !["","text","search"].includes(type)));
       });
-    return "page\n"+win.__render(interactive,true);
+    const changed=!published || previous!==interactive || win.__dirty();
+    if (changed) targets.clear();
+    const html=changed?win.__render(interactive,true):"";
+    published=true;
+    const delay=requests.length || loading.length || images.length ? 1 : win.__nextDelay();
+    return "page\n"+delay+"\n"+win.__readConsole()+"\n"+html;
   };
 })();

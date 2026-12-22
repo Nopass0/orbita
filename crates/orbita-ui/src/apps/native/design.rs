@@ -86,7 +86,14 @@ pub(super) fn parse(layout: &str, css: &str, resources: &Resources) -> Option<(V
         node.sidebar = sidebar;
         if matches!(tag, "video" | "progress") {
             if rest != ">" {
-                let action = rest.strip_prefix(" data-action=\"")?.strip_suffix("\">")?;
+                let mut attrs = rest.strip_suffix('>')?;
+                if tag == "video" && let Some((head, value)) = attrs.rsplit_once(" accesskey=\"") {
+                    let key = access_key(value.strip_suffix('"')?)?;
+                    if nodes.iter().any(|n| n.shortcut == Some(key) || n.alternate == Some(key)) { return None; }
+                    node.shortcut = Some(key);
+                    attrs = head;
+                }
+                let action = attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')?;
                 node.action = Some(resources.actions.iter().position(|a| a == action)? as u64 + 1);
             }
             node.contain = tag == "video";

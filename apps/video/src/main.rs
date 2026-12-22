@@ -2,6 +2,7 @@
 //! The desktop receives RGB frames and short batches of mono PCM.
 mod launch;
 mod player;
+mod presentation;
 mod stream;
 
 use orbita_sdk::{
@@ -10,13 +11,14 @@ use orbita_sdk::{
 };
 use launch::Launch;
 use player::{Clock, Playlist, timestamp};
+use presentation::{Frame, Presentation, Stats};
 use std::process::ExitCode;
 use stream::{Error, Movie};
 
 #[derive(Clone, Copy)]
 enum Action {
     Previous, Back, Toggle, Forward, Next, Repeat, Folder, Seek, Volume, Mute,
-    StepBack, StepNext, Quieter, Louder, Start, End,
+    StepBack, StepNext, Quieter, Louder, Start, End, Speed, Normal,
 }
 
 const ACTIONS: &[(&str, Action)] = &[
@@ -36,6 +38,8 @@ const ACTIONS: &[(&str, Action)] = &[
     ("video.louder", Action::Louder),
     ("video.start", Action::Start),
     ("video.end", Action::End),
+    ("video.speed", Action::Speed),
+    ("video.normal", Action::Normal),
 ];
 
 fn language() -> Language {
@@ -62,6 +66,9 @@ struct Player {
     volume: u16,
     muted: bool,
     buffering: bool,
+    display: Presentation,
+    stats: Stats,
+    reports_left: u8,
 }
 
 impl Player {
@@ -76,6 +83,9 @@ impl Player {
             volume: launch.volume.filter(|v| *v > 0).unwrap_or(700),
             muted: launch.volume == Some(0),
             buffering: false,
+            display: Presentation::default(),
+            stats: Stats::default(),
+            reports_left: 6,
         }
     }
 
@@ -84,9 +94,12 @@ impl Player {
         self.movie = Err(Error::Read);
         self.movie = self.playlist.open();
         let duration = self.movie.as_ref().map_or(0, Movie::duration);
+        let speed = self.clock.speed;
         self.clock = Clock::start(duration, self.playlist.current().is_none(), now_ms());
+        self.clock.speed = speed;
         self.last_second = u64::MAX;
         self.buffering = false;
+        self.display = Presentation::default();
         ui.text("track", self.playlist.title());
     }
 
@@ -103,8 +116,10 @@ impl Player {
     fn event(&mut self, event: Event<Action>, ui: &mut Ui) {
         let playing = self.clock.playing;
         let before = self.clock.position;
-        if self.buffering { self.clock.rebase(now_ms()); }
-        else { self.clock.advance(now_ms()); }
+        let muted = self.muted;
+        let speed = self.clock.speed;
+        let wrapped = if self.buffering { self.clock.rebase(now_ms()); false }
+        else { self.clock.advance(now_ms()) };
         match event {
             Event::Mount => {
                 self.select(ui);
@@ -128,7 +143,7 @@ impl Player {
                 if let Ok(movie) = &self.movie {
                     // Step from the frame the user actually saw. Decode and
                     // scheduling time must not silently skip the next frame.
-                    let i = movie.frame_at(before);
+                    let i = self.display.visible.unwrap_or_else(|| movie.frame_at(before));
                     let next = if matches!(action, Action::StepNext) { i + 1 } else { i.saturating_sub(1) };
                     self.clock.cue(movie.frame_start(next));
                 }
@@ -153,27 +168,26 @@ impl Player {
         let mut refresh = !matches!(event, Event::Timer)
             || self.buffering || playing != self.clock.playing;
         let mut delay = 0;
-        let reset = self.clock.position < before || playing != self.clock.playing
+        let mut next_frame = None;
+        let reset = wrapped || self.clock.position < before || playing != self.clock.playing
+            || self.muted != muted || self.clock.speed != speed
             || matches!(event, Event::Action(Action::Seek | Action::Forward | Action::Back |
-                Action::Previous | Action::Next | Action::Mute | Action::Volume |
-                Action::StepBack | Action::StepNext | Action::Start | Action::End |
-                Action::Quieter | Action::Louder));
+                Action::Previous | Action::Next |
+                Action::StepBack | Action::StepNext | Action::Start | Action::End));
         if reset { media::audio_clear(); }
+        if self.launch.stats && reset { self.stats = Stats::default(); }
+        let mut report = None;
         if let Ok(movie) = self.movie.as_mut() {
             if reset { movie.reset_audio(); }
             let index = movie.frame_at(self.clock.position);
-            let decoded = movie.decode_step(index, 3).and_then(|changed| {
-                if changed && !media::present(&movie.pixels, movie.width, movie.height) {
-                    return Err(Error::Display);
-                }
-                Ok(())
-            });
+            let first = self.display.visible.is_none();
+            let decoded = self.display.show(movie, index, media::present);
             if let Err(err) = decoded {
                 media::audio_clear();
                 self.movie = Err(err);
                 self.clock = Clock::start(0, false, now_ms());
                 refresh = true;
-            } else if movie.current.is_none() {
+            } else if decoded == Ok(Frame::Seeking) {
                 if !self.buffering {
                     media::audio_clear();
                     movie.reset_audio();
@@ -181,15 +195,21 @@ impl Player {
                 self.buffering = true;
                 delay = 1;
             } else {
+                if first || self.buffering { self.clock.rebase(now_ms()); }
                 self.buffering = false;
                 if self.clock.playing {
+                    if self.launch.stats && let Ok(frame) = decoded {
+                        report = self.stats.record(frame, index, now_ms());
+                    }
                     let sound = movie.sound() && !self.muted;
-                    if sound { movie.audio(self.clock.position, self.volume, media::audio); }
-                    delay = self.clock.delay(movie.deadline(index), sound, now_ms());
+                    if sound { movie.audio(self.clock.position, self.volume, self.clock.speed, media::audio); }
+                    let deadline = movie.deadline(index);
+                    let slack = self.clock.time_left(deadline, now_ms());
+                    self.display.prepare(movie, slack);
+                    next_frame = Some((deadline, sound));
                 }
             }
         }
-        ui.timer(delay);
         ui.text("progress", self.clock.progress().to_string());
         if refresh || self.last_second != self.clock.position / 1000 {
             self.last_second = self.clock.position / 1000;
@@ -201,6 +221,22 @@ impl Player {
                 ui.text("position",timestamp(self.clock.position));
             }
         }
+        if let Some(stats) = report {
+            // A background job retains its console output until close.
+            // Keep diagnostics bounded even for an indefinitely looping clip.
+            if self.reports_left > 0 && let Ok(movie) = &self.movie {
+                println!("video: stats {}x{} speed={} {stats}",
+                         movie.width, movie.height, self.clock.speed.label());
+                self.reports_left -= 1;
+            }
+            ui.text("format", stats);
+        }
+        // Account for decoder work, audio submission, localizing labels
+        // and any optional diagnostics before setting the remaining delay.
+        if let Some((deadline, sound)) = next_frame {
+            delay = self.clock.delay(deadline, sound, now_ms());
+        }
+        ui.timer(delay);
     }
 
     fn labels(&self, ui: &mut Ui) {
@@ -210,6 +246,7 @@ impl Player {
         let repeat = if self.clock.repeat { lang.text("По кругу", "Loop") }
             else { lang.text("Один раз", "Once") };
         ui.text("repeat", repeat);
+        ui.text("speed", format!("{}×", self.clock.speed.label()));
         let sound = self.movie.as_ref().is_ok_and(Movie::sound);
         ui.text("volume", if self.muted || !sound { 0 } else { self.volume }.to_string());
         ui.text("mute", if !sound { lang.text("Без звука", "No audio").into() }
@@ -263,7 +300,9 @@ fn main() -> ExitCode {
             // Console launches can verify the source and report its duration.
             match player.playlist.open().and_then(|mut movie| {
                 let start = launch.frame.map_or(launch.start_ms, |i| movie.frame_start(i));
-                movie.decode(movie.frame_at(start.min(movie.duration())))?;
+                let index = movie.frame_at(start.min(movie.duration()));
+                if launch.stats { presentation::benchmark(&mut movie, index)?; }
+                else { movie.decode(index)?; }
                 println!("{} {}x{} {}", movie.codec(), movie.width, movie.height, timestamp(movie.duration()));
                 Ok(())
             }) {

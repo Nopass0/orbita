@@ -1,5 +1,9 @@
 //! Bounded text flow exchanged with a document viewer. Text is never fed to
 //! the desktop's layout parser. Links refer to actions in the owning process.
+mod presentation;
+
+pub use presentation::{Block, Presentation, Span, TextAppearance, Viewport};
+
 use super::LIMIT;
 use alloc::{string::String, vec::Vec};
 
@@ -132,6 +136,11 @@ pub struct Page {
     pub secure: bool,
     /// Run index selected by the URL fragment, when present.
     pub scroll_to: Option<usize>,
+    /// Optional, validated presentation data. Empty for plain reading mode.
+    pub appearance: Presentation,
+    /// Delay before requesting another turn from the owner, in milliseconds.
+    /// The view may throttle or suspend these requests when not visible.
+    pub next_tick: Option<u32>,
     /// Ordered semantic text runs.
     pub runs: Vec<Run>,
 }
@@ -144,7 +153,10 @@ impl Page {
             | (self.forward as u8) << 1
             | (self.saved as u8) << 2
             | (self.secure as u8) << 3;
-        let mut out = String::from("OD1");
+        let extended = !self.appearance.is_empty()
+            || self.appearance.viewport.is_some()
+            || self.next_tick.is_some();
+        let mut out = String::from(if extended { "OD2" } else { "OD1" });
         out.push((b'A' + flags) as char);
         out.push('\0');
         let mut append = |s: &str, max: usize| {
@@ -167,6 +179,10 @@ impl Page {
         if self.runs.len() > MAX_RUNS {
             return None;
         }
+        if extended {
+            let extra = self.appearance.encode(self.runs.len(), self.next_tick)?;
+            append(&extra, LIMIT)?;
+        }
         for run in &self.runs {
             append(core::str::from_utf8(&[b'a' + run.role as u8]).ok()?, 1)?;
             append(&run.text, 65536)?;
@@ -181,7 +197,11 @@ impl Page {
             return None;
         }
         let mut fields = input.strip_suffix('\0')?.split('\0');
-        let header = fields.next()?.strip_prefix("OD1")?.as_bytes();
+        let header = fields.next()?;
+        let extended = header.starts_with("OD2");
+        let header = header
+            .strip_prefix(if extended { "OD2" } else { "OD1" })?
+            .as_bytes();
         let [flags @ b'A'..=b'P'] = header else {
             return None;
         };
@@ -196,12 +216,15 @@ impl Page {
             saved: flags & 4 != 0,
             secure: flags & 8 != 0,
             runs: Vec::new(),
+            appearance: Presentation::default(),
+            next_tick: None,
             scroll_to: None,
         };
         let position = field(8)?;
         if !position.is_empty() {
             page.scroll_to = Some(position.parse().ok()?);
         }
+        let extra = if extended { Some(fields.next()?) } else { None };
         while let Some(code) = fields.next() {
             if page.runs.len() >= MAX_RUNS {
                 return None;
@@ -215,6 +238,9 @@ impl Page {
                 text: text.into(),
                 target: target.into(),
             });
+        }
+        if let Some(extra) = extra {
+            (page.appearance, page.next_tick) = Presentation::decode(extra, page.runs.len())?;
         }
         (!page.scroll_to.is_some_and(|i| i >= page.runs.len())).then_some(page)
     }

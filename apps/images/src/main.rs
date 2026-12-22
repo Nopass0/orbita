@@ -1,68 +1,28 @@
 //! Decode a single picture in its own process. The desktop owns resizing,
 //! aspect ratio and the title bar. No second PNG copy is encoded or sent.
 mod formats;
-use image::{DynamicImage, GenericImageView};
+mod scale;
+mod viewer;
+use orbita_sdk::sys::os::{self, Ram};
 use orbita_sdk::view::{Event, ViewError, Window, media};
-use std::io::{BufRead, BufReader, Seek};
+use std::io::BufReader;
 use std::process::ExitCode;
+use viewer::{Launch, Photo};
 
-struct Picture {
-    width: u32,
-    height: u32,
-    rgb: Vec<u8>,
+// Keep the legacy 8 MiB limit when firmware memory information is absent.
+// This is a policy ceiling; current allocations can still fail below it.
+fn budget(ram: Option<Ram>) -> u64 {
+    let mib = ram.map_or(0, |r| r.mib() / 16);
+    (mib.min(32) << 20).max(formats::PREVIEW_BYTES)
 }
 
-fn preview(input: impl BufRead + Seek, path: &str) -> Option<Picture> {
-    render(formats::decode(input, path, (media::MAX_PICTURE_WIDTH, media::MAX_HEIGHT))?)
-}
-
-fn opaque(px: [u8; 4]) -> [u8; 3] {
-    std::array::from_fn(|c| ((u16::from(px[c]) * u16::from(px[3]) + 127) / 255) as u8)
-}
-
-fn render(image: DynamicImage) -> Option<Picture> {
-    let (w, h) = image.dimensions();
-    if w == 0 || h == 0 { return None; }
-    if w <= media::MAX_PICTURE_WIDTH && h <= media::MAX_HEIGHT {
-        match image {
-            DynamicImage::ImageRgb8(rgb) => {
-                return Some(Picture { width: w, height: h, rgb: rgb.into_raw() });
-            }
-            DynamicImage::ImageRgba8(rgba) => {
-                // Compact onto black in place, avoiding a second full image.
-                let mut rgb = rgba.into_raw();
-                for i in 0..(w * h) as usize {
-                    let pixel = opaque(rgb[4 * i..4 * i + 4].try_into().ok()?);
-                    rgb[3 * i..3 * i + 3].copy_from_slice(&pixel);
-                }
-                rgb.truncate((3 * w * h) as usize);
-                return Some(Picture { width: w, height: h, rgb });
-            }
-            _ => {}
-        }
-    }
-    // Keep the source and the final RGB buffer inside the 12 MiB guest heap.
-    // Do not allocate an intermediate full-size RGBA conversion.
-    let scale = (media::MAX_PICTURE_WIDTH as f32 / w as f32)
-        .min(media::MAX_HEIGHT as f32 / h as f32).min(1.);
-    let mut width = ((w as f32 * scale) as u32).max(1);
-    let mut height = ((h as f32 * scale) as u32).max(1);
-    let budget = (11 * 1024 * 1024usize).checked_sub(image.as_bytes().len())?;
-    while (3 * width * height) as usize > budget {
-        if width == 1 && height == 1 { return None; }
-        width = width.div_ceil(2);
-        height = height.div_ceil(2);
-    }
-    let mut rgb = Vec::new();
-    rgb.try_reserve_exact((3 * width * height) as usize).ok()?;
-    for y in 0..height {
-        for x in 0..width {
-            let src_x = (2 * x + 1) * w / (2 * width);
-            let src_y = (2 * y + 1) * h / (2 * height);
-            rgb.extend(opaque(image.get_pixel(src_x, src_y).0));
-        }
-    }
-    Some(Picture { width, height, rgb })
+fn load(launch: &Launch) -> Option<Photo> {
+    let bytes = budget(Ram::from_info(&os::info()));
+    let file = std::fs::File::open(&launch.path).ok()?;
+    if file.metadata().ok()?.len() > bytes.min(16 << 20) { return None; }
+    let original = formats::decode(BufReader::new(file), &launch.path,
+        (media::MAX_PICTURE_WIDTH, media::MAX_HEIGHT), bytes)?;
+    Photo::new(original, launch)
 }
 
 fn title(path: &str) -> &str {
@@ -83,38 +43,68 @@ fn containing_folder(path: &str, cwd: &str) -> Option<String> {
 }
 
 fn main() -> ExitCode {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "/home/user/Alpine.png".into());
-    let picture = std::fs::File::open(&path).ok()
-        .filter(|f| f.metadata().is_ok_and(|m| m.len() <= 8 * 1024 * 1024))
-        .and_then(|file| preview(BufReader::new(file), &path));
-    let result = if let Some(picture) = picture {
-        let mut pending = Some(picture);
-        orbita_sdk::window!(title(&path)).run(|event, ui| {
-            if let Event::Mount = event {
-                if let Some(picture) = pending.take() {
-                    if !media::present(&picture.rgb, picture.width, picture.height) {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--help") {
+        println!("{}", viewer::USAGE);
+        return ExitCode::SUCCESS;
+    }
+    let Some(launch) = Launch::parse(args) else {
+        println!("{}", viewer::USAGE);
+        return ExitCode::FAILURE;
+    };
+    let path = &launch.path;
+    let folder = || {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+        containing_folder(path, cwd.to_str().unwrap_or("/"))
+            .is_some_and(|dir| orbita_sdk::view::open("explorer", &dir))
+    };
+    if let Some(mut photo) = load(&launch) {
+        let mut failed = false;
+        let result = orbita_sdk::window!(title(path)).actions(viewer::ACTIONS).run(|event, ui| {
+            match event {
+                Event::Mount => {
+                    if !photo.update(None, media::present) {
+                        failed = true;
                         ui.close();
                     }
                 }
+                Event::Action("images.folder") => { folder(); }
+                Event::Action(action) => { photo.update(Some(action), media::present); }
+                Event::Timer => {}
             }
-        })
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-        Window::new(title(&path), include_str!("../ui/error.html"), include_str!("../ui/error.css"))
+        });
+        match result {
+            Ok(()) if !failed => return ExitCode::SUCCESS,
+            Err(ViewError::Unavailable) => {
+                let (width,height) = photo.dimensions();
+                let view = photo.view;
+                if photo.update(None, |_, w,h| {
+                    println!("images: {width}x{height} zoom={} origin={},{} rgb={w}x{h}",
+                        view.zoom, view.source.x, view.source.y);
+                    true
+                }) { return ExitCode::SUCCESS; }
+            }
+            Err(_) => return ExitCode::FAILURE,
+            _ => {}
+        }
+    }
+    let result = Window::new(title(path), include_str!("../ui/error.html"), include_str!("../ui/error.css"))
             .actions(&["images.folder", "close"])
             .run(|event, ui| match event {
                 Event::Action("close") => ui.close(),
                 Event::Action("images.folder") => {
-                    if !containing_folder(&path, cwd.to_str().unwrap_or("/"))
-                        .is_some_and(|dir| orbita_sdk::view::open("explorer", &dir)) {
+                    if !folder() {
                         ui.text("photo", "Не удалось открыть папку");
                     }
                 }
                 _ => {}
-            })
-    };
+            });
     match result {
-        Ok(()) | Err(ViewError::Unavailable) => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::SUCCESS,
+        Err(ViewError::Unavailable) => {
+            println!("images: cannot open {}", path);
+            ExitCode::FAILURE
+        }
         Err(_) => ExitCode::FAILURE,
     }
 }
@@ -122,7 +112,33 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::DynamicImage;
     use std::io::Cursor;
+
+    struct Picture { width:u32, height:u32, rgb:Vec<u8> }
+
+    fn render(image: DynamicImage) -> Option<Picture> {
+        let mut photo = Photo::new(image, &Launch::parse(std::iter::empty())?)?;
+        let mut picture = None;
+        photo.update(None, |rgb,width,height| {
+            picture = Some(Picture {width, height, rgb:rgb.to_vec()});
+            true
+        });
+        picture
+    }
+
+    fn preview(input: impl std::io::BufRead + std::io::Seek, name:&str) -> Option<Picture> {
+        render(formats::decode(input, name, (1280,720), formats::PREVIEW_BYTES)?)
+    }
+
+    #[test]
+    fn raster_budget_is_conservative_on_old_kernels_and_capped_even_with_large_ram() {
+        assert_eq!(budget(None), 8<<20);
+        assert_eq!(budget(Some(Ram::BootUsable(64<<10))), 8<<20);
+        assert_eq!(budget(Some(Ram::Installed(256<<10))), 16<<20);
+        assert_eq!(budget(Some(Ram::Installed(512<<10))), 32<<20);
+        assert_eq!(budget(Some(Ram::Installed(u64::MAX))), 32<<20);
+    }
 
     #[test]
     fn returns_raw_pixels_with_no_letterboxing_or_upsampling() {

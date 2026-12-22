@@ -23,17 +23,31 @@ const ROWS: usize = 40;
 pub(crate) struct Snapshot {
     source: String,
     elements: String,
+    console: String,
+    partial_console: bool,
     partial_tree: bool,
     partial_source: bool,
 }
 
 impl Snapshot {
+    pub(crate) fn log(&mut self, logs: &str) {
+        const LIMIT: usize = 48 * 1024;
+        for line in logs.lines().take(128) {
+            let _ = writeln!(self.console, "{}", inline(line, 512));
+        }
+        if self.console.len() > LIMIT {
+            let mut n = self.console.ceil_char_boundary(self.console.len() - LIMIT);
+            n += self.console[n..].find('\n').map_or(0, |v| v + 1);
+            self.console.drain(..n);
+            self.partial_console = true;
+        }
+    }
     pub(crate) fn reset_elements(&mut self) {
         self.elements.clear();
         self.partial_tree = false;
     }
     pub(crate) fn size(&self) -> usize {
-        self.source.capacity() + self.elements.capacity()
+        self.source.capacity() + self.elements.capacity() + self.console.capacity()
     }
 
     pub(crate) fn source(&mut self, input: &str) {
@@ -60,7 +74,9 @@ impl Snapshot {
         // not add artificial nodes to the tree. Full values remain in Source.
         let _ = write!(self.elements, "{:indent$}<{name}", "", indent = depth * 2);
         for (key, value) in attrs {
-            if matches!(key.as_str(), "data-oid" | "data-option") { continue; }
+            if matches!(key.as_str(), "data-oid" | "data-option") {
+                continue;
+            }
             if self.elements.len() >= TREE_LIMIT {
                 self.partial_tree = true;
                 break;
@@ -83,6 +99,8 @@ impl Snapshot {
 /// bodies, form input, authorization or cookie headers are stored in this log.
 #[derive(Default)]
 pub(crate) struct Network {
+    pub(crate) client: net::Client,
+    pub(crate) viewport: crate::css::Viewport,
     entries: VecDeque<String>,
     bytes: usize,
 }
@@ -119,6 +137,9 @@ impl Network {
             inline(&data.content_type, 192),
             data.url
         );
+        if meta.reused {
+            row.push_str("\n  connection: reused");
+        }
         for (name, value) in &meta.headers {
             if row.len() >= 8192 {
                 break;
@@ -164,7 +185,9 @@ impl Network {
         let (title, partial) = match tab {
             "elements" => (lang.text("Элементы", "Elements"), snapshot.partial_tree),
             "source" => (lang.text("Исходник", "Source"), snapshot.partial_source),
+            "console" => (lang.text("Консоль", "Console"), snapshot.partial_console),
             "network" => (lang.text("Сеть", "Network"), false),
+            "summary" => (lang.text("Сводка", "Summary"), snapshot.partial_console),
             _ => return None,
         };
         let mut page = Page {
@@ -211,8 +234,27 @@ impl Network {
             }
         };
         match tab {
+            "summary" => {
+                // One row per response in loading order. Avoid copying
+                // URL query strings and repetitive HTTP header lines.
+                for entry in &self.entries {
+                    if let Some(request) = entry
+                        .lines()
+                        .find(|line| line.starts_with("GET ") && !line.contains(" → "))
+                    {
+                        rows(request);
+                    } else if let Some(cached) = entry.strip_prefix("CACHE  ") {
+                        rows(&format!(
+                            "CACHE  {}",
+                            cached.split_ascii_whitespace().next().unwrap_or("")
+                        ));
+                    }
+                }
+                rows(&snapshot.console);
+            }
             "network" => self.entries.iter().rev().map(String::as_str).for_each(rows),
             "elements" => rows(&snapshot.elements),
+            "console" => rows(&snapshot.console),
             _ => rows(&snapshot.source),
         }
         let pages = count.div_ceil(ROWS).max(1);

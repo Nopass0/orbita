@@ -63,6 +63,25 @@ fn inspector_reads_actual_tokens_and_numbered_source_without_changing_navigation
 }
 
 #[test]
+fn summary_pairs_transfers_and_console_without_headers_or_redirect_urls() {
+    let mut network = Network::default();
+    network.add("GET 302 → http://example.org/?redirect\nGET 200  28 ms  999 B  document  HTTP/1.1  text/html\n  https://example.org/?private\n  age: 15".into());
+    network.hit("style", "https://example.org/?cache-key");
+    let mut snapshot = Snapshot::default();
+    snapshot.log("error  missing module");
+    let page = network
+        .inspect(&snapshot, "summary\n0\n", Language::English)
+        .unwrap();
+    let report = text(&page);
+    assert!(report.contains("GET 200  28 ms  999 B  document"));
+    assert!(report.contains("CACHE  style"));
+    assert!(report.contains("missing module"));
+    for s in ["?redirect", "?private", "?cache-key", "age:"] {
+        assert!(!report.contains(s));
+    }
+}
+
+#[test]
 fn pages_keep_source_line_numbers_and_split_long_utf8_without_losing_content() {
     let mut snapshot = Snapshot::default();
     let data = (1..=85)
@@ -146,9 +165,14 @@ fn only_fresh_bounded_responses_survive_in_a_window_cache() {
     }
     assert!(cache.restore(&format!("{url}8")).is_some());
     assert!(cache.restore(&format!("{url}5")).is_none());
-    cache.remember_image(url, 0, "private");
+    let image = |encoded: String| crate::Raster {
+        encoded,
+        width: 8,
+        height: 8,
+    };
+    cache.remember_image(url, 0, &image("private".into()));
     assert!(cache.preview(url).is_none());
-    cache.remember_image(url, 60, &"x".repeat(700 * 1024));
+    cache.remember_image(url, 60, &image("x".repeat(700 * 1024)));
     assert!(cache.preview(url).is_none());
 }
 

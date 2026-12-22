@@ -106,10 +106,12 @@ impl Inspector {
                 self.refresh();
                 cx.ui.focus = None;
             }
-            Action::Elements | Action::Source | Action::Network => {
+            Action::Elements | Action::Source | Action::Network | Action::Console => {
+                self.open = true;
                 self.tab = match action {
                     Action::Network => "network",
                     Action::Source => "source",
+                    Action::Console => "console",
                     _ => "elements",
                 };
                 self.filter = Entry::default();
@@ -193,10 +195,10 @@ impl Inspector {
             let (ops, content) = rest.split_top(row_h);
             (top, ops, content)
         } else {
-            let (tabs, ops) = top.split_left((top.w * 0.42).min(344.));
+            let (tabs, ops) = top.split_left((top.w * 0.46).min(392.));
             (tabs, ops, rest)
         };
-        for id in ["elements", "network", "source"] {
+        for id in ["elements", "network", "source", "console"] {
             panel.active(id, id == self.tab);
         }
         panel.enabled("previous", self.snapshot.back && !self.waiting);
@@ -250,7 +252,8 @@ impl Inspector {
         ));
         let indent = (cx.ui.p.measure(&gutter, "0000") + 2. * pad).min(area.w * 0.25);
         let (_, lines) = area.split_left(indent);
-        self.flow.measure(&self.snapshot, &styles, cx.ui, lines.w);
+        self.flow
+            .measure(&self.snapshot, &styles, cx.ui, lines.w, None);
         let id = cx.id("dev.lines");
         if cx.ui.hovering(area) && cx.ui.left_pressed() {
             cx.ui.focus = Some(id);
@@ -291,6 +294,8 @@ impl Inspector {
             .pieces
             .partition_point(|p| p.rect.bottom() < offset);
         let mut copy = false;
+        let warning = panel.document_style("console-warning", &theme).map(|s| s.1);
+        let error = panel.document_style("console-error", &theme).map(|s| s.1);
         for (index, piece) in self.flow.pieces.iter().enumerate().skip(start) {
             if piece.rect.y > offset + area.h {
                 break;
@@ -298,7 +303,15 @@ impl Inspector {
             let r = piece.rect.translate(Vec2::new(lines.x, lines.y - offset));
             let row = Rect::new(area.x, r.y, area.w - 8., r.h);
             let run = &self.snapshot.runs[piece.run];
-            let (style, color) = styles.get(run.role);
+            let (style, mut color) = styles.get(run.role);
+            if self.tab == "console" {
+                if run.text.starts_with("error ") {
+                    color = error.unwrap_or(color);
+                }
+                if run.text.starts_with("warn ") {
+                    color = warning.unwrap_or(color);
+                }
+            }
             let resp = cx
                 .ui
                 .interact(id2(cx.id("dev.row"), index as u64), row.intersect(&area));

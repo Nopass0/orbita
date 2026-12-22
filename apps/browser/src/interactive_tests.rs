@@ -39,6 +39,153 @@ fn index(page: &Page, role: Role) -> String {
 }
 
 #[test]
+fn enforced_header_checks_nonce_trusted_values_and_current_script() {
+    let mut meta = net::Meta::default();
+    meta.policy.header("base-uri 'self'; object-src 'none'; script-src 'nonce-Ym91bmRlZA==' 'strict-dynamic' 'unsafe-inline' 'unsafe-eval' https:; require-trusted-types-for 'script'; report-uri /report");
+    let doc = html::render(
+        net::Response {
+            url: Url::parse("https://example.org/").unwrap(),
+            status: 200,
+            meta,
+            content_type: "text/html".into(),
+            body: br#"<html><head>
+                <base href="https://elsewhere.invalid/">
+                <script>globalThis.unapproved=true;</script>
+                <script nonce="different">globalThis.unapproved=true;</script>
+                </head><body><p>pending</p>
+                <script id=approved nonce="Ym91bmRlZA==">
+                const result=document.querySelector('p');
+                let blocked=0;
+                for(const update of [
+                    ()=>result.innerHTML='blocked',
+                    ()=>result.setAttribute('onclick','alert()'),
+                    ()=>document.createElement('script').src='other.js',
+                    ()=>new Function('return 1'),
+                    ()=>eval('1')
+                ]) {try{update();}catch(e){blocked++;}}
+                const policy=trustedTypes.createPolicy("render",{createHTML:value=>value});
+                const safe=policy.createHTML("<strong>visible</strong>");
+                result.innerHTML=safe;
+                result.append("|"+[blocked,typeof unapproved,document.currentScript.id,
+                    trustedTypes.isHTML(safe),document.baseURI].join("|"));
+                </script></body></html>"#
+                .to_vec(),
+        },
+        Language::English,
+    );
+    assert!(doc.live.is_some(), "{:?}", doc.page);
+    let result: String = doc.page.runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(
+        result,
+        "visible|5|undefined|approved|true|https://example.org/"
+    );
+}
+
+#[test]
+fn passive_policy_mentions_do_not_cancel_a_valid_script_and_real_meta_stays_inert() {
+    let browser = fixture(
+        r#"<p>Content-Security-Policy</p><script>
+        document.querySelector("p").textContent="active";
+    </script>"#,
+    );
+    assert_eq!(text(&browser.document.page), "active");
+    let browser = fixture(
+        r#"<meta http-equiv="Content&#45;Security&#45;Policy" content="script-src 'none'">
+        <p>inactive</p><script>document.querySelector("p").remove();</script>"#,
+    );
+    assert!(browser.document.live.is_none());
+    assert_eq!(text(&browser.document.page), "inactive");
+}
+
+#[test]
+fn large_documents_load_data_without_compiling_html_as_script() {
+    let data = "x".repeat(760 * 1024);
+    let scripts = "<script>globalThis.n=(globalThis.n||0)+1;</script>".repeat(44);
+    let browser = fixture(&format!(
+        r#"<html><head>
+        <script id=payload type="application/json">{{"large":"{data}"}}</script>
+        </head><body><p id=state>pending</p>
+        <!-- "; throw new Error("HTML is data"); // -->
+        {scripts}
+        <script>
+        const len = JSON.parse(document.getElementById("payload").textContent).large.length;
+        document.getElementById("state").textContent=[len, n, typeof __html].join("|");
+        </script></body></html>"#
+    ));
+    assert_eq!(text(&browser.document.page), "778240|44|undefined");
+    assert!(browser.document.live.is_some());
+}
+
+#[test]
+fn script_dom_and_static_tree_share_the_html5_named_character_table() {
+    let browser = fixture(
+        r#"<p id=t>&copy; &mdash; &frac12; &NotEqualTilde; &unknown;</p>
+        <script>document.getElementById("t").append("!")</script>"#,
+    );
+    assert_eq!(text(&browser.document.page), "© — ½ ≂\u{338} &unknown;!");
+    assert_eq!(scripts::parse_web("entity\n", "&lt;<em>"), None);
+}
+
+#[test]
+fn textarea_search_uses_the_edited_value_and_keeps_the_dom_default() {
+    let mut browser = fixture(
+        r#"<form>
+        <textarea name=q rows=1 aria-label="Search events">initial</textarea>
+        <button type="submit" aria-label="Go"><svg aria-hidden="true"></svg></button>
+        <textarea name=notes readonly>same</textarea>
+        <p id=result>Waiting</p></form><script>
+        const f=document.forms[0], box=f.querySelector("textarea");
+        f.onsubmit = e => {
+            e.preventDefault();
+            const data=new FormData(f,e.submitter);
+            document.querySelector('#result').textContent=[
+                box.defaultValue, box.textLength, box.value,
+                data.get("q"),data.get("notes"),f.elements.length
+            ].join("|");
+        };
+    </script>"#,
+    );
+    let field = index(&browser.document.page, Role::Field);
+    let search = &browser.document.page.runs[field.parse::<usize>().unwrap()];
+    assert_eq!(search.text, "Search events");
+    assert!(search.target.ends_with("\tinitial"));
+    assert!(
+        browser
+            .document
+            .page
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Submit && r.text == "Go")
+    );
+    let result = page(&mut browser, "event", &format!("{field}\n{field}\tlake"));
+    assert!(
+        text(&result).contains("initial|4|lake|lake|same|3"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn aria_label_is_a_fallback_and_button_images_preserve_the_control() {
+    let browser = fixture(
+        r#"<form>
+        <input name=q aria-label="Find" value="x">
+        <button aria-label="Fallback">Visible</button>
+        <button title="Picture button"><img src="/icon" alt="Save"></button>
+        <button title="Open"><i></i></button>
+    </form>"#,
+    );
+    let page = &browser.document.page;
+    let controls: Vec<_> = page
+        .runs
+        .iter()
+        .filter(|r| matches!(r.role, Role::Submit | Role::Field))
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(controls, ["Find", "Visible", "Save", "Open"]);
+    assert!(!page.runs.iter().any(|r| r.role == Role::Image));
+}
+
+#[test]
 fn click_state_capture_and_prevent_default_survive_multiple_round_trips() {
     let mut b = fixture(
         r#"<button id="count">Count</button><p id="answer">ready</p>
@@ -65,6 +212,35 @@ fn click_state_capture_and_prevent_default_survive_multiple_round_trips() {
     page(&mut b, "open", HOME);
     assert!(b.document.live.is_none());
     assert!(b.cache.restore("https://example.org/demo").is_none());
+}
+
+#[test]
+fn live_input_updates_before_enter_allows_cancellation_and_commits_once() {
+    let mut b = fixture(
+        r#"<form><input name="q"><button>Go</button></form>
+      <p>before</p><script>
+        const field=document.querySelector('input');
+        const result=document.querySelector('p');
+        let changes=0;
+        field.onbeforeinput=e=>{if(e.data==='!')e.preventDefault()};
+        field.oninput=e=>result.textContent=e.inputType+" "+field.value;
+        field.onchange=()=>changes++;
+        field.onkeydown=e=>{if(e.key==='Enter' && e instanceof KeyboardEvent){
+          e.preventDefault();
+          result.textContent="committed "+changes+" "+field.value;
+        }};
+      </script>"#,
+    );
+    let field = index(&b.document.page, Role::Field);
+    let p = page(&mut b, "input", &format!("{field}\nМир"));
+    assert!(text(&p).contains("insertText Мир"));
+    let p = page(&mut b, "input", &format!("{field}\nМир!"));
+    assert!(p.runs.iter().any(|r| r.target.ends_with("\tМир")));
+    let p = page(&mut b, "input", &format!("{field}\nМи"));
+    assert!(text(&p).contains("deleteContentBackward Ми"));
+    let p = page(&mut b, "event", &format!("{field}\n{field}\tМи"));
+    assert!(text(&p).contains("committed 1 Ми"));
+    assert!(b.past.is_empty());
 }
 
 #[test]
@@ -247,6 +423,325 @@ fn server(files: Vec<(&'static str, &'static str, String)>) -> (String, thread::
 }
 
 #[test]
+fn large_script_sets_paint_first_then_load_one_parser_resource_per_turn() {
+    let markup = r#"<p>first paint</p>
+        <script>const events=[]; document.addEventListener("DOMContentLoaded",()=>{
+            events.push("ready");
+            document.querySelector("p").textContent=events.join("|");
+        });</script>
+        <script id=one src="/one.js"></script>
+        <script id=deferred src="/deferred.js" defer></script>
+        <script id=two src="/two.js"></script>
+        <script>events.push("inline")</script>
+        <script id=three src="/three.js"></script>
+        <link rel=stylesheet href="/theme.css">"#;
+    let external = || String::from("events.push(document.currentScript.id);");
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup.into()),
+        ("/one.js", "text/javascript", external()),
+        ("/two.js", "text/javascript", external()),
+        ("/three.js", "text/javascript", external()),
+        ("/deferred.js", "text/javascript", external()),
+        ("/theme.css", "text/css", "p { color: #c20044 }".into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let initial = page(&mut b, "open", &origin);
+    assert_eq!(text(&initial), "first paint");
+    assert!(initial.next_tick.is_some());
+    for expected in [0, 0, 1, 2, 2, 3] {
+        let network = text(&page(&mut b, "devtools", "network\n0\n  script  "));
+        assert_eq!(network.matches("GET 200").count(), expected, "{network}");
+        assert_eq!(text(&b.document.page), "first paint");
+        assert!(b.document.live.as_ref().unwrap().loading());
+        b.document.tick(b.lang, &mut b.network, &mut b.cache);
+    }
+    assert_eq!(
+        text(&b.document.page),
+        "one|two|inline|three|deferred|ready"
+    );
+    assert!(!b.document.live.as_ref().unwrap().loading());
+    assert!(b.document.page.next_tick.is_none());
+    worker.join().unwrap();
+}
+
+#[test]
+fn navigating_away_discards_unstarted_parser_requests_and_timeouts() {
+    let markup = (1..=4)
+        .map(|i| format!(r#"<script src="/{i}.js"></script>"#))
+        .collect::<String>();
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup),
+        ("/next", "text/html", "<p>next document</p>".into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let first = page(&mut b, "open", &origin);
+    assert!(first.next_tick.is_some());
+    let second = page(&mut b, "open", &format!("{origin}/next"));
+    assert!(second.next_tick.is_none());
+    assert_eq!(text(&second), "next document");
+    worker.join().unwrap();
+}
+
+#[test]
+fn custom_elements_upgrade_live_nodes_preserving_identity_attributes_and_event_order() {
+    let b = fixture(
+        r#"<orb-title text="Intro"></orb-title><p></p>
+       <script>
+        const events=[];
+        const node=document.querySelector('orb-title');
+        const parent=node.parentNode;
+        class NameTag extends HTMLElement {
+            static observedAttributes=["text"];
+            constructor(){super(); events.push("new");}
+            connectedCallback(){events.push("attached");}
+            disconnectedCallback(){events.push("detached");}
+            attributeChangedCallback(key,old,next){
+                events.push([key,old,next].join(":"));
+                this.textContent=next||"";
+            }
+        }
+        customElements.whenDefined("orb-title").then(ctor=>{
+            events.push(ctor===NameTag?"defined":"failed");
+            document.querySelector("p").textContent=events.join("|");
+        });
+        customElements.define("orb-title",NameTag);
+        if(node!==document.querySelector("orb-title") || !(node instanceof NameTag))
+            throw new Error("The node was replaced");
+        node.setAttribute("text","Updated");
+        node.setAttribute("color","ignored");
+        node.remove();
+        parent.prepend(node);
+        events.push(customElements.getName(NameTag));
+       </script>"#,
+    );
+    assert_eq!(
+        text(&b.document.page),
+        "Updatednew|text::Intro|attached|text:Intro:Updated|detached|attached|orb-title|defined"
+    );
+}
+
+#[test]
+fn custom_elements_support_detached_upgrade_create_element_and_direct_constructor() {
+    let b = fixture(
+        r#"<p></p><div id=mount></div>
+       <script>
+        const counts=[];
+        const detached=document.createElement("orb-tile");
+        class Tile extends HTMLElement {
+            constructor(){super(); this.textContent="tile";}
+            connectedCallback(){counts.push("+");}
+            disconnectedCallback(){counts.push("-");}
+        }
+        customElements.define("orb-tile",Tile);
+        counts.push(detached instanceof Tile);
+        customElements.upgrade(detached);
+        counts.push(detached instanceof Tile);
+        const parent=document.getElementById("mount");
+        parent.append(detached,new Tile(),document.createElement("orb-tile"));
+        counts.push(parent.textContent);
+        parent.replaceChildren();
+        try{customElements.define("orb-tile",Tile);} catch(e){counts.push(e.name);}
+        document.querySelector("p").textContent=counts.join("|");
+       </script>"#,
+    );
+    assert_eq!(
+        text(&b.document.page),
+        "false|true|+|+|+|tiletiletile|-|-|-|NotSupportedError"
+    );
+}
+
+#[test]
+fn templates_keep_an_inert_tree_and_script_order_when_imported() {
+    let b = fixture(
+        r#"<template id=story><article><strong>base</strong>
+        <script>throw new Error("template executed")</script></article></template>
+        <main></main><script id=mount>
+          const template=document.getElementById("story");
+          if(document.querySelector("article") || document.scripts.length!==1)
+            throw new Error("template leaked");
+          const copy=document.importNode(template,true);
+          const fragment=copy.content.cloneNode(true);
+          const title=fragment.querySelector("strong");
+          if(title.getRootNode()!==fragment || title.isConnected) throw new Error("Invalid container");
+          title.insertAdjacentText("beforebegin",document.currentScript.id+"|");
+          title.textContent="copy";
+          const root=document.querySelector("main");
+          root.append(fragment);
+          root.insertAdjacentElement("beforeend",document.createElement("b")).textContent="|"+template.content.querySelector("strong").textContent;
+        </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "mount|copy|base");
+}
+
+#[test]
+fn navigation_timing_uses_the_measured_response_and_user_marks() {
+    let mut meta = net::Meta::default();
+    meta.request_ms = 43;
+    meta.response_ms = 91;
+    meta.elapsed_ms = 217;
+    let doc=html::render(net::Response{
+        url:Url::parse("https://example.org/").unwrap(),status:200,meta,
+        content_type:"text/html".into(),body:br#"<p>loading</p><script>
+          const p=performance, n=p.getEntriesByType("navigation")[0];
+          p.mark("a",{startTime:46});
+          p.mark("b",{startTime:98});
+          const m=p.measure("span","a","b");
+          p.clearMarks("a");
+          addEventListener("load",()=>{
+            document.querySelector("p").textContent=[n.requestStart,n.responseStart,n.responseEnd,
+              p.timing.responseStart-p.timing.navigationStart,p.now()>=217,
+              n.domInteractive>=217,n.loadEventStart>=n.domComplete,
+              m.duration,p.getEntriesByName("a").length,p.getEntriesByType("measure").length].join("|");
+          });
+        </script>"#.to_vec()
+    },Language::English);
+    assert_eq!(text(&doc.page), "43|91|217|91|true|true|true|52|0|1");
+}
+
+#[test]
+fn image_api_uses_real_dimensions_decoded_content_and_origin_checks() {
+    let (origin,worker)=server(vec![
+        ("/","text/html",r#"<p>start</p><script>
+        const result=document.querySelector("p");
+        const a=new Image(200,100);
+        a.onload=()=>result.append("|"+[a.complete,a.width,a.height,a.naturalWidth,a.naturalHeight].join(","));
+        a.src="/ignored";
+        a.src="/sign.svg";
+        a.decode().then(()=>result.append("|decoded"));
+        const b=document.createElement("img");
+        b.onerror=()=>result.append("|denied");
+        b.src="https://example.invalid/missing.png";
+        const c=new Image();
+        c.onload=()=>result.append("|"+c.naturalWidth);
+        c.src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='24'%20height='24'%3E%3Crect%20width='20'%20height='20'/%3E%3C/svg%3E";
+        </script>"#.into()),
+        ("/sign.svg","image/svg+xml",r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="28"><rect width="40" height="23"/></svg>"#.into())
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let page = page(&mut b, "open", &origin);
+    worker.join().unwrap();
+    assert_eq!(text(&page), "start|true,200,100,48,28|decoded|denied|24");
+}
+
+#[test]
+fn late_script_interrupt_keeps_the_previous_paint_and_loads_its_stylesheet() {
+    let (origin, worker) = server(vec![
+        (
+            "/",
+            "text/html",
+            r#"<link rel=stylesheet href="/look.css"><p>first</p><b>secondary</b>
+          <script src="/early"></script><script src="/busy"></script>
+          <script src="/unused"></script><script src="/unused2"></script>"#
+                .into(),
+        ),
+        (
+            "/early",
+            "text/javascript",
+            "document.querySelector('p').textContent='updated';".into(),
+        ),
+        ("/busy", "text/javascript", "for(;;){}".into()),
+        ("/look.css", "text/css", "b{display:none}".into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let first = page(&mut b, "open", &origin);
+    assert_eq!(text(&first), "firstsecondary");
+    b.document.tick(b.lang, &mut b.network, &mut b.cache);
+    assert_eq!(text(&b.document.page), "updatedsecondary");
+    b.document.tick(b.lang, &mut b.network, &mut b.cache);
+    assert_eq!(text(&b.document.page), "updated");
+    assert!(b.document.live.is_none() && b.document.page.next_tick.is_none());
+    assert!(b.document.page.status.contains("Script stopped"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn connected_scripts_observe_load_errors_and_inert_fragment_rules() {
+    let markup = r#"<p>ready</p><script>
+        const out=document.querySelector("p");
+        const fragment=document.createElement("section");
+        fragment.innerHTML='<script src="never.js"><\/script>';
+        document.body.append(fragment);
+        const bad=document.createElement("script");
+        bad.src="https://another.invalid/forbidden.js";
+        bad.onerror=()=>out.append(" denied");
+        document.head.append(bad);
+        const active=document.createElement("script");
+        active.onload=()=>{out.append(" loaded");document.head.append(active);};
+        document.head.append(active);
+        active.src="./added.js";
+    </script>"#;
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup.into()),
+        (
+            "/added.js",
+            "text/javascript",
+            r#"out.append(" "+new URL(document.currentScript.src).pathname);"#.into(),
+        ),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let result = page(&mut b, "open", &origin);
+    worker.join().unwrap();
+    assert_eq!(text(&result), "ready denied /added.js loaded");
+    assert_eq!(
+        text(&page(&mut b, "devtools", "network\n0\nforbidden.js"))
+            .matches("GET")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn queued_script_bursts_continue_on_the_next_turn() {
+    let mut b = fixture(
+        r#"<p>pending</p><script>
+        let failures=0;
+        for(let i=0;i<10;i++) {
+          const s=document.createElement('script');
+          s.src='https://elsewhere.invalid/'+i;
+          s.onerror=()=>document.querySelector('p').textContent=String(++failures);
+          document.head.appendChild(s);
+        }
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "8");
+    assert!(b.document.page.next_tick.is_some());
+    let done = page(&mut b, "tick", "");
+    assert_eq!(text(&done), "10");
+    assert!(done.next_tick.is_none());
+}
+
+#[test]
+fn async_xhr_delivers_network_events_and_an_aborted_request_never_runs() {
+    let markup = r#"<p>waiting</p><script>
+        const old=new XMLHttpRequest();
+        const log=[];
+        old.open("GET","/cancelled");
+        old.onabort=()=>log.push("aborted");
+        old.send();
+        old.abort();
+        const req=new XMLHttpRequest();
+        req.onreadystatechange=()=>log.push(req.readyState);
+        req.open("GET","/answer");
+        req.responseType="json";
+        req.onprogress=e=>log.push(e.loaded);
+        req.onload=()=>log.push(req.status,req.response.value,req.getResponseHeader("content-type"));
+        req.onloadend=()=>document.querySelector("p").textContent=log.join("/");
+        req.send();
+    </script>"#;
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup.into()),
+        ("/answer", "application/json", r#"{"value":42}"#.into()),
+    ]);
+    let mut browser = Browser::new(None, Language::English);
+    let p = page(&mut browser, "open", &origin);
+    assert!(
+        text(&p).contains("aborted/1/2/3/12/4/200/42/application/json"),
+        "{p:?}"
+    );
+    worker.join().unwrap();
+}
+
+#[test]
 fn real_same_origin_external_sheet_script_and_json_fetch_reuse_fresh_assets() {
     let markup = r#"<link rel="stylesheet" href="/style.css"><style>.show{display:block}</style>
        <p class="ad">ad</p><p class="show">content</p>
@@ -307,10 +802,412 @@ fn production_react_counter_click_runs_in_quickjs() {
         ),
     ]);
     let mut b = Browser::new(None, Language::English);
+    // React's concurrent renderer may yield after its frame budget. Follow
+    // only ticks requested by the application, as the hosted window does.
+    fn rendered(b: &mut Browser, event: &str, arg: &str, expected: &str) -> Page {
+        let mut current = page(b, event, arg);
+        for _ in 0..8 {
+            if text(&current) == expected {
+                break;
+            }
+            let Some(ms) = b.document.page.next_tick.filter(|&delay| delay <= 100) else {
+                break;
+            };
+            thread::sleep(Duration::from_millis(ms as u64));
+            let reply = b.handle("tick", "");
+            if !reply.starts_with("idle\n") {
+                current = Page::decode(&reply).unwrap();
+            }
+        }
+        assert_eq!(text(&current), expected, "{current:?}");
+        current
+    }
+    let first = rendered(&mut b, "open", &origin, "20");
+    worker.join().unwrap();
+    let button = index(&first, Role::Submit);
+    rendered(&mut b, "event", &button, "21");
+    rendered(&mut b, "event", &button, "22");
+}
+
+#[test]
+fn page_script_errors_reach_console_but_later_scripts_share_the_same_globals() {
+    let mut b = fixture(
+        r#"<p>initial</p><script>
+        console.log('loading', {page: 2});
+        let value=40;
+        throw new Error('one broken script');
+        </script>
+        <script>if (</script>
+        <script>
+          document.querySelector('p').textContent=String(value+2);
+          console.warn('after exception');
+          console.assert(false, 'still running');
+        </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "42");
+    let output = text(&page(&mut b, "devtools", "console\n0\n"));
+    for expected in [
+        "loading",
+        r#"{"page":2}"#,
+        "one broken script",
+        "SyntaxError",
+        "after exception",
+        "still running",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let filtered = text(&page(&mut b, "devtools", "console\n0\nwarn"));
+    assert!(filtered.contains("after exception") && !filtered.contains("loading"));
+}
+
+#[test]
+fn quickjs_es_modules_resolve_relative_imports_and_dynamic_imports_on_click() {
+    let markup = r#"<p>pending</p><button>More</button>
+        <script nomodule>document.querySelector('p').remove()</script>
+        <script type="module" src="/assets/main.js"></script>"#;
+    let main = r#"
+        import {multiply} from './math.js';
+        import {six} from '../constants.js';
+        const value = await Promise.resolve(multiply(six,7));
+        document.querySelector('p').textContent=String(value);
+        console.info(import.meta.url);
+        document.querySelector('button').onclick=async()=>{
+          const lazy=await import('./lazy.js');
+          document.querySelector('p').textContent=lazy.message;
+        };
+    "#;
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup.into()),
+        ("/assets/main.js", "application/javascript", main.into()),
+        (
+            "/assets/math.js",
+            "text/javascript",
+            "export const multiply=(a,b)=>a*b;".into(),
+        ),
+        (
+            "/constants.js",
+            "text/javascript",
+            "export const six=6;".into(),
+        ),
+        (
+            "/assets/lazy.js",
+            "application/javascript",
+            "export const message='ok';".into(),
+        ),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    let first = page(&mut b, "open", &origin);
+    let log = text(&page(&mut b, "devtools", "console\n0\n"));
+    assert_eq!(text(&first), "42More", "{log}");
+    assert!(log.contains(&format!("{origin}/assets/main.js")));
+    let next = page(&mut b, "event", &index(&first, Role::Submit));
+    assert_eq!(text(&next), "okMore");
+    worker.join().unwrap();
+}
+
+#[test]
+fn module_policy_and_wrong_mime_do_not_remove_the_other_page_scripts() {
+    let markup = r#"<p>pending</p>
+        <script src="/not-js"></script>
+        <script type=module>import "file:///invalid";</script>
+        <script type=module>import "https://cdn.example.com/script.js";</script>
+        <script type=module>import "bare-package";</script>
+        <script type=module>document.querySelector("p").textContent="still here";</script>"#;
+    let (origin, worker) = server(vec![
+        ("/", "text/html", markup.into()),
+        (
+            "/not-js",
+            "text/plain",
+            "document.querySelector('p').remove()".into(),
+        ),
+    ]);
+    let mut b = Browser::new(None, Language::English);
     let first = page(&mut b, "open", &origin);
     worker.join().unwrap();
-    assert_eq!(text(&first), "20", "{first:?}");
-    let button = index(&first, Role::Submit);
-    assert_eq!(text(&page(&mut b, "event", &button)), "21");
-    assert_eq!(text(&page(&mut b, "event", &button)), "22");
+    let log = text(&page(&mut b, "devtools", "console\n0\n"));
+    assert_eq!(text(&first), "still here", "{log}");
+    assert!(
+        log.contains("Script unavailable")
+            && log.matches("Unsupported module specifier").count() == 3,
+        "{log}"
+    );
+}
+
+#[test]
+fn delayed_page_turns_run_without_input_and_stop_after_cancellation() {
+    let mut b = fixture(
+        r#"<p>start</p><script>
+        const out=document.querySelector('p');let n=0;
+        const id=setInterval(()=>{out.textContent=String(++n);if(n===2)clearInterval(id)},30);
+        setTimeout(()=>{},5);
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "start");
+    assert!(b.document.page.next_tick.is_some());
+    for i in 1..=2 {
+        thread::sleep(Duration::from_millis(60));
+        let next = page(&mut b, "tick", "");
+        assert_eq!(text(&next), i.to_string());
+        assert_eq!(next.next_tick.is_some(), i < 2);
+    }
+    assert_eq!(b.handle("tick", ""), "idle\n0");
+}
+
+#[test]
+fn paused_timer_replies_do_not_reencode_or_replace_an_unchanged_document() {
+    let mut b =
+        fixture(r#"<p>still</p><script>setTimeout(()=>document.body.remove(),60000)</script>"#);
+    assert_eq!(text(&b.document.page), "still");
+    let value = b.handle("tick", "");
+    assert!(value.starts_with("idle\n") && value.len() < 24, "{value}");
+    assert_eq!(text(&b.document.page), "still");
+}
+
+#[test]
+fn viewport_reflows_existing_css_and_dispatches_media_change_without_script_restart() {
+    let mut b = fixture(
+        r#"<style>
+      .small {display:none}
+      @media (max-width: 600px){.small{display:block}.wide{display:none}}
+      @media (prefers-color-scheme: dark){ body{background: #122639} }
+      </style><p class="small">compact</p><p class="wide">large</p>
+      <p id="state">before</p>
+      <script>
+        const state=document.getElementById("state");
+        let resizes=0;
+        const m=matchMedia("screen and (max-width: 600px)");
+        const dark=matchMedia("(prefers-color-scheme: dark)");
+        m.addListener(e=>state.append(" mq:"+e.matches));
+        dark.onchange=e=>state.append(" dark:"+e.matches);
+        window.addEventListener("resize",()=>{
+          state.textContent=++resizes+" "+document.documentElement.clientWidth+"x"+visualViewport.height;
+        });
+      </script>"#,
+    );
+    assert!(text(&b.document.page).contains("large"));
+    let p = page(&mut b, "viewport", "420,610,0,0");
+    let visible = text(&p);
+    assert!(
+        visible.contains("compact") && visible.contains("1 420x610 mq:true"),
+        "{visible:?}"
+    );
+    assert!(!visible.contains("large"));
+    let p = page(&mut b, "viewport", "410,610,0,0");
+    assert!(text(&p).contains("2 410x610"));
+    assert!(!text(&p).contains("mq:"));
+    let p = page(&mut b, "viewport", "410,610,1,0");
+    assert!(text(&p).contains("2 410x610 dark:true"), "{p:?}");
+    assert_eq!(p.appearance.canvas, 0x122639ff);
+    assert_eq!(b.handle("viewport", "410,610,1,0"), "idle\n0");
+    assert_eq!(b.handle("viewport", "0,610,1,0"), "error\ninvalid viewport");
+    assert!(b.past.is_empty());
+}
+
+#[test]
+fn responsive_style_reflows_without_quickjs_or_script_permissions() {
+    let mut b = fixture(
+        r#"<style>
+      @media (max-width: 440px){a{display:none}}
+      @media (prefers-reduced-motion: reduce){p{color: #543210}}
+      </style><p>motion</p><a href="/next">Next</a>"#,
+    );
+    assert!(b.document.live.is_none());
+    let p = page(&mut b, "viewport", "400,450,1,1");
+    assert!(!text(&p).contains("Next"));
+    let i = p.runs.iter().position(|r| r.text == "motion").unwrap();
+    assert_eq!(p.appearance.text(i).ink, 0x543210ff);
+    let p = page(&mut b, "viewport", "900,450,0,0");
+    assert!(text(&p).contains("Next"));
+}
+
+#[test]
+fn url_uses_native_parser_and_live_search_params_do_not_grant_network_access() {
+    let b = fixture(
+        r#"<base href="/notes/"><p id="out">before</p><a href="../résumé">Link</a>
+      <script>
+        const u=new URL("report?foo=first&bar=ok&foo=second",document.baseURI);
+        const params=u.searchParams;
+        params.set("foo","two spaces");
+        params.append("key","a+b");
+        u.hash="see";
+        u.port="443";
+        const a=document.querySelector("a");
+        document.querySelector('#out').textContent=JSON.stringify([
+          u.href,u.origin,a.href,URL.canParse("::invalid"),URL.canParse("../",document.baseURI)
+        ]);
+        u.search="?again=1";
+        document.querySelector('#out').append(params.get("again"));
+      </script>"#,
+    );
+    let value = text(&b.document.page);
+    assert!(
+        value.contains("https://example.org/notes/report?foo=two+spaces&bar=ok&key=a%2Bb#see"),
+        "{value}"
+    );
+    assert!(
+        value.contains("https://example.org/r%C3%A9sum%C3%A9"),
+        "{value}"
+    );
+    assert!(value.contains("false,true]1"), "{value}");
+}
+
+#[test]
+fn fetch_request_headers_binary_clone_and_abort_signal() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let worker = thread::spawn(move || {
+        let mut conn = BufReader::new(server.accept().unwrap().0);
+        let mut line = String::new();
+        conn.read_line(&mut line).unwrap();
+        assert!(line.starts_with("GET /data "));
+        loop {
+            line.clear();
+            assert!(conn.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        conn.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nContent-Language: ru\r\nSet-Cookie: private\r\n\r\n\x00\x80\xffX").unwrap();
+    });
+    let doc=html::render(
+        net::Response{
+            status:200,url,content_type:"text/html".into(),meta:Default::default(),
+            body:br#"<p id="out">before</p>
+             <script>
+               const out=document.querySelector('#out');
+               const controller=new AbortController();
+               out.addEventListener("click",()=>out.textContent="failed",{signal:controller.signal});
+               const skipped=fetch("/aborted",{signal:controller.signal});
+               controller.abort();
+               out.click();
+               (async()=>{
+                 let result="";
+                 try {await skipped;}catch(e){ result+=e.name; }
+                 const r=await fetch(new Request("/data").clone());
+                 const clone=r.clone();
+                 const data=new Uint8Array(await r.arrayBuffer());
+                 result+=" "+data.join(",")+" "+r.headers.get("CONTENT-LANGUAGE");
+                 result+=" "+r.headers.has("set-cookie")+" "+r.bodyUsed+" "+clone.bodyUsed;
+                 result+=" "+(await clone.bytes()).length;
+                 out.textContent=result;
+               })();
+             </script>"#.to_vec()
+        },Language::English);
+    assert!(
+        text(&doc.page).contains("AbortError 0,128,255,88 ru false true false 4"),
+        "{:?}",
+        doc.page
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn utf8_buffers_streaming_base64_and_local_json_responses() {
+    let b = fixture(
+        r#"<p>before</p><script>
+       (async()=>{
+         const value="A✓🌍";
+         const bytes=new TextEncoder().encode(value);
+         const decoder=new TextDecoder();
+         const first=decoder.decode(bytes.subarray(0,6),{stream:true});
+         const last=decoder.decode(bytes.subarray(6));
+         const small=new Uint8Array(5);
+         const part=new TextEncoder().encodeInto(value,small);
+         const result=await Response.json({value:first+last}).json();
+         const headers=new Headers([["Accept","a"],["accept","b"]]);
+         document.querySelector('p').textContent=[result.value,part.read,part.written,
+           atob(btoa("binary")),headers.get("Accept")].join("|");
+       })();
+    </script>"#,
+    );
+    assert!(
+        text(&b.document.page).contains("A✓🌍|2|4|binary|a, b"),
+        "{:?}",
+        b.document.page
+    );
+}
+
+#[test]
+fn mutation_observer_filters_batches_and_disconnects_on_the_real_dom() {
+    let b = fixture(
+        r#"<div id="root"><span id="label" class="old">first</span></div><p>before</p>
+      <script>
+        const label=document.querySelector('#label');
+        const observer=new MutationObserver((items,owner)=>{
+          owner.disconnect();
+          document.querySelector('p').textContent=items.map(e=>e.type+":"+(e.oldValue??e.addedNodes.length)).join("/");
+          label.setAttribute("class","ignored");
+        });
+        observer.observe(document.querySelector('#root'),{subtree:true,childList:true,
+          attributeOldValue:true,attributeFilter:["class"],characterDataOldValue:true});
+        label.setAttribute("title","skip");
+        label.className="new";
+        label.firstChild.data="next";
+        label.append(" end");
+      </script>"#,
+    );
+    assert!(
+        text(&b.document.page).contains("attributes:old/characterData:first/childList:1"),
+        "{:?}",
+        b.document.page
+    );
+}
+
+#[test]
+fn approved_subresources_are_verified_on_bytes_and_cache_entries_cannot_hide_a_changed_digest() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha384};
+    let source = b"\xef\xbb\xbfdocument.querySelector('h1').append('!')";
+    let css = b"h1 {color:#123abc}";
+    let hash = |s: &[u8]| format!("sha384-{}", STANDARD.encode(Sha384::digest(s)));
+    let script_hash = hash(source);
+    let sheet_hash = hash(css);
+    let html = format!(
+        r#"<link rel=stylesheet href="/css" integrity="{sheet_hash}">
+        <h1>verified</h1>
+        <script src="/app" integrity="{script_hash}"></script>
+        <script src="/app" integrity="{sheet_hash}"></script>"#
+    );
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let worker = thread::spawn(move || {
+        for _ in 0..3 {
+            let mut conn = BufReader::new(server.accept().unwrap().0);
+            let mut line = String::new();
+            conn.read_line(&mut line).unwrap();
+            let (body, mime) = if line.starts_with("GET /app ") {
+                (source.as_slice(), "text/javascript")
+            } else {
+                (css.as_slice(), "text/css")
+            };
+            loop {
+                line.clear();
+                assert!(conn.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            write!(conn.get_mut(),"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {mime}\r\nConnection: close\r\nCache-Control: max-age=120\r\n\r\n",body.len()).unwrap();
+            conn.get_mut().write_all(body).unwrap();
+        }
+    });
+    let doc = html::render(
+        net::Response {
+            status: 200,
+            url,
+            content_type: "text/html".into(),
+            meta: Default::default(),
+            body: html.into_bytes(),
+        },
+        Language::English,
+    );
+    let i = doc
+        .page
+        .runs
+        .iter()
+        .position(|r| r.role == Role::Heading)
+        .unwrap();
+    assert_eq!(doc.page.runs[i].text, "verified!");
+    assert_eq!(doc.page.appearance.text(i).ink, 0x123abcff);
+    worker.join().unwrap();
 }

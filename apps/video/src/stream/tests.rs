@@ -12,12 +12,33 @@ fn tiled_chroma_conversion_matches_scalar_pixels_and_rejects_short_planes() {
     let v:Vec<_> = (0..64).map(|i| (i*47) as u8).collect();
     let u:Vec<_> = (0..64).map(|i| (i*61) as u8).collect();
     let mut rgb = vec![0; 256*3];
-    avc::paint_420(16,&y,&u,&v,&mut rgb).unwrap();
+    let matrix = avc::Color::from_colr(None);
+    avc::paint_420(16,&y,&u,&v,&mut rgb,matrix).unwrap();
     for (i,p) in rgb.chunks_exact(3).enumerate() {
         let chroma = i/32*8+(i%16)/2;
         assert_eq!(p,y4m::convert(y[i],u[chroma],v[chroma],false));
     }
-    assert_eq!(avc::paint_420(16,&y,&u[..63],&v,&mut rgb), Err(Error::Invalid));
+    assert_eq!(avc::paint_420(16,&y,&u[..63],&v,&mut rgb,matrix), Err(Error::Invalid));
+}
+
+#[test]
+fn packet_pages_handle_crossings_random_access_and_truncated_inputs() {
+    let data: Vec<u8> = (0..3 * PAGE + 19).map(|i| (i % 251) as u8).collect();
+    let reader: Reader = BufReader::new(Box::new(Cursor::new(data.clone())));
+    let mut packets = Packets::new(reader, data.len() as u64, false);
+    for (start, len) in [(PAGE - 13, 58), (0, 1), (PAGE, PAGE),
+                         (3 * PAGE, 19), (7, data.len() - 7), (99, 1234)] {
+        let mut got = vec![0;len];
+        packets.read(Sample {start:start as u32, len:len as u32}, &mut got).unwrap();
+        assert_eq!(&got, &data[start..start+len]);
+    }
+    assert_eq!(packets.read(Sample {start:data.len() as u32,len:1}, &mut [0]), Err(Error::Invalid));
+    assert_eq!(packets.read(Sample {start:0,len:2}, &mut [0]), Err(Error::Invalid));
+    let reader: Reader = BufReader::new(Box::new(Cursor::new(&b"short"[..])));
+    let mut failed = Packets::new(reader, 10, false);
+    for _ in 0..2 {
+        assert_eq!(failed.read(Sample {start:0,len:9}, &mut [0;9]), Err(Error::Read));
+    }
 }
 
 #[test]
@@ -45,12 +66,18 @@ fn interleaved_video_and_audio_reuse_buffered_file_ranges() {
         calls:calls.clone(),
     }).unwrap();
     calls.set(0);
+    let mut submissions = 0;
     for i in 0..30 {
         movie.decode(i).unwrap();
-        movie.audio(movie.rate().time(i), 700, |_, _| true);
+        movie.audio(movie.rate().time(i), 700, Default::default(), |_, _| {
+            submissions += 1;
+            true
+        });
     }
+    // Even a tick spanning two AAC packets submits the samples atomically.
+    assert_eq!(submissions, 30);
     println!("30 MP4 frames plus AAC, file read/seek calls: {}",calls.get());
-    assert!(calls.get()<25, "{} underlying file calls", calls.get());
+    assert!(calls.get()<10, "{} underlying file calls", calls.get());
 }
 
 #[test]
@@ -59,29 +86,31 @@ fn mp4_streams_real_baseline_frames_and_the_aac_track_in_lockstep() {
     let mut movie = Movie::open(std::fs::File::open(path).unwrap()).unwrap();
     assert_eq!(movie.codec(), "H.264 + AAC");
     assert_eq!(movie.duration(), 8000);
-    assert_eq!(movie.frame_at(3999), 59);
-    assert_eq!(movie.frame_at(4000), 60);
-    assert_eq!(movie.deadline(0), 67);
+    assert_eq!(movie.frame_at(3999), 119);
+    assert_eq!(movie.frame_at(4000), 120);
+    assert_eq!(movie.deadline(0), 34);
     let mut pcm = Vec::new();
     let mut mid = None;
-    for i in 0..120 {
+    let mark = std::time::Instant::now();
+    for i in 0..240 {
         movie.decode(i).unwrap();
-        assert_eq!((movie.width, movie.height), (320, 180));
-        if i == 60 { mid = Some(movie.pixels.clone()); }
-        movie.audio(movie.rate().time(i), 1000, |chunk, hz| {
+        assert_eq!((movie.width, movie.height), (640, 360));
+        if i == 120 { mid = Some(movie.pixels.clone()); }
+        movie.audio(movie.rate().time(i), 1000, Default::default(), |chunk, hz| {
             assert_eq!(hz, 24000);
-            assert!(!chunk.is_empty() && chunk.len() <= 1024);
+            assert!(!chunk.is_empty() && chunk.len() <= 4096);
             pcm.extend_from_slice(chunk);
             true
         });
     }
+    println!("decode 240 H.264 + AAC frames at 640x360 in {:?}", mark.elapsed());
     assert_eq!(pcm.len(), 8 * 24000);
     assert!(pcm.iter().any(|x| x.unsigned_abs() > 2000));
-    movie.decode(60).unwrap();
+    movie.decode(120).unwrap();
     assert_eq!(movie.pixels, mid.unwrap());
     movie.reset_audio();
     let mut half = Vec::new();
-    movie.audio(4000, 500, |chunk, _| { half.extend_from_slice(chunk); true });
+    movie.audio(4000, 500, Default::default(), |chunk, _| { half.extend_from_slice(chunk); true });
     assert!(half.len() >= 2400);
     let diff = pcm[96000..].iter().zip(&half).map(|(&x,&y)|
         (i32::from(x) - 2 * i32::from(y)).unsigned_abs() as u64).sum::<u64>();
@@ -92,14 +121,63 @@ fn mp4_streams_real_baseline_frames_and_the_aac_track_in_lockstep() {
 fn refused_audio_packets_are_retried_and_paused_seek_can_run_in_small_batches() {
     let mut movie = Movie::open(Cursor::new(crate::player::DEMO)).unwrap();
     let mut pending = Vec::new();
-    movie.audio(325, 800, |chunk, _| { pending.extend_from_slice(chunk); false });
-    assert!(!pending.is_empty());
-    movie.audio(326, 800, |chunk, _| { assert_eq!(chunk, &pending); false });
+    movie.audio(325, 800, Default::default(), |chunk, _| { pending.extend_from_slice(chunk); false });
+    assert_eq!(pending.len(), 2400);
+    movie.audio(326, 800, Default::default(), |chunk, _| { assert_eq!(chunk, &pending); false });
     assert!(!movie.decode_step(14, 3).unwrap());
     assert!(movie.current.is_none());
     for _ in 0..4 { movie.decode_step(14, 3).unwrap(); }
     assert_eq!(movie.current, Some(14));
     assert!(movie.decode_step(75, 1).unwrap()); // random access point
+}
+
+#[test]
+fn retry_preserves_the_decoded_tail_and_phase_of_a_multi_packet_batch() {
+    for setting in ["0.5", "0.75", "1", "1.25", "1.5", "2"] {
+        let speed = crate::player::Speed::parse(setting).unwrap();
+        let mut movie = Movie::open(Cursor::new(crate::player::DEMO)).unwrap();
+        let mut accepted = Vec::new();
+        let mut expected = Vec::new();
+        let mut reference = Movie::open(Cursor::new(crate::player::DEMO)).unwrap();
+        for time in [333, 350, 372, 399, 413] {
+            reference.audio(time, 800, speed, |samples, _| {
+                expected.extend_from_slice(samples);
+                true
+            });
+            let mut retry = Vec::new();
+            movie.audio(time, 800, speed, |samples, _| {
+                assert!(retry.is_empty());
+                retry.extend_from_slice(samples);
+                false
+            });
+            assert!(!retry.is_empty());
+            movie.audio(time, 800, speed, |samples, _| {
+                assert_eq!(retry, samples);
+                accepted.extend_from_slice(samples);
+                true
+            });
+            assert_eq!(accepted, expected);
+        }
+    }
+}
+
+#[test]
+fn all_speeds_preserve_sample_time_across_the_complete_aac_track() {
+    for (name, quarter) in [("0.5",2), ("0.75",3), ("1",4), ("1.25",5), ("1.5",6), ("2",8)] {
+        let speed = crate::player::Speed::parse(name).unwrap();
+        let mut movie = Movie::open(Cursor::new(crate::player::DEMO)).unwrap();
+        let mut samples = 0;
+        for wall in (0..32000 / quarter).step_by(41) {
+            movie.audio(wall * quarter / 4, 700, speed, |pcm, hz| {
+                assert_eq!(hz, 24_000);
+                assert!(!pcm.is_empty() && pcm.len() <= 4096);
+                samples += pcm.len();
+                true
+            });
+        }
+        assert!(movie.sound());
+        assert_eq!(samples, 8 * 24_000 * 4 / quarter as usize);
+    }
 }
 
 #[test]
@@ -113,6 +191,47 @@ fn scrubbing_handles_boundaries_and_reordered_presentation_timestamps() {
             assert_eq!(movie.frame_at(start), i);
             if i > 0 { assert_eq!(movie.deadline(i - 1), start); }
         }
+    }
+}
+
+#[test]
+fn hd_mp4_respects_the_bt709_matrix_and_stereo_audio_batch_limit() {
+    let data = include_bytes!("../../assets/hd-bars.mp4");
+    let mut movie = open(&data[..]).unwrap();
+    assert_eq!(movie.duration(), 200);
+    assert_eq!(movie.codec(), "H.264 + AAC");
+    for i in [0, 4, 1] {
+        assert!(movie.decode(i).unwrap());
+        assert_eq!((movie.width, movie.height), (1280,720));
+        for (band, expected) in [[255,0,0], [0,255,0], [0,0,255], [255,255,255]].iter().enumerate() {
+            let at = (1280*360 + 160 + 320*band)*3;
+            let rgb = &movie.pixels[at..at+3];
+            assert!(rgb.iter().zip(expected).all(|(a,b)| a.abs_diff(*b) <= 4), "band {band}: {rgb:?}");
+        }
+    }
+    for (label, samples) in [("0.5", 19200), ("1",9600), ("1.25",7680), ("2",4800)] {
+        movie.reset_audio();
+        let speed = crate::player::Speed::parse(label).unwrap();
+        let mut audio = Vec::new();
+        let mut refused = Vec::new();
+        movie.audio(0, 1000, speed, |chunk, rate| {
+            assert_eq!(rate, 48_000);
+            assert!((3000..=4096).contains(&chunk.len()));
+            refused.extend_from_slice(chunk);
+            false
+        });
+        for time in (0..200).step_by(20) {
+            movie.audio(time, 1000, speed, |chunk, rate| {
+                assert_eq!(rate, 48_000);
+                assert!((1..=4096).contains(&chunk.len()));
+                audio.extend_from_slice(chunk);
+                true
+            });
+        }
+        assert!(!refused.is_empty());
+        assert!(audio.starts_with(&refused));
+        assert_eq!(audio.len(), samples);
+        assert!(audio.iter().any(|v| v.unsigned_abs() > 500));
     }
 }
 
@@ -302,12 +421,24 @@ fn y4m_rejects_short_frames_unknown_depth_and_oversize_headers() {
     for bytes in [
         "YUV4MPEG2 W2 H2 C420\nFRAME\nxyz",
         "YUV4MPEG2 W2 H2 C420p10\nFRAME\n",
-        "YUV4MPEG2 W961 H10\n",
+        "YUV4MPEG2 W1281 H10\n",
         "YUV4MPEG2 W1 H1 Cmono F0:0\nFRAME\nx",
         "YUV4MPEG2 W1 H1 Cmono\nWRONG\nx",
     ] {
         assert!(open(bytes.as_bytes()).is_err(), "{bytes}");
     }
+}
+
+#[test]
+fn picture_and_video_share_the_same_720p_surface_limit() {
+    let mut bytes = b"YUV4MPEG2 W1280 H720 Cmono\nFRAME\n".to_vec();
+    bytes.extend(std::iter::repeat_n(235, 1280*720));
+    let mut movie = open(bytes).unwrap();
+    movie.decode(0).unwrap();
+    assert_eq!((movie.width,movie.height), (1280,720));
+    assert_eq!(movie.pixels.len(), 1280 * 720 * 3);
+    assert_eq!(allocate(&mut movie.pixels,1281,720),Err(Error::Limit));
+    assert_eq!(allocate(&mut movie.pixels,1280,721),Err(Error::Limit));
 }
 
 #[test]

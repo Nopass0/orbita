@@ -78,11 +78,41 @@ impl Playlist {
     }
 }
 
+/// Playback ratio in quarters. AAC and video use this same rational clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speed(u8);
+
+impl Default for Speed {
+    fn default() -> Self { Self(4) }
+}
+
+impl Speed {
+    const SETTINGS: [(u8, &'static str); 6] = [
+        (2, "0.5"), (3, "0.75"), (4, "1"), (5, "1.25"), (6, "1.5"), (8, "2"),
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::SETTINGS.into_iter().find(|s| s.1 == value).map(|s| Self(s.0))
+    }
+
+    pub fn label(self) -> &'static str {
+        Self::SETTINGS.into_iter().find(|s| s.0 == self.0).unwrap().1
+    }
+
+    pub fn quarters(self) -> u8 { self.0 }
+
+    pub fn next(self) -> Self {
+        Self(Self::SETTINGS.into_iter().find(|s| s.0 > self.0).unwrap_or(Self::SETTINGS[0]).0)
+    }
+}
+
 pub struct Clock {
     pub position: u64,
     pub duration: u64,
     pub playing: bool,
     pub repeat: bool,
+    pub speed: Speed,
+    fraction: u8,
     stamp: u64,
 }
 
@@ -90,28 +120,44 @@ impl Clock {
     pub fn stamp(&self) -> u64 { self.stamp }
     pub fn rebase(&mut self, now: u64) { self.stamp = now; }
 
-    // AAC is queued roughly 100 ms ahead. Reserve 30 ms for jitter while
-    // allowing one wakeup per frame at 15 fps or higher.
+    // Convert an absolute presentation time to wall time without losing the
+    // sub-millisecond remainder on every event. Audio lead is in wall time.
+    pub fn time_left(&self, deadline: u64, now: u64) -> u64 {
+        let due = deadline.saturating_sub(self.position).saturating_mul(4)
+            .saturating_sub(u64::from(self.fraction));
+        due.div_ceil(u64::from(self.speed.0)).saturating_sub(now.wrapping_sub(self.stamp()))
+    }
+
     pub fn delay(&self, deadline: u64, audio: bool, now: u64) -> u32 {
         if !self.playing { return 0; }
-        let due=deadline.saturating_sub(self.position);
-        let interval=if audio { due.min(70) } else { due };
-        interval.saturating_sub(now.wrapping_sub(self.stamp())).clamp(1,60_000) as u32
+        let mut remaining = self.time_left(deadline, now);
+        if audio { remaining = remaining.min(70u64.saturating_sub(now.wrapping_sub(self.stamp()))); }
+        remaining.clamp(1,60_000) as u32
     }
 
     pub fn start(duration: u64, repeat: bool, now: u64) -> Self {
-        Self { position: 0, duration, playing: duration != 0, repeat, stamp: now }
+        Self { position: 0, duration, playing: duration != 0, repeat, stamp: now,
+            speed: Speed::default(), fraction: 0 }
     }
 
-    pub fn advance(&mut self, now: u64) {
+    /// Return true on a wrap, even if we skipped one whole loop.
+    pub fn advance(&mut self, now: u64) -> bool {
         let elapsed = now.wrapping_sub(self.stamp);
         self.stamp = now;
-        if !self.playing || self.duration == 0 { return; }
-        self.position = self.position.saturating_add(elapsed);
+        if !self.playing || self.duration == 0 { return false; }
+        let ticks = elapsed.saturating_mul(u64::from(self.speed.0)).saturating_add(u64::from(self.fraction));
+        self.fraction = (ticks % 4) as u8;
+        self.position = self.position.saturating_add(ticks / 4);
         if self.position >= self.duration {
-            if self.repeat { self.position %= self.duration; }
-            else { self.position = self.duration; self.playing = false; }
+            if self.repeat {
+                self.position %= self.duration;
+                return true;
+            }
+            self.position = self.duration;
+            self.playing = false;
+            self.fraction = 0;
         }
+        false
     }
 
     pub fn control(&mut self, action: Action) {
@@ -120,23 +166,31 @@ impl Clock {
                 if self.position >= self.duration { self.position = 0; }
                 self.playing = !self.playing;
             }
-            Action::Back => self.position = self.position.saturating_sub(5000),
+            Action::Back => {
+                self.position = self.position.saturating_sub(5000);
+                self.fraction = 0;
+            }
             Action::Forward => {
+                self.fraction = 0;
                 self.position = (self.position + 5000).min(self.duration);
                 if self.position == self.duration { self.playing = false; }
             }
             Action::Repeat => self.repeat = !self.repeat,
+            Action::Speed => self.speed = self.speed.next(),
+            Action::Normal => self.speed = Speed::default(),
             _ => {}
         }
     }
 
     pub fn seek(&mut self, value: u16) {
         if value > 1000 { return; }
+        self.fraction = 0;
         self.position = ((self.duration as u128 * u128::from(value)) / 1000) as u64;
         if self.position == self.duration { self.playing = false; }
     }
 
     pub fn cue(&mut self, position: u64) {
+        self.fraction = 0;
         self.position = position.min(self.duration);
         self.playing = false;
     }
@@ -156,6 +210,32 @@ pub fn timestamp(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_changes_share_one_fractional_clock_across_irregular_events() {
+        let mut clock = Clock::start(8000, true, 0);
+        for (quarters, label) in Speed::SETTINGS {
+            clock.speed = Speed::parse(label).unwrap();
+            clock.seek(0);
+            clock.rebase(0);
+            for t in 1..=1001 {
+                clock.advance(t);
+                assert_eq!(clock.position, t * u64::from(quarters) / 4);
+                let due = 2100u64 * 4;
+                assert_eq!(clock.time_left(2100, t), due.div_ceil(u64::from(quarters)) - t);
+            }
+        }
+        clock.control(Action::Speed);
+        assert_eq!(clock.speed.label(), "0.5");
+        clock.control(Action::Normal);
+        assert_eq!(clock.speed.label(), "1");
+        assert!(clock.advance(1001 + 8000));
+        clock.cue(3000);
+        clock.control(Action::Speed);
+        clock.advance(20_000);
+        assert_eq!(clock.position, 3000);
+        assert_eq!(clock.delay(3067, true, 20_000), 0);
+    }
 
     #[test]
     fn frame_timer_accounts_for_work_and_reserves_time_for_audio() {

@@ -24,6 +24,7 @@ pub(super) enum Action {
     Back,
     Forward,
     Reload,
+    Reader,
     Home,
     Go,
     Star,
@@ -37,6 +38,7 @@ pub(super) enum Action {
     Elements,
     Network,
     Source,
+    Console,
     Prev,
     Next,
     Copy,
@@ -47,6 +49,7 @@ const CONTROLS: &[(&str, Action)] = &[
     ("browser.back", Action::Back),
     ("browser.forward", Action::Forward),
     ("browser.reload", Action::Reload),
+    ("browser.reader", Action::Reader),
     ("browser.home", Action::Home),
     ("browser.go", Action::Go),
     ("browser.star", Action::Star),
@@ -60,12 +63,16 @@ const CONTROLS: &[(&str, Action)] = &[
     ("inspect.elements", Action::Elements),
     ("inspect.network", Action::Network),
     ("inspect.source", Action::Source),
+    ("inspect.console", Action::Console),
+    ("console-error", Action::Style),
+    ("console-warning", Action::Style),
     ("inspect.prev", Action::Prev),
     ("inspect.next", Action::Next),
     ("inspect.copy", Action::Copy),
     ("heading", Action::Style),
     ("section", Action::Style),
     ("paragraph", Action::Style),
+    ("webpage", Action::Style),
     ("strong", Action::Style),
     ("quote", Action::Style),
     ("code", Action::Style),
@@ -133,6 +140,8 @@ impl Search {
     }
 }
 
+type Pictures = BTreeMap<usize, Option<Arc<BitmapWallpaper>>>;
+
 /// A reader surface paired with one process-bound navigation session.
 pub struct BrowserApp {
     pub(super) panel: Panel<Action>,
@@ -142,7 +151,7 @@ pub struct BrowserApp {
     inspector: inspector::Inspector,
     zoom_until: f64,
     forms: BTreeMap<usize, Entry>,
-    pictures: BTreeMap<usize, Option<Arc<BitmapWallpaper>>>,
+    pictures: Pictures,
     page: Page,
     flow: Flow,
     language: Option<Language>,
@@ -152,6 +161,12 @@ pub struct BrowserApp {
     tab: Option<usize>,
     busy: bool,
     select_all: bool,
+    reader: bool,
+    tick_at: Option<f64>,
+    pending_view: Option<(document::Viewport, f64)>,
+    pending_input: Option<(usize, String, f64)>,
+    automatic: bool,
+    deferred: Option<(usize, document::Run)>,
     hovered: Option<usize>,
     generation: u64,
 }
@@ -184,6 +199,12 @@ impl BrowserApp {
             tab: None,
             busy: false,
             select_all: false,
+            reader: false,
+            tick_at: None,
+            pending_view: None,
+            pending_input: None,
+            automatic: false,
+            deferred: None,
             hovered: None,
             generation: 0,
         }
@@ -213,6 +234,100 @@ impl BrowserApp {
         }
     }
 
+    fn schedule(&mut self, now: f64) {
+        self.tick_at = self
+            .page
+            .next_tick
+            .map(|ms| now + ms.clamp(16, 3_600_000) as f64 * 0.001);
+    }
+
+    /// Never occupy the navigation queue or request work for an inactive
+    /// window. Timer completions with no paint changes carry only a deadline.
+    fn idle(&mut self, cx: &mut AppCx, rect: Rect) {
+        if !self.automatic
+            && let Some((i, run)) = self.deferred.take()
+            && !self.busy
+            && self
+                .page
+                .runs
+                .get(i)
+                .is_some_and(|now| *now == run || Self::same_field(now, &run))
+        {
+            self.follow(i);
+        }
+        if !cx.focused || self.busy || self.automatic {
+            return;
+        }
+        // Keep typing entirely local while a turn is in flight. Only the
+        // latest text for the same DOM node is sent after a short pause.
+        if let Some((i, node, deadline)) = &self.pending_input
+            && *deadline <= cx.ui.now
+            && let Some(channel) = &mut self.remote
+            && channel.idle()
+        {
+            if let Some(field) = self.forms.get(i)
+                && self.page.runs.get(*i).is_some_and(|r| {
+                    r.role == Role::Field && r.target.split('\t').next() == Some(node.as_str())
+                })
+                && channel.post(format!(
+                    "input\n{i}\n{}",
+                    field.edit.text.replace(['\n', '\r'], " ")
+                ))
+            {
+                self.pending_input = None;
+                self.automatic = true;
+                return;
+            }
+            self.pending_input = None;
+        }
+        // Resizing a native window immediately reflows the existing runs.
+        // Wait for the dimensions to settle before asking the browser to
+        // match media queries or dispatch JavaScript resize callbacks.
+        if let Some(old) = self.page.appearance.viewport {
+            let logical = |px: f32| (px * 100. / self.zoom as f32).clamp(1., 32768.) as u16;
+            let actual = document::Viewport {
+                width: logical(rect.w),
+                height: logical(rect.h),
+                dark: cx.settings.mode == crate::tokens::ThemeMode::Dark,
+                reduced_motion: !cx.ui.look.animations,
+            };
+            if actual == old {
+                self.pending_view = None;
+            } else if let Some((target, at)) = self.pending_view
+                && target == actual
+            {
+                if at <= cx.ui.now
+                    && let Some(channel) = &mut self.remote
+                    && channel.idle()
+                    && channel.post(format!("viewport\n{actual}"))
+                {
+                    self.pending_view = None;
+                    self.automatic = true;
+                    return;
+                }
+            } else {
+                self.pending_view = Some((actual, cx.ui.now + 0.12));
+            }
+        } else {
+            self.pending_view = None;
+        }
+        if self.tick_at.is_some_and(|t| t <= cx.ui.now)
+            && let Some(channel) = &mut self.remote
+            && channel.idle()
+            && channel.post("tick".into())
+        {
+            self.tick_at = None;
+            self.automatic = true;
+        }
+    }
+
+    fn same_field(a: &document::Run, b: &document::Run) -> bool {
+        a.role == Role::Field
+            && b.role == Role::Field
+            && a.target.starts_with("dom:")
+            && a.target.split('\t').next() == b.target.split('\t').next()
+    }
+
     fn poll(&mut self, cx: &mut AppCx) {
         let Some(channel) = &mut self.remote else {
             return;
@@ -230,11 +345,27 @@ impl BrowserApp {
                     .and_then(|(w, h, rgb)| BitmapWallpaper::from_rgb24(w as u64, h as u64, &rgb))
                     .map(Arc::new);
                 self.pictures.insert(i, image);
+                self.flow.image_changed();
                 self.inspector.network_changed();
             }
             return;
         }
         self.busy = channel.has_work();
+        self.automatic = false;
+        let editing = request
+            .strip_prefix("input\n")
+            .and_then(|s| s.split_once('\n'))
+            .and_then(|(i, value)| Some((i.parse::<usize>().ok()?, value)));
+        let background =
+            request == "tick" || request.starts_with("viewport\n") || editing.is_some();
+        if background && let Some(ms) = value.strip_prefix("idle\n") {
+            if let Some(view) = request.strip_prefix("viewport\n") {
+                self.page.appearance.viewport = document::Viewport::decode(view);
+            }
+            self.page.next_tick = ms.parse::<u32>().ok().filter(|ms| *ms != 0);
+            self.schedule(cx.ui.now);
+            return;
+        }
         let Some(page) = Page::decode(&value) else {
             self.page.status = cx
                 .settings
@@ -252,12 +383,47 @@ impl BrowserApp {
         }
         if request == "reload" {
             self.pictures.clear();
+            self.flow.image_changed();
         }
-        if page.url != self.page.url || page.runs != self.page.runs {
+        if let Some((i, sent)) = editing
+            && page.url == self.page.url
+            && let Some((new, old)) = page.runs.get(i).zip(self.page.runs.get(i))
+            && Self::same_field(new, old)
+            && let Some((_, returned)) = new.target.split_once('\t')
+            && let Some(field) = self.forms.get_mut(&i)
+            && field.edit.text == sent
+            && returned != sent
+        {
+            // A handler may transform or cancel the edit. Never overwrite
+            // keystrokes received while the browser was working.
+            field.edit.set(returned);
+        }
+        if page.url != self.page.url
+            || page.runs != self.page.runs
+            || page.appearance != self.page.appearance
+        {
             let updated = page.url == self.page.url
-                && (request.starts_with("event\n") || request.starts_with("link\n"));
+                && (background || request.starts_with("event\n") || request.starts_with("link\n"));
             self.flow = Flow::default();
-            self.forms.clear();
+            if background && updated {
+                self.forms.retain(|&i, _| {
+                    page.runs
+                        .get(i)
+                        .zip(self.page.runs.get(i))
+                        .is_some_and(|(new, old)| {
+                            new == old
+                                || (Self::same_field(new, old)
+                                    && (editing.is_some_and(|(j, _)| j == i)
+                                        || self
+                                            .pending_input
+                                            .as_ref()
+                                            .is_some_and(|(j, _, _)| *j == i)))
+                        })
+                });
+            } else {
+                self.forms.clear();
+                self.pending_input = None;
+            }
             self.select_all = false;
             self.hovered = None;
             if updated {
@@ -288,6 +454,7 @@ impl BrowserApp {
             }
         }
         self.page = page;
+        self.schedule(cx.ui.now);
         if self.inspector.open && request != "bookmark" {
             self.inspector.refresh();
         }
@@ -298,6 +465,7 @@ impl BrowserApp {
         match action {
             Action::Tools
             | Action::Source
+            | Action::Console
             | Action::Network
             | Action::Elements
             | Action::Copy
@@ -306,6 +474,15 @@ impl BrowserApp {
             Action::Back if self.page.back => self.command("back".into()),
             Action::Forward if self.page.forward => self.command("forward".into()),
             Action::Reload => self.command("reload".into()),
+            Action::Reader if !self.page.appearance.is_empty() => {
+                self.reader = !self.reader;
+                self.jump = self
+                    .flow
+                    .pieces
+                    .iter()
+                    .find(|p| p.rect.bottom() >= self.scroll)
+                    .map(|p| p.run);
+            }
             Action::Home => self.command("open\norbita:home".into()),
             Action::Go => {
                 if let Some(search) = &mut self.search {
@@ -356,6 +533,8 @@ impl BrowserApp {
         let input = &cx.ui.input;
         let action = if input.pressed(Key::F(12)) || (input.ctrl('i') && input.mods.shift) {
             Action::Tools
+        } else if input.ctrl('j') && input.mods.shift {
+            Action::Console
         } else if self.inspector.open
             && input.ctrl('f')
             && (self.inspector.filter_focused(cx) || cx.ui.focus == Some(cx.id("dev.lines")))
@@ -369,6 +548,8 @@ impl BrowserApp {
             Action::Forward
         } else if input.mods.alt && input.pressed(Key::Home) {
             Action::Home
+        } else if input.pressed(Key::F(9)) {
+            Action::Reader
         } else if input.ctrl('r') || input.pressed(Key::F(5)) {
             Action::Reload
         } else if input.ctrl('d') {
@@ -452,6 +633,7 @@ impl BrowserApp {
             ("favorites", 604.),
             ("search", 488.),
             ("tools", 344.),
+            ("reader", 704.),
         ] {
             self.panel.compact(id, area.w < min);
         }
@@ -467,6 +649,9 @@ impl BrowserApp {
             .enabled("star", !self.busy && self.page.url.starts_with("http"));
         self.panel.enabled("reload", !self.busy);
         self.panel.active("star", self.page.saved);
+        self.panel.active("reader", self.reader);
+        self.panel
+            .enabled("reader", !self.page.appearance.is_empty());
         let Some(slot) = self.panel.draw_titlebar(cx, area) else {
             return;
         };
@@ -572,6 +757,10 @@ impl BrowserApp {
         if rect.w < 8. || rect.h < 8. {
             return;
         }
+        let mut styles = Styles::new(&self.panel, cx.ui, self.zoom);
+        let bg = styles
+            .web(&self.panel, cx.ui, &self.page, self.reader)
+            .unwrap_or(bg);
         cx.ui.p.rect(rect, radius, Paint::Solid(bg));
         let status = if self.search.is_some() {
             self.status(lang)
@@ -585,8 +774,8 @@ impl BrowserApp {
             cx.ui.pop_clip();
             return;
         }
-        let styles = Styles::new(&self.panel, cx.ui, self.zoom);
-        self.flow.measure(&self.page, &styles, cx.ui, rect.w);
+        self.flow
+            .measure(&self.page, &styles, cx.ui, rect.w, Some(&self.pictures));
         if let Some(i) = self.jump.take()
             && let Some(y) = self.flow.y.get(i)
         {
@@ -609,7 +798,13 @@ impl BrowserApp {
             .ui
             .scroll(scroll_id, rect, self.flow.height, &mut self.scroll)
             .clamp(0., (self.flow.height - rect.h).max(0.));
+        // Form fields and selected text follow the document's luminance even
+        // when the toolbar and desktop use the opposite color scheme.
+        let shell_theme = cx.ui.theme;
+        cx.ui.theme = styles.document_theme(shell_theme, bg);
         self.canvas(cx, rect, offset, &styles);
+        cx.ui.theme = shell_theme;
+        self.idle(cx, rect);
         self.overlay(cx, rect, status);
         cx.ui.pop_clip();
     }
@@ -708,6 +903,14 @@ impl BrowserApp {
         let Some(run) = self.page.runs.get(index) else {
             return;
         };
+        if self.automatic {
+            // A timer may replace a live link while the user is pressing it.
+            // Replay only if the run still belongs to the same document.
+            self.deferred = Some((index, run.clone()));
+            return;
+        }
+        // A committed action includes all current field values.
+        self.pending_input = None;
         match run.role {
             Role::Link | Role::Field | Role::Submit
                 if run.role == Role::Link || run.target.starts_with("dom:") =>
@@ -760,6 +963,33 @@ impl BrowserApp {
         let mut clicked = None;
         let mut next_image = None;
         self.hovered = None;
+        let mut box_index = 0;
+        while let Some(item) = self.flow.decorations.get(box_index) {
+            if item.rect.bottom() < offset || item.rect.y > offset + area.h {
+                box_index = item.after;
+                continue;
+            }
+            let b = self.page.appearance.blocks[item.index];
+            let r = item.rect.translate(Vec2::new(area.x, area.y - offset));
+            let radius = (b.radius as f32 * styles.scale).min(r.w.min(r.h) * 0.5);
+            if b.background != 0 {
+                cx.ui
+                    .p
+                    .rect(r, radius, Paint::Solid(crate::Color::hex(b.background)));
+            }
+            if b.stroke != 0 {
+                let color = if b.border == 0 {
+                    cx.ui.theme.ink
+                } else {
+                    crate::Color::hex(b.border)
+                };
+                let stroke = (b.stroke as f32 * styles.scale).min(r.w.min(r.h) * 0.5);
+                if stroke > 0. {
+                    cx.ui.p.stroke_rect(r, radius, stroke, color);
+                }
+            }
+            box_index += 1;
+        }
         let start = self
             .flow
             .pieces
@@ -774,7 +1004,8 @@ impl BrowserApp {
             let r = piece.rect.translate(Vec2::new(area.x, area.y - offset));
             let i = piece.run;
             let run = &self.page.runs[i];
-            let (style, ink) = styles.get(run.role);
+            let hint = styles.hint(&self.page, i);
+            let (style, ink) = styles.styled(run.role, hint);
             let id = id2(cx.id("doc.run"), i as u64);
             let ui = &mut cx.ui;
             let selected = self.tab == Some(i);
@@ -794,6 +1025,11 @@ impl BrowserApp {
                             offset: 0.,
                         }
                     });
+                    let previous = (self.page.appearance.viewport.is_some()
+                        && run.target.starts_with("dom:")
+                        && ui.focus == Some(id)
+                        && (!ui.input.text.is_empty() || !ui.input.keys.is_empty()))
+                    .then(|| entry.edit.text.clone());
                     let resp = ui.scrolling_field(
                         id,
                         r,
@@ -803,6 +1039,11 @@ impl BrowserApp {
                         &mut entry.offset,
                         2048,
                     );
+                    if previous.is_some_and(|old| old != entry.edit.text)
+                        && let Some((node, _)) = run.target.split_once('\t')
+                    {
+                        self.pending_input = Some((i, node.into(), ui.now + 0.035));
+                    }
                     if resp.clicked && cx.focused && ui.input.pressed(Key::Enter) {
                         clicked = Some(i);
                     }
@@ -817,23 +1058,29 @@ impl BrowserApp {
                     }
                 }
                 Role::Image => {
-                    let (bg, round, pad, _, _) = self
-                        .panel
-                        .document_box("picture", &ui.theme)
-                        .unwrap_or((ui.theme.surface_raised, 0., 0., 0., 0.));
-                    ui.p.rect(
-                        r,
-                        round,
-                        Paint::linear(125., bg.mix(ui.theme.accent_soft, 0.45), bg),
-                    );
-                    let content = r.inset(pad.min(r.h * 0.2).min(r.w * 0.2));
+                    let (content, round, bg) = if styles.author {
+                        (r, 0., ui.theme.surface_base)
+                    } else {
+                        let (bg, radius, pad, _, _) = self
+                            .panel
+                            .document_box("picture", &ui.theme)
+                            .unwrap_or((ui.theme.surface_raised, 0., 0., 0., 0.));
+                        ui.p.rect(
+                            r,
+                            radius,
+                            Paint::linear(125., bg.mix(ui.theme.accent_soft, 0.45), bg),
+                        );
+                        (r.inset(pad.min(r.h * 0.2).min(r.w * 0.2)), radius * 0.6, bg)
+                    };
                     if let Some(Some(image)) = self.pictures.get(&i) {
                         let (w, h) = image.dimensions();
-                        let fit = (content.w / w as f32).min(content.h / h as f32).min(4.);
+                        let fit = (content.w / w as f32)
+                            .min(content.h / h as f32)
+                            .min(styles.scale);
                         let rect = content.center_box(w as f32 * fit, h as f32 * fit);
                         ui.p.media_card(
                             rect,
-                            round * 0.6,
+                            round,
                             bg,
                             (Arc::as_ptr(image) as usize, image.clone()),
                         );
@@ -847,6 +1094,9 @@ impl BrowserApp {
                 }
                 _ => {
                     let label = &run.text[piece.bytes.clone()];
+                    if hint.background != 0 {
+                        ui.p.rect(r, 0., Paint::Solid(crate::Color::hex(hint.background)));
+                    }
                     if self.select_all {
                         ui.p.rect(r, 3., Paint::Solid(ui.theme.selection_bg));
                     } else if let Some(s) = &self.search {
@@ -883,11 +1133,21 @@ impl BrowserApp {
                             let _ = ui.clipboard.set_text(&run.target);
                         }
                         let hover = ui.hover_t(key, response.hovered || selected);
-                        ui.p.rect(
-                            Rect::new(r.x, r.bottom() - 2., r.w, 1.),
-                            0.,
-                            Paint::Solid(ink.fade(0.3 + 0.7 * hover)),
-                        );
+                        if hint.decoration == 0 || hover > 0. {
+                            ui.p.rect(
+                                Rect::new(r.x, r.bottom() - 2., r.w, 1.),
+                                0.,
+                                Paint::Solid(ink.fade(0.3 + 0.7 * hover)),
+                            );
+                        }
+                    }
+                    if hint.decoration >= 2 {
+                        let y = if hint.decoration == 3 {
+                            r.y + r.h * 0.5
+                        } else {
+                            r.bottom() - 2.
+                        };
+                        ui.p.rect(Rect::new(r.x, y, r.w, 1.), 0., Paint::Solid(ink));
                     }
                     ui.p.text(Vec2::new(r.x, r.y), &style, label, ink);
                 }

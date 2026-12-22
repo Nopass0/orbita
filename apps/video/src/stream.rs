@@ -1,6 +1,6 @@
 //! Offset-only video indexes. File payloads are read lazily and each decoder
 //! reuses one RGB surface, even when seeking across a long source.
-use orbita_sdk::view::media::{MAX_HEIGHT, MAX_WIDTH};
+use orbita_sdk::view::media::{MAX_HEIGHT, MAX_PICTURE_WIDTH as MAX_WIDTH};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
@@ -13,8 +13,10 @@ mod y4m;
 #[cfg(test)]
 mod tests;
 
-const MAX_FILE: u64 = 256 * 1024 * 1024;
-const MAX_FRAMES: usize = 32_768;
+// Samples use 32-bit file offsets. Leave room for padding and a complete
+// frame beyond the last offset before checking an input against its extent.
+const MAX_FILE: u64 = 1024 * 1024 * 1024;
+const MAX_FRAMES: usize = 131_072;
 const MAX_JPEG: u32 = 768 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,28 +38,84 @@ pub trait Input: Read + Seek {}
 impl<T: Read + Seek> Input for T {}
 type Reader = BufReader<Box<dyn Input>>;
 
-// Audio packets and video frames are typically interleaved. A plain absolute
-// seek on BufReader discards its buffer, even if both samples are in it.
+const PAGE: usize = 64 * 1024;
+
+#[derive(Default)]
+struct Page {
+    start: u64,
+    data: Vec<u8>,
+}
+
+// AAC runs slightly ahead of the video. A single read buffer would be
+// discarded at each boundary, then refetched to finish the preceding frame.
+// Keep two aligned pages, using the least recently visited one on a miss.
 struct Packets {
     reader: Reader,
     next: Option<u64>,
+    len: u64,
+    recent: usize,
+    pages: [Page; 2],
 }
 
 impl Packets {
+    fn new(reader: Reader, len: u64, planar: bool) -> Self {
+        // Raw YUV uses the sequential reader directly, one row at a time.
+        // Packet formats read full pages and need no third read buffer.
+        let reader = if planar { reader } else { BufReader::with_capacity(0, reader.into_inner()) };
+        Self { reader, len, next: None, recent: 0, pages: Default::default() }
+    }
+
     fn at(&mut self, sample: Sample) -> Result<&mut Reader> {
         let start = u64::from(sample.start);
         if let Some(next) = self.next.take() {
-            self.reader.seek_relative(start as i64 - next as i64)?;
+            if start != next { self.reader.seek_relative(start as i64 - next as i64)?; }
         } else {
             self.reader.seek(SeekFrom::Start(start))?;
         }
         Ok(&mut self.reader)
     }
 
-    fn read(&mut self, sample: Sample, bytes: &mut [u8]) -> Result<()> {
-        if bytes.len() != sample.len as usize { return Err(Error::Invalid); }
-        self.at(sample)?.read_exact(bytes)?;
-        self.next = Some(u64::from(sample.start) + u64::from(sample.len));
+    fn page(&mut self, start: u64) -> Result<&[u8]> {
+        if let Some(i) = self.pages.iter().position(|p| p.start == start && !p.data.is_empty()) {
+            self.recent = i;
+        } else {
+            let index = 1 - self.recent;
+            let len = (self.len - start).min(PAGE as u64) as usize;
+            let slot = &mut self.pages[index];
+            slot.data.clear();
+            slot.data.try_reserve_exact(len).map_err(|_| Error::Limit)?;
+            slot.data.resize(len, 0);
+            if self.next.take() != Some(start) {
+                if let Err(err) = self.reader.seek(SeekFrom::Start(start)) {
+                    slot.data.clear();
+                    return Err(err.into());
+                }
+            }
+            if let Err(err) = self.reader.read_exact(&mut slot.data) {
+                // A failed read must never leave a partially valid page.
+                slot.data.clear();
+                return Err(err.into());
+            }
+            self.next = Some(start + len as u64);
+            slot.start = start;
+            self.recent = index;
+        }
+        Ok(&self.pages[self.recent].data)
+    }
+
+    fn read(&mut self, sample: Sample, mut bytes: &mut [u8]) -> Result<()> {
+        let mut pos = u64::from(sample.start);
+        if bytes.len() != sample.len as usize || pos + u64::from(sample.len) > self.len {
+            return Err(Error::Invalid);
+        }
+        while !bytes.is_empty() {
+            let offset = pos as usize % PAGE;
+            let data = &self.page(pos - offset as u64)?[offset..];
+            let n = data.len().min(bytes.len());
+            bytes[..n].copy_from_slice(&data[..n]);
+            bytes = &mut bytes[n..];
+            pos += n as u64;
+        }
         Ok(())
     }
 }
@@ -129,13 +187,13 @@ pub struct Movie {
 
 impl Movie {
     pub fn open(input: impl Input + 'static) -> Result<Self> {
-        let mut reader: Reader = BufReader::with_capacity(64 * 1024, Box::new(input));
+        let mut reader: Reader = BufReader::with_capacity(PAGE, Box::new(input));
         let len = reader.seek(SeekFrom::End(0))?;
         if len > MAX_FILE { return Err(Error::Limit); }
         reader.rewind()?;
         let mut magic = [0; 8];
         reader.read_exact(&mut magic)?;
-        reader.rewind()?;
+        reader.seek_relative(-8)?;
         let index = match &magic[..4] {
             b"RIFF" => avi::index(&mut reader, len as u32)?,
             b"YUV4" => y4m::index(&mut reader, len as u32)?,
@@ -153,8 +211,9 @@ impl Movie {
         let mut encoded = Vec::new();
         encoded.try_reserve_exact(largest).map_err(|_| Error::Limit)?;
         encoded.resize(largest, 0);
+        let reader = Packets::new(reader, len, matches!(index.codec, Codec::Yuv(_)));
         Ok(Self {
-            reader: Packets { reader, next: None }, index, encoded, pixels: Vec::new(),
+            reader, index, encoded, pixels: Vec::new(),
             width: 0, height: 0, current: None,
         })
     }
@@ -201,10 +260,11 @@ impl Movie {
             && let Some(audio) = &mut v.audio { audio.reset(); }
     }
 
-    pub fn audio(&mut self, ms: u64, volume: u16, submit: impl FnMut(&[i16], u32) -> bool) {
+    pub fn audio(&mut self, ms: u64, volume: u16, speed: crate::player::Speed,
+                 submit: impl FnMut(&[i16], u32) -> bool) {
         if let Codec::Avc(v) = &mut self.index.codec
             && let Some(audio) = &mut v.audio
-            && audio.pump(&mut self.reader, ms, v.duration as u64, volume, submit).is_err() {
+            && audio.pump(&mut self.reader, ms, v.duration as u64, volume, speed, submit).is_err() {
             v.audio = None;
         }
     }
@@ -296,13 +356,20 @@ fn raw_index(reader: &mut Reader) -> Result<Index> {
     let mut start = None;
     let mut marker = false;
     let mut byte = [0];
-    while !reader.fill_buf()?.is_empty() {
-        reader.read_exact(&mut byte)?;
-        pos += 1;
+    loop {
         if !marker {
-            marker = byte[0] == 0xff;
+            let block = reader.fill_buf()?;
+            if block.is_empty() { break; }
+            let count = match block.iter().position(|&b| b == 0xff) {
+                Some(i) => { marker = true; i + 1 }
+                None => block.len(),
+            };
+            reader.consume(count);
+            pos += count as u32;
             continue;
         }
+        if reader.read(&mut byte)? == 0 { break; }
+        pos += 1;
         marker = false;
         match byte[0] {
             0xff => marker = true,

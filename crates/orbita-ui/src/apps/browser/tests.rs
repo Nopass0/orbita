@@ -309,7 +309,7 @@ fn bounded_width_and_find_work_inside_long_unicode_runs() {
     assert!(app.scroll > 100.);
     let styles = Styles::new(&app.panel, &ui, 200);
     app.page.runs[0].text = "鏡🌈Я".repeat(40);
-    app.flow.measure(&app.page, &styles, &mut ui, 12.);
+    app.flow.measure(&app.page, &styles, &mut ui, 12., None);
     assert_eq!(app.flow.pieces.len(), 120);
     assert!(
         app.flow
@@ -373,11 +373,11 @@ fn wide_articles_center_lines_and_measure_independent_buttons() {
         }
     ]);
     let styles = Styles::new(&app.panel, &ui, 100);
-    app.flow.measure(&app.page, &styles, &mut ui, 1740.);
+    app.flow.measure(&app.page, &styles, &mut ui, 1740., None);
     let x = app.flow.pieces[0].rect.x;
     let button = app.flow.pieces[1].rect;
     assert!(x > 300. && button.x == x && button.w < 200.);
-    app.flow.measure(&app.page, &styles, &mut ui, 246.);
+    app.flow.measure(&app.page, &styles, &mut ui, 246., None);
     assert!(app.flow.pieces.iter().all(|p| p.rect.right() <= 246.));
 }
 
@@ -451,4 +451,351 @@ fn a_lazy_preview_cannot_swap_the_page_or_delay_queueing_a_click() {
     assert_eq!(app.page.title, "Тест");
     assert!(app.pictures.get(&0).unwrap().is_some());
     assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"link\n1");
+}
+
+#[test]
+fn author_images_keep_intrinsic_size_and_restore_the_desktop_theme() {
+    let (mut app, mut ui) = with_page(alloc::vec![
+        Run {
+            role: Role::Image,
+            text: "logo".into(),
+            target: "http://localhost/logo".into(),
+        },
+        Run {
+            role: Role::Field,
+            text: "Search".into(),
+            target: "0:0".into(),
+        },
+    ]);
+    app.page.appearance.canvas = 0xffffffff;
+    app.page.appearance.spans.push(document::Span {
+        start: 0,
+        end: 1,
+        text: document::TextAppearance {
+            align: 2,
+            ..Default::default()
+        },
+    });
+    let shell = ui.theme;
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"image\n0");
+    frame(&mut app, &mut ui, FrameInput::default());
+    let pending = app.flow.pieces[0].rect;
+    assert!(pending.h < 100.);
+    app.remote.as_mut().unwrap().reply(
+        document::picture(272, 92, &alloc::vec![100; 272 * 92 * 3])
+            .unwrap()
+            .into_bytes(),
+    );
+    frame(&mut app, &mut ui, FrameInput::default());
+    let image = app.flow.pieces[0].rect;
+    assert_eq!((image.w, image.h), (272., 92.));
+    assert!((image.x * 2. + image.w - 972.).abs() < 1.);
+    assert!(app.flow.pieces[1].rect.y >= image.bottom());
+    assert_eq!(ui.theme, shell);
+    sized(&mut app, &mut ui, FrameInput::default(), 175., 300., 145.);
+    let narrow = app.flow.pieces[0].rect;
+    assert!(narrow.right() < 175.);
+    assert!((narrow.w / narrow.h - 272. / 92.).abs() < 0.001);
+    frame(&mut app, &mut ui, key(Key::F(9), false));
+    assert!(app.flow.pieces[0].rect.w > 272.);
+    assert_eq!(ui.theme, shell);
+}
+
+#[test]
+fn icon_in_a_text_run_uses_native_pixels_and_zoom_without_a_card() {
+    let (mut app, mut ui) = with_page(alloc::vec![
+        Run {
+            role: Role::Paragraph,
+            text: "Input".into(),
+            target: String::new(),
+        },
+        Run {
+            role: Role::Image,
+            text: "".into(),
+            target: "http://localhost/keyboard".into(),
+        },
+    ]);
+    app.page.appearance.canvas = 0xffffffff;
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"image\n1");
+    app.remote.as_mut().unwrap().reply(
+        document::picture(27, 23, &[100; 27 * 23 * 3])
+            .unwrap()
+            .into_bytes(),
+    );
+    frame(&mut app, &mut ui, FrameInput::default());
+    let text = app.flow.pieces[0].rect;
+    let icon = app.flow.pieces[1].rect;
+    assert_eq!((icon.w, icon.h), (27., 23.));
+    assert_eq!(text.y, icon.y);
+    assert!(icon.x >= text.right());
+    app.zoom = 200;
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.flow.pieces[1].rect.w, 54.);
+}
+
+#[test]
+fn author_grid_aligns_columns_clips_long_text_and_reader_mode_is_reversible() {
+    use document::{Block, Span, TextAppearance};
+    let runs = ["left", "right", "third", "tail"]
+        .into_iter()
+        .map(|s| Run {
+            role: Role::Paragraph,
+            text: s.into(),
+            target: String::new(),
+        })
+        .collect();
+    let (mut app, mut ui) = with_page(runs);
+    let a = &mut app.page.appearance;
+    a.canvas = 0x18385bff;
+    a.spans.push(Span {
+        start: 0,
+        end: 3,
+        text: TextAppearance {
+            size: 28,
+            line: 36,
+            weight: 2,
+            align: 2,
+            ink: 0xffffffff,
+            ..Default::default()
+        },
+    });
+    a.blocks.push(Block {
+        start: 0,
+        end: 3,
+        max_width: 720,
+        center: true,
+        padding: [16; 4],
+        gap: 12,
+        columns: 2,
+        ..Default::default()
+    });
+    for i in 0..3 {
+        a.blocks.push(Block {
+            start: i,
+            end: i + 1,
+            background: 0x234456ff,
+            height: 80,
+            padding: [10; 4],
+            radius: 12,
+            ..Default::default()
+        });
+    }
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.flow.decorations.len(), 4);
+    let left = app.flow.decorations[1].rect;
+    let right = app.flow.decorations[2].rect;
+    let third = app.flow.decorations[3].rect;
+    assert!(left.right() + 11.99 <= right.x && right.x + right.w <= 980.);
+    assert_eq!(left.y, right.y);
+    assert!(third.y >= left.bottom() + 11.99);
+    let p = app.flow.pieces[0].rect;
+    assert_eq!(p.h, 36.);
+    assert!((p.x + p.w * 0.5 - left.x - left.w * 0.5).abs() < 0.1);
+    assert!(app.flow.y[3] >= third.bottom());
+    let old = app.flow.height;
+    frame(&mut app, &mut ui, key(Key::F(9), false));
+    assert!(app.reader && app.flow.decorations.is_empty());
+    assert!(app.flow.height < old);
+    frame(&mut app, &mut ui, key(Key::F(9), false));
+    assert!(!app.reader);
+    assert_eq!(app.flow.height, old);
+    app.page.runs[0].text = "A long wrapping column ".repeat(100);
+    app.flow = Flow::default();
+    sized(&mut app, &mut ui, FrameInput::default(), 360., 460., 200.);
+    assert!(
+        app.flow
+            .pieces
+            .windows(2)
+            .all(|p| p[0].rect.y <= p[1].rect.y)
+    );
+    assert!(app.flow.pieces.iter().all(|p| p.rect.right() <= 360.));
+    assert!(app.flow.height > old);
+}
+
+#[test]
+fn only_style_changes_remeasure_live_documents_and_retain_scroll() {
+    use document::{Span, TextAppearance};
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Paragraph,
+        text: "Word ".repeat(1000),
+        target: String::new()
+    }]);
+    let old = app.flow.height;
+    app.scroll = 80.;
+    let mut page = Page::decode(&app.page.encode().unwrap()).unwrap();
+    page.appearance.spans.push(Span {
+        start: 0,
+        end: 1,
+        text: TextAppearance {
+            size: 38,
+            face: 2,
+            ..Default::default()
+        },
+    });
+    app.command("event\n0".into());
+    let channel = app.remote.as_mut().unwrap();
+    assert_eq!(channel.take().unwrap(), b"event\n0");
+    channel.reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.flow.height > old);
+    assert_eq!(app.scroll, 80.);
+}
+
+#[test]
+fn timed_turns_wait_for_idle_and_never_apply_a_click_to_a_replaced_link() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Link,
+        text: "Before".into(),
+        target: "http://localhost/old".into()
+    }]);
+    app.tick_at = Some(ui.now);
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.automatic && !app.busy);
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"tick");
+    app.follow(0);
+    let mut updated = Page::decode(&app.page.encode().unwrap()).unwrap();
+    updated.runs[0].target = "http://localhost/new".into();
+    updated.next_tick = Some(500);
+    app.remote
+        .as_mut()
+        .unwrap()
+        .reply(updated.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.remote.as_mut().unwrap().idle());
+    assert!(app.deferred.is_none() && app.tick_at.is_some());
+    for _ in 0..3 {
+        frame(&mut app, &mut ui, FrameInput::default());
+    }
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"tick");
+    app.follow(0);
+    app.remote.as_mut().unwrap().reply(b"idle\n0".to_vec());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"link\n0");
+    assert!(app.tick_at.is_none());
+}
+
+#[test]
+fn console_shortcut_opens_the_same_detached_inspector_without_navigation() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Paragraph,
+        text: "Visible".into(),
+        target: String::new()
+    }]);
+    let mut input = key(Key::Char('j'), true);
+    input.mods.shift = true;
+    input.keys[0].mods.shift = true;
+    frame(&mut app, &mut ui, input);
+    assert!(app.inspector.open);
+    let q = app.remote.as_mut().unwrap();
+    assert_eq!(q.take().unwrap(), b"devtools\nconsole\n0\n");
+    q.reply(inspection(
+        "console",
+        "    1  error  Invalid response",
+        false,
+    ));
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.page.runs[0].text, "Visible");
+    frame(&mut app, &mut ui, key(Key::F(12), false));
+    assert!(!app.inspector.open);
+}
+
+#[test]
+fn live_text_edits_coalesce_and_a_late_reply_does_not_replace_newer_text() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Field,
+        text: "Query".into(),
+        target: "dom:91\t".into()
+    }]);
+    app.page.appearance.viewport = Some(document::Viewport::default());
+    frame(&mut app, &mut ui, key(Key::Tab, false));
+    if let Some((actual, _)) = app.pending_view {
+        app.page.appearance.viewport = Some(actual);
+    }
+    for typed in ["A", "B"] {
+        frame(
+            &mut app,
+            &mut ui,
+            FrameInput {
+                text: typed.into(),
+                ..Default::default()
+            },
+        );
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(
+        app.remote.as_mut().unwrap().take().unwrap(),
+        b"input\n0\nAB"
+    );
+    frame(
+        &mut app,
+        &mut ui,
+        FrameInput {
+            text: "C".into(),
+            ..Default::default()
+        },
+    );
+    let mut reply = Page::decode(&app.page.encode().unwrap()).unwrap();
+    reply.runs[0].target = "dom:91\tab".into();
+    app.remote
+        .as_mut()
+        .unwrap()
+        .reply(reply.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.forms[&0].edit.text, "ABC");
+    assert_eq!(
+        app.remote.as_mut().unwrap().take().unwrap(),
+        b"input\n0\nABC"
+    );
+    reply.runs[0].target = "dom:91\tabc".into();
+    app.remote
+        .as_mut()
+        .unwrap()
+        .reply(reply.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.forms[&0].edit.text, "abc");
+}
+
+#[test]
+fn physical_zoom_shortcuts_reach_the_document_and_ctrl_zero_resets() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Paragraph,
+        text: "Zoom this text".into(),
+        target: String::new()
+    }]);
+    for (symbol, percent) in [('=', 110), ('+', 120), ('-', 110), ('0', 100)] {
+        frame(&mut app, &mut ui, key(Key::Char(symbol), true));
+        assert_eq!(app.zoom, percent);
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+}
+
+#[test]
+fn viewport_coalesces_drag_updates_and_accounts_for_zoom_without_navigation() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Paragraph,
+        text: "Adaptive".into(),
+        target: String::new()
+    }]);
+    app.page.appearance.viewport = Some(document::Viewport::default());
+    app.zoom = 125;
+    for w in [860., 790., 760., 740.] {
+        sized(&mut app, &mut ui, FrameInput::default(), w, 500., 560.);
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+    sized(&mut app, &mut ui, FrameInput::default(), 740., 500., 560.);
+    let command = app.remote.as_mut().unwrap().take().unwrap();
+    let value = core::str::from_utf8(&command)
+        .unwrap()
+        .strip_prefix("viewport\n")
+        .unwrap();
+    let size = document::Viewport::decode(value).unwrap();
+    assert_eq!((size.width, size.height), (592, 400));
+    app.remote.as_mut().unwrap().reply(b"idle\n0".to_vec());
+    for _ in 0..3 {
+        sized(&mut app, &mut ui, FrameInput::default(), 740., 500., 560.);
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+    assert_eq!(app.page.appearance.viewport, Some(size));
+    assert_eq!(app.page.runs[0].text, "Adaptive");
 }

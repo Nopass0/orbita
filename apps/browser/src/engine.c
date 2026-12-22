@@ -1,13 +1,11 @@
-/* The embedded interpreter has no JS std/os library, loader or native
- * objects. Each document owns one arena and interpreter, including callbacks. */
+/* Browser-owned QuickJS. Source modules can only come through the bounded
+ * browser resolver during a web turn. No JS std/os library or native loader. */
 #include "quickjs.h"
 #include <stdlib.h>
 #include <string.h>
 
-/* Orbita's general-purpose heap walks the allocation list when freeing a
- * block. Parsing a large script makes tens of thousands of short-lived
- * allocations. Keep those inside one bounded arena with segregated free lists
- * and immediate coalescing. 16-byte aligned sizes include the block header. */
+/* Each realm has a fixed independent memory budget. Segregated free lists
+ * and immediate coalescing keep short-lived JS allocations local. */
 typedef struct Block {
     uint32_t size, prev_size, available, reserved;
 } Block;
@@ -15,6 +13,7 @@ typedef struct Links { Block *next, *prev; } Links;
 typedef struct Arena {
     uint8_t *end;
     Block *lists[32];
+    int exhausted;
 } Arena;
 
 static int bucket(uint32_t size) { return 31 - __builtin_clz(size); }
@@ -63,6 +62,7 @@ static void *take_memory(JSMallocState *s, size_t bytes) {
         s->malloc_count++;
         return b + 1;
     }
+    a->exhausted = 1;
     return NULL;
 }
 
@@ -125,6 +125,7 @@ typedef struct Realm {
     JSRuntime *rt;
     JSContext *ctx;
     Block *mem;
+    int web;
 } Realm;
 
 void orbita_js_close(Realm *realm) {
@@ -137,8 +138,8 @@ void orbita_js_close(Realm *realm) {
     free(realm);
 }
 
-Realm *orbita_js_open(void) {
-    const size_t heap = 3u * 1024 * 1024;
+Realm *orbita_js_open(size_t heap) {
+    if (heap < 3u * 1024 * 1024 || heap > 24u * 1024 * 1024 || heap % 16) return NULL;
     Realm *realm = malloc(sizeof(*realm));
     if (!realm) return NULL;
     *realm = (Realm){0};
@@ -160,22 +161,166 @@ Realm *orbita_js_open(void) {
     return realm;
 }
 
+/* Pointers are valid only for one synchronous evaluation. Copy resolver
+ * results before re-entering JavaScript or invoking the resolver again. */
+typedef struct Script {
+    const char *code;
+    const char *name;
+    uint8_t kind; /* 0 = host, 1 = classic script, 2 = module, 3 = HTML data */
+} Script;
+typedef const char *(*Resolve)(void *, const char *, const char *);
+typedef struct Modules {
+    Resolve resolve;
+    void *host;
+    unsigned depth;
+} Modules;
+
+/* Pure web parsing helpers shared with CSS and URL navigation. No callbacks
+ * can start a network request, reenter JS or retain a pointer after a turn. */
+typedef struct Parser {
+    Resolve parse;
+    void *host;
+} Parser;
+
+static JSValue web_parse(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    Parser *parser = JS_GetContextOpaque(ctx);
+    if (!parser || argc != 2 || !JS_IsString(argv[0]) || !JS_IsString(argv[1]))
+        return JS_NULL;
+    size_t head_len, body_len;
+    const char *head = JS_ToCStringLen(ctx, &head_len, argv[0]);
+    if (!head) return JS_EXCEPTION;
+    const char *body = JS_ToCStringLen(ctx, &body_len, argv[1]);
+    JSValue result = body ? JS_NULL : JS_EXCEPTION;
+    if (body && head_len <= 4120 && body_len <= 4096 &&
+        head_len == strlen(head) && body_len == strlen(body)) {
+        const char *value = parser->parse(parser->host, head, body);
+        if (value) result = JS_NewString(ctx, value);
+    }
+    if (body) JS_FreeCString(ctx, body);
+    JS_FreeCString(ctx, head);
+    return result;
+}
+
+static char *normalize(JSContext *ctx, const char *base, const char *name, void *opaque) {
+    Modules *modules = opaque;
+    const char *resolved = modules->resolve(modules->host, base, name);
+    if (resolved) return js_strdup(ctx, resolved);
+    JS_ThrowReferenceError(ctx, "Unsupported module specifier");
+    return NULL;
+}
+
+static JSValue compile_module(JSContext *ctx, const char *code, const char *name) {
+    JSValue fn = JS_Eval(ctx, code, strlen(code), name,
+                         JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(fn)) return fn;
+    JSValue meta = JS_GetImportMeta(ctx, JS_VALUE_GET_PTR(fn));
+    if (JS_IsException(meta) ||
+        JS_SetPropertyStr(ctx, meta, "url", JS_NewString(ctx, name)) < 0) {
+        JS_FreeValue(ctx, meta);
+        JS_FreeValue(ctx, fn);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, meta);
+    return fn;
+}
+
+static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque) {
+    Modules *modules = opaque;
+    if (modules->depth >= 12) {
+        JS_ThrowRangeError(ctx, "Module nesting limit");
+        return NULL;
+    }
+    const char *source = modules->resolve(modules->host, NULL, name);
+    if (!source) {
+        JS_ThrowReferenceError(ctx, "Module unavailable");
+        return NULL;
+    }
+    char *copy = js_strdup(ctx, source);
+    if (!copy) return NULL;
+    ++modules->depth;
+    JSValue fn = compile_module(ctx, copy, name);
+    --modules->depth;
+    js_free(ctx, copy);
+    if (JS_IsException(fn)) return NULL;
+    JSModuleDef *module = JS_VALUE_GET_PTR(fn);
+    /* QuickJS holds its own reference in the module graph. */
+    JS_FreeValue(ctx, fn);
+    return module;
+}
+
+/* A page-script exception is observable, but the next script still runs.
+ * Never recover after a watchdog interrupt or a failed bootstrap/host turn. */
+static int report(JSContext *ctx, JSValue error, const char *name, Budget *budget) {
+    if (budget->stopped) { JS_FreeValue(ctx, error); return -1; }
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue reporter = JS_GetPropertyStr(ctx, global, "__reportError");
+    JSValue args[2] = {error, JS_NewString(ctx, name)};
+    JSValue result = JS_EXCEPTION;
+    if (JS_IsFunction(ctx, reporter) && !JS_IsException(args[1]))
+        result = JS_Call(ctx, reporter, global, 2, args);
+    int ok = !JS_IsException(result) && !budget->stopped;
+    JS_FreeValue(ctx, result);
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, args[1]);
+    JS_FreeValue(ctx, reporter);
+    JS_FreeValue(ctx, global);
+    return ok ? 0 : -1;
+}
+
 /* Scripts are NUL-terminated UTF-8. The final expression follows pending
- * promise jobs. No JS object or pointer to the Rust deadline escapes. */
-size_t orbita_js_eval(Realm *realm, const char *const *scripts, size_t count,
-                      uint8_t *out, size_t limit, Expired expired, const void *deadline) {
-    Budget budget = { expired, deadline, 12000, 0 };
+ * promise jobs. No object or pointer to the Rust host escapes this call. */
+size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
+                      uint8_t *out, size_t limit, Expired expired, void *host, Resolve resolve, Resolve parse) {
+    Budget budget = { expired, host, 12000, 0 };
+    Modules modules = { resolve, host, 0 };
     JSRuntime *rt = realm->rt;
     JSContext *ctx = realm->ctx;
     size_t result = SIZE_MAX;
+    realm->arena.exhausted = 0;
     JS_UpdateStackTop(rt);
     JS_SetInterruptHandler(rt, interrupt, &budget);
+    if (resolve) JS_SetModuleLoaderFunc(rt, normalize, load_module, &modules);
+    Parser parser = { parse, host };
+    if (parse) {
+        JS_SetContextOpaque(ctx, &parser);
+        if (!realm->web) {
+            JSValue global = JS_GetGlobalObject(ctx);
+            JSValue fn = JS_NewCFunction(ctx, web_parse, "__parseWeb", 2);
+            int ok = !JS_IsException(fn) &&
+                JS_SetPropertyStr(ctx, global, "__parseWeb", fn) >= 0;
+            JS_FreeValue(ctx, global);
+            if (!ok) goto done;
+            realm->web = 1;
+        }
+    }
     unsigned jobs = 256;
     for (size_t i = 0; i < count; i++) {
         if (interrupt(rt, &budget)) goto done;
-        JSValue value = JS_Eval(ctx, scripts[i], strlen(scripts[i]),
-                                "page.js", JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(value)) goto done;
+        const Script *script = &scripts[i];
+        if (script->kind == 3) {
+            if (!resolve || i == count - 1) goto done;
+            JSValue text = JS_NewStringLen(ctx, script->code, strlen(script->code));
+            if (JS_IsException(text)) goto done;
+            JSValue global = JS_GetGlobalObject(ctx);
+            int ok = JS_SetPropertyStr(ctx, global, "__html", text) >= 0;
+            JS_FreeValue(ctx, global);
+            if (!ok) goto done;
+            continue;
+        }
+        JSValue value;
+        if (script->kind == 2) {
+            value = compile_module(ctx, script->code, script->name);
+            if (!JS_IsException(value)) value = JS_EvalFunction(ctx, value);
+        } else {
+            value = JS_Eval(ctx, script->code, strlen(script->code),
+                            script->name, JS_EVAL_TYPE_GLOBAL);
+        }
+        if (JS_IsException(value)) {
+            if (!script->kind || report(ctx, JS_GetException(ctx), script->name, &budget) < 0)
+                goto done;
+            value = JS_UNDEFINED;
+        }
         if (i == count - 1) {
             size_t len;
             const char *text = JS_ToCStringLen(ctx, &len, value);
@@ -183,20 +328,39 @@ size_t orbita_js_eval(Realm *realm, const char *const *scripts, size_t count,
                 if (len <= limit && !interrupt(rt, &budget)) {
                     memcpy(out, text, len);
                     result = len;
-                }
+                } else if (len > limit) result = SIZE_MAX - 4;
                 JS_FreeCString(ctx, text);
+            }
+        } else {
+            while (JS_IsJobPending(rt)) {
+                JSContext *owner = NULL;
+                if (!jobs) {
+                    result = SIZE_MAX - 3;
+                    JS_FreeValue(ctx, value);
+                    goto done;
+                }
+                --jobs;
+                if (interrupt(rt, &budget) || JS_ExecutePendingJob(rt, &owner) < 0) {
+                    JS_FreeValue(ctx, value);
+                    goto done;
+                }
+            }
+            if (script->kind == 2 && JS_IsObject(value) &&
+                JS_PromiseState(ctx, value) == JS_PROMISE_REJECTED &&
+                report(ctx, JS_PromiseResult(ctx, value), script->name, &budget) < 0) {
+                JS_FreeValue(ctx, value);
+                goto done;
             }
         }
         JS_FreeValue(ctx, value);
-        if (i != count - 1) {
-            while (JS_IsJobPending(rt)) {
-                JSContext *owner = NULL;
-                if (interrupt(rt, &budget) || !jobs-- || JS_ExecutePendingJob(rt, &owner) < 0)
-                    goto done;
-            }
-        }
     }
 done:
+    JS_SetContextOpaque(ctx, NULL);
+    JS_SetModuleLoaderFunc(rt, NULL, NULL, NULL);
     JS_SetInterruptHandler(rt, NULL, NULL);
+    /* Only expose the category. No source, pending exceptions or Web
+       objects are read after interruption or an allocation failure. */
+    if (budget.stopped) return SIZE_MAX - 1;
+    if (result == SIZE_MAX && realm->arena.exhausted) return SIZE_MAX - 2;
     return result;
 }

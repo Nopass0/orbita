@@ -2,6 +2,8 @@
 //! thumbnail can reach the desktop, regardless of the source dimensions.
 #[path = "../../images/src/formats.rs"]
 mod formats;
+#[path = "../../images/src/scale.rs"]
+mod scale;
 use image::GenericImageView;
 use orbita_sdk::view::workspace::files::{self, HEIGHT, WIDTH};
 use std::io::{BufRead, BufReader, Seek};
@@ -14,22 +16,15 @@ pub(super) fn read(path: &str) -> Option<String> {
 }
 
 fn decode(input: impl BufRead + Seek, path: &str) -> Option<String> {
-    let image = formats::decode(input, path, (WIDTH * 2, HEIGHT * 2))?;
+    let image = formats::decode(input, path, (WIDTH * 2, HEIGHT * 2), formats::PREVIEW_BYTES)?;
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 { return None; }
     // Centre-crop without allocating a second full-resolution bitmap.
     let crop_w = (h * WIDTH / HEIGHT).clamp(1, w);
     let crop_h = (w * HEIGHT / WIDTH).clamp(1, h);
-    let mut rgb = Vec::with_capacity((WIDTH * HEIGHT * 3) as usize);
-    for y in 0..HEIGHT {
-        let py = (h - crop_h) / 2 + (2 * y + 1) * crop_h / (2 * HEIGHT);
-        for x in 0..WIDTH {
-            let px = (w - crop_w) / 2 + (2 * x + 1) * crop_w / (2 * WIDTH);
-            let p = image.get_pixel(px, py).0;
-            rgb.extend(p[..3].iter().map(|&c| ((u16::from(c) * u16::from(p[3]) + 127) / 255) as u8));
-        }
-    }
-    files::thumbnail(&rgb)
+    let region = scale::Region { x:(w-crop_w)/2, y:(h-crop_h)/2, w:crop_w, h:crop_h };
+    let mut scratch = Vec::new();
+    files::thumbnail(scale::rgb(&image, region, (WIDTH,HEIGHT), &mut scratch)?)
 }
 
 #[cfg(test)]
@@ -47,6 +42,16 @@ mod tests {
             assert_eq!(rgb.len(), 96 * 60 * 3);
             assert!(rgb.chunks_exact(3).any(|c| c != &rgb[..3]));
         }
+    }
+
+    #[test]
+    fn minute_checkerboard_is_filtered_instead_of_aliasing_to_one_corner() {
+        let mut ppm = b"P6\n192 120\n255\n".to_vec();
+        for y in 0..120 {
+            for x in 0..192 { ppm.extend_from_slice(&[((x+y)%2 * 255) as u8;3]); }
+        }
+        let msg = decode(Cursor::new(ppm), "check.ppm").unwrap();
+        assert!(files::pixels(&msg[4..]).unwrap().iter().all(|&n| n == 128));
     }
 
     #[test]

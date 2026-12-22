@@ -1,11 +1,12 @@
-//! Streaming HTML-to-text layout. Only semantic runs and opaque form indices
-//! cross into the desktop. Web markup never becomes an Orbita layout resource.
+//! Bounded HTML5 layout. Only semantic runs, numeric style hints and opaque
+//! form indices cross into the desktop. Web markup stays in the browser.
 use crate::{
-    css::{Sheet, Visibility},
+    css::{Computed, Display, MAX_SHEETS, Sheet, Visibility},
     devtools::{Cache, Snapshot},
     net,
     scripts::{Outcome, Session},
 };
+use ego_tree::iter::Edge;
 use encoding_rs::{Encoding, UTF_8};
 use html5gum::{
     Span, Tokenizer,
@@ -13,8 +14,12 @@ use html5gum::{
 };
 use orbita_sdk::{
     sys::appearance::Language,
-    view::workspace::document::{MAX_RUNS, Page, Role, Run},
+    view::workspace::document::{
+        Block, MAX_RUNS, Page, Role, Run, Span as StyledRange, TextAppearance,
+    },
 };
+use scraper::{ElementRef, Html};
+use selectors::matching::SelectorCaches;
 use std::{collections::BTreeMap, rc::Rc};
 use url::Url;
 
@@ -26,12 +31,15 @@ pub struct Document {
     pub page: Page,
     pub forms: Vec<Form>,
     pub image: Option<String>,
+    pub(crate) embedded: crate::pictures::Embedded,
     pub video: Option<Vec<u8>>,
     pub(crate) inspector: Snapshot,
     pub(crate) expires: Option<std::time::Instant>,
     pub(crate) live: Option<Session>,
     controls: BTreeMap<usize, u32>,
     styles: BTreeMap<String, Option<Rc<str>>>,
+    fixed_base: bool,
+    responsive: Option<(Rc<str>, bool)>,
     used: usize,
     clipped: bool,
 }
@@ -107,36 +115,159 @@ impl Document {
             fields.push((*self.controls.get(&i)?, value));
         }
         let mut live = self.live.take()?;
-        match live.event(node, &fields, network) {
-            Some(Outcome::Navigate(url)) => {
-                self.live = Some(live);
-                let page = Url::parse(&self.page.url).ok()?;
-                let clicked = &self.page.runs[index];
-                (url.origin() == page.origin()
-                    || (clicked.role == Role::Link && clicked.target == url.as_str()))
-                .then_some(url)
+        let result = live.event(node, &fields, network, cache);
+        let url = self.accept(live, result, lang, network, cache)?;
+        let page = Url::parse(&self.page.url).ok()?;
+        let clicked = self.page.runs.get(index)?;
+        (url.origin() == page.origin()
+            || (clicked.role == Role::Link && clicked.target == url.as_str()))
+        .then_some(url)
+    }
+
+    /// A text edit may update the DOM but cannot submit a form or navigate.
+    pub(crate) fn input(
+        &mut self,
+        index: usize,
+        text: &str,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) {
+        if text.len() > 2048
+            || text.contains(['\0', '\n', '\r'])
+            || !self
+                .page
+                .runs
+                .get(index)
+                .is_some_and(|r| r.role == Role::Field)
+        {
+            return;
+        }
+        let Some(&node) = self.controls.get(&index) else {
+            return;
+        };
+        let Some(mut live) = self.live.take() else {
+            return;
+        };
+        let result = live.input(node, text, network, cache);
+        self.accept(live, result, lang, network, cache);
+    }
+
+    /// Timers have no user activation and cannot launch navigation. Return
+    /// false when no visible changes require transmitting the page again.
+    pub(crate) fn tick(
+        &mut self,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) -> bool {
+        if self.page.next_tick.is_none() {
+            return false;
+        }
+        let Some(mut live) = self.live.take() else {
+            self.page.next_tick = None;
+            return false;
+        };
+        let result = live.tick(network, cache);
+        let changed = !matches!(result, Some(Outcome::Idle)) || !live.log.is_empty();
+        self.accept(live, result, lang, network, cache);
+        changed
+    }
+
+    /// Recompute a responsive page from its last DOM snapshot. The old
+    /// realm stays alive. Page scripts run only through an actual resize
+    /// event, never by re-evaluating the original sources.
+    pub(crate) fn resize(
+        &mut self,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) -> bool {
+        let Some(previous) = self.page.appearance.viewport else {
+            return false;
+        };
+        if previous == network.viewport {
+            return false;
+        }
+        self.page.appearance.viewport = Some(network.viewport);
+        let mut changed = false;
+        if let Some(mut live) = self.live.take() {
+            let result = live.resize(network, cache);
+            let replaced = matches!(result, Some(Outcome::Page(_)));
+            changed = !matches!(result, Some(Outcome::Idle)) || !live.log.is_empty();
+            self.accept(live, result, lang, network, cache);
+            if replaced {
+                return true;
             }
-            Some(Outcome::Page(html)) => {
-                self.live = Some(live);
-                let url = Url::parse(&self.page.url).ok()?;
-                self.page.title.clear();
-                self.page.runs.clear();
-                self.forms.clear();
-                self.controls.clear();
-                self.inspector.reset_elements();
-                self.clipped = false;
-                self.used = 0;
-                self.read_html(&url, &html, lang, true, network, cache);
-                self.finish(lang);
-                None
+        }
+        if let Some((snapshot, external)) = self.responsive.take() {
+            self.rebuild(&snapshot, external, lang, network, cache);
+            return true;
+        }
+        changed
+    }
+
+    fn rebuild(
+        &mut self,
+        input: &str,
+        external: bool,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) {
+        let Ok(url) = Url::parse(&self.page.url) else {
+            return;
+        };
+        self.page.title.clear();
+        self.page.runs.clear();
+        self.page.appearance = Default::default();
+        self.forms.clear();
+        self.controls.clear();
+        self.embedded = Default::default();
+        self.inspector.reset_elements();
+        self.clipped = false;
+        self.used = 0;
+        self.read_html(&url, input, lang, external, network, cache);
+        self.finish(lang);
+    }
+
+    fn install(&mut self, mut live: Session) {
+        self.page.next_tick = live.next_tick;
+        self.inspector.log(&live.log);
+        live.log.clear();
+        self.live = Some(live);
+    }
+
+    fn accept(
+        &mut self,
+        live: Session,
+        result: Option<Outcome>,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) -> Option<Url> {
+        let Some(result) = result else {
+            self.inspector.log(&live.log);
+            self.inspector.log(live.failure());
+            self.page.next_tick = None;
+            if let Some(html) = live.fallback() {
+                self.rebuild(&html, true, lang, network, cache);
             }
-            None => {
-                self.page.status = lang
-                    .text(
-                        "Сценарий остановлен. F5 для перезагрузки.",
-                        "Script stopped. Press F5 to reload.",
-                    )
-                    .into();
+            self.page.status = lang
+                .text(
+                    "Сценарий остановлен. F5 для перезагрузки.",
+                    "Script stopped. Press F5 to reload.",
+                )
+                .into();
+            self.inspector.log(&self.page.status);
+            return None;
+        };
+        self.install(live);
+        match result {
+            Outcome::Navigate(url) => Some(url),
+            Outcome::Idle => None,
+            Outcome::Page(html) => {
+                self.rebuild(&html, true, lang, network, cache);
                 None
             }
         }
@@ -151,30 +282,43 @@ impl Document {
         network: &mut crate::devtools::Network,
         cache: &mut Cache,
     ) {
-        let sheet = Sheet::with_links(input, |href, limit| {
-            if !external {
-                return None;
-            }
-            let src = net::link(url, href)?;
-            if let Some(text) = self.styles.get(src.as_str()) {
-                return text.clone();
-            }
-            if self.styles.len() >= 4 {
-                return None;
-            }
-            // Parsed pages depending on a stylesheet may outlive its cache
-            // lifetime. Rebuild those on navigation, reusing fresh resources.
-            self.expires = None;
-            let text = cache.asset(url, src.clone(), "style", limit, network);
-            self.styles.insert(src.into(), text.clone());
-            text
-        });
+        let end = inspect_html(input, &mut self.inspector);
+        let tree = Html::parse_document(&input[..end]);
+        let sheet = Sheet::with_links(
+            &tree,
+            url,
+            network.viewport,
+            !self.fixed_base,
+            |src, limit, integrity| {
+                if !external || self.live.as_ref().is_some_and(Session::loading) {
+                    return None;
+                }
+                let key = format!("{}:{src}", integrity.unwrap_or(""));
+                if let Some(text) = self.styles.get(&key) {
+                    return text.clone();
+                }
+                if self.styles.len() >= MAX_SHEETS {
+                    return None;
+                }
+                // Parsed pages depending on a stylesheet may outlive its cache
+                // lifetime. Rebuild those on navigation, reusing fresh resources.
+                self.expires = None;
+                let text = cache.asset(url, src.clone(), "style", integrity, limit, network);
+                self.styles.insert(key, text.clone());
+                text
+            },
+        );
+        self.responsive = sheet.responsive.then(|| (Rc::from(input), external));
+        if self.responsive.is_some() || self.live.is_some() {
+            self.page.appearance.viewport = Some(network.viewport);
+        }
+        let base_set = self.fixed_base;
         Reader {
             result: self,
             base: url.clone(),
             url,
             lang,
-            base_set: false,
+            base_set,
             stack: vec![],
             title: false,
             link: None,
@@ -183,7 +327,88 @@ impl Document {
             submit: None,
             submit_node: None,
         }
-        .parse(input, &sheet);
+        .parse(&tree, &sheet);
+        self.clipped |= end < input.len();
+        if !self.clipped && self.page.next_tick.is_none() && self.no_visible_content() {
+            self.empty_document(&tree, lang);
+        }
+    }
+
+    fn no_visible_content(&self) -> bool {
+        self.page.runs.iter().all(|r| {
+            !matches!(r.role, Role::Image | Role::Field | Role::Submit) && r.text.trim().is_empty()
+        })
+    }
+
+    /// Some sites send an empty client-side root and publish their public
+    /// title and description in the head. Mark these as metadata explicitly.
+    /// Never execute a script or initiate an extra request to fill the gap.
+    fn empty_document(&mut self, tree: &Html, lang: Language) {
+        let Some(head) = tree
+            .root_element()
+            .child_elements()
+            .find(|e| e.value().name() == "head")
+        else {
+            return;
+        };
+        let mut title = self.page.title.clone();
+        let mut description = String::new();
+        for element in head.child_elements().take(512) {
+            if element.value().name() != "meta" {
+                continue;
+            }
+            let Some(content) = element.attr("content") else {
+                continue;
+            };
+            let key = element
+                .attr("property")
+                .or_else(|| element.attr("name"))
+                .unwrap_or("");
+            let slot = if key.eq_ignore_ascii_case("og:title") {
+                &mut title
+            } else if key.eq_ignore_ascii_case("description")
+                || key.eq_ignore_ascii_case("og:description")
+            {
+                &mut description
+            } else {
+                continue;
+            };
+            if slot.is_empty() {
+                *slot = normalized(&short(content, 1024)).trim().into();
+            }
+        }
+        if title.is_empty() && description.is_empty() {
+            return;
+        }
+        // A hidden placeholder can reserve a full screen or paint invisible
+        // text. Use the reader palette for the browser's own explanation.
+        self.page.appearance.blocks.clear();
+        self.page.appearance.spans.clear();
+        self.page.appearance.canvas = 0;
+        if !title.is_empty() {
+            self.page.title = short(&title, 512);
+            self.push(Role::Heading, &title, "");
+            self.gap(Role::Gap);
+        }
+        if !description.is_empty() {
+            self.push(Role::Paragraph, &description, "");
+            self.gap(Role::Gap);
+        }
+        if self.live.as_ref().is_some_and(Session::loading) {
+            self.push(
+                Role::Note,
+                lang.text(
+                    "Загружаются скрипты страницы. Пока показано описание из HTML.",
+                    "Loading page scripts. Showing HTML metadata while the page loads.",
+                ),
+                "",
+            );
+            return;
+        }
+        self.push(Role::Note, lang.text(
+            "Показано описание из HTML. Содержимое страницы не отобразилось. Откройте F12 для диагностики.",
+            "Showing HTML metadata. The page did not render any content. Press F12 for diagnostics.",
+        ), "");
     }
     /// Allocated buffer capacities plus a small allowance for each URL.
     pub(crate) fn cache_size(&self) -> usize {
@@ -192,6 +417,9 @@ impl Document {
             + page.title.capacity()
             + page.status.capacity()
             + self.inspector.size()
+            + page.appearance.allocated()
+            + self.responsive.as_ref().map_or(0, |(s, _)| s.len())
+            + self.embedded.allocated()
             + self.image.as_ref().map_or(0, String::capacity)
             + self.video.as_ref().map_or(0, Vec::capacity)
             + page.runs.capacity() * size_of::<Run>()
@@ -283,6 +511,17 @@ impl Document {
                 .map(|x| short(&x.text, 512))
                 .unwrap_or_else(|| short(&self.page.url, 512));
         }
+        // Preserve the entire readable document if hints exhaust the
+        // workspace budget. A large author sheet must not break navigation.
+        if !self.page.appearance.is_empty()
+            && self.used + 4 * self.page.appearance.allocated() > MAX_CONTENT
+            && self.page.encode().is_none()
+        {
+            self.page.appearance.blocks.clear();
+            if self.page.encode().is_none() {
+                self.page.appearance = Default::default();
+            }
+        }
     }
 }
 
@@ -351,6 +590,17 @@ impl Tag {
     fn has(&self, key: &str) -> bool {
         self.attrs.iter().any(|(k, _)| k == key)
     }
+
+    fn caption(&self, keys: &[&str]) -> &str {
+        keys.iter()
+            .map(|key| self.get(key).trim())
+            .find(|value| !value.is_empty())
+            .unwrap_or_default()
+    }
+
+    fn placeholder(&self) -> &str {
+        self.caption(&["placeholder", "aria-label", "title", "name"])
+    }
 }
 
 struct Reader<'a> {
@@ -365,14 +615,16 @@ struct Reader<'a> {
     link_node: Option<u32>,
     form: Option<usize>,
     submit: Option<String>,
-    submit_node: Option<(String, u32)>,
+    submit_node: Option<(String, u32, String)>,
 }
 
 fn block(name: &str) -> Option<Role> {
     match name {
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "article" | "section" | "form" | "ul"
         | "ol" | "hr" | "pre" | "blockquote" | "aside" | "header" | "footer" => Some(Role::Gap),
-        "li" | "div" | "br" | "tr" | "dt" | "dd" | "address" | "nav" | "main" => Some(Role::Break),
+        "li" | "div" | "br" | "tr" | "dt" | "dd" | "address" | "nav" | "main" | "center" => {
+            Some(Role::Break)
+        }
         _ => None,
     }
 }
@@ -426,7 +678,7 @@ impl Reader<'_> {
         }
     }
 
-    fn start(&mut self, tag: &Tag) {
+    fn start(&mut self, tag: &Tag, element: ElementRef<'_>) {
         let name = tag.name.as_str();
         let node = if self.result.live.is_some() && !tag.has("disabled") {
             tag.get("data-oid")
@@ -436,9 +688,6 @@ impl Reader<'_> {
         } else {
             None
         };
-        if let Some(gap) = block(name) {
-            self.result.gap(gap);
-        }
         let anchor = if name == "a" && !tag.has("id") {
             tag.get("name")
         } else {
@@ -447,16 +696,51 @@ impl Reader<'_> {
         if !anchor.is_empty() && anchor.len() <= 512 {
             self.result.push(Role::Anchor, "", anchor);
         }
+        if name == "textarea" {
+            // Single-line search boxes use textarea to receive keyboard
+            // events. Retain multiline content as text until the SDK has a
+            // multiline editor, without placing it in a single-line request.
+            let value = element.text().next().unwrap_or("");
+            let search = tag.get("rows") == "1"
+                || matches!(tag.get("role"), "searchbox" | "combobox")
+                || tag.get("enterkeyhint") == "search";
+            if search
+                && !tag.has("readonly")
+                && !tag.has("disabled")
+                && !value.contains(['\n', '\r', '\t'])
+            {
+                if let Some(id) = node {
+                    self.control(id, Role::Field, tag.placeholder(), value);
+                    return;
+                }
+                if value.is_empty()
+                    && let Some(index) = self.form
+                {
+                    let form = &mut self.result.forms[index];
+                    let name = tag.get("name");
+                    if !name.is_empty()
+                        && name.len() <= 128
+                        && form.names.len() + form.hidden.len() < MAX_FORM_FIELDS
+                    {
+                        let id = format!("{index}:{}", form.names.len());
+                        form.names.push(name.into());
+                        self.result.push(Role::Field, tag.placeholder(), &id);
+                        return;
+                    }
+                }
+            }
+            self.result.plain(Role::Paragraph, value, "");
+            return;
+        }
         if let Some(id) = node {
             if name == "input" {
                 match tag.get("type").to_ascii_lowercase().as_str() {
                     "" | "text" | "search" | "email" | "url" | "tel" | "number" => {
-                        let placeholder = if tag.get("placeholder").is_empty() {
-                            tag.get("name")
+                        if tag.has("readonly") {
+                            self.result.plain(Role::Paragraph, tag.get("value"), "");
                         } else {
-                            tag.get("placeholder")
-                        };
-                        self.control(id, Role::Field, placeholder, tag.get("value"));
+                            self.control(id, Role::Field, tag.placeholder(), tag.get("value"));
+                        }
                         return;
                     }
                     "checkbox" | "radio" => {
@@ -516,7 +800,8 @@ impl Reader<'_> {
                     || matches!(name, "span" | "strong" | "p"))
             {
                 self.submit = Some(String::new());
-                self.submit_node = Some((name.into(), id));
+                let fallback = short(tag.caption(&["aria-label", "title", "value"]), 256);
+                self.submit_node = Some((name.into(), id, fallback));
                 return;
             }
         }
@@ -564,18 +849,36 @@ impl Reader<'_> {
                     );
                 }
             }
-            "img" => {
-                let alt = tag.get("alt").trim();
-                let src = tag.get("src");
-                if self.link.is_none()
-                    && !src.is_empty()
-                    && let Some(url) = net::link(&self.base, src)
-                    && self.url.origin() == url.origin()
-                    && ["width", "height"]
-                        .iter()
-                        .all(|k| tag.get(k).parse::<u32>().map_or(true, |v| v >= 12))
-                {
-                    self.result.push(Role::Image, alt, url.as_str());
+            "img" | "svg" => {
+                let alt = if name == "svg" {
+                    tag.get("aria-label").trim()
+                } else {
+                    tag.get("alt").trim()
+                };
+                let visible = self.link.is_none()
+                    && self.submit.is_none()
+                    && ["width", "height"].iter().all(|k| {
+                        tag.get(k)
+                            .trim_end_matches("px")
+                            .parse::<u32>()
+                            .map_or(true, |v| v >= 12)
+                    });
+                let target = if !visible {
+                    None
+                } else if name == "svg" {
+                    self.result.embedded.svg(element)
+                } else {
+                    crate::pictures::candidate(
+                        self.url,
+                        &self.base,
+                        tag.get("src"),
+                        tag.get("srcset"),
+                    )
+                    .map(String::from)
+                    .or_else(|| self.result.embedded.data(element.attr("src")?))
+                };
+                if let Some(target) = target {
+                    self.result.push(Role::Image, alt, &target);
                 } else if !alt.is_empty() {
                     self.text(alt);
                 } else if self.link.is_some() {
@@ -620,11 +923,7 @@ impl Reader<'_> {
                         .hidden
                         .push((name.into(), short(tag.get("value"), 512))),
                     "text" | "search" | "" if !name.is_empty() => {
-                        let label = if tag.get("placeholder").is_empty() {
-                            name
-                        } else {
-                            tag.get("placeholder")
-                        };
+                        let label = tag.placeholder();
                         let id = format!("{index}:{}", form.names.len());
                         form.names.push(name.into());
                         self.result.push(Role::Field, label, &id);
@@ -665,22 +964,18 @@ impl Reader<'_> {
     }
 
     fn end(&mut self, name: &str) {
-        if self.submit_node.as_ref().is_some_and(|(n, _)| n == name) {
-            let (_, id) = self.submit_node.take().unwrap();
+        if self.submit_node.as_ref().is_some_and(|(n, _, _)| n == name) {
+            let (_, id, fallback) = self.submit_node.take().unwrap();
             let label = self.submit.take().unwrap_or_default();
-            let label = if label.trim().is_empty() {
-                self.lang.text("Кнопка", "Button")
-            } else {
-                label.trim()
-            };
+            let label = [label.trim(), fallback.as_str()]
+                .into_iter()
+                .find(|v| !v.is_empty())
+                .unwrap_or_else(|| self.lang.text("Кнопка", "Button"));
             self.control(id, Role::Submit, label, "");
             return;
         }
         if let Some(pos) = self.stack.iter().rposition(|(n, _)| n == name) {
             self.stack.truncate(pos);
-        }
-        if let Some(gap) = block(name) {
-            self.result.gap(gap);
         }
         match name {
             "a" => {
@@ -698,80 +993,272 @@ impl Reader<'_> {
         }
     }
 
-    fn parse(mut self, input: &str, sheet: &Sheet) {
-        let mut tag = Tag::default();
-        let mut attr = String::new();
-        let mut ancestors = Vec::<(String, Visibility)>::new();
-        let mut emitter =
-            CallbackEmitter::new(|event: CallbackEvent<'_>, _: Span<()>| -> Option<()> {
-                match event {
-                    CallbackEvent::OpenStartTag { name } => {
-                        tag.name = short(std::str::from_utf8(name).unwrap_or_default(), 32);
-                        tag.attrs.clear();
-                    }
-                    CallbackEvent::AttributeName { name } => {
-                        attr.clear();
-                        if name.len() <= 16 && tag.attrs.len() < 32 {
-                            attr.push_str(std::str::from_utf8(name).unwrap_or_default());
-                            tag.attrs.push((attr.clone(), String::new()));
-                        }
-                    }
-                    CallbackEvent::AttributeValue { value } => {
-                        if !attr.is_empty()
-                            && let Some((_, slot)) = tag.attrs.last_mut()
-                        {
-                            // An oversized URL must not turn into a relative empty target.
-                            *slot = if value.len() <= 4096 {
-                                clean(std::str::from_utf8(value).unwrap_or(""))
+    fn style(&mut self, before: usize, text: TextAppearance) {
+        let page = &mut self.result.page;
+        let end = page.runs.len();
+        if end == before || text == TextAppearance::default() {
+            return;
+        }
+        if let Some(span) = page.appearance.spans.last_mut()
+            && span.end as usize == before
+            && span.text == text
+        {
+            span.end = end as u16;
+        } else {
+            page.appearance.spans.push(StyledRange {
+                start: before as u16,
+                end: end as u16,
+                text,
+            });
+        }
+    }
+
+    fn parse(mut self, tree: &Html, sheet: &Sheet) {
+        struct Frame {
+            style: Computed,
+            started: bool,
+            gap: Option<Role>,
+            container: Option<usize>,
+        }
+        let root = Computed::default();
+        let mut frames = Vec::<Frame>::new();
+        let mut caches = SelectorCaches::default();
+        let mut containers = 0;
+        for edge in tree.tree.root().traverse() {
+            if self.result.clipped {
+                break;
+            }
+            match edge {
+                Edge::Open(node) => {
+                    let parent = frames.last().map_or(&root, |f| &f.style);
+                    if let Some(text) = node.value().as_text() {
+                        if parent.visibility == Visibility::Visible {
+                            let before = self.result.page.runs.len();
+                            let text = parent.transform(text);
+                            if parent.preserve
+                                && self.link.is_none()
+                                && self.submit.is_none()
+                                && !self.title
+                            {
+                                let role = self.stack.last().map_or(Role::Paragraph, |v| v.1);
+                                self.result.plain(role, &text, "");
                             } else {
-                                String::from("invalid:oversize")
+                                self.text(&text);
+                            }
+                            self.style(before, parent.text);
+                        }
+                        continue;
+                    }
+                    let Some(element) = ElementRef::wrap(node) else {
+                        continue;
+                    };
+                    if frames.len() >= 256 {
+                        self.result.clipped = true;
+                        break;
+                    }
+                    let name = element.value().name();
+                    let hidden_field = name == "input"
+                        && element
+                            .attr("type")
+                            .is_some_and(|t| t.eq_ignore_ascii_case("hidden"));
+                    let hidden = matches!(
+                        name,
+                        "script" | "style" | "template" | "iframe" | "canvas" | "object"
+                    ) || (name == "noscript" && self.result.live.is_some())
+                        || element.attr("hidden").is_some()
+                        || element
+                            .attr("aria-hidden")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    let mut style = if hidden_field {
+                        Computed::hidden_field(parent)
+                    } else if hidden {
+                        Computed::suppressed()
+                    } else {
+                        sheet.resolve(parent, element, &mut caches)
+                    };
+                    let started = style.visibility == Visibility::Visible;
+                    let mut gap = None;
+                    let mut container = None;
+                    if started {
+                        let tag = Tag::element(element);
+                        if style.text.align == 0 {
+                            style.text.align = match tag.get("align").to_ascii_lowercase().as_str()
+                            {
+                                "left" => 1,
+                                "center" => 2,
+                                "right" => 3,
+                                _ if name == "center" => 2,
+                                _ => 0,
                             };
                         }
-                    }
-                    CallbackEvent::CloseStartTag { self_closing } => {
-                        let name = tag.name.as_str();
-                        if matches!(name, "p" | "li" | "tr" | "td" | "th" | "option")
-                            && ancestors.last().is_some_and(|(n, _)| n == name)
-                            && let Some((_, Visibility::Visible)) = ancestors.pop()
-                        {
-                            self.end(name);
-                        }
-                        self.result.inspector.tag(
-                            ancestors.len().min(64),
-                            &tag.name,
-                            &tag.attrs,
-                            self_closing,
-                        );
-                        let parent = ancestors.last().map_or(Visibility::Visible, |a| a.1);
-                        let hidden_field =
-                            name == "input" && tag.get("type").eq_ignore_ascii_case("hidden");
-                        let visibility = if hidden_field {
-                            // Hidden form data is submitted even if CSS hides the input.
-                            parent
-                        } else if matches!(
-                            name,
-                            "script"
-                                | "style"
-                                | "template"
-                                | "svg"
-                                | "iframe"
-                                | "canvas"
-                                | "object"
-                                | "textarea"
-                        ) || tag.has("hidden")
-                            || tag.get("aria-hidden").eq_ignore_ascii_case("true")
-                        {
-                            Visibility::Suppressed
-                        } else {
-                            sheet.resolve(
-                                parent,
-                                name,
-                                tag.get("id"),
-                                tag.get("class"),
-                                tag.get("style"),
-                            )
+                        let column = parent.block.columns != 0;
+                        gap = match style.display {
+                            Display::Inline if name != "br" => None,
+                            Display::Block | Display::Flex | Display::Grid => Some(Role::Break),
+                            _ => block(name),
                         };
-                        let void = matches!(
+                        let boxed =
+                            column || gap.is_some() || matches!(name, "html" | "body" | "img");
+                        if matches!(name, "html" | "body") && style.block.background != 0 {
+                            self.result.page.appearance.canvas = style.block.background;
+                            style.block.background = 0;
+                        }
+                        if !boxed && style.block.background != 0 {
+                            style.text.background = style.block.background;
+                        }
+                        if let Some(role) = gap
+                            && !column
+                        {
+                            self.result.gap(role);
+                        }
+                        let start = self.result.page.runs.len();
+                        let blocks = &mut self.result.page.appearance.blocks;
+                        if boxed
+                            && (column || style.block != Block::default())
+                            && containers < 32
+                            && blocks.len() < MAX_RUNS
+                        {
+                            container = Some(blocks.len());
+                            containers += 1;
+                            style.block.start = start as u16;
+                            blocks.push(style.block);
+                        }
+                        self.start(&tag, element);
+                        if matches!(name, "svg" | "textarea") {
+                            style.visibility = Visibility::Suppressed;
+                        }
+                        self.style(start, style.text);
+                        if name == "select" && self.result.live.is_some() && tag.has("data-option")
+                        {
+                            style.visibility = Visibility::Suppressed;
+                        }
+                        if column {
+                            gap = None;
+                        }
+                    }
+                    frames.push(Frame {
+                        style,
+                        started,
+                        gap,
+                        container,
+                    });
+                }
+                Edge::Close(node) => {
+                    let Some(element) = ElementRef::wrap(node) else {
+                        continue;
+                    };
+                    let Some(frame) = frames.pop() else {
+                        continue;
+                    };
+                    if !frame.started {
+                        continue;
+                    }
+                    let before = self.result.page.runs.len();
+                    self.end(element.value().name());
+                    self.style(before, frame.style.text);
+                    if let Some(i) = frame.container {
+                        containers -= 1;
+                        close_container(&mut self.result.page, i);
+                    }
+                    if let Some(role) = frame.gap {
+                        self.result.gap(role);
+                    }
+                }
+            }
+        }
+        if self.result.clipped {
+            for frame in frames.into_iter().rev() {
+                if let Some(i) = frame.container {
+                    close_container(&mut self.result.page, i);
+                }
+            }
+            self.result.inspector.clipped();
+        }
+    }
+}
+
+fn close_container(page: &mut Page, i: usize) {
+    let containers = &mut page.appearance.blocks;
+    let end = page.runs.len() as u16;
+    if containers[i].start == end {
+        containers.truncate(i);
+    } else {
+        containers[i].end = end;
+    }
+}
+
+fn attribute(value: &str) -> String {
+    // An oversized URL must not turn into a relative empty target.
+    if value.len() <= 4096 {
+        clean(value)
+    } else {
+        String::from("invalid:oversize")
+    }
+}
+
+impl Tag {
+    fn element(node: ElementRef<'_>) -> Self {
+        Self {
+            name: node.value().name().into(),
+            attrs: node
+                .value()
+                .attrs()
+                .filter(|(k, _)| k.len() <= 32)
+                .take(64)
+                .map(|(k, v)| (k.into(), attribute(v)))
+                .collect(),
+        }
+    }
+}
+
+/// Preserve the source inspector's token order (no synthetic html/head/body)
+/// and bound DOM work before tree construction. Stop at a token boundary,
+/// never by cutting in the middle of a tag, UTF-8 sequence or URL.
+fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
+    let mut tag = Tag::default();
+    let mut attr = false;
+    let mut ancestors = Vec::<String>::new();
+    let mut tags = 0;
+    let mut attrs = 0;
+    let mut current = 0;
+    let mut emitter = CallbackEmitter::new(
+        |event: CallbackEvent<'_>, span: Span<usize>| -> Option<usize> {
+            match event {
+                CallbackEvent::OpenStartTag { name } => {
+                    current = span.start;
+                    tags += 1;
+                    if tags > 12288 || ancestors.len() >= 256 {
+                        return Some(current);
+                    }
+                    tag.name = short(std::str::from_utf8(name).unwrap_or_default(), 64);
+                    tag.attrs.clear();
+                }
+                CallbackEvent::AttributeName { name } => {
+                    attrs += 1;
+                    if attrs > 32768 {
+                        return Some(current);
+                    }
+                    attr = name.len() <= 32 && tag.attrs.len() < 64;
+                    if attr {
+                        tag.attrs
+                            .push((String::from_utf8_lossy(name).into_owned(), String::new()));
+                    }
+                }
+                CallbackEvent::AttributeValue { value } if attr => {
+                    if let Some((_, slot)) = tag.attrs.last_mut() {
+                        *slot = attribute(std::str::from_utf8(value).unwrap_or_default());
+                    }
+                }
+                CallbackEvent::CloseStartTag { self_closing } => {
+                    let name = tag.name.as_str();
+                    if matches!(name, "p" | "li" | "tr" | "td" | "th" | "option")
+                        && ancestors.last().is_some_and(|s| s == name)
+                    {
+                        ancestors.pop();
+                    }
+                    snapshot.tag(ancestors.len(), name, &tag.attrs, self_closing);
+                    if !self_closing
+                        && !matches!(
                             name,
                             "area"
                                 | "base"
@@ -787,59 +1274,27 @@ impl Reader<'_> {
                                 | "source"
                                 | "track"
                                 | "wbr"
-                        );
-                        if !self_closing && !void {
-                            if ancestors.len() == 256 {
-                                // Never forget a hidden parent and expose its subtree.
-                                self.result.clipped = true;
-                                return Some(());
-                            }
-                            // The snapshot carries the current single choice
-                            // in data-option. Keep options in the inspector
-                            // without duplicating them as paragraph text.
-                            let children = if name == "select"
-                                && self.result.live.is_some()
-                                && tag.has("data-option")
-                            {
-                                Visibility::Suppressed
-                            } else {
-                                visibility
-                            };
-                            ancestors.push((tag.name.clone(), children));
-                        }
-                        if visibility == Visibility::Visible {
-                            self.start(&tag);
-                            if self_closing && !void {
-                                self.end(name);
-                            }
-                        }
-                    }
-                    CallbackEvent::EndTag { name } => {
-                        let name = std::str::from_utf8(name).unwrap_or("");
-                        if let Some(i) = ancestors.iter().rposition(|(n, _)| n == name) {
-                            for (tag, state) in ancestors.drain(i..).rev() {
-                                if state == Visibility::Visible {
-                                    self.end(&tag);
-                                }
-                            }
-                        }
-                    }
-                    CallbackEvent::String { value }
-                        if ancestors.last().is_none_or(|a| a.1 == Visibility::Visible) =>
+                        )
                     {
-                        self.text(&String::from_utf8_lossy(value))
+                        ancestors.push(std::mem::take(&mut tag.name));
                     }
-                    _ => {}
                 }
-                self.result.clipped.then_some(())
-            });
-        emitter.naively_switch_states(true);
-        // When the text budget is exhausted the callback yields once. Dropping
-        // the iterator then stops the tokenizer without building the rest.
-        let _ = Tokenizer::new_with_emitter(input, emitter).next();
-        if self.result.clipped {
-            self.result.inspector.clipped();
-        }
+                CallbackEvent::EndTag { name } => {
+                    if let Some(i) = ancestors.iter().rposition(|s| s.as_bytes() == name) {
+                        ancestors.truncate(i);
+                    }
+                }
+                _ => {}
+            }
+            None
+        },
+    );
+    emitter.naively_switch_states(true);
+    if let Some(Ok(stop)) = Tokenizer::new_with_emitter(input, emitter).next() {
+        snapshot.clipped();
+        input.floor_char_boundary(stop)
+    } else {
+        input.len()
     }
 }
 
@@ -897,19 +1352,38 @@ pub fn render_page(
         if html {
             // The inspector keeps the original response. Only the DOM
             // snapshot feeds the tokenizer, and never the desktop SDK parser.
-            let external = status == 200
-                && !meta.scripts_blocked
-                && !input
-                    .as_bytes()
-                    .windows(23)
-                    .any(|w| w.eq_ignore_ascii_case(b"content-security-policy"));
+            let from_meta = crate::policy::has_meta_policy(&input);
+            doc.fixed_base = meta.policy.constrained() || from_meta;
+            if meta.policy.constrained() {
+                let status = if meta.policy.enabled() {
+                    "info"
+                } else {
+                    "warn"
+                };
+                doc.inspector.log(&format!(
+                    "{status}  Content-Security-Policy header: {}",
+                    meta.policy.names()
+                ));
+            }
+            let external = status == 200 && !from_meta && meta.policy.enabled();
             let rendered = if external {
-                Session::open(&url, &input, network, cache).map(|(session, markup)| {
-                    doc.live = Some(session);
-                    doc.expires = None;
-                    markup
-                })
+                match Session::open(&url, &input, network, cache, &meta) {
+                    Ok(Some((session, markup))) => {
+                        doc.install(session);
+                        doc.expires = None;
+                        Some(markup)
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        doc.inspector.log(error);
+                        None
+                    }
+                }
             } else {
+                if doc.fixed_base {
+                    doc.inspector
+                        .log("warn  Unsupported policy: static document only");
+                }
                 None
             };
             doc.read_html(
@@ -923,10 +1397,7 @@ pub fn render_page(
         } else {
             doc.plain(Role::Code, &input, "");
         }
-    } else if status == 200
-        && matches!(mime, "video/mp4" | "video/x-m4v" | "application/mp4")
-        && body.get(4..8) == Some(b"ftyp")
-    {
+    } else if status == 200 && net::is_mp4(mime) && body.get(4..8) == Some(b"ftyp") {
         doc.page.title = short(
             url.path_segments()
                 .and_then(|mut s| s.next_back())
@@ -947,7 +1418,7 @@ pub fn render_page(
         doc.expires = None;
         doc.video = Some(body);
     } else if mime.starts_with("image/")
-        && let Some(image) = crate::picture(&body)
+        && let Some(image) = crate::picture(&body, mime)
     {
         doc.image = Some(image);
         doc.push(Role::Image, mime, url.as_str());
@@ -959,12 +1430,7 @@ pub fn render_page(
         );
         doc.push(Role::Note, mime, "");
     }
-    if doc
-        .page
-        .runs
-        .iter()
-        .all(|r| r.role != Role::Image && r.text.trim().is_empty())
-    {
+    if doc.no_visible_content() {
         doc.push(
             Role::Note,
             lang.text(

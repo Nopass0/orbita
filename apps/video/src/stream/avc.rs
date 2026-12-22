@@ -7,12 +7,60 @@ use rusty_h264_decoder::{Decoder, Sps};
 use std::io::Read;
 
 const SC: [u8; 4] = [0, 0, 0, 1];
+const MAX_PLANES: usize = 24 << 20;
+
+// A four-byte AVCC length prefix occupies exactly one Annex B start code.
+// Reuse the compressed input buffer for this common case.
+fn convert_lengths(mut packet: &mut [u8]) -> Result<()> {
+    while !packet.is_empty() {
+        let (head, body) = packet.split_at_mut_checked(4).ok_or(Error::Invalid)?;
+        let n = u32::from_be_bytes(head[..].try_into().unwrap()) as usize;
+        if n == 0 || n > body.len() { return Err(Error::Invalid); }
+        head.copy_from_slice(&SC);
+        packet = &mut body[n..];
+    }
+    Ok(())
+}
+
+/// Matrix from the MP4 colr atom. Multipliers use eight fractional bits.
+/// This selects the Y'CbCr matrix and range, without HDR tone mapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Color {
+    black: i32,
+    y: i32,
+    rv: i32,
+    gu: i32,
+    gv: i32,
+    bu: i32,
+}
+
+impl Color {
+    pub fn from_colr(atom: Option<&[u8]>) -> Self {
+        let data = atom.unwrap_or(&[]);
+        let matrix = match data.get(..4) {
+            Some(b"nclx" | b"nclc") if data.len() >= 10 => u16::from_be_bytes([data[8], data[9]]),
+            _ => 6,
+        };
+        let full = data.starts_with(b"nclx") && data.get(10).is_some_and(|f| f & 0x80 != 0);
+        // H.273 Table 4. Use the conventional SD matrix when unspecified.
+        let (rv, gu, gv, bu) = match (matrix, full) {
+            (1, false) => (459, 55, 136, 541),
+            (1, true) => (403, 48, 120, 475),
+            (9, false) => (430, 48, 167, 548),
+            (9, true) => (377, 42, 146, 482),
+            (_, true) => (359, 88, 183, 454),
+            (_, false) => (409, 100, 208, 516),
+        };
+        Self { black: if full {0} else {16}, y: if full {256} else {298}, rv, gu, gv, bu }
+    }
+}
 
 // Four luma samples share one chroma pair in the supported H.264 4:2:0
 // profile. Accumulate the three signed channel offsets once per 2x2 tile.
-pub(super) fn paint_420(w: usize, y: &[u8], u: &[u8], v: &[u8], rgb: &mut [u8]) -> Result<()> {
+pub(super) fn paint_420(w: usize, y: &[u8], u: &[u8], v: &[u8], rgb: &mut [u8], color: Color) -> Result<()> {
     let n = rgb.len() / 3;
-    if w == 0 || w % 2 != 0 || n % (2 * w) != 0 || y.len() < n || u.len() < n/4 || v.len() < n/4 {
+    if w == 0 || w > MAX_WIDTH as usize || w % 2 != 0 || rgb.len() % 3 != 0
+        || n % (2 * w) != 0 || y.len() < n || u.len() < n/4 || v.len() < n/4 {
         return Err(Error::Invalid);
     }
     for (row, dst) in rgb.chunks_exact_mut(6*w).enumerate() {
@@ -22,9 +70,9 @@ pub(super) fn paint_420(w: usize, y: &[u8], u: &[u8], v: &[u8], rgb: &mut [u8]) 
         for x in 0..w/2 {
             let cb = i32::from(u[uv+x])-128;
             let cr = i32::from(v[uv+x])-128;
-            let offsets = [409*cr, -100*cb-208*cr, 516*cb];
+            let offsets = [color.rv*cr, -color.gu*cb-color.gv*cr, color.bu*cb];
             let pixel = |value: u8| {
-                let brightness = (i32::from(value)-16)*298 + 128;
+                let brightness = (i32::from(value)-color.black)*color.y + 128;
                 offsets.map(|ch| ((brightness+ch)>>8).clamp(0,255) as u8)
             };
             let a = &mut upper[6*x..][..6];
@@ -40,6 +88,7 @@ pub(super) fn paint_420(w: usize, y: &[u8], u: &[u8], v: &[u8], rgb: &mut [u8]) 
 
 pub(super) struct Video {
     pub audio: Option<Audio>,
+    pub color: Color,
     pub order: Vec<(u32, usize)>,
     pub duration: u32,
     display: Vec<usize>,
@@ -63,10 +112,10 @@ fn check(unit: &[u8]) -> Result<()> {
         let (w, h) = (sps.coded_width(), sps.coded_height());
         let refs = sps.max_num_ref_frames as usize;
         if !sps.frame_mbs_only || sps.chroma_format_idc != 1 { return Err(Error::Codec); }
-        // The std process has a fixed heap. Reject excessive reference budgets
-        // before allocating decoded planes, motion vectors or display buffers.
+        // Permit 720p inside the existing VIEW_FRAME limit. Bound references
+        // separately before the decoder allocates planes and motion vectors.
         if w > MAX_WIDTH as usize || h > MAX_HEIGHT as usize || refs > 8
-            || w * h * (10 + refs * 4) > 7_300_000 {
+            || w * h * (10 + refs * 4) > MAX_PLANES {
             return Err(Error::Limit);
         }
     }
@@ -104,11 +153,16 @@ impl Video {
         let mut decoder = Box::new(Decoder::new());
         if !prefix.is_empty() { decoder.decode(&prefix).map_err(|_| Error::Invalid)?; }
         Ok(Self { order, duration, keys, display, prefix, length, decoder, next: 0,
-            audio: None, future: Vec::new(), annex: Vec::new() })
+            audio: None, color: Color::from_colr(None), future: Vec::new(), annex: Vec::new() })
     }
 
-    fn packet(&mut self, mut bytes: &[u8]) -> Result<YuvFrame> {
-        let annex = if self.length == 0 { bytes } else {
+    fn packet(&mut self, packet: &mut [u8]) -> Result<YuvFrame> {
+        let annex: &[u8] = if self.length == 0 { packet }
+        else if self.length == 4 {
+            convert_lengths(packet)?;
+            packet
+        } else {
+            let mut bytes = &packet[..];
             self.annex.clear();
             while !bytes.is_empty() {
                 let field = bytes.get(..self.length).ok_or(Error::Invalid)?;
@@ -131,7 +185,7 @@ impl Video {
         let (w, h) = (frame.width, frame.height);
         if w % 2 != 0 || h % 2 != 0 || w == 0 || h == 0 { return Err(Error::Codec); }
         allocate(pixels, w as u32, h as u32)?;
-        paint_420(w, &frame.y, &frame.u, &frame.v, pixels)?;
+        paint_420(w, &frame.y, &frame.u, &frame.v, pixels, self.color)?;
         self.decoder.recycle_frame(frame);
         Ok((w as u32, h as u32))
     }
@@ -226,4 +280,38 @@ pub(super) fn raw(reader: &mut Reader, len: u32) -> Result<Index> {
     let order = (0..frames.len()).map(|i| (rate.time(i) as u32, i)).collect();
     let video = Video::new(order, rate.time(frames.len()) as u32, keys, Vec::new(), 0)?;
     Ok(Index { frames, codec: Codec::Avc(Box::new(video)), rate })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mp4_matrix_and_range_preserve_sd_and_hd_red_and_neutral_shades() {
+        assert_eq!(Color::from_colr(Some(b"nclx")), Color::from_colr(None));
+        for (atom, y, u, v, low) in [
+            (b"nclx\0\x01\0\x01\0\x01\x00", 63, 102, 240, 0),
+            (b"nclx\0\x01\0\x01\0\x01\x80", 54, 99, 255, 16),
+            (b"nclc\0\x01\0\x01\0\x06\x80", 81, 90, 240, 0),
+            (b"nclx\0\x01\0\x01\0\x06\x80", 76, 85, 255, 16),
+            (b"nclx\0\x09\0\x0e\0\x09\x00", 74, 97, 240, 0),
+        ] {
+            let mut dst = [0; 24];
+            let plane = [y, y, 16, 16, y, y, 16, 16];
+            paint_420(4,&plane,&[u,128],&[v,128],&mut dst,Color::from_colr(Some(atom))).unwrap();
+            assert!(dst[0]>=253 && dst[1]<=2 && dst[2]<=2, "{atom:?} {dst:?}");
+            assert_eq!(&dst[6..9], &[low;3]);
+        }
+    }
+
+    #[test]
+    fn avcc_in_place_uses_each_length_once_and_rejects_partial_packets() {
+        let mut frame = [0,0,0,2,0x67,7,0,0,0,3,0x65,0,1];
+        convert_lengths(&mut frame).unwrap();
+        assert_eq!(frame, [0,0,0,1,0x67,7,0,0,0,1,0x65,0,1]);
+        for mut bytes in [vec![0,0,0], vec![0; 4], vec![0,0,0,2,0x67],
+                          vec![0,0,0,1,0x65,1], vec![255;4]] {
+            assert_eq!(convert_lengths(&mut bytes), Err(Error::Invalid));
+        }
+    }
 }
