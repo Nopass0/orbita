@@ -485,6 +485,10 @@ impl Machine<'_> {
                         }
                         _ => 0,
                     },
+                    // SO_SNDBUF and SO_RCVBUF describe capacity, not currently free bytes.
+                    (1, 7 | 8) if matches!(s.connected, Endpoint::Local(_)) => {
+                        super::unix::MAX_QUEUED as u32
+                    }
                     (1, 30) => u32::from(matches!(s.connected, Endpoint::Listener(..))),
                     (1, 38) if matches!(s.connected, Endpoint::Local(_)) => 0,
                     (1, 38) => {

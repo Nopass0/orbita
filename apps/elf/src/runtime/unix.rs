@@ -11,7 +11,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const MAX_QUEUED: usize = 256 * 1024;
+/// Capacity in bytes of each independent direction of a local socket pair.
+pub(super) const MAX_QUEUED: usize = 256 * 1024;
 const MAX_PACKETS: usize = 1024;
 const STREAM: u64 = 1;
 const DGRAM: u64 = 2;
@@ -277,6 +278,27 @@ mod tests {
             assert_eq!(a.send(&[1]), Err(11));
             assert_eq!(b.recv(&mut buf, false), Ok(3));
             assert_eq!(a.ready() & OUT, OUT);
+        }
+    }
+
+    #[test]
+    fn socketpair_reports_its_actual_send_and_receive_capacity() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        for kind in [STREAM, DGRAM, SEQPACKET] {
+            m.network(53, [1, kind, 0, p, 0, 0]).unwrap();
+            let pair = m.vm.word(p).unwrap();
+            for (fd, option) in [(pair & 0xffff_ffff, 7), (pair >> 32, 8)] {
+                m.vm.put(p + 16, 8).unwrap();
+                m.vm.put(p + 24, u64::MAX).unwrap();
+                assert_eq!(m.network(55, [fd, 1, option, p + 24, p + 16, 0]), Ok(0));
+                assert_eq!(m.vm.word(p + 16).unwrap(), 4);
+                assert_eq!(
+                    m.vm.word(p + 24).unwrap(),
+                    0xffff_ffff_0000_0000 | MAX_QUEUED as u64
+                );
+            }
         }
     }
 
