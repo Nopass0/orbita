@@ -35,11 +35,13 @@ AC’97, он включён в `scripts/qemu-run.cmd`. Фото можно от
 
 | Видеоплеер | Фотография |
 | --- | --- |
-| ![Плеер с открытым Orbit.mp4](docs/media/orbita-usb-player.png) | ![Просмотр Alpine.png](docs/media/orbita-photo-hd.png) |
+| ![Плеер со скоростью 1,25×](docs/media/orbita-video-speed.png) | ![Увеличенный фрагмент Alpine.png и меню](docs/media/orbita-photo-zoom.png) |
 
-В плеере можно перетащить позицию воспроизведения и перейти на один
-кадр вперёд или назад. В [Терминале](docs/terminal.md) Ctrl+F ищет
-по выводу, а стрелка вправо принимает подсказку из истории.
+В плеере можно выбрать скорость, перетащить ползунок воспроизведения
+или перейти на один кадр вперёд или назад. При просмотре фото пробел
+увеличивает центр вдвое или возвращает весь снимок. Shift+F10 открывает меню.
+В [Терминале](docs/terminal.md) Ctrl+F ищет по выводу, а стрелка вправо
+принимает подсказку из истории.
 
 | Терминал | Формы браузера |
 | --- | --- |
@@ -61,11 +63,12 @@ AC’97, он включён в `scripts/qemu-run.cmd`. Фото можно от
 
 [Браузер](docs/browser.md) открывает HTTP и HTTPS в отдельном процессе.
 Введите `bg browser`, нажмите Ctrl+L и укажите адрес. F12 открывает
-[Элементы, Сеть и Исходник](docs/browser-devtools.md). Разметка страницы,
-изображения, TLS и JavaScript обрабатываются внутри Orbita.
+[инструменты разработчика](docs/browser-devtools.md). Ctrl+Shift+J открывает консоль.
+Разметка страницы, изображения, TLS и JavaScript обрабатываются внутри Orbita.
 
-| Страница | Инструменты разработчика |
+| Страницы в Orbita | Инструменты разработчика и React |
 | --- | --- |
+| ![Браузер с внешними стилями и карточками](docs/media/orbita-browser-styles.png) | ![Консоль с ошибкой и сообщениями страницы](docs/media/orbita-browser-console.png) |
 | ![Страница с изображением и ссылкой](docs/media/orbita-browser-live.png) | ![Дерево элементов страницы](docs/media/orbita-inspector-live.png) |
 | ![Главная страница Google по HTTPS](docs/media/orbita-google.png) | ![Компонент React 18 в Orbita](docs/media/orbita-react.png) |
 

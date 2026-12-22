@@ -25,6 +25,12 @@ def picture(rgb, width, height, bounds):
                     for row in range(y + top, y + bottom))
 
 
+def photo_menu(rgb):
+    """Shift+F10 places the popup below the photo, above the dock."""
+    return b"".join(rgb[(y * 1920 + 622) * 3:(y * 1920 + 824) * 3]
+                    for y in range(722, 994))
+
+
 def changed(a, b):
     """Count visibly changed RGB components, ignoring rounding noise."""
     assert a and len(a) == len(b)
@@ -178,6 +184,9 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         return b"".join(rgb[(y * 1920 + 612) * 3:(y * 1920 + 674) * 3]
                         for y in range(753, 779))
 
+    def menu_region(name):
+        return photo_menu(read_ppm(out / (name + ".ppm"))[2])
+
     def wait_reports(speed, count):
         log = wait_for(serial, 45, lambda text:
                        sum(r["speed"] == speed for r in timing_reports(text)) >= count,
@@ -327,8 +336,9 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         assert changed(photo, enlarged) > len(photo) // 20, "zoom failed"
         keys("shift", "f10")
         time.sleep(.45)
-        popup = capture("images-menu", photo=True)
-        assert changed(enlarged, popup) > 1500, "image keyboard popup"
+        capture("images-menu", photo=True)
+        before = menu_region("images-zoom")
+        assert changed(before, menu_region("images-menu")) > 1500, "image keyboard popup"
         keys("esc")
         mark = len(read_serial(serial))
         click(900, 500)
@@ -336,6 +346,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         wait("desktop: media image 1280x720", mark)
         time.sleep(.55)
         assert capture("images-fit", photo=True) == photo, "fit failed to restore the image"
+        assert changed(before, menu_region("images-fit")) < 1500, "menu still visible"
     close("images")
     if controls and (detail or decoder):
         keys("ctrl", "alt", "t")
