@@ -21,12 +21,14 @@
 //! `/apps` and `run <name>` executes them natively.
 
 mod c_port;
+mod generated;
 mod port_manifest;
 mod python_host;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use generated::write_if_changed;
 
 /// Fixed load base for v1 applications (identity-mapped ring-0 images).
 const APP_BASE: u64 = 0x1000_0000;
@@ -192,7 +194,7 @@ fn build_app(dir: &Path) -> PathBuf {
     let root = workspace_root();
     let script = root.join("target").join("orbita-build").join("app.ld");
     fs::create_dir_all(script.parent().unwrap()).expect("mkdir target/orbita-build");
-    fs::write(&script, linker_script()).expect("write linker script");
+    write_if_changed(&script, linker_script().as_bytes()).expect("write linker script");
 
     let name = app_name(dir);
     let mut cargo = Command::new("cargo");
@@ -389,7 +391,7 @@ fn pack_elf_extra(
     if let Some(subdir) = output_subdir {
         let out_dir = workspace_root().join("target").join(subdir);
         fs::create_dir_all(&out_dir).expect("mkdir package output");
-        fs::write(out_dir.join(format!("{name}.orbpkg")), &bundle).expect("write orbpkg");
+        write_if_changed(&out_dir.join(format!("{name}.orbpkg")), &bundle).expect("write orbpkg");
     }
     println!("packed {} (elf {} bytes, bundle {} bytes)", name, elf.len(), bundle.len());
     collected.push((format!("{name}.orbpkg"), bundle));
@@ -456,6 +458,9 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         }
     }
 
+    // Directory enumeration order is unspecified. Keep the FAT layout stable
+    // across runs so an unchanged Live build can reuse its embedded volume.
+    candidates.sort();
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
     // These reduced images exercise the GUI terminal on a fresh disk.
@@ -578,12 +583,13 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         .collect();
     let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
     let img_path = root.join("target").join(image_name);
-    fs::write(&img_path, &image).expect("write orbita-pkg.img");
+    write_if_changed(&img_path, &image).expect("write orbita-pkg.img");
     // Test-only and one-off packages may coexist in the build directory.
     // Publish only the ordered names actually included in the stock image.
     if smoke.is_none() {
         let names: Vec<_> = packed_files.iter().map(|(name, _)| name.as_str()).collect();
-        fs::write(root.join("target/orbita-pkg.list"), names.join("\n")).expect("write stock package list");
+        write_if_changed(&root.join("target/orbita-pkg.list"), names.join("\n").as_bytes())
+            .expect("write stock package list");
     }
     println!(
         "packed {packed} app(s) into {} ({} bytes)",
