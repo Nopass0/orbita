@@ -1,0 +1,396 @@
+//! Guest thread scheduling. A thread owns its FS base, stack, integer and
+//! vector registers. Timer stops also rotate runnable threads in CPU loops.
+use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
+use std::{collections::VecDeque, time::Duration};
+
+#[derive(Debug, Clone, Copy)]
+enum Block {
+    Child(super::process::Wait),
+    Events(super::events::Waiting),
+    Sleep(Instant),
+    Futex {
+        key: u64,
+        mask: u32,
+        timeout: Option<Instant>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct Tasks {
+    wait: Option<Block>,
+    pending: VecDeque<Paused>,
+    reschedule: bool,
+    exiting: Option<i32>,
+}
+struct Paused {
+    regs: Registers,
+    local: super::signals::Local,
+    tid: u64,
+    clear_tid: u64,
+    wait: Option<Block>,
+}
+
+impl Tasks {
+    pub(super) fn forked(
+        regs: Registers,
+        local: super::signals::Local,
+        tid: u64,
+        clear_tid: u64,
+    ) -> Self {
+        let mut tasks = Self::default();
+        tasks.pending.push_back(Paused {
+            regs,
+            local,
+            tid,
+            clear_tid,
+            wait: None,
+        });
+        tasks
+    }
+    pub(super) fn child_exit(&mut self) {
+        if let Some(t) = self.pending.front_mut() {
+            t.local.queue(1 << 16);
+        }
+    }
+    pub(super) fn exists(&self, tid: u64) -> bool {
+        self.pending.iter().any(|t| t.tid == tid)
+    }
+    pub(super) fn notify(&mut self, tid: u64, bit: u64) {
+        if let Some(t) = self.pending.iter_mut().find(|t| t.tid == tid)
+            && t.local.queue(bit)
+            && t.wait.take().is_some()
+        {
+            t.regs.rax = (-4i64) as u64;
+        }
+    }
+    fn wake(&mut self, key: u64, max: u64, mask: u32) -> u64 {
+        let mut count = 0;
+        for t in &mut self.pending {
+            if count == max {
+                break;
+            }
+            if matches!(t.wait,Some(Block::Futex{key:k,mask:m,..}) if k==key && m & mask!=0) {
+                t.wait = None;
+                t.regs.rax = 0;
+                count += 1;
+            }
+        }
+        count
+    }
+    fn poll(
+        &mut self,
+        now: Instant,
+        events: &mut super::events::Events,
+        vm: &mut super::Memory,
+        family: &mut super::process::Family,
+    ) -> Option<usize> {
+        let mut first = None;
+        for (i, t) in self.pending.iter_mut().enumerate() {
+            match t.wait {
+                Some(Block::Child(w)) => match family.collect(vm, w) {
+                    Ok(Some(result)) => {
+                        t.regs.rax = result;
+                        t.wait = None;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        t.regs.rax = (-i64::from(e)) as u64;
+                        t.wait = None;
+                    }
+                },
+                Some(Block::Events(w)) => {
+                    let result = events.collect(vm, w);
+                    if result != Ok(0) || w.deadline.is_some_and(|d| d <= now) {
+                        t.wait = None;
+                        t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
+                    }
+                }
+                Some(Block::Sleep(d)) if d <= now => {
+                    t.wait = None;
+                    t.regs.rax = 0;
+                }
+                Some(Block::Futex {
+                    timeout: Some(d), ..
+                }) if d <= now => {
+                    t.wait = None;
+                    t.regs.rax = (-110i64) as u64;
+                }
+                _ => {}
+            }
+            if t.wait.is_none() && first.is_none() {
+                first = Some(i)
+            }
+        }
+        first
+    }
+}
+
+impl Machine<'_> {
+    fn u32_at(&self, key: u64) -> Result<u32> {
+        let mut word = [0; 4];
+        self.vm.copy_out(key, &mut word)?;
+        Ok(u32::from_le_bytes(word))
+    }
+    pub(super) fn thread(
+        &mut self,
+        r: &Registers,
+        [flags, stack, parent, child, tls, _]: [u64; 6],
+    ) -> Result<u64> {
+        const VM: u64 = 0x100;
+        const THREAD: u64 = 0x10000;
+        const SETTLS: u64 = 0x80000;
+        const PARENT_TID: u64 = 0x100000;
+        const CHILD_CLEAR: u64 = 0x200000;
+        const CHILD_SET: u64 = 0x1000000;
+        if flags & (THREAD | VM) != (THREAD | VM) {
+            return Err(38);
+        }
+        if self.tasks.pending.len() + 1 >= self.limits[6].0 as usize {
+            return Err(11);
+        }
+        self.vm.writable(stack.checked_sub(8).ok_or(14)?, 8)?;
+        if flags & SETTLS != 0 {
+            self.vm.readable(tls, 8)?;
+        }
+        if flags & PARENT_TID != 0 {
+            self.vm.writable(parent, 4)?
+        }
+        if flags & (CHILD_SET | CHILD_CLEAR) != 0 && child != 0 {
+            self.vm.writable(child, 4)?
+        }
+        let id = self.family.id()?;
+        if flags & CHILD_SET != 0 {
+            self.vm.write(child, &id.to_le_bytes())?
+        }
+        if flags & PARENT_TID != 0 {
+            self.vm.write(parent, &id.to_le_bytes())?
+        }
+        let mut regs = *r;
+        regs.rax = 0;
+        regs.rsp = stack;
+        if flags & SETTLS != 0 {
+            regs.fs_base = tls
+        }
+        self.tasks.pending.push_back(Paused {
+            regs,
+            tid: id as u64,
+            local: self.local.child(),
+            clear_tid: if flags & CHILD_CLEAR != 0 { child } else { 0 },
+            wait: None,
+        });
+        Ok(id as u64)
+    }
+
+    pub(super) fn deadline(&self, at: u64, absolute: bool, realtime: bool) -> Result<Instant> {
+        let secs = self.vm.word(at)?;
+        let nanos = self.vm.word(at + 8)?;
+        if secs > i64::MAX as u64 || nanos >= 1_000_000_000 {
+            return Err(22);
+        }
+        let d = Duration::new(secs, nanos as u32);
+        let now = Instant::now();
+        let d = if !absolute {
+            d
+        } else if realtime {
+            d.saturating_sub(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| 5)?,
+            )
+        } else {
+            d.saturating_sub(self.start.elapsed())
+        };
+        now.checked_add(d).ok_or(22)
+    }
+    pub(super) fn nanosleep(&mut self, at: u64, absolute: bool, real: bool) -> Result<u64> {
+        self.tasks.wait = Some(Block::Sleep(self.deadline(at, absolute, real)?));
+        Ok(0)
+    }
+    pub(super) fn futex(&mut self, [key, op, n, timeout, other, arg]: [u64; 6]) -> Result<u64> {
+        if key & 3 != 0 {
+            return Err(22);
+        }
+        let method = op & !(128 | 256);
+        let mask = if matches!(method, 9 | 10) {
+            arg as u32
+        } else {
+            u32::MAX
+        };
+        if mask == 0 {
+            return Err(22);
+        }
+        match method {
+            0 | 9 => {
+                if self.u32_at(key)? != n as u32 {
+                    return Err(11);
+                }
+                let deadline = if timeout != 0 {
+                    Some(self.deadline(timeout, method == 9, op & 256 != 0)?)
+                } else {
+                    None
+                };
+                self.tasks.wait = Some(Block::Futex {
+                    key,
+                    mask,
+                    timeout: deadline,
+                });
+                Ok(0)
+            }
+            1 | 10 => Ok(self.tasks.wake(key, n, mask)),
+            3 | 4 => {
+                if method == 4 && self.u32_at(key)? != arg as u32 {
+                    return Err(11);
+                }
+                let count = self.tasks.wake(key, n, mask);
+                let mut moved = 0;
+                for t in &mut self.tasks.pending {
+                    if moved == timeout {
+                        break;
+                    }
+                    if let Some(Block::Futex { key: k, .. }) = &mut t.wait
+                        && *k == key
+                    {
+                        *k = other;
+                        moved += 1
+                    }
+                }
+                Ok(count + moved)
+            }
+            _ => Err(38),
+        }
+    }
+    pub(super) fn exit_thread(&mut self, code: i32) {
+        if self.clear_tid != 0 {
+            let _ = self.vm.write(self.clear_tid, &[0; 4]);
+            self.tasks.wake(self.clear_tid, 1, u32::MAX);
+        }
+        if self.tasks.pending.is_empty() {
+            self.exit = Some(code)
+        } else {
+            self.tasks.exiting = Some(code)
+        }
+    }
+
+    pub(super) fn rotate(
+        &mut self,
+        r: &mut Registers,
+        timer: bool,
+    ) -> std::result::Result<(), String> {
+        let yield_now = std::mem::take(&mut self.tasks.reschedule) || timer;
+        let swap =
+            std::mem::take(&mut self.family.rotate) || (yield_now && self.family.count() != 0);
+        let dead = self.exit.take().map(|code| (code & 255) << 8);
+        if dead.is_none() && self.tasks.exiting.take().is_none() {
+            if !swap && self.tasks.wait.is_none() && (!yield_now || self.tasks.pending.is_empty()) {
+                return Ok(());
+            }
+            self.tasks.pending.push_back(Paused {
+                regs: *r,
+                tid: self.tid,
+                local: std::mem::take(&mut self.local),
+                clear_tid: self.clear_tid,
+                wait: self.tasks.wait.take(),
+            });
+        }
+        if dead.is_some() || swap && self.family.count() != 0 {
+            self.switch_process(dead)?;
+        }
+        let mut checked = 0;
+        loop {
+            let now = Instant::now();
+            if let Some(i) = self
+                .tasks
+                .poll(now, &mut self.events, &mut self.vm, &mut self.family)
+            {
+                let t = self.tasks.pending.remove(i).unwrap();
+                self.tid = t.tid;
+                self.local = t.local;
+                self.clear_tid = t.clear_tid;
+                *r = t.regs;
+                return Ok(());
+            }
+            if self.family.count() != 0 {
+                // Scan every process before idling. A peer may be needed
+                // to produce an event or a pipe write for our last thread.
+                if checked >= self.family.count() {
+                    std::thread::sleep(Duration::from_millis(1));
+                    checked = 0;
+                } else {
+                    checked += 1;
+                }
+                self.switch_process(None)?;
+                continue;
+            }
+            let deadline = self
+                .tasks
+                .pending
+                .iter()
+                .filter_map(|t| match t.wait {
+                    Some(Block::Child(_)) => None,
+                    Some(Block::Sleep(d)) => Some(d),
+                    Some(Block::Events(w)) if self.events.has_socket() => {
+                        let next = now + Duration::from_millis(1);
+                        Some(w.deadline.map_or(next, |v| v.min(next)))
+                    }
+                    Some(Block::Events(w)) => w.deadline,
+                    Some(Block::Futex { timeout, .. }) => timeout,
+                    _ => None,
+                })
+                .min()
+                .ok_or_else(|| {
+                    format!(
+                        "{} threads waiting without a runnable producer",
+                        self.tasks.pending.len()
+                    )
+                })?;
+            let wait = deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(8));
+            if !wait.is_zero() {
+                std::thread::sleep(wait)
+            }
+        }
+    }
+    pub(super) fn wait_child(&mut self, req: super::process::Wait) {
+        self.tasks.wait = Some(Block::Child(req));
+    }
+    pub(super) fn wait_events(&mut self, wait: super::events::Waiting) {
+        self.tasks.wait = Some(Block::Events(wait));
+    }
+    pub(super) fn yield_thread(&mut self) {
+        self.tasks.reschedule = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    #[test]
+    fn clone_rotates_tls_waits_for_value_and_clears_tid() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        let mut r = Registers {
+            fs_base: p + 64,
+            rax: 56,
+            ..Default::default()
+        };
+        assert_eq!(m.thread(&r, [0x110100, p + 8192, 0, 0, 0, 0]), Err(14));
+        let flags = 0x391f00;
+        let id = m.thread(&r, [flags, p + 8192, p, p, p + 128, 0]).unwrap();
+        assert_eq!(m.u32_at(p), Ok(id as u32));
+        assert_eq!(m.futex([p, 128, id + 1, 0, 0, 0]), Err(11));
+        assert_eq!(m.futex([p, 128, id, 0, 0, 0]), Ok(0));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(r.fs_base, p + 128);
+        assert_eq!(r.rax, 0);
+        assert_eq!(m.tid, id);
+        m.exit_thread(0);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(r.fs_base, p + 64);
+        assert_eq!(r.rax, 0);
+        assert_eq!(m.tid, 1);
+        assert_eq!(m.u32_at(p), Ok(0));
+    }
+}

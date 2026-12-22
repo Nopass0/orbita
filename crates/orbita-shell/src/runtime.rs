@@ -197,8 +197,10 @@ pub trait ShellHost {
     ) -> Result<Option<(i32, String)>, String> { Ok(None) }
     /// Snapshot of the process table (pid, name, state) for `ps`.
     fn process_rows(&mut self) -> Vec<(u32, String, String)>;
-    /// Send one ICMP echo request and return a human-readable result line.
-    fn ping(&mut self, target: &str) -> String;
+    /// Snapshot the running network stack when one is installed.
+    fn network_status(&self) -> Option<String> { None }
+    /// Send one ICMP echo request. The result controls the shell exit status.
+    fn ping(&mut self, target: &str) -> Result<String, String>;
 }
 
 /// A [`ShellHost`] used in tests/offline contexts: every service is
@@ -220,8 +222,8 @@ impl ShellHost for NoopShellHost {
         Vec::new()
     }
 
-    fn ping(&mut self, _target: &str) -> String {
-        String::from("ping: network unreachable")
+    fn ping(&mut self, _target: &str) -> Result<String, String> {
+        Err(String::from("ping: network unreachable"))
     }
 }
 
@@ -388,12 +390,36 @@ impl ShellRuntime {
             "desktop" => command_config_file(fs, "/run/desktop/session.toml", "desktop"),
             "launch" => command_launch(env, &args),
             "toolchains" => command_config_file(fs, "/etc/toolchains.toml", "toolchains"),
-            "netcfg" => command_netcfg(fs),
+            "netcfg" => command_netcfg(fs, host),
+            "ifconfig" if args.is_empty() => match host.network_status() {
+                Some(status) => CommandResult::ok(status, Some(String::from("ok"))),
+                None => CommandResult::err("ifconfig: no running stack", Some(String::from("ifconfig failed"))),
+            },
+            "ifconfig" => CommandResult::err("ifconfig: read-only, usage ifconfig", Some(String::from("ifconfig failed"))),
             "ping" => command_ping(host, &args),
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args, false),
+            "elf" | "node" | "bun" | "busybox" | "tcc" | "qjs" | "chromium" | "servo" => {
+                let mut launch = Vec::from([String::from("elf")]);
+                if name.word != "elf" {
+                    launch.push(name.word.clone());
+                }
+                launch.extend(args.iter().cloned());
+                command_run(env, fs, host, &launch, false)
+            }
+            "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes"))
+                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && project=="tcc") => {
+                let mut launch = Vec::from([String::from("elf")]);
+                match args[0].as_str() {
+                    "install" | "build" => launch.push(args[0].clone()),
+                    "runtimes" => launch.push(String::from("list")),
+                    _ => {}
+                }
+                launch.extend(args.iter().skip(1).cloned());
+                command_run(env, fs, host, &launch, false)
+            }
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
                 launch.extend(args.iter().cloned());
@@ -533,10 +559,12 @@ fn help_text() -> CommandResult {
             "mkdir <path>  write <path> <text>  append <path> <text>  rm <path>",
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
-            "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
+            "launch <app-id>  netcfg  ifconfig  ping <ip>  which <cmd>  motd  env  export",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "usb status | usb sync | usb eject | usb devices  (Live USB)",
+            "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
+            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs busybox tcc servo chromium",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
             "ports [--wait] source NAME [commit]   ports verify NAME",
             "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
@@ -1132,8 +1160,8 @@ pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
-        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc",
+        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ifconfig", "ping",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "busybox", "chromium", "servo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1418,26 +1446,26 @@ fn command_ps(host: &mut dyn ShellHost) -> CommandResult {
 }
 
 fn command_ping(host: &mut dyn ShellHost, args: &[String]) -> CommandResult {
-    let Some(target) = args.first() else {
+    let [target] = args else {
         return CommandResult::err("ping: usage ping <ip>", Some(String::from("ping failed")));
     };
-    let line = host.ping(target);
-    let failed = line.contains("unreachable") || line.contains("failed");
-    if failed {
-        CommandResult::err(&line, Some(String::from("ping failed")))
-    } else {
-        CommandResult::ok(line, Some(String::from("ok")))
+    match host.ping(target) {
+        Ok(line) => CommandResult::ok(line, Some(String::from("ok"))),
+        Err(line) => CommandResult::err(&line, Some(String::from("ping failed"))),
     }
 }
 
-fn command_netcfg(fs: &mut MemoryVolume) -> CommandResult {
+fn command_netcfg(fs: &mut MemoryVolume, host: &dyn ShellHost) -> CommandResult {
     let mut out = String::new();
+    let live = host.network_status();
     for path in ["/etc/network.toml", "/run/network/status.toml"] {
+        if path.starts_with("/run/") && live.is_some() { continue; }
         if let Ok(bytes) = fs.read_file_path(path) {
             let _ = writeln!(&mut out, "{}:", path);
             let _ = writeln!(&mut out, "{}", String::from_utf8_lossy(&bytes));
         }
     }
+    if let Some(status) = live { out.push_str(&status); }
     if out.is_empty() {
         out.push_str("netcfg: no network configuration files");
     }
@@ -1838,11 +1866,17 @@ mod file_command_tests {
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
-            if matches!(path, "/apps/browser.orbpkg" | "/apps/cc.orbpkg") { return Ok((0, args.join("|"))); }
+            if matches!(path, "/apps/browser.orbpkg" | "/apps/cc.orbpkg" | "/apps/elf.orbpkg") { return Ok((0, args.join("|"))); }
             Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
-        fn ping(&mut self, _: &str) -> String { String::new() }
+        fn network_status(&self) -> Option<String> {
+            Some(String::from("eth-virtio-net 10.71.0.15/24 up"))
+        }
+        fn ping(&mut self, target: &str) -> Result<String, String> {
+            if target == "10.71.0.2" { Ok(String::from("reply")) }
+            else { Err(String::from("request timed out")) }
+        }
         fn manual_packages(&mut self) -> Option<Vec<String>> {
             Some(self.images.keys().cloned().collect())
         }
@@ -1861,6 +1895,26 @@ mod file_command_tests {
     }
 
     #[test]
+    fn network_commands_report_current_state_and_real_ping_status() {
+        let mut fs = volume();
+        fs.create_dir_all("/run/network").unwrap();
+        fs.create_file_path("/run/network/status.toml", b"stale").unwrap();
+        let mut host = ManualTestHost::default();
+        for command in ["ifconfig", "netcfg"] {
+            let (code, value) = run_with_host(&mut fs, &mut host, command);
+            assert_eq!(code, 0);
+            assert!(value.contains("eth-virtio-net 10.71.0.15/24 up"));
+            assert!(!value.contains("stale"));
+        }
+        assert!(run(&mut fs, "netcfg").1.contains("stale"));
+        assert_ne!(run(&mut fs, "ifconfig").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ifconfig eth0 down").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ping 10.71.0.5").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ping 10.71.0.2 extra").0, 0);
+        assert_eq!(run_with_host(&mut fs, &mut host, "ping 10.71.0.2").0, 0);
+    }
+
+    #[test]
     fn background_requires_a_pump_and_does_not_report_a_fake_exit() {
         let (code, _) = run_with_host(&mut volume(), &mut NoopShellHost, "bg hello");
         assert_ne!(code, 0);
@@ -1871,6 +1925,33 @@ mod file_command_tests {
         assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb eject").0, 0);
         assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb status").1.contains("Live"));
         assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync all").1.contains("status|sync"));
+    }
+
+    #[test]
+    fn native_runtime_aliases_preserve_argument_boundaries() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/elf.orbpkg", b"fixture").unwrap();
+        let mut host = ManualTestHost::default();
+        for (cmd, expected) in [
+            ("node -e 'console.log(6 * 7)'", "node|-e|console.log(6 * 7)"),
+            ("elf --input hello.c tcc -run hello.c", "--input|hello.c|tcc|-run|hello.c"),
+            ("ports install qjs", "install|qjs"),
+            ("ports runtimes", "list"),
+            ("ports build tcc", "build|tcc"),
+            ("ports build tcc /home/src", "build|tcc|/home/src"),
+            ("ports run tcc-built -version", "tcc-built|-version"),
+            ("ports run busybox echo 'two words'", "busybox|echo|two words"),
+            ("bun --version", "bun|--version"),
+            ("servo --version", "servo|--version"),
+            ("chromium --version", "chromium|--version"),
+            ("ports install servo /home/mirror", "install|servo|/home/mirror"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!(code, 0, "{cmd}: {output}");
+            assert_eq!(output.lines().next(), Some(expected));
+            assert!(!host.background);
+        }
     }
 
     #[test]

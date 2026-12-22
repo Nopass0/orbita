@@ -34,12 +34,28 @@ const APP_BASE: u64 = 0x1000_0000;
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
 
+// Only the opt-in ELF smoke disk carries large third-party test inputs.
+fn read_elf_fixture(mut input: impl std::io::Read, size: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || Error::new(ErrorKind::InvalidData, "invalid ELF fixture");
+    if !(10..=192 * 1024 * 1024).contains(&size) {
+        return Err(invalid());
+    }
+    let mut data = vec![0; size as usize];
+    input.read_exact(&mut data)?;
+    if !data.starts_with(&[0x1f, 0x8b, 8]) || input.read(&mut [0; 1])? != 0 {
+        return Err(invalid());
+    }
+    Ok(data)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("pack-std") if args.len() == 3 => {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
+        Some("pack-all") if args.get(1).map(String::as_str) == Some("--elf-smoke") && args.len()<=3 => cmd_pack_all(Some(Smoke::Elf(args.get(2).map(Path::new)))),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
         Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--ui-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::Ui)),
@@ -64,7 +80,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke]>");
             std::process::exit(2);
         }
     }
@@ -411,13 +427,13 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke { Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
 /// `Mixed` combines them with normal Rust packages to test the FAT image.
 /// `Terminal` and `Layout` emit only their own fixtures.
-fn cmd_pack_all(smoke: Option<Smoke>) {
+fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     let root = workspace_root();
     let apps = root.join("apps");
     // Accept both apps/<name>/Cargo.toml and apps/<category>/<name>/Cargo.toml.
@@ -447,7 +463,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
+    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
         for dir in candidates {
             pack_one_into(&dir, &mut packed_files);
             packed += 1;
@@ -460,6 +476,18 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
             packed += 1;
             "orbita-ui-smoke-pkg.img"
+        }
+        Some(Smoke::Elf(archive)) => {
+            pack_std(&root.join("apps/elf"), "elf-probe", true, None, &mut packed_files);
+            // Only this explicitly requested test image may auto-run a fixture.
+            if let Some(path) = archive {
+                let file = fs::File::open(path).expect("open trusted ELF fixture");
+                let size = file.metadata().expect("ELF fixture metadata").len();
+                let bytes = read_elf_fixture(file, size).expect("expected a gzip fixture up to 192 MiB");
+                packed_files.push(("fixture.tgz".into(), bytes));
+            }
+            packed += 1;
+            "orbita-elf-smoke-pkg.img"
         }
         Some(Smoke::RustStd) => {
             for name in ["std-demo", "std-abort", "std-exit", "std-libraries"] {
@@ -533,7 +561,7 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Elf(_) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
@@ -562,4 +590,19 @@ fn cmd_pack_all(smoke: Option<Smoke>) {
         img_path.display(),
         image.len()
     );
+}
+
+#[cfg(test)]
+mod elf_fixture_tests {
+    use super::read_elf_fixture;
+
+    #[test]
+    fn large_image_check_precedes_allocation_and_checks_actual_data() {
+        let header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+        for size in [0, 10, 12, 192 * 1024 * 1024 + 1, u64::MAX] {
+            assert!(read_elf_fixture(&header[..], size).is_err());
+        }
+        assert!(read_elf_fixture(&[0; 11][..], 11).is_err());
+        assert_eq!(read_elf_fixture(&header[..], 11).unwrap(), header);
+    }
 }

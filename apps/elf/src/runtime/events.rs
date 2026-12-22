@@ -1,0 +1,469 @@
+//! Descriptor-backed wakeups for libuv and other user-mode event loops.
+use super::{Instant, Machine, Memory, Result, files::Descriptor};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+pub(super) const IN: u32 = 1;
+pub(super) const OUT: u32 = 4;
+pub(super) const HUP: u32 = 16;
+pub(super) const ERR: u32 = 8;
+const ONESHOT: u32 = 1 << 30;
+const EDGE: u32 = 1 << 31;
+const PIPE_SIZE: usize = 65536;
+
+#[derive(Clone)]
+struct Watch {
+    mask: u32,
+    data: u64,
+    last: u32,
+}
+#[derive(Clone)]
+enum Source {
+    Socket(super::sockets::Shared),
+    Counter {
+        count: Rc<RefCell<u64>>,
+        semaphore: bool,
+    },
+    Pipe {
+        buf: Rc<RefCell<VecDeque<u8>>>,
+        output: bool,
+        _end: Rc<()>,
+        peer: Weak<()>,
+    },
+    Queue(BTreeMap<i32, Watch>),
+}
+#[derive(Default, Clone)]
+pub(super) struct Events(BTreeMap<i32, Source>);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Waiting {
+    pub(super) ep: i32,
+    pub(super) address: u64,
+    pub(super) count: usize,
+    pub(super) deadline: Option<Instant>,
+}
+impl Source {
+    fn ready(&self) -> u32 {
+        match self {
+            Self::Counter { count, .. } => {
+                let count = count.borrow();
+                u32::from(*count > 0) * IN | u32::from(*count < u64::MAX - 1) * OUT
+            }
+            Self::Pipe {
+                buf, output, peer, ..
+            } => {
+                let gone = peer.strong_count() == 0;
+                let n = buf.borrow().len();
+                if *output {
+                    u32::from(n < PIPE_SIZE) * OUT | u32::from(gone) * ERR
+                } else {
+                    u32::from(n != 0) * IN | u32::from(gone) * HUP
+                }
+            }
+            Self::Queue(_) => 0,
+            Self::Socket(s) => s.borrow_mut().ready(),
+        }
+    }
+}
+impl Events {
+    pub(super) fn duplicate(&mut self, old: i32, new: i32) {
+        if let Some(source) = self.0.get(&old).cloned() {
+            self.0.insert(new, source);
+        }
+    }
+
+    pub(super) fn has(&self, n: i32) -> bool {
+        self.0.contains_key(&n)
+    }
+    pub(super) fn close(&mut self, n: i32) {
+        self.0.remove(&n);
+        for fd in self.0.values_mut() {
+            if let Source::Queue(map) = fd {
+                map.remove(&n);
+            }
+        }
+    }
+    pub(super) fn socket(&self, fd: i32) -> Option<super::sockets::Shared> {
+        if let Some(Source::Socket(s)) = self.0.get(&fd) {
+            Some(s.clone())
+        } else {
+            None
+        }
+    }
+    pub(super) fn has_socket(&self) -> bool {
+        self.0.values().any(|s| matches!(s, Source::Socket(_)))
+    }
+    pub(super) fn reset_edge(&mut self, fd: i32) {
+        let ready = self.0.get(&fd).map(Source::ready).unwrap_or(0);
+        for obj in self.0.values_mut() {
+            if let Source::Queue(map) = obj
+                && let Some(w) = map.get_mut(&fd)
+            {
+                w.last &= ready;
+            }
+        }
+    }
+    pub(super) fn read(&mut self, vm: &mut Memory, fd: i32, p: u64, n: usize) -> Result<u64> {
+        if let Some(s) = self.socket(fd) {
+            let result = s.borrow_mut().read(vm, p, n, false, None);
+            self.reset_edge(fd);
+            return result;
+        }
+        let size = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Counter { count, semaphore } => {
+                let mut count = count.borrow_mut();
+                if n < 8 {
+                    return Err(22);
+                }
+                if *count == 0 {
+                    return Err(11);
+                }
+                let v = if *semaphore { 1 } else { *count };
+                vm.put(p, v)?;
+                *count -= v;
+                8
+            }
+            Source::Pipe {
+                buf,
+                output: false,
+                peer,
+                ..
+            } => {
+                let mut data = buf.borrow_mut();
+                if data.is_empty() && peer.strong_count() != 0 && n > 0 {
+                    return Err(11);
+                }
+                let len = n.min(data.len());
+                vm.write(p, &data.make_contiguous()[..len])?;
+                data.drain(..len);
+                len
+            }
+            _ => return Err(9),
+        };
+        self.reset_edge(fd);
+        Ok(size as u64)
+    }
+    pub(super) fn write(&mut self, fd: i32, bytes: &[u8]) -> Result<u64> {
+        if let Some(s) = self.socket(fd) {
+            let result = s.borrow_mut().write(bytes, None);
+            self.reset_edge(fd);
+            return result;
+        }
+        let n = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Counter { count, .. } => {
+                let mut count = count.borrow_mut();
+                let n = u64::from_le_bytes(bytes.get(..8).ok_or(22)?.try_into().unwrap());
+                if n == u64::MAX {
+                    return Err(22);
+                }
+                *count = count.checked_add(n).filter(|&v| v != u64::MAX).ok_or(11)?;
+                8
+            }
+            Source::Pipe {
+                buf,
+                output: true,
+                peer,
+                ..
+            } => {
+                if peer.strong_count() == 0 {
+                    return Err(32);
+                }
+                let mut data = buf.borrow_mut();
+                let n = (PIPE_SIZE - data.len()).min(bytes.len());
+                if n == 0 && !bytes.is_empty() {
+                    return Err(11);
+                }
+                data.extend(&bytes[..n]);
+                n
+            }
+            _ => return Err(9),
+        };
+        self.reset_edge(fd);
+        Ok(n as u64)
+    }
+    fn control(&mut self, vm: &Memory, ep: i32, op: u64, fd: i32, p: u64) -> Result<u64> {
+        if ep == fd {
+            return Err(22);
+        }
+        if !self.has(fd) {
+            return Err(1);
+        }
+        let Source::Queue(watches) = self.0.get_mut(&ep).ok_or(9)? else {
+            return Err(22);
+        };
+        if op == 2 {
+            watches.remove(&fd).ok_or(2)?;
+            return Ok(0);
+        }
+        if op != 1 && op != 3 {
+            return Err(22);
+        }
+        if op == 1 && watches.contains_key(&fd) {
+            return Err(17);
+        }
+        if op == 3 && !watches.contains_key(&fd) {
+            return Err(2);
+        }
+        let mut data = [0; 12];
+        vm.copy_out(p, &mut data)?;
+        let mask = u32::from_le_bytes(data[..4].try_into().unwrap()) | HUP | ERR;
+        let data = u64::from_le_bytes(data[4..].try_into().unwrap());
+        watches.insert(
+            fd,
+            Watch {
+                data,
+                mask,
+                last: 0,
+            },
+        );
+        Ok(0)
+    }
+
+    pub(super) fn collect(&mut self, vm: &mut Memory, wait: Waiting) -> Result<u64> {
+        if wait.ep == -1 {
+            let mut count = 0;
+            let size = wait.count.checked_mul(8).ok_or(22)?;
+            vm.writable(wait.address, size)?;
+            vm.readable(wait.address, size)?;
+            for i in 0..wait.count {
+                let p = wait.address + 8 * i as u64;
+                let slot = vm.word(p)?;
+                let fd = slot as i32;
+                let interest = (slot >> 32) as u16 as u32;
+                let flags = match fd {
+                    ..=-1 => 0,
+                    0..=2 if self.0.contains_key(&fd) => self.0.get(&fd).unwrap().ready(),
+                    0 => HUP,
+                    1 | 2 => OUT,
+                    _ => self.0.get(&fd).map(Source::ready).unwrap_or(32),
+                } & (interest | HUP | ERR | 32);
+                vm.write(p + 6, &(flags as u16).to_le_bytes())?;
+                if flags != 0 {
+                    count += 1;
+                }
+            }
+            return Ok(count);
+        }
+        let Source::Queue(watches) = self.0.get(&wait.ep).ok_or(9)? else {
+            return Err(22);
+        };
+        let mut ready = Vec::new();
+        for (&n, w) in watches {
+            let Some(source) = self.0.get(&n) else {
+                continue;
+            };
+            let mask = source.ready() & w.mask & !w.last;
+            if mask == 0 {
+                continue;
+            }
+            ready.push((n, mask, w.data));
+            if ready.len() == wait.count {
+                break;
+            }
+        }
+        if !ready.is_empty() {
+            let size = ready.len() * 12;
+            vm.writable(wait.address, size)?;
+            let Some(Source::Queue(watches)) = self.0.get_mut(&wait.ep) else {
+                unreachable!()
+            };
+            for (i, (fd, mask, data)) in ready.iter().enumerate() {
+                let at = wait.address + 12 * i as u64;
+                vm.write(at, &mask.to_le_bytes())?;
+                vm.put(at + 4, *data)?;
+                let w = watches.get_mut(fd).unwrap();
+                if w.mask & EDGE != 0 {
+                    w.last |= mask;
+                }
+                if w.mask & ONESHOT != 0 {
+                    w.mask = 0
+                }
+            }
+        }
+        Ok(ready.len() as u64)
+    }
+}
+impl Machine<'_> {
+    pub(super) fn socket_event(&mut self, s: super::sockets::Shared, flags: u64) -> Result<u64> {
+        self.event(Source::Socket(s), flags)
+    }
+    fn event(&mut self, obj: Source, flags: u64) -> Result<u64> {
+        let name = match &obj {
+            Source::Socket(_) => "socket",
+            Source::Counter { .. } => "eventfd",
+            Source::Pipe { .. } => "pipe",
+            Source::Queue(_) => "eventpoll",
+        };
+        let n = self.add(Descriptor::new(format!("anon_inode:[{name}]"), 0, flags), 0)?;
+        self.events.0.insert(n as i32, obj);
+        Ok(n)
+    }
+    fn pipe(&mut self, p: u64, flags: u64) -> Result<u64> {
+        if flags & !0x80800 != 0 {
+            return Err(22);
+        }
+        self.vm.writable(p, 8)?;
+        let buf = Rc::new(RefCell::new(VecDeque::new()));
+        let reader = Rc::new(());
+        let writer = Rc::new(());
+        let other = Rc::downgrade(&reader);
+        let a = self.event(
+            Source::Pipe {
+                _end: reader,
+                peer: Rc::downgrade(&writer),
+                buf: buf.clone(),
+                output: false,
+            },
+            flags,
+        )?;
+        match self.event(
+            Source::Pipe {
+                buf,
+                output: true,
+                _end: writer,
+                peer: other,
+            },
+            flags | 1,
+        ) {
+            Ok(b) => {
+                self.vm.put(p, a | (b << 32))?;
+                Ok(0)
+            }
+            Err(e) => {
+                self.fds.remove(&(a as i32));
+                self.events.close(a as i32);
+                Err(e)
+            }
+        }
+    }
+    pub(super) fn event_syscall(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
+        match n {
+            22 => self.pipe(a, 0),
+            293 => self.pipe(a, b),
+            284 | 290 => {
+                let flags = if n == 290 { b } else { 0 };
+                if flags & !0x80801 != 0 {
+                    return Err(22);
+                }
+                self.event(
+                    Source::Counter {
+                        count: Rc::new(RefCell::new(a & 0xffff_ffff)),
+                        semaphore: flags & 1 != 0,
+                    },
+                    flags | 2,
+                )
+            }
+            213 | 291 => {
+                if (n == 213 && a == 0) || (n == 291 && a & !0x80000 != 0) {
+                    return Err(22);
+                }
+                self.event(Source::Queue(BTreeMap::new()), if n == 291 { a } else { 0 })
+            }
+            233 => self.events.control(&self.vm, a as i32, b, c as i32, d),
+            7 | 271 => {
+                if b > self.limits[7].0 {
+                    return Err(22);
+                }
+                let now = Instant::now();
+                let deadline = if n == 271 {
+                    if c == 0 {
+                        None
+                    } else {
+                        Some(self.deadline(c, false, false)?)
+                    }
+                } else if c as i32 >= 0 {
+                    Some(now + Duration::from_millis(u64::from(c as u32)))
+                } else {
+                    None
+                };
+                let request = Waiting {
+                    ep: -1,
+                    address: a,
+                    count: b as usize,
+                    deadline,
+                };
+                let count = self.events.collect(&mut self.vm, request)?;
+                if count == 0 && deadline.is_none_or(|v| v > now) {
+                    self.wait_events(request);
+                }
+                Ok(count)
+            }
+            232 | 281 | 441 => {
+                if a as i32 == -1 {
+                    return Err(9);
+                }
+                if c == 0 || c > i32::MAX as u64 / 12 {
+                    return Err(22);
+                }
+                let now = Instant::now();
+                let deadline = if n == 441 {
+                    if d == 0 {
+                        None
+                    } else {
+                        Some(self.deadline(d, false, false)?)
+                    }
+                } else if (d as i32) < 0 {
+                    None
+                } else {
+                    Some(now + Duration::from_millis(u64::from(d as u32)))
+                };
+                let req = Waiting {
+                    ep: a as i32,
+                    address: b,
+                    count: c as usize,
+                    deadline,
+                };
+                let count = self.events.collect(&mut self.vm, req)?;
+                if count == 0 && deadline.is_none_or(|d| d > now) {
+                    self.wait_events(req)
+                }
+                Ok(count)
+            }
+            _ => Err(38),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    #[test]
+    fn epoll_delivers_user_data_and_rearms_edges_after_read() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        m.vm.put(p + 4, 0x1122334455667788).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+        for i in 1..4u64 {
+            m.events.write(fd as i32, &i.to_le_bytes()).unwrap();
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(1));
+            assert_eq!(m.vm.word(p + 28), Ok(0x1122334455667788));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(0));
+            m.events.read(&mut m.vm, fd as i32, p + 48, 8).unwrap();
+            assert_eq!(m.vm.word(p + 48), Ok(i));
+        }
+    }
+    #[test]
+    fn pipes_preserve_bytes_and_signal_peer_close() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let fd = m.vm.word(p).unwrap();
+        let (a, b) = (fd as i32, (fd >> 32) as i32);
+        assert_eq!(m.events.read(&mut m.vm, a, p, 2), Err(11));
+        assert_eq!(m.events.write(b, b"ab"), Ok(2));
+        m.events.close(b);
+        assert_eq!(m.events.read(&mut m.vm, a, p, 8), Ok(2));
+        assert_eq!(m.vm.read(p, 2).unwrap(), b"ab");
+        assert_eq!(m.events.read(&mut m.vm, a, p, 8), Ok(0));
+    }
+}

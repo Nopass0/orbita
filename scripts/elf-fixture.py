@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Build an optional, test-only user ABI input. Does not run upstream programs.
+
+The stock image never contains downloaded third-party executables. Offline
+fixtures use the same byte lengths and SHA-256 digests as the Orbita client.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import urllib.request
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = ROOT / "apps/elf/ports.lock"
+
+
+def catalog(profiles):
+    for row in LOCK.read_text(encoding="utf-8").splitlines():
+        if not row or row.startswith("#"):
+            continue
+        key, groups, length, digest, url = row.split()
+        if set(groups.split(",")) & set(profiles):
+            parts = urlparse(url)
+            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com"}:
+                raise ValueError("unexpected download endpoint")
+            yield key, int(length), digest, url
+
+
+def download(folder: Path, length: int, digest: str, url: str) -> Path:
+    name = urlparse(url).path.rsplit("/", 1)[1]
+    if not name or name in (".", "..") or "\\" in name:
+        raise ValueError("invalid package name")
+    path = folder / name
+    def check(candidate: Path):
+        with candidate.open("rb") as stream:
+            if candidate.stat().st_size == length and hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                return
+        raise ValueError(f"incorrect size or hash for {name}")
+
+    if not path.exists():
+        print("Downloading", name, flush=True)
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            part = Path(work) / "package"
+            with urllib.request.urlopen(url, timeout=90) as source, part.open("xb") as output:
+                remaining = length + 1
+                while remaining:
+                    data = source.read(min(remaining, 128 << 10))
+                    if not data:
+                        break
+                    output.write(data)
+                    remaining -= len(data)
+            check(part)
+            part.replace(path)
+    else:
+        check(path)
+    return path
+
+
+def script(suite: str):
+    if suite in ("chromium", "servo"):
+        program = "/servo/servoshell" if suite == "servo" else "/usr/lib/chromium/chromium"
+        return [suite], [["@profile", suite], [program, "--version"]]
+    if suite == "bun-online":
+        return [], [
+            ["@elf", "install", "bun"],
+            ["@elf", "bun", "-e", 'console.log("Orbita Bun",Bun.version,6*7)'],
+        ]
+    if suite == "online":
+        return [], [
+            ["@elf", "install", "qjs"],
+            ["@elf", "qjs", "-e", 'console.log("Orbita network port",6*7)'],
+        ]
+    if suite == "bootstrap":
+        return [], [["@elf", "build", "tcc"], ["@elf", "tcc-built", "-version"]]
+    if suite == "node-online":
+        return [], [
+            ["@elf", "install", "node"],
+            ["@elf", "node", "-e", 'console.log("Orbita V8", process.versions.v8, 6*7)'],
+        ]
+    if suite == "process":
+        return ["busybox", "tcc"], [
+            ["/usr/bin/tcc", "-run", "/process.c"],
+            ["/bin/busybox", "sh", "-c", "/bin/busybox echo 'shell child 42' && exit 0"],
+        ]
+    if suite == "compiler":
+        return ["tcc", "tcc-source"], [["@build-tcc"]]
+    if suite == "tcp":
+        return ["node"], [
+            ["/usr/bin/node", "-e",
+             'const net=require("node:net");let data="";'
+             'const s=net.createConnection({host:"10.0.2.2",port:18164});'
+             's.on("connect",()=>s.write("orbita guest\\n"));'
+             's.on("data",buf=>{data+=buf.toString();'
+             'if(data.endsWith("\\n")){if(data!=="reply 42\\n")process.exit(2);'
+             'console.log("tcp round trip",data.trim());s.destroy();}});'
+             's.setTimeout(5000,()=>process.exit(3));'],
+        ]
+    if suite == "node":
+        return ["node"], [
+            ["/usr/bin/node", "--version"],
+            ["/usr/bin/node", "-e",
+             'const fs=require("node:fs");console.log("V8",process.versions.v8);'
+             'fs.writeFileSync("/tmp/check","abc");'
+             'console.log("sync",fs.readFileSync("/tmp/check","utf8"));'
+             'Promise.resolve(42).then(n=>console.log("promise",n));'
+             'setTimeout(()=>console.log("timer ok"),3);'
+             'fs.readFile("/tmp/check",(e,b)=>console.log("async",e?e.message:b.toString()));'],
+        ]
+    if suite == "bun":
+        return ["bun"], [
+            ["/package/bin/bun", "--version"],
+            ["/package/bin/bun", "-e", 'console.log("Bun",Bun.version,6*7)'],
+        ]
+    if suite != "base":
+        raise ValueError("not a test suite")
+    return ["busybox", "qjs", "tcc"], [
+        ["/bin/busybox", "echo", "BusyBox from Orbita"],
+        ["/bin/busybox", "uname", "-a"],
+        ["/bin/busybox", "ls", "-l", "/bin"],
+        ["/usr/bin/qjs", "-e",
+         'console.log("JS sum",Array.from({length:100},(_,i)=>i+1).reduce((x,y)=>x+y,0))'],
+        ["/usr/bin/tcc", "-version"],
+        ["/usr/bin/tcc", "-run", "/main.c"],
+        ["/usr/bin/tcc", "-run", "/signals.c"],
+        ["/usr/bin/tcc", "-run", "/ipc.c"],
+        ["/usr/bin/tcc", "-nostdlib", "-shared", "-Wl,-e,_start", "-o", "/tmp/a", "/direct.c"],
+        ["/tmp/a"],
+    ]
+
+
+def archive(suite: str, output: Path, cache: Path, trace: bool):
+    profiles, commands = script(suite)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    # Runtime profile tests deliver exact package bytes. Recompressing XZ
+    # and gzip payloads wastes CPU without reducing the test image.
+    raw = suite in ("chromium", "servo")
+    with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
+        def add(name, data):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+        add("test.args", "".join("\t".join(args) + "\n" for args in commands).encode())
+        if trace:
+            add("debug.trace", b"")
+        if suite == "process":
+            add("process.c", br'''#include <sys/wait.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+extern char **environ;
+static volatile int private = 42;
+int main(void) {
+    int p[2], status;
+    if (pipe(p)) return 1;
+    pid_t parent = getpid(), child = fork();
+    if (child < 0) { perror("fork"); return 2; }
+    if (!child) {
+        if (getppid() != parent || getpid() == parent) _exit(3);
+        private = 17;
+        close(p[0]);
+        if (dup2(p[1], STDOUT_FILENO) < 0) _exit(4);
+        close(p[1]);
+        char *args[] = {"busybox", "echo", "child 42", NULL};
+        execve("/bin/absent", args, environ);
+        if (errno != ENOENT) _exit(5);
+        execve("/bin/busybox", args, environ);
+        _exit(6);
+    }
+    close(p[1]);
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) || private != 42) return 7;
+    char out[32] = {0};
+    if (read(p[0], out, sizeof(out)-1) != 9 || strcmp(out,"child 42\n")) return 8;
+    if (read(p[0], out, 1)) return 9;
+    close(p[0]);
+    if (waitpid(child, &status, WNOHANG) != -1 || errno != ECHILD) return 10;
+    puts("fork exec wait pipe result 42");
+    return 0;
+}
+''')
+        if suite == "base":
+            add("main.c", b'#include <stdio.h>\nint main(void){printf("TCC guest result %d\\n",6*7);return 0;}\n')
+            add("signals.c", br'''#include <signal.h>
+#include <stdio.h>
+static volatile sig_atomic_t value;
+static void handler(int n) { if (n == SIGUSR1) value = 42; }
+int main(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if (signal(SIGUSR1, handler) == SIG_ERR) return 1;
+    if (sigprocmask(SIG_BLOCK, &set, NULL) || raise(SIGUSR1) || value) return 2;
+    if (sigprocmask(SIG_UNBLOCK, &set, NULL) || value != 42) return 3;
+    printf("signal result %d\n", (int)value);
+    return 0;
+}
+''')
+            add("ipc.c", br'''#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#include <string.h>
+#include <stdio.h>
+int main(void) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return 1;
+    char data[4] = {0};
+    struct iovec send[2] = {{"4", 1}, {"2", 1}};
+    struct iovec recv[1] = {{data, sizeof data}};
+    struct msghdr m = {0};
+    m.msg_iov = send;
+    m.msg_iovlen = 2;
+    if (sendmsg(pair[0], &m, MSG_NOSIGNAL) != 2) return 2;
+    m.msg_iov = recv;
+    m.msg_iovlen = 1;
+    if (recvmsg(pair[1], &m, 0) != 2 || strcmp(data, "42")) return 3;
+    if (shutdown(pair[0], SHUT_WR) || read(pair[1], data, 1)) return 4;
+    if (write(pair[1], "ok", 2) != 2 || read(pair[0], data, 2) != 2 || strcmp(data,"ok")) return 5;
+    close(pair[0]);
+    close(pair[1]);
+    puts("local IPC result 42");
+    return 0;
+}
+''')
+            add("direct.c", b'void _start(void){__asm__ volatile("mov $60, %eax; xor %edi, %edi; syscall");}')
+        for key, length, digest, url in catalog(profiles):
+            path = download(cache, length, digest, url)
+            if raw:
+                entry = tarfile.TarInfo("archives/" + key)
+                entry.size = length
+                with path.open("rb") as package:
+                    tar.addfile(entry, package)
+                continue
+            with tarfile.open(path, "r:gz", ignore_zeros=True) as src:
+                for member in src:
+                    # Never unpack to the host filesystem or invoke scripts.
+                    if member.name.startswith(".") or "/" not in member.name:
+                        continue
+                    if member.name.startswith("/") or ".." in member.name.split("/"):
+                        raise ValueError("unexpected archive member")
+                    if member.isfile() or member.issym() or member.islnk():
+                        tar.addfile(member, src.extractfile(member) if member.isfile() else None)
+    return output.stat().st_size
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "bootstrap", "node-online", "bun-online", "chromium", "servo"))
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
+    parser.add_argument("--trace", action="store_true")
+    args = parser.parse_args()
+    print(args.output, archive(args.suite, args.output, args.cache, args.trace), "bytes")
+
+
+if __name__ == "__main__":
+    main()

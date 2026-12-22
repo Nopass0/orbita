@@ -1,0 +1,30 @@
+[package]
+name = "elf"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
+
+[dependencies]
+lzma-rust2 = { version = "=0.27.0", default-features = false, features = ["std", "xz"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+getrandom = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "=0.1.0-pre.0"
+webpki-roots = "1"
+sha2 = "0.10"
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+
+[profile.release]
+panic = "abort"
+# Share the browser's pinned std and TLS artifacts in target/orbita-std.
+opt-level = "z"
+codegen-units = 1
+lto = true
+
+[package.metadata.orbita]
+auto = false
+rust_std = true

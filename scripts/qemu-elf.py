@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Boot one trusted --elf-smoke fixture on new, disposable virtual disks."""
+import argparse
+import contextlib
+import re
+import socketserver
+import threading
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
+REQUIRED = {
+    "probe": ["elf: probe only"],
+    "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
+             "[app] signal result 42", "[app] local IPC result 42", "[app] elf: /tmp/a exit=0"],
+    "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
+    "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
+    "compiler": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0"],
+    "tcp": ["[app] tcp round trip reply 42"],
+    "bun": ["[app] Bun ", "[app] elf: /package/bin/bun exit=0"],
+    "bootstrap": ["[app] Rebuilt compiler result 42", "[app] elf: built /home/.ports/tcc-built",
+                  "[app] tcc version 0.9.28rc-orbita-"],
+    "node-online": ["[app] elf: node ready", "[app] Orbita V8 "],
+    "chromium": ["[app] Chromium 142.0.7444.59", "[app] elf: /usr/lib/chromium/chromium exit=0"],
+    "servo": ["[app] Version: Servo 0.9.0", "[app] elf: /servo/servoshell exit=0"],
+    "bun-online": ["[app] elf: bun ready", "[app] Orbita Bun "],
+    "online": ["[app] elf: qjs ready", "[app] Orbita network port 42"],
+}
+
+
+def finished(log):
+    """The serial device may make a partial status line visible to the host."""
+    return (re.search(r"autorun3 elf-probe exit=-?\d+ ring3", log) is not None
+            or "panic" in log.lower() or "gui stats" in log)
+
+
+def verify(suite, log):
+    if log.count("UEFI entry reached") != 1 or "panic" in log.lower():
+        raise ValueError("expected exactly one boot without a panic")
+    for marker in ["ring3: fault-kill ok=true", "elf: x86_64 syscall FS SSE OK ticks=",
+                   "autorun3 elf-probe exit=0 ring3", *REQUIRED[suite]]:
+        if marker not in log:
+            raise ValueError("missing guest evidence: " + marker)
+    if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
+        raise ValueError("the probe did not exercise timer preemption")
+
+
+@contextlib.contextmanager
+def echo_server():
+    """One deterministic loopback service reached only through QEMU user networking."""
+    class Answer(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(5)
+            if self.rfile.readline(32) == b"orbita guest\n":
+                self.wfile.write(b"reply 42\n")
+                self.server.answered = True
+
+    with socketserver.TCPServer(("127.0.0.1", 18164), Answer) as server:
+        server.answered = False
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield
+            if not server.answered:
+                raise ValueError("no guest TCP request")
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def boot(args):
+    for source in [args.kernel, args.packages, args.code, args.variables]:
+        if not source.is_file() or "," in str(source):
+            raise ValueError("expected a regular image file with no comma in path")
+    base = args.output.resolve()
+    if "," in str(base):
+        raise ValueError("comma in output path")
+    base.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=args.suite + "-", dir=base))
+    boot_dir = out / "esp/EFI/BOOT"
+    boot_dir.mkdir(parents=True)
+    shutil.copyfile(args.kernel, boot_dir / "BOOTX64.EFI")
+    shutil.copyfile(args.variables, out / "vars.fd")
+    shutil.copyfile(args.packages, out / "package.img")
+    with (out / "scratch.img").open("xb") as f:
+        f.truncate(64 << 20)
+    serial = out / "serial.log"
+    cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
+           "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
+           "-serial", f"file:{serial}", "-qmp", "stdio", "-device", "virtio-tablet-pci",
+           "-netdev", "user,id=net", "-device", "e1000,netdev=net",
+           "-drive", f"format=raw,if=none,id=d,file={out/'scratch.img'}",
+           "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=d,bus=storage.0",
+           "-drive", f"format=raw,if=none,id=p,file={out/'package.img'}",
+           "-device", "ide-hd,drive=p,bus=storage.1",
+           "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
+           "-drive", f"if=pflash,format=raw,file={out/'vars.fd'}",
+           "-drive", f"format=raw,file=fat:rw:{out/'esp'}"]
+    print("Guest log", serial, flush=True)
+    start = time.monotonic()
+    peer = echo_server() if args.suite == "tcp" else contextlib.nullcontext()
+    priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                creationflags=priority) as proc:
+        try:
+            helper["Qmp"](proc.stdout, proc.stdin)
+            log = helper["wait_for"](serial, args.timeout, finished, args.suite)
+            verify(args.suite, log)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+    report = dict(suite=args.suite, elapsed_s=round(time.monotonic() - start, 3),
+                  accelerator=args.accel, cpus=args.cpus, memory_mib=args.memory,
+                  checks=REQUIRED[args.suite])
+    (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", choices=sorted(REQUIRED))
+    for name in ("kernel", "packages", "code", "variables"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--output", type=Path, default=Path("target/elf-proof"))
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--accel", default="tcg")
+    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--memory", type=int, default=2048)
+    parser.add_argument("--timeout", type=int, default=300)
+    boot(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

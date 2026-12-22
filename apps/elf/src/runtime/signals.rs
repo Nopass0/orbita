@@ -1,0 +1,451 @@
+//! Linux x86-64 user signals for the current runtime. Dispositions are
+//! process-wide. Masks, names, signal stacks and pending signals follow a
+//! thread across timer rotations. No host or unrelated process is addressed.
+use super::{Machine, Memory, Registers, Result};
+
+const KILL: u64 = 9;
+const STOP: u64 = 19;
+const IMMUTABLE: u64 = (1 << (KILL - 1)) | (1 << (STOP - 1));
+const ONSTACK: u64 = 0x0800_0000;
+const NODEFER: u64 = 0x4000_0000;
+const RESET: u64 = 0x8000_0000;
+const DISABLE: u64 = 2;
+const AUTO: u64 = 1 << 31;
+const FP: u64 = 424;
+const INFO: u64 = 936;
+const SIZE: u64 = INFO + 128;
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Action {
+    handler: u64,
+    flags: u64,
+    restorer: u64,
+    mask: u64,
+}
+
+impl Action {
+    pub(super) fn after_exec(&mut self) {
+        if self.handler != 1 {
+            *self = Self::default();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Alt {
+    base: u64,
+    size: u64,
+    flags: u64,
+}
+impl Alt {
+    fn contains(self, sp: u64) -> bool {
+        self.size > 0 && sp > self.base && sp <= self.base + self.size
+    }
+    fn write(self, vm: &mut Memory, at: u64, sp: u64) -> Result<()> {
+        vm.writable(at, 24)?;
+        vm.put(at, self.base)?;
+        let flags = if self.size == 0 {
+            DISABLE
+        } else {
+            self.flags | u64::from(self.contains(sp))
+        };
+        vm.put(at + 8, flags)?;
+        vm.put(at + 16, self.size)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Local {
+    pub(super) name: [u8; 16],
+    mask: u64,
+    pending: u64,
+    alt: Alt,
+    // Only a frame emitted by this runtime may be popped.
+    frames: Vec<(u64, Alt)>,
+}
+impl Local {
+    pub(super) fn forked(&self) -> Self {
+        Self {
+            alt: self.alt,
+            frames: self.frames.clone(),
+            ..self.child()
+        }
+    }
+    pub(super) fn child(&self) -> Self {
+        Self {
+            name: self.name,
+            mask: self.mask,
+            ..Default::default()
+        }
+    }
+    pub(super) fn queue(&mut self, bit: u64) -> bool {
+        self.pending |= bit;
+        self.mask & bit == 0
+    }
+    pub(super) fn set_name(&mut self, bytes: &[u8]) {
+        self.name.fill(0);
+        let n = 15.min(bytes.len());
+        self.name[..n].copy_from_slice(&bytes[..n]);
+    }
+}
+
+fn bit(sig: u64) -> Result<u64> {
+    if !(1..=64).contains(&sig) {
+        return Err(22);
+    }
+    Ok(1 << (sig - 1))
+}
+
+impl Machine<'_> {
+    pub(super) fn signal_call(
+        &mut self,
+        r: &mut Registers,
+        [a, b, c, d, _, _]: [u64; 6],
+    ) -> Result<u64> {
+        let vm = &mut self.vm;
+        match r.rax {
+            13 if d == 8 => {
+                let sig = bit(a)?;
+                if sig & IMMUTABLE != 0 {
+                    return Err(22);
+                }
+                let cur = &mut self.dispositions[a as usize - 1];
+                let new = if b == 0 {
+                    None
+                } else {
+                    vm.readable(b, 32)?;
+                    Some(Action {
+                        handler: vm.word(b)?,
+                        flags: vm.word(b + 8)?,
+                        restorer: vm.word(b + 16)?,
+                        mask: vm.word(b + 24)? & !IMMUTABLE,
+                    })
+                };
+                if c != 0 {
+                    vm.writable(c, 32)?;
+                    for (i, w) in [cur.handler, cur.flags, cur.restorer, cur.mask]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        vm.put(c + i as u64 * 8, w)?;
+                    }
+                }
+                if let Some(new) = new {
+                    *cur = new;
+                }
+            }
+            14 if d == 8 => {
+                let mask = self.local.mask;
+                let updated = if b == 0 {
+                    mask
+                } else {
+                    let bits = vm.word(b)?;
+                    match a {
+                        0 => mask | bits,
+                        1 => mask & !bits,
+                        2 => bits,
+                        _ => return Err(22),
+                    }
+                };
+                if c != 0 {
+                    vm.put(c, mask)?;
+                }
+                self.local.mask = updated & !IMMUTABLE;
+            }
+            127 if b == 8 => vm.put(a, self.local.pending & self.local.mask)?,
+            131 => {
+                let old = self.local.alt;
+                let new = if a == 0 {
+                    old
+                } else {
+                    if old.contains(r.rsp) {
+                        return Err(1);
+                    }
+                    vm.readable(a, 24)?;
+                    let flags = vm.word(a + 8)? & 0xffff_ffff;
+                    match flags {
+                        DISABLE => Alt::default(),
+                        0 | AUTO => {
+                            let base = vm.word(a)?;
+                            let size = vm.word(a + 16)?;
+                            if size < 2048 {
+                                return Err(12);
+                            }
+                            base.checked_add(size).ok_or(22)?;
+                            Alt { base, size, flags }
+                        }
+                        _ => return Err(22),
+                    }
+                };
+                if b != 0 {
+                    old.write(vm, b, r.rsp)?;
+                }
+                self.local.alt = new;
+            }
+            157 if a == 15 => {
+                let mut name = [0; 16];
+                for (i, byte) in name[..15].iter_mut().enumerate() {
+                    vm.copy_out(
+                        b.checked_add(i as u64).ok_or(14)?,
+                        std::slice::from_mut(byte),
+                    )?;
+                    if *byte == 0 {
+                        break;
+                    }
+                }
+                self.local.name = name;
+            }
+            157 if a == 16 => vm.write(b, &self.local.name)?,
+            15 => return self.return_signal(r),
+            62 | 200 | 234 => {
+                let (tid, sig) = match r.rax {
+                    62 if a == 0 || a == self.family.pid() => (self.tid, b),
+                    200 => (a, b),
+                    234 if a == self.family.pid() => (b, c),
+                    _ => return Err(3),
+                };
+                if sig > 64 {
+                    return Err(22);
+                }
+                if tid != self.tid && !self.tasks.exists(tid) {
+                    return Err(3);
+                }
+                if sig == 0 {
+                    return Ok(0);
+                }
+                if sig == STOP {
+                    return Err(95);
+                }
+                if sig == KILL {
+                    self.exit = Some(137);
+                    return Ok(0);
+                }
+                if self.dispositions[sig as usize - 1].handler == 1 {
+                    return Ok(0);
+                }
+                if tid == self.tid {
+                    self.local.queue(bit(sig)?);
+                } else {
+                    self.tasks.notify(tid, bit(sig)?);
+                }
+            }
+            _ => return Err(22),
+        }
+        Ok(0)
+    }
+
+    /// Dispatch a queued user signal between stops. CPU faults stay under
+    /// the kernel's process termination policy.
+    pub(super) fn deliver(&mut self, r: &mut Registers) -> Result<()> {
+        loop {
+            let ready = self.local.pending & !self.local.mask;
+            if ready == 0 {
+                return Ok(());
+            }
+            let i = ready.trailing_zeros() as usize;
+            let sig = i as u64 + 1;
+            let act = self.dispositions[i];
+            self.local.pending &= !(1 << i);
+            if act.handler == 1 || (act.handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
+                continue;
+            }
+            if act.handler == 0 {
+                self.exit = Some(128 + sig as i32);
+                return Ok(());
+            }
+            let alt = self.local.alt;
+            let switch = act.flags & ONSTACK != 0 && alt.size > 0 && !alt.contains(r.rsp);
+            let top = if switch {
+                alt.base + alt.size
+            } else {
+                r.rsp.checked_sub(128).ok_or(14)?
+            };
+            let sp = (top.checked_sub(SIZE + 8).ok_or(14)? & !15) + 8;
+            if (switch || alt.contains(r.rsp)) && sp < alt.base {
+                return Err(14);
+            }
+            if self.local.frames.len() >= 32 {
+                return Err(12);
+            }
+            let vm = &mut self.vm;
+            vm.readable(act.handler, 1)?;
+            vm.readable(act.restorer, 1)?;
+            vm.write(sp, &[0; SIZE as usize])?;
+            vm.put(sp, act.restorer)?;
+            // ucontext starts after the restorer, gregset after uc_stack.
+            alt.write(vm, sp + 24, r.rsp)?;
+            let words = [
+                r.r8,
+                r.r9,
+                r.r10,
+                r.r11,
+                r.r12,
+                r.r13,
+                r.r14,
+                r.r15,
+                r.rdi,
+                r.rsi,
+                r.rbp,
+                r.rbx,
+                r.rdx,
+                r.rax,
+                r.rcx,
+                r.rsp,
+                r.rip,
+                r.rflags,
+                0x2b,
+                0,
+                0,
+                self.local.mask,
+                0,
+                sp + FP,
+            ];
+            for (i, w) in words.into_iter().enumerate() {
+                vm.put(sp + 48 + i as u64 * 8, w)?;
+            }
+            vm.put(sp + 304, self.local.mask)?;
+            vm.write(sp + FP, &r.fpu)?;
+            vm.put(sp + INFO, sig)?;
+            vm.put(sp + INFO + 16, self.family.pid() | (1000 << 32))?;
+            self.local.frames.push((sp + 8, alt));
+            if switch && alt.flags == AUTO {
+                self.local.alt = Alt::default();
+            }
+            self.local.mask |= act.mask;
+            if act.flags & NODEFER == 0 {
+                self.local.mask |= 1 << i;
+            }
+            if act.flags & RESET != 0 {
+                self.dispositions[i] = Action::default();
+            }
+            r.rip = act.handler;
+            r.rsp = sp;
+            r.rdi = sig;
+            r.rsi = sp + INFO;
+            r.rdx = sp + 8;
+            r.rax = 0;
+            r.rflags &= !0x400;
+            return Ok(());
+        }
+    }
+
+    fn return_signal(&mut self, r: &mut Registers) -> Result<u64> {
+        let (frame, alt) = self.local.frames.last().copied().ok_or(14)?;
+        if frame != r.rsp {
+            return Err(14);
+        }
+        let mut words = [0; 18];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = self.vm.word(frame + 40 + i as u64 * 8)?;
+        }
+        let mut saved = *r;
+        [
+            saved.r8,
+            saved.r9,
+            saved.r10,
+            saved.r11,
+            saved.r12,
+            saved.r13,
+            saved.r14,
+            saved.r15,
+            saved.rdi,
+            saved.rsi,
+            saved.rbp,
+            saved.rbx,
+            saved.rdx,
+            saved.rax,
+            saved.rcx,
+            saved.rsp,
+            saved.rip,
+            saved.rflags,
+        ] = words;
+        if let addr @ 1..=u64::MAX = self.vm.word(frame + 40 + 23 * 8)? {
+            self.vm.copy_out(addr, &mut saved.fpu)?;
+        }
+        let mask = self.vm.word(frame + 296)?;
+        if !saved.sanitize() {
+            return Err(14);
+        }
+        self.local.frames.pop();
+        self.local.mask = mask & !IMMUTABLE;
+        self.local.alt = alt;
+        *r = saved;
+        Ok(r.rax)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    fn call(m: &mut Machine, r: &mut Registers, n: u64, args: [u64; 4]) -> Result<u64> {
+        r.rax = n;
+        let [a, b, c, d] = args;
+        m.signal_call(r, [a, b, c, d, 0, 0])
+    }
+    #[test]
+    fn masked_raise_uses_signal_stack_and_sigreturn_restores_changed_context() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(0x6000, 4096, 3).unwrap();
+        let mut r = Registers {
+            rsp: p + 0x6000,
+            rip: p + 0x400,
+            rdi: 123,
+            ..Default::default()
+        };
+        m.vm.put(p, p + 0x1000).unwrap();
+        m.vm.put(p + 16, 0x2000).unwrap();
+        call(&mut m, &mut r, 131, [p, 0, 0, 0]).unwrap();
+        m.vm.put(p, p + 0x200).unwrap();
+        m.vm.put(p + 8, ONSTACK | RESET).unwrap();
+        m.vm.put(p + 16, p + 0x210).unwrap();
+        call(&mut m, &mut r, 13, [10, p, 0, 8]).unwrap();
+        assert_eq!(call(&mut m, &mut r, 13, [9, p, 0, 8]), Err(22));
+        m.vm.put(p, u64::MAX).unwrap();
+        call(&mut m, &mut r, 14, [0, p, 0, 8]).unwrap();
+        assert_eq!(m.local.mask, !IMMUTABLE);
+        call(&mut m, &mut r, 234, [1, 1, 10, 0]).unwrap();
+        m.deliver(&mut r).unwrap();
+        assert_eq!(r.rip, p + 0x400);
+        call(&mut m, &mut r, 127, [p + 8, 8, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(p + 8).unwrap(), 1 << 9);
+        call(&mut m, &mut r, 14, [1, p, 0, 8]).unwrap();
+        m.deliver(&mut r).unwrap();
+        assert_eq!(r.rdi, 10);
+        assert_eq!(r.rsp & 15, 8);
+        assert!((p + 0x1000..p + 0x3000).contains(&r.rsp));
+        assert_eq!(m.vm.word(r.rsp).unwrap(), p + 0x210);
+        assert_eq!(m.vm.word(r.rsi).unwrap(), 10);
+        assert_eq!(m.vm.word(r.rdx + 40 + 8 * 8).unwrap(), 123);
+        assert_eq!(m.dispositions[9].handler, 0);
+        m.vm.put(r.rdx + 40 + 13 * 8, 42).unwrap();
+        r.rsp += 8;
+        assert_eq!(call(&mut m, &mut r, 15, [0; 4]), Ok(42));
+        assert_eq!(
+            (r.rdi, r.rsp, r.rip, m.local.mask),
+            (123, p + 0x6000, p + 0x400, 0)
+        );
+        assert_eq!(call(&mut m, &mut r, 15, [0; 4]), Err(14));
+    }
+    #[test]
+    fn thread_name_terminates_at_fifteen_and_masks_are_inherited_by_value() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let mut r = Registers::default();
+        m.vm.write(p, b"worker-thread-125").unwrap();
+        call(&mut m, &mut r, 157, [15, p, 0, 0]).unwrap();
+        call(&mut m, &mut r, 157, [16, p + 32, 0, 0]).unwrap();
+        assert_eq!(m.vm.read(p + 32, 16).unwrap(), b"worker-thread-1\0");
+        m.local.mask = 64;
+        m.local.pending = 64;
+        let mut child = m.local.child();
+        m.local.mask = 0;
+        child.set_name(b"other");
+        assert_eq!((child.mask, child.pending), (64, 0));
+        assert_ne!(child.name, m.local.name);
+        assert_eq!(call(&mut m, &mut r, 200, [2, 0, 0, 0]), Err(3));
+        assert_eq!(call(&mut m, &mut r, 200, [1, 0, 0, 0]), Ok(0));
+    }
+}

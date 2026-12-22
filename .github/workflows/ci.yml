@@ -75,9 +75,13 @@ jobs:
       - name: Test native Rust std application packages
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --bin calculator --locked
-          for app in about monitor files settings images video terminal editor explorer preferences browser cc; do
+          for app in about monitor files settings images video terminal editor explorer preferences browser cc elf; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
+      - name: Check port package fixtures
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_elf_fixture.py'
+          python3 -B -m unittest discover -s scripts -p 'test_build_budget.py'
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
       - name: Compare SDK math core with host reference
@@ -331,7 +335,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 16"
+          check "pkg delivery staged 17"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="

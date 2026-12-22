@@ -1,0 +1,454 @@
+//! Linux x86-64 file descriptors backed by the process overlay.
+use super::{MAX_IO, Machine, Result};
+use crate::store::{self, Bytes};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone)]
+pub(super) struct Descriptor {
+    pub(super) path: String,
+    offset: Rc<Cell<usize>>,
+    flags: Rc<Cell<u64>>,
+    pub(super) cloexec: bool,
+}
+const CLOEXEC: u64 = 0x80000;
+impl Descriptor {
+    pub(super) fn new(path: String, offset: usize, flags: u64) -> Self {
+        Self {
+            path,
+            offset: Rc::new(Cell::new(offset)),
+            flags: Rc::new(Cell::new(flags & !CLOEXEC)),
+            cloexec: flags & CLOEXEC != 0,
+        }
+    }
+    pub(super) fn status(&self) -> u64 {
+        self.flags.get()
+    }
+    fn console(&self) -> bool {
+        self.path == "/dev/tty"
+    }
+}
+const CWD: i32 = -100;
+
+impl Machine<'_> {
+    pub(super) fn duplicate_fd(
+        &mut self,
+        old: i32,
+        target: Option<i32>,
+        min: i32,
+        cloexec: bool,
+    ) -> Result<u64> {
+        let mut desc = self.fd(old)?.clone();
+        if min < 0 || min as u64 >= self.limits[7].0 {
+            return Err(22);
+        }
+        desc.cloexec = cloexec;
+        let fd = if let Some(new) = target {
+            if new < 0 || new as u64 >= self.limits[7].0 {
+                return Err(9);
+            }
+            if new == old {
+                return Ok(new as u64);
+            }
+            self.events.close(new);
+            self.fds.insert(new, desc);
+            new as u64
+        } else {
+            self.add(desc, min)?
+        };
+        self.events.duplicate(old, fd as i32);
+        Ok(fd)
+    }
+
+    fn key(&self, fd: i32, name: &str) -> Result<String> {
+        if name.is_empty() {
+            return Ok(self.fd(fd)?.path.clone());
+        }
+        let base = if fd == CWD || name.starts_with('/') {
+            &self.cwd
+        } else {
+            &self.fd(fd)?.path
+        };
+        store::path(base, name)
+    }
+    fn fd(&self, n: i32) -> Result<&Descriptor> {
+        self.fds.get(&n).ok_or(9)
+    }
+    pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
+        self.fs.file(&self.fd(fd)?.path)
+    }
+    pub(super) fn add(&mut self, desc: Descriptor, min: i32) -> Result<u64> {
+        let n = (min.max(0)..self.limits[7].0 as i32)
+            .find(|n| !self.fds.contains_key(n))
+            .ok_or(24)?;
+        self.fds.insert(n, desc);
+        Ok(n as u64)
+    }
+    fn open(&mut self, dir: i32, name: u64, flags: u64) -> Result<u64> {
+        let raw = self.vm.string(name)?;
+        let key = self.fs.resolve(&self.key(dir, &raw)?)?;
+        if self.trace {
+            println!("elf: open {key} flags={flags:x}")
+        }
+        let directory = self.fs.dirs.contains(&key);
+        let exists = directory || self.fs.files.contains_key(&key);
+        if exists && flags & 192 == 192 {
+            return Err(17);
+        }
+        if directory && flags & 3 != 0 {
+            return Err(21);
+        }
+        if !directory && flags & 65536 != 0 {
+            return Err(20);
+        }
+        if !exists {
+            if !matches!(
+                key.as_str(),
+                "/dev/zero" | "/dev/null" | "/dev/random" | "/dev/urandom"
+            ) && (flags & 64 == 0 || !self.fs.dirs.contains(store::parent(&key)))
+            {
+                return Err(2);
+            }
+            self.fs.insert(&key, Vec::new());
+        }
+        if flags & 512 != 0 && flags & 3 != 0 {
+            self.fs.insert(&key, Vec::new())
+        }
+        let offset = if flags & 1024 != 0 {
+            self.fs.file(&key)?.len()
+        } else {
+            0
+        };
+        self.add(Descriptor::new(key, offset, flags), 0)
+    }
+
+    fn read(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
+        if self.events.has(n) {
+            return self
+                .events
+                .read(&mut self.vm, n, at, want.min(MAX_IO as u64) as usize);
+        }
+        if self.fd(n)?.console() && self.fd(n)?.status() & 3 == 0 {
+            return Ok(0);
+        }
+        let f = self.fd(n)?;
+        if f.status() & 3 == 1 {
+            return Err(9);
+        }
+        let start = pos.unwrap_or(f.offset.get());
+        let want = want.min(MAX_IO as u64) as usize;
+        let size = match f.path.as_str() {
+            "/dev/zero" | "/dev/urandom" | "/dev/random" => {
+                let mut buf = vec![0; want];
+                if f.path != "/dev/zero" {
+                    getrandom::fill(&mut buf).map_err(|_| 5)?
+                }
+                self.vm.write(at, &buf)?;
+                want
+            }
+            _ => {
+                let bytes = self.file_data(n)?;
+                let slice = bytes.get(start..).unwrap_or_default();
+                let count = want.min(slice.len());
+                self.vm.write(at, &slice[..count])?;
+                count
+            }
+        };
+        if pos.is_none() {
+            self.fd(n)?.offset.set(start.saturating_add(size))
+        }
+        Ok(size as u64)
+    }
+    fn write(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
+        let data = self.vm.read(at, want.min(MAX_IO as u64) as usize)?;
+        if self.events.has(n) {
+            return self.events.write(n, &data);
+        }
+        if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
+            self.output.extend_from_slice(&data);
+            self.flush(false);
+        } else {
+            let f = self.fd(n)?.clone();
+            if f.status() & 3 == 0 {
+                return Err(9);
+            }
+            if f.path != "/dev/null" {
+                let bytes = Rc::make_mut(self.fs.files.get_mut(&f.path).ok_or(9)?);
+                let start = pos.unwrap_or(if f.status() & 1024 != 0 {
+                    bytes.len()
+                } else {
+                    f.offset.get()
+                });
+                let end = start
+                    .checked_add(data.len())
+                    .filter(|n| *n <= 512 << 20)
+                    .ok_or(27)?;
+                if bytes.len() < end {
+                    bytes.try_reserve(end - bytes.len()).map_err(|_| 12)?;
+                    bytes.resize(end, 0);
+                }
+                bytes[start..end].copy_from_slice(&data);
+                if pos.is_none() {
+                    self.fd(n)?.offset.set(end)
+                }
+            }
+        }
+        Ok(data.len() as u64)
+    }
+    pub(super) fn flush(&mut self, done: bool) {
+        while !self.output.is_empty() {
+            let take = match self.output.iter().take(1024).position(|&b| b == b'\n') {
+                Some(n) => n + 1,
+                None if done || self.output.len() >= 1024 => self.output.len().min(1024),
+                _ => break,
+            };
+            let line = &self.output[..take];
+            println!(
+                "{}",
+                String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line))
+            );
+            self.output.drain(..take);
+        }
+    }
+    fn vector(&mut self, n: i32, v: u64, count: u64, write: bool) -> Result<u64> {
+        if count > 1024 {
+            return Err(22);
+        }
+        self.vm.readable(v, count as usize * 16)?;
+        let mut sum = 0;
+        for i in 0..count {
+            let at = self.vm.word(v + 16 * i)?;
+            let size = self.vm.word(v + 16 * i + 8)?;
+            let n = if write {
+                self.write(n, at, size, None)
+            } else {
+                self.read(n, at, size, None)
+            }?;
+            sum += n;
+            if n < size {
+                break;
+            }
+        }
+        Ok(sum)
+    }
+    fn stat(&mut self, key: &str, addr: u64, follow: bool) -> Result<u64> {
+        let name = if follow {
+            self.fs.resolve(key)?
+        } else {
+            key.to_owned()
+        };
+        let (mode, size) = if self.fs.dirs.contains(&name) {
+            (0o40755, 4096)
+        } else if let Some(link) = self.fs.links.get(&name) {
+            (0o120777, link.len())
+        } else if matches!(
+            name.as_str(),
+            "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random" | "/dev/tty"
+        ) {
+            (0o20666, 0)
+        } else if let Some(data) = self.fs.files.get(&name) {
+            (0o100755, data.len())
+        } else {
+            return Err(2);
+        };
+        let mut b = [0; 144];
+        let inode = name.bytes().fold(1u64, |acc, b| {
+            acc.wrapping_mul(131).wrapping_add(u64::from(b))
+        });
+        for (off, value) in [
+            (0, 1u64),
+            (8, inode),
+            (16, 1),
+            (24, mode | 1000 << 32),
+            (32, 1000),
+            (48, size as u64),
+            (56, 4096),
+            (64, size.div_ceil(512) as u64),
+        ] {
+            b[off..off + 8].copy_from_slice(&value.to_le_bytes())
+        }
+        self.vm.write(addr, &b)?;
+        Ok(0)
+    }
+    fn dirents(&mut self, n: i32, at: u64, len: u64) -> Result<u64> {
+        let f = self.fd(n)?;
+        if !self.fs.dirs.contains(&f.path) {
+            return Err(20);
+        }
+        let prefix = if f.path == "/" {
+            "/".into()
+        } else {
+            format!("{}/", f.path)
+        };
+        let mut items = vec![(".".to_string(), 4), ("..".to_string(), 4)];
+        for (k, t) in self
+            .fs
+            .dirs
+            .iter()
+            .map(|k| (k, 4))
+            .chain(self.fs.files.keys().map(|k| (k, 8)))
+            .chain(self.fs.links.keys().map(|k| (k, 10)))
+        {
+            if let Some(s) = k.strip_prefix(&prefix)
+                && !s.is_empty()
+                && !s.contains('/')
+            {
+                items.push((s.to_owned(), t))
+            }
+        }
+        let mut pos = f.offset.get();
+        let mut buf = Vec::new();
+        for (item, t) in items.into_iter().skip(pos) {
+            let size = (item.len() + 27) & !7;
+            if buf.len() + size > len.min(MAX_IO as u64) as usize {
+                if buf.is_empty() {
+                    return Err(22);
+                }
+                break;
+            }
+            let idx = buf.len();
+            buf.resize(idx + size, 0);
+            pos += 1;
+            let rec = &mut buf[idx..];
+            rec[0..8].copy_from_slice(&(pos as u64).to_le_bytes());
+            rec[8..16].copy_from_slice(&(pos as u64).to_le_bytes());
+            rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
+            rec[18] = t;
+            rec[19..19 + item.len()].copy_from_slice(item.as_bytes());
+        }
+        self.vm.write(at, &buf)?;
+        self.fd(n)?.offset.set(pos);
+        Ok(buf.len() as u64)
+    }
+
+    pub(super) fn files(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
+        let fd = a as i32;
+        match n {
+            0 => self.read(fd, b, c, None),
+            1 => self.write(fd, b, c, None),
+            2 => self.open(CWD, a, b),
+            3 => {
+                self.events.close(fd);
+                if self.fds.remove(&fd).is_some() {
+                    Ok(0)
+                } else {
+                    Err(9)
+                }
+            }
+            4 | 6 => {
+                let key = self.key(CWD, &self.vm.string(a)?)?;
+                self.stat(&key, b, n == 4)
+            }
+            5 => {
+                let key = self.fd(fd)?.path.clone();
+                self.stat(&key, b, true)
+            }
+            8 => {
+                let origin = match c {
+                    0 => 0,
+                    1 => self.fd(fd)?.offset.get(),
+                    2 => self.file_data(fd)?.len(),
+                    _ => return Err(22),
+                };
+                let pos = origin.checked_add_signed(b as isize).ok_or(22)?;
+                self.fd(fd)?.offset.set(pos);
+                Ok(pos as u64)
+            }
+            16 => Err(25),
+            17 => self.read(fd, b, c, Some(d as usize)),
+            18 => self.write(fd, b, c, Some(d as usize)),
+            19 | 20 => self.vector(fd, b, c, n == 20),
+            21 | 269 | 439 => {
+                let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
+                let key = self.fs.resolve(&self.key(dir, &self.vm.string(p)?)?)?;
+                if self.fs.dirs.contains(&key) || self.fs.files.contains_key(&key) {
+                    Ok(0)
+                } else {
+                    Err(2)
+                }
+            }
+            32 => self.duplicate_fd(fd, None, 0, false),
+            33 => self.duplicate_fd(fd, Some(b as i32), 0, false),
+            292 if b as i32 == fd || c & !CLOEXEC != 0 => Err(22),
+            292 => self.duplicate_fd(fd, Some(b as i32), 0, c != 0),
+            72 => match b {
+                0 | 1030 => self.duplicate_fd(fd, None, c as i32, b == 1030),
+                1 => Ok(self.fd(fd)?.cloexec as u64),
+                2 => {
+                    self.fds.get_mut(&fd).ok_or(9)?.cloexec = c & 1 != 0;
+                    Ok(0)
+                }
+                3 => Ok(self.fd(fd)?.status()),
+                4 => {
+                    let obj = self.fd(fd)?;
+                    const MUTABLE: u64 = 0x4c00;
+                    obj.flags.set((obj.status() & !MUTABLE) | (c & MUTABLE));
+                    Ok(0)
+                }
+                _ => Err(22),
+            },
+            79 => {
+                let mut name = self.cwd.as_bytes().to_vec();
+                name.push(0);
+                if name.len() as u64 > b {
+                    return Err(34);
+                }
+                self.vm.write(a, &name)?;
+                Ok(name.len() as u64)
+            }
+            80 => {
+                let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
+                if !self.fs.dirs.contains(&key) {
+                    return Err(2);
+                }
+                self.cwd = key;
+                Ok(0)
+            }
+            83 | 258 => {
+                let (dir, p) = if n == 83 { (CWD, a) } else { (fd, b) };
+                let key = self.key(dir, &self.vm.string(p)?)?;
+                if !self.fs.dirs.contains(store::parent(&key)) {
+                    return Err(2);
+                }
+                if !self.fs.dirs.insert(key) {
+                    return Err(17);
+                }
+                Ok(0)
+            }
+            87 | 263 => {
+                let (dir, p) = if n == 87 { (CWD, a) } else { (fd, b) };
+                let key = self.key(dir, &self.vm.string(p)?)?;
+                if self.fs.files.remove(&key).is_none() && self.fs.links.remove(&key).is_none() {
+                    return Err(2);
+                }
+                Ok(0)
+            }
+            89 | 267 => {
+                let (dir, p, buf, len) = if n == 89 {
+                    (CWD, a, b, c)
+                } else {
+                    (fd, b, c, d)
+                };
+                let k = self.key(dir, &self.vm.string(p)?)?;
+                let target = self
+                    .fs
+                    .links
+                    .get(&k)
+                    .ok_or(if self.fs.files.contains_key(&k) {
+                        22
+                    } else {
+                        2
+                    })?;
+                let size = target.len().min(len as usize);
+                self.vm.write(buf, &target.as_bytes()[..size])?;
+                Ok(size as u64)
+            }
+            217 => self.dirents(fd, b, c),
+            257 => self.open(fd, b, c),
+            262 => {
+                let key = self.key(fd, &self.vm.string(b)?)?;
+                self.stat(&key, c, d & 256 == 0)
+            }
+            _ => Err(38),
+        }
+    }
+}

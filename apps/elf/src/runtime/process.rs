@@ -1,0 +1,513 @@
+//! Process groups within one runtime invocation. A parked process has no
+//! active register references. Its sparse page tables belong to the kernel.
+//! Only the invoking thread is inherited by fork. Files and pipe endpoints
+//! are shared by open description, while FD_CLOEXEC is descriptor-local.
+use super::{
+    Machine, Memory, Registers, Result, events::Events, files::Descriptor, signals::Action,
+    tasks::Tasks,
+};
+use crate::store::{self, Bytes, Store};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    mem,
+};
+
+const EXEC_SLOT: u32 = orbita_sdk::context::PARKED_SPACES as u32;
+const SIGCHLD: u64 = 17;
+const WNOHANG: u64 = 1;
+const MAX_ARGUMENTS: usize = 4096;
+const MAX_ARG_BYTES: usize = 2 << 20;
+const VM: u64 = 0x100;
+const VFORK: u64 = 0x4000;
+const PARENT_TID: u64 = 0x100000;
+const CLEAR_TID: u64 = 0x200000;
+const CHILD_TID: u64 = 0x1000000;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wait {
+    pid: i32,
+    status: u64,
+    usage: u64,
+    resume_on_exec: bool,
+}
+
+#[derive(Default, Clone)]
+struct ProcFiles {
+    exe: Option<String>,
+    aux: Option<Bytes>,
+    cmd: Option<Bytes>,
+}
+impl ProcFiles {
+    fn save(&mut self, fs: &Store) {
+        self.exe = fs.links.get("/proc/self/exe").cloned();
+        self.aux = fs.files.get("/proc/self/auxv").cloned();
+        self.cmd = fs.files.get("/proc/self/cmdline").cloned();
+    }
+    fn install(&self, fs: &mut Store) {
+        let key = "/proc/self/exe";
+        if let Some(path) = &self.exe {
+            fs.links.insert(key.into(), path.clone());
+        } else {
+            fs.links.remove(key);
+        }
+        for (k, v) in [
+            ("/proc/self/auxv", &self.aux),
+            ("/proc/self/cmdline", &self.cmd),
+        ] {
+            if let Some(v) = v {
+                fs.files.insert(k.into(), v.clone());
+            } else {
+                fs.files.remove(k);
+            }
+        }
+    }
+}
+
+struct Identity {
+    pid: u64,
+    parent: u64,
+    child_tid: u64,
+    execed: bool,
+    proc: ProcFiles,
+}
+
+struct Branch {
+    identity: Identity,
+    vm: Memory,
+    fds: BTreeMap<i32, Descriptor>,
+    events: Events,
+    tasks: Tasks,
+    actions: [Action; 64],
+    cwd: String,
+    brk_min: u64,
+    brk_max: u64,
+    brk: u64,
+    limits: [(u64, u64); 16],
+}
+
+pub(super) struct Family {
+    active: Identity,
+    queue: VecDeque<Branch>,
+    zombies: BTreeMap<u64, (u64, i32)>,
+    next: u32,
+    pub(super) rotate: bool,
+}
+
+impl Default for Family {
+    fn default() -> Self {
+        Self {
+            active: Identity {
+                pid: 1,
+                parent: 0,
+                child_tid: 0,
+                execed: false,
+                proc: ProcFiles::default(),
+            },
+            queue: VecDeque::new(),
+            zombies: BTreeMap::new(),
+            next: 1,
+            rotate: false,
+        }
+    }
+}
+
+impl Family {
+    pub(super) fn pid(&self) -> u64 {
+        self.active.pid
+    }
+    pub(super) fn parent(&self) -> u64 {
+        self.active.parent
+    }
+    pub(super) fn id(&mut self) -> Result<u32> {
+        let id = self
+            .next
+            .checked_add(1)
+            .filter(|i| *i <= i32::MAX as u32)
+            .ok_or(11)?;
+        self.next = id;
+        Ok(id)
+    }
+    pub(super) fn count(&self) -> usize {
+        self.queue.len()
+    }
+    fn slot(&self) -> Result<u32> {
+        (1..EXEC_SLOT)
+            .find(|slot| self.queue.iter().all(|b| b.vm.slot() != *slot))
+            .ok_or(11)
+    }
+
+    pub(super) fn collect(&mut self, vm: &mut Memory, req: Wait) -> Result<Option<u64>> {
+        let parent = self.pid();
+        let matches = |n: u64, p: u64| p == parent && (req.pid <= 0 || req.pid as u64 == n);
+        let alive = self
+            .queue
+            .iter()
+            .find(|b| matches(b.identity.pid, b.identity.parent));
+        if req.resume_on_exec {
+            return Ok(alive
+                .is_none_or(|b| b.identity.execed)
+                .then_some(req.pid as u64));
+        }
+        if let Some((&id, &(_, status))) =
+            self.zombies.iter().find(|&(&id, &(p, _))| matches(id, p))
+        {
+            // Do not reap a child if the status buffer is inaccessible.
+            if req.status != 0 {
+                vm.write(req.status, &status.to_le_bytes())?;
+            }
+            if req.usage != 0 {
+                vm.write(req.usage, &[0; 144])?;
+            }
+            self.zombies.remove(&id);
+            return Ok(Some(id));
+        }
+        if alive.is_some() { Ok(None) } else { Err(10) }
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn fork_process(
+        &mut self,
+        regs: &Registers,
+        [flags, stack, ptid, ctid, _, _]: [u64; 6],
+    ) -> Result<u64> {
+        if flags & 255 != SIGCHLD
+            || flags & !(255 | VM | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID) != 0
+            || flags & VM != 0 && flags & VFORK == 0
+        {
+            return Err(38);
+        }
+        if self.family.count() + self.family.zombies.len() + 1 >= self.limits[6].0 as usize {
+            return Err(11);
+        }
+        if stack != 0 {
+            self.vm.writable(stack.checked_sub(8).ok_or(14)?, 8)?;
+        }
+        if flags & PARENT_TID != 0 {
+            self.vm.writable(ptid, 4)?;
+        }
+        if flags & (CHILD_TID | CLEAR_TID) != 0 {
+            self.vm.writable(ctid, 4)?;
+        }
+        let slot = self.family.slot()?;
+        let vm = self.vm.fork(slot)?;
+        let id = self.family.id()?;
+        let pid = u64::from(id);
+        let mut child = *regs;
+        child.rax = 0;
+        if stack != 0 {
+            child.rsp = stack;
+        }
+        let mut proc = ProcFiles::default();
+        proc.save(self.fs);
+        let tasks = Tasks::forked(
+            child,
+            self.local.forked(),
+            pid,
+            if flags & CLEAR_TID != 0 { ctid } else { 0 },
+        );
+        if flags & PARENT_TID != 0 {
+            self.vm.write(ptid, &id.to_le_bytes())?;
+        }
+        self.family.queue.push_front(Branch {
+            identity: Identity {
+                pid,
+                parent: self.family.pid(),
+                child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
+                execed: false,
+                proc,
+            },
+            vm,
+            tasks,
+            fds: self.fds.clone(),
+            events: self.events.clone(),
+            actions: self.dispositions,
+            cwd: self.cwd.clone(),
+            brk_min: self.brk_min,
+            brk_max: self.brk_max,
+            brk: self.brk,
+            limits: self.limits,
+        });
+        if flags & VFORK != 0 {
+            self.wait_child(Wait {
+                pid: id as i32,
+                status: 0,
+                usage: 0,
+                resume_on_exec: true,
+            });
+        }
+        self.family.rotate = true;
+        Ok(pid)
+    }
+
+    pub(super) fn wait4(&mut self, [pid, status, options, usage, _, _]: [u64; 6]) -> Result<u64> {
+        if options & !(1 | 2 | 8 | 0x20000000 | 0x40000000) != 0 {
+            return Err(22);
+        }
+        if (pid as i32) < -1 {
+            return Err(10);
+        }
+        let req = Wait {
+            pid: pid as i32,
+            status,
+            usage,
+            resume_on_exec: false,
+        };
+        if let Some(id) = self.family.collect(&mut self.vm, req)? {
+            return Ok(id);
+        }
+        if options & WNOHANG == 0 {
+            self.wait_child(req);
+        }
+        Ok(0)
+    }
+
+    /// The executing thread must already be saved into its process queue
+    /// or have exited. Receives a ready-to-poll queue, never another stack.
+    pub(super) fn switch_process(&mut self, dead: Option<i32>) -> std::result::Result<(), String> {
+        let mut b = self.family.queue.pop_front().ok_or("process queue empty")?;
+        self.vm
+            .exchange(&mut b.vm)
+            .map_err(|e| format!("switching address spaces errno={e}"))?;
+        self.family.active.proc.save(self.fs);
+        mem::swap(&mut self.family.active, &mut b.identity);
+        self.family.active.proc.install(self.fs);
+        mem::swap(&mut self.fds, &mut b.fds);
+        mem::swap(&mut self.events, &mut b.events);
+        mem::swap(&mut self.tasks, &mut b.tasks);
+        mem::swap(&mut self.dispositions, &mut b.actions);
+        mem::swap(&mut self.cwd, &mut b.cwd);
+        mem::swap(&mut self.brk_min, &mut b.brk_min);
+        mem::swap(&mut self.brk_max, &mut b.brk_max);
+        mem::swap(&mut self.brk, &mut b.brk);
+        mem::swap(&mut self.limits, &mut b.limits);
+        if let Some(status) = dead {
+            let id = b.identity.pid;
+            let parent = b.identity.parent;
+            self.family.zombies.insert(id, (parent, status));
+            for (p, _) in self.family.zombies.values_mut() {
+                if *p == id {
+                    *p = 1;
+                }
+            }
+            if self.family.parent() == id {
+                self.family.active.parent = 1;
+            }
+            if self.family.pid() == parent {
+                self.tasks.child_exit();
+            }
+            for branch in &mut self.family.queue {
+                if branch.identity.parent == id {
+                    branch.identity.parent = 1;
+                }
+                if branch.identity.pid == parent {
+                    branch.tasks.child_exit();
+                }
+            }
+        } else {
+            self.family.queue.push_back(b);
+        }
+        let tid = mem::take(&mut self.family.active.child_tid);
+        if tid != 0 {
+            self.vm
+                .write(tid, &(self.family.pid() as u32).to_le_bytes())
+                .map_err(|_| "copying child tid")?;
+        }
+        Ok(())
+    }
+
+    fn arguments(&self, at: u64, remaining: &mut usize) -> Result<Vec<String>> {
+        if at == 0 {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::new();
+        for i in 0..=MAX_ARGUMENTS {
+            let addr = self.vm.word(at.checked_add((i * 8) as u64).ok_or(14)?)?;
+            if addr == 0 {
+                return Ok(result);
+            }
+            let s = self.vm.string(addr)?;
+            *remaining = remaining.checked_sub(s.len() + 1).ok_or(7)?;
+            result.push(s);
+        }
+        Err(7)
+    }
+    pub(super) fn execve(
+        &mut self,
+        regs: &mut Registers,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Result<u64> {
+        let requested = self.vm.string(path)?;
+        let path = self.fs.resolve(&store::path(&self.cwd, &requested)?)?;
+        let mut remaining = MAX_ARG_BYTES;
+        let mut args = self.arguments(argv, &mut remaining)?;
+        let env = self.arguments(envp, &mut remaining)?;
+        if args.is_empty() {
+            args.push(String::new());
+        }
+        // Reserve a separate slot so malformed interpreters or allocation
+        // failures can restore the entire calling image, including TLS.
+        let image = self.fs.file(&path)?;
+        let parsed = super::Image::parse(&image).map_err(|_| 8)?;
+        if parsed.fixed_address() {
+            return Err(95);
+        }
+        let mut old = Memory::empty_slot(EXEC_SLOT)?;
+        self.vm.exchange(&mut old)?;
+        let saved = (self.brk_min, self.brk_max, self.brk);
+        let local = self.local.child();
+        let previous = mem::replace(&mut self.local, local);
+        match self.load_path(&path, &args, &env) {
+            Ok(next) => {
+                *regs = next;
+            }
+            Err(reason) => {
+                if self.trace {
+                    println!("elf: exec {path}: {reason}");
+                }
+                self.local = previous;
+                (self.brk_min, self.brk_max, self.brk) = saved;
+                self.vm.exchange(&mut old)?;
+                return Err(8);
+            }
+        }
+        self.tid = self.family.pid();
+        self.clear_tid = 0;
+        self.family.active.execed = true;
+        self.tasks = Tasks::default();
+        self.dispositions.iter_mut().for_each(Action::after_exec);
+        self.fds.retain(|fd, desc| {
+            if desc.cloexec {
+                self.events.close(*fd);
+            }
+            !desc.cloexec
+        });
+        self.family.rotate = true;
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::tests::sample;
+    #[test]
+    fn fork_returns_in_both_branches_and_wait_preserves_parent_memory() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, 42).unwrap();
+        let mut r = Registers::default();
+        let id = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.wait4([id, 0, WNOHANG, 0, 0, 0]), Ok(0));
+        r.rax = id;
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(
+            (m.family.pid(), m.family.parent(), m.tid, r.rax),
+            (id, 1, id, 0)
+        );
+        m.vm.put(p, 17).unwrap();
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.family.pid(), r.rax), (1, id));
+        assert_eq!(m.vm.word(p), Ok(42));
+        assert_eq!(m.wait4([id, p + 8, 0, p + 64, 0, 0]), Ok(0));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.vm.word(p), Ok(17));
+        m.exit = Some(33);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!((r.rax, m.family.count()), (id, 0));
+        assert_eq!(m.vm.word(p + 8), Ok(33 << 8));
+        assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Err(10));
+    }
+
+    #[test]
+    fn child_can_exec_before_parent_resumes_and_cloexec_is_per_descriptor() {
+        let mut s = Store::new();
+        s.insert("/bin/tool", sample());
+        let mut m = Machine::new(&mut s, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/bin/tool\0user-name\0").unwrap();
+        m.vm.put(p + 32, p + 10).unwrap();
+        let mut regs = Registers::default();
+        assert_eq!(m.files(292, [1, 25, 0x80000, 0, 0, 0]), Ok(25));
+        assert_eq!(m.files(33, [25, 26, 0, 0, 0, 0]), Ok(26));
+        let id = m.fork_process(&regs, [0x4111, 0, 0, 0, 0, 0]).unwrap();
+        regs.rax = id;
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.family.pid(), id);
+        m.rotate(&mut regs, true).unwrap();
+        assert_eq!(m.family.pid(), id);
+        m.execve(&mut regs, p, p + 32, 0).unwrap();
+        assert_eq!(m.vm.read(regs.rip, 1), Ok(vec![0xcc]));
+        assert!(!m.fds.contains_key(&25) && m.fds.contains_key(&26));
+        assert_eq!(&**m.fs.file("/proc/self/cmdline").unwrap(), b"user-name\0");
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!((regs.rax, m.family.pid()), (id, 1));
+        assert!(m.fds.contains_key(&25));
+        assert!(!m.fs.files.contains_key("/proc/self/cmdline"));
+        m.rotate(&mut regs, true).unwrap();
+        m.exit = Some(0);
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.wait4([id, 1, 0, 0, 0, 0]), Err(14));
+        assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Ok(id));
+    }
+
+    #[test]
+    fn rejected_exec_keeps_running_image_and_rejects_unsupported_clone_flags() {
+        let mut s = Store::new();
+        let mut file = sample();
+        // A valid main ELF that asks for an unavailable interpreter.
+        file[56] = 2;
+        file[120] = 3;
+        file[128..136].copy_from_slice(&240u64.to_le_bytes());
+        file[152..160].copy_from_slice(&8u64.to_le_bytes());
+        file[240..248].copy_from_slice(b"/no/ldx\0");
+        s.insert("/bin/invalid", file);
+        let mut m = Machine::new(&mut s, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/bin/invalid\0").unwrap();
+        let mut regs = Registers::default();
+        assert_eq!(m.execve(&mut regs, p, 0, 0), Err(8));
+        assert_eq!(m.vm.string(p).unwrap(), "/bin/invalid");
+        assert_eq!(m.fork_process(&regs, [VM | 17, 0, 0, 0, 0, 0]), Err(38));
+        assert_eq!(
+            m.fork_process(&regs, [17 | PARENT_TID, 0, 1, 0, 0, 0]),
+            Err(14)
+        );
+        assert_eq!(m.family.count(), 0);
+    }
+
+    #[test]
+    fn dup2_and_fork_share_pipe_endpoints_and_file_positions() {
+        let mut s = Store::new();
+        s.insert("/home/data", b"hello".to_vec());
+        let mut m = Machine::new(&mut s, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"data\0").unwrap();
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        let other = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        m.files(0, [fd, p, 3, 0, 0, 0]).unwrap();
+        m.files(0, [other, p + 3, 2, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.read(p, 5).unwrap(), b"hello");
+        m.event_syscall(22, [p, 0, 0, 0, 0, 0]).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as u64, pair >> 32);
+        assert_eq!(m.files(33, [writer, 1, 0, 0, 0, 0]), Ok(1));
+        m.files(3, [writer, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, b"child").unwrap();
+        let mut regs = Registers::default();
+        let pid = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.files(1, [1, p, 5, 0, 0, 0]), Ok(5));
+        m.exit = Some(0);
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.wait4([pid, 0, 0, 0, 0, 0]), Ok(pid));
+        assert_eq!(m.files(0, [reader, p + 32, 8, 0, 0, 0]), Ok(5));
+        assert_eq!(m.vm.read(p + 32, 5).unwrap(), b"child");
+        assert_eq!(m.files(0, [reader, p, 8, 0, 0, 0]), Err(11));
+        m.files(3, [1, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(0, [reader, p, 8, 0, 0, 0]), Ok(0));
+    }
+}

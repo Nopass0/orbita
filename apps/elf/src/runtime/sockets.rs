@@ -1,0 +1,577 @@
+//! AF_INET / AF_INET6 descriptors backed by Orbita's own TCP and UDP stack.
+//! Never pass a guest buffer to std::net. Check the complete destination
+//! first so a bad pointer cannot consume bytes from the socket.
+use super::{
+    MAX_IO, Machine, Memory, Result,
+    events::{ERR, HUP, IN, OUT},
+};
+use std::{
+    cell::RefCell,
+    io::{self, Read, Write},
+    net::{
+        Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV6, TcpListener, TcpStream, UdpSocket,
+    },
+    rc::Rc,
+    time::Duration,
+};
+
+fn errno(e: io::Error) -> i32 {
+    use io::ErrorKind::*;
+    match e.kind() {
+        WouldBlock => 11,
+        TimedOut => 110,
+        NotConnected => 107,
+        AddrInUse => 98,
+        AddrNotAvailable => 99,
+        PermissionDenied => 13,
+        ConnectionRefused => 111,
+        ConnectionReset => 104,
+        BrokenPipe => 32,
+        NetworkUnreachable => 101,
+        HostUnreachable => 113,
+        ConnectionAborted => 103,
+        InvalidInput | InvalidData => 22,
+        Unsupported => 95,
+        Interrupted => 4,
+        _ => 5,
+    }
+}
+
+fn integer(vm: &Memory, at: u64) -> Result<u32> {
+    let mut bytes = [0; 4];
+    vm.copy_out(at, &mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn parse(vm: &Memory, at: u64, size: u64) -> Result<SocketAddr> {
+    if size < 4 {
+        return Err(22);
+    }
+    let mut header = [0; 4];
+    vm.copy_out(at, &mut header)?;
+    let port = u16::from_be_bytes([header[2], header[3]]);
+    match u16::from_le_bytes([header[0], header[1]]) {
+        2 if size >= 16 => {
+            vm.readable(at, 16)?;
+            let mut ip = [0; 4];
+            vm.copy_out(at + 4, &mut ip)?;
+            Ok((Ipv4Addr::from(ip), port).into())
+        }
+        10 if size >= 28 => {
+            vm.readable(at, 28)?;
+            let mut ip = [0; 16];
+            vm.copy_out(at + 8, &mut ip)?;
+            Ok(SocketAddr::V6(SocketAddrV6::new(
+                ip.into(),
+                port,
+                integer(vm, at + 4)?.swap_bytes(),
+                integer(vm, at + 24)?,
+            )))
+        }
+        2 | 10 => Err(22),
+        _ => Err(97),
+    }
+}
+
+fn output(vm: &mut Memory, at: u64, len: u64, addr: SocketAddr) -> Result<()> {
+    let mut buf = [0; 28];
+    buf[2..4].copy_from_slice(&addr.port().to_be_bytes());
+    let size = match addr {
+        SocketAddr::V4(v) => {
+            buf[0] = 2;
+            buf[4..8].copy_from_slice(&v.ip().octets());
+            16
+        }
+        SocketAddr::V6(v) => {
+            buf[0] = 10;
+            buf[4..8].copy_from_slice(&v.flowinfo().to_be_bytes());
+            buf[8..24].copy_from_slice(&v.ip().octets());
+            buf[24..].copy_from_slice(&v.scope_id().to_le_bytes());
+            28
+        }
+    };
+    let n = integer(vm, len)? as usize;
+    vm.writable(len, 4)?;
+    vm.write(at, &buf[..size.min(n)])?;
+    vm.write(len, &(size as u32).to_le_bytes())
+}
+
+fn ready(result: io::Result<usize>, udp: bool) -> u32 {
+    match result {
+        Ok(0) if !udp => IN | HUP | 0x2000,
+        Ok(_) => IN,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(_) => ERR,
+    }
+}
+enum Endpoint {
+    New,
+    Local(super::unix::Local),
+    Stream(TcpStream),
+    Listener(TcpListener, Option<(TcpStream, SocketAddr)>),
+    Datagram(UdpSocket),
+}
+pub(super) struct Socket {
+    local: SocketAddr,
+    udp: bool,
+    connected: Endpoint,
+    reuse: bool,
+}
+pub(super) type Shared = Rc<RefCell<Socket>>;
+
+impl Socket {
+    fn new(domain: u64, kind: u64, protocol: u64) -> Result<Self> {
+        let local = match domain {
+            2 => (Ipv4Addr::UNSPECIFIED, 0).into(),
+            10 => (Ipv6Addr::UNSPECIFIED, 0).into(),
+            _ => return Err(97),
+        };
+        let udp = match (kind & !0x80800, protocol) {
+            (1, 0 | 6) => false,
+            (2, 0 | 17) => true,
+            _ => return Err(93),
+        };
+        Ok(Self {
+            local,
+            udp,
+            connected: Endpoint::New,
+            reuse: false,
+        })
+    }
+    pub(super) fn ready(&mut self) -> u32 {
+        let mut byte = [0];
+        match &mut self.connected {
+            Endpoint::New => 0,
+            Endpoint::Local(pair) => pair.ready(),
+            Endpoint::Stream(stream) => OUT | ready(stream.peek(&mut byte), false),
+            Endpoint::Datagram(udp) => OUT | ready(udp.peek_from(&mut byte).map(|p| p.0), true),
+            Endpoint::Listener(listener, next) => {
+                if next.is_none() {
+                    match listener.accept() {
+                        Ok(peer) => *next = Some(peer),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return 0,
+                        Err(_) => return ERR,
+                    }
+                }
+                IN
+            }
+        }
+    }
+    fn accept(&mut self) -> Result<(Self, SocketAddr)> {
+        let Endpoint::Listener(listener, next) = &mut self.connected else {
+            return Err(22);
+        };
+        let (stream, peer) = match next.take() {
+            Some(p) => p,
+            None => listener.accept().map_err(errno)?,
+        };
+        stream.set_nonblocking(true).map_err(errno)?;
+        Ok((
+            Self {
+                local: self.local,
+                udp: false,
+                connected: Endpoint::Stream(stream),
+                reuse: self.reuse,
+            },
+            peer,
+        ))
+    }
+    fn bind(&mut self, addr: SocketAddr) -> Result<()> {
+        if !matches!(self.connected, Endpoint::New) || addr.is_ipv4() != self.local.is_ipv4() {
+            return Err(22);
+        }
+        if self.udp {
+            let udp = UdpSocket::bind(addr).map_err(errno)?;
+            udp.set_nonblocking(true).map_err(errno)?;
+            self.local = udp.local_addr().map_err(errno)?;
+            self.connected = Endpoint::Datagram(udp)
+        } else {
+            let listener = TcpListener::bind(addr).map_err(errno)?;
+            listener.set_nonblocking(true).map_err(errno)?;
+            self.local = listener.local_addr().map_err(errno)?;
+            self.connected = Endpoint::Listener(listener, None)
+        }
+        Ok(())
+    }
+    fn connect(&mut self, addr: SocketAddr) -> Result<()> {
+        if addr.is_ipv4() != self.local.is_ipv4() {
+            return Err(97);
+        }
+        if self.udp {
+            if matches!(self.connected, Endpoint::New) {
+                self.bind(self.local)?;
+            }
+            let Endpoint::Datagram(s) = &self.connected else {
+                return Err(22);
+            };
+            return s.connect(addr).map_err(errno);
+        }
+        if !matches!(self.connected, Endpoint::New) {
+            return Err(106);
+        }
+        let s = TcpStream::connect_timeout(&addr, Duration::from_secs(8)).map_err(errno)?;
+        s.set_nonblocking(true).map_err(errno)?;
+        self.local = s.local_addr().map_err(errno)?;
+        self.connected = Endpoint::Stream(s);
+        Ok(())
+    }
+    fn peer(&self) -> Result<SocketAddr> {
+        match &self.connected {
+            Endpoint::Stream(s) => s.peer_addr().map_err(errno),
+            Endpoint::Datagram(s) => s.peer_addr().map_err(errno),
+            _ => Err(107),
+        }
+    }
+    pub(super) fn read_into(&mut self, bytes: &mut [u8], peek: bool) -> Result<usize> {
+        match &mut self.connected {
+            Endpoint::Local(pair) => pair.recv(bytes, peek),
+            Endpoint::Stream(s) => if peek { s.peek(bytes) } else { s.read(bytes) }.map_err(errno),
+            Endpoint::Datagram(s) => if peek {
+                s.peek_from(bytes)
+            } else {
+                s.recv_from(bytes)
+            }
+            .map(|(n, _)| n)
+            .map_err(errno),
+            _ => Err(107),
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        vm: &mut Memory,
+        p: u64,
+        n: usize,
+        peek: bool,
+        peer: Option<(u64, u64)>,
+    ) -> Result<u64> {
+        let size = n.min(if matches!(self.connected, Endpoint::Local(_)) {
+            MAX_IO
+        } else {
+            65536
+        });
+        vm.writable(p, size)?;
+        if let Some((at, len)) = peer {
+            vm.writable(len, 4)?;
+            vm.writable(
+                at,
+                (integer(vm, len)? as usize).min(if self.local.is_ipv4() { 16 } else { 28 }),
+            )?;
+        }
+        let mut buf = vec![0; size];
+        let count = match &mut self.connected {
+            Endpoint::Local(pair) => {
+                if let Some((_, len)) = peer {
+                    vm.write(len, &0u32.to_le_bytes())?;
+                }
+                pair.recv(&mut buf, peek)?
+            }
+            Endpoint::Stream(s) => if peek {
+                s.peek(&mut buf)
+            } else {
+                s.read(&mut buf)
+            }
+            .map_err(errno)?,
+            Endpoint::Datagram(s) => {
+                let (count, addr) = if peek {
+                    s.peek_from(&mut buf)
+                } else {
+                    s.recv_from(&mut buf)
+                }
+                .map_err(errno)?;
+                if let Some((at, len)) = peer {
+                    output(vm, at, len, addr)?;
+                }
+                count
+            }
+            _ => return Err(107),
+        };
+        vm.write(p, &buf[..count])?;
+        Ok(count as u64)
+    }
+    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>) -> Result<u64> {
+        if self.udp && matches!(self.connected, Endpoint::New) {
+            self.bind(self.local)?;
+        }
+        let count = match &mut self.connected {
+            Endpoint::Local(pair) if addr.is_none() => return pair.send(data),
+            Endpoint::Stream(s) => s.write(data),
+            Endpoint::Datagram(s) => {
+                if let Some(peer) = addr {
+                    s.send_to(data, peer)
+                } else {
+                    s.send(data)
+                }
+            }
+            _ => return Err(107),
+        }
+        .map_err(errno)?;
+        Ok(count as u64)
+    }
+}
+
+impl Machine<'_> {
+    fn add_socket(&mut self, socket: Socket, flags: u64) -> Result<u64> {
+        self.socket_event(Rc::new(RefCell::new(socket)), flags & 0x80800 | 2)
+    }
+    pub(super) fn network(&mut self, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Result<u64> {
+        let fd = a as i32;
+        if n == 53 {
+            if a != 1 {
+                return Err(97);
+            }
+            if c != 0 {
+                return Err(93);
+            }
+            self.vm.writable(d, 8)?;
+            let (left, right) = super::unix::Local::pair(b & !0x80800)?;
+            let local_socket = |pair| Socket {
+                local: (Ipv4Addr::UNSPECIFIED, 0).into(),
+                udp: false,
+                connected: Endpoint::Local(pair),
+                reuse: false,
+            };
+            let x = self.add_socket(local_socket(left), b)?;
+            let y = match self.add_socket(local_socket(right), b) {
+                Ok(id) => id,
+                Err(e) => {
+                    self.events.close(x as i32);
+                    self.fds.remove(&(x as i32));
+                    return Err(e);
+                }
+            };
+            self.vm.put(d, x | (y << 32))?;
+            return Ok(0);
+        }
+        if n == 41 {
+            return self.add_socket(Socket::new(a, b, c)?, b);
+        }
+        let shared = self
+            .events
+            .socket(fd)
+            .ok_or(if self.fds.contains_key(&fd) { 88 } else { 9 })?;
+        let mut s = shared.borrow_mut();
+        let answer = match n {
+            42 => s.connect(parse(&self.vm, b, c)?).map(|_| 0),
+            43 | 288 => {
+                let flags = if n == 43 { 0 } else { d };
+                if flags & !0x80800 != 0 {
+                    return Err(22);
+                }
+                if b != 0 {
+                    self.vm.writable(c, 4)?;
+                    self.vm.writable(
+                        b,
+                        (integer(&self.vm, c)? as usize).min(if s.local.is_ipv4() {
+                            16
+                        } else {
+                            28
+                        }),
+                    )?;
+                }
+                let (conn, peer) = s.accept()?;
+                if b != 0 {
+                    output(&mut self.vm, b, c, peer)?;
+                }
+                self.add_socket(conn, flags)
+            }
+            44 => {
+                if d & !(0x40 | 0x4000 | 0x8000) != 0 {
+                    return Err(95);
+                }
+                let target = if e == 0 {
+                    None
+                } else {
+                    Some(parse(&self.vm, e, f)?)
+                };
+                if s.udp && c > 65535 {
+                    return Err(90);
+                }
+                let bytes = self.vm.read(b, (c as usize).min(MAX_IO))?;
+                s.write(&bytes, target)
+            }
+            45 => {
+                if d & !(2 | 0x40 | 0x100) != 0 {
+                    return Err(95);
+                }
+                s.read(
+                    &mut self.vm,
+                    b,
+                    c as usize,
+                    d & 2 != 0,
+                    (e != 0).then_some((e, f)),
+                )
+            }
+            48 if matches!(s.connected, Endpoint::Local(_)) => {
+                let Endpoint::Local(pair) = &mut s.connected else {
+                    unreachable!()
+                };
+                pair.shutdown(b)
+            }
+            48 => {
+                let what = match b {
+                    0 => Shutdown::Read,
+                    1 => Shutdown::Write,
+                    2 => Shutdown::Both,
+                    _ => return Err(22),
+                };
+                let Endpoint::Stream(stream) = &s.connected else {
+                    return Err(107);
+                };
+                stream.shutdown(what).map_err(errno).map(|_| 0)
+            }
+            49 => s.bind(parse(&self.vm, b, c)?).map(|_| 0),
+            50 => {
+                if s.udp {
+                    return Err(95);
+                }
+                if matches!(s.connected, Endpoint::New) {
+                    let local = s.local;
+                    s.bind(local)?;
+                }
+                if !matches!(s.connected, Endpoint::Listener(..)) {
+                    return Err(22);
+                }
+                Ok(0)
+            }
+            51 | 52 if matches!(s.connected, Endpoint::Local(_)) => {
+                let length = integer(&self.vm, c)?.min(2);
+                self.vm.writable(c, 4)?;
+                if length != 0 {
+                    self.vm.write(b, &1u16.to_le_bytes()[..length as usize])?;
+                }
+                self.vm.write(c, &2u32.to_le_bytes())?;
+                Ok(0)
+            }
+            51 | 52 => {
+                let addr = if n == 51 { s.local } else { s.peer()? };
+                output(&mut self.vm, b, c, addr).map(|_| 0)
+            }
+            54 => {
+                if e < 4 {
+                    return Err(22);
+                }
+                let enabled = integer(&self.vm, d)? != 0;
+                match (b, c) {
+                    (1, 2) => s.reuse = enabled,
+                    (6, 1) => {
+                        let Endpoint::Stream(stream) = &s.connected else {
+                            return Err(107);
+                        };
+                        stream.set_nodelay(enabled).map_err(errno)?;
+                    }
+                    _ => return Err(92),
+                }
+                Ok(0)
+            }
+            55 => {
+                let value: u32 = match (b, c) {
+                    (1, 2) => s.reuse as u32,
+                    (1, 3) => {
+                        if let Endpoint::Local(pair) = &s.connected {
+                            pair.kind as u32
+                        } else if s.udp {
+                            2
+                        } else {
+                            1
+                        }
+                    }
+                    (1, 4) => match &s.connected {
+                        Endpoint::Stream(stream) => {
+                            stream.take_error().map_err(errno)?.map_or(0, errno) as u32
+                        }
+                        Endpoint::Datagram(udp) => {
+                            udp.take_error().map_err(errno)?.map_or(0, errno) as u32
+                        }
+                        _ => 0,
+                    },
+                    (1, 30) => u32::from(matches!(s.connected, Endpoint::Listener(..))),
+                    (1, 38) if matches!(s.connected, Endpoint::Local(_)) => 0,
+                    (1, 38) => {
+                        if s.udp {
+                            17
+                        } else {
+                            6
+                        }
+                    }
+                    (1, 39) if matches!(s.connected, Endpoint::Local(_)) => 1,
+                    (1, 39) => {
+                        if s.local.is_ipv4() {
+                            2
+                        } else {
+                            10
+                        }
+                    }
+                    _ => return Err(92),
+                };
+                let len = integer(&self.vm, e)?.min(4);
+                self.vm.writable(e, 4)?;
+                self.vm.write(d, &value.to_le_bytes()[..len as usize])?;
+                self.vm.write(e, &len.to_le_bytes())?;
+                Ok(0)
+            }
+            _ => Err(38),
+        };
+        drop(s);
+        self.events.reset_edge(fd);
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn sockaddr_in_and_v6_preserve_network_byte_order_and_lengths() {
+        let mut vm = Memory::default();
+        let p = vm.allocate(4096, 4096, 3).unwrap();
+        let v4: SocketAddr = "192.0.2.5:443".parse().unwrap();
+        let v6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 4321, 123, 7));
+        for (addr, n) in [(v4, 16), (v6, 28)] {
+            vm.put(p, 64).unwrap();
+            output(&mut vm, p + 8, p, addr).unwrap();
+            assert_eq!(vm.word(p).unwrap(), n);
+            assert_eq!(parse(&vm, p + 8, n), Ok(addr));
+            assert_eq!(parse(&vm, p + 8, n - 1), Err(22));
+        }
+        vm.put(p, 2).unwrap();
+        vm.put(p + 8, !0).unwrap();
+        output(&mut vm, p + 8, p, v4).unwrap();
+        assert_eq!(vm.word(p).unwrap(), 16);
+        assert_eq!(vm.word(p + 8).unwrap(), 0xffff_ffff_ffff_0002);
+        assert_eq!(parse(&vm, 0, 16), Err(14));
+    }
+
+    #[test]
+    fn tcp_nonblocking_poll_and_read_after_peer_shutdown() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, 16).unwrap();
+        output(&mut m.vm, p + 8, p, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let server = m.network(41, [2, 0x80801, 0, 0, 0, 0]).unwrap();
+        m.network(49, [server, p + 8, 16, 0, 0, 0]).unwrap();
+        m.network(50, [server, 8, 0, 0, 0, 0]).unwrap();
+        m.network(51, [server, p + 8, p, 0, 0, 0]).unwrap();
+        let client = m.network(41, [2, 0x801, 6, 0, 0, 0]).unwrap();
+        m.network(42, [client, p + 8, 16, 0, 0, 0]).unwrap();
+        let accepted = m.network(288, [server, 0, 0, 0x80800, 0, 0]).unwrap();
+        assert_eq!(m.network(45, [accepted, p + 64, 32, 0, 0, 0]), Err(11));
+        m.vm.write(p + 64, b"orbita").unwrap();
+        assert_eq!(m.network(44, [client, p + 64, 6, 0x4000, 0, 0]), Ok(6));
+        assert_eq!(m.network(48, [client, 1, 0, 0, 0, 0]), Ok(0));
+        let ready = m.events.socket(accepted as i32).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while ready.borrow_mut().ready() & IN == 0 {
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(m.network(45, [accepted, 0, 32, 0, 0, 0]), Err(14));
+        for flags in [2, 0] {
+            assert_eq!(m.network(45, [accepted, p + 128, 32, flags, 0, 0]), Ok(6));
+            assert_eq!(m.vm.read(p + 128, 6).unwrap(), b"orbita");
+        }
+    }
+}
