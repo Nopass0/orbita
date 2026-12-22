@@ -53,9 +53,23 @@ if ($marker.Length -ne 512 -or [Text.Encoding]::ASCII.GetString($marker,0,16) -n
     [BitConverter]::ToString($marker,16,16) -ne [BitConverter]::ToString($guid.ToByteArray())) {
     throw 'Bad ORBITA.DAT header'
 }
-foreach ($size in @(0,3MB,4194305,129MB)) {
+foreach ($size in @(0,3MB,4194305,1025MB)) {
     $refused=$false
     try {New-OrbitaProfileHeader $size $guid | Out-Null} catch { $refused = $true }
     if (!$refused) { throw "Invalid profile size accepted $size" }
 }
-Write-Host '5 profile header checks passed.'
+foreach ($mib in @(4,128,129,256,1024)) {
+    $bytes = New-OrbitaProfileHeader ($mib * 1MB) $guid
+    if ([BitConverter]::ToUInt32($bytes,32) -ne $mib * 1MB) { throw 'Profile header size' }
+}
+if ((Resolve-OrbitaProfileBytes 3GB 32MB) -ne 256MB -or
+    (Resolve-OrbitaProfileBytes 136MB 32MB) -ne 96MB -or
+    (Resolve-OrbitaProfileBytes 3GB 32MB 1024) -ne 1024MB) {
+    throw 'Profile capacity selection'
+}
+foreach ($requested in @(3,97,1025)) {
+    $refused = $false
+    try { Resolve-OrbitaProfileBytes 136MB 32MB $requested | Out-Null } catch { $refused = $true }
+    if (!$refused) { throw "Invalid requested size accepted $requested" }
+}
+Write-Host '10 profile header and 6 sizing checks passed.'

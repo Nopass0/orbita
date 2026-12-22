@@ -36,7 +36,7 @@ pub(crate) struct KernelShellHost<'a> {
     pub(crate) background: Option<bool>,
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
     pub(crate) net_stack: &'a mut NetworkStack,
-    pub(crate) live_nic: &'a mut Option<orbita_hw::E1000>,
+    pub(crate) live_nic: &'a mut Option<orbita_hw::network::NetworkDevice>,
     pub(crate) system_disk: Option<(&'a mut OrbitaDiskFs, &'a mut AhciSectorDisk)>,
 }
 
@@ -109,7 +109,31 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             .unwrap_or_default()
     }
 
-    fn ping(&mut self, target: &str) -> String {
+    fn network_status(&self) -> Option<String> {
+        use core::fmt::Write;
+        let mut out = self.net_stack.summary();
+        if let Some(nic) = self.live_nic.as_ref() {
+            let address = nic.address();
+            let stats = nic.stats();
+            let _ = write!(out,
+                "\ndriver={} pci={:02x}:{:02x}.{} mac={} carrier={} speed_mbps={} dhcp={} arp_entries={}",
+                nic.label(), address.bus, address.device, address.function,
+                orbita_net::MacAddress::new(nic.mac()).text(), nic.link_up(),
+                nic.speed_mbps(), self.net_stack.dhcp_bound, self.net_stack.arp.len());
+            let _ = write!(out,
+                "\nrx_frames={} rx_bytes={} rx_dropped={} tx_frames={} tx_bytes={} tx_backpressure={}",
+                stats.rx_frames, stats.rx_bytes, stats.rx_dropped, stats.tx_frames,
+                stats.tx_bytes, stats.tx_backpressure);
+            for interface in &self.net_stack.interfaces {
+                for dns in &interface.ipv4_dns {
+                    let _ = write!(out, "\ndns={}", dns.text());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn ping(&mut self, target: &str) -> Result<String, String> {
         self.ping_once(target)
     }
 }
@@ -163,28 +187,26 @@ impl KernelShellHost<'_> {
 
     /// One bounded ping attempt: ARP-resolve the target if needed, send an
     /// ICMP echo request, and poll the NIC until a reply or timeout.
-    fn ping_once(&mut self, target: &str) -> String {
+    fn ping_once(&mut self, target: &str) -> Result<String, String> {
         let Some(nic) = self.live_nic.as_mut() else {
-            return String::from("ping: no live network interface (e1000 not bound)");
+            return Err(String::from("ping: no live network interface"));
         };
-        let octets: Vec<u8> = target
-            .split('.')
-            .filter_map(|part| part.parse::<u8>().ok())
-            .collect();
-        if octets.len() != 4 {
-            return format!("ping: invalid address `{target}`");
-        }
-        let destination = Ipv4Address::new([octets[0], octets[1], octets[2], octets[3]]);
+        let Ok(address) = target.parse::<core::net::Ipv4Addr>() else {
+            return Err(format!("ping: invalid address `{target}`"));
+        };
+        let destination = Ipv4Address::new(address.octets());
+        let Some((_, hop)) = self.net_stack.route(destination) else {
+            return Err(format!("ping {target}: no route"));
+        };
 
-        // Resolve via ARP first (bounded poll loop; QEMU answers fast).
-        if self.net_stack.arp.lookup(destination.0).is_none() {
-            self.net_stack.send_arp_request(destination);
+        // Resolve the gateway for a remote destination, not its public IP.
+        if self.net_stack.arp.lookup(hop.0).is_none() {
+            self.net_stack.send_arp_request(hop);
             flush_tx(self.net_stack, nic);
+            let deadline = crate::gui::now_s() + 1.0;
             for _ in 0..2_000_000 {
-                for frame in nic.poll_rx() {
-                    let _ = self.net_stack.receive(&frame);
-                }
-                if self.net_stack.arp.lookup(destination.0).is_some() {
+                nic.drain_rx_with(|frame| { self.net_stack.receive(frame); });
+                if self.net_stack.arp.lookup(hop.0).is_some() || crate::gui::now_s() >= deadline {
                     break;
                 }
                 core::hint::spin_loop();
@@ -193,32 +215,37 @@ impl KernelShellHost<'_> {
 
         let sent = self.net_stack.send_icmp_echo_request(destination, 0x0B17, 1);
         if !sent {
-            return format!("ping {target}: arp resolution failed");
+            return Err(format!("ping {target}: arp resolution failed"));
         }
         flush_tx(self.net_stack, nic);
 
+        let deadline = crate::gui::now_s() + 2.0;
         for _ in 0..4_000_000 {
-            for frame in nic.poll_rx() {
-                for event in self.net_stack.receive(&frame) {
-                    if let StackEvent::IcmpEchoReply { source, .. } = event {
-                        if source == destination {
-                            let stats = nic.stats();
-                            return format!(
-                                "64 bytes from {target}: icmp_seq=1 (rx={} tx={})",
-                                stats.rx_frames, stats.tx_frames
-                            );
-                        }
-                    }
-                }
+            let mut replied = false;
+            nic.drain_rx_with(|frame| {
+                replied |= self.net_stack.receive(frame).iter().any(|event| {
+                    matches!(event, StackEvent::IcmpEchoReply { source, sequence: 1 } if *source == destination)
+                });
+            });
+            flush_tx(self.net_stack, nic);
+            if replied {
+                let stats = nic.stats();
+                return Ok(format!(
+                    "reply from {target}: icmp_seq=1 (rx={} tx={})",
+                    stats.rx_frames, stats.tx_frames
+                ));
+            }
+            if crate::gui::now_s() >= deadline {
+                break;
             }
             core::hint::spin_loop();
         }
-        format!("ping {target}: request timed out")
+        Err(format!("ping {target}: request timed out"))
     }
 }
 
 /// Push every queued TX frame through the NIC.
-fn flush_tx(net_stack: &mut NetworkStack, nic: &mut orbita_hw::E1000) {
+fn flush_tx(net_stack: &mut NetworkStack, nic: &mut orbita_hw::network::NetworkDevice) {
     while let Some(frame) = net_stack.take_tx_frame() {
         nic.send(&frame);
     }

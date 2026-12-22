@@ -5,6 +5,7 @@
 //! [`NetworkStack::receive`] and gets [`StackEvent`]s back; outbound
 //! packets returned by build helpers are the driver's to transmit.
 
+mod dhcp4;
 mod v6;
 
 use crate::arp::{ArpCache, ArpOperation, ArpPacket};
@@ -17,7 +18,7 @@ use crate::tcp::{TcpFlags, TcpSegment};
 use crate::tcp_socket::{find_endpoint, TcpEndpoint};
 use crate::tcp_state::{SendPlan, TcpAction, TcpState};
 use crate::udp::UdpDatagram;
-use orbita_std::{String, Vec, format};
+use orbita_std::{String, Vec, VecDeque, format};
 use core::net::Ipv6Addr;
 
 /// Derive an RFC 4291 modified EUI-64 link-local address from a MAC.
@@ -197,7 +198,7 @@ pub struct NetworkStack {
     pub arp: ArpCache,
     /// Echo replies awaiting transmission (destination MAC is resolved via
     /// the ARP cache by the driver).
-    pub pending_tx: Vec<Vec<u8>>,
+    pub pending_tx: VecDeque<Vec<u8>>,
     /// IPv4 packets held until their next hop answers ARP.
     pending_arp: Vec<PendingArp>,
     /// TCP endpoints (connections + listeners), stage D.2.
@@ -208,6 +209,8 @@ pub struct NetworkStack {
     pub dhcp: Option<crate::dhcp::DhcpClient>,
     /// True after the DHCP lease configured an interface (marker).
     pub dhcp_bound: bool,
+    dhcp4_timers: dhcp4::Timers,
+    dhcp_nonce: u32,
     /// DHCPv6 client (stateful IA_NA + stateless DNS).
     pub dhcp6: Option<crate::dhcpv6::Dhcp6Client>,
     /// True after a DHCPv6 lease/configuration was applied.
@@ -234,12 +237,14 @@ impl NetworkStack {
         let mut stack = Self {
             interfaces: Vec::new(),
             arp: ArpCache::new(),
-            pending_tx: Vec::new(),
+            pending_tx: VecDeque::new(),
             pending_arp: Vec::new(),
             tcp: Vec::new(),
             udp: Vec::new(),
             dhcp: None,
             dhcp_bound: false,
+            dhcp4_timers: dhcp4::Timers::default(),
+            dhcp_nonce: 0,
             dhcp6: None,
             dhcp6_bound: false,
             dhcp6_next_ms: 0,
@@ -378,7 +383,7 @@ impl NetworkStack {
                     &buf[..len],
                     &mut frame_buf,
                 ) {
-                    self.pending_tx.push(frame_buf[..total].to_vec());
+                    self.pending_tx.push_back(frame_buf[..total].to_vec());
                 }
             }
         }
@@ -525,7 +530,7 @@ impl NetworkStack {
             &packet,
             &mut frame_buf,
         )?;
-        self.pending_tx.push(frame_buf[..total].to_vec());
+        self.pending_tx.push_back(frame_buf[..total].to_vec());
         Some(StackEvent::IcmpEchoReply {
             source: request_header.destination,
             sequence: seq,
@@ -551,7 +556,7 @@ impl NetworkStack {
                 &pending.packet,
                 &mut frame_buf,
             ) {
-                self.pending_tx.push(frame_buf[..total].to_vec());
+                self.pending_tx.push_back(frame_buf[..total].to_vec());
             }
         }
     }
@@ -580,17 +585,17 @@ impl NetworkStack {
         else {
             return false;
         };
-        self.pending_tx.push(frame_buf[..total].to_vec());
+        self.pending_tx.push_back(frame_buf[..total].to_vec());
         true
     }
 
-    /// Queue an ICMP echo request to `target` (requires the target MAC in
-    /// the ARP cache; call [`NetworkStack::send_arp_request`] first).
+    /// Queue an ICMP echo request to `target` after resolving the next-hop MAC
+    /// with [`NetworkStack::send_arp_request`].
     pub fn send_icmp_echo_request(&mut self, target: Ipv4Address, identifier: u16, sequence: u16) -> bool {
-        let Some(dst_mac) = self.arp.lookup(target.0) else {
+        let Some((src_ip, src_mac, hop)) = self.route(target).map(|(i, hop)| (i.address, i.mac, hop)) else {
             return false;
         };
-        let Some((src_ip, src_mac)) = self.route(target).map(|(i, _)| (i.address, i.mac)) else {
+        let Some(dst_mac) = self.arp.lookup(hop.0) else {
             return false;
         };
 
@@ -629,17 +634,13 @@ impl NetworkStack {
         let Some(total) = EthernetFrame::build(dst_mac, src_mac, EtherType::Ipv4, &packet, &mut frame_buf) else {
             return false;
         };
-        self.pending_tx.push(frame_buf[..total].to_vec());
+        self.pending_tx.push_back(frame_buf[..total].to_vec());
         true
     }
 
     /// Take one queued TX frame (caller transmits it through the NIC).
     pub fn take_tx_frame(&mut self) -> Option<Vec<u8>> {
-        if self.pending_tx.is_empty() {
-            None
-        } else {
-            Some(self.pending_tx.remove(0))
-        }
+        self.pending_tx.pop_front()
     }
 
     // -----------------------------------------------------------------------
@@ -870,7 +871,7 @@ impl NetworkStack {
         if loopback {
             self.loopback_rx.push(frame);
         } else {
-            self.pending_tx.push(frame);
+            self.pending_tx.push_back(frame);
         }
         true
     }
@@ -879,67 +880,11 @@ impl NetworkStack {
     // DHCP client (stage D.1).
     // -----------------------------------------------------------------------
 
-    /// Starts a DHCP exchange from the first up Ethernet interface (its
-    /// MAC becomes the client id). Safe to call once at boot.
-    pub fn dhcp_start(&mut self) -> bool {
-        if self.isolated_link {
-            return false;
-        }
-        let Some(interface) = self
-            .interfaces
-            .iter()
-            .find(|i| i.kind == InterfaceKind::Ethernet && i.up)
-            .cloned()
-        else {
-            return false;
-        };
-        let mut client = crate::dhcp::DhcpClient::new(interface.mac.0, 0x0B17_0001);
-        let action = client.start();
-        self.dhcp = Some(client);
-        match action {
-            crate::dhcp::DhcpAction::Transmit(payload) => {
-                self.udp_broadcast_frame(crate::dhcp::CLIENT_PORT, crate::dhcp::SERVER_PORT, &payload)
-            }
-            _ => false,
-        }
-    }
-
-    /// Feeds one inbound DHCP datagram (called from the UDP receive path).
-    fn dhcp_input(&mut self, payload: &[u8]) {
-        let Some(mut client) = self.dhcp.take() else { return };
-        match client.on_packet(payload) {
-            crate::dhcp::DhcpAction::Transmit(reply) => {
-                self.udp_broadcast_frame(crate::dhcp::CLIENT_PORT, crate::dhcp::SERVER_PORT, &reply);
-                self.dhcp = Some(client);
-            }
-            crate::dhcp::DhcpAction::Bound { address, router, dns_servers, subnet_mask, .. } => {
-                self.dhcp = Some(client);
-                self.dhcp_bound = true;
-                // Configure the requesting interface with the lease.
-                let prefix = subnet_mask
-                    .map(|m| m.0.iter().map(|b| b.count_ones()).sum::<u32>() as u8)
-                    .unwrap_or(24);
-                if let Some(interface) = self
-                    .interfaces
-                    .iter_mut()
-                    .find(|i| i.kind == InterfaceKind::Ethernet && i.up)
-                {
-                    interface.address = address;
-                    interface.gateway = router;
-                    interface.ipv4_dns = dns_servers;
-                    interface.prefix = prefix;
-                }
-            }
-            crate::dhcp::DhcpAction::None => {
-                self.dhcp = Some(client);
-            }
-        }
-    }
-
     /// Queues an Ethernet broadcast frame carrying a UDP datagram
     /// (255.255.255.255 — the DHCP transport).
     fn udp_broadcast_frame(
         &mut self,
+        dhcp_source: Ipv4Address,
         source_port: u16,
         destination_port: u16,
         payload: &[u8],
@@ -952,10 +897,7 @@ impl NetworkStack {
         else {
             return false;
         };
-        let mut frame_buf = [0u8; 14 + 20 + 8 + 288];
-        // RFC 2131: DHCP INIT-Reboot uses IP source 0.0.0.0 (no address
-        // yet) — SLIRP rejects DISCOVERs from an already-owned address.
-        let dhcp_source = Ipv4Address::new([0, 0, 0, 0]);
+        let mut frame_buf = [0u8; 14 + 20 + 8 + 300];
         let udp_len = match crate::udp::UdpDatagram::build(
             dhcp_source,
             source_port,
@@ -992,7 +934,7 @@ impl NetworkStack {
         ) else {
             return false;
         };
-        self.pending_tx.push(frame_buf[..total].to_vec());
+        self.pending_tx.push_back(frame_buf[..total].to_vec());
         true
     }
 
@@ -1062,7 +1004,7 @@ impl NetworkStack {
             if multicast_loop {
                 self.loopback_rx.push(frame.clone());
             }
-            self.pending_tx.push(frame);
+            self.pending_tx.push_back(frame);
             return true;
         }
         let loopback = self.interfaces.iter().any(|i| i.address == destination_ip);
@@ -1091,7 +1033,7 @@ impl NetworkStack {
                 else {
                     return false;
                 };
-                self.pending_tx.push(frame_buf[..total].to_vec());
+                self.pending_tx.push_back(frame_buf[..total].to_vec());
             }
             None => {
                 if self.pending_arp.len() >= 8 {
@@ -1512,7 +1454,9 @@ impl NetworkStack {
         self.tcp.iter().filter(|ep| ep.cb.state != TcpState::Closed).flat_map(|ep| {
             ep.timers.next_deadline(ep.cb.state).into_iter()
                 .chain(ep.flow.persist.filter(|_| ep.cb.state == TcpState::Established))
-        }).min()
+        }).chain(self.dhcp4_timers.next)
+          .chain((self.dhcp6.is_some() && !self.dhcp6_bound).then_some(self.dhcp6_next_ms))
+          .min()
     }
 
     /// Consume the activity latch when entering a blocking network wait.
@@ -1557,6 +1501,7 @@ impl NetworkStack {
                 }
             }
         }
+        self.dhcp4_tick(self.tcp_now);
         self.dhcp6_tick(self.tcp_now);
     }
 
@@ -1893,7 +1838,7 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    fn nic() -> NicInfo {
+    pub(super) fn nic() -> NicInfo {
         NicInfo {
             pci_address: String::from("00:02.0"),
             driver: NicDriverKind::IntelE1000,
@@ -1902,7 +1847,7 @@ mod tests {
         }
     }
 
-    fn stack_with_nic() -> NetworkStack {
+    pub(super) fn stack_with_nic() -> NetworkStack {
         let mut stack = NetworkStack::new();
         stack.add_interface(NetworkInterface::from_nic(
             &nic(),
@@ -1911,6 +1856,21 @@ mod tests {
             24,
         ));
         stack
+    }
+
+    #[test]
+    fn remote_icmp_uses_gateway_mac_without_changing_ip_destination() {
+        let mut stack = stack_with_nic();
+        let remote = Ipv4Address::new([192, 0, 2, 77]);
+        let gateway = MacAddress::new([2, 1, 2, 3, 4, 5]);
+        assert!(!stack.send_icmp_echo_request(remote, 1, 1));
+        stack.arp.insert([10, 0, 2, 2], gateway);
+        assert!(stack.send_icmp_echo_request(remote, 1, 2));
+        let bytes = stack.take_tx_frame().unwrap();
+        let frame = EthernetFrame::parse(&bytes).unwrap();
+        assert_eq!(frame.destination, gateway);
+        assert_eq!(Ipv4Header::parse(frame.payload).unwrap().destination, remote);
+        assert!(stack.take_tx_frame().is_none());
     }
 
     #[test]
@@ -1940,7 +1900,7 @@ mod tests {
             let xid = stack.dhcp.as_ref().unwrap().transaction_id();
             let mut packet = [0u8; 288];
             for op in [DhcpOp::Offer, DhcpOp::Ack] {
-                let n = build_message(op, xid, [0; 6], None, Some(Ipv4Address::new([10, 0, 2, 2])),
+                let n = build_message(op, xid, nic().mac.0, None, Some(Ipv4Address::new([10, 0, 2, 2])),
                     &mut packet).unwrap();
                 packet[0] = 2;
                 packet[16..20].copy_from_slice(&[10, 0, 2, 15]);

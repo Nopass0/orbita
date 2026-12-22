@@ -14,29 +14,89 @@ use core::{
 };
 use orbita_hw::{
     PciAddress, PciBarKind, PciDevice, read_config_u32, write_config_u32,
-    xhci::Producer,
+    xhci::{
+        Producer,
+        dma32::{Lease, Pool, scratchpads},
+    },
     xhci_layout::{self, XhciLayout},
 };
 
 const PAGE: usize = 4096;
 const TRBS: usize = 256;
 
+static DMA32: spin::Mutex<Option<Pool>> = spin::Mutex::new(None);
+
+/// Reserve low pages only in Live boots with narrow controllers and a high
+/// heap. The diagnostic feature forces that path even on wide hardware.
+pub(crate) fn reserve_dma32(heap_end: usize) {
+    use uefi::boot::{AllocateType, MemoryType, allocate_pages};
+    let force_32 = cfg!(feature = "xhci-dma32");
+    if heap_end <= 1usize << 32 && !force_32 {
+        return;
+    }
+    let pages = crate::xhci_firmware::dma32_pages(force_32);
+    if pages == 0 {
+        return;
+    }
+    let mut count = pages;
+    while count >= 128 {
+        if let Ok(ptr) = allocate_pages(
+            AllocateType::MaxAddress(u64::from(u32::MAX)),
+            MemoryType::LOADER_DATA,
+            count,
+        ) {
+            // LOADER_DATA remains excluded from frame allocation. No memory
+            // is read or written until a lease has been granted to xHCI.
+            let base = ptr.as_ptr() as u64;
+            *DMA32.lock() = Pool::new(base, count);
+            orbita_platform::log_line_fmt(format_args!(
+                "usb: DMA32 pool pages={count} base=0x{base:x}"
+            ));
+            return;
+        }
+        count /= 2;
+    }
+    orbita_platform::log_line("usb: DMA32 pool unavailable, low heap required");
+}
+
 /// An allocation with a stable address until the slot has been disabled.
 pub(super) struct Dma {
     pub address: u64,
     layout: Layout,
+    lease: Option<Lease>,
 }
 
 impl Dma {
     pub fn new(bytes: usize, wide: bool) -> Result<Self> {
         let layout = Layout::from_size_align(bytes, if bytes == 65536 { 65536 } else { PAGE })
             .map_err(|_| "invalid DMA layout")?;
+        if !wide {
+            let lease = DMA32
+                .lock()
+                .as_mut()
+                .and_then(|pool| pool.take(bytes, layout.align()));
+            if let Some(lease) = lease {
+                let address = lease.address();
+                // SAFETY: the exclusive span is identity mapped, bounded
+                // by the pool and not yet visible to the controller.
+                unsafe { ptr::write_bytes(address as *mut u8, 0, bytes) };
+                return Ok(Self {
+                    address,
+                    layout,
+                    lease: Some(lease),
+                });
+            }
+        }
         // SAFETY: the kernel heap is identity-mapped RAM. No stack-backed DMA.
         let address = unsafe { alloc_zeroed(layout) } as u64;
         if address == 0 {
             return Err("DMA allocation");
         }
-        let area = Self { address, layout };
+        let area = Self {
+            address,
+            layout,
+            lease: None,
+        };
         if !wide && address + bytes as u64 > 1 << 32 {
             return Err("DMA above 4 GiB");
         }
@@ -76,6 +136,16 @@ impl Dma {
 
 impl Drop for Dma {
     fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            // Controller teardown paths intentionally leak a live allocation
+            // on timeout. A dropped Dma can always be recycled.
+            DMA32
+                .lock()
+                .as_mut()
+                .expect("reserved USB DMA32 pool")
+                .release(lease);
+            return;
+        }
         // SAFETY: resources stay owned until controller or endpoint quiescence.
         unsafe { dealloc(self.address as *mut u8, self.layout) };
     }
@@ -279,6 +349,10 @@ pub(super) struct Host {
 }
 
 impl Host {
+    pub fn uses_dma32(&self) -> bool {
+        self.dcbaa.lease.is_some()
+    }
+
     pub fn start(device: &PciDevice) -> Result<Self> {
         let regs = Registers::discover(device)?;
         let mut prefix = [0u8; xhci_layout::XHCI_CAP_PREFIX_LEN];
@@ -305,12 +379,12 @@ impl Host {
         if regs.read(op + 8) & 1 == 0 {
             return Err("4K pages unsupported");
         }
-        let wide = hcc & 1 != 0;
+        let wide = hcc & 1 != 0 && !cfg!(feature = "xhci-dma32");
         let stride = if hcc & 4 != 0 { 16 } else { 8 }; // dwords
         let dcbaa = Dma::new(PAGE, wide)?;
         let mut scratch = Vec::new();
         let hcs2 = regs.read(8);
-        let count = (((hcs2 >> 21) & 31) << 5 | (hcs2 >> 27)) as usize;
+        let count = scratchpads(hcs2);
         if count != 0 {
             let list = Dma::new((count * 8).max(PAGE), wide)?;
             for n in 0..count {
@@ -511,6 +585,28 @@ impl Host {
         self.command(input.address, kind << 10 | (u32::from(slot) << 24))
             .map(|_| ())
     }
+    /// Check a single storage completion without blocking or consuming HID.
+    /// USB polling will deliver unrelated transfers in their original order.
+    pub fn poll_transfer(&mut self, slot: u8, ep: u8, trb: u64) -> Result<Option<Event>> {
+        let matches = |event: &Event| event.slot == slot && event.ep == ep && event.trb == trb;
+        if let Some(at) = self.pending.iter().position(matches) {
+            return Ok(self.pending.remove(at));
+        }
+        for _ in 0..16 {
+            let Some(e) = self.event() else { break };
+            match e.kind {
+                32 if matches(&e) => return Ok(Some(e)),
+                32 => self.pending.push_back(e),
+                37 => {
+                    self.failed = true;
+                    return Err("host controller event");
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     pub fn next(&mut self) -> Option<Event> {
         if let Some(e) = self.pending.pop_front() {
             return Some(e);

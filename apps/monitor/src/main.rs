@@ -37,6 +37,7 @@ struct OsInfo {
     cpus: u32,
     /// Heap size in 4 KiB pages.
     heap_pages: u64,
+    ram: Option<os::Ram>,
 }
 
 impl Default for OsInfo {
@@ -45,13 +46,14 @@ impl Default for OsInfo {
             renderer: "неизвестно".to_string(),
             cpus: 0,
             heap_pages: 0,
+            ram: None,
         }
     }
 }
 
 /// Parse `Orbita OS 0.1.0 x86_64-uefi | renderer=... | cpus=4 | heap_pages=32768`.
 fn parse_os_info(raw: &str) -> OsInfo {
-    let mut info = OsInfo::default();
+    let mut info = OsInfo { ram: os::Ram::from_info(raw), ..OsInfo::default() };
     for part in raw.split('|') {
         let part = part.trim();
         if let Some(value) = part.strip_prefix("renderer=") {
@@ -113,7 +115,7 @@ fn format_report(info: &OsInfo, network: &str, uptime_secs: u64, updates: u64, p
         "uptime={uptime_secs}\ncpus={}\nrenderer={}\nmemory={}\nnetwork={network}\nupdates={updates}\npaused={paused}\n",
         info.cpus,
         info.renderer,
-        format_memory(info.heap_pages),
+        info.capacity(),
     )
 }
 
@@ -129,8 +131,23 @@ fn renderer_label(renderer: &str) -> String {
     format!("Графика · {renderer}")
 }
 
-fn memory_label(heap_pages: u64) -> String {
-    format!("Память · {}", format_memory(heap_pages))
+impl OsInfo {
+    fn capacity(&self) -> String {
+        match self.ram {
+            Some(ram) => format!("{} МиБ", ram.mib()),
+            None if self.heap_pages != 0 => format_memory(self.heap_pages),
+            None => "неизвестно".to_string(),
+        }
+    }
+
+    fn memory_label(&self) -> String {
+        let title = match self.ram {
+            Some(os::Ram::BootUsable(_)) => "При старте",
+            None if self.heap_pages != 0 => "Куча ядра",
+            _ => "Память",
+        };
+        format!("{title} · {}", self.capacity())
+    }
 }
 
 fn network_label(summary: &str) -> String {
@@ -178,7 +195,7 @@ impl State {
         put(ui, "uptime", &uptime_label(now_secs()));
         put(ui, "cpu", &cpu_label(self.info.cpus));
         put(ui, "renderer", &renderer_label(&self.info.renderer));
-        put(ui, "memory", &memory_label(self.info.heap_pages));
+        put(ui, "memory", &self.info.memory_label());
         put(ui, "network", &network_label(&self.network));
         put(ui, "updates", &updates_label(self.updates));
     }
@@ -189,7 +206,7 @@ impl State {
             now_secs(),
             self.info.cpus,
             self.info.renderer,
-            format_memory(self.info.heap_pages),
+            self.info.capacity(),
             self.network,
             self.updates,
         )
@@ -279,7 +296,16 @@ mod tests {
         assert_eq!(format_memory(32768), "128 МиБ");
         assert_eq!(format_memory(0), "0 МиБ");
         assert_eq!(format_memory(1), "4 КиБ");
-        assert_eq!(memory_label(32768), "Память · 128 МиБ");
+        assert_eq!(parse_os_info("heap_pages=32768").memory_label(), "Куча ядра · 128 МиБ");
+    }
+
+    #[test]
+    fn monitor_prefers_installed_memory_and_marks_boot_fallback() {
+        let info = parse_os_info("cpus=4 | heap_pages=32768 | ram_kib=524288");
+        assert_eq!(info.memory_label(), "Память · 512 МиБ");
+        assert!(format_report(&info, "", 0, 0, false).contains("memory=512 МиБ"));
+        let info = parse_os_info("heap_pages=32768 | usable_kib=347636");
+        assert_eq!(info.memory_label(), "При старте · 339 МиБ");
     }
 
     #[test]

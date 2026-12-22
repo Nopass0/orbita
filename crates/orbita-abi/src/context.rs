@@ -1,0 +1,200 @@
+//! Same-process user execution. A runtime can supply a separate stack,
+//! instruction stream and TLS pointer. SYSCALL or a timer interrupt returns
+//! the registers to the runtime before interpreting the guest's syscall ABI.
+//! Both user contexts have the same privileges and share an address space.
+
+/// The user context issued SYSCALL. RCX and R11 follow the x86-64 ABI.
+pub const SYSCALL: u64 = 1;
+/// A quantum elapsed. Resume with all registers intact.
+pub const TIMER: u64 = 2;
+/// The first request moved this job to the main scheduler. Retry unchanged.
+pub const RETRY: u64 = 3;
+
+/// First byte eligible for a statically addressed executable.
+pub const FIXED_BASE: u64 = 2 << 20;
+/// End of the optional exclusive identity window for ET_EXEC binaries.
+pub const FIXED_END: u64 = 160 << 20;
+
+/// Start of the anonymous heap.
+pub const LOW: u64 = 64 << 39;
+/// Exclusive limit of user context addresses, below the canonical hole.
+pub const HIGH: u64 = 112 << 39;
+
+/// Sparse anonymous range, outside the allocator's private heap.
+pub const MAP_BASE: u64 = 80 << 39;
+/// Maximum number of bytes requested in one page operation.
+pub const MAP_CHUNK: u64 = 2 << 20;
+/// Allocate new zeroed pages. Reject any overlap.
+pub const COMMIT: u64 = 1;
+/// Change access on a fully committed range.
+pub const PROTECT: u64 = 2;
+/// Release present pages and empty intermediate tables.
+pub const RELEASE: u64 = 3;
+/// Duplicate a bounded range into an inactive address space owned by this runtime.
+pub const COPY_RANGE: u64 = 4;
+/// Swap the sparse mappings with a numbered inactive address space.
+pub const EXCHANGE: u64 = 5;
+/// Release all private pages of a numbered inactive address space.
+pub const DISCARD: u64 = 6;
+/// Per-process inactive slots, numbered 1 through this inclusive bound.
+pub const PARKED_SPACES: usize = 7;
+
+/// User-visible x86-64 state. The caller cannot choose the page-table root,
+/// segment selectors or privileged flags. All fields accept every bit pattern.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Registers {
+    /// Saved RAX.
+    pub rax: u64,
+    /// Saved RBX.
+    pub rbx: u64,
+    /// Saved RCX.
+    pub rcx: u64,
+    /// Saved RDX.
+    pub rdx: u64,
+    /// Saved RSI.
+    pub rsi: u64,
+    /// Saved RDI.
+    pub rdi: u64,
+    /// Saved RBP.
+    pub rbp: u64,
+    /// Saved R8.
+    pub r8: u64,
+    /// Saved R9.
+    pub r9: u64,
+    /// Saved R10.
+    pub r10: u64,
+    /// Saved R11.
+    pub r11: u64,
+    /// Saved R12.
+    pub r12: u64,
+    /// Saved R13.
+    pub r13: u64,
+    /// Saved R14.
+    pub r14: u64,
+    /// Saved R15.
+    pub r15: u64,
+    /// Saved RIP.
+    pub rip: u64,
+    /// Saved RFLAGS.
+    pub rflags: u64,
+    /// Saved RSP.
+    pub rsp: u64,
+    /// User-mode thread pointer (FS).
+    pub fs_base: u64,
+    /// Must be zero. Keeps the FX area aligned.
+    pub reserved: u64,
+    /// x87, SSE and MXCSR state in FXSAVE64 format.
+    pub fpu: [u8; 512],
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        // SAFETY: only integers and bytes, explicit padding.
+        let mut r: Self = unsafe { core::mem::zeroed() };
+        r.rflags = 0x202;
+        r.fpu[0..2].copy_from_slice(&0x037fu16.to_le_bytes());
+        r.fpu[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+        r
+    }
+}
+
+impl Registers {
+    /// Restrict status bits and reject addresses which cannot be restored.
+    /// Page ownership and residency are checked separately by the kernel.
+    pub fn sanitize(&mut self) -> bool {
+        if self.reserved != 0
+            || !((LOW..HIGH).contains(&self.rip) || (FIXED_BASE..FIXED_END).contains(&self.rip))
+            || !(LOW..=HIGH).contains(&self.rsp)
+            || (self.fs_base != 0
+                && !(LOW..HIGH).contains(&self.fs_base)
+                && !(FIXED_BASE..FIXED_END).contains(&self.fs_base))
+        {
+            return false;
+        }
+        // Arithmetic flags + direction, bit 1 and IF. No IOPL, NT or TF.
+        self.rflags = (self.rflags & 0xcd5) | 0x202;
+        // Keep only guaranteed MXCSR bits before FXRSTOR.
+        let mxcsr = u32::from_le_bytes(self.fpu[24..28].try_into().unwrap()) & 0xffbf;
+        self.fpu[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn valid() -> Registers {
+        Registers {
+            rip: LOW,
+            rsp: LOW + 0x2000,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn layout_and_startup() {
+        assert_eq!(core::mem::size_of::<Registers>(), 672);
+        assert_eq!(core::mem::offset_of!(Registers, fpu), 160);
+        let mut r = valid();
+        assert!(r.sanitize());
+        assert_eq!(r.rflags, 0x202);
+        assert_eq!(&r.fpu[24..28], &[0x80, 0x1f, 0, 0]);
+    }
+    #[test]
+    fn flags_and_fx_control_are_unprivileged() {
+        let mut r = valid();
+        r.rflags = !0;
+        r.fpu.fill(255);
+        assert!(r.sanitize());
+        assert_eq!(r.rflags, 0xed7);
+        assert_eq!(&r.fpu[24..28], &[0xbf, 0xff, 0, 0]);
+        r.rflags = 0;
+        assert!(r.sanitize());
+        assert_eq!(r.rflags, 0x202);
+    }
+    #[test]
+    fn rejects_invalid_canonical_ranges() {
+        for bad in [0, LOW - 1, HIGH, u64::MAX] {
+            assert!(
+                !Registers {
+                    rip: bad,
+                    ..valid()
+                }
+                .sanitize()
+            );
+            if bad != 0 {
+                assert!(
+                    !Registers {
+                        fs_base: bad,
+                        ..valid()
+                    }
+                    .sanitize()
+                )
+            }
+            if bad != HIGH {
+                assert!(
+                    !Registers {
+                        rsp: bad,
+                        ..valid()
+                    }
+                    .sanitize()
+                )
+            }
+        }
+        assert!(
+            !Registers {
+                reserved: 1,
+                ..valid()
+            }
+            .sanitize()
+        );
+        assert!(
+            Registers {
+                fs_base: HIGH - 1,
+                rsp: HIGH,
+                ..valid()
+            }
+            .sanitize()
+        );
+    }
+}

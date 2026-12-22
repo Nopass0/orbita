@@ -17,6 +17,45 @@ pub(crate) fn open_graphics_output() -> Result<ScopedProtocol<GraphicsOutput>, S
     boot::open_protocol_exclusive::<GraphicsOutput>(handle).map_err(|err| err.status())
 }
 
+/// Total installed system RAM, if the firmware provides a complete
+/// inventory. Read it before ExitBootServices. Only the resulting count
+/// survives, never a pointer to a reclaimable configuration table.
+pub(crate) fn installed_memory() -> Option<u64> {
+    use orbita_hw::smbios::{installed_bytes, table_bounds};
+    use uefi::mem::memory_map::MemoryMap;
+    use uefi::table::cfg::ConfigTableEntry;
+
+    let map = boot::memory_map(UefiMemoryType::LOADER_DATA).ok()?;
+    let read = |address: u64, len: usize| {
+        let end = address.checked_add(len as u64)?;
+        if address == 0 || end > 1 << 47 || !map.entries().any(|d|
+            matches!(d.ty, UefiMemoryType::ACPI_RECLAIM | UefiMemoryType::ACPI_NON_VOLATILE
+                | UefiMemoryType::BOOT_SERVICES_DATA | UefiMemoryType::RUNTIME_SERVICES_DATA)
+                && address >= d.phys_start
+                && end - d.phys_start <= d.page_count.saturating_mul(4096)) {
+            return None;
+        }
+        // SAFETY: UEFI supplies these immutable tables in its identity
+        // map. The extent fits a single firmware RAM descriptor above.
+        Some(unsafe { core::slice::from_raw_parts(address as *const u8, len) })
+    };
+    uefi::system::with_config_table(|tables| {
+        for (guid, length) in [
+            (ConfigTableEntry::SMBIOS3_GUID, 24),
+            (ConfigTableEntry::SMBIOS_GUID, 31),
+        ] {
+            for entry in tables.iter().filter(|e| e.guid == guid) {
+                if let Some((address, length)) = read(entry.address as u64, length).and_then(table_bounds)
+                    && let Some(bytes) = read(address, length).and_then(installed_bytes)
+                {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    })
+}
+
 /// Enabled, healthy xAPIC destinations from firmware, excluding the BSP.
 /// Kept inline because the kernel heap is not available during enumeration.
 pub(crate) fn application_processors() -> ([u8; 7], usize) {

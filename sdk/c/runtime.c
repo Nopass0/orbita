@@ -862,6 +862,14 @@ int64_t orb_fd_create(const char *path, size_t len) {
     return -ORB_FS_IO_ERROR;
 }
 
+int64_t orb_fd_create_new(const char *path, size_t len) {
+    if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
+    if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t token = (int64_t)orb_call(ORB_FD_CREATE, (uintptr_t)path, len, 1, 0);
+    if (token > 0 || (token < 0 && token >= -ORB_FS_ALREADY_EXISTS)) return token;
+    return -ORB_FS_IO_ERROR;
+}
+
 /* Append an existing file only; never create or truncate by implication. */
 int64_t orb_std_fd_append(const void *path, size_t len) {
     if (orb_call(ORB_FD_APPEND_CAPS, 0, 0, 0, 0) != ORB_FD_APPEND_V1) return -ORB_FS_UNSUPPORTED;

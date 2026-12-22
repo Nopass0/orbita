@@ -1,5 +1,6 @@
 """Build an isolated live USB distribution without accessing any block device."""
 from pathlib import Path
+import argparse
 import hashlib
 import os
 import runpy
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 live = runpy.run_path(str(ROOT / "scripts/make-live-usb.py"))
 
 
-def publish(efi, folder):
+def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"]):
     loader = efi.read_bytes()
     live["verify_loader"](loader)
     folder.mkdir(parents=True, exist_ok=True)
@@ -23,7 +24,7 @@ def publish(efi, folder):
         (temp / "BOOTX64.EFI").write_bytes(loader)
         (temp / "BOOTX64.sha256").write_text(hashlib.sha256(loader).hexdigest(), encoding="ascii")
         with (temp / "Orbita-Live-x86_64.img").open("xb") as image:
-            live["write_image"](image, loader)
+            live["write_image"](image, loader, profile_mib)
         shutil.copyfile(ROOT / "scripts/Orbita-USB.ps1", temp / "Orbita-USB.ps1")
         shutil.copyfile(ROOT / "docs/live-usb.md", temp / "live-usb.md")
         with (temp / "Orbita-Live-x86_64.img").open("rb") as image:
@@ -42,12 +43,18 @@ def publish(efi, folder):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile-mib", type=int, default=live["DEFAULT_PROFILE_MIB"],
+                        help="total ORBITA.DAT size in the image (4–1024 MiB)")
+    args = parser.parse_args()
+    if not 4 <= args.profile_mib <= 1024:
+        parser.error("--profile-mib must be from 4 to 1024")
     os.chdir(ROOT)
     subprocess.run(["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--", "pack-all"], check=True)
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target/orbita-pkg.img"))
     # Reuse the Cargo cache. Only the Live folder receives this firmware.
     subprocess.run(["cargo", "kernel", "--locked", "--features", "live-usb", "--target-dir", "target/live-build"], check=True, env=env)
-    publish(ROOT / "target/live-build/x86_64-orbita-uefi/release/orbita-kernel.efi", ROOT / "dist/Orbita-Live")
+    publish(ROOT / "target/live-build/x86_64-orbita-uefi/release/orbita-kernel.efi", ROOT / "dist/Orbita-Live", args.profile_mib)
 
 
 if __name__ == "__main__":

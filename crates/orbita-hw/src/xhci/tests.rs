@@ -9,6 +9,49 @@ fn config(n: u8, functions: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn temporary_root_port_errors_retry_only_on_later_scans() {
+    let mut p = RootPort::default();
+    assert_eq!(p.observe(0, false, false), PortAction::Idle);
+    // An ordinary USB 2 connection can remain disabled until reset.
+    for _ in 0..3 {
+        assert_eq!(p.observe(1, false, false), PortAction::Enumerate);
+    }
+    for _ in 0..4 {
+        assert_eq!(p.observe(3, false, false), PortAction::Idle);
+    }
+    assert_eq!(p.observe(0, false, false), PortAction::Idle);
+    assert_eq!(p.observe(3, false, false), PortAction::Enumerate);
+    assert_eq!(p.observe(3, true, false), PortAction::Keep);
+}
+
+#[test]
+fn new_connection_retires_the_slot_even_if_disconnect_was_missed() {
+    let mut p = RootPort::default();
+    let replace = 1 << 17 | 3;
+    assert_eq!(p.observe(3, false, false), PortAction::Enumerate);
+    assert_eq!(p.observe(3, true, false), PortAction::Keep);
+    assert_eq!(p.observe(replace, true, false), PortAction::Enumerate);
+    p.stop();
+    assert_eq!(p.observe(3, false, false), PortAction::Idle);
+    assert_eq!(p.observe(replace, false, false), PortAction::Enumerate);
+    assert_eq!(p.observe(1, true, false), PortAction::Enumerate);
+    assert_eq!(p.observe(0, true, false), PortAction::Idle);
+}
+
+#[test]
+fn input_endpoint_recovery_is_bounded_even_if_each_slot_stalls() {
+    let mut p = RootPort::default();
+    assert_eq!(p.observe(3, false, false), PortAction::Enumerate);
+    for _ in 0..2 {
+        assert_eq!(p.observe(3, true, false), PortAction::Keep);
+        assert_eq!(p.observe(3, true, true), PortAction::Enumerate);
+    }
+    // Keep other functioning HID interfaces once the retry limit is reached.
+    assert_eq!(p.observe(3, true, true), PortAction::Keep);
+    assert_eq!(p.observe(1, true, false), PortAction::Idle);
+}
+
+#[test]
 fn composite_boot_hid_and_bulk_keep_their_own_endpoints() {
     let bytes = config(
         3,
@@ -26,6 +69,10 @@ fn composite_boot_hid_and_bulk_keep_their_own_endpoints() {
     assert_eq!(f[2].input.dci, 7);
     assert_eq!(f[2].output.unwrap().dci, 6);
     assert_eq!(f[2].input.packet, 1024);
+    assert_eq!(unique_storage_interface(&f), Some(2));
+    assert_eq!(unique_storage_interface(&f[..2]), None);
+    let second = Interface { number: 3, ..f[2] };
+    assert_eq!(unique_storage_interface(&[f[2], second]), None);
     for n in 0..bytes.len() {
         assert!(interfaces(&bytes[..n]).is_none());
     }

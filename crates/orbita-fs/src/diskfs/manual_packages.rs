@@ -9,8 +9,9 @@ use alloc::{format, string::String, vec::Vec};
 
 /// Managed directory on the persistent system volume, not a package search path.
 pub const DIRECTORY: &str = "/var/lib/orbita/pkg/manual";
-/// Size limit for one image. Reject before traversing its disk chain.
-pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Bound a package before walking its disk chain. Allow a 14 MiB Rust std
+/// image plus file headers, alignment and the ORBEXEC manifest.
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// OrbitaFS stores 56 bytes per path component, of which 8 are `.orbexec`.
 const MAX_NAME_BYTES: usize = 48;
 

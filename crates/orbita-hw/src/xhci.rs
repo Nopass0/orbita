@@ -3,8 +3,64 @@
 use crate::usb_hid::Transition;
 use alloc::vec::Vec;
 
+pub mod bulk;
+pub mod dma32;
+
 #[cfg(test)]
 mod tests;
+
+/// Action for one xHCI root port at the next periodic poll. Any existing
+/// children and their parent slot must be disabled before a new attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortAction {
+    /// Keep a working device and all its endpoints.
+    Keep,
+    /// Retire old slots, if any, and start one enumeration attempt.
+    Enumerate,
+    /// Retire old slots and wait for another physical connection.
+    Idle,
+}
+
+/// Bound retries separately for each physical connection. An enabled root
+/// device may request a retry only if it handles input exclusively. A disk
+/// never inherits write authority from an earlier slot on the same port.
+#[derive(Clone, Copy, Default)]
+pub struct RootPort {
+    attempts: u8,
+}
+
+impl RootPort {
+    const MAX_ATTEMPTS: u8 = 3;
+
+    /// Observe one PORTSC sample. A latched connect status change invalidates
+    /// the previous slot even when a replacement has already been plugged in.
+    pub fn observe(&mut self, status: u32, attached: bool, input_halted: bool) -> PortAction {
+        let connected = status & 1 != 0;
+        let enabled = status & 2 != 0;
+        let changed = status & (1 << 17) != 0;
+        if !connected || changed {
+            self.attempts = 0;
+        }
+        if !connected {
+            return PortAction::Idle;
+        }
+        let exhausted = self.attempts >= Self::MAX_ATTEMPTS;
+        if !changed && attached && enabled && (!input_halted || exhausted) {
+            return PortAction::Keep;
+        }
+        if exhausted {
+            return PortAction::Idle;
+        }
+        self.attempts += 1;
+        PortAction::Enumerate
+    }
+
+    /// An unsupported device or a slot that failed to retire must not be
+    /// probed on every scan. Await an actual disconnection or replacement.
+    pub fn stop(&mut self) {
+        self.attempts = Self::MAX_ATTEMPTS;
+    }
+}
 
 /// USB function drivers supported on directly attached devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +158,16 @@ pub struct Interface {
     pub input: Endpoint,
     /// Bulk OUT on a storage interface.
     pub output: Option<Endpoint>,
+}
+
+/// Return the BOT interface usable for a unique boot-device binding.
+///
+/// A multi-function disk may still appear in the USB enumeration. Selecting
+/// its first mass storage function as a persistence target is ambiguous.
+pub fn unique_storage_interface(functions: &[Interface]) -> Option<u8> {
+    let mut disks = functions.iter().filter(|f| f.driver == Driver::Storage);
+    let number = disks.next()?.number;
+    disks.next().is_none().then_some(number)
 }
 
 /// Parse the entire configuration including optional class descriptors. Never

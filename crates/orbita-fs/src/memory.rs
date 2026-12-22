@@ -298,6 +298,29 @@ impl MemoryVolume {
     pub(crate) fn replace_regular_file(
         &mut self, path: &str, contents: &[u8],
     ) -> Result<InodeId, FsError> {
+        self.replace_version(path, contents.len(), || {
+            let mut data = Vec::new();
+            data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+            data.extend_from_slice(contents);
+            Ok(Arc::new(data))
+        })
+    }
+
+    /// Share a complete immutable version between regular files. Paths have
+    /// independent metadata and quotas. A later write detaches only its file.
+    pub fn install_version(&mut self, path: &str, data: Arc<Vec<u8>>) -> Result<(), FsError> {
+        self.replace_version(path, data.len(), || Ok(data)).map(|_| ())
+    }
+
+    /// Pin a file version for package parsing without copying its contents.
+    /// Replacements or unlinking do not change or invalidate this snapshot.
+    pub fn file_version(&self, path: &str) -> Result<Arc<Vec<u8>>, FsError> {
+        self.version(self.resolve_regular_file(path)?).cloned()
+    }
+
+    fn replace_version(
+        &mut self, path: &str, length: usize, build: impl FnOnce() -> Result<Arc<Vec<u8>>, FsError>,
+    ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child_following(parent, name, 0)?;
         let old_blocks = if let Some(inode) = existing {
@@ -310,14 +333,12 @@ impl MemoryVolume {
             0
         };
         let block_size = self.geometry.block_size;
-        let required = (contents.len() as u64).div_ceil(u64::from(block_size.0));
+        let required = (length as u64).div_ceil(u64::from(block_size.0));
         if required.saturating_sub(old_blocks) > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
 
-        let mut replacement = Vec::new();
-        replacement.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
-        replacement.extend_from_slice(contents);
+        let replacement = build()?;
         let inode = match existing {
             Some(inode) => inode,
             None => {
@@ -326,9 +347,17 @@ impl MemoryVolume {
             }
         };
         let node = self.node_mut(inode)?;
-        node.data = MemoryNodeData::File(Arc::new(replacement));
+        node.data = MemoryNodeData::File(replacement);
         Self::update_file_blocks(node, block_size);
         Ok(inode)
+    }
+
+    // create_file itself rejects an existing name without following the
+    // final symlink, including a dangling one.
+    pub(crate) fn create_regular_exclusive(&mut self, path: &str) -> Result<InodeId, FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let directory = DirectoryHandle(self.handle_for_inode(parent));
+        Ok(self.create_file(directory, name, FileCreateOptions::default())?.inode)
     }
 
     // A single mutable volume borrow covers the lookup and optional create.
@@ -1806,6 +1835,25 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+
+    #[test]
+    fn package_staging_shares_bytes_but_preserves_independent_versions_and_quotas() {
+        // 16 reserved blocks, one root block and three free data blocks.
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let data = Arc::new(vec![15; 512]);
+        fs.install_version("/delivery", data.clone()).unwrap();
+        fs.install_version("/installed", fs.file_version("/delivery").unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&data, &fs.file_version("/installed").unwrap()));
+        let dest = fs.resolve_regular_file("/installed").unwrap();
+        fs.write_regular_file(dest, 0, b"!").unwrap();
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        assert_eq!(fs.file_version("/delivery").unwrap()[0], 15);
+        assert_eq!(fs.install_version("/installed", Arc::new(vec![0; 1536])), Err(FsError::NoSpace));
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        fs.remove_path("/delivery").unwrap();
+        assert_eq!(data[0], 15);
+    }
 
     #[test]
     fn rename_rejects_self_and_descendants_through_aliases_before_detaching() {

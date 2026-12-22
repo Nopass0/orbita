@@ -1,6 +1,7 @@
 //! Live profile format. Encode the namespace, not open handles. Rebuild a
 //! separate tree and swap only after validating the complete input.
 use super::*;
+use crate::portable::{Snapshot, SnapshotSource};
 use alloc::format;
 
 const MAX_ENTRIES: usize = 32768;
@@ -14,25 +15,33 @@ fn reserved(name: &str) -> bool {
     )
 }
 
-struct Reader<'a>(&'a [u8]);
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let (v, rest) = self.0.split_at_checked(n).ok_or("truncated Live tree")?;
-        self.0 = rest;
-        Ok(v)
+struct Reader<'a>(&'a mut dyn SnapshotSource);
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut data = [0; N];
+        self.0.read_into(&mut data)?;
+        Ok(data)
     }
     fn num(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.take()?))
     }
-    fn field(&mut self, limit: usize) -> Result<&'a [u8]> {
+    fn field(&mut self, limit: usize) -> Result<Vec<u8>> {
         let n = self.num()? as usize;
         if n > limit {
             return Err("oversized Live field");
         }
-        self.take(n)
+        if n > self.0.remaining() {
+            return Err("truncated Live tree");
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(n)
+            .map_err(|_| "USB state out of memory")?;
+        data.resize(n, 0);
+        self.0.read_into(&mut data)?;
+        Ok(data)
     }
-    fn text(&mut self) -> Result<&'a str> {
-        let s = core::str::from_utf8(self.field(MAX_PATH)?).map_err(|_| "invalid UTF8")?;
+    fn text(&mut self) -> Result<String> {
+        let s = String::from_utf8(self.field(MAX_PATH)?).map_err(|_| "invalid UTF8")?;
         if s.is_empty() || s.contains('\0') {
             return Err("invalid Live name");
         }
@@ -47,6 +56,9 @@ impl<'a> Reader<'a> {
             return Err("oversized ACL");
         }
         let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(n as usize)
+            .map_err(|_| "USB state out of memory")?;
         for _ in 0..n {
             let tag = self.num()?;
             let id = self.num()?;
@@ -60,7 +72,7 @@ impl<'a> Reader<'a> {
     }
 }
 struct Writer {
-    out: Vec<u8>,
+    out: Snapshot,
     limit: usize,
 }
 impl Writer {
@@ -68,11 +80,17 @@ impl Writer {
         if b.len() > self.limit - self.out.len() {
             return Err("USB profile full");
         }
-        self.out
-            .try_reserve(b.len())
-            .map_err(|_| "USB profile out of memory")?;
-        self.out.extend_from_slice(b);
-        Ok(())
+        self.out.extend(b)
+    }
+    fn file(&mut self, bytes: &Arc<Vec<u8>>) -> Result<()> {
+        self.num(u32::try_from(bytes.len()).map_err(|_| "USB profile full")?)?;
+        if bytes.len() > self.limit - self.out.len() {
+            return Err("USB profile full");
+        }
+        if bytes.len() < 4096 {
+            return self.add(bytes);
+        }
+        self.out.share(bytes)
     }
     fn num(&mut self, n: u32) -> Result<()> {
         self.add(&n.to_le_bytes())
@@ -121,11 +139,17 @@ impl Profile {
     /// Serialize persistent roots, settings and link identities without
     /// following a symlink or importing files through its target.
     pub fn encode(&self, fs: &MemoryVolume, settings: &[u8], limit: usize) -> Result<Vec<u8>> {
+        self.snapshot(fs, settings, limit)?.flatten()
+    }
+
+    /// Capture metadata and immutable large file references for a streamed
+    /// write. Changes to the live filesystem cannot alter an in-flight image.
+    pub fn snapshot(&self, fs: &MemoryVolume, settings: &[u8], limit: usize) -> Result<Snapshot> {
         if settings.len() > 1024 {
             return Err("USB preference size");
         }
         let mut w = Writer {
-            out: Vec::new(),
+            out: Snapshot::default(),
             limit,
         };
         w.add(MAGIC)?;
@@ -170,7 +194,7 @@ impl Profile {
                             w.num(5)?;
                         } else {
                             w.num(2)?;
-                            w.field(b)?;
+                            w.file(b)?;
                         }
                     }
                     MemoryNodeData::Symlink(dest) => {
@@ -201,11 +225,23 @@ impl Profile {
         bytes: &[u8],
         decode: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Result<T> {
-        let mut r = Reader(bytes);
-        if r.take(8)? != MAGIC {
+        let mut source = bytes;
+        self.restore_stream(fs, &mut source, decode)
+    }
+
+    /// Restore directly into tentative file bodies. The previous filesystem
+    /// remains intact until structure and media checks both succeed.
+    pub fn restore_stream<T>(
+        &self,
+        fs: &mut MemoryVolume,
+        source: &mut dyn SnapshotSource,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<T> {
+        let mut r = Reader(source);
+        if &r.take::<8>()? != MAGIC {
             return Err("invalid Live tree");
         }
-        let settings = decode(r.field(1024)?).ok_or("invalid Live preferences")?;
+        let settings = decode(&r.field(1024)?).ok_or("invalid Live preferences")?;
         let root = InodeId(1);
         let mut top = fs.nodes[&root].clone();
         let MemoryNodeData::Directory(d) = &mut top.data else {
@@ -238,7 +274,10 @@ impl Profile {
             }
             let &(parent_id, ref prefix) = index.get(parent as usize).ok_or("bad parent")?;
             let name = r.text()?;
-            if name.contains('/') || matches!(name, "." | "..") || (parent == 0 && reserved(name)) {
+            if name.contains('/')
+                || matches!(name.as_str(), "." | "..")
+                || (parent == 0 && reserved(&name))
+            {
                 return Err("reserved USB path");
             }
             let full = format!("{prefix}/{name}");
@@ -267,12 +306,8 @@ impl Profile {
                                 .ok_or("missing Live resource")?
                                 .clone()
                         } else {
-                            let field = r.field(crate::portable::MAX_STATE)?;
-                            let mut data = Vec::new();
-                            data.try_reserve_exact(field.len())
-                                .map_err(|_| "file memory")?;
-                            data.extend_from_slice(field);
-                            Arc::new(data)
+                            let length = r.num()? as usize;
+                            r.0.read_file(length)?
                         };
                         let mut n =
                             MemoryNode::file(id, parent_id, InodePermissions(0), FileMode(0));
@@ -284,7 +319,7 @@ impl Profile {
                         n.data = MemoryNodeData::File(content);
                         n
                     }
-                    3 => MemoryNode::symlink(id, parent_id, r.text()?.into()),
+                    3 => MemoryNode::symlink(id, parent_id, r.text()?),
                     _ => return Err("unknown USB node type"),
                 };
                 n.metadata.permissions = InodePermissions((r.num()? & 0o1777) as u16);
@@ -311,14 +346,16 @@ impl Profile {
             else {
                 return Err("non-directory parent");
             };
-            if d.insert(name.into(), id).is_some() {
+            if d.insert(name, id).is_some() {
                 return Err("duplicate USB path");
             }
+            index
+                .try_reserve(1)
+                .map_err(|_| "USB state out of memory")?;
             index.push((id, full));
         }
-        if !r.0.is_empty()
-            || nodes.values().map(|n| n.metadata.blocks).sum::<u64>() > fs.geometry.block_count
-        {
+        r.0.finish()?;
+        if nodes.values().map(|n| n.metadata.blocks).sum::<u64>() > fs.geometry.block_count {
             return Err("invalid Live tree size");
         }
         fs.nodes = nodes;
@@ -379,6 +416,40 @@ mod tests {
         assert_eq!(next.read_file_path("/system/kernel").unwrap(), b"rom");
         assert_eq!(next.read_file_path("/home/user/large").unwrap().len(), 8192);
     }
+    #[test]
+    fn in_flight_files_survive_removal_and_corrupt_stream_cannot_replace_tree() {
+        let mut fs = seed();
+        let profile = Profile::capture(&fs);
+        let data = vec![0x8b; 128 * 1024 + 29];
+        fs.create_file_path("/home/user/archive", &data).unwrap();
+        let snapshot = profile.snapshot(&fs, b"cfg", 512 * 1024).unwrap();
+        assert!(matches!(
+            profile.snapshot(&fs, b"cfg", snapshot.len() - 1),
+            Err("USB profile full")
+        ));
+        fs.remove_path("/home/user/archive").unwrap();
+        let wire = snapshot.flatten().unwrap();
+        struct Damaged<'a>(&'a [u8]);
+        impl SnapshotSource for Damaged<'_> {
+            fn remaining(&self) -> usize {
+                self.0.len()
+            }
+            fn read_into(&mut self, dst: &mut [u8]) -> Result<()> {
+                self.0.read_into(dst)
+            }
+            fn finish(&self) -> Result<()> {
+                Err("USB checksum mismatch")
+            }
+        }
+        assert_eq!(
+            profile.restore_stream(&mut fs, &mut Damaged(&wire), |_| Some(())),
+            Err("USB checksum mismatch")
+        );
+        assert!(fs.read_file_path("/home/user/archive").is_err());
+        profile.restore(&mut fs, &wire, |_| Some(())).unwrap();
+        assert_eq!(fs.read_file_path("/home/user/archive").unwrap(), data);
+    }
+
     #[test]
     fn truncated_or_untrusted_state_never_changes_volume() {
         let mut fs = seed();

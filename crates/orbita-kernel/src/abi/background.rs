@@ -324,7 +324,7 @@ impl Job {
                     unsafe { syscall::tick_stopped(&completed.frame, crate::scheduler::timer_tick) }
                 } else {
                     // Process trees and exec use the BSP's COW fault handler.
-                    if matches!(completed.frame.rax, nr::PROCESS_FORK | nr::PROCESS_EXEC) {
+                    if matches!(completed.frame.rax, nr::PROCESS_FORK | nr::PROCESS_EXEC | nr::CONTEXT_RUN) {
                         self.local = true;
                     }
                     unsafe { syscall::dispatch_stopped(&mut completed.frame) }
@@ -339,7 +339,7 @@ impl Job {
                 syscall::request_switch(&frame);
             }
             // SAFETY: a fresh ELF or a kernel-owned resume frame, with live mappings.
-            unsafe { syscall::enter_ring3(self.entry, USER_STACK_TOP) }
+            unsafe { context::enter(self.entry, USER_STACK_TOP) }
         };
         self.timer = user_timer::snapshot();
         crate::scheduler::desktop_slice(false);
@@ -740,7 +740,7 @@ pub(crate) fn sync_windows(
         }
         if let Some(pref) = b.preference.take() {
             let _ = Desktop::shell_command(&mut desktop.settings, &pref);
-            orbita_platform::log_line_fmt(format_args!("desktop: preference {pref}"));
+            crate::gui::log_desktop(format_args!("desktop: preference {pref}"));
             updated = true;
         }
         for (key, label) in b.labels.drain() {
@@ -753,7 +753,7 @@ pub(crate) fn sync_windows(
                 feature = "desktop-settings-smoke",
                 feature = "desktop-images-smoke",
             ))]
-            orbita_platform::log_line_fmt(format_args!("desktop: label updated {key} {label}"));
+            crate::gui::log_desktop(format_args!("desktop: label updated {key} {label}"));
             view.text(key, label);
             updated = true;
         }

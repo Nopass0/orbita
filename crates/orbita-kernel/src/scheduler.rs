@@ -27,7 +27,7 @@ use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
-pub(crate) use heap::grow_heap;
+pub(crate) use heap::{grow_heap,user_pages};
 
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// >0 while a synchronous nested run owns the machine (no switching).
@@ -177,7 +177,20 @@ pub(crate) fn desktop_slice(active: bool) {
     unsafe { user_timer::set_tick(active.then_some(timer_tick)) };
 }
 
+/// A guest stop writes the caller's register buffer without a COW fault.
+pub(crate) fn owns_context(root: u64) -> bool {
+    !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
+        s.current == s.leader && s.states.len() == 1 && s.root == root
+            && s.cow.pending_copies() == 0)
+}
+
 pub(crate) extern "win64" fn timer_tick() {
+    if crate::abi::context::stop(orbita_abi::context::TIMER) {
+        if DESKTOP_SLICE.load(Ordering::Relaxed) {
+            syscall::finish_ring3(0);
+        }
+        return;
+    }
     if suspended() {
         return;
     }

@@ -1,12 +1,20 @@
 //! USB Bulk-Only Transport for a single direct-access LUN. No partition
 //! discovery or writes are attempted by the transport itself.
+use crate::PciAddress;
 use core::convert::TryInto;
+
+// Bound the saved pre-ExitBootServices path without a heap allocation.
+const MAX_BRIDGES: usize = 8;
 
 /// USB connection that UEFI actually used to load the image.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct BootDevice {
-    /// Device and function on the root PCI bus.
+    /// Device and function of the final USB host controller.
     pub pci: (u8, u8),
+    bridges: [(u8, u8); MAX_BRIDGES],
+    bridge_count: u8,
+    /// USB interface named by the firmware's USB messaging node.
+    pub interface: u8,
     /// Zero-based USB port from the firmware path.
     pub port: u8,
     /// Start of the EFI partition, in 512-byte sectors.
@@ -16,8 +24,9 @@ pub struct BootDevice {
 }
 
 impl BootDevice {
-    /// Accept exactly ACPI root → PCI → USB → partition → End.
-    /// Reject non-root PCI controllers, hubs and multi-instance paths.
+    /// Accept ACPI root → PCI bridges → xHCI → USB → partition → End.
+    /// Reject USB hubs and multi-instance paths. The caller must resolve the
+    /// PCI chain using [Self::controller] before opening a storage endpoint.
     pub fn parse(mut path: &[u8]) -> Option<Self> {
         fn node<'a>(path: &mut &'a [u8], ty: u8, subtype: u8, len: usize) -> Option<&'a [u8]> {
             let b = path.get(..len)?;
@@ -35,11 +44,23 @@ impl BootDevice {
         {
             return None;
         }
-        let pci = node(&mut path, 1, 1, 6)?;
-        if pci[4] > 7 || pci[5] > 31 {
-            return None;
-        }
-        let port = node(&mut path, 3, 5, 6)?[4];
+        let mut bridges = [(0, 0); MAX_BRIDGES];
+        let mut bridge_count = 0;
+        let pci = loop {
+            let pci = node(&mut path, 1, 1, 6)?;
+            if pci[4] > 7 || pci[5] > 31 {
+                return None;
+            }
+            let function = (pci[5], pci[4]);
+            if !path.starts_with(&[1, 1]) {
+                break function;
+            }
+            *bridges.get_mut(bridge_count)? = function;
+            bridge_count += 1;
+        };
+        let usb = node(&mut path, 3, 5, 6)?;
+        let port = usb[4];
+        port.checked_add(1)?;
         let hd = node(&mut path, 4, 1, 42)?;
         node(&mut path, 0x7f, 0xff, 4)?;
         let number = u32::from_le_bytes(hd[4..8].try_into().ok()?);
@@ -55,11 +76,78 @@ impl BootDevice {
             return None;
         }
         Some(Self {
-            pci: (pci[5], pci[4]),
+            pci,
+            bridges,
+            bridge_count: bridge_count as u8,
+            interface: usb[5],
             port,
             first,
             sectors,
         })
+    }
+
+    /// Number of PCI bridges preceding the xHCI controller in the UEFI path.
+    pub fn bridge_count(&self) -> usize {
+        self.bridge_count as usize
+    }
+
+    /// Walk the firmware's PCI path using read-only PCI configuration dwords.
+    /// Each bridge must have a normal type-1 header, own the expected primary
+    /// bus, and route an increasing secondary bus within its parent's window.
+    /// The final node must be an xHCI endpoint, including on a direct path.
+    pub fn controller(&self, mut read: impl FnMut(PciAddress, u8) -> u32) -> Option<PciAddress> {
+        let mut bus = 0;
+        let mut ceiling = u8::MAX;
+        for &(device, function) in &self.bridges[..self.bridge_count()] {
+            let bridge = PciAddress {
+                segment: 0,
+                bus,
+                device,
+                function,
+            };
+            if matches!(read(bridge, 0) as u16, 0 | 0xffff)
+                || read(bridge, 8) >> 16 != 0x0604
+                || (read(bridge, 0x0c) >> 16) & 0x7f != 1
+            {
+                return None;
+            }
+            let [primary, secondary, subordinate, _] = read(bridge, 0x18).to_le_bytes();
+            if primary != bus
+                || secondary <= bus
+                || secondary > subordinate
+                || subordinate > ceiling
+            {
+                return None;
+            }
+            bus = secondary;
+            ceiling = subordinate;
+        }
+        let address = PciAddress {
+            segment: 0,
+            bus,
+            device: self.pci.0,
+            function: self.pci.1,
+        };
+        if matches!(read(address, 0) as u16, 0 | 0xffff)
+            || read(address, 8) >> 8 != 0x0c0330
+            || (read(address, 0x0c) >> 16) & 0x7f != 0
+        {
+            return None;
+        }
+        Some(address)
+    }
+
+    /// Require an exact controller, one-based xHCI root port and BOT interface.
+    pub fn matches_storage(
+        &self,
+        resolved: PciAddress,
+        actual: PciAddress,
+        root_port: u8,
+        interface: u8,
+    ) -> bool {
+        actual == resolved
+            && root_port.checked_sub(1) == Some(self.port)
+            && interface == self.interface
     }
 }
 
@@ -69,6 +157,20 @@ pub trait Bulk {
     fn send(&mut self, bytes: &[u8]) -> Result<usize, &'static str>;
     /// Receive from the device's bulk IN endpoint.
     fn recv(&mut self, bytes: &mut [u8]) -> Result<usize, &'static str>;
+    /// Accept one complete WRITE(10) or SYNCHRONIZE CACHE command. The
+    /// transport may queue it after copying all referenced bytes. Polling
+    /// must advance the stages strictly in order and expose a CSW only on
+    /// successful transport completion. Synchronous transports may use
+    /// the default implementation.
+    fn start_out(&mut self, cbw: &[u8; 31], data: &[u8]) -> Result<(), &'static str> {
+        if self.send(cbw)? != cbw.len() {
+            return Err("short CBW");
+        }
+        if !data.is_empty() && self.send(data)? != data.len() {
+            return Err("short USB data");
+        }
+        Ok(())
+    }
     /// Start or poll a write or flush status transfer. Return true only
     /// after receiving exactly one full CSW. Never retain the borrowed bytes.
     fn poll_status(&mut self, bytes: &mut [u8; 13]) -> Result<bool, &'static str>;
@@ -109,15 +211,17 @@ impl<B: Bulk> Disk<B> {
         cbw[12] = if input { 128 } else { 0 };
         cbw[14] = cdb.len() as u8;
         cbw[15..15 + cdb.len()].copy_from_slice(cdb);
+        let incoming = match phase {
+            Phase::Out(bytes) => return self.bulk.start_out(&cbw, bytes),
+            Phase::In(bytes) => Some(bytes),
+            Phase::None => None,
+        };
         if self.bulk.send(&cbw)? != 31 {
             return Err("short CBW");
         }
-        let actual = match phase {
-            Phase::None => 0,
-            Phase::In(b) => self.bulk.recv(b)?,
-            Phase::Out(b) => self.bulk.send(b)?,
-        };
-        if actual != size {
+        if let Some(bytes) = incoming
+            && self.bulk.recv(bytes)? != size
+        {
             return Err("short USB data");
         }
         Ok(())
@@ -225,7 +329,7 @@ impl<B: Bulk> Disk<B> {
     }
     /// Start a cache barrier. Finish with [Self::poll_complete].
     pub fn start_flush(&mut self) -> Result<(), &'static str> {
-        self.start(&[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], Phase::None)?;
+        self.start(&[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], Phase::Out(&[]))?;
         self.pending = true;
         Ok(())
     }
@@ -266,6 +370,9 @@ mod tests {
             BootDevice::parse(&p),
             Some(BootDevice {
                 pci: (5, 0),
+                bridges: [(0, 0); MAX_BRIDGES],
+                bridge_count: 0,
+                interface: 0,
                 port: 2,
                 first: 2048,
                 sectors: 131072
@@ -284,6 +391,129 @@ mod tests {
         p[19] = 18;
         assert_eq!(BootDevice::parse(&p), None);
     }
+    fn path_with_bridges(n: usize) -> alloc::vec::Vec<u8> {
+        let mut p = alloc::vec![2, 1, 12, 0, 0xd0, 0x41, 8, 0x0a, 0, 0, 0, 0];
+        for device in 0..n {
+            p.extend_from_slice(&[1, 1, 6, 0, 0, device as u8 + 1]);
+        }
+        p.extend_from_slice(&[1, 1, 6, 0, 2, 5, 3, 5, 6, 0, 2, 4]);
+        let mut hd = [0u8; 42];
+        hd[..5].copy_from_slice(&[4, 1, 42, 0, 1]);
+        hd[9] = 8;
+        hd[18] = 2;
+        hd[40] = 1;
+        p.extend_from_slice(&hd);
+        p.extend_from_slice(&[127, 255, 4, 0]);
+        p
+    }
+
+    fn pci(address: PciAddress, offset: u8) -> u32 {
+        assert_eq!(address.segment, 0);
+        let id = (address.bus, address.device, address.function);
+        match (id, offset) {
+            ((0, 1, 0) | (3, 2, 0), 0) => 0x1234_8086,
+            ((0, 1, 0) | (3, 2, 0), 8) => 0x0604_0001,
+            ((0, 1, 0) | (3, 2, 0), 0x0c) => 0x0081_0000,
+            ((0, 1, 0), 0x18) => 0x0009_0300,
+            ((3, 2, 0), 0x18) => 0x0008_0703,
+            ((0 | 3 | 7, 5, 2), 0) => 0x000d_1b36,
+            ((0 | 3 | 7, 5, 2), 8) => 0x0c03_3000,
+            ((0 | 3 | 7, 5, 2), 0x0c) => 0x0080_0000,
+            _ => u32::MAX,
+        }
+    }
+
+    #[test]
+    fn resolves_the_entire_bridge_path_and_checks_the_usb_interface() {
+        for (depth, bus) in [(0, 0), (1, 3), (2, 7)] {
+            let boot = BootDevice::parse(&path_with_bridges(depth)).unwrap();
+            let endpoint = PciAddress {
+                segment: 0,
+                bus,
+                device: 5,
+                function: 2,
+            };
+            assert_eq!(boot.bridge_count(), depth);
+            assert_eq!(boot.controller(pci), Some(endpoint));
+            assert!(boot.matches_storage(endpoint, endpoint, 3, 4));
+            for other in [
+                PciAddress {
+                    segment: 1,
+                    ..endpoint
+                },
+                PciAddress {
+                    bus: bus + 1,
+                    ..endpoint
+                },
+                PciAddress {
+                    device: 6,
+                    ..endpoint
+                },
+                PciAddress {
+                    function: 0,
+                    ..endpoint
+                },
+            ] {
+                assert!(!boot.matches_storage(endpoint, other, 3, 4));
+            }
+            assert!(!boot.matches_storage(endpoint, endpoint, 0, 4));
+            assert!(!boot.matches_storage(endpoint, endpoint, 4, 4));
+            assert!(!boot.matches_storage(endpoint, endpoint, 3, 0));
+        }
+    }
+
+    #[test]
+    fn rejects_gaps_cycles_invalid_windows_or_a_non_xhci_endpoint() {
+        let boot = BootDevice::parse(&path_with_bridges(2)).unwrap();
+        for (bus, offset, replacement) in [
+            (0, 0, 0xffff_ffff),
+            (0, 8, 0x0106_0100),
+            (0, 0x0c, 0),
+            (0, 0x18, 0x0009_0000),
+            (0, 0x18, 0x0002_0300),
+            (3, 0x18, 0x0008_0700),
+            (3, 0x18, 0x0009_0303),
+            (3, 0x18, 0x000a_0703),
+            (3, 0x18, 0x0008_0203),
+            (7, 0, 0),
+            (7, 8, 0x0c03_2000),
+            (7, 0x0c, 0x0001_0000),
+        ] {
+            let result = boot.controller(|addr, reg| {
+                if (addr.bus, reg) == (bus, offset) {
+                    replacement
+                } else {
+                    pci(addr, reg)
+                }
+            });
+            assert_eq!(
+                result, None,
+                "bus={bus} register={offset:x} value={replacement:x}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_firmware_path_never_accepts_hubs_bad_slots_or_extra_instances() {
+        assert!(BootDevice::parse(&path_with_bridges(MAX_BRIDGES)).is_some());
+        assert!(BootDevice::parse(&path_with_bridges(MAX_BRIDGES + 1)).is_none());
+        let p = path_with_bridges(2);
+        for (pos, value) in [(8, 1), (14, 8), (16, 8), (23, 32), (28, 9), (34, 255)] {
+            let mut invalid = p.clone();
+            invalid[pos] = value;
+            assert!(BootDevice::parse(&invalid).is_none());
+        }
+        let mut hub = p.clone();
+        hub.splice(36..36, [3, 5, 6, 0, 1, 0]);
+        assert!(BootDevice::parse(&hub).is_none());
+        let mut extra = p.clone();
+        extra.extend_from_slice(&p);
+        assert!(BootDevice::parse(&extra).is_none());
+        for n in 0..p.len() {
+            assert!(BootDevice::parse(&p[..n]).is_none());
+        }
+    }
+
     struct Mock {
         tag: [u8; 4],
         op: u8,
@@ -328,6 +558,68 @@ mod tests {
             Ok(b.len())
         }
     }
+    struct Deferred {
+        inner: Mock,
+        queued: alloc::vec::Vec<usize>,
+        unplugged: bool,
+    }
+
+    impl Bulk for Deferred {
+        fn send(&mut self, bytes: &[u8]) -> Result<usize, &'static str> {
+            assert_eq!(bytes.len(), 31);
+            assert!(!matches!(bytes[15], 0x2a | 0x35), "synchronous write");
+            self.inner.send(bytes)
+        }
+
+        fn recv(&mut self, bytes: &mut [u8]) -> Result<usize, &'static str> {
+            self.inner.recv(bytes)
+        }
+
+        fn start_out(&mut self, cbw: &[u8; 31], data: &[u8]) -> Result<(), &'static str> {
+            assert_eq!(
+                u32::from_le_bytes(cbw[8..12].try_into().unwrap()) as usize,
+                data.len()
+            );
+            assert_eq!(cbw[15], if data.is_empty() { 0x35 } else { 0x2a });
+            self.queued.push(data.len());
+            self.inner.send(cbw)?;
+            Ok(())
+        }
+
+        fn poll_status(&mut self, bytes: &mut [u8; 13]) -> Result<bool, &'static str> {
+            if self.unplugged {
+                return Err("unplugged");
+            }
+            self.inner.poll_status(bytes)
+        }
+    }
+
+    #[test]
+    fn queued_body_and_barrier_are_submitted_once_and_unplug_is_terminal() {
+        let mut d = Disk::open(Deferred {
+            inner: Mock {
+                tag: [0; 4],
+                op: 0,
+                bad: false,
+                delayed: true,
+            },
+            queued: alloc::vec::Vec::new(),
+            unplugged: false,
+        })
+        .unwrap();
+        d.start_write(513, &[7; 1024]).unwrap();
+        assert!(!d.poll_complete().unwrap());
+        assert!(d.start_flush().is_err());
+        assert!(d.poll_complete().unwrap());
+        d.start_flush().unwrap();
+        d.bulk.unplugged = true;
+        assert_eq!(d.poll_complete(), Err("unplugged"));
+        d.bulk.unplugged = false;
+        assert!(d.poll_complete().is_err());
+        assert!(d.start_write(513, &[3; 1024]).is_err());
+        assert_eq!(d.bulk.queued, [1024, 0]);
+    }
+
     #[test]
     fn bounds_tags_and_failure_stop() {
         let mut d = Disk::open(Mock {

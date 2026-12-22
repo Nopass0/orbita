@@ -6,9 +6,15 @@ use alloc::{string::String, vec, vec::Vec};
 use controller::Host;
 use core::fmt::Write;
 use device::Device;
-use orbita_hw::{PciInventory, is_xhci_class, usb_hid::Transition, xhci::set1};
+use orbita_hw::{
+    PciInventory, is_xhci_class,
+    usb_hid::Transition,
+    xhci::{PortAction, RootPort, set1},
+};
 use orbita_std::println;
 use spin::Mutex;
+
+pub(crate) use controller::reserve_dma32;
 
 type Result<T> = core::result::Result<T, &'static str>;
 
@@ -47,37 +53,58 @@ impl Input {
 struct Bus {
     host: Host,
     devices: Vec<Device>,
-    seen: Vec<bool>,
+    ports: Vec<RootPort>,
 }
 
 impl Bus {
     fn scan(&mut self, input: &mut Input, disks: &mut usize) {
-        // Children are appended after their hub. Disable their slots first.
-        for i in (0..self.devices.len()).rev() {
-            if self.devices[i].attached(&self.host) {
+        for port in 1..=self.host.ports() {
+            // Use one sample for deciding whether to retire a slot and
+            // whether to attach a replacement. A late CSC remains latched
+            // for the next scan or the disk's check before every transfer.
+            let status = if self.host.failed {
+                0
+            } else {
+                self.host.status(port)
+            };
+            let root = self
+                .devices
+                .iter()
+                .find(|d| d.port == port && d.parent.is_none());
+            let state = &mut self.ports[port as usize];
+            let action = state.observe(
+                status,
+                root.is_some(),
+                root.is_some_and(Device::input_halted),
+            );
+            if action == PortAction::Keep {
                 continue;
             }
-            let old = self.devices.remove(i);
-            self.seen[old.port as usize] = false;
-            println!("usb: detach port={} slot={}", old.port, old.slot);
-            old.detach(&mut self.host, input);
-        }
-        for port in 1..=self.host.ports() {
-            if self.host.failed {
-                break;
+            let mut retired = true;
+            if root.is_some() {
+                // Children are appended after their hub. Disable them first.
+                for i in (0..self.devices.len()).rev() {
+                    if self.devices[i].port == port {
+                        let old = self.devices.remove(i);
+                        println!("usb: detach port={} slot={}", old.port, old.slot);
+                        retired &= old.detach(&mut self.host, input);
+                    }
+                }
             }
-            let status = self.host.status(port);
-            if status & 1 == 0 {
-                self.seen[port as usize] = false;
-                if status & ((127 << 17) | 1 << 9) != 1 << 9 {
+            if self.host.failed {
+                continue;
+            }
+            if !retired {
+                self.host.acknowledge(port);
+                state.stop();
+                continue;
+            }
+            if action == PortAction::Idle {
+                if status & 1 == 0 && status & ((127 << 17) | 1 << 9) != 1 << 9 {
                     self.host.acknowledge(port);
                 }
                 continue;
             }
-            if self.seen[port as usize] && status & (1 << 17) == 0 {
-                continue;
-            }
-            self.seen[port as usize] = true;
             self.host.acknowledge(port);
             match Device::attach(&mut self.host, port) {
                 Ok(mut device) => {
@@ -89,7 +116,20 @@ impl Bus {
                     }
                     self.devices.push(device);
                 }
-                Err(error) => println!("usb: port={} skipped ({})", port, error),
+                Err(error) => {
+                    // Retry transport failures on the next periodic scan,
+                    // without spinning on unsupported interfaces or bad DMA.
+                    if !matches!(
+                        error,
+                        "port reset timeout"
+                            | "unknown port speed"
+                            | "control error"
+                            | "xHCI completion timeout"
+                    ) {
+                        state.stop();
+                    }
+                    println!("usb: port={} skipped ({})", port, error);
+                }
             }
         }
         self.hubs(input);
@@ -120,7 +160,9 @@ impl Bus {
                         "usb: detach port={} downstream={} slot={}",
                         root, port, old.slot
                     );
-                    old.detach(&mut self.host, input);
+                    if !old.detach(&mut self.host, input) {
+                        continue;
+                    }
                 }
                 let Ok(status) = status else {
                     println!(
@@ -172,20 +214,21 @@ pub(crate) fn init(pci: &PciInventory) {
         match Host::start(device) {
             Ok(host) => {
                 println!(
-                    "usb: xHCI {} ports={} context={} dma64={}",
+                    "usb: xHCI {} ports={} context={} dma64={} dma32_pool={}",
                     device.address_string(),
                     host.ports(),
                     host.stride * 4,
-                    host.wide
+                    host.wide,
+                    host.uses_dma32()
                 );
-                let seen = vec![false; usize::from(host.ports()) + 1];
+                let ports = vec![RootPort::default(); usize::from(host.ports()) + 1];
                 for port in 1..=host.ports() {
                     host.acknowledge(port);
                 }
                 inventory.buses.push(Bus {
                     host,
                     devices: Vec::new(),
-                    seen,
+                    ports,
                 });
             }
             Err(error) => println!("usb: xHCI {} skipped ({})", device.address_string(), error),
@@ -282,17 +325,14 @@ fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Optio
     None
 }
 
-/// EFI boot location matching only supports PCI segment and bus zero.
-pub(crate) fn location(disk: usize) -> Option<(u8, u8)> {
-    with_disk(disk, |_, host| {
-        let p = host.pci;
-        (p.segment == 0 && p.bus == 0).then_some((p.device, p.function))
+/// Full PCI endpoint, one-based xHCI root port and BOT interface number.
+pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
+    with_disk(disk, |device, host| {
+        if device.parent.is_some() || host.failed {
+            return None;
+        }
+        Some((host.pci, device.port, device.storage_interface?))
     })?
-}
-
-/// Physical xHCI root port, one-based (not the EFI logical port index).
-pub(crate) fn port(disk: usize) -> Option<u8> {
-    with_disk(disk, |d, _| d.port)
 }
 
 /// One BOT bulk OUT transfer of at most 64 KiB.
@@ -305,8 +345,15 @@ pub(crate) fn bulk_in(disk: usize, data: &mut [u8]) -> Result<usize> {
     with_disk(disk, |d, host| d.bulk(host, None, Some(data))).ok_or("no USB disk")?
 }
 
-/// Start or poll one BOT command status wrapper. Call once per frame after
-/// servicing USB events. Only a complete 13-byte reply modifies `data`.
+/// Copy a complete outgoing command and its payload before returning.
+/// Only the command wrapper is submitted here. The data stage and reply
+/// follow their matching completion events.
+pub(crate) fn start_out(disk: usize, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
+    with_disk(disk, |d, host| d.start_out(host, cbw, data)).ok_or("no USB disk")?
+}
+
+/// Advance one BOT command, data or status stage. Unrelated transfers remain
+/// queued. Only a complete 13-byte reply modifies `data`.
 pub(crate) fn poll_status(disk: usize, data: &mut [u8; 13]) -> Result<bool> {
     with_disk(disk, |d, host| d.poll_status(host, data)).ok_or("no USB disk")?
 }

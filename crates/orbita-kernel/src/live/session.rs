@@ -102,6 +102,9 @@ impl Bulk for Endpoints {
     fn recv(&mut self, b: &mut [u8]) -> Result<usize> {
         usb::bulk_in(self.0, b)
     }
+    fn start_out(&mut self, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
+        usb::start_out(self.0, cbw, data)
+    }
     fn poll_status(&mut self, b: &mut [u8; 13]) -> Result<bool> {
         usb::poll_status(self.0, b)
     }
@@ -162,29 +165,61 @@ pub(crate) struct Session {
     manual: bool,
     blocked: Option<(u64, Settings)>,
     bytes: usize,
+    commit_started: f64,
+    last_save_ms: f64,
 }
 
 impl Session {
     fn open(fs: &mut MemoryVolume, desktop: &mut Desktop) -> Result<Self> {
         let id = ID.lock().take().ok_or("missing firmware identity")?;
         // Never guess between two storage devices, even if both are Orbita clones.
-        if usb::disks() != 1
-            || usb::location(0) != Some(id.boot.pci)
-            || usb::port(0).and_then(|port| port.checked_sub(1)) != Some(id.boot.port)
-        {
+        if usb::disks() != 1 {
             return Err("ambiguous USB storage");
         }
-        println!("usb: opening boot disk root_port={:?}", usb::port(0));
+        // Resolve every firmware bridge from the root. Comparing only the
+        // final slot and function can select a similarly numbered endpoint
+        // on an unrelated PCI bus.
+        let controller = id
+            .boot
+            .controller(orbita_hw::read_config_u32)
+            .ok_or("unverified PCI path")?;
+        let (actual, port, interface) = usb::location(0).ok_or("no direct USB storage")?;
+        if !id.boot.matches_storage(controller, actual, port, interface) {
+            return Err("boot USB path mismatch");
+        }
+        println!(
+            "usb: opening boot disk root_port={} interface={} bridges={} bdf={:02x}:{:02x}.{}",
+            port,
+            interface,
+            id.boot.bridge_count(),
+            controller.bus,
+            controller.device,
+            controller.function
+        );
         let disk = Stick(Disk::open(Endpoints(0))?);
         let mut store = Store::mount(disk, id.boot.first, id.boot.sectors, id.header)?;
         let profile = Profile::capture(fs);
         let mut bytes = 0;
-        if let Some((settings, len)) = store.load_checked(|data| {
-            match profile.restore(fs, &data, Settings::from_portable) {
-                Ok(settings) => Some((settings, data.len())),
+        // Keep room for the desktop, allocator fragmentation and the restored
+        // namespace. A resource failure must never silently select an older
+        // generation that could later overwrite the intact latest state.
+        let budget = crate::ALLOCATOR
+            .stats()
+            .free_bytes
+            .saturating_sub(64 * 1024 * 1024);
+        let start = crate::gui::now_s();
+        if let Some((settings, len)) = store.load_stream(|source| {
+            let len = source.remaining();
+            if len > budget {
+                println!("usb: profile needs {len} bytes, restore budget={budget}");
+                return Err("USB state out of memory");
+            }
+            match profile.restore_stream(fs, source, Settings::from_portable) {
+                Ok(settings) => Ok(Some((settings, len))),
+                Err(e @ "USB state out of memory") => Err(e),
                 Err(reason) => {
                     println!("usb: rejected profile ({reason})");
-                    None
+                    Ok(None)
                 }
             }
         })? {
@@ -192,6 +227,12 @@ impl Session {
             desktop.settings = settings;
             crate::appearance::publish(desktop.settings.appearance());
         }
+        println!(
+            "usb: profile restored bytes={} budget={} load_ms={:.1}",
+            bytes,
+            budget,
+            (crate::gui::now_s() - start) * 1000.
+        );
         state(format!(
             "persistent generation={} capacity={} theme={} wallpaper={} cursor={} layout={}",
             store.revision(),
@@ -211,6 +252,8 @@ impl Session {
             manual: false,
             blocked: None,
             bytes,
+            commit_started: 0.,
+            last_save_ms: 0.,
         })
     }
 
@@ -267,19 +310,33 @@ impl Session {
                 return Ok(false);
             }
             self.due = None;
-            let bytes = self
-                .profile
-                .encode(fs, &settings.portable_bytes(), self.store.limit())?;
-            self.bytes = bytes.len();
-            self.store.begin(bytes)?;
+            if crate::ALLOCATOR.stats().free_bytes < 8 * 1024 * 1024 {
+                return Err("USB profile out of memory");
+            }
+            self.commit_started = crate::gui::now_s();
+            let snapshot =
+                self.profile
+                    .snapshot(fs, &settings.portable_bytes(), self.store.limit())?;
+            self.bytes = snapshot.len();
+            self.store.begin_snapshot(snapshot)?;
             self.pending = Some(current);
             state(format!("saving generation={}", self.store.revision() + 1));
         }
-        if self.store.step()? {
-            self.saved = self.pending.take().ok_or("missing commit")?;
-            if current == self.saved {
-                self.clean();
-                return Ok(core::mem::take(&mut self.manual));
+        // Allow several ready completions per GUI update. USB write commands,
+        // data, flush and status all advance only on a matching xHCI event.
+        let deadline = crate::gui::now_s() + 0.001;
+        for _ in 0..32 {
+            if self.store.step()? {
+                self.saved = self.pending.take().ok_or("missing commit")?;
+                self.last_save_ms = (crate::gui::now_s() - self.commit_started) * 1000.;
+                if current == self.saved {
+                    self.clean();
+                    return Ok(core::mem::take(&mut self.manual));
+                }
+                break;
+            }
+            if crate::gui::now_s() >= deadline {
+                break;
             }
         }
         Ok(false)
@@ -287,10 +344,12 @@ impl Session {
 
     fn clean(&self) {
         state(format!(
-            "saved generation={} clean used={} capacity={}",
+            "saved generation={} clean used={} capacity={} reused={} save_ms={:.1}",
             self.store.revision(),
             self.bytes,
-            self.store.limit()
+            self.store.limit(),
+            self.store.reused_bytes(),
+            self.last_save_ms
         ));
     }
 
@@ -337,7 +396,12 @@ impl Session {
                 EJECT.store(false, Ordering::Release);
                 session.manual = false;
                 session.blocked = Some((fs.revision(), settings));
-                state(format!("unsaved: {e}. Free space and retry usb sync"));
+                session.due = None;
+                state(format!(
+                    "unsaved: {e}. capacity={} free_heap={}. Free space and retry usb sync",
+                    session.store.limit(),
+                    crate::ALLOCATOR.stats().free_bytes
+                ));
                 desktop.notify(Notice::new(
                     "Orbita USB",
                     "Не хватает места. Удалите лишнее и повторите usb sync",
@@ -346,10 +410,12 @@ impl Session {
             }
             Err(e) => {
                 WRITABLE.store(false, Ordering::Release);
-                state(format!("USB save failed: {e}. RAM only"));
+                state(format!(
+                    "USB save failed: {e}. RAM only. Unverified changes remain unsaved"
+                ));
                 desktop.notify(Notice::new(
                     "Orbita USB",
-                    "Ошибка записи. Изменения остались в памяти",
+                    "Запись на USB не подтверждена. Изменения остались в памяти",
                     Status::Danger,
                 ));
                 *slot = None;

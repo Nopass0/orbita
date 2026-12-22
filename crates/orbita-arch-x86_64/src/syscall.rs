@@ -210,6 +210,7 @@ orbita_x86_64_ring3_kill_restore:
     mov r10, cr3
     mov [rip + orbita_syscall_frame], r10
     fxsave64 [rip + orbita_syscall_frame + 160]
+    cld  # The user context may use backward string operations.
     .endm
 
     .global orbita_timer_preempt
@@ -223,7 +224,6 @@ orbita_timer_preempt:
     mov [rip + orbita_syscall_frame + 136], r10
     mov r10, [rsp + 24]
     mov [rip + orbita_syscall_frame + 144], r10
-    cld
     sub rsp, 40         # Win64 shadow space + alignment
     call qword ptr [rip + {tick}]
     # A desktop slice ended. Keep the queued user frame for the next entry.

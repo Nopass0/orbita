@@ -27,6 +27,7 @@
 pub const ABI_VERSION: u32 = 1;
 
 pub mod appearance;
+pub mod context;
 pub mod keyboard_layout;
 
 /// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
@@ -117,6 +118,8 @@ pub enum AbiStatus {
     PermissionDenied = 12,
     /// A blocking operation was interrupted by a deliverable signal.
     Interrupted = 13,
+    /// An exclusive create found an existing entry, including a symlink.
+    AlreadyExists = 14,
 }
 
 /// The Orbita application ABI table.
@@ -235,7 +238,8 @@ pub mod nr {
     pub const FS_EXISTS: u64 = 31;
     /// Query the sequential write-descriptor contract, with no arguments.
     pub const FS_FD_WRITE_CAPS: u64 = 32;
-    /// Create or truncate the UTF-8 path at a1/a2, leaving a3/a4 zero.
+    /// Create the UTF-8 path at a1/a2. a3=0 creates or truncates, a3=1
+    /// creates exclusively without following the final component. a4=0.
     /// Returns a positive write-only token or a negated status.
     pub const FS_FD_CREATE: u64 = 33;
     /// Write a3 bytes from a2 to token a1, with a4 zero.
@@ -705,6 +709,11 @@ pub mod nr {
     /// Grow the calling process's private heap by a1 bytes, rounded up to pages.
     /// Returns the first new address or zero on failure. Remaining arguments are zero.
     pub const HEAP_GROW: u64 = 181;
+    /// Enter another user context using a1 = pointer, a2 = byte length of
+    /// [`crate::context::Registers`]. Returns a context stop reason or zero.
+    pub const CONTEXT_RUN: u64 = 182;
+    /// Commit, protect or unmap private user pages. See [`crate::context`].
+    pub const USER_PAGES: u64 = 183;
     /// Length of one bounded audio buffer, after checking count and sample rate.
     pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
         if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {
@@ -791,17 +800,27 @@ pub const APP_BASE: u64 = 0x1000_0000;
 /// End of the initial ELF and stack reservation. Private heap growth uses
 /// a separate user range and never moves the original image.
 pub const APP_END: u64 = APP_BASE + (16 << 20);
-/// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
+/// Earliest address for the zero-fill PT_LOAD in Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
 /// Bytes reserved by the std linker for heap allocations and worker stacks.
 pub const STD_HEAP_SIZE: u64 = 4 << 20;
 /// Extended heap for the video decoder and browser. The last MiB is stack.
 pub const LARGE_HEAP_SIZE: u64 = 12 << 20;
 
+/// Highest possible image end. Preserve at least one MiB each for initial
+/// allocation and the main user stack, even with a large static image.
+pub const STD_IMAGE_LIMIT: u64 = APP_END - (2 << 20);
+
 /// Identify an extended std heap segment by its address, permissions and geometry.
 /// The kernel retains the original image limit for binaries without this segment.
 pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
-    address == STD_HEAP_BASE && file_size == 0 && matches!(memory_size, STD_HEAP_SIZE | LARGE_HEAP_SIZE) && flags == 6
+    const MIB: u64 = 1 << 20;
+    if file_size != 0 || flags != 6 || address % MIB != 0 {
+        return false;
+    }
+    (address == STD_HEAP_BASE && memory_size == STD_HEAP_SIZE)
+        || ((STD_HEAP_BASE..=STD_IMAGE_LIMIT).contains(&address)
+            && memory_size == APP_END - MIB - address)
 }
 
 
@@ -888,9 +907,28 @@ mod memory_tests {
         assert!(is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE, 6));
         assert!(!is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE + 1, 6));
         let script = include_str!("../../../sdk/rust-std/app.ld");
-        assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
-        assert!(script.contains(". += 0x400000;"));
+        assert!(script.contains("MAX(0x10300000, ALIGN(., 0x100000))"));
+        assert!(script.contains("__orb_heap_position <= 0x10e00000"));
+        assert!(script.contains("0x10f00000 - __orb_heap_position"));
         assert!(is_std_heap(0x1030_0000, 0, 0x400000, 6));
+    }
+
+    #[test]
+    fn variable_std_images_keep_a_stack_and_an_initial_heap() {
+        use super::*;
+        let mib = 1 << 20;
+        for megabytes in 3..=14 {
+            let start = APP_BASE + mib * megabytes;
+            let size = (15 - megabytes) * mib;
+            assert!(is_std_heap(start, 0, size, 6));
+            assert!(!is_std_heap(start + 1, 0, size - 1, 6));
+            assert!(!is_std_heap(start, 1, size, 6));
+            assert!(!is_std_heap(start, 0, size + 1, 6));
+            assert!(!is_std_heap(start, 0, size, 7));
+        }
+        assert!(!is_std_heap(APP_END - mib, 0, 0, 6));
+        assert!(!is_std_heap(APP_END, 0, u64::MAX, 6));
+        assert!(!is_std_heap(u64::MAX, 0, 1, 6));
     }
 
     #[test]

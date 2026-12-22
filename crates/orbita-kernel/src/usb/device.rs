@@ -11,6 +11,7 @@ use orbita_hw::{
     usb_config::configuration_header,
     usb_control::{DataStage, SetupPacket},
     usb_hid::{BootKeyboard, Transition},
+    xhci::bulk::{Stage, Step, Write},
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
 };
 use orbita_std::println;
@@ -19,21 +20,12 @@ const IOC: u32 = 1 << 5;
 const NORMAL: u32 = 1 << 10;
 const BULK: usize = 65536;
 
-#[derive(Clone, Copy)]
-enum StatusRead {
-    Idle,
-    Pending { trb: u64, deadline: f64 },
-    Ready,
-    Failed(&'static str),
-}
-
 struct Pipe {
     endpoint: Endpoint,
     driver: Driver,
     ring: Ring,
     buffer: Dma,
     outstanding: u64,
-    status: StatusRead,
     active: bool,
     buttons: u8,
     keys: BootKeyboard,
@@ -56,7 +48,6 @@ impl Pipe {
                 wide,
             )?,
             outstanding: 0,
-            status: StatusRead::Idle,
             active: true,
             buttons: 0,
             keys: BootKeyboard::default(),
@@ -143,6 +134,8 @@ pub(super) struct Device {
     pub port: u8,
     pub slot: u8,
     pub disk: Option<usize>,
+    /// The single BOT interface selected on a directly attached device.
+    pub storage_interface: Option<u8>,
     pub speed: u8,
     pub hub: Option<HubInfo>,
     pub changes: u16,
@@ -152,7 +145,10 @@ pub(super) struct Device {
     _output: Dma,
     input: Dma,
     control: Ring,
+    // EP0 payload during enumeration. On a direct storage device the same
+    // DMA page stages an outbound CBW while control transfers are excluded.
     data: Dma,
+    write: Write,
     pipes: Vec<Pipe>,
 }
 
@@ -198,9 +194,11 @@ impl Device {
             speed,
             slot: 0,
             disk: None,
+            storage_interface: None,
             _output: Dma::new(4096, wide)?,
             input: Dma::new(4096, wide)?,
             data: Dma::new(4096, wide)?,
+            write: Write::default(),
             control: Ring::new(wide)?,
             pipes: Vec::new(),
         };
@@ -209,6 +207,7 @@ impl Device {
             if host.disable(device.slot).is_err() {
                 // A controller still able to fetch this context keeps it pinned.
                 core::mem::forget(device);
+                return Err("USB slot could not be disabled");
             }
             return Err(error);
         }
@@ -216,7 +215,7 @@ impl Device {
     }
 
     fn request(&mut self, host: &mut Host, setup: SetupPacket) -> Result<Vec<u8>> {
-        if self.blocked {
+        if self.blocked || self.write.busy() {
             return Err("control endpoint offline");
         }
         let len = match setup.data_stage() {
@@ -375,6 +374,7 @@ impl Device {
         self.input.clear();
         let mut mask = 1u32;
         let mut last = 1;
+        self.storage_interface = orbita_hw::xhci::unique_storage_interface(&functions);
         let mut storage = false;
         let mut protocols = Vec::new();
         for interface in functions {
@@ -453,7 +453,7 @@ impl Device {
     }
 
     pub fn storage(&self) -> bool {
-        self.pipes.iter().any(|p| p.driver == Driver::Storage)
+        self.pipes.iter().any(|pipe| pipe.driver == Driver::Storage)
     }
     pub fn has_mouse(&self) -> bool {
         self.pipes
@@ -468,18 +468,8 @@ impl Device {
             .find(|p| p.active && p.endpoint.dci == event.ep)
         {
             if pipe.driver == Driver::Storage {
-                if let StatusRead::Pending { trb, deadline } = pipe.status
-                    && trb == event.trb
-                {
-                    pipe.status = if now() >= deadline {
-                        StatusRead::Failed("USB status timeout")
-                    } else if event.code != 1 || event.length(13) != Ok(13) {
-                        StatusRead::Failed("USB status transfer failed or short")
-                    } else {
-                        StatusRead::Ready
-                    };
-                    pipe.active = matches!(pipe.status, StatusRead::Ready);
-                }
+                self.write
+                    .event(event.ep, event.trb, event.code, event.remaining, now());
                 return;
             }
             if pipe.outstanding != event.trb {
@@ -520,36 +510,48 @@ impl Device {
         }
     }
 
-    pub fn detach(mut self, host: &mut Host, input: &mut Input) {
+    /// Recover a stopped interrupt endpoint by re-enumerating a directly
+    /// connected input device. Never reset an active storage or hub function.
+    pub fn input_halted(&self) -> bool {
+        self.parent.is_none()
+            && self.hub.is_none()
+            && !self.storage()
+            && self.pipes.iter().any(|pipe| !pipe.active)
+    }
+
+    pub fn detach(mut self, host: &mut Host, input: &mut Input) -> bool {
         for p in &mut self.pipes {
             p.release(input);
         }
         if host.disable(self.slot).is_err() {
             core::mem::forget(self);
+            return false;
         }
+        true
     }
 
     pub fn attached(&self, host: &Host) -> bool {
         !host.failed && host.status(self.port) & ((1 << 17) | 3) == 3
     }
 
+    fn retire_storage(&mut self) {
+        for pipe in self
+            .pipes
+            .iter_mut()
+            .filter(|p| p.driver == Driver::Storage)
+        {
+            pipe.active = false;
+        }
+    }
+
     // Both directions share one BOT command stream. Never start another
     // command if either endpoint is quarantined or the port changed.
     fn check_storage(&mut self, host: &Host) -> Result<()> {
         if !self.attached(host) {
-            for pipe in self
-                .pipes
-                .iter_mut()
-                .filter(|p| p.driver == Driver::Storage)
-            {
-                pipe.active = false;
-            }
+            self.retire_storage();
             return Err("storage disconnected");
         }
         for pipe in self.pipes.iter().filter(|p| p.driver == Driver::Storage) {
-            if let StatusRead::Failed(error) = pipe.status {
-                return Err(error);
-            }
             if !pipe.active {
                 return Err("bulk endpoint offline");
             }
@@ -557,38 +559,72 @@ impl Device {
         Ok(())
     }
 
-    pub fn poll_status(&mut self, host: &Host, data: &mut [u8; 13]) -> Result<bool> {
+    fn storage_pipe(&self, input: bool) -> Result<usize> {
+        self.pipes
+            .iter()
+            .position(|p| {
+                p.active && p.driver == Driver::Storage && (p.endpoint.dci & 1 == 1) == input
+            })
+            .ok_or("bulk endpoint offline")
+    }
+
+    fn submit_stage(&mut self, host: &Host, stage: Stage) -> Result<()> {
+        let index = self.storage_pipe(stage == Stage::Status)?;
+        let pipe = &mut self.pipes[index];
+        let address = if stage == Stage::Command {
+            self.data.address
+        } else {
+            pipe.buffer.address
+        };
+        let trb = pipe
+            .ring
+            .push(address, stage.bytes() as u32, NORMAL | IOC | 4);
+        self.write.submitted(pipe.endpoint.dci, trb, now())?;
+        host.kick(self.slot, pipe.endpoint.dci);
+        Ok(())
+    }
+
+    pub fn start_out(&mut self, host: &mut Host, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
         self.check_storage(host)?;
-        let pipe = self
-            .pipes
-            .iter_mut()
-            .find(|p| p.driver == Driver::Storage && p.endpoint.dci & 1 == 1)
-            .ok_or("bulk IN endpoint missing")?;
-        match pipe.status {
-            StatusRead::Idle => {
-                // Only the pipe-owned page is ever visible to the controller.
-                let trb = pipe.ring.push(pipe.buffer.address, 13, NORMAL | IOC | 4);
-                pipe.status = StatusRead::Pending {
-                    trb,
-                    deadline: now() + 60.0,
-                };
-                host.kick(self.slot, pipe.endpoint.dci);
+        if self.blocked || self.parent.is_some() || self.hub.is_some() {
+            return Err("USB storage control unavailable");
+        }
+        let out = self.storage_pipe(false)?;
+        self.storage_pipe(true)?;
+        self.write.begin(data.len())?;
+        // The disk caller can reclaim its staging bytes immediately. No DMA
+        // points to the user's buffer, a stack temporary, or a future slot.
+        self.data.copy_in(cbw);
+        if !data.is_empty() {
+            self.pipes[out].buffer.copy_in(data);
+        }
+        self.submit_stage(host, Stage::Command)
+    }
+
+    pub fn poll_status(&mut self, host: &mut Host, data: &mut [u8; 13]) -> Result<bool> {
+        self.check_storage(host)?;
+        if let Step::Pending(ep, trb) = self.write.poll(now())
+            && let Some(e) = host.poll_transfer(self.slot, ep, trb)?
+        {
+            self.write.event(e.ep, e.trb, e.code, e.remaining, now());
+        }
+        match self.write.poll(now()) {
+            Step::Submit(stage) => {
+                self.submit_stage(host, stage)?;
                 Ok(false)
             }
-            StatusRead::Pending { deadline, .. } if now() >= deadline => {
-                // A late completion cannot authorize reuse of this DMA buffer.
-                // It remains pinned until successful Disable Slot.
-                pipe.active = false;
-                pipe.status = StatusRead::Failed("USB status timeout");
-                Err("USB status timeout")
-            }
-            StatusRead::Pending { .. } => Ok(false),
-            StatusRead::Ready => {
-                pipe.buffer.copy_out(data);
-                pipe.status = StatusRead::Idle;
+            Step::Pending(..) => Ok(false),
+            Step::Ready => {
+                let input = self.storage_pipe(true)?;
+                self.pipes[input].buffer.copy_out(data);
+                self.write.consumed()?;
                 Ok(true)
             }
-            StatusRead::Failed(error) => Err(error),
+            Step::Failed(error) => {
+                self.retire_storage();
+                Err(error)
+            }
+            Step::Idle => Err("no pending USB write"),
         }
     }
 
@@ -606,22 +642,11 @@ impl Device {
             return Err("bulk length");
         }
         self.check_storage(host)?;
-        if self
-            .pipes
-            .iter()
-            .any(|p| !matches!(p.status, StatusRead::Idle))
-        {
-            return Err("USB status outstanding");
+        if self.write.busy() {
+            return Err("USB write outstanding");
         }
-        let pipe = self
-            .pipes
-            .iter_mut()
-            .find(|p| {
-                p.active
-                    && p.driver == Driver::Storage
-                    && (p.endpoint.dci & 1 == 1) == input.is_some()
-            })
-            .ok_or("bulk endpoint offline")?;
+        let index = self.storage_pipe(input.is_some())?;
+        let pipe = &mut self.pipes[index];
         if let Some(data) = out {
             pipe.buffer.copy_in(data);
         }

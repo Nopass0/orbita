@@ -5,14 +5,32 @@ use crate::abi::CloneFrames;
 use orbita_arch_x86_64::cpu::read_cr3;
 use orbita_mm::{
     PAGE_SIZE,
-    paging::{FrameMemory, arena},
+    paging::{FrameMemory, arena, fixed, sparse},
 };
 
 #[derive(Default)]
 pub(super) struct PrivateHeap {
     root: u64,
     pages: usize,
+    sparse_frames: usize,
+    parked: [Option<Parked>; orbita_abi::context::PARKED_SPACES],
+    fixed: Option<(fixed::Lease, fixed::Overlay)>,
     frames: Vec<u64>,
+}
+
+// A parked root has only sparse runtime slots. It is never loaded as CR3.
+// Keeping it in the process heap makes abnormal exits release all branches.
+struct Parked {
+    root: u64,
+    frames: usize,
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        let mut mem = CloneFrames::new();
+        sparse::detach(&mut mem, self.root).release(&mem, free_frame);
+        free_frame(self.root);
+    }
 }
 
 fn replace(root: u64, entry: u64) -> u64 {
@@ -31,6 +49,20 @@ impl Drop for PrivateHeap {
         if self.pages != 0 {
             replace(self.root, 0);
         }
+        if let Some((lease, map)) = self.fixed.take() {
+            map.show(&mut CloneFrames::new(), false);
+            flush(self.root);
+            for frame in map.into_frames() {
+                free_frame(frame)
+            }
+            drop(lease);
+        }
+        if self.sparse_frames != 0 {
+            let mut access = CloneFrames::new();
+            let detached = sparse::detach(&mut access, self.root);
+            flush(self.root);
+            detached.release(&access, free_frame);
+        }
         for frame in self.frames.drain(..) {
             free_frame(frame);
         }
@@ -39,11 +71,12 @@ impl Drop for PrivateHeap {
 
 impl PrivateHeap {
     pub(super) fn releasable(&self) -> u64 {
-        self.frames.len() as u64
+        let saved = self.parked.iter().flatten().map(|p| 1 + p.frames).sum::<usize>();
+        (self.frames.len() + self.sparse_frames + saved) as u64
     }
 
     fn grow(&mut self, root: u64, bytes: u64, reserved: usize) -> Option<u64> {
-        if self.pages != 0 && self.root != root {
+        if self.root != 0 && self.root != root {
             return None;
         }
         let new = arena::extend(self.pages, bytes)?;
@@ -79,7 +112,11 @@ impl PrivateHeap {
     pub(super) fn fork(&self, child: u64, reserved: usize) -> Option<Self> {
         // clone_low_chain leaves the private slot empty. Never install a
         // child's heap in a root that already owns a mapping there.
-        if CloneFrames::new().frame(child)?[arena::SLOT] != 0 {
+        if self.fixed.is_some()
+            || self.parked.iter().any(Option::is_some)
+            || self.sparse_frames != 0
+            || CloneFrames::new().frame(child)?[arena::SLOT] != 0
+        {
             return None;
         }
         let mut copy = Self::default();
@@ -100,14 +137,32 @@ impl PrivateHeap {
 
 // Nested synchronous children temporarily share the low root but must never
 // see a parent's upper pages. Detach and restore the whole private subtree.
-static NESTED: Mutex<Vec<(u64, PrivateHeap)>> = Mutex::new(Vec::new());
+static NESTED: Mutex<Vec<(u64, PrivateHeap, sparse::Detached)>> = Mutex::new(Vec::new());
+fn show_fixed(show: bool) {
+    if !NESTED.lock().is_empty() {
+        return;
+    }
+    let guard = SCHEDULER.lock();
+    if let Some((_, overlay)) = guard
+        .as_ref()
+        .and_then(|s| s.states.first())
+        .and_then(|s| s.heap.fixed.as_ref())
+    {
+        overlay.show(&mut CloneFrames::new(), show);
+    }
+}
+
 pub(super) fn suspend() {
+    show_fixed(false);
+    let slots = sparse::detach(&mut CloneFrames::new(), read_cr3());
     let entry = replace(read_cr3(), 0);
-    NESTED.lock().push((entry, PrivateHeap::default()));
+    NESTED.lock().push((entry, PrivateHeap::default(), slots));
 }
 pub(super) fn resume() {
-    let (entry, heap) = NESTED.lock().pop().expect("paired nested run");
+    let (entry, heap, slots) = NESTED.lock().pop().expect("paired nested run");
     drop(heap);
+    slots.restore(&mut CloneFrames::new(), read_cr3());
+    show_fixed(true);
     replace(read_cr3(), entry);
 }
 
@@ -133,4 +188,159 @@ pub(crate) fn grow_heap(bytes: u64) -> Option<u64> {
     // SAFETY: this is the caller's current root with new user mappings.
     unsafe { crate::paging_setup::switch_cr3(root) };
     Some(address)
+}
+
+fn flush(root: u64) {
+    if root == read_cr3() {
+        // SAFETY: only private slots changed. The current root is still live.
+        unsafe { crate::paging_setup::switch_cr3(root) };
+    }
+}
+
+/// Mutate up to one 2 MiB chunk of a single process. The root and its
+/// process state remain pinned on the BSP until the final TLB invalidation.
+pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
+    use orbita_abi::context::{COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
+    const _: () = assert!(
+        orbita_abi::context::MAP_BASE == sparse::BASE
+            && orbita_abi::context::HIGH == sparse::END
+            && orbita_abi::context::MAP_CHUNK == sparse::LIMIT
+    );
+    let root = read_cr3();
+    if !owns_context(root) || req.a4 > 7 {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut()?;
+    let state = sched.states.first_mut()?;
+    let heap = &mut state.heap;
+    if heap.root != 0 && heap.root != root {
+        return None;
+    }
+    let mut mem = CloneFrames::new();
+    let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    if matches!(req.a1, COPY_RANGE | EXCHANGE | DISCARD) {
+        let position = req.a4.checked_sub(1)? as usize;
+        let slot = heap.parked.get_mut(position)?;
+        if req.a1 != COPY_RANGE && (addr != 0 || len != 0) {
+            return None;
+        }
+        if req.a1 == DISCARD {
+            drop(slot.take());
+            return Some(());
+        }
+        if heap.fixed.is_some() {
+            return None;
+        }
+        if slot.is_none() {
+            if available_frames() == 0 { return None; }
+            let phys = orbita_mm::allocate_persistent_frame()?.start.0;
+            *slot = Some(Parked { root: phys, frames: 0 });
+        }
+        heap.root = root;
+        let parked = slot.as_mut()?;
+        if req.a1 == EXCHANGE {
+            sparse::exchange(&mut mem, root, parked.root)?;
+            core::mem::swap(&mut heap.sparse_frames, &mut parked.frames);
+            flush(root);
+        } else {
+            let count = sparse::required(&mem, parked.root, addr, len)?;
+            with_fresh_frames(count, |frames| {
+                sparse::duplicate(&mut mem, root, parked.root, addr, len, frames)
+            })?;
+            parked.frames += count;
+        }
+        return Some(());
+    }
+    if (fixed::BASE..fixed::END).contains(&addr) {
+        if heap.parked.iter().any(Option::is_some) { return None; }
+        const _: () = assert!(
+            orbita_abi::context::FIXED_BASE == fixed::BASE
+                && orbita_abi::context::FIXED_END == fixed::END
+        );
+        let op = match req.a1 {
+            COMMIT => fixed::Operation::Commit(prot),
+            PROTECT => fixed::Operation::Protect(prot),
+            RELEASE if prot == 0 => fixed::Operation::Release,
+            _ => return None,
+        };
+        if heap.fixed.is_none() {
+            if req.a1 != COMMIT
+                || (addr | len) & 0xfff != 0
+                || len == 0
+                || len > sparse::LIMIT
+                || addr + len > fixed::END
+            {
+                return None;
+            }
+            let required = (fixed::END - fixed::BASE) / PAGE_SIZE as u64 + fixed::TABLES as u64;
+            available_frames().checked_sub(required)?;
+            let reserve = u64::from(PARKED_COPIES.load(Ordering::Relaxed))
+                + fixed::TABLES as u64;
+            let Some(lease) = fixed::Lease::acquire(reserve) else{
+                orbita_platform::log_line("fixed: low RAM unavailable");
+                return None;
+            };
+            let mut tables = CloneFrames::new();
+            for _ in 0..lease.frame_count() {
+                if tables.alloc_frame().is_none() {
+                    tables.release();
+                    return None;
+                }
+            }
+            let Some(overlay) = fixed::Overlay::attach(&mut mem, root, &tables.frames, &lease) else {
+                orbita_platform::log_line("fixed: incompatible identity mapping");
+                tables.release();
+                return None;
+            };
+            heap.fixed = Some((lease, overlay));
+            heap.root = root;
+        }
+        heap.fixed.as_ref()?.1.set(&mut mem, addr, len, op)?;
+        flush(root);
+        return Some(());
+    }
+    match req.a1 {
+        COMMIT => {
+            let count = sparse::required(&mem, root, addr, len)?;
+            with_fresh_frames(count, |frames| {
+                sparse::commit(&mut mem, root, addr, len, prot, frames)
+            })?;
+            heap.sparse_frames += count;
+            heap.root = root;
+        }
+        PROTECT => sparse::protect(&mut mem, root, addr, len, prot)?,
+        RELEASE if prot == 0 => {
+            let n = sparse::unmap(&mut mem, root, addr, len, free_frame)?;
+            heap.sparse_frames -= n;
+        }
+        _ => return None,
+    }
+    flush(root);
+    Some(())
+}
+
+/// Supply exactly one validated chunk, or release every unpublished frame.
+fn with_fresh_frames(count: usize, publish: impl FnOnce(&[u64]) -> Option<()>) -> Option<()> {
+    if count as u64 > available_frames() {
+        return None;
+    }
+    let mut frames = Vec::new();
+    frames.try_reserve_exact(count).ok()?;
+    frames.resize(count, 0);
+    let mut allocated = 0;
+    for chunk in frames.chunks_mut(64) {
+        let n = orbita_mm::allocate_persistent_batch(chunk);
+        allocated += n;
+        if n != chunk.len() {
+            break;
+        }
+    }
+    if allocated != count || publish(&frames).is_none() {
+        for &f in &frames[..allocated] {
+            free_frame(f)
+        }
+        return None;
+    }
+    Some(())
 }

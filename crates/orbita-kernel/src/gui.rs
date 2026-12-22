@@ -4,7 +4,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!     N[сеть: DHCP, e1000, TCP-эхо] --> I
+//!     N[сеть: DHCP, Ethernet, TCP-эхо] --> I
 //!     I[ввод: PS/2 клавиатура + virtio-tablet] --> F[Desktop::frame]
 //!     F --> R{virtio-gpu с virgl?}
 //!     R -->|да| G[GpuRenderer: TGSI-шейдеры через OpenGL хоста]
@@ -45,6 +45,7 @@ use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 mod raster;
+pub(crate) use raster::log_desktop;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::gfx::timing::{FrameStamp, FrameTimings};
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
@@ -69,7 +70,7 @@ pub(crate) struct KernelRefs {
     pub env: *mut ShellEnvironment,
     pub procs: *mut Option<ProcessEngine>,
     pub net: *mut NetworkStack,
-    pub nic: *mut Option<orbita_hw::E1000>,
+    pub nic: *mut Option<orbita_hw::network::NetworkDevice>,
     pub disk: *mut Option<(OrbitaDiskFs, AhciSectorDisk, String)>,
 }
 
@@ -205,7 +206,7 @@ impl SystemPort for KernelPort {
     }
 
     fn clock(&self) -> Option<WallClock> {
-        Some(read_rtc())
+        read_rtc()
     }
 
     fn network(&self) -> String {
@@ -216,7 +217,7 @@ impl SystemPort for KernelPort {
             .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)
             .map(|i| i.summary())
             .unwrap_or_default();
-        if iface.is_empty() { String::from("нет сети") } else { format!("e1000 · {iface}") }
+        if iface.is_empty() { String::from("нет сети") } else { iface }
     }
 }
 
@@ -296,6 +297,10 @@ fn rtc_snapshot() -> RtcDateTime {
         }
         core::hint::spin_loop();
     }
+    rtc_registers()
+}
+
+fn rtc_registers() -> RtcDateTime {
     let register_b = cmos(0x0B);
     let bcd = register_b & 0x04 == 0;
     let conv = |v: u8| if bcd { (v & 0x0F) + (v >> 4) * 10 } else { v };
@@ -336,15 +341,20 @@ fn read_rtc_datetime() -> RtcDateTime {
 }
 
 /// Часы рабочего стола (день недели, день, месяц, часы и минуты).
-fn read_rtc() -> WallClock {
-    let t = read_rtc_datetime();
+fn read_rtc() -> Option<WallClock> {
+    // The panel can reuse its last consistent date during an RTC update.
+    // Do not make the display wait on UIP or loop over snapshots. System
+    // time calls retain their independent bounded retry policy below.
+    if cmos(0x0A) & 0x80 != 0 { return None; }
+    let t = rtc_registers();
+    if rtc_registers() != t || cmos(0x0A) & 0x80 != 0 { return None; }
     let month = t.month.max(1) as i32;
     let day = t.day.max(1) as i32;
     // День недели по алгоритму Сакамото (0 = воскресенье).
     let t_table = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if month < 3 { t.year - 1 } else { t.year };
     let dow = (y + y / 4 - y / 100 + y / 400 + t_table[(month - 1) as usize % 12] + day) % 7;
-    WallClock { year: t.year, second: t.second, hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
+    Some(WallClock { year: t.year, second: t.second, hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month })
 }
 
 /// Секунды Unix от часов CMOS или `None`, если поля RTC не образуют
@@ -602,7 +612,12 @@ impl KeyDecoder {
                 0x3B..=0x44 => Some(Key::F(code - 0x3A)),
                 0x57 => Some(Key::F(11)),
                 0x58 => Some(Key::F(12)),
-                _ => crate::console::map_scancode_set1(code, false).filter(|c| c.is_ascii_alphanumeric()).map(Key::Char),
+                // Ctrl suppresses text below. Preserve the physical minus
+                // and equals keys so applications can handle Ctrl+- and
+                // Ctrl++ (Shift+=) just like the alphanumeric shortcuts.
+                _ => crate::console::map_scancode_set1(code, false)
+                    .filter(|&c| c.is_ascii_alphanumeric() || (mods.ctrl && matches!(c, '-' | '=')))
+                    .map(Key::Char),
             }
         };
         if let Some(k) = key {
@@ -646,24 +661,31 @@ fn service_network(
 ) {
     let (net, nic) = unsafe { (&mut *k.net, &mut *k.nic) };
     let Some(nic) = nic.as_mut() else { return };
+    let now = (now_s() * 1000.0) as u64;
+    crate::net_irq::poll_link(nic, net, now);
+    net.tcp_tick(now);
+    *dhcp_logged &= net.dhcp_bound;
+    *dhcp6_logged &= net.dhcp6_bound;
     if !*dhcp_started {
-        *dhcp_started = net.dhcp_start();
+        *dhcp_started = net.dhcp.is_some() || net.dhcp_start();
     }
     if !*dhcp6_started {
-        *dhcp6_started = net.dhcp6_start();
+        *dhcp6_started = net.dhcp6.is_some() || net.dhcp6_start();
     }
     nic.drain_rx_with(|frame| {
         let _ = net.receive(frame);
     });
     if net.dhcp_bound && !*dhcp_logged {
         *dhcp_logged = true;
-        println!("Orbita OS: dhcp bound ok (gui)");
+        let iface = net.interfaces.iter()
+            .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)
+            .map(|i| i.summary()).unwrap_or_default();
+        println!("Orbita OS: dhcp bound ok (gui) {iface}");
     }
     if net.dhcp6_bound && !*dhcp6_logged {
         *dhcp6_logged = true;
         println!("Orbita OS: dhcp6 bound ok (gui)");
     }
-    net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
     while let Some(frame) = net.take_tx_frame() {
         nic.send(&frame);
@@ -817,7 +839,7 @@ pub(crate) fn run(
         }
     }
     let mut pipeline = if gpu.is_none() {
-        raster::Pipeline::start(&mut soft, width as usize, height as usize)
+        raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop)
     } else {
         None
     };
@@ -893,7 +915,25 @@ pub(crate) fn run(
         println!("Orbita OS: native images smoke {:?}", result.lines);
     }
 
+    // A finished AP frame must not wait for another network poll, native
+    // quantum or UI recording. Each checkpoint consumes at most one ready
+    // frame and never waits for the workers to complete.
+    macro_rules! present_ready {
+        () => {
+            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
+                if updated { timings.presented(stamp, now()); }
+                if !logged_first {
+                    println!("Orbita OS: gui first frame (software) async AP");
+                    logged_first = true;
+                }
+                gpu_ms = elapsed;
+                rendered |= updated;
+            }
+        };
+    }
+
     loop {
+        present_ready!();
         let enabled = desktop.settings.sounds && desktop.settings.volume > 0.;
         let audio_now = now();
         if audio_now >= next_pcm_poll {
@@ -910,15 +950,6 @@ pub(crate) fn run(
                 }
             }
             audible = Some(enabled);
-        }
-        if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
-            if updated { timings.presented(stamp, now()); }
-            if !logged_first {
-                println!("Orbita OS: gui first frame (software) async AP");
-                logged_first = true;
-            }
-            gpu_ms = elapsed;
-            rendered |= updated;
         }
         service_network(
             &k,
@@ -951,12 +982,11 @@ pub(crate) fn run(
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
         let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
+        let keyboard_input = pacer.poll_keyboard(input.time, || {
+            let Some(sc) = poll_ps2_data() else { return false };
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
-        }
+            true
+        });
         #[cfg(feature = "live-usb")]
         let usb = crate::usb::poll(input.time);
         #[cfg(feature = "live-usb")]
@@ -1049,6 +1079,7 @@ pub(crate) fn run(
             let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
             unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) }
         } else { None };
+        present_ready!();
         // SAFETY: the ABI released the RAM volume before returning. Native
         // window mounting does not call into the shell or SystemPort.
         let mounted = crate::abi::mount_workspace(&mut desktop);
@@ -1066,15 +1097,19 @@ pub(crate) fn run(
         let state = (input.mouse, input.buttons.0, width, height);
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
             mouse != input.mouse || buttons != input.buttons.0
-        }) || budget != 64 || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
+        }) || keyboard_input || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
         let changed = raster::take_redraw() || design_changed || window_changed || mounted
             || pointer != Some(state) || user_input || completed.is_some();
         pointer = Some(state);
+        present_ready!();
         if !pacer.due(now(), changed, animating) {
             if let Some(pipeline) = &mut pipeline {
                 pipeline.flush_pending(&mut desktop.ui.p);
             }
-            if !changed && input.buttons.0 == 0 {
+            if !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
+                if !animating && let Some(pipeline) = &mut pipeline {
+                    pipeline.warm_background(&desktop);
+                }
                 crate::abi::warm_launch();
             }
             core::hint::spin_loop();
@@ -1098,7 +1133,7 @@ pub(crate) fn run(
         }
         desktop.frame(&input);
         animating = desktop.animating();
-        if !animating && !changed {
+        if !animating && !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
             if let Some(pipeline) = &mut pipeline {
                 pipeline.warm_background(&desktop);
             }
@@ -1126,7 +1161,14 @@ pub(crate) fn run(
                 Err(error) => println!("Orbita OS: screenshot notice save rejected: {error:?}"),
             }
         }
-        crate::appearance::publish(desktop.settings.appearance());
+        let appearance = desktop.settings.appearance();
+        if pipeline.is_some() {
+            if let Some(change) = crate::appearance::commit(appearance) {
+                raster::log_appearance(change);
+            }
+        } else {
+            crate::appearance::publish(appearance);
+        }
         let layout = desktop.settings.keyboard_layout;
         let session_active = desktop.session_keyboard_layout.active_position();
         if session_active != reported_session {
@@ -1159,7 +1201,8 @@ pub(crate) fn run(
                 updated
             }
             None if pipeline.is_some() => {
-                pipeline.as_mut().unwrap().submit(&mut desktop.ui.p, stamp);
+                present_ready!();
+                pipeline.as_mut().unwrap().submit(&mut desktop, stamp);
                 core::mem::take(&mut rendered)
             }
             None => {
@@ -1217,22 +1260,9 @@ pub(crate) fn run(
         }
         // Изменённые файлы — на диск раз в 5 секунд.
         if t2 - last_sync > 5.0 {
-            let (presented, missed, worst) = timings.budget();
-            println!(
-                "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2}",
-                presented, presented as f64 / (t2 - last_sync), missed, worst
-            );
+            let report = timings.close_interval(t2 - last_sync);
             last_sync = t2;
-            println!(
-                "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
-                fps, cpu_ms, gpu_ms
-            );
-            let ((frames, frame_ms), (inputs, input_ms)) = timings.take();
-            println!(
-                "Orbita OS: gui timings backend={} frame_samples={} frame_p95_ms={:.2} input_samples={} input_p95_ms={:.2}",
-                if gpu.is_some() { "virgl-submit" } else { "gop" }, frames, frame_ms, inputs, input_ms
-            );
-            if let Some(pipeline) = &mut pipeline { pipeline.report(); }
+            raster::report(pipeline.as_mut(), report, gpu.is_some(), fps, cpu_ms, gpu_ms);
             if let Some((dev, r)) = gpu.as_mut() {
                 let q = dev.gpu.take_queue_stats();
                 let uploads = core::mem::take(&mut dev.upload_drains);
@@ -1334,14 +1364,12 @@ fn present_gop_rows(fb: &mut Framebuffer, back: &[u32], width: u32, first: usize
         let y0 = (r.y as usize).max(first);
         let x1 = (r.right() as usize).min(width);
         let y1 = (r.bottom() as usize).min(end);
-        if x0 >= x1 { continue; }
-        for y in y0..y1 {
-            let row = (y - first) * width;
-            let src = &back[row + x0..row + x1];
-            // SAFETY: only the BSP presents. GOP is mapped independently of
-            // the RAM back buffers, with a 32-bit pixel format checked at boot.
-            unsafe { fb.write_bgra_row(x0, y, src); }
-        }
+        if x0 >= x1 || y0 >= y1 { continue; }
+        let start = (y0 - first) * width + x0;
+        let stop = (y1 - first - 1) * width + x1;
+        // SAFETY: only the BSP presents. GOP is mapped independently of
+        // the RAM back buffers, with a 32-bit pixel format checked at boot.
+        unsafe { fb.write_bgra_rect(x0, y0, &back[start..stop], width, x1 - x0); }
     }
 }
 

@@ -104,7 +104,8 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
     // private arena. A fresh root must never alias that subtree, even
     // temporarily while a fork or launch is being assembled.
     for index in 0..ENTRIES {
-        let value = if index == arena::SLOT { 0 } else { memory.frame(source_pml4)?[index] };
+        let source = memory.frame(source_pml4)?[index];
+        let value = if index == arena::SLOT || sparse::private(index, source) { 0 } else { source };
         memory.frame_mut(new_pml4)?[index] = value;
     }
     memory.frame_mut(new_pml4)?[0] = new_pdpt | PRESENT | WRITABLE | USER;
@@ -115,7 +116,7 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
     memory.frame_mut(new_pdpt)?[0] = new_pd | PRESENT | WRITABLE | USER;
     for index in 0..ENTRIES {
         let value = memory.frame(source_pd)?[index];
-        memory.frame_mut(new_pd)?[index] = value;
+        memory.frame_mut(new_pd)?[index] = fixed::inherited(index,value);
     }
 
     Some((new_pml4, new_pd))
@@ -125,6 +126,8 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
 pub mod cow;
 /// A growable, per-process arena in a separate user PML4 slot.
 pub mod arena;
+pub mod sparse;
+pub mod fixed;
 
 /// Builds a fresh PML4 that clones the kernel's low-half chain and maps the
 /// app region with private 4 KiB frames copied from `source`.

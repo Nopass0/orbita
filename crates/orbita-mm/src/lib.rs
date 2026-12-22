@@ -8,7 +8,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 use spin::Mutex;
 
-pub use boot_heap::try_boot_heap;
+pub use boot_heap::{try_boot_heap, try_live_boot_heap};
 
 pub const PAGE_SIZE: usize = 4096;
 
@@ -59,6 +59,18 @@ impl MemoryRegion {
     pub fn end(self) -> PhysAddr {
         PhysAddr(self.start.0 + self.len_bytes)
     }
+
+    /// Exclude the active firmware stack from the usable frame walk. A
+    /// firmware descriptor can be reclaimable after exit while the BSP
+    /// continues to use its stack. Keep the complete descriptor owned.
+    pub fn preserve_stack(mut self, stack_pointer: u64) -> Self {
+        if self.kind == MemoryRegionKind::Usable
+            && stack_pointer.checked_sub(self.start.0).is_some_and(|off| off < self.len_bytes)
+        {
+            self.kind = MemoryRegionKind::Kernel;
+        }
+        self
+    }
 }
 
 pub const EMPTY_MEMORY_REGION: MemoryRegion = MemoryRegion::empty();
@@ -94,7 +106,7 @@ pub fn summarize(regions: &[MemoryRegion]) -> MemoryMapStatistics {
 }
 
 /// Maximum number of firmware memory regions a persistent allocator tracks.
-pub const MAX_PERSISTENT_REGIONS: usize = 64;
+pub const MAX_PERSISTENT_REGIONS: usize = 256;
 
 /// Post-boot physical frame allocator.
 ///
@@ -104,7 +116,8 @@ pub const MAX_PERSISTENT_REGIONS: usize = 64;
 /// requires the identity mapping used by the kernel's page tables.
 #[derive(Debug)]
 pub struct PersistentFrameAllocator {
-    regions: [MemoryRegion; MAX_PERSISTENT_REGIONS],
+    regions: [MemoryRegion; MAX_PERSISTENT_REGIONS + 64],
+    fixed_index: Option<(usize, usize)>,
     region_count: usize,
     region_index: usize,
     next_addr: u64,
@@ -117,10 +130,11 @@ impl PersistentFrameAllocator {
     /// Seeds the allocator at `(region_index, next_addr)` inside the
     /// bootstrap allocator's usable-region walk.
     pub fn new(regions: &[MemoryRegion], region_index: usize, next_addr: u64) -> Self {
-        let mut stored = [EMPTY_MEMORY_REGION; MAX_PERSISTENT_REGIONS];
+        let mut stored = [EMPTY_MEMORY_REGION; MAX_PERSISTENT_REGIONS + 64];
         let count = regions.len().min(MAX_PERSISTENT_REGIONS);
         stored[..count].copy_from_slice(&regions[..count]);
-        Self {
+        let mut pool=Self {
+            fixed_index: None,
             regions: stored,
             region_count: count,
             region_index,
@@ -128,7 +142,11 @@ impl PersistentFrameAllocator {
             free_head: 0,
             free_frames: 0,
             allocated_frames: 0,
+        };
+        if regions.len() <= MAX_PERSISTENT_REGIONS {
+            pool.defer_fixed();
         }
+        pool
     }
 
     /// Count reusable and unissued frames without advancing the cursor.
@@ -772,6 +790,26 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn firmware_stack_is_excluded_from_both_allocators() {
+        let usable = MemoryRegion {
+            kind: MemoryRegionKind::Usable,
+            start: PhysAddr(0x9000),
+            len_bytes: 0x2000,
+        };
+        for sp in [0x9000, 0x9001, 0xafff] {
+            let regions = [usable.preserve_stack(sp)];
+            assert_eq!(regions[0].kind, MemoryRegionKind::Kernel);
+            assert!(BootstrapFrameAllocator::new(&regions).allocate_frame().is_none());
+            assert_eq!(PersistentFrameAllocator::new(&regions, 0, 0).available(), 0);
+        }
+        for sp in [0, 0x8fff, 0xb000, u64::MAX] {
+            assert_eq!(usable.preserve_stack(sp), usable);
+        }
+        let acpi = MemoryRegion {kind: MemoryRegionKind::Acpi, ..usable};
+        assert_eq!(acpi.preserve_stack(0x9000), acpi);
     }
 
     #[test]

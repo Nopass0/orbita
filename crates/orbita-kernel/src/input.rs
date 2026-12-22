@@ -24,7 +24,7 @@ pub(crate) fn handle_console_action(
     fs: &mut MemoryVolume,
     process_engine: &mut Option<ProcessEngine>,
     net_stack: &mut NetworkStack,
-    live_nic: &mut Option<orbita_hw::E1000>,
+    live_nic: &mut Option<orbita_hw::network::NetworkDevice>,
     system_disk: Option<(&mut orbita_fs::diskfs::OrbitaDiskFs, &mut crate::disk::AhciSectorDisk)>,
     shell_runtime: &ShellRuntime,
     shell_env: &mut ShellEnvironment,

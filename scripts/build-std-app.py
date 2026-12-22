@@ -97,7 +97,8 @@ def check_layout(image):
     stride, count = struct.unpack_from("<HH", image, 54)
     if stride < 56 or table + count * stride > len(image):
         raise ValueError("invalid program header table")
-    heaps = 0
+    heaps = []
+    image_end = 0
     executable = False
     for index in range(count):
         kind, flags, offset, va, addr, size, memory, _ = struct.unpack_from(
@@ -106,14 +107,21 @@ def check_layout(image):
             continue
         if va != addr or size > memory or offset + size > len(image):
             raise ValueError("invalid load segment")
-        if (addr, size, flags) == (0x10300000, 0, 6) and memory in (0x400000, 0xC00000):
-            heaps += 1
+        if (size, flags) == (0, 6) and (
+            (addr == 0x10300000 and memory == 0x400000)
+            or (0x10300000 <= addr <= 0x10E00000 and addr % 0x100000 == 0
+                and addr + memory == 0x10F00000)
+        ):
+            heaps.append(addr)
             continue
-        if addr < 0x10000000 or addr + memory > 0x10300000:
-            raise ValueError("application image overlaps reserved memory")
+        if addr < 0x10000000:
+            raise ValueError("segment below application base")
+        image_end = max(image_end, addr + memory)
         executable |= bool(flags & 1 and addr <= entry < addr + size)
-    if heaps != 1 or not executable:
+    if len(heaps) != 1 or not executable:
         raise ValueError("expected one std heap and a file-backed executable entry")
+    if image_end > heaps[0]:
+        raise ValueError("application image overlaps reserved memory")
 
 
 def runtime_objects(cache, cc, units, headers):

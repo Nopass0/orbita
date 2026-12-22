@@ -1,7 +1,7 @@
 //! Транспорт virtio 1.x поверх PCI (modern) и split-virtqueue.
 //!
 //! Используется драйверами `virtio-gpu` (рендер на реальной видеокарте
-//! хоста через virgl) и `virtio-input` (абсолютный указатель).
+//! хоста через virgl), `virtio-net` (Ethernet) и `virtio-input` (абсолютный указатель).
 //!
 //! ```text
 //!  PCI config space ──► vendor capabilities (cfg_type 1..4)
@@ -79,6 +79,7 @@ pub struct VirtioPci {
     common: *mut u8,
     notify: *mut u8,
     notify_mult: u32,
+    notify_len: u32,
     isr: *mut u8,
     device: *mut u8,
     device_len: u32,
@@ -105,6 +106,7 @@ impl VirtioPci {
         let mut common = None;
         let mut notify = None;
         let mut notify_mult = 0;
+        let mut notify_len = 0;
         let mut isr = None;
         let mut device = None;
         let mut device_len = 0;
@@ -116,22 +118,27 @@ impl VirtioPci {
             guard += 1;
             let id = read_config_u8(a, off);
             let next = read_config_u8(a, off + 1) & !3;
-            if id == 0x09 {
+            if id == 0x09 && off <= 0xf0 && read_config_u8(a, off + 2) >= 16 {
                 let cfg_type = read_config_u8(a, off + 3);
                 let bar = read_config_u8(a, off + 4);
                 let offset = read_config_u32(a, off + 8) as u64;
-                if let Some(base) = bar_base(dev, bar) {
-                    let ptr = (base + offset) as *mut u8;
+                let len = read_config_u32(a, off + 12);
+                if let Some(start) = bar_base(dev, bar)
+                    .and_then(|base| base.checked_add(offset))
+                    .filter(|addr| addr.checked_add(u64::from(len)).is_some() && len > 0)
+                {
+                    let ptr = start as *mut u8;
                     match cfg_type {
-                        CAP_COMMON if common.is_none() => common = Some(ptr),
-                        CAP_NOTIFY if notify.is_none() => {
+                        CAP_COMMON if common.is_none() && start % 4 == 0 && len >= 56 => common = Some(ptr),
+                        CAP_NOTIFY if notify.is_none() && off <= 0xec
+                            && read_config_u8(a, off + 2) >= 20 && start % 2 == 0 && len >= 2 => {
                             notify = Some(ptr);
+                            notify_len = len;
                             notify_mult = read_config_u32(a, off + 16);
                         }
                         CAP_ISR if isr.is_none() => isr = Some(ptr),
-                        CAP_DEVICE if device.is_none() && off <= 0xf0
-                            && read_config_u8(a, off + 2) >= 16 => {
-                            device_len = read_config_u32(a, off + 12);
+                        CAP_DEVICE if device.is_none() => {
+                            device_len = len;
                             device = Some(ptr);
                         }
                         _ => {}
@@ -147,7 +154,7 @@ impl VirtioPci {
             return Err(VirtioError::NoCapability);
         };
         enable_bus_master(a);
-        Ok(VirtioPci { address: a, common, notify, notify_mult, isr, device: device.unwrap_or(core::ptr::null_mut()), device_len })
+        Ok(VirtioPci { address: a, common, notify, notify_mult, notify_len, isr, device: device.unwrap_or(core::ptr::null_mut()), device_len })
     }
 
     fn r8(&self, off: usize) -> u8 {
@@ -181,9 +188,8 @@ impl VirtioPci {
         self.negotiate_with_offer(wanted).map(|(_, accepted)| accepted)
     }
 
-    /// Performs the same negotiation as [Self::negotiate], returning the
-    /// offered and accepted feature words separately for device diagnostics.
-    pub(crate) fn negotiate_with_offer(&mut self, wanted: u64) -> Result<(u64, u64), VirtioError> {
+    /// Waits for the device to release its queues before DMA memory is reused.
+    pub(crate) fn reset(&mut self) -> Result<(), VirtioError> {
         self.w8(C_STATUS, 0);
         let mut spins = 0;
         while self.r8(C_STATUS) != 0 && spins < 1_000_000 {
@@ -192,6 +198,16 @@ impl VirtioPci {
                 core::hint::spin_loop(); // не душим QEMU опросом MMIO
             }
         }
+        if self.r8(C_STATUS) != 0 {
+            return Err(VirtioError::Timeout);
+        }
+        Ok(())
+    }
+
+    /// Performs the same negotiation as [Self::negotiate], returning the
+    /// offered and accepted feature words separately for device diagnostics.
+    pub(crate) fn negotiate_with_offer(&mut self, wanted: u64) -> Result<(u64, u64), VirtioError> {
+        self.reset()?;
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE);
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         self.w32(C_DFSELECT, 0);
@@ -232,8 +248,12 @@ impl VirtioPci {
         self.w64(C_Q_DRIVER, q.avail_addr());
         self.w64(C_Q_DEVICE, q.used_addr());
         let noff = self.r16(C_Q_NOFF) as usize;
+        let offset = noff * self.notify_mult as usize;
+        if offset % 2 != 0 || offset + 2 > self.notify_len as usize {
+            return Err(VirtioError::NoCapability);
+        }
         let mut q = q;
-        q.notify = unsafe { self.notify.add(noff * self.notify_mult as usize) } as *mut u16;
+        q.notify = unsafe { self.notify.add(offset) } as *mut u16;
         self.w16(C_Q_ENABLE, 1);
         Ok(q)
     }
@@ -242,6 +262,21 @@ impl VirtioPci {
     pub fn driver_ok(&mut self) {
         let s = self.r8(C_STATUS);
         self.w8(C_STATUS, s | STATUS_DRIVER_OK);
+    }
+
+    /// Reads a consistent prefix of the device-specific configuration.
+    pub(crate) fn config_prefix<const N: usize>(&self) -> Option<[u8; N]> {
+        if self.device.is_null() || N > self.device_len as usize {
+            return None;
+        }
+        for _ in 0..8 {
+            let generation = self.r8(0x15);
+            let bytes = core::array::from_fn(|i| self.device_cfg_u8(i));
+            if generation == self.r8(0x15) {
+                return Some(bytes);
+            }
+        }
+        None
     }
 
     /// Читает 32-битное поле конфигурации устройства.
@@ -386,22 +421,22 @@ impl Virtqueue {
         if n == 0 || self.free.len() < n {
             return Err(VirtioError::QueueFull);
         }
-        let mut ids: Vec<u16> = Vec::with_capacity(n);
-        for _ in 0..n {
-            ids.push(self.free.pop().unwrap());
-        }
+        // Borrow the tail of the free list instead of allocating an ID
+        // vector on every packet. Preserve the previous LIFO ordering.
+        let free = self.free.len();
+        let head = self.free[free - 1];
         for (k, (addr, len)) in out.iter().chain(inp.iter()).enumerate() {
             let write = k >= out.len();
             let mut flags = if write { DESC_F_WRITE } else { 0 };
             let next = if k + 1 < n {
                 flags |= DESC_F_NEXT;
-                ids[k + 1]
+                self.free[free - 2 - k]
             } else {
                 0
             };
-            unsafe { write_volatile(self.desc(ids[k]), Desc { addr: *addr, len: *len, flags, next }) };
+            unsafe { write_volatile(self.desc(self.free[free - 1 - k]), Desc { addr: *addr, len: *len, flags, next }) };
         }
-        let head = ids[0];
+        self.free.truncate(free - n);
         unsafe {
             let ring = self.base().add(self.avail_off + 4) as *mut u16;
             write_volatile(ring.add((self.avail_idx % self.size) as usize), head);
@@ -411,6 +446,57 @@ impl Virtqueue {
         }
         self.in_flight += 1;
         Ok(head)
+    }
+
+    /// Next descriptor to be assigned by a single-buffer push.
+    pub(crate) fn next_free(&self) -> Option<u16> {
+        self.free.last().copied()
+    }
+
+    /// Hint that the driver polls this queue and needs no completion IRQ.
+    pub(crate) fn suppress_interrupts(&self) {
+        unsafe { write_volatile(self.avail_addr() as *mut u16, 1) };
+    }
+
+    /// Collect a completed single-buffer request only when its full-width
+    /// descriptor ID is valid and still belongs to the device.
+    pub(crate) fn pop_single(&mut self, pending: &mut [bool]) -> Option<(u16, u32)> {
+        let used = unsafe { read_volatile(self.base().add(self.used_off + 2).cast::<u16>()) };
+        let count = used.wrapping_sub(self.last_used) as usize;
+        if count == 0 || count > self.in_flight {
+            return None;
+        }
+        fence(Ordering::Acquire);
+        let pos = (self.last_used % self.size) as usize;
+        let entry = unsafe { self.base().add(self.used_off + 4 + pos * 8).cast::<u32>() };
+        let head = unsafe { read_volatile(entry) } as usize;
+        let len = unsafe { read_volatile(entry.add(1)) };
+        if head >= self.size as usize || !*pending.get(head)? {
+            return None;
+        }
+        pending[head] = false;
+        self.free.push(head as u16);
+        self.last_used = self.last_used.wrapping_add(1);
+        self.in_flight -= 1;
+        Some((head as u16, len))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ring(size: u16) -> Self {
+        Self::new(0, size)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_complete(&mut self, id: u32, len: u32) {
+        unsafe {
+            let index = self.base().add(self.used_off + 2).cast::<u16>();
+            let used = read_volatile(index);
+            let pos = (used % self.size) as usize;
+            let entry = self.base().add(self.used_off + 4 + pos * 8).cast::<u32>();
+            write_volatile(entry, id);
+            write_volatile(entry.add(1), len);
+            write_volatile(index, used.wrapping_add(1));
+        }
     }
 
     /// «Звонок» устройству: в очереди есть новые цепочки.
@@ -514,6 +600,7 @@ mod device_config_tests {
             common: core::ptr::null_mut(),
             notify: core::ptr::null_mut(),
             notify_mult: 0,
+            notify_len: 0,
             isr: core::ptr::null_mut(),
             device: words.as_mut_ptr().cast(),
             device_len: 16,

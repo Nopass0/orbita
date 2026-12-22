@@ -22,7 +22,7 @@ const FIS_OFFSET: usize = 1024;
 const TABLE_OFFSET: usize = FIS_OFFSET + 256;
 const TABLE_BYTES: usize = 512;
 const SECTOR_BYTES: usize = 512;
-const MAX_SECTORS: u16 = 8;
+const MAX_SECTORS: u16 = 128;
 const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
 const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
 
@@ -339,6 +339,9 @@ impl AhciDisk {
         Ok(())
     }
 
+    /// Capacity of the contiguous bounce buffer, in 512-byte sectors.
+    pub const READ_SECTORS: usize = MAX_SECTORS as usize;
+
     /// Reads `count` sectors starting at `lba` into `buf` (512*count bytes).
     pub fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> bool {
         if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
@@ -354,7 +357,7 @@ impl AhciDisk {
 
     /// Writes `count` sectors starting at `lba` from `buf`.
     pub fn write_sectors(&mut self, lba: u64, count: u16, buf: &[u8]) -> bool {
-        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > 8 {
             return false;
         }
         let scratch = self.data_buffer();

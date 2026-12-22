@@ -7,6 +7,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [ValidatePattern('^[A-Za-z]$')][string]$Drive,
+    [ValidateRange(4,1024)][int]$ProfileMiB,
     [switch]$Format
 )
 Set-StrictMode -Version Latest
@@ -73,9 +74,25 @@ function Test-OrbitaLiveLoader {
     if ($Hash -notmatch '^[a-fA-F0-9]{64}$' -or $Hash -ne $actual) { throw 'Ошибка проверки SHA-256.' }
 }
 
+# Input is the available space on a newly prepared volume. A requested
+# size is exact. Automatic sizing can use less space on a small stick.
+function Resolve-OrbitaProfileBytes {
+    param([long]$AvailableBytes, [long]$LoaderBytes, [int]$RequestedMiB = 0)
+    if ($AvailableBytes -lt 1 -or $LoaderBytes -lt 1 -or $LoaderBytes -gt 56MB -or
+        ($RequestedMiB -ne 0 -and ($RequestedMiB -lt 4 -or $RequestedMiB -gt 1024))) {
+        throw 'Некорректные параметры размера профиля.'
+    }
+    $room = [Math]::Floor(($AvailableBytes - $LoaderBytes - 8MB) / 1MB)
+    if ($room -lt 4 -or $RequestedMiB -gt $room) {
+        throw 'Недостаточно места для выбранного ORBITA.DAT и загрузчика.'
+    }
+    if ($RequestedMiB -eq 0) { $RequestedMiB = [int][Math]::Min(256.0, $room) }
+    return [uint32]($RequestedMiB * 1MB)
+}
+
 function New-OrbitaProfileHeader {
     param([uint32]$Size, [guid]$Installation)
-    if ($Size -lt 4MB -or $Size -gt 128MB -or ($Size % 1MB) -ne 0 -or $Installation -eq [guid]::Empty) {
+    if ($Size -lt 4MB -or $Size -gt 1024MB -or ($Size % 1MB) -ne 0 -or $Installation -eq [guid]::Empty) {
         throw 'Неверный размер или идентификатор файла данных.'
     }
     $header = [byte[]]::new(512)
@@ -105,6 +122,11 @@ $hash = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'BOOTX64.sha256')).Trim(
 $bytes = [IO.File]::ReadAllBytes($source)
 Test-OrbitaLiveLoader $bytes $hash
 if ([IO.Path]::GetPathRoot($source) -eq ("{0}:\" -f $letter)) { throw 'Запускайте утилиту с другого диска.' }
+# Reject an impossible explicit size before prompting for a destructive
+# format. Keep a conservative FAT allowance even for very small partitions.
+$estimatedFree = [long][Math]::Floor($target.Partition.Size * 0.98)
+$planned = Resolve-OrbitaProfileBytes $estimatedFree $bytes.Length $ProfileMiB
+Write-Host ("ORBITA.DAT {0} МиБ. Банк для данных до {1} байт с учётом формата снимка." -f ($planned / 1MB), ($planned / 2 - 1024))
 $description = "$letter $($target.Disk.FriendlyName) $($target.Disk.SerialNumber)"
 if (!$PSCmdlet.ShouldProcess($description, 'Стереть содержимое раздела, создать FAT32 и скопировать Orbita Live')) { return }
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -125,7 +147,7 @@ if ($ready.Identity -cne $target.Identity -or $ready.Volume.FileSystem -ne 'FAT3
 # Use the confirmed volume GUID, never a reassignable drive letter.
 $root = [string]$ready.Volume.Path
 if ($root -notmatch '^\\\\\?\\Volume\{[0-9a-fA-F-]{36}\}\\$') { throw 'Нет однозначного пути тома.' }
-$size = [uint32]([Math]::Min(128.0, [Math]::Floor(($ready.Volume.SizeRemaining - $bytes.Length - 8MB) / 1MB)) * 1MB)
+$size = Resolve-OrbitaProfileBytes $ready.Volume.SizeRemaining $bytes.Length $ProfileMiB
 $header = New-OrbitaProfileHeader $size ([guid]::NewGuid())
 # Reserve a contiguous file before copying the EFI. CreateNew cannot overwrite
 # a previous installation. Allocate sequentially and publish the marker last.
@@ -151,4 +173,5 @@ $file = $folder + '\BOOTX64.EFI'
 [IO.File]::WriteAllBytes($file,$bytes)
 Test-OrbitaLiveLoader ([IO.File]::ReadAllBytes($file)) $hash
 Write-Host 'Orbita Live записана. Извлеките флешку безопасно и выберите её в разовом меню UEFI.'
+Write-Host ("Файл профиля {0} МиБ. Два банка по {1} байт данных." -f ($size / 1MB), ($size / 2 - 1024))
 Write-Host 'После загрузки проверьте usb status. При RAM only изменения не сохраняются.'

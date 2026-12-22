@@ -226,6 +226,16 @@ impl ProcessFiles {
         Ok(self.install(slot, description, inode, Access::Write))
     }
 
+    /// Create a new file and write-only descriptor in one volume operation.
+    /// Existing directory entries and links are never replaced or followed.
+    pub fn create_new(
+        &mut self, volume: &mut MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let (slot, description) = self.free_slots()?;
+        let inode = volume.create_regular_exclusive(path).map_err(ReadDescriptorError::Filesystem)?;
+        Ok(self.install(slot, description, inode, Access::Write))
+    }
+
     /// Open an existing regular file for sequential writing at offset zero.
     /// Does not create or truncate it and does not use append semantics.
     pub fn open_write(
@@ -541,6 +551,23 @@ impl Default for ProcessFiles {
 mod tests {
     use super::*;
     use crate::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn exclusive_create_preserves_existing_files_and_dangling_links() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let mut fds = ProcessFiles::new();
+        let token = fds.create_new(&mut volume, "/new").unwrap();
+        assert_eq!(fds.write(&mut volume, token, b"first"), Ok(5));
+        volume.create_symlink_path("/link", "/new").unwrap();
+        volume.create_symlink_path("/dangling", "/missing").unwrap();
+        for path in ["/new", "/link", "/dangling"] {
+            assert_eq!(fds.create_new(&mut volume, path),
+                       Err(ReadDescriptorError::Filesystem(crate::FsError::AlreadyExists)));
+        }
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"first");
+        assert_eq!(volume.try_exists("/missing"), Ok(false));
+    }
 
     #[test]
     fn workers_pin_only_open_versions_and_share_dup_cursor() {

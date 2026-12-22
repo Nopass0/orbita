@@ -1,0 +1,94 @@
+//! Run another user ABI in the calling process. Native code executes at
+//! CPL3 with the caller's privileges, under Orbita's normal timer.
+use crate::abi::{call, nr};
+pub use orbita_abi::context::{
+    COMMIT, FIXED_BASE, FIXED_END, HIGH, LOW, MAP_BASE, MAP_CHUNK, PARKED_SPACES, PROTECT, RELEASE,
+    Registers,
+};
+
+/// Return to the runtime on a syscall or at a scheduling boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The register snapshot holds the pending syscall, before dispatch.
+    Syscall,
+    /// Resume this context later with all registers unchanged.
+    Timer,
+}
+
+/// Run until the next user SYSCALL or timer tick. Returns None if this
+/// kernel or process cannot host the supplied context.
+///
+/// # Safety
+/// The loaded instruction stream must uphold the runtime's memory safety.
+/// It shares all of the process's memory and can invalidate live Rust data.
+/// Use only trusted binaries. A CPU fault kills the enclosing process.
+pub unsafe fn enter(regs: &mut Registers) -> Option<Stop> {
+    use orbita_abi::context;
+    for _ in 0..2 {
+        match call(
+            nr::CONTEXT_RUN,
+            regs as *mut _ as u64,
+            size_of::<Registers>() as u64,
+            0,
+            0,
+        ) {
+            context::SYSCALL => return Some(Stop::Syscall),
+            context::TIMER => return Some(Stop::Timer),
+            context::RETRY => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Change one aligned range of private 4 KiB pages. Size must be positive
+/// and at most MAP_CHUNK. Rights are read (1), write (2), execute (4) or
+/// no user access (0). Current hardware profiles implement write and user
+/// access restrictions, without independent NX or execute-only support.
+///
+/// # Safety
+/// The caller owns this address range and must ensure no live references,
+/// active stacks or running code depend on a mapping being changed.
+pub unsafe fn pages(operation: u64, address: u64, len: u64, rights: u32) -> bool {
+    call(nr::USER_PAGES, operation, address, len, u64::from(rights)) == 1
+}
+
+/// Copy committed pages of the calling process into an unused range at the
+/// same address in a parked space. The kernel supplies all physical frames.
+/// A failure does not change any pages in the active space.
+pub fn copy_range(slot: u32, address: u64, len: u64) -> bool {
+    call(
+        nr::USER_PAGES,
+        orbita_abi::context::COPY_RANGE,
+        address,
+        len,
+        slot as u64,
+    ) == 1
+}
+
+/// Exchange the active sparse range with a private slot, initially empty.
+/// Code, stack and allocations outside the sparse window remain mapped.
+///
+/// # Safety
+/// No live references, other execution contexts or callbacks may refer to
+/// objects in the window while its page tables are not active.
+pub unsafe fn exchange(slot: u32) -> bool {
+    call(
+        nr::USER_PAGES,
+        orbita_abi::context::EXCHANGE,
+        0,
+        0,
+        slot as u64,
+    ) == 1
+}
+
+/// Release a parked space. This cannot change the caller's active mappings.
+pub fn discard(slot: u32) -> bool {
+    call(
+        nr::USER_PAGES,
+        orbita_abi::context::DISCARD,
+        0,
+        0,
+        slot as u64,
+    ) == 1
+}

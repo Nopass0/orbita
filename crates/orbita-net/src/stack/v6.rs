@@ -445,7 +445,7 @@ fn send_router_solicitation(stack: &mut super::NetworkStack, index: usize) -> bo
     ) else {
         return false;
     };
-    stack.pending_tx.push(frame[..total].to_vec());
+    stack.pending_tx.push_back(frame[..total].to_vec());
     true
 }
 
@@ -748,7 +748,7 @@ fn emit_ipv6(
     if own_link == Some(destination) && !destination.is_multicast() {
         stack.loopback_rx.push(frame[..total].to_vec());
     } else {
-        stack.pending_tx.push(frame[..total].to_vec());
+        stack.pending_tx.push_back(frame[..total].to_vec());
     }
     true
 }
@@ -781,7 +781,7 @@ fn send_neighbor_solicitation(stack: &mut super::NetworkStack, index: usize, tar
     ) else {
         return;
     };
-    stack.pending_tx.push(frame[..total].to_vec());
+    stack.pending_tx.push_back(frame[..total].to_vec());
 }
 
 fn flush_pending6(stack: &mut super::NetworkStack, next_hop: Ipv6Addr, mac: MacAddress) {
@@ -818,7 +818,7 @@ fn flush_pending6(stack: &mut super::NetworkStack, next_hop: Ipv6Addr, mac: MacA
             &ip[..ip_len],
             &mut frame,
         ) {
-            stack.pending_tx.push(frame[..total].to_vec());
+            stack.pending_tx.push_back(frame[..total].to_vec());
         }
     }
 }
@@ -857,7 +857,7 @@ fn send_neighbor_advertisement(
     ) else {
         return;
     };
-    stack.pending_tx.push(frame[..total].to_vec());
+    stack.pending_tx.push_back(frame[..total].to_vec());
 }
 
 fn send_mld(
@@ -895,7 +895,7 @@ fn send_mld(
     ) else {
         return;
     };
-    stack.pending_tx.push(frame[..total].to_vec());
+    stack.pending_tx.push_back(frame[..total].to_vec());
 }
 
 fn emit_loopback_frame(
@@ -1580,7 +1580,7 @@ mod tests {
         ]);
         assert!(stack.udp6_send_to(id, target, 50000, b"ndp"));
         assert_eq!(stack.pending6_len(), 1);
-        let solicitation = stack.pending_tx.last().unwrap().clone();
+        let solicitation = stack.pending_tx.back().unwrap().clone();
         let frame = EthernetFrame::parse(&solicitation).unwrap();
         assert_eq!(frame.ether_type, EtherType::Ipv6);
         let (source, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
@@ -1618,7 +1618,7 @@ mod tests {
         stack.receive(&wire[..total]);
         assert_eq!(stack.neighbor6_mac(target), Some(target_mac));
         assert_eq!(stack.pending6_len(), 0);
-        let resolved = stack.pending_tx.last().unwrap().clone();
+        let resolved = stack.pending_tx.back().unwrap().clone();
         let resolved_frame = EthernetFrame::parse(&resolved).unwrap();
         assert_eq!(resolved_frame.destination, target_mac);
         let (_, _, next, _, udp) = parse_ipv6(resolved_frame.payload).unwrap();
@@ -1672,7 +1672,7 @@ mod tests {
         let mut events = stack.receive(&wire[..total]);
         events.clear();
         assert_eq!(stack.neighbor6_mac(peer), Some(peer_mac));
-        let reply = stack.pending_tx.last().unwrap().clone();
+        let reply = stack.pending_tx.back().unwrap().clone();
         let reply_frame = EthernetFrame::parse(&reply).unwrap();
         assert_eq!(reply_frame.destination, peer_mac);
         let (source, destination, next, _, body) = parse_ipv6(reply_frame.payload).unwrap();
@@ -1702,7 +1702,7 @@ mod tests {
         ));
         let link = stack.ipv6_link_local().unwrap();
         assert!(stack.router_solicit());
-        let solicitation = stack.pending_tx.last().unwrap().clone();
+        let solicitation = stack.pending_tx.back().unwrap().clone();
         let frame = EthernetFrame::parse(&solicitation).unwrap();
         let (source, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
         assert_eq!(source, link);
@@ -1762,7 +1762,7 @@ mod tests {
             0x20, 0x01, 0x0d, 0xb8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
         ]);
         assert!(stack.udp6_send_to(id, remote, 50001, b"wan"));
-        let routed = stack.pending_tx.last().unwrap().clone();
+        let routed = stack.pending_tx.back().unwrap().clone();
         let routed_frame = EthernetFrame::parse(&routed).unwrap();
         assert_eq!(routed_frame.destination, router_mac);
         let (_, destination, next, _, udp) = parse_ipv6(routed_frame.payload).unwrap();
@@ -1825,7 +1825,7 @@ mod tests {
             0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34,
         ]);
         assert!(stack.udp6_join_multicast(id, group));
-        let join = stack.pending_tx.last().unwrap().clone();
+        let join = stack.pending_tx.back().unwrap().clone();
         let frame = EthernetFrame::parse(&join).unwrap();
         let (_, destination, next, hop, body) = parse_ipv6(frame.payload).unwrap();
         assert_eq!(destination, group);
@@ -1840,7 +1840,7 @@ mod tests {
         assert_eq!(received.0, 3);
         assert_eq!(&buffer[..3], b"mld");
         assert!(stack.udp6_leave_multicast(id, group));
-        let leave = stack.pending_tx.last().unwrap().clone();
+        let leave = stack.pending_tx.back().unwrap().clone();
         let frame = EthernetFrame::parse(&leave).unwrap();
         let (_, _, _, _, body) = parse_ipv6(frame.payload).unwrap();
         assert_eq!(body[0], 132);

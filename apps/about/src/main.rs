@@ -32,6 +32,7 @@ struct OsFacts {
     cpus: u32,
     /// Heap size in 4 KiB pages from `heap_pages=...`.
     heap_pages: Option<u64>,
+    ram: Option<os::Ram>,
 }
 
 /// Parse `Orbita OS 0.1.0 x86_64-uefi | renderer=... | cpus=4 | heap_pages=32768`.
@@ -39,6 +40,7 @@ fn parse_os_info(raw: &str) -> OsFacts {
     let mut parts = raw.split('|');
     let mut facts = OsFacts {
         system: parts.next().unwrap_or("").trim().to_string(),
+        ram: os::Ram::from_info(raw),
         ..OsFacts::default()
     };
     for part in parts {
@@ -154,7 +156,10 @@ impl Snapshot {
     /// a monotonic millisecond timestamp.
     fn from_raw(raw_os_info: &str, interfaces: &[String], now_ms: u64) -> Self {
         let facts = parse_os_info(raw_os_info);
-        let memory = format_memory(facts.heap_pages);
+        let memory = match facts.ram {
+            Some(ram) => format!("{} МиБ", ram.mib()),
+            None => format_memory(facts.heap_pages),
+        };
         let network = summarize_network(interfaces.iter().map(String::as_str));
         Self {
             facts,
@@ -192,7 +197,12 @@ impl Snapshot {
     }
 
     fn memory_label(&self) -> String {
-        format!("Память · {}", self.memory)
+        let title = match self.facts.ram {
+            Some(os::Ram::BootUsable(_)) => "При старте",
+            None if self.facts.heap_pages.is_some() => "Куча ядра",
+            _ => "Память",
+        };
+        format!("{title} · {}", self.memory)
     }
 
     fn network_label(&self) -> String {
@@ -391,7 +401,7 @@ mod tests {
         assert_eq!(snapshot.system_label(), "Система · Orbita OS 0.1.0 x86_64-uefi");
         assert_eq!(snapshot.renderer_label(), "Графика · software-framebuffer");
         assert_eq!(snapshot.cpu_label(), "Процессор · 4 ядра");
-        assert_eq!(snapshot.memory_label(), "Память · 128 МиБ");
+        assert_eq!(snapshot.memory_label(), "Куча ядра · 128 МиБ");
         assert_eq!(snapshot.network_label(), "Сеть · e1000 10.0.2.15; lo 127.0.0.1");
         assert_eq!(snapshot.uptime_secs, 12);
         let summary = snapshot.fallback_summary();
@@ -416,6 +426,15 @@ mod tests {
         assert_eq!(status_refreshed(7), "Обновлено · 7 с");
         assert_eq!(STATUS_SAVED, "Отчёт сохранён · /home/about-info.txt");
         assert_eq!(STATUS_SAVE_FAILED, "Ошибка записи отчёта");
+    }
+
+    #[test]
+    fn installed_memory_and_heap_are_separate_in_the_report() {
+        let snapshot = Snapshot::from_raw("Orbita OS | heap_pages=32768 | ram_kib=524288", &[], 100);
+        assert_eq!(snapshot.memory_label(), "Память · 512 МиБ");
+        assert!(snapshot.format_report().contains("memory=512 МиБ\nheap_pages=32768"));
+        let usable = Snapshot::from_raw("Orbita OS | heap_pages=32768 | usable_kib=347636", &[], 100);
+        assert_eq!(usable.memory_label(), "При старте · 339 МиБ");
     }
 
     #[test]

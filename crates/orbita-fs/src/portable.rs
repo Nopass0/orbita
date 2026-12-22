@@ -3,11 +3,17 @@
 //! sectors are never modified. A bank is published only after its data flush.
 extern crate alloc;
 use alloc::{vec, vec::Vec};
+mod snapshot;
+mod stream;
+pub use snapshot::Snapshot;
+use snapshot::{BLOCK, WrittenBlock};
+pub use stream::SnapshotSource;
+use stream::Stream;
 
 /// Sector length required by this format.
 pub const SECTOR: usize = 512;
 /// Maximum amount of user data per bank.
-pub const MAX_STATE: usize = 64 * 1024 * 1024;
+pub const MAX_STATE: usize = 512 * 1024 * 1024;
 const MARKER: &[u8; 16] = b"ORBITA-PERSIST-1";
 const MAGIC: &[u8; 8] = b"ORBSNAP1";
 type Sector = [u8; SECTOR];
@@ -58,6 +64,8 @@ pub struct Store<D> {
     current: usize,
     pending: Option<Pending>,
     failed: bool,
+    cached: [Vec<Option<WrittenBlock>>; 2],
+    reused: usize,
 }
 #[derive(Clone, Copy)]
 enum Stage {
@@ -71,22 +79,38 @@ enum Stage {
 struct Pending {
     stage: Stage,
     waiting: bool,
-    bytes: Vec<u8>,
+    snapshot: Snapshot,
+    staging: Vec<u8>,
+    crc: u32,
     at: usize,
     header: Sector,
     slot: usize,
 }
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (n, v) in table.iter_mut().enumerate() {
-        *v = n as u32;
-        for _ in 0..8 {
-            *v = (*v >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(*v & 1));
+const fn crc_table() -> [u32; 256] {
+    let mut table = [0; 256];
+    let mut n = 0;
+    while n < 256 {
+        let mut v = n as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            v = (v >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(v & 1));
+            bit += 1;
         }
+        table[n] = v;
+        n += 1;
     }
-    !bytes
-        .iter()
-        .fold(!0u32, |v, &x| (v >> 8) ^ table[((v as u8) ^ x) as usize])
+    table
+}
+
+fn update_crc(previous: u32, bytes: &[u8]) -> u32 {
+    static TABLE: [u32; 256] = crc_table();
+    !bytes.iter().fold(!previous, |v, &x| {
+        (v >> 8) ^ TABLE[((v as u8) ^ x) as usize]
+    })
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    update_crc(0, bytes)
 }
 
 impl<D: Device> Store<D> {
@@ -190,6 +214,8 @@ impl<D: Device> Store<D> {
             current: 1,
             pending: None,
             failed: false,
+            cached: [Vec::new(), Vec::new()],
+            reused: 0,
         })
     }
     fn sector(&self, slot: usize) -> u32 {
@@ -219,6 +245,35 @@ impl<D: Device> Store<D> {
         &mut self,
         mut decode: impl FnMut(Vec<u8>) -> Option<T>,
     ) -> Result<Option<T>> {
+        self.load_stream(|source| {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(source.remaining())
+                .map_err(|_| "USB state out of memory")?;
+            bytes.resize(source.remaining(), 0);
+            source.read_into(&mut bytes)?;
+            if source.finish().is_err() {
+                return Ok(None);
+            }
+            Ok(decode(bytes))
+        })
+    }
+
+    /// Read through a bounded buffer instead of duplicating the entire state.
+    /// Return Ok(None) for invalid records, Err for resource failures. A rejected
+    /// generation must never have changed the working tree. Confirm the source
+    /// with [SnapshotSource::finish] before publishing the decoded result.
+    pub fn load_stream<T>(
+        &mut self,
+        mut decode: impl FnMut(&mut dyn SnapshotSource) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        if self.busy() || self.failed {
+            return Err("USB unavailable");
+        }
+        // Loading can fail on malformed records, I/O or memory pressure.
+        // Keep this mount read-only until a valid bank or blank volume is known.
+        self.failed = true;
+        self.cached = [Vec::new(), Vec::new()];
         let mut heads = [[0; SECTOR]; 2];
         for (i, h) in heads.iter_mut().enumerate() {
             self.dev.read(self.sector(i), h)?;
@@ -237,35 +292,45 @@ impl<D: Device> Store<D> {
             {
                 continue;
             }
-            let mut bytes = Vec::new();
-            let size = n.next_multiple_of(512);
-            bytes
-                .try_reserve_exact(size)
-                .map_err(|_| "USB state out of memory")?;
-            bytes.resize(size, 0);
-            for (j, chunk) in bytes.chunks_mut(65536).enumerate() {
-                self.dev.read(self.sector(i) + 1 + 128 * j as u32, chunk)?;
+            let first = self.sector(i) + 1;
+            let mut source = Stream::open(&mut self.dev, first, n, u32_at(h, 20))?;
+            let state = decode(&mut source)?;
+            if let Some(reason) = source.io_error {
+                return Err(reason);
             }
-            bytes.truncate(n);
-            if crc32(&bytes) != u32_at(h, 20) {
+            let Some(state) = state else { continue };
+            if source.finish().is_err() {
                 continue;
             }
-            let Some(state) = decode(bytes) else { continue };
+            self.cached[i] = source.cached;
             self.current = i;
             self.generation = seq(h);
+            self.failed = false;
             return Ok(Some(state));
         }
         if heads != [[0; SECTOR]; 2] {
             return Err("no intact USB snapshot");
         }
+        self.failed = false;
         Ok(None)
     }
     /// Queue a snapshot. On a transport error this mount permanently refuses writes.
-    pub fn begin(&mut self, mut bytes: Vec<u8>) -> Result<()> {
+    pub fn begin(&mut self, bytes: Vec<u8>) -> Result<()> {
+        self.begin_snapshot(Snapshot::flat(bytes)?)
+    }
+
+    /// Quantity of identical file data reused in the current or last write.
+    pub fn reused_bytes(&self) -> usize {
+        self.reused
+    }
+
+    /// Queue immutable file references and encoded metadata. Allocation and
+    /// capacity checks complete before the first command changes a bank.
+    pub fn begin_snapshot(&mut self, snapshot: Snapshot) -> Result<()> {
         if self.failed || self.busy() {
             return Err("USB unavailable");
         }
-        if bytes.is_empty() || bytes.len() > self.limit() {
+        if snapshot.is_empty() || snapshot.len() > self.limit() {
             return Err("USB snapshot too large");
         }
         let mut header = [0; SECTOR];
@@ -277,26 +342,38 @@ impl<D: Device> Store<D> {
                 .ok_or("snapshot counter exhausted")?
                 .to_le_bytes(),
         );
-        header[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        header[20..24].copy_from_slice(&crc32(&bytes).to_le_bytes());
+        header[16..20].copy_from_slice(&(snapshot.len() as u32).to_le_bytes());
         header[24..40].copy_from_slice(&self.marker[16..32]);
-        let crc = crc32(&header[..40]);
-        header[40..44].copy_from_slice(&crc.to_le_bytes());
-        bytes
-            .try_reserve_exact(bytes.len().next_multiple_of(512) - bytes.len())
+        let mut staging = Vec::new();
+        let len = if snapshot.len() >= 2 * BLOCK {
+            2 * BLOCK
+        } else {
+            snapshot.len().min(BLOCK).next_multiple_of(SECTOR)
+        };
+        staging
+            .try_reserve_exact(len)
             .map_err(|_| "USB snapshot allocation")?;
-        bytes.resize(bytes.len().next_multiple_of(512), 0);
+        staging.resize(len, 0);
+        let cached = &mut self.cached[1 - self.current];
+        let blocks = snapshot.len().div_ceil(BLOCK);
+        cached
+            .try_reserve_exact(blocks.saturating_sub(cached.len()))
+            .map_err(|_| "USB snapshot allocation")?;
+        cached.resize_with(blocks, || None);
+        self.reused = 0;
         self.pending = Some(Pending {
             stage: Stage::Data,
             waiting: false,
-            bytes,
+            snapshot,
+            staging,
+            crc: 0,
             at: 0,
             header,
             slot: 1 - self.current,
         });
         Ok(())
     }
-    /// Write at most 32 KiB per call, followed by a separate commit step.
+    /// Submit up to 64 KiB per call, followed by a separate commit step.
     /// Returns true once the header and data are both on the device.
     pub fn step(&mut self) -> Result<bool> {
         if self.failed {
@@ -328,15 +405,45 @@ impl<D: Device> Store<D> {
             }
             p.stage = match p.stage {
                 Stage::Data => {
-                    let end = (p.at + 32768).min(p.bytes.len());
-                    self.dev
-                        .write(start + 1 + (p.at / 512) as u32, &p.bytes[p.at..end])?;
-                    p.at = end;
-                    if end == p.bytes.len() {
-                        Stage::FlushData
-                    } else {
-                        Stage::Data
+                    let len = p.snapshot.len();
+                    let first = p.at;
+                    let mut send = 0;
+                    // Coalesce two adjacent dirty 32 KiB blocks into one
+                    // BOT command. Never overwrite an already valid block.
+                    loop {
+                        let size = (len - p.at).min(BLOCK).next_multiple_of(SECTOR);
+                        let block = &mut p.staging[send..send + size];
+                        let cached = &mut self.cached[p.slot][p.at / BLOCK];
+                        let reused = p.snapshot.fill(p.at, block, &mut p.crc, cached);
+                        p.at += size;
+                        if reused {
+                            self.reused += size;
+                            break;
+                        }
+                        send += size;
+                        if p.at >= len || send >= p.staging.len() {
+                            break;
+                        }
                     }
+                    if send != 0 {
+                        self.dev
+                            .write(start + 1 + (first / SECTOR) as u32, &p.staging[..send])?;
+                    }
+                    if p.at >= len {
+                        p.header[20..24].copy_from_slice(&p.crc.to_le_bytes());
+                        let crc = crc32(&p.header[..40]);
+                        p.header[40..44].copy_from_slice(&crc.to_le_bytes());
+                        p.stage = Stage::FlushData;
+                    }
+                    // Keep long runs of cached data bounded per tick. A skipped
+                    // block has no outstanding status to poll.
+                    if send == 0 {
+                        if p.at.is_multiple_of(BLOCK * 64) {
+                            break false;
+                        }
+                        continue;
+                    }
+                    p.stage
                 }
                 Stage::FlushData => {
                     self.dev.flush()?;
@@ -386,6 +493,7 @@ mod tests {
     struct Sparse {
         sectors: BTreeMap<u32, Sector>,
         writes: Vec<u32>,
+        sizes: Vec<usize>,
         flushed: usize,
         refuse_flush: bool,
         delay: usize,
@@ -402,7 +510,8 @@ mod tests {
             Ok(())
         }
         fn write(&mut self, lba: u32, src: &[u8]) -> Result<()> {
-            assert!(src.len() <= 32768);
+            assert!(src.len() <= 65536);
+            self.sizes.push(src.len());
             for (i, s) in src.chunks(512).enumerate() {
                 let l = lba + i as u32;
                 assert!(
@@ -561,6 +670,99 @@ mod tests {
         assert!(s.step().is_err());
         assert!(s.dev.writes.is_empty());
     }
+    #[test]
+    fn original_and_expanded_marker_sizes_share_the_same_wire_format() {
+        for mib in [4u32, 128, 129, 256, 1024, 1025, 2048] {
+            let mut m = marker();
+            let size = mib * 1024 * 1024;
+            m[32..36].copy_from_slice(&size.to_le_bytes());
+            m[36..40].copy_from_slice(&(!size).to_le_bytes());
+            assert_eq!(valid_marker(&m), mib <= 1024);
+            m[36] ^= 1;
+            assert!(!valid_marker(&m));
+        }
+    }
+
+    #[test]
+    fn allocation_failure_does_not_select_or_overwrite_an_older_bank() {
+        let mut s = mount(disk());
+        save(&mut s, 3);
+        save(&mut s, 4);
+        let mut s = mount(s.dev);
+        let mut calls = 0;
+        let result = s.load_stream::<()>(|_| {
+            calls += 1;
+            Err("USB state out of memory")
+        });
+        assert_eq!(result, Err("USB state out of memory"));
+        assert_eq!(calls, 1);
+        assert!(s.begin(vec![0; 512]).is_err());
+        let mut s = mount(s.dev);
+        assert_eq!(s.load().unwrap().unwrap(), vec![4; 40000]);
+    }
+
+    #[test]
+    fn a_verified_restore_primes_only_the_bank_that_was_read() {
+        let mut s = mount(disk());
+        s.begin(vec![0x2a; 3 * BLOCK]).unwrap();
+        while !s.step().unwrap() {}
+        let mut s = mount(s.dev);
+        let data = s
+            .load_stream(|reader| reader.read_file(reader.remaining()).map(Some))
+            .unwrap()
+            .unwrap();
+        for expected in [0, 3 * BLOCK] {
+            let mut snap = Snapshot::default();
+            snap.share(&data).unwrap();
+            s.begin_snapshot(snap).unwrap();
+            while !s.step().unwrap() {}
+            assert_eq!(s.reused_bytes(), expected);
+        }
+        assert_eq!(s.load().unwrap().unwrap(), *data);
+    }
+
+    #[test]
+    fn adjacent_dirty_blocks_share_one_command_and_an_odd_tail_is_padded() {
+        let mut store = mount(disk());
+        let body = vec![0x4a; BLOCK * 4 + 1];
+        store.begin(body.clone()).unwrap();
+        while !store.step().unwrap() {}
+        assert_eq!(store.dev.sizes, [65536, 65536, 512, 512]);
+        assert_eq!(store.load().unwrap().unwrap(), body);
+    }
+
+    #[test]
+    fn warm_banks_reuse_only_unchanged_file_blocks_and_keep_both_barriers() {
+        use alloc::sync::Arc;
+        let mut s = mount(disk());
+        let mut file = Arc::new(vec![0x56; BLOCK * 5 + 31]);
+        for generation in 1..=4u8 {
+            if generation == 4 {
+                Arc::make_mut(&mut file)[BLOCK] ^= 1;
+            }
+            let mut snapshot = Snapshot::default();
+            snapshot.extend(&[generation; 81]).unwrap();
+            snapshot.share(&file).unwrap();
+            snapshot.extend(b"tail").unwrap();
+            s.dev.writes.clear();
+            s.begin_snapshot(snapshot).unwrap();
+            while !s.step().unwrap() {}
+            assert_eq!(s.revision(), u64::from(generation));
+            let reused = if generation == 3 { 4 * BLOCK } else { 0 };
+            assert_eq!(s.reused_bytes(), reused);
+            assert_eq!(s.dev.flushed, generation as usize * 2);
+            assert_eq!(
+                s.dev.writes.len(),
+                (81 + file.len() + 4).div_ceil(SECTOR) + 1 - reused / SECTOR
+            );
+        }
+        let mut s = mount(s.dev);
+        let bytes = s.load().unwrap().unwrap();
+        assert_eq!(&bytes[..81], &[4; 81]);
+        assert_eq!(&bytes[81..81 + file.len()], file.as_slice());
+        assert_eq!(&bytes[81 + file.len()..], b"tail");
+    }
+
     #[test]
     fn full_disk_cannot_overwrite_either_existing_bank() {
         let mut s = mount(disk());
