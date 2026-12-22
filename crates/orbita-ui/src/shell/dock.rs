@@ -262,6 +262,38 @@ fn dock_magnification_is_continuous_across_cell_edges() {
     }
 }
 
+// Fit the full running count (up to three marks) into the icon cell on
+// narrow screens. The focused mark expands symmetrically around the group.
+fn indicators(cell: Rect, count: usize, dot: f32, first: f32) -> impl Iterator<Item = Rect> {
+    let count = count.min(3);
+    let span = first + count.saturating_sub(1) as f32 * (dot + 3.);
+    let scale = (cell.w / span).min(1.);
+    let left = cell.center().x - span * scale * 0.5;
+    (0..count).map(move |i| {
+        let x = if i == 0 { 0. } else { first + 3. + (i - 1) as f32 * (dot + 3.) };
+        let w = if i == 0 { first } else { dot };
+        Rect::new(left + x * scale, cell.bottom() + 6. - dot * 0.5, w * scale, dot)
+    })
+}
+
+#[test]
+fn running_marks_stay_centered_and_separate_on_narrow_docks() {
+    for width in [12., 24., 44., 72.] {
+        let cell = Rect::new(123., 11., width, width);
+        for running in 1..=6 {
+            for active in [4., 14., 24.] {
+                let marks: Vec<_> = indicators(cell, running, 4., active).collect();
+                assert_eq!(marks.len(), running.min(3));
+                let left = marks[0].x;
+                let right = marks.last().unwrap().right();
+                assert!(left >= cell.x && right <= cell.right() + 0.0001);
+                assert!(((left + right) * 0.5 - cell.center().x).abs() < 0.0001);
+                assert!(marks.windows(2).all(|pair| pair[0].right() < pair[1].x));
+            }
+        }
+    }
+}
+
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
 pub(super) fn draw(d: &mut Desktop) {
     perform_menu(d);
@@ -294,9 +326,9 @@ pub(super) fn draw(d: &mut Desktop) {
         let resp = d.ui.interact(key, cell);
         let dist = math::abs(d.ui.mouse.x - cell.center().x) / (item + gap);
         let target = if over { magnification(dist) } else { 0.0 };
-        let m = d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out);
+        let m = d.ui.anim(id2(key, 1), target, d.design.dock_duration, Ease::Out);
         let size = item * (1.0 + 0.16 * m);
-        let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - 8.0 * m, size, size);
+        let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - d.design.dock_lift * m, size, size);
         let press = d.ui.hover_t(id2(key, 2), resp.down);
         d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
         draw_app_icon(&mut d.ui, kind, ic, true);
@@ -305,10 +337,16 @@ pub(super) fn draw(d: &mut Desktop) {
         let recent = windows.next().map(|w| w.id);
         let running = recent.into_iter().count() + windows.count();
         if running > 0 {
-            let n = running.min(3) as f32;
-            for j in 0..n as u8 {
-                let dot = Rect::new(cell.center().x - n * 3.5 + j as f32 * 7.0, cell.bottom() + 4.0, 4.0, 4.0);
-                d.ui.p.rect(dot, 2.0, Paint::Solid(t.ink_muted));
+            let selected = d.focused_index().is_some_and(|i| {
+                let w = &d.windows[i];
+                !w.closing && !w.minimized && w.kind() == kind
+            });
+            let focus = d.ui.anim(id2(key, 3), if selected { 1. } else { 0. },
+                d.design.dock_duration, Ease::Soft);
+            let first = math::lerp(d.design.indicator, d.design.active_indicator, focus);
+            for (index, dot) in indicators(cell, running, d.design.indicator, first).enumerate() {
+                let ink = if index == 0 { t.ink_muted.mix(t.accent, focus) } else { t.ink_muted };
+                d.ui.p.rect(dot, dot.h * 0.5, Paint::Solid(ink));
             }
         }
         if resp.hovered {

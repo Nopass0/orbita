@@ -5,8 +5,9 @@ use crate::{
     geom::Rect,
     gfx::Paint,
     icons::Icon,
-    tokens::{ThemeMode, radius},
-    ui::{Id, Resp, Ui},
+    anim::Ease,
+    tokens::ThemeMode,
+    ui::{Id, Resp, Ui, id2},
 };
 
 /// Computes opaque background and glyph colors for a window control.
@@ -39,12 +40,20 @@ fn colors(mode: ThemeMode, close: bool, response: Resp) -> (Color, Color) {
 /// `bounds: Rect` retain the caller's identity and hit target. `glyph: Icon`
 /// is centered in that target. Returns the ordinary interaction response:
 /// for example, the caller may close its window only when `clicked` is true.
-pub(super) fn button(ui: &mut Ui, id: Id, bounds: Rect, glyph: Icon) -> Resp {
+pub(super) fn button(ui: &mut Ui, style: super::design::ControlStyle, id: Id, bounds: Rect, glyph: Icon) -> Resp {
     let response = ui.interact(id, bounds);
-    let (fill, ink) = colors(ui.theme.mode, glyph == Icon::IClose, response);
-    let hover = ui.hover_t(id, response.hovered || response.down);
-    if hover > 0.001 { ui.p.rect(bounds.inset(1.), radius::MD, Paint::Solid(fill.fade(hover))); }
-    ui.icon(glyph, bounds.center_box(16.0, 16.0), ui.theme.ink_muted.mix(ink, hover));
+    let close = glyph == Icon::IClose;
+    let (base, ink) = colors(ui.theme.mode, close, Resp { hovered: true, down: false, ..response });
+    let (pressed, _) = colors(ui.theme.mode, close, Resp { down: true, ..response });
+    let hover = ui.anim(id2(id, 0x40), if response.hovered || response.down { 1. } else { 0. },
+        style.duration, Ease::Soft);
+    let press = ui.anim(id2(id, 0x41), if response.down { 1. } else { 0. }, style.duration, Ease::Out);
+    let inset = (style.pressed - style.padding) * press;
+    if hover > 0.001 {
+        ui.p.rect(bounds.inset(style.padding + inset), style.radius, Paint::Solid(base.mix(pressed, press).fade(hover)));
+    }
+    let glyph_size = 16. - inset;
+    ui.icon(glyph, bounds.center_box(glyph_size, glyph_size), ui.theme.ink_muted.mix(ink, hover));
     response
 }
 

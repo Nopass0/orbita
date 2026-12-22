@@ -3,8 +3,47 @@
 //! Supports opaque 8-bit truecolor PNGs without interlacing. The compressed
 //! bytes, inflated scanlines and pixel surface all have explicit bounds.
 
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
+
+mod scale;
+
+// RGB Sub is used for every row of the bundled Full HD artwork. Three
+// independent byte sums reconstruct one BGRA pixel directly. If the next
+// scanline is None or Sub, no one needs an intermediate unfiltered row.
+fn sub_rgb<const KEEP: bool>(row: &mut [u8], pixels: &mut Vec<u32>) {
+    let mut left = [0u8; 3];
+    let (triples, _) = row.as_chunks_mut::<3>();
+    pixels.extend(triples.iter_mut().map(|rgb| {
+        for i in 0..3 {
+            left[i] = left[i].wrapping_add(rgb[i]);
+        }
+        if KEEP { *rgb = left; }
+        u32::from_be_bytes([255, left[0], left[1], left[2]])
+    }));
+}
+
+// Keep one RGB triplet on either side of the predictor. Chunking by the
+// known pixel size moves channel, top and left edge checks outside the loop.
+fn predict_rgb(
+    row: &mut [u8],
+    previous: &[u8],
+    pixels: &mut Vec<u32>,
+    predict: impl Fn(u8, u8, u8) -> u8,
+) {
+    let mut left = [0; 3];
+    let mut corner = [0; 3];
+    let (above, _) = previous.as_chunks::<3>();
+    let (triples, _) = row.as_chunks_mut::<3>();
+    pixels.extend(triples.iter_mut().zip(above).map(|(rgb, up)| {
+        for i in 0..3 {
+            left[i] = rgb[i].wrapping_add(predict(left[i], up[i], corner[i]));
+        }
+        corner = *up;
+        *rgb = left;
+        u32::from_be_bytes([255, left[0], left[1], left[2]])
+    }));
+}
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
@@ -31,7 +70,9 @@ pub enum PngError {
 pub struct BitmapWallpaper {
     width: usize,
     height: usize,
-    pixels: Vec<u32>,
+    // The software compositor can keep the actual decoded buffer when
+    // it exactly fills the desktop. The pixels never change after decode.
+    pixels: Arc<Vec<u32>>,
 }
 
 fn be_u32(b: &[u8]) -> u32 {
@@ -39,6 +80,10 @@ fn be_u32(b: &[u8]) -> u32 {
 }
 
 impl BitmapWallpaper {
+    pub(super) fn native_surface(&self, width: u32, height: u32) -> Option<Arc<Vec<u32>>> {
+        (self.dimensions() == (width as usize, height as usize)).then(|| self.pixels.clone())
+    }
+
     /// Copy one bounded packed RGB24 surface into the compositor's native
     /// pixel format. No pointers to user memory survive this operation.
     pub fn from_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
@@ -46,7 +91,7 @@ impl BitmapWallpaper {
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(data.len() / 3).ok()?;
         pixels.extend(data.chunks_exact(3).map(|p| u32::from_be_bytes([255, p[0], p[1], p[2]])));
-        Some(Self { width: width as usize, height: height as usize, pixels })
+        Some(Self { width: width as usize, height: height as usize, pixels: Arc::new(pixels) })
     }
 
     /// Decodes `png` into an opaque BGRA bitmap or returns the reason it was
@@ -70,11 +115,11 @@ impl BitmapWallpaper {
             let (width,height) = (info.width as usize, info.height as usize);
             if width == 0 || height == 0 || rgb.len() != width * height * 3 { return None; }
             let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
-            Self {width,height,pixels}
+            Self {width,height,pixels: Arc::new(pixels)}
         } else { Self::decode(bytes, true).ok()? };
         let mut pixels = vec![0; 96 * 60];
         source.fill_cover(&mut pixels,96,60);
-        Some(Self {width:96,height:60,pixels})
+        Some(Self {width:96,height:60,pixels: Arc::new(pixels)})
     }
 
     fn decode(png: &[u8], allow_alpha: bool) -> Result<Self, PngError> {
@@ -84,8 +129,10 @@ impl BitmapWallpaper {
         }
         let mut chunks = png.strip_prefix(SIGNATURE).ok_or(PngError::Format)?;
         let mut dims = None;
-        let mut compressed = Vec::new();
-        compressed.try_reserve_exact(png.len()).map_err(|_| PngError::Limit)?;
+        // The Full HD wallpapers have a single IDAT. Borrow its exact
+        // slice from immutable storage. Concatenate only split streams.
+        let mut first_idat = &[][..];
+        let mut combined = Vec::new();
         let mut idat_seen = false;
         let mut idat_closed = false;
         let mut end = false;
@@ -127,10 +174,18 @@ impl BitmapWallpaper {
                         return Err(PngError::Format);
                     }
                     idat_seen = true;
-                    compressed.extend_from_slice(body);
+                    if first_idat.is_empty() {
+                        first_idat = body;
+                    } else if !body.is_empty() {
+                        if combined.is_empty() {
+                            combined.try_reserve_exact(png.len()).map_err(|_| PngError::Limit)?;
+                            combined.extend_from_slice(first_idat);
+                        }
+                        combined.extend_from_slice(body);
+                    }
                 }
                 b"IEND" => {
-                    if !body.is_empty() || !chunks.is_empty() || compressed.is_empty() {
+                    if !body.is_empty() || !chunks.is_empty() || first_idat.is_empty() {
                         return Err(PngError::Format);
                     }
                     end = true;
@@ -153,11 +208,12 @@ impl BitmapWallpaper {
         let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
         let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
             | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-        let (status, read, written) = decompress(&mut state, &compressed, &mut scanlines, 0, flags);
+        let compressed = if combined.is_empty() { first_idat } else { combined.as_slice() };
+        let (status, read, written) = decompress(&mut state, compressed, &mut scanlines, 0, flags);
         if status != TINFLStatus::Done || read != compressed.len() || written != scanlines.len() {
             return Err(PngError::Data);
         }
-        drop(compressed);
+        drop(combined);
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(width * height).map_err(|_| PngError::Limit)?;
         for y in 0..height {
@@ -166,10 +222,31 @@ impl BitmapWallpaper {
             if filter > 4 {
                 return Err(PngError::Data);
             }
+            let keep = current.get(stride).is_some_and(|&next| next >= 2);
             let row = &mut current[1..stride];
             // The common None, Sub and Up filters need no per-byte predictor
             // dispatch. Up is a contiguous byte sum the compiler can vectorize.
             let previous = &prev[prev.len().saturating_sub(stride - 1)..];
+            if channels == 3 {
+                match filter {
+                    1 => {
+                        if keep { sub_rgb::<true>(row, &mut pixels); }
+                        else { sub_rgb::<false>(row, &mut pixels); }
+                        continue;
+                    }
+                    3 if y > 0 => {
+                        predict_rgb(row, previous, &mut pixels, |a, b, _| {
+                            ((u16::from(a) + u16::from(b)) / 2) as u8
+                        });
+                        continue;
+                    }
+                    4 if y > 0 => {
+                        predict_rgb(row, previous, &mut pixels, paeth);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if filter == 1 {
                 for x in channels..row.len() {
                     row[x] = row[x].wrapping_add(row[x - channels]);
@@ -198,7 +275,7 @@ impl BitmapWallpaper {
                 0xff00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
             }));
         }
-        Ok(Self { width, height, pixels })
+        Ok(Self { width, height, pixels: Arc::new(pixels) })
     }
 
     /// Dimensions of the decoded bitmap in source pixels.
@@ -242,7 +319,7 @@ impl BitmapWallpaper {
     /// `viewport`, `card` and `clip` use the same physical coordinates as
     /// [Self::blit_preview]. `radius` is in pixels and capped to half the
     /// shortest edge. Coverage is sampled in a fixed 4×4 grid only in the
-    /// corner boxes, without a scratch buffer. Zero coverage leaves the
+    /// corner boxes. Filtering uses fixed-size stack tiles. Zero coverage leaves the
     /// target untouched; partial coverage blends over the existing pixel.
     /// Returns false if inputs are invalid or no visible pixel is written.
     pub fn blit_rounded_preview(
@@ -253,6 +330,21 @@ impl BitmapWallpaper {
         clip: [i32; 4],
         radius: u16,
     ) -> bool {
+        self.blit_fading_preview(target, viewport, card, clip, radius, 256)
+    }
+
+    /// Composite a media surface through its parent window's opacity. The
+    /// fixed-point weight uses 256 for opaque and 0 for a hidden window.
+    pub(super) fn blit_fading_preview(
+        &self,
+        target: &mut [u32],
+        viewport: (usize, usize, usize),
+        card: [i32; 4],
+        clip: [i32; 4],
+        radius: u16,
+        opacity: u32,
+    ) -> bool {
+        if !(1..=256).contains(&opacity) { return false; }
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
         if !(1..=2048).contains(&w)
@@ -273,41 +365,14 @@ impl BitmapWallpaper {
             return false;
         }
         let (w, h) = (w as usize, h as usize);
-        if radius == 0 && self.dimensions() == (w, h) {
-            let left = (x0 - x) as usize;
-            let len = (x1 - x0) as usize;
-            for screen_y in y0..y1 {
-                let src = (screen_y - y) as usize * w + left;
-                let dst = screen_y as usize * stride + x0 as usize;
-                target[dst..dst + len].copy_from_slice(&self.pixels[src..src + len]);
-            }
-            return true;
-        }
         let radius = usize::from(radius).min(w / 2).min(h / 2);
-        let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
-        let mut written = false;
-        for py in y0..y1 {
-            let local_y = (py - y) as usize;
-            let (top, bottom, wy) = sample_axis(local_y, h, self.height, scale);
-            let a = &self.pixels[top * self.width..][..self.width];
-            let b = &self.pixels[bottom * self.width..][..self.width];
-            let row = py as usize * stride;
-            for px in x0..x1 {
-                let local_x = (px - x) as usize;
-                let weight = corner_weight(local_x, local_y, w, h, radius);
-                if weight == 0 { continue; }
-                let (left, right, wx) = sample_axis(local_x, w, self.width, scale);
-                let photo = interpolate(interpolate(a[left], a[right], wx), interpolate(b[left], b[right], wx), wy);
-                let destination = &mut target[row + px as usize];
-                *destination = if weight == 256 { photo } else { interpolate(*destination, photo, weight) };
-                written = true;
-            }
-        }
-        written
+        let region = [(x0 - x) as usize, (y0 - y) as usize, (x1 - x0) as usize, (y1 - y0) as usize];
+        let pixels = &mut target[y0 as usize * stride + x0 as usize..];
+        self.paint_cover(pixels, stride, (w, h), region, (radius, opacity))
     }
 
     /// Fills `target` (a packed BGRA buffer) by center-cropping the image
-    /// to cover `width × height`. Uses bilinear sampling; does not allocate
+    /// to cover `width × height`. Uses bilinear sampling without allocating
     /// a second full-size scaled surface. Empty targets are left unchanged.
     pub(super) fn fill_cover(&self, target: &mut [u32], width: usize, height: usize) {
         if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|n| n > target.len()) {
@@ -316,28 +381,8 @@ impl BitmapWallpaper {
         let dest = &mut target[..width * height];
         if (width, height) == self.dimensions() {
             dest.copy_from_slice(&self.pixels);
-            return;
-        }
-        // At unit scale an even center crop lands exactly on source texels.
-        // Odd margins still need the half-pixel interpolation below.
-        if width <= self.width && height <= self.height && (width == self.width || height == self.height)
-            && (self.width - width) % 2 == 0 && (self.height - height) % 2 == 0 {
-            let left = (self.width - width) / 2;
-            let top = (self.height - height) / 2;
-            for (src, dst) in self.pixels[top * self.width..].chunks_exact(self.width).zip(dest.chunks_exact_mut(width)) {
-                dst.copy_from_slice(&src[left..left + width]);
-            }
-            return;
-        }
-        let scale = (width as f32 / self.width as f32).max(height as f32 / self.height as f32);
-        let xs: Vec<_> = (0..width).map(|x| sample_axis(x, width, self.width, scale)).collect();
-        for (y, row) in dest.chunks_exact_mut(width).enumerate() {
-            let (top, bottom, wy) = sample_axis(y, height, self.height, scale);
-            let a = &self.pixels[top * self.width..][..self.width];
-            let b = &self.pixels[bottom * self.width..][..self.width];
-            for (out, &(left, right, wx)) in row.iter_mut().zip(&xs) {
-                *out = interpolate(interpolate(a[left], a[right], wx), interpolate(b[left], b[right], wx), wy);
-            }
+        } else {
+            self.paint_cover(dest, width, (width, height), [0, 0, width, height], (0, 256));
         }
     }
 }
@@ -391,9 +436,9 @@ fn paeth(left: u8, up: u8, corner: u8) -> u8 {
     if da <= db && da <= dc { left } else if db <= dc { up } else { corner }
 }
 
-/// Builds the PNG CRC-32 table once at compile time.
-const fn crc_table() -> [u32; 256] {
-    let mut table = [0; 256];
+/// CRC-32 byte contributions for blocks of up to eight consecutive bytes.
+const fn crc_table() -> [[u32; 256]; 8] {
+    let mut table = [[0; 256]; 8];
     let mut i = 0;
     while i < 256 {
         let mut c = i as u32;
@@ -402,16 +447,38 @@ const fn crc_table() -> [u32; 256] {
             c = (c >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(c & 1));
             j += 1;
         }
-        table[i] = c;
+        table[0][i] = c;
         i += 1;
+    }
+    let mut n = 1;
+    while n < 8 {
+        i = 0;
+        while i < 256 {
+            let c = table[n - 1][i];
+            table[n][i] = (c >> 8) ^ table[0][(c & 255) as usize];
+            i += 1;
+        }
+        n += 1;
     }
     table
 }
 
 /// Computes the CRC over a chunk type and payload.
 pub(crate) fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = crc_table();
-    !bytes.iter().fold(u32::MAX, |acc, byte| (acc >> 8) ^ TABLE[((acc ^ u32::from(*byte)) & 255) as usize])
+    static TABLE: [[u32; 256]; 8] = crc_table();
+    let mut crc = u32::MAX;
+    let mut blocks = bytes.chunks_exact(8);
+    for b in &mut blocks {
+        let first = (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) ^ crc).to_le_bytes();
+        crc = TABLE[7][first[0] as usize] ^ TABLE[6][first[1] as usize]
+            ^ TABLE[5][first[2] as usize] ^ TABLE[4][first[3] as usize]
+            ^ TABLE[3][b[4] as usize] ^ TABLE[2][b[5] as usize]
+            ^ TABLE[1][b[6] as usize] ^ TABLE[0][b[7] as usize];
+    }
+    for &byte in blocks.remainder() {
+        crc = (crc >> 8) ^ TABLE[0][((crc ^ u32::from(byte)) & 255) as usize];
+    }
+    !crc
 }
 
 #[cfg(test)]
@@ -429,7 +496,7 @@ mod tests {
     #[test]
     fn preview_partial_blit_matches_full_scaling_and_preserves_stride() {
         let image = super::BitmapWallpaper { width: 96, height: 60,
-            pixels: (0..96*60).map(|i| 0xff000000 | ((i as u32 * 173239) & 0xffffff)).collect() };
+            pixels: (0..96*60).map(|i| 0xff000000 | ((i as u32 * 173239) & 0xffffff)).collect::<Vec<_>>().into() };
         let mut expected = vec![0; 11*7];
         image.fill_cover(&mut expected, 11, 7);
         let mut target = [0x12; 10*12];
@@ -463,7 +530,7 @@ mod tests {
     fn rounded_preview_leaves_corners_and_padding_and_matches_split_damage() {
         let fill = 0xffe8e8e8;
         let bg = 0xff101010;
-        let image = BitmapWallpaper { width: 96, height: 60, pixels: vec![fill; 96*60] };
+        let image = BitmapWallpaper { width: 96, height: 60, pixels: vec![fill; 96*60].into() };
         let mut all = [bg; 10 * 12];
         let mut split = all;
         let card = [1, 1, 8, 8];
@@ -483,7 +550,7 @@ mod tests {
     #[test]
     fn cover_matches_bilinear_reference_for_crop_and_scale() {
         let image = BitmapWallpaper { width: 8, height: 6,
-            pixels: (0..48).map(|i| 0xff000000 | (i * 173239)).collect() };
+            pixels: (0..48).map(|i| 0xff000000 | (i * 173239)).collect::<Vec<_>>().into() };
         for (w,h) in [(8,6),(8,4),(4,6),(7,6),(8,5),(11,9),(3,2)] {
             let scale = (w as f32 / 8.0).max(h as f32 / 6.0);
             let mix = |a:u32,b:u32,t:u32| [0,8,16].into_iter().fold(0xff000000, |v,k| {
@@ -509,7 +576,7 @@ mod tests {
         extern crate std;
         let (width, height) = (1920, 1080);
         let image = super::BitmapWallpaper { width, height, pixels:
-            (0..width*height).map(|i| 0xff000000 | ((i as u32 * 17) & 0xffffff)).collect() };
+            (0..width*height).map(|i| 0xff000000 | ((i as u32 * 17) & 0xffffff)).collect::<Vec<_>>().into() };
         let mut pixels = vec![0; width*height];
         let mut times = [0u128; 31];
         for t in &mut times {
@@ -518,7 +585,7 @@ mod tests {
             *t = start.elapsed().as_nanos();
         }
         times.sort_unstable();
-        assert_eq!(pixels, image.pixels);
+        assert_eq!(pixels, *image.pixels);
         std::println!("native-cover p50_ns={} p95_ns={}", times[15], times[29]);
     }
 
@@ -548,6 +615,42 @@ mod tests {
     }
 
     #[test]
+    fn png_checksum_matches_known_vector_and_every_alignment_and_tail() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        let data: Vec<_> = (0..256).map(|i| (i * 971 ^ (i >> 1)) as u8).collect();
+        for offset in 0..8 {
+            let mut expected = u32::MAX;
+            for end in offset..=data.len() {
+                assert_eq!(crc32(&data[offset..end]), !expected);
+                if let Some(&byte) = data.get(end) {
+                    expected ^= u32::from(byte);
+                    for _ in 0..8 {
+                        expected = if expected & 1 != 0 { (expected >> 1) ^ 0xedb8_8320 } else { expected >> 1 };
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_split_and_empty_idat_chunks_decode_identically() {
+        let scanline = [0, 0x21, 0x84, 0xc0];
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&scanline, 4);
+        let template = tiny(1, 1, &scanline);
+        for size in 1..=compressed.len() {
+            let mut data = template[..33].to_vec();
+            chunk(&mut data, b"IDAT", &[]);
+            for part in compressed.chunks(size) {
+                chunk(&mut data, b"IDAT", part);
+                chunk(&mut data, b"IDAT", &[]);
+            }
+            chunk(&mut data, b"IEND", &[]);
+            let image = BitmapWallpaper::decode_png(&data).unwrap();
+            assert_eq!(*image.pixels, [0xff21_84c0]);
+        }
+    }
+
+    #[test]
     fn validates_filters_and_exact_rgb_pixels() {
         let bytes = tiny(2, 5, &[
             0, 1, 2, 3, 4, 5, 6,
@@ -558,10 +661,43 @@ mod tests {
         ]);
         let b = BitmapWallpaper::decode_png(&bytes).unwrap();
         assert_eq!(b.dimensions(), (2, 5));
-        assert_eq!(b.pixels, [
+        assert_eq!(*b.pixels, [
             0xff010203, 0xff040506, 0xff070809, 0xff0a0b0c, 0xff080a0c,
             0xff0e1012, 0xff050607, 0xff0f1214, 0xff060708, 0xff141719,
         ]);
+    }
+
+    #[test]
+    fn fast_rgb_rows_match_the_byte_predictor_for_every_pair_of_filters() {
+        for width in [1usize, 2, 5, 17, 101, 1920] {
+            // All possible transitions, including Sub followed by a filter
+            // that actually reads the reconstructed row. Exercise wrapping.
+            let filters = (0..=4u8).flat_map(|a| (0..=4u8).flat_map(move |b| [a, b]));
+            let mut raw = Vec::new();
+            let mut expected = Vec::new();
+            let mut above = vec![0; width * 3];
+            for (y, filter) in filters.enumerate() {
+                let mut row = vec![0u8; width * 3];
+                raw.push(filter);
+                for x in 0..row.len() {
+                    let delta = ((y * 19 + x * x * 233) ^ (x >> 1) ^ (x * y * 51)) as u8;
+                    raw.push(delta);
+                    let (left, corner) = if x < 3 { (0, 0) } else { (row[x - 3], above[x - 3]) };
+                    let up = above[x];
+                    row[x] = delta.wrapping_add(match filter {
+                        0 => 0,
+                        1 => left,
+                        2 => up,
+                        3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                        _ => paeth(left, up, corner),
+                    });
+                }
+                expected.extend(row.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])));
+                above = row;
+            }
+            let actual = BitmapWallpaper::decode_png(&tiny(width as u32, 50, &raw)).unwrap();
+            assert!(*actual.pixels == expected, "width {width}");
+        }
     }
 
     #[test]

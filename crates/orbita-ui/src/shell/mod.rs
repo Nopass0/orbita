@@ -254,9 +254,26 @@ pub struct Window {
     dock_source: Option<dock::Source>,
     drag_prev: Vec2,
     resize_prev: Vec2,
+    fit_media: bool,
 }
 
 impl Window {
+    // The SDK layout and the first actual frame determine the aspect
+    // ratio. Keep the title position, stay within the original cascade
+    // slot and yield permanently to manual resizing.
+    fn fit_media_once(&mut self, title_height: f32) {
+        if !self.fit_media { return; }
+        let App::Native(view) = &self.app else { return; };
+        if !view.has_presented_media() { return; }
+        self.fit_media = false;
+        let Some((width, height)) = view.intrinsic_media_size() else { return; };
+        let body = self.rect.h - title_height;
+        if self.maximized || width == 0 || height == 0 || body <= 0. { return; }
+        let ratio = width as f32 / height as f32;
+        self.rect.h = self.rect.h.min((title_height + math::round(self.rect.w / ratio)).max(240.));
+        self.rect.w = self.rect.w.min(math::round(body * ratio).max(360.));
+    }
+
     /// The process declares this policy separately from replaceable HTML/CSS.
     pub fn resizable(&self) -> bool {
         match &self.app {
@@ -315,6 +332,7 @@ pub struct Desktop {
     pub settings: Settings,
     defer_wallpaper: bool,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    panel_clock: chrome::PanelClock,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
     /// Whether the trusted host supplies explicit selection persistence.
@@ -426,6 +444,7 @@ impl Desktop {
             settings: Settings::default(),
             defer_wallpaper: false,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            panel_clock: chrome::PanelClock::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
             wanted_installed_preference: None,
@@ -539,6 +558,7 @@ impl Desktop {
         let y = initial_y + n * 28.;
         self.windows.push(Window {
             id,
+            fit_media: matches!(&app, App::Native(_)),
             app,
             package: None,
             owner,
@@ -553,7 +573,7 @@ impl Desktop {
             resize_prev: Vec2::ZERO,
         });
         let now = self.ui.now;
-        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, motion::WINDOW, Ease::Out, now);
+        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
         self.focus(id);
         id
     }
@@ -563,6 +583,7 @@ impl Desktop {
         let id = self.open(kind, arg);
         let mut maximized = maximized;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
+            w.fit_media = false;
             if w.resizable() {
                 w.rect = rect;
             } else {
@@ -595,7 +616,7 @@ impl Desktop {
             if !w.closing {
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
-                self.ui.anims.start(win_key(id, 1), cur, 0.0, motion::BASE, Ease::Soft, now);
+                self.ui.anims.start(win_key(id, 1), cur, 0.0, self.design.window_transition, Ease::Soft, now);
             }
         }
         if self.focused == Some(id) {
@@ -608,7 +629,7 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = min;
-            let _ = self.ui.anims.to(win_key(id, 3), if min { 1.0 } else { 0.0 }, motion::WINDOW, Ease::Out, now);
+            let _ = self.ui.anims.to(win_key(id, 3), if min { 1.0 } else { 0.0 }, self.design.window_open, Ease::Out, now);
         }
         if min {
             if self.focused == Some(id) {
@@ -881,7 +902,9 @@ impl Desktop {
 
         // 8. Курсор — последним, поверх всего.
         if draw_cursor {
+            let first = self.ui.p.instance_count();
             chrome::cursor(self);
+            self.ui.p.cursor_from(first);
         }
         self.ui.end();
         let f = self.ui.p.end_frame();
@@ -981,6 +1004,7 @@ impl Desktop {
 
     fn draw_window(&mut self, idx: usize, layer: u32, focused: bool, work: Rect) {
         let wid = self.windows[idx].id;
+        self.windows[idx].fit_media_once(self.design.title_height);
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
         let base = win_key(wid, 10);
@@ -1011,7 +1035,7 @@ impl Desktop {
             self.ui.anims.mark_active();
         }
         let minimized = self.windows[idx].minimized;
-        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, motion::WINDOW, Ease::Out);
+        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, self.design.window_open, Ease::Out);
         if min_t > 0.999 && minimized {
             return;
         }
@@ -1021,7 +1045,7 @@ impl Desktop {
             self.ui.anims.remove(win_key(wid, 2));
         }
         let maximized = self.windows[idx].maximized;
-        let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
+        let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, self.design.window_transition, Ease::Out);
         let normal = self.windows[idx].rect;
         let mut r = normal.lerp(&work, max_t);
         // Absolute tablets quantize the pointer to their own range (e.g.
@@ -1057,6 +1081,7 @@ impl Desktop {
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
         let mut style = self.ui.menu_style();
         style.border = t.stroke_subtle;
+        style.noise *= self.design.window_grain;
         style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
         style.saturate = 1.0 + 0.8 * fa;
         if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
@@ -1096,14 +1121,14 @@ impl Desktop {
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
         if max_t < 0.5 || !self.design.panel {
-            if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
+            if window_controls::button(&mut self.ui, self.design.controls, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
                 self.set_minimized(wid, true);
             }
             let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if resizable && window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
+            if resizable && window_controls::button(&mut self.ui, self.design.controls, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
                 self.toggle_maximize(wid);
             }
-            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(bar.right() - 44.0, cy, 36.0, 30.0), Icon::IClose).clicked {
+            if window_controls::button(&mut self.ui, self.design.controls, id2(base, 3), Rect::new(bar.right() - 44.0, cy, 36.0, 30.0), Icon::IClose).clicked {
                 self.close(wid);
             }
         }
@@ -1150,6 +1175,7 @@ impl Desktop {
                     };
                 }
                 if rr.pressed {
+                    self.windows[idx].fit_media = false;
                     self.focus_pending(wid);
                 }
                 if rr.down {

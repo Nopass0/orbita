@@ -765,12 +765,20 @@ mod tests {
             assert_eq!(cache_key(&crate::tokens::LIGHT, variant, 320, 180, false), key);
             let mut prepared = SoftRenderer::prepare_image(320, 180, key, frame.bitmap_background.as_ref().unwrap()).unwrap();
             let mut next = static_only;
-            for clear in [[0., 0., 0., 1.], [1., 1., 1., 1.]] {
+            on_screen.fill(0);
+            for (index, clear) in [[0., 0., 0., 1.], [1., 1., 1., 1.]].into_iter().enumerate() {
                 next.clear = clear;
-                on_screen.fill(0);
-                prepared.render_with_cache_observer(&next, atlas, &mut on_screen, 320, |_| panic!("unexpected rebuild"));
-                assert_eq!(bg_bgra, on_screen);
+                let damage = prepared.render_with_cache_observer(&next, atlas, &mut on_screen, 320,
+                    |_| panic!("unexpected rebuild"));
+                assert_eq!(damage.is_empty(), index == 1);
+                assert!(bg_bgra == on_screen, "changing the hidden clear colour changed pixels");
             }
+            // Rendering to a replaced target must still refresh every pixel.
+            on_screen.fill(0);
+            prepared.force_full = true;
+            prepared.render_with_cache_observer(&next, atlas, &mut on_screen, 320,
+                |_| panic!("unexpected rebuild"));
+            assert!(bg_bgra == on_screen, "an explicitly requested replay must restore the photo");
             assert!(rendered.iter().all(|previous| previous != &bg_bgra));
             rendered.push(bg_bgra);
             let photo = frame.bitmap_background.as_ref().unwrap().clone();

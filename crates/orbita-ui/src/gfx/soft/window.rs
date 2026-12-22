@@ -13,6 +13,7 @@ pub(super) struct Surface {
     pub start: usize,
     pub end: usize,
     rect: Rect,
+    pub(super) opaque: Rect,
     corner: usize,
     content: Vec<Command>,
 }
@@ -22,10 +23,13 @@ impl Surface {
         let range = frame.foreground.as_ref()?;
         let start = range.start;
         let commands = frame.instances.get(range.clone())?;
-        if commands.len() < 2
-            || commands[0].params[0] != Kind::Shadow as u32 as f32
-            || frame.previews.iter().any(|p| range.contains(&p.position))
-        {
+        if commands.len() < 2 || commands[0].params[0] != Kind::Shadow as u32 as f32 {
+            return None;
+        }
+        let first = frame.previews.partition_point(|p| p.position < start);
+        let mut photos = frame.previews[first..].iter().peekable();
+        // The shadow and the opaque base must be genuine primitives.
+        if photos.peek().is_some_and(|p| p.position < start + 2) {
             return None;
         }
         let fill = &commands[1];
@@ -56,8 +60,9 @@ impl Surface {
         }
         let mut content = Vec::new();
         content.try_reserve_exact(commands.len()).ok()?;
-        for mut inst in commands[1..].iter().copied() {
-            let bounds = inst_bounds(&inst);
+        for (offset, mut inst) in commands[1..].iter().copied().enumerate() {
+            let photo = photos.next_if(|p| p.position == start + 1 + offset);
+            let bounds = photo.map_or_else(|| inst_bounds(&inst), |p| super::photo_bounds(&inst, p));
             if !bounds.is_empty()
                 && (bounds.x < x
                     || bounds.y < y
@@ -102,8 +107,12 @@ impl Surface {
                     inst.grad1[1] -= y;
                 }
             }
+            let mut key = inst_hash(&inst, &frame.segments);
+            if let Some(p) = photo {
+                key = super::photo_hash(key, p, (x as i32, y as i32));
+            }
             content.push(Command {
-                key: inst_hash(&inst, &frame.segments),
+                key,
                 bounds: Rect::new(bounds.x - x, bounds.y - y, bounds.w, bounds.h),
             });
         }
@@ -111,6 +120,7 @@ impl Surface {
             start,
             end: range.end,
             rect,
+            opaque: super::flat_rect_core(fill, rect).unwrap_or(Rect::ZERO),
             corner,
             content,
         })
@@ -241,7 +251,20 @@ impl Cache {
                     repair.right() as usize,
                     repair.bottom() as usize,
                 );
-            } else if self.rows == current {
+            }
+            if self.rows == current {
+                if !repair.is_empty() {
+                    // Unchanged vertical extent means all rows are already
+                    // cached. Refresh only the label or icon that changed.
+                    let start = repair.x as usize;
+                    let width = repair.w as usize;
+                    for j in repair.y as usize..repair.bottom() as usize {
+                        let src = rows.at(y + j) + x + start;
+                        let dst = (j - current.start) * w + start;
+                        self.pixels[dst..dst + width].copy_from_slice(&target[src..src + width]);
+                    }
+                    self.content.clone_from(&s.content);
+                }
                 return true;
             }
         } else {
@@ -272,6 +295,57 @@ mod tests {
         tokens::text,
     };
     use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn translated_photos_reuse_only_matching_media_in_each_band() {
+        use crate::gfx::bitmap::BitmapWallpaper;
+        use alloc::sync::Arc;
+
+        let (w, h, split, stride) = (478, 252, 127, 489);
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut pixels = vec![42; stride * h as usize];
+        let mut expected = pixels.clone();
+        let mut upper = RasterScratch::default();
+        let mut lower = RasterScratch::default();
+        let mut p = Painter::new();
+        let images = [11u8, 137].map(|seed| {
+            let rgb: Vec<_> = (0..88 * 46 * 3).map(|n| seed.wrapping_add(n as u8)).collect();
+            Arc::new(BitmapWallpaper::from_rgb24(88, 46, &rgb).unwrap())
+        });
+
+        for (i, gen_id) in [0, 0, 0, 0, 1, 1, 2, 0, 0].into_iter().enumerate() {
+            let x = 21. + 9. * i as f32;
+            let y = 14. + (i % 3) as f32;
+            let win = Rect::new(x, y, 345., 212.);
+            p.begin_frame(w, h, 1., Color::BLACK);
+            p.rect(p.screen, 0., Paint::linear(38., Color::BLACK, Color::WHITE));
+            let start = p.instance_count();
+            p.shadow(win, 12., Shadow::new(0., 4., 12., -4., Color::BLACK));
+            p.rect(win, 12., Paint::Solid(Color::WHITE));
+            p.push_clip(Rect::new(x + 6., y + 9.25, 328., 188.5), 0.);
+            let card = Rect::new(x + 7.5, y + 3.5, 330.5, 200.5);
+            if gen_id == 2 {
+                p.rect(card, 11., Paint::Solid(Color::BLACK));
+            } else {
+                p.media_card(card, 11., Color::BLACK, (gen_id, images[gen_id].clone()));
+            }
+            p.pop_clip();
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            let (top, bottom) = pixels.split_at_mut(stride * split);
+            renderer.paint_rows(frame, atlas, &damage, 0, top, stride, &mut upper);
+            renderer.paint_rows(frame, atlas, &damage, split, bottom, stride, &mut lower);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, stride);
+            let mismatch = pixels.iter().zip(&expected).position(|(a, b)| a != b);
+            assert!(mismatch.is_none(), "frame {i}, pixel {mismatch:?}");
+        }
+        for scratch in [&mut upper, &mut lower] {
+            let (hits, misses) = scratch.take_window_stats();
+            assert!(hits >= 4 && misses >= 3, "hits {hits} misses {misses}");
+        }
+    }
 
     #[test]
     fn fractional_icon_stroke_keeps_coverage_while_crossing_pixel_512() {
@@ -336,10 +410,10 @@ mod tests {
             SoftRenderer::new(w as u32, h as u32).render(frame, atlas, &mut reference, w);
             assert!(actual == reference);
         }
-        // The first frame is a forced repaint. The next seeds the moving
-        // surface, then all three translations reuse and repair that cache.
-        assert_eq!(scratch.window.hits, 3);
-        assert_eq!(scratch.take_window_stats(), (3, 1));
+        // The initial band pass seeds the foreground. All translations,
+        // including the very first one, can reuse and repair the surface.
+        assert_eq!(scratch.window.hits, 4);
+        assert_eq!(scratch.take_window_stats(), (4, 1));
         assert_eq!(scratch.take_window_stats(), (0, 0));
     }
 

@@ -21,6 +21,69 @@ use crate::system::WallClock;
 use crate::tokens::{ThemeMode, blur, motion, radius, text};
 use crate::ui::{CursorKind, MenuItem, id, id2};
 
+// A minute-resolution panel and calendar share the last consistent UTC
+// reading. On real hardware the register pair is slow. Under virtualization
+// every port access may leave the guest. Never poll it per animation frame.
+#[derive(Default)]
+pub(super) struct PanelClock {
+    cached: Option<WallClock>,
+    checked: Option<f64>,
+    refresh: f64,
+    expires: f64,
+}
+
+impl PanelClock {
+    fn sample(&mut self, now: f64, read: impl FnOnce() -> Option<WallClock>) -> Option<WallClock> {
+        if !now.is_finite() { return read(); }
+        if let Some(last) = self.checked {
+            if now < last {
+                *self = Self::default();
+            } else if now < self.refresh {
+                return self.cached;
+            }
+        }
+        self.checked = Some(now);
+        if let Some(clock) = read() {
+            // Refresh before the earliest possible minute rollover, bounded
+            // to four seconds to notice external clock changes promptly.
+            let left = 59u8.saturating_sub(clock.second);
+            self.refresh = now + f64::from(left).clamp(0.125, 4.);
+            self.expires = self.refresh + 1.;
+            self.cached = Some(clock);
+        } else {
+            // UIP might be active. A short retry is preferable to waiting
+            // inside an animation frame or keeping a broken clock forever.
+            self.refresh = now + 0.125;
+            if now >= self.expires { self.cached = None; }
+        }
+        self.cached
+    }
+}
+
+fn panel_clock(d: &mut Desktop) -> Option<WallClock> {
+    d.panel_clock.sample(d.stats.uptime, || d.sys.clock())
+}
+
+#[test]
+fn panel_and_calendar_reuse_one_read_and_retry_a_busy_clock_without_waiting() {
+    let mut panel = PanelClock::default();
+    let first = WallClock { minute: 54, second: 57, ..Default::default() };
+    let last = WallClock { second: 59, ..first };
+    let next = WallClock { minute: 55, second: 0, ..last };
+    assert_eq!(panel.sample(1., || Some(first)), Some(first));
+    for i in 0..200 {
+        assert_eq!(panel.sample(1. + i as f64 / 100., || panic!()), Some(first));
+    }
+    assert_eq!(panel.sample(3., || Some(last)), Some(last));
+    assert_eq!(panel.sample(3.125, || None), Some(last));
+    assert_eq!(panel.sample(3.16, || panic!()), Some(last));
+    assert_eq!(panel.sample(3.25, || Some(next)), Some(next));
+    assert_eq!(panel.sample(7.24, || panic!()), Some(next));
+    assert_eq!(panel.sample(8.26, || None), None);
+    assert_eq!(panel.sample(0., || Some(first)), Some(first));
+    assert_eq!(panel.sample(f64::NAN, || None), None);
+}
+
 const WEEKDAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
@@ -350,7 +413,7 @@ pub fn topbar(d: &mut Desktop) {
 
     }
     // Часы по центру.
-    let clock = clock_text(d.sys.clock().map(|c| local_time(c,d.settings.utc_offset)), d.stats.uptime);
+    let clock = clock_text(panel_clock(d).map(|c| local_time(c,d.settings.utc_offset)), d.stats.uptime);
     let cw = d.ui.p.measure(&text::LABEL_MD, &clock) + 20.0;
     let cr = Rect::new((screen.w - cw) * 0.5, cy, cw, 30.0);
     if chip(d, id("tb-clock"), cr, d.calendar).clicked {
@@ -368,13 +431,13 @@ pub fn topbar(d: &mut Desktop) {
             rx -= 3.0 * 40.0;
             let base = win_key(wid, 20);
             let b0 = Rect::new(rx, cy, 38.0, 30.0);
-            if super::window_controls::button(&mut d.ui, id2(base, 1), b0, Icon::IMinus).clicked {
+            if super::window_controls::button(&mut d.ui, d.design.controls, id2(base, 1), b0, Icon::IMinus).clicked {
                 d.set_minimized(wid, true);
             }
-            if super::window_controls::button(&mut d.ui, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked {
+            if super::window_controls::button(&mut d.ui, d.design.controls, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked {
                 d.toggle_maximize(wid);
             }
-            if super::window_controls::button(&mut d.ui, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked {
+            if super::window_controls::button(&mut d.ui, d.design.controls, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked {
                 d.close(wid);
             }
             rx -= 10.0;
@@ -514,7 +577,7 @@ fn timezone_rolls_date_and_weekday() {
 
 pub(super) fn calendar(d: &mut Desktop) {
     if !d.calendar { return; }
-    let Some(c) = d.sys.clock() else { return };
+    let Some(c) = panel_clock(d) else { return };
     let c = local_time(c, d.settings.utc_offset);
     let screen = d.ui.screen();
     let work = d.work_area();

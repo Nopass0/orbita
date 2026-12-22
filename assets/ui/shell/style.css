@@ -2,8 +2,14 @@
 #desktop { display: flex; }
 #desktop label { color: #ffffffff; background: #090d1bad; }
 #drag { max-width: 350px; height: 32px; border-radius: 12px; }
-#dock { display: flex; gap: 10px; margin-bottom: 14px; border-radius: 26px; }
-#dock button { width: 44px; }
-#launcher { width: 814px; border-radius: 26px; }
-#window { border-radius: 24px; }
+#dock { display: flex; gap: 8px; margin-bottom: 12px; border-radius: 22px; }
+#dock button { width: 44px; transition-duration: 165ms; }
+#dock button:hover { margin-bottom: 7px; }
+#dock .indicator { width: 4px; }
+#dock button:focus .indicator { width: 14px; }
+#launcher { width: 814px; border-radius: 22px; }
+#window { border-radius: 18px; animation-duration: 300ms; transition-duration: 220ms; }
+#window .grain { opacity: 0%; }
 #window header { height: 46px; }
+#window header button { padding: 2px; border-radius: 9px; transition-duration: 125ms; }
+#window header button:active { padding: 4px; }

@@ -212,6 +212,65 @@ impl Framebuffer {
         }
     }
 
+    /// Copy a rectangle of software-rendered `0xAARRGGBB` pixels to GOP.
+    ///
+    /// The source begins at the first pixel to present. `stride` counts
+    /// source pixels between consecutive rows. `width` is their visible
+    /// span. Only complete source spans and completely mapped destination
+    /// scanlines are eligible. Horizontal and vertical clipping preserve
+    /// both pitches. Large transfers on SSE2 targets stream aligned cache
+    /// lines and use one store fence for the entire rectangle.
+    ///
+    /// # Safety
+    /// As in [Self::write_bgra_row], the caller owns the writable
+    /// `u32`-aligned framebuffer mapping, disjoint from `pixels`.
+    #[inline]
+    pub unsafe fn write_bgra_rect(
+        &mut self,
+        x: usize,
+        y: usize,
+        pixels: &[u32],
+        stride: usize,
+        width: usize,
+    ) {
+        let info = self.info;
+        if x >= info.width || y >= info.height || info.bytes_per_pixel != 4
+            || info.stride < info.width || width == 0 || stride < width || pixels.len() < width
+        {
+            return;
+        }
+        // Include the last full visible scanline even if the mapping ends
+        // before its pitch gap. The bound also proves all row offsets fit.
+        let Some(last) = (info.size_bytes / 4).checked_sub(info.width) else { return; };
+        let mapped = (last / info.stride + 1).min(info.height);
+        let rows = (1 + (pixels.len() - width) / stride).min(mapped.saturating_sub(y));
+        let len = width.min(info.width - x);
+        if rows == 0 { return; }
+
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if len >= 128 && rows * len >= 32 * 1024 {
+            // SAFETY: rows fit both surfaces by construction. Only the
+            // full, aligned middle of a scanline uses streaming stores.
+            unsafe {
+                let dst = info.base.cast::<u32>().add(y * info.stride + x);
+                match info.format {
+                    PixelFormat::Bgr | PixelFormat::Abgr =>
+                        stream_rect::<false, true>(dst, info.stride, pixels, stride, len, rows),
+                    PixelFormat::Rgb =>
+                        stream_rect::<true, false>(dst, info.stride, pixels, stride, len, rows),
+                    PixelFormat::Argb =>
+                        stream_rect::<true, true>(dst, info.stride, pixels, stride, len, rows),
+                }
+            }
+            return;
+        }
+        for i in 0..rows {
+            let start = i * stride;
+            // SAFETY: same mapping and disjointness as the caller.
+            unsafe { self.write_bgra_row(x, y + i, &pixels[start..start + len]); }
+        }
+    }
+
     /// Bulk row copy: packs and writes `pixels` starting at `(x, y)`.
     /// One bounds check and one format decision per row instead of per
     /// pixel — this is the hot path for presenting back buffers.
@@ -274,6 +333,60 @@ impl Framebuffer {
     }
 }
 
+// A large present goes to scanout memory and is never read back by the
+// compositor. Avoid fetching destination cache lines just to overwrite them.
+// Complements the small-damage path, which usually writes less than one row.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+unsafe fn stream_rect<const SWAP: bool, const ALPHA: bool>(
+    base: *mut u32,
+    pitch: usize,
+    pixels: &[u32],
+    stride: usize,
+    width: usize,
+    rows: usize,
+) {
+    use core::arch::x86_64::*;
+    let edge = |v: u32| {
+        if SWAP {
+            let mask = if ALPHA { 0xff00_ff00 } else { 0x0000_ff00 };
+            (v & mask) | (v & 255) << 16 | (v >> 16) & 255
+        } else { v }
+    };
+    // SAFETY: the caller establishes SSE2, width >= 128 and valid disjoint
+    // full rows. A u32-aligned destination has at most 15 leading pixels
+    // before a 64-byte boundary. Each 16-pixel body is fully in bounds.
+    unsafe {
+        for row in 0..rows {
+            let src = pixels.as_ptr().add(row * stride);
+            let dst = base.add(row * pitch);
+            let first = (dst.addr().wrapping_neg() & 63) / 4;
+            let end = first + (width - first) / 16 * 16;
+            for i in 0..first {
+                dst.add(i).write(edge(src.add(i).read()));
+            }
+            for i in (first..end).step_by(16) {
+                for delta in [0, 4, 8, 12] {
+                    let mut v = _mm_loadu_si128(src.add(i + delta).cast());
+                    if SWAP {
+                        let mask = if ALPHA { 0xff00_ff00u32 as i32 } else { 0x0000_ff00 };
+                        let rb = _mm_and_si128(v, _mm_set1_epi32(0x00ff_00ff));
+                        v = _mm_or_si128(
+                            _mm_and_si128(v, _mm_set1_epi32(mask)),
+                            _mm_or_si128(_mm_srli_epi32::<16>(rb), _mm_slli_epi32::<16>(rb)),
+                        );
+                    }
+                    _mm_stream_si128(dst.add(i + delta).cast(), v);
+                }
+            }
+            for i in end..width {
+                dst.add(i).write(edge(src.add(i).read()));
+            }
+        }
+        // Complete all non-temporal stores before handing the mapping back.
+        _mm_sfence();
+    }
+}
+
 fn lerp(a: u8, b: u8, t: u8) -> u8 {
     let a = a as u16;
     let b = b as u16;
@@ -284,6 +397,65 @@ fn lerp(a: u8, b: u8, t: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bgra_rect_preserves_pitch_and_channels_across_every_cache_line_alignment() {
+        let stride = 287;
+        let input: alloc::vec::Vec<_> = (0..stride * 171 + 270)
+            .map(|i| (i as u32).wrapping_mul(0x8195_8325))
+            .collect();
+        for format in [PixelFormat::Rgb, PixelFormat::Argb, PixelFormat::Bgr, PixelFormat::Abgr] {
+            for start in 0..16 {
+                let pitch = 278;
+                let len = 173 * pitch + 265;
+                let mut actual = alloc::vec![0xe187_2314u32; len + 64];
+                let mut expected = actual.clone();
+                let mut fb = Framebuffer::new(FramebufferInfo {
+                    base: actual[start..].as_mut_ptr().cast(),
+                    size_bytes: len * 4,
+                    width: 265,
+                    height: 180,
+                    stride: pitch,
+                    bytes_per_pixel: 4,
+                    format,
+                });
+                // SAFETY: the mapping lies in the separate output vector.
+                // One source span and one final framebuffer row are short.
+                unsafe { fb.write_bgra_rect(5, 3, &input, stride, 271); }
+                for row in 0..171 {
+                    for x in 0..260 {
+                        let pixel = input[row * stride + x];
+                        let [b, g, r, a] = pixel.to_le_bytes();
+                        expected[start + (row + 3) * pitch + 5 + x] = match format {
+                            PixelFormat::Bgr | PixelFormat::Abgr => pixel,
+                            _ => format.pack(Color::rgba(r, g, b, a)),
+                        };
+                    }
+                }
+                assert!(actual == expected, "{format:?} offset {start}");
+            }
+        }
+    }
+
+    #[test]
+    fn bgra_rect_ignores_short_rows_and_overflow_without_touching_padding() {
+        let mut output = [0u32; 20];
+        let mut fb = Framebuffer::new(FramebufferInfo {
+            base: output.as_mut_ptr().cast(), size_bytes: 13 * 4,
+            width: 4, height: 4, stride: 5, bytes_per_pixel: 4, format: PixelFormat::Bgr,
+        });
+        // SAFETY: all writes are bounded by the output array.
+        unsafe {
+            fb.write_bgra_rect(1, 0, &[1; 20], 0, 0);
+            fb.write_bgra_rect(1, 0, &[1; 20], 2, 3);
+            fb.write_bgra_rect(1, 0, &[1; 2], 3, 3);
+            fb.write_bgra_rect(usize::MAX, 0, &[1; 20], 3, 3);
+            fb.write_bgra_rect(0, usize::MAX, &[1; 20], 3, 3);
+            fb.write_bgra_rect(1, 0, &[3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11], 4, 3);
+        }
+        assert_eq!(output[..10], [0,3,4,5,0,0,6,7,8,0]);
+        assert_eq!(output[10..], [0; 10]);
+    }
 
     #[test]
     fn bgra_span_respects_channel_order_pitch_clipping_and_mapping_length() {

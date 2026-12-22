@@ -9,12 +9,53 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
     assert_eq!(d.pins, AppKind::DOCK);
     assert_eq!(d.panel_height, super::super::TOPBAR_H);
     assert_eq!(d.title_height, super::super::WINDOW_BAR_H);
-    assert_eq!(d.window_radius, 24.);
+    assert_eq!(d.window_radius, 18.);
     assert!(d.dock && d.panel && d.icons);
     assert_eq!(d.shortcuts[6].action.kind, AppKind::Calculator);
     assert_eq!(d.shortcuts[7].localized(Language::English), "Photos");
     assert!(d.shortcuts[7].matches("фото"));
     assert!(d.shortcuts[7].matches("photos"));
+}
+
+#[test]
+fn shell_motion_customizes_controls_and_accepts_old_sheets() {
+    let d = ShellDesign::bundled();
+    assert_eq!((d.window_open, d.window_transition), (0.3, 0.22));
+    assert_eq!((d.indicator, d.active_indicator), (4., 14.));
+    assert_eq!((d.controls.padding, d.controls.pressed), (2., 4.));
+    let instant = STYLE.replace("300ms", "0ms");
+    assert_eq!(ShellDesign::parse(LAYOUT, &instant).unwrap().window_open, 0.);
+    for invalid in [
+        STYLE.replace("300ms", "1001ms"),
+        STYLE.replace("165ms", "1s"),
+        STYLE.replace("padding: 4px", "padding: 1px"),
+        STYLE.replace("width: 14px", "width: 3px"),
+        STYLE.replace("margin-bottom: 7px", "margin-bottom: 17px"),
+        format!("{STYLE}\n#dock button {{ transition-duration: 1ms; }}"),
+    ] {
+        assert!(ShellDesign::parse(LAYOUT, &invalid).is_none());
+    }
+    let legacy = STYLE.lines().filter(|line| !line.contains(".indicator")
+            && !line.contains("button:hover") && !line.contains("header button"))
+        .collect::<String>()
+        .replace(" transition-duration: 165ms;", "")
+        .replace(" animation-duration: 300ms; transition-duration: 220ms;", "");
+    let d = ShellDesign::parse(LAYOUT, &legacy).unwrap();
+    assert_eq!((d.window_open, d.window_transition), (0.42, 0.24));
+    assert_eq!((d.indicator, d.active_indicator), (4., 4.));
+    assert_eq!((d.controls.padding, d.controls.pressed), (1., 1.));
+}
+
+#[test]
+fn window_grain_is_an_optional_bounded_css_percentage() {
+    assert_eq!(ShellDesign::bundled().window_grain, 0.);
+    let legacy = STYLE.lines().filter(|line| !line.starts_with("#window .grain")).collect::<String>();
+    assert_eq!(ShellDesign::parse(LAYOUT, &legacy).unwrap().window_grain, 1.);
+    let custom = STYLE.replace("opacity: 0%", "opacity: 35%");
+    assert_eq!(ShellDesign::parse(LAYOUT, &custom).unwrap().window_grain, 0.35);
+    for invalid in ["1", "101%", "-10%", "20px", "80.5%", ""] {
+        assert!(ShellDesign::parse(LAYOUT, &custom.replace("35%", invalid)).is_none());
+    }
 }
 
 #[test]

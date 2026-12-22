@@ -627,7 +627,9 @@ impl GpuRenderer {
         let mut s = Instance::default();
         s.rect = [x as f32, y as f32, w as f32, h as f32];
         s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
-        s.color0 = [1.0, 1.0, 1.0, 1.0];
+        // Parent opacity is per draw. Reuse the uploaded texture as the
+        // window fades in or out, just as when it moves.
+        s.color0 = [1.0, 1.0, 1.0, inst.color0[3]];
         s.params[0] = 3.0;
         s.clip = inst.clip;
         s.extra[0] = inst.extra[0];
@@ -930,9 +932,14 @@ mod tests {
             position: 0, identity: 99, card: [0,0,64,48], radius: 5,
             image: alloc::sync::Arc::new(orbita_ui::gfx::bitmap::BitmapWallpaper::decode_png(data).unwrap()),
         };
-        let first = r.preview_sprite(&Instance::default(), &photo).unwrap();
+        let mut inst = Instance::default();
+        inst.color0[3] = 1.;
+        let first = r.preview_sprite(&inst, &photo).unwrap();
         photo.card[0] += 42;
-        let second = r.preview_sprite(&Instance::default(), &photo).unwrap();
+        inst.color0[3] = 0.375;
+        let second = r.preview_sprite(&inst, &photo).unwrap();
+        assert_eq!(first.color0[3], 1.);
+        assert_eq!(second.color0[3], 0.375);
         assert_eq!(second.uv, first.uv);
         assert_eq!(second.rect[0],42.);
         assert_eq!(r.stats.baked,1);

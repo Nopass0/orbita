@@ -25,7 +25,8 @@ fn view(name: &str) -> NativeView {
     let app = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps")
         .join(name);
-    let html = if name == "images" {
+    let photo = name == "images" && std::env::args().any(|arg| arg == "--photo");
+    let html = if name == "images" && !photo {
         "ui/error.html"
     } else {
         "ui/layout.html"
@@ -34,7 +35,7 @@ fn view(name: &str) -> NativeView {
     let mut packet = b"OV01".to_vec();
     field(&mut packet, name.as_bytes());
     field(&mut packet, layout.as_bytes());
-    let css = if name == "images" {
+    let css = if name == "images" && !photo {
         "ui/error.css"
     } else {
         "ui/style.css"
@@ -43,7 +44,11 @@ fn view(name: &str) -> NativeView {
     // Synthetic event IDs are never dispatched. The real parser checks
     // registered controls and loads the same font, image and CSS resources.
     let mut actions = Vec::new();
-    for button in layout.split("<button ").skip(1) {
+    for element in layout.split('<').skip(1) {
+        let Some(button) = element.strip_prefix("button ").or_else(|| {
+            let media = element.strip_prefix("video ")?;
+            media.contains("data-action=").then_some(media)
+        }) else { continue; };
         let tag = button.split_once('>').unwrap().0;
         let (_, value) = tag
             .split_once("data-action=\"")
@@ -65,12 +70,21 @@ fn view(name: &str) -> NativeView {
             &std::fs::read(app.join("assets/logo.png")).unwrap(),
         );
     }
-    NativeView::parse(&packet).unwrap_or_else(|| panic!("invalid fixture {name}"))
+    let mut view = NativeView::parse(&packet).unwrap_or_else(|| panic!("invalid fixture {name}"));
+    if photo {
+        let bytes = orbita_ui::shell::Wallpaper::Alpine.png().unwrap();
+        let picture = orbita_ui::gfx::bitmap::BitmapWallpaper::decode_png(bytes).unwrap();
+        assert!(view.present_frame(std::sync::Arc::new(picture)));
+    }
+    view
 }
 
 fn main() {
     let mut desktop = Desktop::new(DemoSystem::boxed());
     desktop.settings.look.animations = false;
+    if std::env::args().any(|arg| arg == "--image") {
+        desktop.settings.wallpaper = orbita_ui::shell::Wallpaper::Lagoon;
+    }
     let input = |time| FrameInput {
         width: WIDTH as u32,
         height: HEIGHT as u32,
@@ -79,6 +93,9 @@ fn main() {
         ..Default::default()
     };
     desktop.frame(&input(0.0));
+    if std::env::args().any(|arg| arg == "--image") {
+        assert!(desktop.ui.p.frame().bitmap_background.is_some());
+    }
     for name in [
         "monitor",
         "about",
@@ -201,14 +218,23 @@ fn measure_bands(mut desktop: Desktop) {
         window.rect.x = x;
         window.rect.y = y;
     }
-    let [mut current, other] = [ThemeMode::Dark, ThemeMode::Light].map(|mode| {
-        desktop.settings.mode = mode;
+    use orbita_ui::gfx::soft::SavedScene;
+    desktop.settings.mode = ThemeMode::Dark;
+    desktop.frame(&input(10., 456.));
+    let p = &desktop.ui.p;
+    let mut current = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
+    let (alternate_key, mut other) = if p.frame().bitmap_background.is_some() {
+        let target = orbita_ui::tokens::LIGHT.with_accent(desktop.settings.accent);
+        let scene = SavedScene::for_bitmap(&current, p.frame(), target).unwrap();
+        (current.background_key(), scene)
+    } else {
+        desktop.settings.mode = ThemeMode::Light;
         desktop.frame(&input(10., 456.));
         let p = &desktop.ui.p;
-        SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap()
-    });
-    let alternate_key = other.background_key();
-    let mut other = orbita_ui::gfx::soft::SavedScene::new(other);
+        let renderer = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
+        (renderer.background_key(), SavedScene::new(renderer))
+    };
+    let mut last_clear = None;
     let prewarm = std::env::args().any(|arg| arg == "--prewarm");
     let verify = std::env::args().any(|arg| arg == "--verify");
     let tablet = std::env::args().any(|arg| arg == "--tablet");
@@ -222,10 +248,20 @@ fn measure_bands(mut desktop: Desktop) {
         Vec::new()
     };
     let mut time = 20.;
-    for (name, frames, period) in [("drag", 120, 1. / 60.), ("theme", 40, 0.18)] {
+    let mut cursor = orbita_ui::gfx::soft::CursorLayer::default();
+    let mut snapshot = orbita_ui::gfx::Frame::default();
+    let mut display_damage = Vec::new();
+    let inline = std::env::args().any(|arg| arg == "--inline-cursor");
+    let mut runs = vec![("drag", 120, 1. / 60.), ("theme", 40, 0.18)];
+    if std::env::args().any(|arg| arg == "--pointer") {
+        runs.push(("pointer", 120, 1. / 120.));
+    }
+    for (name, frames, period) in runs {
         let mut times = Vec::new();
         let mut stages = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         let mut switched = 0;
+        let mut switch_pixels = 0;
+        let mut cursor_only = 0;
         for i in 0..=frames {
             let x = if tablet && name == "drag" {
                 360. + (60 - (i % 120 - 60i32).abs()) as f32 * 2.
@@ -241,6 +277,9 @@ fn measure_bands(mut desktop: Desktop) {
                     |v: f32, size: usize| (v * 32767. / size as f32).round() / 32767. * size as f32;
                 event.mouse = Some(Vec2::new(abs(x + 96., WIDTH), abs(89., HEIGHT)));
             }
+            if name == "pointer" {
+                event.mouse = Some(Vec2::new(305. + i as f32 * 8., 190. + i as f32 * 4.));
+            }
             if capture {
                 if name == "drag" {
                     event.buttons = orbita_ui::MouseButtons(orbita_ui::MouseButtons::LEFT);
@@ -253,7 +292,9 @@ fn measure_bands(mut desktop: Desktop) {
             } else {
                 ThemeMode::Dark
             };
-            if let App::Native(monitor) = &mut desktop.windows[0].app {
+            if name != "pointer"
+                && let App::Native(monitor) = &mut desktop.windows[0].app
+            {
                 let counter = if updates { i as u32 } else { time as u32 };
                 monitor.text("updates", format!("Обновлений · {counter}"));
             }
@@ -268,14 +309,20 @@ fn measure_bands(mut desktop: Desktop) {
             }
             time += period;
             let p = &desktop.ui.p;
-            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            snapshot.clone_from(p.frame());
+            cursor.extract(&mut snapshot, if inline { None } else { p.cursor_start() });
+            let (frame, atlas) = (&snapshot, &p.fonts.atlas);
             let desired = frame
                 .batches
                 .iter()
                 .find(|b| b.cache_key != 0)
                 .unwrap()
                 .cache_key;
-            let changed = current.background_key() != desired;
+            let changed = current.background_key() != desired
+                || (frame.bitmap_background.is_some()
+                    && last_clear.is_some_and(|v| v != frame.clear)
+                    && other.ready_for(desired, frame.clear));
+            last_clear = Some(frame.clear);
             if changed {
                 assert!(other.exchange(
                     desired,
@@ -310,6 +357,25 @@ fn measure_bands(mut desktop: Desktop) {
                 }
                 draw();
             });
+            if changed {
+                display_damage = other.photo_display_regions(&current).unwrap_or_else(|| vec![p.screen]);
+                switch_pixels += display_damage.iter().map(|r| (r.w * r.h) as usize).sum::<usize>();
+            } else {
+                display_damage.clone_from(&damage);
+            }
+            cursor.prepare_display(&mut display_damage);
+            if damage.is_empty() && !changed && !display_damage.is_empty() {
+                cursor_only += 1;
+            }
+            for (j, b) in bands.iter_mut().enumerate() {
+                cursor.draw_band(
+                    frame,
+                    atlas,
+                    plan.rows(j).start,
+                    &mut b.get_mut().unwrap().0,
+                    WIDTH,
+                );
+            }
             let painted = Instant::now();
             // Account for writes to a RAM target, including unchanged
             // regions restored from another theme. No guest GOP is touched.
@@ -317,10 +383,10 @@ fn measure_bands(mut desktop: Desktop) {
                 let (src, _) = b.get_mut().unwrap();
                 let rows = plan.rows(j);
                 let dst = &mut front[rows.start * WIDTH..rows.end * WIDTH];
-                if changed {
+                if display_damage == [p.screen] {
                     dst.copy_from_slice(src);
                 } else {
-                    for rect in &damage {
+                    for rect in &display_damage {
                         for y in
                             rows.start.max(rect.y as usize)..rows.end.min(rect.bottom() as usize)
                         {
@@ -330,6 +396,7 @@ fn measure_bands(mut desktop: Desktop) {
                         }
                     }
                 }
+                cursor.restore_band(rows.start, src, WIDTH);
             }
             let done = Instant::now();
             let ms = (done - start).as_secs_f64() * 1000.;
@@ -361,7 +428,7 @@ fn measure_bands(mut desktop: Desktop) {
             if verify {
                 let oracle = &mut reference[usize::from(desktop.settings.mode == ThemeMode::Light)];
                 oracle.force_full = true;
-                oracle.render(frame, atlas, &mut expected, WIDTH);
+                oracle.render(p.frame(), atlas, &mut expected, WIDTH);
                 if let Some(j) = expected.iter().zip(&front).position(|(a, b)| a != b) {
                     panic!(
                         "{name} frame {i} at ({}, {}) got {:x}, expected {:x}",
@@ -382,6 +449,16 @@ fn measure_bands(mut desktop: Desktop) {
                 ]) {
                     s.push(dt.as_secs_f64() * 1000.);
                 }
+            }
+        }
+        if name == "theme" && prewarm {
+            assert_eq!(switched, frames, "each warm switch must reuse its scene");
+            println!("exchange_pixels_avg={}", switch_pixels / switched as usize);
+        }
+        if name == "pointer" {
+            println!("cursor_only={cursor_only} inline={inline}");
+            if !inline {
+                assert!(cursor_only > frames / 2);
             }
         }
         let first = times[0];

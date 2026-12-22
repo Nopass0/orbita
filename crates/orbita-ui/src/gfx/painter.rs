@@ -177,6 +177,7 @@ struct Xform {
 /// перевыделяются между кадрами).
 pub struct Painter {
     frame: Frame,
+    cursor: Option<core::ops::Range<usize>>,
     /// Система шрифтов и атлас глифов.
     pub fonts: Fonts,
     /// Масштаб экрана (физические px на логический).
@@ -201,6 +202,7 @@ impl Painter {
     pub(super) fn try_new() -> Option<Painter> {
         Some(Painter {
             frame: Frame::default(),
+            cursor: None,
             fonts: Fonts::try_new()?,
             scale: 1.0,
             clips: Vec::new(),
@@ -220,6 +222,7 @@ impl Painter {
     pub fn begin_frame(&mut self, width: u32, height: u32, scale: f32, clear: Color) {
         self.scale = if scale > 0.0 { scale } else { 1.0 };
         self.frame.reset(width, height, clear.to_array());
+        self.cursor = None;
         self.screen = Rect::new(0.0, 0.0, width as f32 / self.scale, height as f32 / self.scale);
         self.clips.clear();
         self.clips.push(Clip { rect: Rect::new(0.0, 0.0, width as f32, height as f32), radius: 0.0 });
@@ -242,6 +245,18 @@ impl Painter {
     /// Текущий кадр (после `end_frame`).
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    pub(crate) fn cursor_from(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.cursor = (start < end).then_some(start..end);
+    }
+
+    /// First command in the final pointer overlay, when present. A later
+    /// overlay automatically disables extraction to preserve draw order.
+    pub fn cursor_start(&self) -> Option<usize> {
+        let range = self.cursor.as_ref()?;
+        (range.end == self.frame.instances.len()).then_some(range.start)
     }
 
     fn close_batch(&mut self) {
@@ -454,7 +469,7 @@ impl Painter {
         source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
-        if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
+        if self.frame.instances.len() == position || (!media && self.alpha() != 1.0) || self.batch_cache != 0 {
             return;
         }
         let dev = self.map_rect(r);
@@ -471,6 +486,10 @@ impl Painter {
         let Some((identity, image)) = source() else { return };
         let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
             math::round(dev.w) as i32, math::round(dev.h) as i32];
+        // A fallback can be translucent in its own right. Once a bitmap
+        // is present, only the parent's opacity applies to the source.
+        // Keep this in the instance so damage and both backends agree.
+        self.frame.instances[position].color0[3] = self.alpha();
         self.frame.previews.push(super::PreviewDraw {
             position, image, card, radius: math::round(if media &&
                 !card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius) {

@@ -1,5 +1,7 @@
 //! Reuse lower layers when a large foreground surface moves. The cache has
 //! one rectangular valid region per worker, independent of the target pitch.
+//! Its optional hole is covered by the frontmost opaque window. Only newly
+//! exposed strips of that hole need the lower display list on the next move.
 use super::{Frame, Kind, Rect, Rows, SoftRenderer, Vec, outside_core};
 use core::ops::Range;
 
@@ -44,6 +46,7 @@ pub(super) struct Retained {
     order: Vec<u64>,
     bounds: Vec<Rect>,
     valid: Rect,
+    hidden: Rect,
     dimensions: (usize, usize, usize),
     background: (u32, Option<u32>, u32),
 }
@@ -61,6 +64,7 @@ impl Retained {
     ) {
         let Some((split, count)) = renderer.layer_end else {
             self.valid = Rect::ZERO;
+            self.hidden = Rect::ZERO;
             paint(target, area, 0..total);
             return;
         };
@@ -81,6 +85,7 @@ impl Retained {
         let prefix = &renderer.prev_order[..count];
         if self.dimensions != dimensions || self.background != background {
             self.valid = Rect::ZERO;
+            self.hidden = Rect::ZERO;
             let len = width * height;
             if self
                 .pixels
@@ -95,6 +100,12 @@ impl Retained {
             self.background = background;
         }
         let overlap = area.intersect(&self.valid);
+        // Never infer opacity from a shadow alone. A translated surface is
+        // eligible only if its actual solid fill and clip prove coverage.
+        let hidden = renderer.foreground.as_ref()
+            .filter(|s| s.start == split)
+            .map_or(Rect::ZERO, |s| area.intersect(&s.opaque));
+        let exposed = overlap.intersect(&self.hidden);
         let changed = self.order != prefix;
         let mut repair = Rect::ZERO;
         if changed {
@@ -154,25 +165,45 @@ impl Retained {
             stride: width,
         };
         if !overlap.is_empty() {
-            copy(overlap, target, rows, &self.pixels, cache_rows);
+            // These pixels are overwritten by an opaque window later in
+            // this same pass. Avoid loading the stale interior into cache
+            // lines and writing the whole surface twice on every move.
+            let covered = hidden.intersect(&overlap);
+            let mut restore = |r| copy(r, target, rows, &self.pixels, cache_rows);
+            if covered.is_empty() {
+                restore(overlap);
+            } else {
+                outside_core(overlap, covered, restore);
+            }
         }
-        let mut fill = |rect| {
-            paint(target, rect, 0..split);
-            copy(rect, &mut self.pixels, cache_rows, target, rows);
+        let mut fill = |rect: Rect| {
+            let mut visible = |r| {
+                paint(target, r, 0..split);
+                copy(r, &mut self.pixels, cache_rows, target, rows);
+            };
+            let covered = rect.intersect(&hidden);
+            if covered.is_empty() {
+                visible(rect);
+            } else {
+                outside_core(rect, covered, visible);
+            }
         };
         if overlap.is_empty() {
             fill(area);
         } else {
-            outside_core(area, overlap, fill);
+            outside_core(area, overlap, &mut fill);
+            if !exposed.is_empty() {
+                fill(exposed);
+            }
             if !repair.is_empty() {
-                paint(target, repair, 0..split);
-                copy(repair, &mut self.pixels, cache_rows, target, rows);
+                fill(repair);
             }
         }
         // Preserve previously exposed rows across direction reversals only
         // if the union is a solid rectangle without missing corner pixels.
         self.valid = if !changed
             && !overlap.is_empty()
+            && (self.hidden.is_empty() || self.hidden == exposed)
             && ((self.valid.y == area.y && self.valid.h == area.h)
                 || (self.valid.x == area.x && self.valid.w == area.w))
         {
@@ -180,6 +211,7 @@ impl Retained {
         } else {
             area
         };
+        self.hidden = hidden;
         paint(target, area, split..total);
     }
 }
@@ -194,6 +226,49 @@ mod tests {
         tokens::text,
     };
     use alloc::vec;
+
+    #[test]
+    fn newly_exposed_strips_replay_hidden_edits_on_moves_fades_and_reversals() {
+        let (w, h, split, stride) = (546, 321, 147, 553);
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut actual = vec![0; stride * h as usize];
+        let mut expected = actual.clone();
+        let (mut upper, mut lower) = (RasterScratch::default(), RasterScratch::default());
+        let shadow = Shadow::new(0., 4., 18., -2., Color::BLACK);
+        for (i, (x, y, opaque)) in [
+            (36., 20., true), (44., 34., true), (47., 38., true),
+            (178., 71., true), (120., 47., true), (65., 19., false),
+            (39., 38., true), (39., 39., true), (76., 50., false),
+        ].into_iter().enumerate() {
+            p.begin_frame(w, h, 1., Color::rgb_hex(0x284160));
+            let back = Rect::new(9., 14., 500., 280.);
+            p.shadow(back, 12., shadow);
+            p.rect(back, 12., Paint::linear(61., Color::BLACK, Color::WHITE));
+            let changes = if i < 2 { Color::WHITE } else { Color::rgb_hex(0xd92f5c) };
+            p.rect(Rect::new(107., 95., 61., 112.), 9., Paint::Solid(changes));
+            let start = p.instance_count();
+            let front = Rect::new(x, y, 332., 213.);
+            p.shadow(front, 18., shadow);
+            let color = if opaque { Color::WHITE } else { Color::hex(0x99bbdd77) };
+            p.rect(front, 18., Paint::Solid(color));
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            let (a, b) = actual.split_at_mut(stride * split);
+            renderer.paint_rows(frame, atlas, &damage, 0, a, stride, &mut upper);
+            renderer.paint_rows(frame, atlas, &damage, split, b, stride, &mut lower);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, stride);
+            let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
+            assert!(mismatch.is_none(), "frame {i} pixel {mismatch:?}");
+            if i > 0 {
+                for band in [&upper, &lower] {
+                    assert_eq!(!band.layer.hidden.is_empty(), opaque, "frame {i}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn small_label_changes_repair_a_moving_prefix_across_direction_reversals() {

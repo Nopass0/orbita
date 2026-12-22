@@ -78,9 +78,22 @@ pub(super) fn exterior(
     start: usize,
     columns: &[f32],
     dst: &mut [u32],
+    save: Option<&mut [f32]>,
 ) {
     // SAFETY: this module is compiled only on x86-64 targets with SSE2.
-    unsafe { shade(row, color, straight, start, columns, dst) }
+    unsafe { shade(row, color, straight, start, columns, dst, save) }
+}
+
+/// Blend a translated mask against this frame's pixels, in four-pixel groups.
+pub(super) fn blend(color: Px, weights: &[f32], pixels: &mut [u32]) {
+    for (w, dst) in weights.chunks_exact(4).zip(pixels.chunks_exact_mut(4)) {
+        // SAFETY: both chunks hold four lanes and the module requires SSE2.
+        unsafe {
+            let density = _mm_loadu_ps(w.as_ptr());
+            let p = dst.as_mut_ptr().cast();
+            _mm_storeu_si128(p, over(_mm_loadu_si128(p), density, color));
+        }
+    }
 }
 
 #[target_feature(enable = "sse2")]
@@ -91,13 +104,25 @@ fn shade(
     start: usize,
     columns: &[f32],
     dst: &mut [u32],
+    mut save: Option<&mut [f32]>,
 ) {
+    let mut remember = |index: usize, density: __m128| {
+        if let Some(saved) = save.as_deref_mut() {
+            let group = &mut saved[index * 4..][..4];
+            // SAFETY: the checked slice has four f32 lanes. No alignment required.
+            unsafe { _mm_storeu_ps(group.as_mut_ptr(), density) };
+        }
+    };
     debug_assert_eq!(columns.len(), dst.len());
     debug_assert_eq!(columns.len() % 4, 0);
     let step = _mm_set1_ps(row.step);
     let weights = row.weight.map(|w| _mm_set1_ps(w));
     if row.uniform_extent && row.extent[0] == straight {
-        for (col, pixels) in columns.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        for (j, (col, pixels)) in columns
+            .chunks_exact(4)
+            .zip(dst.chunks_exact_mut(4))
+            .enumerate()
+        {
             // SAFETY: one four-float input and four disjoint output words.
             unsafe {
                 let horizontal = _mm_loadu_ps(col.as_ptr());
@@ -105,6 +130,7 @@ fn shade(
                 for weight in weights {
                     density = _mm_add_ps(density, _mm_mul_ps(_mm_mul_ps(horizontal, weight), step));
                 }
+                remember(j, density);
                 let p = pixels.as_mut_ptr().cast();
                 _mm_storeu_si128(p, over(_mm_loadu_si128(p), density, color));
             }
@@ -133,6 +159,7 @@ fn shade(
             };
             density = _mm_add_ps(density, _mm_mul_ps(_mm_mul_ps(h, *weight), step));
         }
+        remember(j, density);
         // SAFETY: pixels is an exclusive four-word chunk, still in bounds.
         unsafe {
             let p = pixels.as_mut_ptr().cast();

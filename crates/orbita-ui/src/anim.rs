@@ -410,9 +410,36 @@ mod tests {
 pub struct FramePacer {
     last: Option<f64>,
     active_until: f64,
+    last_keyboard: Option<f64>,
 }
 
 impl FramePacer {
+    /// Drain at most 64 keyboard bytes per turn. An empty controller needs
+    /// at most 4,000 status port reads per second, even if the application
+    /// and compositor queues are polled more often. A full batch requests
+    /// an immediate follow-up. Return true if any scan code was consumed.
+    pub fn poll_keyboard(&mut self, now: f64, mut read: impl FnMut() -> bool) -> bool {
+        if let Some(last) = self.last_keyboard
+            && now >= last && now - last < 0.00025
+        {
+            return false;
+        }
+        for i in 0..64 {
+            if !read() {
+                self.last_keyboard = (now.is_finite() && now > 0.).then_some(now);
+                return i != 0;
+            }
+        }
+        self.last_keyboard = None;
+        true
+    }
+
+    /// Background projections can start after the recent-input cadence
+    /// settles. Real input always bypasses this gate and the animation timer.
+    pub fn quiet(&self, now: f64) -> bool {
+        now >= self.active_until
+    }
+
     /// Decide whether to compose at monotonic time in seconds.
     pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
         if input { self.active_until = now + 0.3; }
@@ -434,6 +461,45 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn idle_keyboard_polling_is_bounded_and_a_backlog_never_waits() {
+        let mut p = FramePacer::default();
+        let mut polls = 0;
+        for i in 0..1000 {
+            assert!(!p.poll_keyboard(1. + i as f64 / 1_000_000., || { polls += 1; false }));
+        }
+        assert_eq!(polls, 4);
+        let mut waiting = 67;
+        let mut read = || {
+            if waiting == 0 { return false; }
+            waiting -= 1;
+            true
+        };
+        assert!(p.poll_keyboard(1.1, &mut read));
+        assert!(p.poll_keyboard(1.1, &mut read));
+        assert_eq!(waiting, 0);
+        assert!(!p.poll_keyboard(1.10001, || panic!("empty batch was polled early")));
+        for now in [0.9, 0., 0., f64::NAN, 0.9] {
+            let mut called = false;
+            assert!(!p.poll_keyboard(now, || { called = true; false }));
+            assert!(called);
+        }
+    }
+
+    #[test]
+    fn only_speculative_work_waits_for_a_quiet_desktop() {
+        let mut clock = FramePacer::default();
+        for n in 0..180 {
+            let now = 1. + n as f64 / 180.;
+            assert!(clock.due(now, true, true));
+            assert!(!clock.quiet(now));
+        }
+        assert!(!clock.quiet(2.29));
+        assert!(clock.quiet(2.31));
+        assert!(clock.due(2.31, true, false));
+        assert!(!clock.quiet(2.32));
+    }
 
     #[test]
     fn animation_keeps_cadence_after_jitter_but_skips_missed_frames() {

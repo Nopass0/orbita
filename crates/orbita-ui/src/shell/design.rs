@@ -145,6 +145,16 @@ impl Shortcut {
     }
 }
 
+/// One control style for title bars and maximized panel buttons. Insets
+/// affect the painting only. The hit targets remain stable while pressing.
+#[derive(Clone, Copy)]
+pub(super) struct ControlStyle {
+    pub padding: f32,
+    pub pressed: f32,
+    pub radius: f32,
+    pub duration: f32,
+}
+
 pub(super) struct ShellDesign {
     pub icons: bool,
     pub label_ink: Color,
@@ -156,6 +166,10 @@ pub(super) struct ShellDesign {
     pub panel_height: f32,
     pub title_height: f32,
     pub window_radius: f32,
+    pub window_open: f32,
+    pub window_transition: f32,
+    pub window_grain: f32,
+    pub controls: ControlStyle,
     pub launcher_width: f32,
     pub launcher_radius: f32,
     pub shortcuts: Vec<Shortcut>,
@@ -165,6 +179,10 @@ pub(super) struct ShellDesign {
     pub dock_gap: f32,
     pub dock_margin: f32,
     pub dock_radius: f32,
+    pub dock_duration: f32,
+    pub dock_lift: f32,
+    pub indicator: f32,
+    pub active_indicator: f32,
 }
 
 fn label(text: &str) -> Option<&str> {
@@ -262,7 +280,7 @@ impl ShellDesign {
                 .unwrap_or(body.trim())
                 .split(';')
             {
-                if declarations.len() >= 20 {
+                if declarations.len() >= 32 {
                     return None;
                 }
                 let (key, value) = pair.split_once(':')?;
@@ -282,14 +300,16 @@ impl ShellDesign {
             "flex" => Some(true),
             _ => None,
         };
-        let px = |v: &str, min: u16, max: u16| {
-            let number = v.strip_suffix("px")?;
+        let number = |v: &str, unit: &str, min: u16, max: u16| {
+            let number = v.strip_suffix(unit)?;
             if !number.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let n = number.parse().ok()?;
             (min..=max).contains(&n).then_some(n as f32)
         };
+        let px = |v, min, max| number(v, "px", min, max);
+        let duration = |v| number(v, "ms", 0, 1000).map(|ms| ms / 1000.);
         let rgba = |v: &str| {
             let hex = v.strip_prefix('#')?;
             if hex.len() != 8 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -297,6 +317,14 @@ impl ShellDesign {
             }
             Some(Color::hex(u32::from_str_radix(hex, 16).ok()?))
         };
+        // Version 1 overrides made before motion became customizable still
+        // load with their original timings and control geometry.
+        let padding = px(take("#window header button", "padding").unwrap_or("1px"), 0, 5)?;
+        let pressed = take("#window header button:active", "padding")
+            .map_or(Some(padding), |v| px(v, padding as u16, 6))?;
+        let indicator = px(take("#dock .indicator", "width").unwrap_or("4px"), 2, 6)?;
+        let active_indicator = take("#dock button:focus .indicator", "width")
+            .map_or(Some(indicator), |v| px(v, indicator as u16, 24))?;
         let design = Self {
             pins,
             shortcuts,
@@ -310,6 +338,19 @@ impl ShellDesign {
             panel_height: px(take("#panel", "height")?, 34, 64)?,
             title_height: px(take("#window header", "height")?, 36, 64)?,
             window_radius: px(take("#window", "border-radius")?, 0, 32)?,
+            window_open: duration(take("#window", "animation-duration").unwrap_or("420ms"))?,
+            window_transition: duration(take("#window", "transition-duration").unwrap_or("240ms"))?,
+            window_grain: number(take("#window .grain", "opacity").unwrap_or("100%"), "%", 0, 100)? / 100.,
+            controls: ControlStyle {
+                padding,
+                pressed,
+                radius: px(take("#window header button", "border-radius").unwrap_or("12px"), 0, 16)?,
+                duration: duration(take("#window header button", "transition-duration").unwrap_or("140ms"))?,
+            },
+            dock_duration: duration(take("#dock button", "transition-duration").unwrap_or("240ms"))?,
+            dock_lift: px(take("#dock button:hover", "margin-bottom").unwrap_or("8px"), 0, 16)?,
+            indicator,
+            active_indicator,
             launcher_width: px(take("#launcher", "width")?, 360, 1280)?,
             launcher_radius: px(take("#launcher", "border-radius")?, 0, 48)?,
             dock: display(take("#dock", "display")?)?,

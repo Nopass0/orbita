@@ -28,6 +28,73 @@ impl FrameStamp {
     }
 }
 
+/// Time from a desktop selection to completion of the matching display
+/// update. This can span many frames, including asynchronous decoding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectionDelay {
+    /// Input or request to the first recording using the selected resource.
+    pub prepare_ms: f64,
+    /// First qualifying recording through actual display, including time
+    /// spent waiting for background composition and the final GOP transfer.
+    pub display_ms: f64,
+    /// Complete request-to-display delay in milliseconds.
+    pub total_ms: f64,
+}
+
+/// Track a single selected value through an asynchronous compositor. The
+/// latest request supersedes earlier ones. Repeated recordings during a
+/// pending decode cannot advance the timer's initial timestamp.
+pub struct SelectionTimer<T> {
+    selected: T,
+    start: Option<f64>,
+    recorded: Option<(u32, f64, f64)>,
+}
+
+impl<T: Copy + PartialEq> SelectionTimer<T> {
+    /// The initial boot choice is a baseline, not an interactive selection.
+    pub fn new(selected: T) -> Self {
+        Self { selected, start: None, recorded: None }
+    }
+
+    /// Observe a choice after recording a desktop frame. Pass a key only
+    /// when the recorded wallpaper and theme match the requested values.
+    pub fn record(&mut self, selected: T, key: Option<u32>, stamp: FrameStamp, now: f64) {
+        if self.selected != selected {
+            self.selected = selected;
+            self.start = Some(stamp.input.filter(|&t| t.is_finite() && t <= stamp.started)
+                .unwrap_or(stamp.started));
+            self.recorded = None;
+        }
+        if self.start.is_none() { return; }
+        let Some(key) = key.filter(|&k| k != 0) else {
+            self.recorded = None;
+            return;
+        };
+        if self.recorded.is_none_or(|(old, _, _)| old != key) {
+            self.recorded = Some((key, stamp.started, now));
+        }
+    }
+
+    /// Only the matching finished frame closes the request. The same
+    /// wallpaper key may occur in both themes, so also reject old frames.
+    pub fn presented(&mut self, key: u32, stamp: FrameStamp, end: f64) -> Option<(T, SelectionDelay)> {
+        let (desired, first_frame, recorded) = self.recorded?;
+        let start = self.start?;
+        if key != desired || stamp.started < first_frame || recorded < start || end < recorded
+            || ![start, first_frame, recorded, stamp.started, end].iter().all(|t| t.is_finite())
+        {
+            return None;
+        }
+        self.start = None;
+        self.recorded = None;
+        Some((self.selected, SelectionDelay {
+            prepare_ms: (recorded - start) * 1000.,
+            display_ms: (end - recorded) * 1000.,
+            total_ms: (end - start) * 1000.,
+        }))
+    }
+}
+
 /// Phase durations in milliseconds, from desktop recording through GOP.
 /// Positions are UI, pending snapshot, AP queue, raster, completed-frame
 /// wait, and display copy. The slowest frame retains its own six durations.
@@ -64,6 +131,54 @@ impl RasterTimings {
         self.longest = 0.;
         let p95 = core::array::from_fn(|i| self.phases[i].take().1);
         Some((p95, core::mem::take(&mut self.slowest_ms)))
+    }
+}
+
+/// A bounded, allocation-free FIFO for finished display diagnostics.
+/// Use one external lock around [Self::submit] and [Self::take_next].
+/// The consumer must release that lock before writing to a slow device.
+pub struct ReportQueue<T> {
+    slots: [Option<T>; 16],
+    head: usize,
+    len: usize,
+    scheduled: bool,
+}
+
+impl<T> Default for ReportQueue<T> {
+    fn default() -> Self { Self::new() }
+}
+
+impl<T> ReportQueue<T> {
+    /// A statically initializable, empty queue.
+    pub const fn new() -> Self {
+        Self { slots: [const { None }; 16], head: 0, len: 0, scheduled: false }
+    }
+
+    /// Start a consumer if none is running. The scheduler must not call
+    /// back into the queue synchronously. An unavailable worker or a full
+    /// queue returns the original report for ordered synchronous fallback.
+    pub fn submit(&mut self, value: T, start: impl FnOnce() -> bool) -> Result<(), T> {
+        if self.len == self.slots.len() || (!self.scheduled && !start()) {
+            return Err(value);
+        }
+        let slot = (self.head + self.len) % self.slots.len();
+        self.slots[slot] = Some(value);
+        self.len += 1;
+        self.scheduled = true;
+        Ok(())
+    }
+
+    /// Take the next report. A consumer stays scheduled until it observes
+    /// an empty queue, including while it is writing the preceding item.
+    pub fn take_next(&mut self) -> Option<T> {
+        if self.len == 0 {
+            self.scheduled = false;
+            return None;
+        }
+        self.len -= 1;
+        let value = self.slots[self.head].take();
+        self.head = (self.head + 1) % self.slots.len();
+        value
     }
 }
 
@@ -105,18 +220,68 @@ impl Samples {
 pub struct FrameTimings {
     frames: Samples,
     inputs: Samples,
+    gaps: Samples,
+    last_presentation: Option<f64>,
+    long_gaps: u32,
+    worst_gap: f64,
     total: u32,
     missed: u32,
     worst: f64,
 }
 
+/// Immutable interval copied to the diagnostics worker. All fields refer
+/// to the same completed interval even if printing overlaps the next one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameReport {
+    /// Actual presentations, including those outside the sample ring.
+    pub presented: u32,
+    /// Number of presentations per second over the entire interval.
+    pub per_second: f64,
+    /// Frames whose duration exceeded the 60 Hz budget.
+    pub over_60hz: u32,
+    /// Longest frame in milliseconds.
+    pub max_ms: f64,
+    /// Bounded frame sample count and nearest-rank 95th percentile in ms.
+    pub frame: (usize, f64),
+    /// Bounded input sample count and nearest-rank 95th percentile in ms.
+    pub input: (usize, f64),
+    /// Gaps between consecutive presentations within the interval, in ms.
+    pub gap: (usize, f64),
+    /// Gaps longer than 1/60 s, including periods with no pending input.
+    pub gaps_over_60hz: u32,
+    /// Longest interval between presentations in ms.
+    pub max_gap_ms: f64,
+}
+
 impl FrameTimings {
+    /// Finish one interval and reset its counters before scheduling I/O.
+    /// A missing or invalid elapsed time is reported as a zero rate.
+    pub fn close_interval(&mut self, elapsed: f64) -> FrameReport {
+        let (presented, over_60hz, max_ms) = self.budget();
+        let (gaps_over_60hz, max_gap_ms) = (self.long_gaps, self.worst_gap * 1000.);
+        let gap = self.gaps.take();
+        let (frame, input) = self.take();
+        let per_second = if elapsed > 0. && elapsed.is_finite() { presented as f64 / elapsed } else { 0. };
+        FrameReport {
+            presented, per_second, over_60hz, max_ms, frame, input,
+            gap, gaps_over_60hz, max_gap_ms,
+        }
+    }
+
     /// Complete a frame that changed the output, using the submitted stamp.
     /// `end` is the end of present, measured by the same clock as the stamp.
     pub fn presented(&mut self, stamp: FrameStamp, end: f64) {
         let elapsed = end - stamp.started;
         self.frames.push(elapsed);
         if elapsed.is_finite() && elapsed >= 0.0 {
+            // A fast frame after a long pause still missed a display
+            // opportunity. Measure the gap independently of the frame cost.
+            if let Some(previous) = self.last_presentation.replace(end) && end > previous {
+                let gap = end - previous;
+                self.gaps.push(gap);
+                self.long_gaps += u32::from(gap > 1.0 / 60.0);
+                self.worst_gap = self.worst_gap.max(gap);
+            }
             self.total += 1;
             self.missed += u32::from(elapsed > 1.0 / 60.0);
             self.worst = self.worst.max(elapsed);
@@ -136,6 +301,11 @@ impl FrameTimings {
     /// milliseconds), with (0, 0) indicating a period without samples.
     pub fn take(&mut self) -> ((usize, f64), (usize, f64)) {
         self.total = 0;
+        self.last_presentation = None;
+        self.gaps.count = 0;
+        self.gaps.cursor = 0;
+        self.long_gaps = 0;
+        self.worst_gap = 0.;
         self.missed = 0;
         self.worst = 0.0;
         (self.frames.take(), self.inputs.take())
@@ -145,6 +315,98 @@ impl FrameTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_delay_counts_decode_intermediate_frames_and_final_gop_wait() {
+        let mut timer = SelectionTimer::new("stock");
+        let old = FrameStamp::new(1., None);
+        timer.record("stock", Some(11), old, 1.001);
+        assert!(timer.presented(11, old, 1.008).is_none());
+        let request = FrameStamp::new(2., Some(1.995));
+        timer.record("lagoon", None, request, 2.002);
+        timer.record("lagoon", None, FrameStamp::new(2.05, None), 2.052);
+        assert!(timer.presented(11, request, 2.053).is_none());
+        let ready = FrameStamp::new(2.1, None);
+        timer.record("lagoon", Some(22), ready, 2.105);
+        assert!(timer.presented(11, ready, 2.108).is_none());
+        assert!(timer.presented(22, old, 2.109).is_none());
+        let last = FrameStamp::new(2.16, None);
+        timer.record("lagoon", Some(22), last, 2.161);
+        let (selected, delay) = timer.presented(22, last, 2.18).unwrap();
+        assert_eq!(selected, "lagoon");
+        assert!((delay.prepare_ms - 110.).abs() < 0.001);
+        assert!((delay.display_ms - 75.).abs() < 0.001);
+        assert!((delay.total_ms - 185.).abs() < 0.001);
+        assert!(timer.presented(22, last, 2.19).is_none());
+    }
+
+    #[test]
+    fn a_new_choice_supersedes_an_in_flight_frame_even_with_the_same_key() {
+        let mut timer = SelectionTimer::new(0);
+        let old = FrameStamp::new(1., None);
+        let latest = FrameStamp::new(1.02, None);
+        timer.record(1, Some(10), old, 1.001);
+        timer.record(2, Some(10), latest, 1.021);
+        assert!(timer.presented(10, old, 1.023).is_none());
+        assert!(timer.presented(10, latest, f64::NAN).is_none());
+        let (value, delay) = timer.presented(10, latest, 1.03).unwrap();
+        assert_eq!(value, 2);
+        assert!((delay.total_ms - 10.).abs() < 0.001);
+    }
+
+    #[test]
+    fn serial_queue_preserves_order_with_busy_workers_and_saturation() {
+        let mut queue = ReportQueue::new();
+        assert_eq!(queue.submit(100, || false), Err(100));
+        assert_eq!(queue.take_next(), None);
+        assert_eq!(queue.submit(0, || true), Ok(()));
+        assert_eq!(queue.take_next(), Some(0));
+        // The first writer is still printing. Arrival of another report
+        // must not wake a second writer or strand the new entry.
+        for i in 1..=16 {
+            assert_eq!(queue.submit(i, || panic!("duplicate worker")), Ok(()));
+        }
+        assert_eq!(queue.submit(17, || panic!("queue full")), Err(17));
+        for i in 1..=16 { assert_eq!(queue.take_next(), Some(i)); }
+        assert_eq!(queue.take_next(), None);
+        assert_eq!(queue.submit(18, || false), Err(18));
+        assert_eq!(queue.submit(19, || true), Ok(()));
+        assert_eq!(queue.take_next(), Some(19));
+        assert_eq!(queue.take_next(), None);
+    }
+
+    #[test]
+    fn a_long_pause_between_fast_frames_is_visible_even_after_the_ring_wraps() {
+        let mut t = FrameTimings::default();
+        t.presented(FrameStamp::default(), 0.001);
+        for i in 0..300 {
+            let start = 0.05 + i as f64 * 0.01;
+            t.presented(FrameStamp::new(start, None), start + 0.001);
+        }
+        let report = t.close_interval(4.);
+        assert_eq!(report.over_60hz, 0);
+        assert_eq!(report.gaps_over_60hz, 1);
+        assert!((report.max_gap_ms - 50.).abs() < 0.001);
+        assert_eq!(report.gap, (256, 10.));
+        t.presented(FrameStamp::new(8., None), 8.001);
+        assert_eq!(t.close_interval(4.).gap, (0, 0.));
+    }
+
+    #[test]
+    fn delayed_report_keeps_its_own_samples_and_includes_every_miss() {
+        let mut t = FrameTimings::default();
+        t.presented(FrameStamp::new(0., Some(0.)), 0.032);
+        for _ in 0..299 { t.presented(FrameStamp::default(), 0.008); }
+        let report = t.close_interval(5.);
+        assert_eq!(t.close_interval(5.), FrameReport::default());
+        t.presented(FrameStamp::default(), 0.099);
+        assert_eq!(t.close_interval(0.).per_second, 0.);
+        assert_eq!(report, FrameReport {
+            presented: 300, per_second: 60., over_60hz: 1, max_ms: 32.,
+            frame: (256, 8.), input: (1, 32.),
+            ..FrameReport::default()
+        });
+    }
 
     #[test]
     fn raster_phases_keep_one_slow_frames_costs_and_reject_clock_skew() {

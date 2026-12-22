@@ -190,9 +190,8 @@ impl Atlas {
         }
     }
 
-    /// Private, read-only copy for speculative off-screen work. The normal
-    /// renderer keeps both its dirty range and its existing glyph storage.
-    pub(super) fn try_snapshot(&self, frame: &super::Frame) -> Option<Self> {
+    /// Byte count of the exact glyph rows required by a preview.
+    pub(super) fn snapshot_len(&self, frame: &super::Frame) -> usize {
         // Layout packs glyphs in contiguous shelves with a guard pixel.
         // A hand-built frame may reference arbitrary UVs, in which case
         // retain the complete atlas instead. One extra row covers rounding.
@@ -207,7 +206,13 @@ impl Atlas {
                 break;
             }
         }
-        let len = (rows * ATLAS_SIZE) as usize;
+        (rows * ATLAS_SIZE) as usize
+    }
+
+    /// Private, read-only copy for speculative off-screen work. The normal
+    /// renderer keeps both its dirty range and its existing glyph storage.
+    pub(super) fn try_snapshot(&self, frame: &super::Frame) -> Option<Self> {
+        let len = self.snapshot_len(frame);
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(len).ok()?;
         pixels.extend_from_slice(self.pixels.get(..len)?);

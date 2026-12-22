@@ -7,20 +7,19 @@ use core::mem::swap;
 /// the compositor compares against the last frame of that theme. Changes
 /// to text, layout, z-order or the font atlas are handled by ordinary damage.
 pub struct SavedScene {
-    renderer: SoftRenderer,
+    pub(super) renderer: SoftRenderer,
     pixels: Vec<Vec<u32>>,
-    displayed: bool,
+    pub(super) displayed: bool,
     completed_layout: Option<u64>,
 }
 
-/// Immutable inputs for a best-effort first render of the opposite theme.
+/// Immutable inputs for a requested wallpaper or a predicted opposite theme.
 /// A preview is only a starting point for damage tracking. The real desktop
 /// always supplies a new frame before any of these pixels can be displayed.
 pub struct ThemePreview {
     frame: Frame,
     atlas: Atlas,
-    source: Theme,
-    target: Theme,
+    palette: Option<(Theme, Theme)>,
 }
 
 impl ThemePreview {
@@ -41,10 +40,84 @@ impl ThemePreview {
         Some(key)
     }
 
+    /// Capture the actual display list for a newly requested background.
+    /// Reserve room for the new wallpaper and its blur in addition to the
+    /// private screen bands. The caller can still load only the wallpaper
+    /// when the optional snapshot would exceed the budget.
+    pub fn requested(frame: &Frame, atlas: &Atlas, free_bytes: usize) -> Option<Self> {
+        frame.foreground.as_ref()?;
+        let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
+        let size = frame.width.checked_mul(frame.height)? as usize;
+        let native = frame.bitmap_background.as_ref().is_some_and(|image|
+            image.dimensions() == (frame.width as usize, frame.height as usize)
+        ) && batch.start == batch.end;
+        // An uncropped photo without static overlays shares the decoder's
+        // immutable surface. Only blur construction and bands remain.
+        let overhead = size.checked_mul(if native { 2 } else if frame.bitmap_background.is_some() { 6 } else { 10 })?;
+        Self::capture(frame, atlas, free_bytes.checked_sub(overhead)?, true)
+    }
+
+    /// Build the selected wallpaper and its exact initial desktop on a
+    /// helper. A changed request can cancel at any band boundary. If the
+    /// extra bands cannot be allocated, return the completed background
+    /// with its full-repaint flag intact.
+    pub fn compose_requested(
+        self,
+        workers: usize,
+        free_bytes: impl FnOnce() -> usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<SavedScene> {
+        if self.palette.is_some() || cancelled() { return None; }
+        let frame = &self.frame;
+        let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
+        let renderer = if let Some(image) = &frame.bitmap_background && batch.start == batch.end {
+            SoftRenderer::prepare_image(frame.width, frame.height, batch.cache_key, image)?
+        } else {
+            SoftRenderer::prepare_background(frame, &self.atlas)?
+        };
+        let mut scene = SavedScene::new(renderer);
+        scene.precompose(self, workers, free_bytes(), &cancelled);
+        (!cancelled()).then_some(scene)
+    }
+
+    fn capture(frame: &Frame, atlas: &Atlas, free_bytes: usize, new_bands: bool) -> Option<Self> {
+        let size = frame.width.checked_mul(frame.height)? as usize;
+        if size == 0 || size > 2 * 1024 * 1024
+            || frame.instances.len() > 8192
+            || frame.segments.len() > 32768
+            || frame.batches.len() > 512
+            || frame.previews.len() > 64
+        {
+            return None;
+        }
+        // The standby bands may already exist. Reserve the actual atlas
+        // rows and command arrays, not another full atlas for every check.
+        // The worker independently checks the 16 MiB floor before it
+        // allocates any missing bands, accounting for concurrent app loads.
+        let reserve = 16 * 1024 * 1024 + 512 * 1024;
+        let bands = if new_bands { size * 4 } else { 0 };
+        if free_bytes < reserve + bands { return None; }
+        let snapshot = atlas.snapshot_len(frame)
+            + core::mem::size_of_val(frame.instances.as_slice())
+            + core::mem::size_of_val(frame.segments.as_slice())
+            + core::mem::size_of_val(frame.batches.as_slice())
+            + core::mem::size_of_val(frame.previews.as_slice());
+        if free_bytes < reserve + bands + snapshot { return None; }
+        let mut copy = Frame::default();
+        copy.instances
+            .try_reserve_exact(frame.instances.len())
+            .ok()?;
+        copy.segments.try_reserve_exact(frame.segments.len()).ok()?;
+        copy.batches.try_reserve_exact(frame.batches.len()).ok()?;
+        copy.previews.try_reserve_exact(frame.previews.len()).ok()?;
+        copy.clone_from(frame);
+        Some(Self { frame: copy, atlas: atlas.try_snapshot(frame)?, palette: None })
+    }
+
     // Multiple tokens can share a source colour and user CSS can override
     // any of them. Never rely on this guess to decide which pixels are valid.
     fn recolor(&mut self) {
-        let (from, to) = (&self.source, &self.target);
+        let Some((from, to)) = &self.palette else { return; };
         macro_rules! palette {
             ($($name:ident),+) => {
                 [ $((from.$name.to_array(), to.$name.to_array())),+ ]
@@ -151,6 +224,7 @@ mod tests {
             painter.fonts.atlas.sync_raster(&mut uploaded);
             let atlas = uploaded.as_ref().unwrap();
             let small = atlas.try_snapshot(painter.frame()).unwrap();
+            assert_eq!(small.pixels.len(), atlas.snapshot_len(painter.frame()));
             assert!(small.pixels.len() < atlas.pixels.len() / 4);
             assert_eq!(small.pixels, atlas.pixels[..small.pixels.len()]);
             let mut full = vec![0; 256 * 96];
@@ -162,6 +236,7 @@ mod tests {
             unusual.instances[0].uv[3] = 1.;
             let fallback = atlas.try_snapshot(&unusual).unwrap();
             assert_eq!(fallback.pixels.len(), atlas.pixels.len());
+            assert_eq!(fallback.pixels.len(), atlas.snapshot_len(&unusual));
         }
     }
 
@@ -297,6 +372,170 @@ mod tests {
     }
 
     #[test]
+    fn photo_themes_share_background_and_preserve_exact_dynamic_damage() {
+        use crate::{gfx::bitmap::BitmapWallpaper, tokens::{DARK, LIGHT}};
+        use alloc::sync::Arc;
+        let mut p = Painter::new();
+        let image = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[60, 70, 80, 9, 11, 17]).unwrap());
+        let draw = |p: &mut Painter, theme: Theme, dx: f32| {
+            p.begin_frame(210, 111, 1., theme.surface_base);
+            p.begin_cached(73);
+            p.bitmap_background(image.clone());
+            p.end_cached();
+            p.rect(Rect::new(21. + dx, 9., 42., 37.), 5., Paint::Solid(theme.surface_raised));
+            p.end_frame();
+        };
+        let mut current = SoftRenderer::new(210, 111);
+        let mut bands = [vec![0; 210 * 111]];
+        let mut expected = bands[0].clone();
+        draw(&mut p, DARK, 0.);
+        assert!(SavedScene::for_bitmap(&current, p.frame(), LIGHT).is_none());
+        current.render(p.frame(), &p.fonts.atlas, &mut bands[0], 210);
+        let mut spare = SavedScene::for_bitmap(&current, p.frame(), LIGHT).unwrap();
+        assert!(Arc::ptr_eq(&spare.renderer.cache, &current.cache));
+        assert!(Arc::ptr_eq(&spare.renderer.blur, &current.blur));
+        for (mib, fits) in [(0, false), (16, false), (18, true)] {
+            let snapshot = spare.preview(p.frame(), &p.fonts.atlas, DARK, LIGHT, 73, mib * 1024 * 1024);
+            assert_eq!(snapshot.is_some(), fits);
+        }
+        for interrupted in [true, false] {
+            let snap = spare.preview(p.frame(), &p.fonts.atlas, DARK, LIGHT, 73, usize::MAX).unwrap();
+            assert_eq!(spare.precompose(snap, 1, usize::MAX, || interrupted), !interrupted);
+            assert_eq!(spare.ready_for(73, LIGHT.surface_base.to_array()), !interrupted);
+        }
+        assert!(!spare.ready_for(73, DARK.surface_base.to_array()));
+        assert!(!spare.ready_for(74, LIGHT.surface_base.to_array()));
+        for (theme, dx) in [(LIGHT, 3.), (DARK, 0.), (LIGHT, 4.), (DARK, 1.)] {
+            draw(&mut p, theme, dx);
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            assert!(spare.ready_for(73, frame.clear));
+            assert!(spare.exchange_with_budget(73, &mut current, &mut bands, |b| b, || panic!("already warm")));
+            let damage = current.render(frame, atlas, &mut bands[0], 210);
+            assert!(damage.iter().all(|r| r.w < 64.));
+            SoftRenderer::new(210, 111).render(frame, atlas, &mut expected, 210);
+            assert!(expected == bands[0]);
+        }
+        // If the prediction is busy or memory is low, a direct switch can
+        // still preserve the unchanged background and redraw just the pane.
+        draw(&mut p, LIGHT, 1.);
+        let damage = current.render(p.frame(), &p.fonts.atlas, &mut bands[0], 210);
+        assert!(!damage.is_empty() && damage.iter().all(|r| r.w < 64.));
+        SoftRenderer::new(210, 111).render(p.frame(), &p.fonts.atlas, &mut expected, 210);
+        assert!(expected == bands[0]);
+
+        // A later wallpaper replacement cannot mutate another AP's inputs.
+        let old = spare.renderer.cache[0];
+        let old_blur = spare.renderer.blur[0];
+        current.seed_static_cache(74, vec![0xff00_0000; 210 * 111]);
+        assert_ne!(old, current.cache[0]);
+        assert_ne!(old_blur, current.blur[0]);
+        assert_eq!(spare.renderer.cache[0], old);
+        assert_eq!(spare.renderer.blur[0], old_blur);
+    }
+
+    #[test]
+    fn selected_wallpaper_composes_real_windows_and_rechecks_their_latest_content() {
+        use crate::{gfx::bitmap::BitmapWallpaper, tokens::DARK};
+        use alloc::sync::Arc;
+        use core::cell::Cell;
+        let mut p = Painter::new();
+        let image = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[5, 11, 130, 192, 80, 3]).unwrap());
+        for photo in [false, true] {
+            let draw = |p: &mut Painter, offset: f32| {
+                p.begin_frame(382, 241, 1., DARK.surface_base);
+                p.begin_cached(193);
+                if photo {
+                    p.bitmap_background(image.clone());
+                } else {
+                    p.rect(p.screen, 0., Paint::Solid(DARK.surface_sunken));
+                }
+                p.end_cached();
+                let first = p.instance_count();
+                let panel = Rect::new(30., 14., 195., 189.);
+                p.shadow(panel, 13., crate::shell::window_shadow(DARK.mode, 1.));
+                p.rect(panel, 13., Paint::Solid(DARK.surface_raised));
+                p.rect(Rect::new(81. + offset, 72., 48., 12.), 4., Paint::Solid(DARK.ink));
+                p.window_surface(first);
+                p.end_frame();
+            };
+            draw(&mut p, 0.);
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            assert!(ThemePreview::requested(frame, atlas, 0).is_none());
+            let capture = || ThemePreview::requested(frame, atlas, usize::MAX).unwrap();
+            let checks = Cell::new(0);
+            assert!(capture().compose_requested(3, || usize::MAX, || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 4
+            }).is_none());
+            let fallback = capture().compose_requested(3, || 0, || false).unwrap();
+            assert!(fallback.renderer.force_full && fallback.pixels.is_empty());
+            let mut ready = capture().compose_requested(3, || usize::MAX, || false).unwrap();
+            let mut full = vec![0; 382 * 241];
+            SoftRenderer::new(382, 241).render(frame, atlas, &mut full, 382);
+            assert!(ready.pixels.concat() == full);
+            draw(&mut p, 5.);
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = ready.renderer.prepare_frame(frame, atlas);
+            assert!(!damage.is_empty() && damage.iter().all(|r| r.w < 64.));
+            let plan = Bands::new(241, 3);
+            for (i, band) in ready.pixels.iter_mut().enumerate() {
+                ready.renderer.paint_rows(frame, atlas, &damage, plan.rows(i).start,
+                    band, 382, &mut RasterScratch::default());
+            }
+            SoftRenderer::new(382, 241).render(frame, atlas, &mut full, 382);
+            assert!(ready.pixels.concat() == full);
+        }
+    }
+
+    #[test]
+    fn cold_photo_switch_survives_busy_workers_and_preserves_the_back_buffer_on_failure() {
+        use crate::{gfx::bitmap::BitmapWallpaper, tokens::{DARK, LIGHT}};
+        use alloc::sync::Arc;
+        let mut p = Painter::new();
+        let image = Arc::new(BitmapWallpaper::from_rgb24(1, 1, &[57, 78, 99]).unwrap());
+        let draw = |p: &mut Painter, theme: Theme, key| {
+            p.begin_frame(134, 87, 1., theme.surface_base);
+            p.begin_cached(key);
+            p.bitmap_background(image.clone());
+            p.end_cached();
+            p.rect(Rect::new(13., 12., 72., 41.), 8., Paint::Solid(theme.ink));
+            p.end_frame();
+        };
+        let mut active = SoftRenderer::new(134, 87);
+        let mut bands = [vec![0; 134 * 87]];
+        draw(&mut p, DARK, 7);
+        active.render(p.frame(), &p.fonts.atlas, &mut bands[0], 134);
+        let original = bands[0].clone();
+        for (theme, key, free) in [(DARK, 7, usize::MAX), (LIGHT, 8, usize::MAX), (LIGHT, 7, 0)] {
+            draw(&mut p, theme, key);
+            assert!(SavedScene::switch_bitmap(&mut active, p.frame(), &mut bands, |v| v, free).is_none());
+            assert!(original == bands[0]);
+        }
+        let mut spare = SavedScene::switch_bitmap(&mut active, p.frame(), &mut bands, |v| v, usize::MAX).unwrap();
+        assert!(spare.ready_for(7, DARK.surface_base.to_array()));
+        assert!(active.render(p.frame(), &p.fonts.atlas, &mut bands[0], 134) == [p.screen]);
+        let mut display = bands[0].clone();
+        for theme in [DARK, LIGHT, DARK, LIGHT] {
+            draw(&mut p, theme, 7);
+            assert!(spare.ready_for(7, p.frame().clear));
+            assert!(spare.exchange(7, &mut active, &mut bands, |v| v, 0));
+            assert!(active.render(p.frame(), &p.fonts.atlas, &mut bands[0], 134).is_empty());
+            let mut reference = vec![0; bands[0].len()];
+            SoftRenderer::new(134, 87).render(p.frame(), &p.fonts.atlas, &mut reference, 134);
+            assert!(bands[0] == reference);
+            let regions = spare.photo_display_regions(&active).unwrap();
+            assert!(regions.iter().map(|r| r.w * r.h).sum::<f32>() < 134. * 87.);
+            for rect in regions {
+                for y in rect.y as usize..rect.bottom() as usize {
+                    let span = y * 134 + rect.x as usize..y * 134 + rect.right() as usize;
+                    display[span.clone()].copy_from_slice(&bands[0][span]);
+                }
+            }
+            assert!(display == reference);
+        }
+    }
+
+    #[test]
     fn saved_pixels_track_each_themes_own_damage_and_fall_back_on_low_memory() {
         for free in [0, usize::MAX] {
             let record = |p: &mut Painter, key, dx: f32| {
@@ -355,6 +594,69 @@ mod tests {
 }
 
 impl SavedScene {
+    /// Start a second theme over an already composed opaque photo. The
+    /// immutable scaled wallpaper and blur are shared. Dynamic pixels are
+    /// reserved only by [Self::precompose] after the idle memory check.
+    pub fn for_bitmap(current: &SoftRenderer, frame: &Frame, target: Theme) -> Option<Self> {
+        if current.previous_clear != Some(super::pack(super::Px::premul(frame.clear))) {
+            return None;
+        }
+        Self::bitmap_pair(current, frame, target.surface_base.to_array())
+    }
+
+    /// Preserve the visibly complete photo scene on the first switch if all
+    /// idle workers were busy. The next frame must fill the new private
+    /// bands. Running out of memory leaves the old display and history intact.
+    pub fn switch_bitmap<B>(
+        current: &mut SoftRenderer,
+        frame: &Frame,
+        bands: &mut [B],
+        pixels: fn(&mut B) -> &mut Vec<u32>,
+        free_bytes: usize,
+    ) -> Option<Self> {
+        if current.force_full || current.previous_clear == Some(super::pack(super::Px::premul(frame.clear))) {
+            return None;
+        }
+        let mut next = Self::bitmap_pair(current, frame, frame.clear)?;
+        if !next.allocate(bands.iter_mut().map(|b| pixels(b).len()), free_bytes) {
+            return None;
+        }
+        next.exchange(current.cache_key, current, bands, pixels, 0).then_some(next)
+    }
+
+    fn bitmap_pair(current: &SoftRenderer, frame: &Frame, clear: [f32; 4]) -> Option<Self> {
+        let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
+        let size = frame.width.checked_mul(frame.height)? as usize;
+        if frame.bitmap_background.is_none()
+            || batch.start != batch.end
+            || batch.cache_key != current.cache_key
+            || (frame.width, frame.height) != (current.width, current.height)
+            || size == 0 || size > 2 * 1024 * 1024
+            || current.cache.len() != size
+            || current.previous_clear.is_none()
+        {
+            return None;
+        }
+        let mut next = SoftRenderer::new(frame.width, frame.height);
+        next.cache = current.cache.clone();
+        next.blur = current.blur.clone();
+        next.blur_w = current.blur_w;
+        next.blur_h = current.blur_h;
+        next.cache_key = current.cache_key;
+        next.previous_clear = Some(super::pack(super::Px::premul(clear)));
+        Some(Self::new(next))
+    }
+
+    /// An opaque photo has the same background key in both themes.
+    /// Distinguish the scenes by their clear colour and reject an unfinished
+    /// prediction even if its background is correct.
+    pub fn ready_for(&self, key: u32, clear: [f32; 4]) -> bool {
+        !self.renderer.force_full
+            && key != 0
+            && self.renderer.cache_key == key
+            && self.renderer.previous_clear == Some(super::pack(super::Px::premul(clear)))
+    }
+
     /// A new wallpaper has no corresponding frame yet.
     pub fn new(mut renderer: SoftRenderer) -> Self {
         renderer.force_full = true;
@@ -385,20 +687,12 @@ impl SavedScene {
         target_key: u32,
         free_bytes: usize,
     ) -> Option<ThemePreview> {
-        let size = frame.width.checked_mul(frame.height)? as usize;
         if self.displayed
             || source.mode == target.mode
             || self.renderer.cache_key != target_key
             || target_key == 0
             || frame.width != self.renderer.width
             || frame.height != self.renderer.height
-            || size == 0
-            || size > 2 * 1024 * 1024
-            || free_bytes < 24 * 1024 * 1024 + size * 4
-            || frame.instances.len() > 8192
-            || frame.segments.len() > 32768
-            || frame.batches.len() > 512
-            || frame.previews.len() > 64
             || frame.clear != source.surface_base.to_array()
             || self.renderer.previous_clear
                 != Some(super::pack(super::Px::premul(
@@ -407,25 +701,11 @@ impl SavedScene {
         {
             return None;
         }
-        let mut copy = Frame::default();
-        copy.instances
-            .try_reserve_exact(frame.instances.len())
-            .ok()?;
-        copy.segments.try_reserve_exact(frame.segments.len()).ok()?;
-        copy.batches.try_reserve_exact(frame.batches.len()).ok()?;
-        copy.previews.try_reserve_exact(frame.previews.len()).ok()?;
-        copy.clone_from(frame);
-        copy.clear = target.surface_base.to_array();
-        copy.batches
-            .iter_mut()
-            .find(|b| b.cache_key != 0)?
-            .cache_key = target_key;
-        Some(ThemePreview {
-            frame: copy,
-            atlas: atlas.try_snapshot(frame)?,
-            source,
-            target,
-        })
+        let mut preview = ThemePreview::capture(frame, atlas, free_bytes, self.pixels.is_empty())?;
+        preview.frame.clear = target.surface_base.to_array();
+        preview.frame.batches.iter_mut().find(|b| b.cache_key != 0)?.cache_key = target_key;
+        preview.palette = Some((source, target));
+        Some(preview)
     }
 
     /// Render into private alternate buffers between user interactions.
@@ -463,7 +743,7 @@ impl SavedScene {
         self.completed_layout = None;
         preview.recolor();
         let (frame, atlas) = (&preview.frame, &preview.atlas);
-        let damage = self.renderer.prepare_frame(frame, atlas);
+        let damage = self.renderer.prepare(frame, atlas, false, |_| {});
         let mut scratch = RasterScratch::default();
         for (i, pixels) in self.pixels.iter_mut().enumerate() {
             if cancel() {
@@ -517,8 +797,9 @@ impl SavedScene {
 
     /// Switch to a prepared scene, storing the old surface without copying.
     /// Call only between completed frames, with all bands in display order.
-    /// On success present the *entire* screen after painting the returned
-    /// renderer's damage, even if there was no damage. A missing key or a
+    /// After painting the returned renderer's damage, present the entire
+    /// screen or the regions from [Self::photo_display_regions] even when
+    /// there was no raster damage. A missing key or a
     /// size mismatch leaves both scenes intact. If allocating the inactive
     /// surface fails, exchange just the wallpapers and force full repaint.
     pub fn exchange<B>(
