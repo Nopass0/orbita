@@ -15,7 +15,7 @@ popd
 exit /b 1
 
 :apps
-cargo run --locked --release -p orbita-build -- pack-all || goto :fail
+python scripts\build_budget.py -- cargo run --locked --release -p orbita-build -- pack-all || goto :fail
 popd
 exit /b 0
 

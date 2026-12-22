@@ -25,7 +25,7 @@ where %QEMU% >nul 2>nul || set "QEMU=C:\Program Files\qemu\qemu-system-x86_64.ex
 if "%ORBITA_DISPLAY%"=="" set "ORBITA_DISPLAY=gtk,gl=on,show-menubar=off"
 if "%ORBITA_ACCEL%"=="" set "ORBITA_ACCEL=whpx,kernel-irqchip=off"
 if "%ORBITA_RES%"=="" set "ORBITA_RES=1600x900"
-if "%ORBITA_MEM%"=="" set "ORBITA_MEM=4G"
+if "%ORBITA_MEM%"=="" set "ORBITA_MEM=2G"
 if "%ORBITA_CPUS%"=="" set "ORBITA_CPUS=4"
 for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
   set "RES_X=%%a"

@@ -2,6 +2,14 @@
 # SSE/SSE2). Стандартный x86_64-unknown-uefi — soft-float: вся математика
 # f32 эмулировалась программно, и UI/растеризация шли в десятки раз
 # медленнее. Использование: `cargo kernel`.
+# Limit standalone Cargo commands as well as nested application workspaces.
+# dm additionally accounts for the whole process tree in scripts/build_budget.py.
+[build]
+jobs = 2
+
+[env]
+RAYON_NUM_THREADS = "2"
+
 [alias]
 kernel = "build --release -p orbita-kernel --target targets/x86_64-orbita-uefi.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
 
