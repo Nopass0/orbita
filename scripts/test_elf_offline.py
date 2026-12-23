@@ -12,6 +12,30 @@ runner = runpy.run_path(str(scripts / "qemu-elf.py"))
 
 
 class OfflineCompiler(unittest.TestCase):
+    def test_memory_fixture_requires_transitions_rollback_and_successful_exit(self):
+        suite = "memory"
+        self.assertEqual(fixture["script"](suite), (
+            ["tcc"], [["@offline", "/usr/bin/tcc", "-run", "/tmp/protect.c"]]))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                fixture["archive"].__globals__, catalog=lambda _: []):
+            file = Path(tmp) / "memory.tgz"
+            fixture["archive"](suite, file, Path(tmp), False)
+            with tarfile.open(file) as tar:
+                self.assertEqual(set(tar.getnames()), {"test.args", "tmp/protect.c"})
+                source = tar.extractfile("tmp/protect.c").read()
+                self.assertEqual(source, (scripts / "fixtures/elf/protect.c").read_bytes())
+        markers = runner["REQUIRED"][suite]
+        log = "\n".join(["UEFI entry reached", "ring3: fault-kill ok=true",
+                         "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                         markers[0] + "47000", *markers[1:]])
+        runner["verify"](suite, log)
+        for invalid in ("", "0", "-1", "unknown"):
+            with self.assertRaisesRegex(ValueError, "invalid guest memory timing"):
+                runner["verify"](suite, log.replace("47000", invalid))
+        for marker in markers:
+            with self.assertRaisesRegex(ValueError, "missing guest evidence"):
+                runner["verify"](suite, log.replace(marker, ""))
+
     def test_local_ipc_probe_uses_the_guest_compiler_and_no_ip_sockets(self):
         profiles, commands = fixture["script"]("process-local")
         self.assertEqual(profiles, ["tcc"])

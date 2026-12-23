@@ -141,15 +141,55 @@ pub fn protect(
     len: u64,
     prot: u64,
 ) -> Option<()> {
+    protect_with_flush(mem, root, start, len, prot).map(drop)
+}
+
+/// Translations to invalidate after a successful change to private leaves.
+/// A root shared with other active processors would also need a shootdown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[must_use = "invalidate cached permissions before the owner can resume"]
+pub enum ProtectionFlush {
+    /// One or two validated 4 KiB pages. No parent entry changed.
+    Pages(u64, Option<u64>),
+    /// Reload the address space for a larger interval.
+    Root,
+}
+
+/// Apply the same changes as [`protect`], returning the exact translations
+/// for a short range. All leaves are validated before the first update.
+/// Callers must own the stopped root until invalidation is complete.
+pub fn protect_with_flush(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    prot: u64,
+) -> Option<ProtectionFlush> {
     let bits = flags(prot)?;
-    for at in range(start, len)? {
+    let pages = range(start, len)?;
+    if len <= PAGE * 2 {
+        // JIT compilers repeatedly change these same permissions. Keep
+        // both checked entries to avoid walking four levels a second time.
+        let (table, value) = leaf(mem, root, start)?;
+        let next = if len == PAGE * 2 {
+            Some(leaf(mem, root, start + PAGE)?)
+        } else {
+            None
+        };
+        mem.frame_mut(table)?[index(start, 12)] = (value & ADDR_MASK) | bits;
+        if let Some((table, value)) = next {
+            mem.frame_mut(table)?[index(start + PAGE, 12)] = (value & ADDR_MASK) | bits;
+        }
+        return Some(ProtectionFlush::Pages(start, next.map(|_| start + PAGE)));
+    }
+    for at in pages.clone() {
         leaf(mem, root, at)?;
     }
-    for at in range(start, len)? {
+    for at in pages {
         let (parent, value) = leaf(mem, root, at)?;
         mem.frame_mut(parent)?[index(at, 12)] = (value & ADDR_MASK) | bits;
     }
-    Some(())
+    Some(ProtectionFlush::Root)
 }
 
 /// Unmap any committed parts and reclaim empty paths bottom up. The supplied
@@ -400,6 +440,55 @@ mod tests {
             freed.sort();
             assert_eq!(freed, fresh);
             assert_eq!(mem.0[0], [0; ENTRIES]);
+        }
+    }
+
+    #[test]
+    fn short_protection_returns_only_the_modified_pages_across_boundaries() {
+        for shift in [12, 21, 30, 39] {
+            let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+            let first = BASE + (1 << shift) - PAGE;
+            let second = first + PAGE;
+            let count = required(&mem, 0, first, 3 * PAGE).unwrap();
+            commit(&mut mem, 0, first, 3 * PAGE, 3, &frames(count as u64)).unwrap();
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, first, 2 * PAGE, 0),
+                Some(ProtectionFlush::Pages(first, Some(second)))
+            );
+            assert!(!accessible(&mem, 0, first));
+            assert!(!accessible(&mem, 0, second));
+            assert!(accessible(&mem, 0, second + PAGE));
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, second, PAGE, 5),
+                Some(ProtectionFlush::Pages(second, None))
+            );
+            assert_eq!(leaf(&mem, 0, second).unwrap().1 & (USER | WRITABLE), USER);
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, first, 3 * PAGE, 3),
+                Some(ProtectionFlush::Root)
+            );
+            for at in [first, second, second + PAGE] {
+                assert_ne!(leaf(&mem, 0, at).unwrap().1 & WRITABLE, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn short_protection_checks_the_complete_range_before_publishing_changes() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 6]);
+        let p = END - 2 * PAGE;
+        commit(&mut mem, 0, p, PAGE, 3, &frames(4)).unwrap();
+        let before = mem.0.clone();
+        for (start, len, prot) in [
+            (p, 2 * PAGE, 0),
+            (p, PAGE, 8),
+            (p, 0, 3),
+            (p, PAGE + 1, 0),
+            (p + 1, PAGE, 0),
+            (END - PAGE, PAGE * 2, 0),
+        ] {
+            assert_eq!(protect_with_flush(&mut mem, 0, start, len, prot), None);
+            assert_eq!(mem.0, before);
         }
     }
 

@@ -28,12 +28,24 @@ struct Area {
     anonymous: bool,
 }
 
+impl Area {
+    fn adjacent(self, next: Area) -> bool {
+        self.hi == next.lo
+            && self.prot == next.prot
+            && self.backed == next.backed
+            && self.anonymous == next.anonymous
+    }
+}
+
 #[derive(Default)]
 pub struct Memory {
     // Zero denotes the active sparse window. Inactive spaces own a slot:
     // their drop path must never issue unmap against the current addresses.
     parked: u32,
     areas: Vec<Area>,
+    // Every byte from MAP_BASE + PAGE up to this hint is occupied.
+    // Keep the first hole even when a large or aligned request skips it.
+    prefix_end: u64,
     #[cfg(not(target_os = "orbita"))]
     pages: std::collections::BTreeMap<u64, Box<[u8; 4096]>>,
     #[cfg(test)]
@@ -69,6 +81,7 @@ impl Memory {
         }
         let mut child = Self::empty_slot(slot)?;
         child.areas = self.areas.clone();
+        child.prefix_end = self.prefix_end;
         #[cfg(target_os = "orbita")]
         for area in self.areas.iter().filter(|a| a.backed) {
             let mut at = area.lo;
@@ -138,19 +151,25 @@ impl Memory {
         }
         i
     }
-    fn merge(&mut self) {
-        self.areas.dedup_by(|a, b| {
-            if a.lo == b.hi
-                && a.prot == b.prot
-                && a.backed == b.backed
-                && a.anonymous == b.anonymous
-            {
-                b.hi = a.hi;
-                true
+    // Only the modified interval and its two boundaries can have become
+    // mergeable. A JIT changes one page at a time in a large address space.
+    fn merge(&mut self, first: usize, last: usize) {
+        let mut dest = first.saturating_sub(1);
+        let end = (last + 1).min(self.areas.len());
+        for i in dest + 1..end {
+            let next = self.areas[i];
+            if self.areas[dest].adjacent(next) {
+                self.areas[dest].hi = next.hi;
             } else {
-                false
+                dest += 1;
+                if dest != i {
+                    self.areas[dest] = next;
+                }
             }
-        })
+        }
+        if dest + 1 < end {
+            self.areas.drain(dest + 1..end);
+        }
     }
 
     // Write access to raw pages is confined to this module. A mapping is
@@ -219,7 +238,7 @@ impl Memory {
                 anonymous: false,
             },
         );
-        self.merge();
+        self.merge(index, index + 1);
         Ok(at)
     }
 
@@ -228,12 +247,23 @@ impl Memory {
             return Err(EINVAL);
         }
         let align_up = |at: u64| (at + align - 1) & !(align - 1);
-        let mut cursor = align_up(MAP_BASE + PAGE);
-        for a in &self.areas {
+        let base = MAP_BASE + PAGE;
+        let span = extent(base, len)? - base;
+        let mut prefix = self.prefix_end.max(base);
+        let mut first = self.first(prefix);
+        while let Some(a) = self.areas.get(first)
+            && a.lo <= prefix
+        {
+            prefix = a.hi;
+            first += 1;
+        }
+        self.prefix_end = prefix;
+        let mut cursor = align_up(prefix);
+        for a in &self.areas[first..] {
             if a.hi <= cursor {
                 continue;
             }
-            if extent(cursor, len)? <= a.lo {
+            if a.lo.saturating_sub(cursor) >= span {
                 break;
             }
             cursor = align_up(a.hi);
@@ -251,6 +281,9 @@ impl Memory {
             }
         }
         self.areas.drain(first..last);
+        if at >= MAP_BASE {
+            self.prefix_end = self.prefix_end.min(at);
+        }
         Ok(())
     }
 
@@ -264,7 +297,7 @@ impl Memory {
         for area in &mut self.areas[first..last] {
             area.anonymous = true;
         }
-        self.merge();
+        self.merge(first, last);
         Ok(())
     }
 
@@ -310,7 +343,7 @@ impl Memory {
                 bytes.fill(0);
             }
         }
-        self.merge();
+        self.merge(first, last);
         Ok(())
     }
     pub fn protect(&mut self, at: u64, len: u64, prot: u32) -> Result<()> {
@@ -318,7 +351,16 @@ impl Memory {
             return Err(EINVAL);
         }
         let end = extent(at, len)?;
-        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        if let Some(a) = self.areas.get(self.first(at))
+            && a.lo <= at
+            && a.hi >= end
+        {
+            if a.prot == prot {
+                return Ok(());
+            }
+        } else {
+            self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        }
         let first = self.split(at);
         let last = self.split(end);
         for i in first..last {
@@ -338,7 +380,7 @@ impl Memory {
                         )?;
                     }
                 }
-                self.merge();
+                self.merge(first, last);
                 return Err(e);
             }
         }
@@ -346,7 +388,7 @@ impl Memory {
             a.prot = prot;
             a.backed |= prot != 0;
         }
-        self.merge();
+        self.merge(first, last);
         Ok(())
     }
 
@@ -463,6 +505,94 @@ impl Drop for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn canonical(m: &Memory) {
+        assert!(m.areas.iter().all(|a| a.lo < a.hi));
+        for pair in m.areas.windows(2) {
+            assert!(pair[0].hi <= pair[1].lo);
+            assert!(!pair[0].adjacent(pair[1]));
+        }
+    }
+
+    #[test]
+    fn first_fit_retains_small_holes_across_alignment_fork_and_release() {
+        let mut m = Memory::default();
+        let p = MAP_BASE + PAGE;
+        m.map(FIXED_BASE, PAGE, 0).unwrap();
+        m.map(p + PAGE, 8 * PAGE, 0).unwrap();
+        assert_eq!(m.allocate(2 * PAGE, PAGE, 0), Ok(p + 9 * PAGE));
+        assert_eq!(m.allocate(1, 16 * PAGE, 0), Ok(MAP_BASE + 16 * PAGE));
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p));
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p + 11 * PAGE));
+        let mut child = m.fork(1).unwrap();
+        m.release(p + 2 * PAGE, 2 * PAGE).unwrap();
+        m.exchange(&mut child).unwrap();
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p + 12 * PAGE));
+        m.exchange(&mut child).unwrap();
+        assert_eq!(m.allocate(PAGE + 1, PAGE, 0), Ok(p + 2 * PAGE));
+        canonical(&m);
+    }
+
+    #[test]
+    fn local_merging_respects_backing_and_file_boundaries_after_jit_writes() {
+        let mut m = Memory::default();
+        let p = m.allocate(256 * PAGE, PAGE, 3).unwrap();
+        m.anonymous(p + 16 * PAGE, 224 * PAGE).unwrap();
+        for i in (0..256).step_by(2) {
+            m.protect(p + i * PAGE, PAGE, 5).unwrap();
+        }
+        assert_eq!(m.areas.len(), 256);
+        for i in (0..256).step_by(4) {
+            let at = p + i * PAGE;
+            m.protect(at, 4 * PAGE, 3).unwrap();
+            m.protect(at + PAGE, PAGE, 3).unwrap();
+            canonical(&m);
+        }
+        assert_eq!(m.areas.len(), 3);
+        m.protect(p + 17 * PAGE, 3 * PAGE, 0).unwrap();
+        m.discard(p + 18 * PAGE, PAGE).unwrap();
+        canonical(&m);
+        assert_eq!(m.areas.len(), 7);
+        m.protect(p, 256 * PAGE, 3).unwrap();
+        canonical(&m);
+        assert_eq!(m.areas.len(), 3);
+        assert_eq!(m.pages.len(), 256);
+        assert_eq!(m.discard(p, 17 * PAGE), Err(EINVAL));
+    }
+
+    #[test]
+    fn allocation_hint_matches_full_first_fit_during_mixed_maps() {
+        let mut m = Memory::default();
+        let mut seed = 0x9186_3b2du32;
+        let p = MAP_BASE + PAGE;
+        for _ in 0..2048 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let at = p + u64::from(seed >> 22) * PAGE;
+            let span = PAGE * (1 + u64::from(seed >> 12 & 7));
+            let align = PAGE << (seed >> 10 & 3);
+            match seed >> 7 & 3 {
+                0 => {
+                    let _ = m.map(at, span, 0);
+                }
+                1 => m.release(at, span).unwrap(),
+                2 => {
+                    let _ = m.protect(at, span, 0);
+                }
+                _ => {
+                    let mut candidate = p.next_multiple_of(align);
+                    for a in &m.areas {
+                        if candidate + span <= a.lo {
+                            break;
+                        }
+                        candidate = candidate.max(a.hi.next_multiple_of(align));
+                    }
+                    assert_eq!(m.allocate(span - 1, align, 0), Ok(candidate));
+                }
+            }
+            canonical(&m);
+        }
+    }
+
     #[test]
     fn reserve_4g_without_using_ram_and_commit_around_a_boundary() {
         let mut m = Memory::default();

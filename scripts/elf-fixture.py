@@ -132,6 +132,8 @@ def script(suite: str):
         ]
     if suite == "process-local":
         return ["tcc"], [["@offline", "/usr/bin/tcc", "-run", "/tmp/process-local.c"]]
+    if suite == "memory":
+        return ["tcc"], [["@offline", "/usr/bin/tcc", "-run", "/tmp/protect.c"]]
     if suite == "process":
         return ["busybox", "tcc"], [
             ["/usr/bin/tcc", "-run", "/process.c"],
@@ -222,6 +224,8 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
                 add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
         if suite == "process-local":
             add("tmp/process-local.c", (ROOT / "scripts/fixtures/elf/process-local.c").read_bytes())
+        if suite == "memory":
+            add("tmp/protect.c", (ROOT / "scripts/fixtures/elf/protect.c").read_bytes())
         if suite == "compiler-offline":
             add("tmp/no-net.c", br'''#include <errno.h>
 #include <stdio.h>
@@ -417,7 +421,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES, *SERVO_SESSIONS))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES, *SERVO_SESSIONS))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

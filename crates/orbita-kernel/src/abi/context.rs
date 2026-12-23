@@ -86,7 +86,9 @@ pub(super) fn run(req: SyscallReq) -> u64 {
     });
     ACTIVE.store(true, Ordering::Relaxed);
     unsafe { msr::write(IA32_FS_BASE, regs.fs_base) };
-    syscall::request_switch(&frame);
+    // SAFETY: owns_context checked this private, non-COW root. Mapping
+    // operations complete their invalidations before returning to ring 3.
+    unsafe { syscall::request_context_switch(&frame) };
     0
 }
 
@@ -135,7 +137,9 @@ pub(crate) fn stop(reason: u64) -> bool {
     // Orbita syscall or task switch occurs before returning this snapshot.
     unsafe { ptr::write_unaligned(saved.output as *mut Registers, regs) };
     saved.caller.rax = reason;
-    syscall::request_switch(&saved.caller);
+    // SAFETY: the intercepted context has not entered the system call
+    // dispatcher or changed mappings. A deferred timer return drops the hint.
+    unsafe { syscall::request_context_switch(&saved.caller) };
     true
 }
 

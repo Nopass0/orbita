@@ -358,7 +358,23 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             heap.sparse_frames += count;
             heap.root = root;
         }
-        PROTECT => sparse::protect(&mut mem, root, addr, len, prot)?,
+        PROTECT => {
+            let change = sparse::protect_with_flush(&mut mem, root, addr, len, prot)?;
+            if let sparse::ProtectionFlush::Pages(first, second) = change {
+                if root == read_cr3() {
+                    for address in [Some(first), second].into_iter().flatten() {
+                        // SAFETY: user_pages owns the stopped private root on
+                        // the BSP. An AP restores its kernel CR3 before collect,
+                        // then reloads the process CR3 on the next submission.
+                        // Only the validated, non-global 4 KiB leaves changed.
+                        unsafe {
+                            core::arch::asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags))
+                        };
+                    }
+                }
+                return Some(());
+            }
+        }
         RELEASE if prot == 0 => {
             let n = sparse::unmap(&mut mem, root, addr, len, free_frame)?;
             heap.sparse_frames -= n;

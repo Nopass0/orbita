@@ -40,6 +40,8 @@ REQUIRED = {
              "[app] elf: /tmp/a exit=0"],
     "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
     "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
+    "memory": ["[app] mprotect transitions 2500 elapsed_us ",
+               "[app] mprotect boundary and hole verified", "[app] elf: @offline exit=0"],
     "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
                       "[app] SIGCHLD and waitpid status 7", "[app] PI futex ownership transferred",
                       "[app] elf: @offline exit=0"],
@@ -82,6 +84,9 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite == "memory" and not re.search(
+            r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
+        raise ValueError("invalid guest memory timing")
     if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
         return graphics["verify"](log, live=suite in SERVO_SESSIONS, public=suite == "servo-https")
 
