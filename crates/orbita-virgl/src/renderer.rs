@@ -22,7 +22,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
-use orbita_ui::gfx::soft::rasterize_range;
+use orbita_ui::gfx::soft::{PreparedWallpaper, rasterize_range};
 use orbita_ui::gfx::soft::rasterize_sprite;
 use orbita_ui::gfx::text::{ATLAS_SIZE, Atlas};
 use orbita_ui::gfx::{Frame, Instance, Kind};
@@ -276,6 +276,7 @@ pub struct GpuRenderer {
     previous_wall: Option<(u32, u32)>,
     wall_view: u32,
     wall_changes: (u32, u32),
+    standby_upload: bool,
     sprites: Sprites,
     atlas_gen: u32,
     enc: Encoder,
@@ -384,6 +385,7 @@ impl GpuRenderer {
             previous_wall: None,
             wall_view: H_VIEW_WALL,
             wall_changes: (0, 0),
+            standby_upload: false,
             sprites,
             atlas_gen: 0,
             enc: Encoder::new(),
@@ -428,6 +430,7 @@ impl GpuRenderer {
     ///
     /// Вызывается, когда окно QEMU (или монитор) сменило размер.
     pub fn resize(&mut self, dev: &mut dyn GpuDevice, w: u32, h: u32) -> Result<(), String> {
+        self.finish_standby(dev)?;
         if (w, h) == (self.w, self.h) || w == 0 || h == 0 {
             return Ok(());
         }
@@ -475,6 +478,54 @@ impl GpuRenderer {
     /// since the previous call. Unchanged frames increment neither count.
     pub fn take_wall_changes(&mut self) -> (u32, u32) {
         core::mem::take(&mut self.wall_changes)
+    }
+
+    /// Only fill an empty second slot. Never evict a user's previous wallpaper
+    /// or speculate against a frame that has not yet reached the renderer.
+    pub fn can_prepare_wallpaper(&self, active: u32) -> bool {
+        active != 0 && active == self.wall_key && self.wall_view == H_VIEW_WALL
+            && self.previous_wall.is_none() && !self.standby_upload
+    }
+
+    fn finish_standby(&mut self, dev: &mut dyn GpuDevice) -> Result<(), String> {
+        if self.standby_upload {
+            dev.finish()?;
+            self.standby_upload = false;
+        }
+        Ok(())
+    }
+
+    /// Install a second procedural background during idle time without
+    /// presenting another scene. Copy the active GPU texture before replacing
+    /// the upload surface. The original theme remains selected throughout.
+    /// A failed fence must be drained before reusing or resizing the backing.
+    pub fn prepare_wallpaper(
+        &mut self, dev: &mut dyn GpuDevice, active: u32, next: PreparedWallpaper,
+    ) -> Result<bool, String> {
+        if !self.can_prepare_wallpaper(active) || next.key() == active {
+            return Ok(false);
+        }
+        let Some(pixels) = next.pixels(self.w, self.h) else { return Ok(false); };
+        self.save_wall(dev)?;
+        if self.previous_wall.is_none() {
+            return Ok(false);
+        }
+        self.wall_view = H_VIEW_PREVIOUS_WALL;
+        self.wall_key = 0;
+        self.wall.copy_from_slice(pixels);
+        let target = next.key();
+        drop(next);
+        if let Err(error) = dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4) {
+            self.invalidate_uploads();
+            return Err(error);
+        }
+        self.standby_upload = true;
+        if let Err(error) = self.finish_standby(dev) {
+            self.invalidate_uploads();
+            return Err(error);
+        }
+        self.wall_key = target;
+        Ok(true)
     }
 
     // The primary is the only wallpaper texture backed by guest RAM.
@@ -750,6 +801,7 @@ impl GpuRenderer {
     ///
     /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
     pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
+        self.finish_standby(dev)?;
         self.stats = GpuStats::default();
         let clk = self.clock;
         let t = || clk.map(|f| f()).unwrap_or(0.0);
@@ -970,6 +1022,7 @@ mod tests {
         words: usize,
         presents: usize,
         fail_submit: bool,
+        fail_finish: bool,
         fail_create: bool,
         fail_upload: Option<u32>,
         wall_view: u32,
@@ -1030,6 +1083,7 @@ mod tests {
             Ok(())
         }
         fn finish(&mut self) -> Result<(), String> {
+            if self.fail_finish { return Err(String::from("unfinished upload")); }
             Ok(())
         }
     }
@@ -1044,6 +1098,75 @@ mod tests {
         painter.end_cached();
         painter.end_frame();
         renderer.render(dev, &painter.frame().clone(), &mut painter.fonts.atlas)
+    }
+
+    fn prepared(w: u32, h: u32, key: u32) -> PreparedWallpaper {
+        use orbita_ui::{Color, gfx::Paint};
+        PreparedWallpaper::build(w, h, usize::MAX, |p| {
+            p.begin_frame(w, h, 1., Color::BLACK);
+            p.begin_cached(key);
+            p.rect(p.screen, 0., Paint::Solid(Color::rgb_hex(key)));
+            p.end_cached();
+            p.end_frame();
+        }).unwrap()
+    }
+
+    #[test]
+    fn idle_wallpaper_keeps_the_current_view_and_respects_the_previous_selection() {
+        let mut p = orbita_ui::gfx::Painter::new();
+        let mut dev = Recorder::default();
+        let mut r = GpuRenderer::new(&mut dev, 63, 33, &p.fonts.atlas).unwrap();
+        assert!(!r.can_prepare_wallpaper(0));
+        wallpaper(&mut r, &mut dev, &mut p, 1).unwrap();
+        assert!(r.can_prepare_wallpaper(1));
+        let before = (dev.presents, dev.uploads);
+        for (active, w, h, target) in [(2, 63, 33, 3), (1, 33, 63, 2), (1, 63, 33, 1)] {
+            assert!(!r.prepare_wallpaper(&mut dev, active, prepared(w, h, target)).unwrap());
+        }
+        assert_eq!((dev.presents, dev.uploads), before);
+        assert!(r.prepare_wallpaper(&mut dev, 1, prepared(63, 33, 2)).unwrap());
+        assert_eq!(dev.presents, before.0);
+        assert!(r.wall.iter().all(|&pixel| pixel == 0xff00_0002));
+        assert!(!r.can_prepare_wallpaper(1));
+        assert!(!r.can_prepare_wallpaper(2));
+        for key in [1, 2, 1, 2] {
+            wallpaper(&mut r, &mut dev, &mut p, key).unwrap();
+            assert_eq!(dev.wall_view, if key == 1 { H_VIEW_PREVIOUS_WALL } else { H_VIEW_WALL });
+        }
+        assert_eq!(dev.uploads, before.1 + 1);
+        assert_eq!(r.take_wall_changes(), (1, 3));
+        assert!(!r.prepare_wallpaper(&mut dev, 2, prepared(63, 33, 3)).unwrap());
+    }
+
+    #[test]
+    fn failed_idle_upload_does_not_replace_active_pixels_or_reuse_live_backing() {
+        for failure in 0..4 {
+            let mut p = orbita_ui::gfx::Painter::new();
+            let mut dev = Recorder::default();
+            let mut r = GpuRenderer::new(&mut dev, 63, 33, &p.fonts.atlas).unwrap();
+            wallpaper(&mut r, &mut dev, &mut p, 1).unwrap();
+            match failure {
+                0 => dev.fail_create = true,
+                1 => dev.fail_submit = true,
+                2 => dev.fail_upload = Some(r.res_wall),
+                _ => dev.fail_finish = true,
+            }
+            let result = r.prepare_wallpaper(&mut dev, 1, prepared(63, 33, 2));
+            if failure == 0 { assert_eq!(result, Ok(false)); } else { assert!(result.is_err()); }
+            if failure == 3 {
+                let before = r.wall.clone();
+                let uploads = dev.uploads;
+                assert!(wallpaper(&mut r, &mut dev, &mut p, 1).is_err());
+                assert!(r.resize(&mut dev, 91, 61).is_err());
+                assert_eq!(dev.uploads, uploads);
+                assert_eq!(r.wall, before);
+            }
+            dev.fail_finish = false;
+            dev.fail_create = false;
+            wallpaper(&mut r, &mut dev, &mut p, 1).unwrap();
+            assert_eq!(dev.wall_view, H_VIEW_WALL);
+            assert!(r.wall.iter().all(|&pixel| pixel == 0xff00_0001));
+        }
     }
 
     #[test]

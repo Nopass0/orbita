@@ -772,6 +772,34 @@ const MAX_CACHE_PIXELS: usize = 4096 * 2160;
 const DEFAULT_LAYER_PIXELS: usize = 2 * 1024 * 1024;
 const HEAP_RESERVE: usize = 16 * 1024 * 1024;
 
+/// One immutable, full-resolution static background ready for device upload.
+/// A helper can build it without borrowing the live painter or GPU resources.
+pub struct PreparedWallpaper {
+    key: u32,
+    width: u32,
+    height: u32,
+    pixels: Arc<Vec<u32>>,
+}
+
+impl PreparedWallpaper {
+    /// Record and paint one cached batch, skipping the software-only blur.
+    /// The desktop heap reserve and per-display area cap apply before recording.
+    pub fn build(
+        width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
+    ) -> Option<Self> {
+        let surface = SoftRenderer::prewarm_surface(width, height, free_bytes, record)?;
+        Some(Self { key: surface.cache_key, width, height, pixels: surface.cache })
+    }
+
+    /// The cache key recorded by the helper, including paint inputs and size.
+    pub fn key(&self) -> u32 { self.key }
+
+    /// Return the BGRA8 data only for a display with the same dimensions.
+    pub fn pixels(&self, width: u32, height: u32) -> Option<&[u32]> {
+        ((width, height) == (self.width, self.height)).then_some(self.pixels.as_slice())
+    }
+}
+
 impl RasterScratch {
     /// Set the optional layer budget from the free heap before allocating
     /// any screen bands. Use the same snapshot for every band. Each worker
@@ -1277,6 +1305,14 @@ impl SoftRenderer {
     pub fn prewarm_background(
         width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
     ) -> Option<Self> {
+        let mut next = Self::prewarm_surface(width, height, free_bytes, record)?;
+        next.try_build_blur()?;
+        Some(next)
+    }
+
+    fn prewarm_surface(
+        width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
+    ) -> Option<Self> {
         let len = width.checked_mul(height)? as usize;
         let reserve = HEAP_RESERVE + (ATLAS_SIZE * ATLAS_SIZE) as usize;
         if len == 0 || len > MAX_CACHE_PIXELS || free_bytes < reserve + len * 8 {
@@ -1298,7 +1334,6 @@ impl SoftRenderer {
         next.previous_clear = Some(pack(Px::premul(frame.clear)));
         drop(painter);
         next.raster.stroke = Vec::new();
-        next.try_build_blur()?;
         Some(next)
     }
 
@@ -2444,6 +2479,34 @@ mod tests {
             draw_sampled(inst, &[], atlas, area, &mut expected, 177.into(), &bd);
             draw_instance(inst, &[], atlas, area, &mut actual, 177.into(), &bd, &mut Vec::new());
             assert!(actual == expected, "cx={x}, rx={w}, stop={stop}");
+        }
+    }
+
+    #[test]
+    fn prepared_wallpaper_is_an_exact_unblurred_upload_for_the_recorded_size() {
+        use crate::{shell::wallpaper::{self, Wallpaper}, tokens::{DARK, LIGHT}};
+        assert!(PreparedWallpaper::build(3440, 1440, 48 << 20, |_| panic!("no budget")).is_none());
+        assert!(PreparedWallpaper::build(u32::MAX, 2, usize::MAX, |_| panic!("overflow")).is_none());
+        let mut p = Painter::new();
+        for theme in [DARK, LIGHT] {
+            let key = wallpaper::cache_key(&theme, Wallpaper::WallA, 211, 137, true);
+            let draw = |p: &mut Painter| {
+                p.begin_frame(211, 137, 1.5, theme.surface_base);
+                p.begin_cached(key);
+                wallpaper::draw(p, &theme, Wallpaper::WallA, p.screen, true);
+                p.end_cached();
+                p.end_frame();
+            };
+            draw(&mut p);
+            let frame = p.frame();
+            let batch = frame.batches.iter().find(|b| b.cache_key == key).unwrap();
+            let mut reference = vec![0; 211 * 137];
+            rasterize_range(frame, &p.fonts.atlas, batch.start as usize, batch.end as usize,
+                &mut reference, 211, 137);
+            let prepared = PreparedWallpaper::build(211, 137, usize::MAX, draw).unwrap();
+            assert_eq!(prepared.key(), key);
+            assert!(prepared.pixels(137, 211).is_none());
+            assert!(prepared.pixels(211, 137).unwrap() == reference.as_slice());
         }
     }
 

@@ -949,6 +949,7 @@ pub(crate) fn run(
     let mut logged_first = false;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut standby = raster::IdleWallpaper::default();
     let mut drag_batch = orbita_ui::gfx::timing::DragBatch::default();
     let mut timings = FrameTimings::default();
     let mut pointer = None;
@@ -1203,6 +1204,9 @@ pub(crate) fn run(
             if !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
                 if !animating && let Some(pipeline) = &mut pipeline {
                     pipeline.warm_background(&desktop);
+                }
+                if !animating && let Some((dev, renderer)) = gpu.as_mut() {
+                    standby.poll(&desktop, dev, renderer, now());
                 }
                 crate::abi::warm_launch();
             }

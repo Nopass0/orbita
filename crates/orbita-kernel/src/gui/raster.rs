@@ -70,6 +70,9 @@ static PHOTO_THEME: Mutex<Background> = Mutex::new(Background::Idle);
 static REDRAW: AtomicBool = AtomicBool::new(false);
 static CANCEL_PREVIEW: AtomicBool = AtomicBool::new(false);
 
+mod virgl_wall;
+pub(super) use virgl_wall::IdleWallpaper;
+
 // Wake the BSP without waiting for the next idle frame. Only repaint the
 // current selection, even if it changed while a worker was preparing it.
 pub(super) fn take_redraw() -> bool {
@@ -87,16 +90,23 @@ struct Alternate {
 }
 
 impl Alternate {
+    fn key(&self) -> u32 {
+        let theme = Theme::for_mode(self.mode).with_accent(self.accent);
+        wallpaper::cache_key(&theme, self.preset, self.width, self.height, self.noise)
+    }
+
+    fn record(self, p: &mut orbita_ui::gfx::Painter) {
+        let theme = Theme::for_mode(self.mode).with_accent(self.accent);
+        p.begin_frame(self.width, self.height, self.scale, theme.surface_base);
+        p.begin_cached(self.key());
+        wallpaper::draw(p, &theme, self.preset, p.screen, self.noise);
+        p.end_cached();
+        p.end_frame();
+    }
+
     fn prepare(self) -> Option<SoftRenderer> {
         let (w, h) = (self.width, self.height);
-        let theme = Theme::for_mode(self.mode).with_accent(self.accent);
-        SoftRenderer::prewarm_background(w, h, crate::ALLOCATOR.stats().free_bytes, |p| {
-            p.begin_frame(w, h, self.scale, theme.surface_base);
-            p.begin_cached(wallpaper::cache_key(&theme, self.preset, w, h, self.noise));
-            wallpaper::draw(p, &theme, self.preset, p.screen, self.noise);
-            p.end_cached();
-            p.end_frame();
-        })
+        SoftRenderer::prewarm_background(w, h, crate::ALLOCATOR.stats().free_bytes, |p| self.record(p))
     }
 }
 
