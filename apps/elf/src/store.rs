@@ -47,6 +47,9 @@ pub struct Store {
     pub files: BTreeMap<String, Bytes>,
     pub links: BTreeMap<String, String>,
     pub dirs: BTreeSet<String>,
+    // Explicit owner/group/other permission bits for the private overlay.
+    // Never import privilege bits from an archive or change the host mode.
+    pub(crate) modes: BTreeMap<String, u64>,
 }
 impl Store {
     pub fn new() -> Self {

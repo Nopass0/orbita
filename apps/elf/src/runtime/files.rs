@@ -98,7 +98,21 @@ impl Machine<'_> {
         self.fds.insert(n, desc);
         Ok(n as u64)
     }
-    fn open(&mut self, dir: i32, name: u64, flags: u64) -> Result<u64> {
+    fn check_owner(&self, key: &str, requested: u64) -> Result<()> {
+        if requested & !7 != 0 {
+            return Err(22);
+        }
+        if self
+            .fs
+            .modes
+            .get(key)
+            .is_some_and(|mode| (mode >> 6) & requested != requested)
+        {
+            return Err(13);
+        }
+        Ok(())
+    }
+    fn open(&mut self, dir: i32, name: u64, flags: u64, mode: u64) -> Result<u64> {
         let raw = self.vm.string(name)?;
         let key = self.fs.resolve(&self.key(dir, &raw)?)?;
         if self.trace {
@@ -126,7 +140,20 @@ impl Machine<'_> {
             {
                 return Err(2);
             }
+            if flags & 64 != 0 {
+                self.check_owner(store::parent(&key), 3)?;
+                self.fs.modes.insert(key.clone(), self.family.mode(mode));
+            }
             self.fs.insert(&key, Vec::new());
+        } else if flags & 0x20_0000 == 0 {
+            self.check_owner(
+                &key,
+                match flags & 3 {
+                    0 => 4,
+                    1 => 2,
+                    _ => 6,
+                },
+            )?;
         }
         if flags & 512 != 0 && flags & 3 != 0 {
             self.fs.insert(&key, Vec::new())
@@ -289,6 +316,11 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
+        let mode = self
+            .fs
+            .modes
+            .get(&name)
+            .map_or(mode, |bits| mode & !0o777 | *bits);
         let mut b = [0; 144];
         let inode = name.bytes().fold(1u64, |acc, b| {
             acc.wrapping_mul(131).wrapping_add(u64::from(b))
@@ -365,7 +397,7 @@ impl Machine<'_> {
         match n {
             0 => self.read(fd, b, c, None),
             1 => self.write(fd, b, c, None),
-            2 => self.open(CWD, a, b),
+            2 => self.open(CWD, a, b, c),
             3 => {
                 self.events.close(fd);
                 if self.fds.remove(&fd).is_some() {
@@ -418,6 +450,7 @@ impl Machine<'_> {
                     || self.fs.files.contains_key(&key)
                     || self.domain.contains(&key)
                 {
+                    self.check_owner(&key, if n == 21 { b } else { c })?;
                     Ok(0)
                 } else {
                     Err(2)
@@ -455,7 +488,9 @@ impl Machine<'_> {
             }
             76 | 77 => {
                 let key = if n == 76 {
-                    self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?
+                    let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
+                    self.check_owner(&key, 2)?;
+                    key
                 } else {
                     let desc = self.fd(fd)?;
                     if desc.status() & 3 == 0 || desc.console() || self.events.has(fd) {
@@ -499,24 +534,62 @@ impl Machine<'_> {
                 Ok(0)
             }
             83 | 258 => {
-                let (dir, p) = if n == 83 { (CWD, a) } else { (fd, b) };
-                let key = self.key(dir, &self.vm.string(p)?)?;
+                let (dir, p, mode) = if n == 83 { (CWD, a, b) } else { (fd, b, c) };
+                let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
                 if !self.fs.dirs.contains(store::parent(&key)) {
                     return Err(2);
                 }
+                self.check_owner(store::parent(&key), 3)?;
                 if self.domain.contains(&key)
                     || self.fs.files.contains_key(&key)
                     || self.fs.links.contains_key(&key)
-                    || !self.fs.dirs.insert(key)
+                    || !self.fs.dirs.insert(key.clone())
                 {
                     return Err(17);
                 }
+                self.fs.modes.insert(key, self.family.mode(mode));
+                Ok(0)
+            }
+            84 | 263 if n == 84 || c == 0x200 => {
+                let (dir, p) = if n == 84 { (CWD, a) } else { (fd, b) };
+                let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                if key == "/" || key == self.cwd {
+                    return Err(16);
+                }
+                self.check_owner(store::parent(&key), 3)?;
+                if !self.fs.dirs.contains(&key) {
+                    return Err(
+                        if self.fs.files.contains_key(&key) || self.fs.links.contains_key(&key) {
+                            20
+                        } else {
+                            2
+                        },
+                    );
+                }
+                let prefix = format!("{key}/");
+                if self
+                    .fs
+                    .dirs
+                    .iter()
+                    .chain(self.fs.files.keys())
+                    .chain(self.fs.links.keys())
+                    .chain(self.domain.paths())
+                    .any(|name| name.starts_with(&prefix))
+                {
+                    return Err(39);
+                }
+                self.fs.dirs.remove(&key);
+                self.fs.modes.remove(&key);
                 Ok(0)
             }
             87 | 263 => {
                 let (dir, p) = if n == 87 { (CWD, a) } else { (fd, b) };
+                if n == 263 && c != 0 {
+                    return Err(22);
+                }
                 let key = self.key(dir, &self.vm.string(p)?)?;
                 let key = self.unfollowed(&key)?;
+                self.check_owner(store::parent(&key), 3)?;
                 if !self.domain.unlink(&key)
                     && self.fs.files.remove(&key).is_none()
                     && self.fs.links.remove(&key).is_none()
@@ -524,6 +597,7 @@ impl Machine<'_> {
                     return Err(2);
                 }
                 self.locks.unlink(&key);
+                self.fs.modes.remove(&key);
                 Ok(0)
             }
             88 | 266 => {
@@ -543,9 +617,27 @@ impl Machine<'_> {
                 {
                     return Err(17);
                 }
+                self.check_owner(store::parent(&link), 3)?;
                 self.fs.links.insert(link, target);
                 Ok(0)
             }
+            90 | 91 | 268 => {
+                let (path, mode) = match n {
+                    90 => (self.key(CWD, &self.vm.string(a)?)?, b),
+                    91 => (self.fd(fd)?.path.clone(), b),
+                    _ => (self.key(fd, &self.vm.string(b)?)?, c),
+                };
+                let key = self.fs.resolve(&path)?;
+                if !self.fs.dirs.contains(&key)
+                    && !self.fs.files.contains_key(&key)
+                    && !self.domain.contains(&key)
+                {
+                    return Err(2);
+                }
+                self.fs.modes.insert(key, mode & 0o777);
+                Ok(0)
+            }
+            95 => Ok(self.family.set_umask(a)),
             89 | 267 => {
                 let (dir, p, buf, len) = if n == 89 {
                     (CWD, a, b, c)
@@ -579,7 +671,7 @@ impl Machine<'_> {
                 Ok(size as u64)
             }
             217 => self.dirents(fd, b, c),
-            257 => self.open(fd, b, c),
+            257 => self.open(fd, b, c, d),
             262 => {
                 let key = self.key(fd, &self.vm.string(b)?)?;
                 self.stat(&key, c, d & 256 == 0)
@@ -668,6 +760,38 @@ mod tests {
         assert_eq!(m.files(16, [alias, 0x5421, p, 0, 0, 0]), Ok(0));
         assert_eq!(m.files(72, [fd, 3, 0, 0, 0, 0]), Ok(2));
         assert_eq!(m.files(16, [999, 0x5421, p, 0, 0, 0]), Err(9));
+    }
+
+    #[test]
+    fn overlay_permissions_follow_create_mode_umask_and_explicit_chmod() {
+        let mut root = Store::new();
+        let mut m = Machine::new(&mut root, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp/private\0/tmp/private/status\0")
+            .unwrap();
+        let file = p + 13;
+        let stat = p + 128;
+        assert_eq!(m.files(83, [p, 0o700, 0, 0, 0, 0]), Ok(0));
+        m.files(4, [p, stat, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(stat + 24).unwrap() as u16, 0o40700);
+        assert_eq!(m.files(95, [0o077, 0, 0, 0, 0, 0]), Ok(0o022));
+        let fd = m.files(257, [CWD as u64, file, 0x42, 0o666, 0, 0]).unwrap();
+        m.files(5, [fd, stat, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(stat + 24).unwrap() as u16, 0o100600);
+        assert_eq!(m.files(84, [p, 0, 0, 0, 0, 0]), Err(39));
+        assert_eq!(m.files(91, [fd, 0o4400, 0, 0, 0, 0]), Ok(0));
+        m.files(4, [file, stat, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(stat + 24).unwrap() as u16, 0o100400);
+        assert_eq!(m.files(21, [file, 2, 0, 0, 0, 0]), Err(13));
+        assert_eq!(m.files(2, [file, 1, 0, 0, 0, 0]), Err(13));
+        assert_eq!(m.files(87, [file, 0, 0, 0, 0, 0]), Ok(0));
+        let private = m.files(2, [file, 0x42, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(2, [file, 2, 0, 0, 0, 0]), Err(13));
+        // The creating descriptor remains valid even when future opens are denied.
+        assert_eq!(m.files(1, [private, p, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.files(87, [file, 0, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(263, [CWD as u64, p, 0x200, 0, 0, 0]), Ok(0));
+        assert!(m.fs.modes.is_empty());
     }
 
     #[test]

@@ -65,6 +65,7 @@ impl ProcFiles {
 
 struct Identity {
     pid: u64,
+    umask: u64,
     parent: u64,
     group: u64,
     session: u64,
@@ -100,6 +101,7 @@ impl Default for Family {
         Self {
             active: Identity {
                 pid: 1,
+                umask: 0o022,
                 parent: 0,
                 group: 1,
                 session: 1,
@@ -191,6 +193,14 @@ impl Family {
             _ => Err(38),
         }
     }
+    pub(super) fn mode(&self, requested: u64) -> u64 {
+        requested & !self.active.umask & 0o777
+    }
+
+    pub(super) fn set_umask(&mut self, mask: u64) -> u64 {
+        std::mem::replace(&mut self.active.umask, mask & 0o777)
+    }
+
     pub(super) fn id(&mut self) -> Result<u32> {
         let id = self
             .next
@@ -296,6 +306,7 @@ impl Machine<'_> {
         self.family.queue.push_front(Branch {
             identity: Identity {
                 pid,
+                umask: self.family.active.umask,
                 parent: self.family.pid(),
                 group: self.family.active.group,
                 session: self.family.active.session,

@@ -119,7 +119,8 @@ mod tests {
         let mut m = Machine::new(&mut tree, false);
         let p = m.vm.allocate(8192, 4096, 3).unwrap();
         m.vm.write(p, b"/tmp/file\0").unwrap();
-        let a = m.files(2, [p, 66, 0, 0, 0, 0]).unwrap();
+        // The second independent O_RDWR open requires owner permissions.
+        let a = m.files(2, [p, 66, 0o600, 0, 0, 0]).unwrap();
         let b = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
         let mut regs = Registers::default();
         let child = m.thread(&regs, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();

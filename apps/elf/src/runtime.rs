@@ -595,6 +595,12 @@ fn environment(fs: &mut Store) -> Vec<String> {
             "MESA_SHADER_CACHE_DISABLE=true",
         ]);
     }
+    // Servo ships a closed set of checked GStreamer plugins. Scanning them
+    // in the same process avoids cloning the entire graphics address space
+    // and blocking the first media features behind a scanner pipe.
+    if fs.files.contains_key("/servo/servoshell") {
+        env.push("GST_REGISTRY_FORK=no");
+    }
     env.into_iter().map(String::from).collect()
 }
 

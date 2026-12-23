@@ -1,4 +1,4 @@
-//! Nonblocking IPv4 connects. std::net::TcpStream::connect_timeout waits
+//! Nonblocking TCP connects. std::net::TcpStream::connect_timeout waits
 //! for SYN/ACK before returning, which would suspend every ELF thread.
 //! The Orbita ABI already separates creating a socket from polling it.
 use super::{
@@ -6,7 +6,42 @@ use super::{
     events::{ERR, HUP, IN, OUT},
 };
 use orbita_sdk::abi::AbiStatus;
-use std::time::{Duration, Instant};
+use std::{
+    net::{Ipv6Addr, SocketAddrV6},
+    time::{Duration, Instant},
+};
+
+// QEMU and physical machines may have a link-local IPv6 address but no
+// global route. An unroutable AAAA must not block a working IPv4 fallback.
+fn endpoints6(
+    peer: SocketAddrV6,
+    source: impl FnOnce(bool) -> Result<Ipv6Addr>,
+) -> Result<([u8; 18], [u8; 18])> {
+    let remote = *peer.ip();
+    if peer.port() == 0 || remote.is_unspecified() || remote.is_multicast() {
+        return Err(22);
+    }
+    let local = if remote.is_loopback() {
+        Ipv6Addr::LOCALHOST
+    } else {
+        let link_local = remote.is_unicast_link_local();
+        let addr = source(link_local)?;
+        if addr.is_unspecified()
+            || addr.is_loopback()
+            || addr.is_multicast()
+            || addr.is_unicast_link_local() != link_local
+        {
+            return Err(101);
+        }
+        addr
+    };
+    let mut from = [0; 18];
+    from[..16].copy_from_slice(&local.octets());
+    let mut to = [0; 18];
+    to[..16].copy_from_slice(&remote.octets());
+    to[16..].copy_from_slice(&peer.port().to_be_bytes());
+    Ok((from, to))
+}
 
 fn status(raw: u64) -> Result<u64> {
     if (raw as i64) >= 0 {
@@ -82,13 +117,13 @@ impl State {
 #[cfg(target_os = "orbita")]
 use {
     orbita_sdk::abi::{call, nr},
-    std::net::{Ipv4Addr, SocketAddrV4},
+    std::net::{Ipv4Addr, SocketAddr},
 };
 
 #[cfg(target_os = "orbita")]
 pub(super) struct Tcp {
     id: u64,
-    peer: SocketAddrV4,
+    peer: SocketAddr,
     state: State,
 }
 
@@ -101,27 +136,63 @@ impl Drop for Tcp {
 
 #[cfg(target_os = "orbita")]
 impl Tcp {
-    pub(super) fn open(peer: SocketAddrV4) -> Result<(Self, SocketAddrV4)> {
-        let id = status(call(
-            nr::SOCKET_CONNECT,
-            u32::from(*peer.ip()).into(),
-            peer.port().into(),
-            0,
-            0,
-        ))?;
+    pub(super) fn open(peer: SocketAddr) -> Result<(Self, SocketAddr)> {
+        let id = match peer {
+            SocketAddr::V4(peer) => status(call(
+                nr::SOCKET_CONNECT,
+                u32::from(*peer.ip()).into(),
+                peer.port().into(),
+                0,
+                0,
+            ))?,
+            SocketAddr::V6(peer) => {
+                let (local, remote) = endpoints6(peer, |link_local| {
+                    let mut bytes = [0; 16];
+                    let op = if link_local {
+                        nr::NET_IPV6_LINK_LOCAL
+                    } else {
+                        nr::NET_IPV6_GLOBAL
+                    };
+                    if status(call(op, bytes.as_mut_ptr() as u64, 16, 0, 0))? != 1 {
+                        return Err(101);
+                    }
+                    Ok(Ipv6Addr::from(bytes))
+                })?;
+                status(call(
+                    nr::SOCKET6_TCP_CONNECT,
+                    local.as_ptr() as u64,
+                    remote.as_ptr() as u64,
+                    64,
+                    0,
+                ))?
+            }
+        };
         let socket = Self {
             id,
             peer,
             state: State::start(Instant::now()),
         };
-        let mut bytes = [0u8; 6];
-        if status(call(nr::SOCKET_LOCAL, id, bytes.as_mut_ptr() as u64, 6, 0))? != 6 {
-            return Err(5);
-        }
-        let local = SocketAddrV4::new(
-            Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]),
-            u16::from_be_bytes([bytes[4], bytes[5]]),
-        );
+        let local = if peer.is_ipv4() {
+            let mut bytes = [0u8; 6];
+            if status(call(nr::SOCKET_LOCAL, id, bytes.as_mut_ptr() as u64, 6, 0))? != 6 {
+                return Err(5);
+            }
+            SocketAddr::from((
+                Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]),
+                u16::from_be_bytes([bytes[4], bytes[5]]),
+            ))
+        } else {
+            let mut bytes = [0u8; 18];
+            if status(call(nr::SOCKET6_LOCAL, id, bytes.as_mut_ptr() as u64, 0, 0))? != 18 {
+                return Err(5);
+            }
+            let mut ip = [0; 16];
+            ip.copy_from_slice(&bytes[..16]);
+            SocketAddr::from((
+                Ipv6Addr::from(ip),
+                u16::from_be_bytes([bytes[16], bytes[17]]),
+            ))
+        };
         Ok((socket, local))
     }
     pub(super) fn ready(&mut self) -> u32 {
@@ -144,7 +215,7 @@ impl Tcp {
         }
         Ok(())
     }
-    pub(super) fn peer(&mut self) -> Result<SocketAddrV4> {
+    pub(super) fn peer(&mut self) -> Result<SocketAddr> {
         self.connected().map_err(|_| 107)?;
         Ok(self.peer)
     }
@@ -205,6 +276,32 @@ impl Tcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn addresses_match_scope_and_reject_global_aaaa_without_a_route() {
+        let global = "2001:db8::1".parse::<Ipv6Addr>().unwrap();
+        let local = "fe80::a".parse::<Ipv6Addr>().unwrap();
+        let remote = "[2001:db8::2]:443".parse().unwrap();
+        let loopback = "[::1]:8000".parse().unwrap();
+        let (src, dst) = endpoints6(loopback, |_| panic!()).unwrap();
+        assert_eq!(&src[..16], &Ipv6Addr::LOCALHOST.octets());
+        assert_eq!(&dst[16..], &8000u16.to_be_bytes());
+        assert_eq!(endpoints6(remote, |_| Ok(local)), Err(101));
+        assert_eq!(endpoints6(remote, |_| Err(101)), Err(101));
+        let (src, dst) = endpoints6(remote, |link| {
+            assert!(!link);
+            Ok(global)
+        })
+        .unwrap();
+        assert_eq!(&src[..16], &global.octets());
+        assert_eq!(&dst[16..], &443u16.to_be_bytes());
+        assert!(
+            endpoints6("[fe80::2]:443".parse().unwrap(), |link| {
+                assert!(link);
+                Ok(local)
+            })
+            .is_ok()
+        );
+    }
     #[test]
     fn handshake_does_not_signal_writable_before_syn_ack() {
         let now = Instant::now();

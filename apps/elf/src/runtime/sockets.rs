@@ -310,9 +310,9 @@ impl Socket {
             return Err(106);
         }
         #[cfg(target_os = "orbita")]
-        if _nonblocking && let SocketAddr::V4(peer) = addr {
-            let (mut stream, local) = super::outbound::Tcp::open(peer)?;
-            self.local = local.into();
+        if _nonblocking {
+            let (mut stream, local) = super::outbound::Tcp::open(addr)?;
+            self.local = local;
             let handshake = stream.connected();
             self.connected = Endpoint::Outbound(stream);
             return handshake;
@@ -330,7 +330,7 @@ impl Socket {
         match &mut self.connected {
             Endpoint::Stream(s) => s.peer_addr().map_err(errno),
             #[cfg(target_os = "orbita")]
-            Endpoint::Outbound(s) => s.peer().map(SocketAddr::V4),
+            Endpoint::Outbound(s) => s.peer(),
             Endpoint::Client(client) => Ok(client.remote),
             Endpoint::Datagram(s) => s.peer_addr().map_err(errno),
             _ => Err(107),
