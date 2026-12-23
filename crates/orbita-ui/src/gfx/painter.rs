@@ -475,7 +475,8 @@ impl Painter {
         let dev = self.map_rect(r);
         let clip = *self.clips.last().unwrap();
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
-            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 2048. || dev.h > 2048.
+            || dev.w < 1.0 || dev.h < 1.0
+            || !super::bitmap::media_destination(math::round(dev.w) as i32, math::round(dev.h) as i32)
             || (!media && (dev.w > 383.0 || dev.h > 239.0))
             // Both renderers clip a scrolled bitmap against the instance's
             // rectangular clip. Leave complex rounded intersections to fallback.
@@ -909,6 +910,22 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_screen_media_can_scale_past_2048_physical_pixels() {
+        let mut painter = Painter::new();
+        painter.begin_frame(3440, 1440, 1.5, Color::BLACK);
+        let image = alloc::sync::Arc::new(
+            super::super::bitmap::BitmapWallpaper::from_rgb24(1, 1, &[1, 2, 3]).unwrap()
+        );
+        let rect = Rect::new(0., 84., 3440. / 1.5, 876.);
+        painter.media_card(rect, 0., Color::BLACK, (1, image.clone()));
+        assert_eq!(painter.frame.previews.len(), 1);
+        painter.bitmap_card(rect, 0., Color::BLACK, || Some((2, image.clone())));
+        painter.media_card(Rect::new(0.,0.,3000.,40.), 0., Color::BLACK, (3,image.clone()));
+        painter.media_card(Rect::new(0.,0.,2600.,1900.), 0., Color::BLACK, (4,image));
+        assert_eq!(painter.frame.previews.len(), 1);
+    }
 
     #[test]
     fn gallery_corners_inside_clip_arc_keep_their_bitmaps() {

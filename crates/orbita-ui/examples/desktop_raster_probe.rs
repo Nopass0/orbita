@@ -287,6 +287,7 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
     let mut snapshot = orbita_ui::gfx::Frame::default();
     let mut display_damage = Vec::new();
     let inline = std::env::args().any(|arg| arg == "--inline-cursor");
+    let share_rows = !std::env::args().any(|arg| arg == "--independent-bands");
     let mut runs = vec![("drag", 120, 1. / 60.), ("theme", 40, 0.18)];
     if std::env::args().any(|arg| arg == "--pointer") {
         runs.push(("pointer", 120, 1. / 120.));
@@ -297,6 +298,7 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         let mut switched = 0;
         let mut switch_pixels = 0;
         let mut cursor_only = 0;
+        let mut shared_rows = 0;
         for i in 0..=frames {
             let x = if tablet && name == "drag" {
                 origin + (60 - (i % 120 - 60i32).abs()) as f32 * 2.
@@ -383,6 +385,9 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
             }
             let damage = current.prepare_frame(frame, atlas);
             let workers = plan.prepare(&damage).min(available);
+            if share_rows {
+                shared_rows += current.share_window_rows(&plan, &mut bands, |b| &mut b.get_mut().unwrap().1);
+            }
             let prepared = Instant::now();
             let draw = || {
                 while let Some(j) = plan.claim() {
@@ -512,7 +517,7 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
             hits += h;
             misses += m;
         }
-        println!("foreground_hits={hits} misses={misses}");
+        println!("foreground_hits={hits} misses={misses} shared_rows={shared_rows}");
         if name == "pointer" {
             println!("cursor_only={cursor_only} inline={inline}");
             if !inline {

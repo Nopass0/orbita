@@ -42,7 +42,7 @@
 | --- | --- |
 | ![Диалог Google в госте при 100%, GOP](docs/media/orbita-browser-servo-google.png) | ![Проверка чтения пикселей и вывода Canvas при 100%, GOP](docs/media/orbita-browser-canvas.png) |
 
-[Страница example.org в том же браузере](docs/media/orbita-browser-servo-https.png)
+[Страница example.org в том же браузере](docs/media/orbita-browser-servo-https.png) · [Развёрнутое окно 3440×1440 при 150%](docs/media/orbita-browser-servo-wide.png)
 
 ![Публичная HTTPS-страница, Servo без окна, 320×240, WHPX, 2 vCPU и 2 ГиБ](docs/media/orbita-servo-https.png)
 

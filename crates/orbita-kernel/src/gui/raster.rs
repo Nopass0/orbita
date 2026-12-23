@@ -34,6 +34,7 @@ struct Work {
     switched: bool,
     switched_photo: bool,
     switched_layers: bool,
+    shared_rows: usize,
     pixels: usize,
     recorded: f64,
     queued: f64,
@@ -320,6 +321,9 @@ fn render() {
     }
     *work.painters.get_mut() = 0;
     let painters = work.plan.prepare(&work.damage);
+    work.shared_rows = work.renderer.share_window_rows(
+        &work.plan, &mut work.bands, |band| &mut band.get_mut().scratch,
+    );
     if painters < 2 {
         paint_available(&work);
         publish(work);
@@ -351,6 +355,7 @@ struct RasterStats {
     preview_free_kib: usize,
     hits: usize,
     misses: usize,
+    shared_rows: usize,
     pixels: usize,
     peak: usize,
 }
@@ -403,6 +408,7 @@ impl Pipeline {
             switched: false,
             switched_photo: false,
             switched_layers: false,
+            shared_rows: 0,
             pixels: 0,
             recorded: 0.,
             queued: 0.,
@@ -545,6 +551,7 @@ impl Pipeline {
         let layers = core::mem::take(&mut work.switched_layers);
         if !work.damage.is_empty() {
             self.stats.frames += 1;
+            self.stats.shared_rows += work.shared_rows;
             if switched {
                 self.stats.exchanges += 1;
                 self.stats.layer_exchanges += usize::from(layers);

@@ -174,6 +174,51 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    // At a band boundary the scanlines just exposed by a translation
+    // are still in the neighbouring ring. Both rings must describe the
+    // same old commands. draw() then validates them against the new ones,
+    // repairs changed pixels and repaints translucent corners as usual.
+    fn take_edge(
+        &mut self,
+        donor: &Self,
+        current: Range<usize>,
+        from_above: bool,
+        budget: usize,
+    ) -> usize {
+        let edge = if from_above
+            && current.start < self.rows.start && self.rows.start < current.end
+            && current.end <= self.rows.end
+        {
+            current.start..self.rows.start
+        } else if !from_above
+            && self.rows.start <= current.start && current.start < self.rows.end
+            && self.rows.end < current.end
+        {
+            self.rows.end..current.end
+        } else {
+            return 0;
+        };
+        let w = self.width;
+        if w == 0 || w != donor.width || self.atlas != donor.atlas
+            || donor.rows.start > edge.start || donor.rows.end < edge.end
+            || current.len() > self.pixels.len() / w || edge.len() > budget / w
+            || self.content.len() != donor.content.len()
+            || !self.content.iter().zip(&donor.content).all(|(a, b)| a.key == b.key)
+        {
+            return 0;
+        }
+        let slots = self.pixels.len() / w;
+        let source_slots = donor.pixels.len() / w;
+        let count = edge.len();
+        for j in edge {
+            let src = (j % source_slots) * w;
+            let dst = (j % slots) * w;
+            self.pixels[dst..dst + w].copy_from_slice(&donor.pixels[src..src + w]);
+        }
+        self.rows = current;
+        count
+    }
+
     // Window-local row j always lives in slot j % capacity. During vertical
     // motion the visible rows form a sliding interval. Its two ends can
     // wrap, but no two rows in that interval share a slot. Populate new
@@ -342,6 +387,51 @@ impl Cache {
     }
 }
 
+impl super::SoftRenderer {
+    /// Reuse window scanlines that moved across worker boundaries. Call
+    /// after preparing a frame and before dispatching any painters, with
+    /// the same plan and top-to-bottom band order used for painting.
+    /// Returns the number of window-local rows transferred. Stale or
+    /// incompatible strips fall back to normal painting without allocation.
+    pub fn share_window_rows<B>(
+        &self,
+        plan: &crate::gfx::bands::Bands,
+        bands: &mut [B],
+        scratch: fn(&mut B) -> &mut super::RasterScratch,
+    ) -> usize {
+        let Some(surface) = self.foreground.as_ref() else { return 0; };
+        if bands.len() < 2 || plan.count() != bands.len()
+            || plan.rows(bands.len() - 1).end != self.height as usize
+        {
+            return 0;
+        }
+        let (y, bottom) = (surface.rect.y as usize, surface.rect.bottom() as usize);
+        let width = surface.rect.w as usize;
+        // Bound serial work on large jumps. A small motion normally moves
+        // only a few rows. No extra storage is reserved for distant jumps.
+        let mut budget = 512 * 1024;
+        let mut shared = 0;
+        let mut transfer = |index: usize, from_above: bool| {
+            let rows = plan.rows(index);
+            if rows.start >= bottom || rows.end <= y { return; }
+            let visible = rows.start.max(y) - y..rows.end.min(bottom) - y;
+            let (upper, lower) = bands.split_at_mut(index + usize::from(!from_above));
+            let top = &mut scratch(upper.last_mut().unwrap()).window;
+            let next = &mut scratch(&mut lower[0]).window;
+            let (dst, src) = if from_above { (next, top) } else { (top, next) };
+            if dst.width != width || dst.atlas != self.atlas_gen { return; }
+            let copied = dst.take_edge(src, visible, from_above, budget);
+            shared += copied;
+            budget -= copied * width;
+        };
+        // Moving down, copy the bottom edge before the band above it
+        // overwrites those ring slots. Moving up needs the reverse order.
+        for index in (1..plan.count()).rev() { transfer(index, true); }
+        for index in 0..plan.count() - 1 { transfer(index, false); }
+        shared
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -388,6 +478,58 @@ mod tests {
             previous = Some(y);
         }
         assert_eq!(scratch.take_window_stats(), (9, 1));
+    }
+
+    #[test]
+    fn adjacent_rings_share_rows_in_both_directions_before_parallel_paint() {
+        use crate::gfx::bands::Bands;
+
+        let (w, h, stride) = (420, 763, 431);
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut plan = Bands::new(h as usize, 2);
+        let mut caches: Vec<_> = (0..plan.count()).map(|_| RasterScratch::default()).collect();
+        let mut actual = vec![42; stride * h as usize];
+        let mut expected = actual.clone();
+        let mut p = Painter::new();
+        let mut previous = 30usize;
+        for (i, y) in [30usize, 34, 40, 28, 26, 29, 33, 37, 35, 29].into_iter().enumerate() {
+            let x = 20. + 2. * i as f32;
+            let rect = Rect::new(x, y as f32, 320., 658.);
+            p.begin_frame(w, h, 1., Color::BLACK);
+            p.rect(p.screen, 0., Paint::linear(34., Color::BLACK, Color::WHITE));
+            let start = p.instance_count();
+            p.shadow(rect, 9., Shadow::new(0., 4., 12., -4., Color::BLACK));
+            p.rect(rect, 9., Paint::Solid(Color::WHITE));
+            for j in 0..42 {
+                let area = Rect::new(x + 9., y as f32 + 8. + j as f32 * 15., 286., 11.);
+                let rgb = if j == 23 && i == 4 { 0xff8073 } else { 0x050307 * j };
+                p.rect(area, 2., Paint::Solid(Color::rgb_hex(rgb)));
+            }
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            plan.prepare(&damage);
+            assert_eq!(renderer.share_window_rows(&plan, &mut caches[1..], |s| s), 0);
+            if i == 6 { caches[1].window.atlas ^= 1; }
+            if i == 8 { caches[2].window.content[3].key ^= 1; }
+            let shared = renderer.share_window_rows(&plan, &mut caches, |s| s);
+            let available = (plan.count() - 1) * previous.abs_diff(y);
+            if i == 6 || i == 8 {
+                assert!(shared < available, "incompatible neighbour at step {i}");
+            } else if i <= 4 {
+                assert_eq!(shared, available, "step {i}");
+            }
+            assert_eq!(renderer.share_window_rows(&plan, &mut caches, |s| s), 0);
+            while let Some(index) = plan.claim() {
+                let range = plan.rows(index);
+                renderer.paint_rows(frame, atlas, &damage, range.start,
+                    &mut actual[range.start * stride..range.end * stride], stride, &mut caches[index]);
+            }
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, stride);
+            assert!(actual == expected, "changed pixels or pitch padding at step {i}");
+            previous = y;
+        }
     }
 
     #[test]

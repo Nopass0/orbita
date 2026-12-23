@@ -8,6 +8,19 @@ use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags},
 
 mod scale;
 
+/// Bound the physical destination independently of decoded media dimensions.
+/// A 1920-pixel frame can cover a 3440-pixel display without a larger bitmap.
+pub(crate) const MAX_MEDIA_EDGE: i32 = 4096;
+/// Maximum number of physical pixels touched by one media card before clipping.
+pub(crate) const MAX_MEDIA_AREA: i32 = 4096 * 2160;
+
+/// Accept landscape and portrait display surfaces within the same area limit.
+pub fn media_destination(width: i32, height: i32) -> bool {
+    (1..=MAX_MEDIA_EDGE).contains(&width)
+        && (1..=MAX_MEDIA_EDGE).contains(&height)
+        && width * height <= MAX_MEDIA_AREA
+}
+
 // RGB Sub is used for every row of the bundled Full HD artwork. Three
 // independent byte sums reconstruct one BGRA pixel directly. If the next
 // scanline is None or Sub, no one needs an intermediate unfiltered row.
@@ -341,6 +354,8 @@ impl BitmapWallpaper {
         clip: [i32; 4],
         radius: u16,
     ) -> bool {
+        // Public thumbnail calls retain their previous per-axis limit.
+        if card[2] > 2048 || card[3] > 2048 { return false; }
         self.blit_fading_preview(target, viewport, card, clip, radius, 256)
     }
 
@@ -358,8 +373,7 @@ impl BitmapWallpaper {
         if !(1..=256).contains(&opacity) { return false; }
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
-        if !(1..=2048).contains(&w)
-            || !(1..=2048).contains(&h) || width > stride
+        if !media_destination(w, h) || width > stride
             || stride.checked_mul(height).is_none_or(|n| n > target.len())
         {
             return false;
@@ -494,6 +508,24 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn large_media_destination_clips_to_the_target_without_changing_image_limits() {
+        let image = super::BitmapWallpaper::from_rgb24(1, 1, &[0x10,0x1c,0x34]).unwrap();
+        let mut target = [0; 8];
+        let card = [-3437, -1312, 3440, 1314];
+        let clip = [1, 0, 3, 2];
+        assert!(image.blit_fading_preview(&mut target, (3, 2, 4), card, clip, 0, 256));
+        assert_eq!(target, [0, 0xff101c34, 0xff101c34, 0, 0, 0xff101c34, 0xff101c34, 0]);
+        assert!(!image.blit_rounded_preview(&mut target, (3, 2, 4), card, clip, 0));
+        assert!(super::media_destination(4096, 2160));
+        assert!(super::media_destination(2160, 4096));
+        let old = target;
+        for (w, h) in [(0, 1), (-1, 1), (4097, 1), (16, 4097), (4096, 2161), (i32::MAX, i32::MAX)] {
+            assert!(!image.blit_fading_preview(&mut target, (3, 2, 4), [0, 0, w, h], clip, 0, 256));
+            assert_eq!(target, old);
+        }
+    }
+
     #[test]
     fn browser_rgb24_rows_have_separate_limits_and_owned_pixels() {
         use super::BitmapWallpaper;
