@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use orbita_arch_x86_64::smp_ap;
 use orbita_ui::{
     Rect,
-    gfx::{Frame, bands::Bands, soft::{CursorLayer, RasterScratch, SavedScene, SoftRenderer, ThemePreview}, text::Atlas, timing::{FrameStamp, RasterTimings, SelectionTimer}},
+    gfx::{Frame, bands::{Bands, DeferredPainter}, soft::{CursorLayer, RasterScratch, SavedScene, SoftRenderer, ThemePreview}, text::Atlas, timing::{FrameStamp, RasterTimings, SelectionTimer}},
     shell::wallpaper,
     tokens::{AccentChoice, Theme, ThemeMode},
 };
@@ -43,12 +43,14 @@ struct Work {
     stamp: FrameStamp,
     clear: Option<[f32; 4]>,
     painters: AtomicUsize,
+    delayed_help: AtomicBool,
 }
 
 static QUEUED: Mutex<Option<Work>> = Mutex::new(None);
 // Dispatching a callback does not make it a participant in this frame.
 // Under host CPU contention an AP can wake up after all bands were painted.
 static HELPERS: Mutex<Weak<Work>> = Mutex::new(Weak::new());
+static DEFERRED: DeferredPainter = DeferredPainter::new();
 static DONE: Mutex<Option<Work>> = Mutex::new(None);
 
 enum Background {
@@ -291,8 +293,9 @@ fn publish(mut work: Work) {
     *DONE.lock() = Some(work);
 }
 
-fn paint_available(work: &Work) {
+fn paint_available(work: &Work, deferred: bool) {
     if let Some(first) = work.plan.claim() {
+        if deferred { work.delayed_help.store(true, Ordering::Relaxed); }
         work.painters.fetch_add(1, Ordering::Relaxed);
         paint(work, first);
         while let Some(index) = work.plan.claim() {
@@ -301,8 +304,8 @@ fn paint_available(work: &Work) {
     }
 }
 
-fn finish(work: Arc<Work>) {
-    paint_available(&work);
+fn finish(work: Arc<Work>, deferred: bool) {
+    paint_available(&work, deferred);
     // Each admitted worker has one strong reference. The last one owns
     // the frame and publishes all completed rows without a spin barrier.
     if let Some(work) = Arc::into_inner(work) {
@@ -314,7 +317,13 @@ fn assist() {
     // A delayed callback can join the current frame, never a published
     // one. Release the slot before touching any band or publishing.
     let work = HELPERS.lock().upgrade();
-    if let Some(work) = work { finish(work); }
+    if let Some(work) = work { finish(work, false); }
+}
+
+fn assist_after_quantum() {
+    DEFERRED.started();
+    let work = HELPERS.lock().upgrade();
+    if let Some(work) = work { finish(work, true); }
 }
 
 fn render() {
@@ -330,25 +339,29 @@ fn render() {
         CANCEL_PREVIEW.store(true, Ordering::Release);
     }
     *work.painters.get_mut() = 0;
+    *work.delayed_help.get_mut() = false;
     let painters = work.plan.prepare(&work.damage);
     work.shared_rows = work.renderer.share_window_rows(
         &work.plan, &mut work.bands, |band| &mut band.get_mut().scratch,
     );
     if painters < 2 {
-        paint_available(&work);
+        paint_available(&work, false);
         publish(work);
         return;
     }
     let work = Arc::new(work);
     *HELPERS.lock() = Arc::downgrade(&work);
-    // Never queue a band behind an app quantum or wallpaper decode.
-    // If all helpers are busy the primary drains the list on its own.
+    // Never queue a band behind an app quantum or wallpaper decode. If
+    // all helpers are busy the primary drains the list without waiting.
+    // One bounded wake-up can borrow a newly idle AP for unclaimed strips.
     let mut admitted = 1;
-    for cpu in 1..smp_ap::online_workers() as usize {
+    let workers = smp_ap::online_workers() as usize;
+    for cpu in 1..workers {
         if admitted == painters { break; }
         admitted += usize::from(smp_ap::submit_if_idle(cpu, assist));
     }
-    finish(work);
+    DEFERRED.schedule(workers, painters, admitted, || smp_ap::submit_to(1, assist_after_quantum));
+    finish(work, false);
 }
 
 #[derive(Default)]
@@ -366,6 +379,7 @@ struct RasterStats {
     hits: usize,
     misses: usize,
     shared_rows: usize,
+    delayed_help: usize,
     pixels: usize,
     peak: usize,
 }
@@ -427,6 +441,7 @@ impl Pipeline {
             stamp: FrameStamp::default(),
             clear: None,
             painters: AtomicUsize::new(0),
+            delayed_help: AtomicBool::new(false),
         };
         Some(Self { idle: Some(work), pending: None, recorded: 0., timings: Box::default(),
             stats: RasterStats::default(),
@@ -570,6 +585,7 @@ impl Pipeline {
             }
             self.stats.pointer_only += usize::from(work.pointer_only);
             self.stats.parallel += usize::from(painters > 1);
+            self.stats.delayed_help += usize::from(*work.delayed_help.get_mut());
             self.stats.pixels += work.pixels;
             self.stats.peak = self.stats.peak.max(work.pixels);
             self.timings.presented([work.stamp.started(), work.recorded, work.queued,

@@ -164,7 +164,7 @@ impl Report {
         let stats = self.stats;
         if stats.frames != 0 {
             orbita_std::println!(
-                "Orbita OS: gui raster frames={} parallel={} window_hits={} window_misses={} pixels_avg={} pixels_max={} cursor_only={} exchanges={} full_exchanges={} preview_checks={} preview_jobs={} preview_free_kib={} exchange_pixels_avg={} layer_exchanges={} shared_rows={}",
+                "Orbita OS: gui raster frames={} parallel={} window_hits={} window_misses={} pixels_avg={} pixels_max={} cursor_only={} exchanges={} full_exchanges={} preview_checks={} preview_jobs={} preview_free_kib={} exchange_pixels_avg={} layer_exchanges={} shared_rows={} delayed_help={}",
                 stats.frames,
                 stats.parallel,
                 stats.hits,
@@ -182,7 +182,8 @@ impl Report {
                     .checked_div(stats.exchanges)
                     .unwrap_or(0),
                 stats.layer_exchanges,
-                stats.shared_rows
+                stats.shared_rows,
+                stats.delayed_help
             );
         }
         if let Some((p95, worst)) = self.phases {

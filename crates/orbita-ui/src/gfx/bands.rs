@@ -1,9 +1,43 @@
 //! Disjoint row ranges for the software compositor. The backing storage
 //! for each range persists across frames, independent of which CPU paints it.
 use crate::Rect;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const MAX_BANDS: usize = 16;
+
+/// One optional wake-up behind an occupied helper when the primary painter
+/// would otherwise be alone. The notification never holds a frame or owns a
+/// strip. A late helper must acquire the latest frame and claim its own work.
+#[derive(Default)]
+pub struct DeferredPainter(AtomicBool);
+
+impl DeferredPainter {
+    /// Create an idle notification slot.
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// Try to schedule a single helper. Leave at least one application
+    /// processor outside this request. A full scheduler queue returns the
+    /// notification slot immediately so later frames can try again.
+    pub fn schedule(&self, workers: usize, wanted: usize, active: usize, submit: impl FnOnce() -> bool) -> bool {
+        if workers < 3 || wanted < 2 || active != 1
+            || self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_err()
+        {
+            return false;
+        }
+        if submit() {
+            return true;
+        }
+        self.started();
+        false
+    }
+
+    /// Retire the pending wake-up before looking for actual work.
+    pub fn started(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// A frame-local work list. Rebuild only after all readers have returned.
 pub struct Bands {
@@ -121,6 +155,25 @@ mod tests {
         assert_eq!(b.claim(), None);
         assert_eq!(b.prepare(&[]), 0);
         assert_eq!(b.claim(), None);
+    }
+
+    #[test]
+    fn delayed_wakeup_is_bounded_and_recovers_after_a_full_queue() {
+        let admission = DeferredPainter::new();
+        for (workers, wanted, active) in [(2, 4, 1), (3, 1, 1), (3, 3, 2)] {
+            assert!(!admission.schedule(workers, wanted, active, || unreachable!()));
+        }
+        assert!(!admission.schedule(3, 8, 1, || false));
+        assert!(admission.schedule(3, 8, 1, || true));
+        for _ in 0..100 {
+            assert!(!admission.schedule(3, 8, 1, || unreachable!()));
+        }
+        admission.started();
+        assert!(admission.schedule(3, 8, 1, || {
+            admission.started();
+            true
+        }));
+        assert!(admission.schedule(3, 8, 1, || true));
     }
 
     #[test]
