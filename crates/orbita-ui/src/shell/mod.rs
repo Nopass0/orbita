@@ -41,6 +41,9 @@ pub mod chrome;
 #[cfg(feature = "system")]
 pub mod resources;
 mod design;
+mod icon_style;
+pub use icon_style::IconStyle;
+mod panel;
 mod dock;
 pub(crate) mod transfer;
 mod window_controls;
@@ -62,6 +65,7 @@ pub(crate) fn window_shadow(mode: ThemeMode, focus: f32) -> Shadow {
 }
 
 /// Common network label using the ASCII hyphen present in the UI font.
+#[cfg(test)]
 pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
 
 /// Maximum history entries; popups have their own smaller active queue.
@@ -97,7 +101,7 @@ pub struct Settings {
     pub vsync: bool,
     /// «Не беспокоить» — тосты не показываются.
     pub dnd: bool,
-    /// Громкость (демо-контрол центра управления).
+    /// Playback level from 0 (silent) to 1 (full scale).
     pub volume: f32,
     /// Single taskbar layout instead of floating dock.
     pub bottom: bool,
@@ -105,11 +109,15 @@ pub struct Settings {
     pub list_launcher: bool,
     /// Cursor size in logical pixels.
     pub cursor_size: f32,
+    /// Icon treatment for the launcher, dock and bottom taskbar.
+    pub icon_style: IconStyle,
     /// Play system feedback sounds.
     pub sounds: bool,
     /// Displayed UTC offset of the local RTC in minutes.
     pub utc_offset: i16,
-    /// Wi‑Fi включён (демо).
+    /// Hide notification titles and text in transient popups, preserving history.
+    pub redact: bool,
+    /// Compatibility field from old UI01 profiles, ignored by the network driver.
     pub wifi: bool,
 }
 
@@ -123,12 +131,13 @@ impl Default for Settings {
             accent: AccentChoice::Blue,
             wallpaper: Wallpaper::WallA,
             look: Look::default(),
-            show_fps: true,
+            show_fps: false,
             vsync: false,
             dnd: false,
             volume: 0.62,
-            bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0,
-            wifi: true,
+            bottom: false, list_launcher: false, cursor_size: 28., icon_style: IconStyle::Color, sounds: true, utc_offset: 0,
+            redact: false,
+            wifi: false,
         }
     }
 }
@@ -375,6 +384,7 @@ pub struct Desktop {
     requests: Vec<Request>,
     /// Открытое меню верхней панели (индекс «Файл/Правка/Вид»).
     pub topbar_menu: Option<usize>,
+    panel_choice: Option<panel::Pending>,
     welcomed: bool,
     raise: Option<u64>,
     /// Время старта анимации загрузки (`None` — загрузчик завершён).
@@ -473,6 +483,7 @@ impl Desktop {
             start_time: None,
             requests: Vec::new(),
             topbar_menu: None,
+            panel_choice: None,
             welcomed: false,
             raise: None,
             intro_start: None,
@@ -513,6 +524,12 @@ impl Desktop {
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        // A restored v1 session can still name a standalone system utility.
+        let (kind, arg) = match kind {
+            AppKind::About => (AppKind::Settings, Some("about")),
+            AppKind::Monitor => (AppKind::Settings, Some("display")),
+            _ => (kind, arg),
+        };
         let name = match kind {
             AppKind::Files => "explorer",
             AppKind::Settings => "preferences",
@@ -812,6 +829,7 @@ impl Desktop {
         }
 
         self.global_shortcuts();
+        panel::dispatch(self);
 
         // 1. Обои — статичный кэшируемый пакет.
         let theme = self.ui.theme;
@@ -1269,6 +1287,25 @@ impl Desktop {
         let out = match cmd {
             "panel" => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
             "launcher" => { settings.list_launcher = arg == "list"; format!("launcher {arg}") }
+            "icons" => {
+                if let Some(style) = IconStyle::parse(arg).filter(|_| parts.next().is_none()) { settings.icon_style = style; }
+                else if !arg.is_empty() { return Some(alloc::vec![String::from("icons [color|tinted|mono]")]); }
+                format!("icons {}", settings.icon_style.key())
+            }
+            "volume" => {
+                if let Some(percent @ 0..=100) = arg.parse::<u8>().ok().filter(|_| parts.next().is_none()) { settings.volume = f32::from(percent) / 100.; }
+                else if !arg.is_empty() { return Some(alloc::vec![String::from("volume [0..100]")]); }
+                format!("volume {:.0}%", settings.volume * 100.)
+            }
+            "previews" => {
+                match (arg, parts.next()) {
+                    ("hide", None) => settings.redact = true,
+                    ("show", None) => settings.redact = false,
+                    ("", None) => {}
+                    _ => return Some(alloc::vec![String::from("previews [show|hide]")]),
+                }
+                format!("previews {}", if settings.redact { "hide" } else { "show" })
+            }
             "sound" => { settings.sounds = arg != "off"; format!("sound {arg}") }
             "timezone" => {
                 if let Ok(n @ -720..=840) = arg.parse() { settings.utc_offset = n; }

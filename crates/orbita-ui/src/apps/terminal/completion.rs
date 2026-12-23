@@ -6,7 +6,7 @@ use crate::{input::{FrameInput, Key}, system::{SystemPort, join_path}, ui::TextE
 const DESKTOP_COMMANDS: &[&str] = &[
     "accent", "anim", "blur", "edit", "exit", "fps", "nano", "notify",
     "open", "theme", "vim", "vsync", "wallpaper", "history", "panel", "launcher",
-    "sound", "timezone", "cursor", "lang",
+    "sound", "timezone", "cursor", "lang", "icons", "volume", "previews",
 ];
 const DISPLAY_LIMIT: usize = 12;
 

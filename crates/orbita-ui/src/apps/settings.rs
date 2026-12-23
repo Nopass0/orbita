@@ -55,9 +55,9 @@ impl Section {
             Section::Network => language.text("Сеть", "Network"),
             Section::Notifications => language.text("Уведомления", "Notifications"),
             Section::Security => language.text("Безопасность", "Security"),
-            Section::Account => language.text("Аккаунт", "Account"),
+            Section::Account => language.text("Профиль", "Profile"),
             Section::About => language.text("О системе", "About"),
-            Section::Language => language.text("Язык", "Language"),
+            Section::Language => language.text("Язык и время", "Language and time"),
         }
     }
 
@@ -93,27 +93,34 @@ const BINDINGS: &[(&str, Action)] = {
         ("about", Open(About)), ("language", Open(Language)),
         ("wallpapers", Field(Appearance, Control::Gallery)),
         ("theme", Field(Appearance, Control::Theme)),
+        ("icons", Field(Appearance, Control::Icons)),
         ("swatches", Field(Appearance, Control::Accent)),
         ("wallpaper", Field(Appearance, Control::Wallpaper)),
         ("blur", Field(Appearance, Control::Blur)),
         ("noise", Field(Appearance, Control::Noise)),
         ("anim", Field(Appearance, Control::Animations)),
         ("cursor", Field(Appearance, Control::Cursor)),
+        ("pointer-size", Field(Appearance, Control::PointerSize)),
         ("panel", Field(Appearance, Control::Panel)),
         ("launcher", Field(Appearance, Control::Launcher)),
         ("sounds", Field(Appearance, Control::Sounds)),
+        ("volume", Field(Appearance, Control::Volume)),
         ("frames", Field(Display, Control::FrameStats)),
         ("fps", Field(Display, Control::Fps)),
         ("vsync", Field(Display, Control::Vsync)),
         ("hardware", Field(Display, Control::Hardware)),
         ("wifi", Field(Network, Control::Wifi)),
         ("wired", Field(Network, Control::Wired)),
+        ("refresh-net", Field(Network, Control::RefreshNetwork)),
         ("dnd", Field(Notifications, Control::Dnd)),
         ("notify", Field(Notifications, Control::Notify)),
+        ("redact", Field(Security, Control::Redact)),
         ("protection", Field(Security, Control::Security)),
         ("profile", Field(Account, Control::Profile)),
+        ("open-home", Field(Account, Control::OpenHome)),
         ("facts", Field(About, Control::About)),
         ("locale", Field(Language, Control::Language)),
+        ("timezone", Field(Language, Control::Timezone)),
         ("shortcut", Field(Language, Control::Shortcut)),
     ]
 };
@@ -149,8 +156,7 @@ impl SettingsApp {
                 BINDINGS,
             ),
             section, search: TextEdit::default(), scroll: 0., last_page: None,
-            state: State { gallery: wallpaper::PreviewCache::default(), network: None,
-                auto_login: true, sync: false, remote: false },
+            state: State { gallery: wallpaper::PreviewCache::default(), network: None },
         }
     }
 
@@ -211,7 +217,6 @@ impl SettingsApp {
             }
         }
         let before = *cx.settings;
-        let profile = (self.state.auto_login, self.state.sync, self.state.remote);
         let (view, bindings) = self.panel.parts();
         let current = self.section;
         let fields = self.fields;
@@ -223,7 +228,7 @@ impl SettingsApp {
                 }
             });
         if let Some(remote) = self.remote.as_mut() {
-            remote::send_changes(remote, before, cx.settings, profile, &mut self.state);
+            remote::send_changes(remote, before, cx.settings);
         }
     }
 }

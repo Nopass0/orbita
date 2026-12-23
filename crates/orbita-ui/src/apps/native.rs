@@ -283,6 +283,7 @@ impl NativeView {
     /// Consume the oldest pending action. At most 32 events are queued per window.
     pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
 
+    #[cfg(test)]
     pub(super) fn pending(&self) -> bool { !self.events.is_empty() }
 
     pub(super) fn background(&self, theme: &Theme) -> Option<Color> {

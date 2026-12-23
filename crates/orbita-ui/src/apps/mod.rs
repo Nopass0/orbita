@@ -5,7 +5,6 @@
 //! | Терминал | [`terminal`] | настоящий shell ОС, история, цвета, прокрутка |
 //! | Проводник | [`explorer`] | навигация, плитки/список, сведения, удаление, новая папка |
 //! | Настройки | [`settings`] | тема, акцент, обои, блюр, шум, анимации, курсор, FPS |
-//! | Монитор | [`monitor`] | график FPS, время кадра, GPU, память |
 //! | Редактор | [`editor`] | многострочное редактирование, сохранение `Ctrl+S` |
 //! | Orbita | [`about`] | сведения о системе |
 
@@ -28,7 +27,8 @@ pub mod calculator;
 pub mod editor;
 pub mod explorer;
 pub mod hosted;
-pub mod monitor;
+#[cfg(test)]
+mod monitor;
 pub mod native;
 pub mod settings;
 pub mod terminal;
@@ -46,7 +46,7 @@ pub enum AppKind {
     Terminal,
     /// Редактор текста.
     Editor,
-    /// Монитор производительности.
+    /// Ключ старых сессий, открывает раздел производительности настроек.
     Monitor,
     /// Настройки.
     Settings,
@@ -64,12 +64,12 @@ pub enum AppKind {
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 10] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Images, AppKind::Video, AppKind::Browser];
+    pub const ALL: [AppKind; 9] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Settings, AppKind::Calculator, AppKind::Images, AppKind::Video, AppKind::Browser];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 6] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings];
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Browser, AppKind::Settings];
 
     /// Название (существительное, как требует дизайн-система).
     ///
@@ -154,6 +154,9 @@ impl AppKind {
     /// ```
     pub fn from_key(k: &str) -> Option<AppKind> {
         let k = k.trim();
+        if matches!(k.to_lowercase().as_str(), "monitor" | "монитор") {
+            return Some(AppKind::Monitor);
+        }
         AppKind::ALL.iter().copied().find(|a| a.key() == k || a.title().to_lowercase() == k.to_lowercase())
     }
 
@@ -181,6 +184,10 @@ impl AppKind {
 /// Принимает: контекст, вид приложения, квадрат и признак «в доке»
 /// (в доке радиус 14px, шум слабее, глиф 21px).
 pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
+    draw_app_glyph(ui, kind, kind.glyph(), r, dock)
+}
+
+pub(crate) fn draw_app_glyph(ui: &mut Ui, kind: AppKind, glyph: Icon, r: Rect, dock: bool) {
     let t = ui.theme;
     let rad = if dock { 14.0 * r.w / 44.0 } else { r.w * 0.3 };
     let paint = match kind {
@@ -207,7 +214,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
     if kind == AppKind::About {
         ui.icon(Icon::Logo, r.center_box(0.82 * r.w, 0.82 * r.h), Color::WHITE);
     } else {
-        ui.icon_w(kind.glyph(), r.center_box(g, g), Color::WHITE, if dock { 1.9 / 1.75 } else { 2.0 / 1.75 });
+        ui.icon_w(glyph, r.center_box(g, g), Color::WHITE, if dock { 1.9 / 1.75 } else { 2.0 / 1.75 });
     }
 }
 
@@ -265,8 +272,6 @@ impl AppCx<'_> {
 
 /// Состояние открытого приложения.
 pub enum App {
-    /// Сведения о системе.
-    About(about::AboutApp),
     /// Проводник.
     Files(explorer::ExplorerApp),
     /// Терминал.
@@ -275,8 +280,6 @@ pub enum App {
     Browser(browser::BrowserApp),
     /// Редактор.
     Editor(editor::EditorApp),
-    /// Монитор.
-    Monitor(monitor::MonitorApp),
     /// Настройки.
     Settings(settings::SettingsApp),
     /// Оконный калькулятор.
@@ -291,12 +294,12 @@ impl App {
     /// Принимает: вид, необязательный аргумент (путь/раздел) и порт системы.
     pub fn new(kind: AppKind, arg: Option<&str>, sys: &mut dyn SystemPort) -> App {
         match kind {
-            AppKind::About => App::About(about::AboutApp::new()),
+            AppKind::About => App::Settings(settings::SettingsApp::new(Some("about"))),
             AppKind::Files => App::Files(explorer::ExplorerApp::new(arg.unwrap_or("/home/user"), sys)),
             AppKind::Terminal => App::Terminal(terminal::TerminalApp::new_at(arg, sys)),
             AppKind::Browser => App::Browser(browser::BrowserApp::new(arg)),
             AppKind::Editor => App::Editor(editor::EditorApp::new(arg, sys)),
-            AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
+            AppKind::Monitor => App::Settings(settings::SettingsApp::new(Some("display"))),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
             AppKind::Images | AppKind::Video | AppKind::Native => App::Native(native::NativeView::default()),
@@ -306,12 +309,10 @@ impl App {
     /// Вид приложения.
     pub fn kind(&self) -> AppKind {
         match self {
-            App::About(_) => AppKind::About,
             App::Files(_) => AppKind::Files,
             App::Terminal(_) => AppKind::Terminal,
             App::Browser(_) => AppKind::Browser,
             App::Editor(_) => AppKind::Editor,
-            App::Monitor(_) => AppKind::Monitor,
             App::Settings(_) => AppKind::Settings,
             App::Calculator(_) => AppKind::Calculator,
             App::Native(_) => AppKind::Native,
@@ -350,8 +351,6 @@ impl App {
             App::Files(app) => Some(&mut app.panel),
             App::Settings(app) => Some(&mut app.panel),
             App::Calculator(app) => Some(&mut app.panel),
-            App::About(app) => Some(&mut app.panel),
-            App::Monitor(app) => Some(&mut app.panel),
             App::Terminal(app) => Some(&mut app.panel),
             App::Browser(app) => Some(&mut app.panel),
             App::Editor(app) => Some(&mut app.panel),
@@ -365,8 +364,6 @@ impl App {
             App::Files(app) => app.panel.background(&ui.theme),
             App::Settings(app) => app.panel.background(&ui.theme),
             App::Calculator(app) => app.panel.background(&ui.theme),
-            App::About(app) => app.panel.background(&ui.theme),
-            App::Monitor(app) => app.panel.background(&ui.theme),
             App::Terminal(app) => app.panel.background(&ui.theme),
             App::Browser(app) => app.panel.background(&ui.theme),
             App::Editor(app) => app.panel.background(&ui.theme),
@@ -395,40 +392,17 @@ impl App {
     /// Рисует тело окна.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         match self {
-            App::About(a) => a.ui(cx, body),
             App::Files(a) => a.ui(cx, body),
             App::Terminal(a) => a.ui(cx, body),
             App::Browser(a) => a.ui(cx, body),
             App::Editor(a) => a.ui(cx, body),
-            App::Monitor(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),
             App::Calculator(a) => a.ui(cx, body),
             App::Native(a) => a.draw(cx, body),
         }
     }
 
-    /// Пункты меню «Файл / Правка / Вид» верхней панели для приложения.
-    pub fn menus(&self) -> [(&'static str, Vec<crate::ui::MenuItem>); 3] {
-        use crate::ui::MenuItem;
-        let file = alloc::vec![
-            MenuItem::new("Новое окно", Some(Icon::IPlus)).kbd("Ctrl N"),
-            MenuItem::new("Открыть проводник", Some(Icon::IFolder)),
-            MenuItem::sep(),
-            MenuItem::new("Закрыть окно", Some(Icon::IClose)).kbd("Ctrl W"),
-        ];
-        let edit = alloc::vec![
-            MenuItem::new("Копировать", Some(Icon::ICopy)).kbd("Ctrl C"),
-            MenuItem::new("Вставить", Some(Icon::IFile)).kbd("Ctrl V"),
-            MenuItem::new("Вырезать", Some(Icon::IScissors)).kbd("Ctrl X"),
-        ];
-        let view = alloc::vec![
-            MenuItem::new("Развернуть", Some(Icon::IMax)).kbd("F11"),
-            MenuItem::new("Свернуть", Some(Icon::IMinus)),
-            MenuItem::sep(),
-            MenuItem::new("Оформление…", Some(Icon::IPalette)),
-        ];
-        [("Файл", file), ("Правка", edit), ("Вид", view)]
-    }
+
 }
 
 /// Шапка раздела: заголовок `title-lg` и подзаголовок.

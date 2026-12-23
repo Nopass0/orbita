@@ -43,6 +43,8 @@ impl Settings {
         ]) {
             *slot = u8::from(value);
         }
+        b[76] = self.icon_style as u8;
+        b[77] = u8::from(self.redact);
         b
     }
     /// Restore every preference from a checked UI01 record.
@@ -50,7 +52,7 @@ impl Settings {
         if b.len() != 80
             || &b[..4] != b"UI01"
             || b[66..76].iter().any(|v| *v > 1)
-            || b[76..] != [0; 4]
+            || b[77] > 1 || b[78..] != [0; 2]
         {
             return None;
         }
@@ -86,6 +88,8 @@ impl Settings {
         s.list_launcher = b[73] != 0;
         s.sounds = b[74] != 0;
         s.wifi = b[75] != 0;
+        s.redact = b[77] != 0;
+        s.icon_style = super::IconStyle::from_index(b[76] as u32)?;
         Some(s)
     }
 }
@@ -97,6 +101,7 @@ mod tests {
     fn live_appearance_controls_and_audio_round_trip() {
         let mut s = Settings::default();
         s.accent = AccentChoice::Rose;
+        s.icon_style = super::super::IconStyle::Tinted;
         s.sounds = false;
         s.volume = 0.22;
         s.cursor_size = 44.;
@@ -104,6 +109,7 @@ mod tests {
         s.utc_offset = 330;
         s.bottom = true;
         s.dnd = true;
+        s.redact = true;
         s.show_fps = false;
         for w in wallpaper::Wallpaper::ALL {
             s.wallpaper = w;
@@ -116,6 +122,12 @@ mod tests {
         for n in 0..b.len() {
             assert_eq!(Settings::from_portable(&b[..n]), None);
         }
+        for index in 76..80 {
+            b[index] = 3;
+            assert_eq!(Settings::from_portable(&b), None);
+            b[index] = 0;
+        }
+        assert_eq!(Settings::from_portable(&b).unwrap().icon_style, super::super::IconStyle::Color);
         b[52..56].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(Settings::from_portable(&b), None);
     }

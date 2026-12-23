@@ -22,10 +22,6 @@ const STOCK: &[(&str, &str, &str)] = &[
     design!("explorer", "../../../../assets/ui/explorer"),
     design!("settings-panel", "../../../../assets/ui/settings"),
     design!("calculator", "../../../../apps/calculator/ui"),
-    design!("monitor", "../../../../apps/monitor/ui"),
-    design!("about", "../../../../apps/about/ui"),
-    design!("settings", "../../../../apps/settings/ui"),
-    design!("files", "../../../../apps/files/ui"),
     design!("images", "../../../../apps/images/ui"),
     design!("video", "../../../../apps/video/ui"),
     (
@@ -49,7 +45,7 @@ impl Window {
     pub fn publish(&mut self, view: NativeView, fs: &mut MemoryVolume) {
         self.design_watch = match self.package.as_deref() {
             Some("images") if view.has_label("photo") => Design::new("images-error"),
-            Some(name @ ("calculator" | "monitor" | "about" | "settings" | "files" | "images" | "video")) => {
+            Some(name @ ("calculator" | "images" | "video")) => {
                 Design::new(name)
             }
             Some(id) if !STOCK.iter().any(|item| item.0 == id) => {
@@ -83,8 +79,8 @@ pub(super) fn panel(kind: AppKind) -> Option<Design> {
     match kind {
         AppKind::Editor | AppKind::Terminal | AppKind::Browser => Design::new(kind.key()),
         AppKind::Files => Design::new("explorer"),
-        AppKind::Settings => Design::new("settings-panel"),
-        AppKind::About | AppKind::Monitor | AppKind::Calculator => Design::new(kind.key()),
+        AppKind::About | AppKind::Monitor | AppKind::Settings => Design::new("settings-panel"),
+        AppKind::Calculator => Design::new(kind.key()),
         _ => None,
     }
 }

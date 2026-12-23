@@ -1,12 +1,12 @@
 [package]
-name = "monitor"
+name = "about"
 version = "0.1.0"
 edition = "2024"
 
 [workspace]
 
 [dependencies]
-orbita-sdk = { path = "../../crates/orbita-sdk" }
+orbita-sdk = { path = "../../../crates/orbita-sdk" }
 
 [profile.release]
 panic = "abort"

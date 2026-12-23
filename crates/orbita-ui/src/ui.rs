@@ -465,6 +465,7 @@ pub struct Ui {
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
     popup_keyboard_row: Option<usize>,
+    popup_pointer: Vec2,
     app_popup_live: Option<bool>,
     popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
@@ -506,6 +507,7 @@ impl Ui {
             popup: None,
             popup_result: None,
             popup_keyboard_row: None,
+            popup_pointer: Vec2::ZERO,
             app_popup_live: None,
             popup_consumed_until_release: 0,
             keys_taken: false,
@@ -734,6 +736,7 @@ impl Ui {
             .or_else(|| items.iter().position(eligible));
         self.open_popup(owner, at, min_w, items);
         self.popup_keyboard_row = first;
+        self.popup_pointer = self.mouse;
     }
 
     /// Routes the current frame's input before global shortcuts and windows.
@@ -761,6 +764,7 @@ impl Ui {
                         if ev.key == Key::Down { (row + step) % n } else { (row + n - step) % n }
                     }).find(|&idx| !popup.items[idx].disabled && !popup.items[idx].separator);
                     if let Some(next) = next { row = next; }
+                    self.popup_pointer = self.mouse;
                 }
                 Key::Enter | Key::Escape => {
                     if ev.key == Key::Enter { choice = Some((popup.owner, row)); }
@@ -1263,10 +1267,10 @@ impl Ui {
     }
 
     /// Пункт меню-поповера; возвращает true при клике.
-    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool, gutter: bool) -> bool {
+    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, focus: Option<bool>, gutter: bool) -> bool {
         let resp = self.interact(id, r);
         let t = self.theme;
-        let h = if item.disabled { 0.0 } else { self.hover_t(id, resp.hovered || keyboard_focus) };
+        let h = if item.disabled { 0.0 } else { self.hover_t(id, focus.unwrap_or(resp.hovered)) };
         let bg = if item.danger { t.danger.with_alpha(0.16 * h) } else { t.accent_soft.fade(h) };
         self.p.rect(r, radius::SM, Paint::Solid(bg));
         if item.disabled {
@@ -1340,6 +1344,22 @@ impl Ui {
         y = y.clamp(0., (screen.h - h).max(0.));
         let r = Rect::new(x, y, w, h);
         self.layer(LAYER_POPUP, r);
+        // Share one focus between the mouse and keyboard. A stationary
+        // pointer must not override arrow navigation on the next frame.
+        if self.popup_keyboard_row.is_some() && self.popup_pointer != self.mouse {
+            self.popup_pointer = self.mouse;
+            let mut top = r.y + 6.;
+            for (i, it) in popup.items.iter().enumerate() {
+                let height = if it.separator { 9. } else { row_h };
+                if !it.disabled && !it.separator
+                    && Rect::new(r.x + 6., top + 1., (r.w - 12.).max(0.), (height - 2.).max(0.)).contains(self.mouse)
+                {
+                    self.popup_keyboard_row = Some(i);
+                    break;
+                }
+                top += height;
+            }
+        }
         let k = self.anims.get(id2(popup.owner, 0x77), self.now).unwrap_or(1.0);
         if !self.anims.finished(id2(popup.owner, 0x77), self.now) {
             self.anims.mark_active();
@@ -1360,7 +1380,7 @@ impl Ui {
             }
             let row = Rect::new(r.x + 6.0, yy + 1.0, (r.w - 12.).max(0.), (row_h - 2.).max(0.));
             self.push_clip(row, 0.);
-            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i), gutter) {
+            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row.map(|row| row == i), gutter) {
                 chosen = Some(i);
             }
             self.pop_clip();
@@ -1661,6 +1681,29 @@ mod keyboard_popup_tests {
         ui.route_popup_keyboard();
         assert_eq!(ui.input.keys.len(), 1);
         assert_eq!(ui.input.text, "ignored");
+    }
+
+    #[test]
+    fn menu_pointer_and_keyboard_share_the_same_selection() {
+        let mut ui = Ui::new();
+        let owner = id("menu");
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220., menu());
+        for (y, keys, row) in [
+            (20., &[][..], 0),          // pointer moves to the first row
+            (20., &[Key::Up][..], 4),   // stationary pointer keeps keyboard focus
+            (100., &[][..], 4),         // disabled rows cannot take focus
+            (50., &[][..], 1),
+        ] {
+            let mut frame = frame_with(keys);
+            frame.mouse = Some(Vec2::new(50., y));
+            ui.begin(&frame);
+            ui.route_popup_keyboard();
+            ui.draw_popup();
+            assert_eq!(ui.popup_keyboard_row, Some(row));
+        }
+        ui.begin(&frame_with(&[Key::Enter]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.take_popup_result(owner), Some(1));
     }
 
     #[test]

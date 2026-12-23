@@ -122,7 +122,8 @@ fn covered_folder_never_accepts_a_drop_and_scroll_tracks_the_visible_edge() {
 
     let mut ui = Ui::new();
     let area = Rect::new(40., 40., 100., 160.);
-    ui.files.arm(Vec2::ZERO, None, HOME, alloc::vec!["readme.md".into()]);
+    ui.files.arm(Vec2::ZERO, None, HOME, alloc::vec!["readme.md".into()],
+        ("readme.md", file_icon("readme.md", false), None));
     let mut offset = 0.;
     for (n, y) in [198., 198., 42.].into_iter().enumerate() {
         ui.begin(&FrameInput {
@@ -158,4 +159,31 @@ fn fixed_size_is_honored_on_restore_resize_and_maximize() {
     d.toggle_maximize(id);
     assert!(!d.windows[1].maximized);
     assert!(!d.windows[1].resizable());
+}
+
+#[test]
+fn drag_uses_the_pressed_image_and_releases_its_cached_reference_on_cancel() {
+    use alloc::sync::Arc;
+    let image = Arc::new(crate::gfx::bitmap::BitmapWallpaper::from_rgb24(2, 2, &[44; 12]).unwrap());
+    let source = (77, image.clone());
+    let mut drag = DragState::default();
+    let names = alloc::vec![String::from("a"), String::from("photo.png")];
+    drag.arm(Vec2::ZERO, None, HOME, names.clone(),
+        ("photo.png", file_icon("photo.png", false), Some(&source)));
+    let selection = drag.selection.as_ref().unwrap();
+    assert_eq!(selection.primary, 1);
+    assert_eq!(selection.names, names);
+    assert!(Arc::ptr_eq(&selection.thumbnail.as_ref().unwrap().1, &image));
+    assert_eq!(Arc::strong_count(&image), 3);
+    drag.begin(&FrameInput { mouse: Some(Vec2::new(5., 2.)), time: 0.1, ..Default::default() });
+    assert!(!drag.active());
+    drag.begin(&FrameInput { mouse: Some(Vec2::new(38., 27.)), time: 0.23, ..Default::default() });
+    assert!(drag.active());
+    drag.begin(&FrameInput { mouse: Some(Vec2::new(68., 47.)), time: 0.43, ..Default::default() });
+    assert_eq!(drag.started, 0.23);
+    drag.begin(&FrameInput::default());
+    assert!(drag.selection.is_none());
+    assert_eq!(Arc::strong_count(&image), 2);
+    drag.arm(Vec2::ZERO, None, HOME, names, ("not picked", Icon::IFolder, None));
+    assert!(drag.selection.is_none());
 }

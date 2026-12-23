@@ -173,3 +173,63 @@ fn notification_test_delivers_four_real_requests_and_preserves_dnd() {
             .all(|r| matches!(r, crate::apps::Request::Notify(_)))
     );
 }
+
+#[test]
+fn preferences_use_real_profile_and_refresh_without_a_simulated_wifi_connection() {
+    let mut d = Harness::new("account");
+    d.click(792., 234.);
+    assert_eq!(d.requests, [crate::apps::Request::Open(
+        crate::apps::AppKind::Files, Some(String::from("/home/user")),
+    )]);
+    let mut d = Harness::new("network");
+    assert_eq!(d.app.state.network, None);
+    d.click(792., 330.);
+    assert!(d.app.state.network.is_some());
+    assert!(!d.settings.wifi);
+    let mut d = Harness::new("security");
+    d.click(832., 99.);
+    assert!(d.settings.redact);
+    assert!(!d.settings.dnd);
+}
+
+#[test]
+fn process_slider_and_icon_changes_apply_to_only_the_original_click() {
+    let mut d = Harness::new("appearance");
+    let Some(crate::apps::App::Settings(app)) = crate::apps::App::remote(
+        "preferences", Some("appearance"), &mut NullSystem) else { panic!() };
+    d.app = app;
+    let e = d.app.remote.as_mut().unwrap();
+    assert_eq!(e.take().unwrap(), b"page\nappearance");
+    e.reply(b"show\nappearance\nicons pointer-size volume".to_vec());
+    d.draw(Default::default());
+    d.click(804., 104.);
+    assert_eq!(d.settings.icon_style.key(), "color");
+    let e = d.app.remote.as_mut().unwrap();
+    assert_eq!(e.take().unwrap(), b"change\nicon_style 2");
+    e.reply(b"apply".to_vec());
+    d.draw(Default::default());
+    assert_eq!(d.settings.icon_style.key(), "mono");
+    for (y, key) in [(193., "cursor_size"), (283., "volume")] {
+        let before = d.settings;
+        d.click(812., y);
+        assert_eq!(d.settings, before);
+        let endpoint = d.app.remote.as_mut().unwrap();
+        let request = String::from_utf8(endpoint.take().unwrap()).unwrap();
+        assert!(request.starts_with(&alloc::format!("change\n{key} ")), "{request}");
+        endpoint.reply(b"apply\nmode 1".to_vec());
+        d.draw(Default::default());
+        assert_eq!(d.settings.mode, ThemeMode::Dark);
+        assert_ne!(d.settings, before);
+    }
+    assert!(d.settings.cursor_size > 28. && d.settings.cursor_size <= 64.);
+    assert!(d.settings.volume > 0.62 && d.settings.volume <= 1.);
+}
+
+#[test]
+fn time_slider_moves_in_quarter_hours_and_is_included_in_saved_preferences() {
+    let mut d = Harness::new("language");
+    d.click(804., 176.);
+    assert!(d.settings.utc_offset > 0 && d.settings.utc_offset <= 840);
+    assert_eq!(d.settings.utc_offset % 15, 0);
+    assert_eq!(Settings::from_portable(&d.settings.portable_bytes()), Some(d.settings));
+}

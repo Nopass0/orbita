@@ -6,7 +6,7 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-orbita-sdk = { path = "../../crates/orbita-sdk" }
+orbita-sdk = { path = "../../../crates/orbita-sdk" }
 
 [profile.release]
 panic = "abort"

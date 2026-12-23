@@ -1,7 +1,7 @@
 //! Stateful settings widgets. Geometry, labels and placement come from OV01.
 use super::super::{AppCx, native::Widget};
 use crate::{
-    geom::{Rect, Vec2},
+    geom::Rect,
     gfx::Paint,
     input::layout_shortcut::LayoutShortcut,
     shell::{Notice, Status, Wallpaper, wallpaper},
@@ -36,14 +36,20 @@ pub(in crate::apps) enum Control {
     About,
     Language,
     Shortcut,
+    Icons,
+    Volume,
+    Timezone,
+    PointerSize,
+    RefreshNetwork,
+    OpenHome,
+    Redact,
 }
+const _: () = assert!((Control::Redact as u32) < u32::BITS);
+
 
 pub(super) struct State {
     pub gallery: wallpaper::PreviewCache,
     pub network: Option<String>,
-    pub auto_login: bool,
-    pub sync: bool,
-    pub remote: bool,
 }
 
 fn pair(cx: &mut AppCx, field: &Widget, width: f32) -> Rect {
@@ -128,25 +134,41 @@ impl State {
                     cx.settings.wallpaper = crate::shell::Wallpaper::from_index(i);
                 }
             }
-            Blur => {
+            Blur | Volume | PointerSize | Timezone => {
                 let rect = pair(cx, &field, 242.);
-                let (label, slider) = rect.split_left(52.);
-                let mut v = cx.settings.look.blur / 1.5;
-                if cx.ui.slider(id, slider.inset_xy(10., 0.), &mut v) {
-                    cx.settings.look.blur = v * 1.5;
+                let time = matches!(control, Timezone);
+                let (label, slider) = rect.split_left(if time { 72. } else { 52. });
+                let mut v = match control {
+                    Volume => cx.settings.volume,
+                    PointerSize => (cx.settings.cursor_size - 16.) / 48.,
+                    Timezone => ((cx.settings.utc_offset as f32 + 720.) / 1560.).clamp(0., 1.),
+                    _ => cx.settings.look.blur / 1.5,
+                };
+                if slider.w >= 26. && cx.ui.slider(id, slider.inset_xy(10., 0.), &mut v) {
+                    let f = v.clamp(0., 1.);
+                    match control {
+                        Volume => cx.settings.volume = f,
+                        PointerSize => cx.settings.cursor_size = 16. + (f * 48. + 0.5) as u32 as f32,
+                        Timezone => cx.settings.utc_offset = (f * 104. + 0.5) as i16 * 15 - 720,
+                        _ => cx.settings.look.blur = f * 1.5,
+                    }
                 }
-                cx.ui.p.text_in(
-                    label,
-                    &text::MONO_SM,
-                    &format!("{:.0}%", cx.settings.look.blur * 100.),
-                    t.ink_muted,
-                    0.,
-                );
+                let reading = match control {
+                    Volume => format!("{:.0}%", cx.settings.volume * 100.),
+                    PointerSize => format!("{:.0} px", cx.settings.cursor_size),
+                    Timezone => {
+                        let offset = cx.settings.utc_offset;
+                        let min = offset.unsigned_abs();
+                        format!("{}{:02}:{:02}", if offset < 0 { "-" } else { "+" }, min / 60, min % 60)
+                    }
+                    _ => format!("{:.0}%", cx.settings.look.blur * 100.),
+                };
+                cx.ui.p.text_in(label, &text::MONO_SM, &reading, t.ink_muted, 0.);
             }
-            Wifi | Noise | Animations | Fps | Vsync | Dnd | Sounds => {
+            Redact | Noise | Animations | Fps | Vsync | Dnd | Sounds => {
                 let rect = pair(cx, &field, 44.);
                 let setting = match control {
-                    Wifi => &mut cx.settings.wifi,
+                    Redact => &mut cx.settings.redact,
                     Noise => &mut cx.settings.look.noise,
                     Animations => &mut cx.settings.look.animations,
                     Fps => &mut cx.settings.show_fps,
@@ -156,7 +178,7 @@ impl State {
                 };
                 cx.ui.toggle(id, rect.center_box(44., 26.), setting);
             }
-            Theme | Cursor | Panel | Launcher | Language | Shortcut => {
+            Theme | Cursor | Panel | Launcher | Language | Shortcut | Icons => {
                 let shortcuts = [
                     LayoutShortcut::LeftAltShift,
                     LayoutShortcut::CtrlShiftSpace,
@@ -166,6 +188,14 @@ impl State {
                     Theme => (
                         usize::from(cx.settings.mode == ThemeMode::Light),
                         &[lang.text("Тёмная", "Dark"), lang.text("Светлая", "Light")],
+                    ),
+                    Icons => (
+                        cx.settings.icon_style as usize,
+                        &[
+                            lang.text("Цветные", "Color"),
+                            lang.text("Акцент", "Tinted"),
+                            lang.text("Моно", "Mono"),
+                        ],
                     ),
                     Cursor => (
                         usize::from(cx.settings.look.accent_cursor),
@@ -191,7 +221,7 @@ impl State {
                         &["Alt+Shift", "Ctrl+Shift+Space", lang.text("Выкл.", "Off")],
                     ),
                 };
-                let width = if labels.len() == 3 { 420. } else { 216. };
+                let width = match control { Icons => 306., Shortcut => 420., _ => 216. };
                 let rect = pair(cx, &field, width);
                 let changed = if rect.w * 1.05 < width {
                     if let Some(index) = cx.ui.select(id, rect, labels, selected) {
@@ -212,6 +242,9 @@ impl State {
                                 ThemeMode::Light
                             }
                         }
+                        Icons => if let Some(style) = crate::shell::IconStyle::from_index(selected as u32) {
+                            cx.settings.icon_style = style;
+                        },
                         Cursor => cx.settings.look.accent_cursor = selected == 1,
                         Panel => cx.settings.bottom = selected == 1,
                         Launcher => cx.settings.list_launcher = selected == 1,
@@ -270,46 +303,54 @@ impl State {
                     ],
                 );
             }
+            Wifi => rows(cx, &field, &[(field.label, lang.text("Драйвер недоступен", "No driver available").into())]),
             Wired => {
-                let network = self.network.clone().unwrap_or_else(|| cx.sys.network());
-                rows(
-                    cx,
-                    &field,
-                    &[
-                        (field.label, network),
-                        (
-                            "Wi-Fi",
-                            if cx.settings.wifi {
-                                "orbita-net".into()
-                            } else {
-                                lang.text("Выключено", "Off").into()
-                            },
-                        ),
-                        (
-                            lang.text("Брандмауэр", "Firewall"),
-                            lang.text("Нет данных о фильтрах", "Filter status unavailable")
-                                .into(),
-                        ),
-                    ],
-                );
+                let current;
+                let network = match &self.network {
+                    Some(info) => info.as_str(),
+                    None => {
+                        current = cx.sys.network();
+                        current.as_str()
+                    }
+                };
+                let info = orbita_sdk::sys::net::InterfaceAddress::parse(network);
+                let link = match cx.sys.ethernet_up().or_else(|| info.map(|i| i.up)) {
+                    Some(true) => lang.text("Подключено", "Connected"),
+                    Some(false) => lang.text("Отключено", "Disconnected"),
+                    None => lang.text("Нет адаптера", "No adapter"),
+                };
+                let name = info.map_or("—", |i| i.name);
+                let address = info.map(|i| format!("{}/{}", i.address, i.prefix));
+                let gateway = info.and_then(|i| i.gateway).map(|ip| format!("{ip}"));
+                rows(cx, &field, &[
+                    (field.label, link.into()),
+                    (lang.text("Адаптер", "Adapter"), name.into()),
+                    (lang.text("Адрес IPv4", "IPv4 address"), address.unwrap_or_else(|| "—".into())),
+                    (lang.text("Шлюз", "Gateway"), gateway.unwrap_or_else(|| "—".into())),
+                ]);
             }
-            Notify => {
+            Notify | OpenHome | RefreshNetwork => {
+                let label = match control {
+                    OpenHome => lang.text("Открыть", "Open"),
+                    RefreshNetwork => lang.text("Обновить", "Refresh"),
+                    _ => lang.text("Показать", "Show"),
+                };
                 let rect = pair(cx, &field, 124.);
-                if cx
-                    .ui
-                    .button(
-                        id,
-                        rect,
-                        lang.text("Показать", "Show"),
-                        ButtonKind::Primary,
-                        ButtonSize::Md,
-                        None,
-                    )
-                    .clicked
-                {
+                if cx.ui.button(id, rect, label, ButtonKind::Primary, ButtonSize::Md, None).clicked {
                     if let Some(remote) = remote {
-                        remote.post(String::from("change\nnotify 1"));
-                    } else { Self::notify(cx); }
+                        let action = match control {
+                            OpenHome => "change\nopen_home 1",
+                            RefreshNetwork => "page\nnetwork",
+                            _ => "change\nnotify 1",
+                        };
+                        remote.post(String::from(action));
+                    } else {
+                        match control {
+                            OpenHome => Self::open_home(cx),
+                            RefreshNetwork => self.network = Some(cx.sys.network()),
+                            _ => Self::notify(cx),
+                        }
+                    }
                 }
             }
             Security => rows(
@@ -332,8 +373,18 @@ impl State {
                     ),
                 ],
             ),
-            Profile => self.account(cx, &field),
-            About => super::super::about::about_page(cx, field.rect.inset_xy(0., 8.)),
+            Profile => {
+                let info = cx.sys.info();
+                rows(cx, &field, &[
+                    (field.label, String::from("/home/user")),
+                    (lang.text("Имя устройства", "Hostname"), info.hostname),
+                    (lang.text("Язык", "Language"), lang.key().into()),
+                ]);
+            }
+            About => {
+                let values = super::super::about::facts(cx);
+                rows(cx, &field, &values);
+            }
         }
     }
 
@@ -396,64 +447,9 @@ impl State {
         }
     }
 
-    fn account(&mut self, cx: &mut AppCx, field: &Widget) {
-        let lang = cx.settings.language;
-        let r = field.rect;
-        let t = cx.ui.theme;
-        let pos = |offset| Vec2::new(r.x, r.y + offset);
-        cx.ui.p.text(pos(12.), &text::TITLE_MD, field.label, field.ink);
-        cx.ui
-            .p
-            .text(pos(42.), &text::MONO_SM, "orbita@node · /home/user", t.ink_muted);
-        let role = lang.text("Администратор", "Administrator");
-        let width = cx.ui.tag(pos(66.), role);
-        cx.ui.tag(
-            Vec2::new(r.x + width + 8., r.y + 66.),
-            lang.text("Разработчик", "Developer"),
-        );
-        // These controls were originally a static showcase. Keep their state
-        // local, without promising account services the OS cannot provide.
-        cx.ui.p.text(
-            pos(100.),
-            &text::BODY_SM,
-            lang.text("Предпросмотр профиля", "Profile preview"),
-            t.ink_muted,
-        );
-        cx.ui.checkbox(
-            cx.id("profile.login"),
-            pos(124.),
-            lang.text("Входить автоматически", "Automatic login"),
-            &mut self.auto_login,
-        );
-        cx.ui.checkbox(
-            cx.id("profile.sync"),
-            pos(152.),
-            lang.text("Синхронизировать настройки", "Sync settings"),
-            &mut self.sync,
-        );
-        if cx
-            .ui
-            .radio(
-                cx.id("profile.local"),
-                pos(180.),
-                lang.text("Локальный профиль", "Local profile"),
-                !self.remote,
-            )
-            .clicked
-        {
-            self.remote = false;
-        }
-        if cx
-            .ui
-            .radio(
-                cx.id("profile.network"),
-                pos(208.),
-                lang.text("Сетевой профиль", "Network profile"),
-                self.remote,
-            )
-            .clicked
-        {
-            self.remote = true;
-        }
+    pub(super) fn open_home(cx: &mut AppCx) {
+        cx.requests.push(crate::apps::Request::Open(
+            crate::apps::AppKind::Files, Some(String::from("/home/user")),
+        ));
     }
 }

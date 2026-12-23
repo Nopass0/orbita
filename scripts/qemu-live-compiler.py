@@ -98,7 +98,7 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
     guard_start = internal_stats(q)
     boot = wait("gui timings backend=gop")
     assert "live USB (internal storage disabled; verified USB profile only)" in boot
-    assert "pkg delivery staged 17 bundle(s) from embedded live image" in boot
+    assert "pkg delivery staged 13 bundle(s) from embedded live image" in boot
     if dma32:
         assert "usb: DMA32 pool pages=" in boot
         assert "dma64=false dma32_pool=true" in boot

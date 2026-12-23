@@ -282,6 +282,9 @@ done
 | `panel bottom` / `panel dock` | Нижняя полоса или верхняя панель с доком |
 | `launcher list` / `launcher grid` | Список или сетка, открыть через Ctrl+Space |
 | `cursor 36`, `cursor white`, `cursor accent` | Размер от 16 до 64, светлый или акцентный цвет |
+| `icons color`, `icons tinted`, `icons mono` | Изменить оформление значков приложений в лаунчере, доке и панели задач |
+| `volume 18` | Задать громкость от 0 до 100%. `volume` выводит установленный уровень |
+| `previews hide`, `previews show` | Скрыть или показать текст и заголовки всплывающих уведомлений. История сохраняется |
 | `sound on` / `sound off` | Разрешить или прервать системные сигналы |
 | `timezone 300` | Смещение от UTC в минутах от −720 до 840. Пример для Екатеринбурга |
 | `wallpaper`, `wallpaper alpine` | Следующая заставка или выбор по ключу |
@@ -304,6 +307,8 @@ done
 | `ports get servo` | Сохранить манифест, лицензию и сведения о загрузке Servo |
 | `ports --wait source servo` | Получить исходники WebView и интерфейса Servo из закреплённой ревизии |
 | `bg terminal /home/user`, `bg editor /home/user/readme.md` | Открыть терминал в указанном каталоге или текстовый документ |
+| `bg monitor`, `bg about` | Совместимые имена разделов экрана и сведений о системе внутри `preferences` |
+| `bg preferences language`, `bg preferences account` | Выбрать язык, сочетание клавиш и время либо открыть локальный профиль |
 | `bg explorer /home/user`, `bg preferences appearance` | Открыть каталог или раздел оформления полных Настроек |
 | `bg settings`, `bg calculator`, `bg monitor`, `bg files`, `bg about` | Запустить пакет через очередь рабочего стола |
 | `ui path shell`, `ui path calculator` | Показать системный и пользовательский каталоги оформления |

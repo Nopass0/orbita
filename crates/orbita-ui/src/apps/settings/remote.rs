@@ -14,7 +14,6 @@ const SHORTCUTS: [LayoutShortcut; 3] = [
 
 pub(super) fn send_changes(
     remote: &mut Endpoint, before: Settings, settings: &mut Settings,
-    profile: (bool, bool, bool), state: &mut State,
 ) {
     let after = core::mem::replace(settings, before);
     let mut change = |key: &str, value: u32| {
@@ -37,16 +36,16 @@ pub(super) fn send_changes(
         changed!(dnd, after.dnd as u32);
         changed!(show_fps, after.show_fps as u32);
         changed!(vsync, after.vsync as u32);
-        changed!(wifi, after.wifi as u32);
+        changed!(redact, after.redact as u32);
+        changed!(volume, after.volume.to_bits());
+        changed!(cursor_size, after.cursor_size as u32);
+        changed!(utc_offset, (i32::from(after.utc_offset) + 720) as u32);
+        changed!(icon_style, after.icon_style as u32);
         if before.look.blur != after.look.blur { change("blur", after.look.blur.to_bits()); }
         if before.look.noise != after.look.noise { change("noise", after.look.noise as u32); }
         if before.look.animations != after.look.animations { change("animations", after.look.animations as u32); }
         if before.look.accent_cursor != after.look.accent_cursor { change("accent_cursor", after.look.accent_cursor as u32); }
     }
-    if state.auto_login != profile.0 { change("auto_login", state.auto_login as u32); }
-    if state.sync != profile.1 { change("sync", state.sync as u32); }
-    if state.remote != profile.2 { change("remote", state.remote as u32); }
-    (state.auto_login, state.sync, state.remote) = profile;
 }
 
 impl SettingsApp {
@@ -73,7 +72,13 @@ impl SettingsApp {
                 }
                 if mask == 0 { return; }
                 self.fields = mask;
-                self.state.network = (!network.is_empty()).then(|| network.into());
+                self.state.network = if section == Section::Network && cx.sys.ethernet_up().is_some() {
+                    // Remote processes can receive the launch snapshot. Take
+                    // one current reading on entry or an explicit refresh.
+                    Some(cx.sys.network())
+                } else {
+                    (!network.is_empty()).then(|| network.into())
+                };
                 self.section = section;
                 self.scroll = 0.;
             }
@@ -96,16 +101,18 @@ impl SettingsApp {
                     "sounds" => s.sounds = yes,
                     "show_fps" => s.show_fps = yes,
                     "vsync" => s.vsync = yes,
-                    "wifi" => s.wifi = yes,
+                    "redact" if value <= 1 => s.redact = yes,
+                    "volume" if (0.0..=1.0).contains(&f32::from_bits(value)) => s.volume = f32::from_bits(value),
+                    "cursor_size" if (16..=64).contains(&value) => s.cursor_size = value as f32,
+                    "utc_offset" if value <= 1560 && value.is_multiple_of(15) => s.utc_offset = value as i16 - 720,
+                    "icon_style" => if let Some(style) = crate::shell::IconStyle::from_index(value) { s.icon_style = style; },
                     "dnd" => s.dnd = yes,
-                    "blur" => s.look.blur = f32::from_bits(value),
+                    "blur" if (0.0..=1.5).contains(&f32::from_bits(value)) => s.look.blur = f32::from_bits(value),
                     "noise" => s.look.noise = yes,
                     "animations" => s.look.animations = yes,
                     "accent_cursor" => s.look.accent_cursor = yes,
-                    "auto_login" => self.state.auto_login = yes,
-                    "sync" => self.state.sync = yes,
-                    "remote" => self.state.remote = yes,
-                    "notify" => State::notify(cx),
+                    "open_home" if yes && self.section == Section::Account => State::open_home(cx),
+                    "notify" if yes && self.section == Section::Notifications => State::notify(cx),
                     _ => {}
                 }
             }

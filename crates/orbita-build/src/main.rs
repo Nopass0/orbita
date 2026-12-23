@@ -491,6 +491,14 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         }
     }
 
+    // Compact layout demos are opt-in fixtures. Only the two legacy
+    // desktop test profiles launch them by an explicit /apps/*.orbpkg path.
+    if matches!(smoke, Some(Smoke::Ui | Smoke::Load)) {
+        for name in ["about", "files", "monitor", "settings"] {
+            candidates.push(root.join("examples/sdk-demos").join(name));
+        }
+    }
+
     // Directory enumeration order is unspecified. Keep the FAT layout stable
     // across runs so an unchanged Live build can reuse its embedded volume.
     candidates.sort();

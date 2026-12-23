@@ -12,19 +12,19 @@ const PAGES: [(&str, &str); 8] = [
 // determines their order, visibility, size and wording.
 const FIELDS: [&str; PAGES.len()] = [
     "frames fps vsync hardware",
-    "wallpapers theme swatches wallpaper blur noise anim cursor panel launcher sounds",
-    "wifi wired",
+    "wallpapers theme icons swatches wallpaper blur noise anim cursor pointer-size panel launcher sounds volume",
+    "wired wifi refresh-net",
     "dnd notify",
-    "protection",
-    "profile",
+    "redact protection",
+    "profile open-home",
     "facts",
-    "locale shortcut",
+    "locale timezone shortcut",
 ];
 
 fn network(interfaces: impl Iterator<Item = String>) -> String {
     let info = interfaces.filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
         .find(|text| !text.starts_with("lo ") && !text.starts_with("lo:"))
-        .unwrap_or_else(|| String::from("e1000 · —"));
+        .unwrap_or_else(|| String::from("—"));
     info[..info.floor_char_boundary(512)].to_owned()
 }
 
@@ -33,12 +33,32 @@ struct Preferences {
     page: usize,
 }
 
+// Include the settings inside a section in search without parsing HTML
+// in the frame loop. Stable IDs still open the same deep links.
+fn terms(page: usize, lang: &str) -> &'static str {
+    let ru = lang == "ru";
+    match page {
+        0 => if ru { "экран кадры частота графика разрешение монитор fps" } else { "resolution refresh frames graphics monitor fps" },
+        1 => if ru { "обои тема цвет курсор указатель значки иконки звук громкость анимации панель меню док" }
+             else { "wallpaper theme color pointer cursor icons sound volume animations panel menu dock" },
+        2 => if ru { "интернет подключение адаптер ethernet wi-fi" } else { "internet connection adapter ethernet wi-fi" },
+        3 => if ru { "беспокоить уведомления" } else { "disturb notifications" },
+        4 => if ru { "конфиденциальность скрывать защита" } else { "privacy hide protection" },
+        5 => if ru { "профиль пользователь папка" } else { "profile home folder" },
+        6 => if ru { "процессор память система" } else { "processor memory system" },
+        7 => if ru { "клавиатура раскладка время пояс часы utc" } else { "keyboard layout time zone clock utc" },
+        _ => "",
+    }
+}
+
 fn matches(query: &str) -> u8 {
     let (lang, text) = split(query);
-    let needle = text.to_lowercase();
+    let needle = text.trim().to_lowercase();
     let mut mask = 0;
     for (i, (key, title)) in PAGES.iter().enumerate() {
-        if key.contains(&needle) || (lang == "ru" && title.contains(&needle)) {
+        if key.contains(&needle) || (lang == "ru" && title.contains(&needle))
+            || terms(i, lang).split_ascii_whitespace().any(|s| s.contains(&needle))
+        {
             mask |= 1 << i;
         }
     }
@@ -52,8 +72,13 @@ impl Preferences {
         match (PAGES[self.page].0, key) {
             ("appearance", "mode" | "noise" | "animations" | "accent_cursor" | "bottom" |
                 "list_launcher" | "sounds") | ("display", "show_fps" | "vsync") |
-            ("language", "language") | ("notifications", "dnd" | "notify") |
-            ("network", "wifi") | ("account", "auto_login" | "sync" | "remote") => value <= 1,
+            ("language", "language") | ("notifications", "dnd") |
+            ("security", "redact") => value <= 1,
+            ("account", "open_home") | ("notifications", "notify") => value == 1,
+            ("appearance", "volume") => (0.0..=1.0).contains(&f32::from_bits(value)),
+            ("appearance", "cursor_size") => (16..=64).contains(&value),
+            ("appearance", "icon_style") => value < 3,
+            ("language", "utc_offset") => value <= 1560 && value.is_multiple_of(15),
             ("appearance", "accent" | "wallpaper") => value <= 255,
             ("appearance", "blur") => (0.0..=1.5).contains(&f32::from_bits(value)),
             ("language", "layout_shortcut") => value < 3,
@@ -103,9 +128,11 @@ mod tests {
         let mut state = Preferences::default();
         assert_eq!(state.handle("find", "ru\nОфор"), format!("show\nappearance\n{}", FIELDS[1]));
         assert_eq!(state.handle("query", "en\nnet"), "mask\n4");
-        assert_eq!(state.handle("find", "en\nnetwork"), "show\nnetwork\nwifi wired");
+        assert_eq!(state.handle("find", "en\nnetwork"), "show\nnetwork\nwired wifi refresh-net");
         assert_eq!(state.handle("find", "ru\nнеизвестно"), "ignored");
-        assert_eq!(state.handle("change", "wifi 0"), "apply");
+        assert_eq!(state.handle("change", "wifi 0"), "ignored");
+        assert_eq!(state.handle("find", "ru\nгромк"), format!("show\nappearance\n{}", FIELDS[1]));
+        assert_eq!(state.handle("find", "en\nclock"), format!("show\nlanguage\n{}", FIELDS[7]));
     }
 
     #[test]
@@ -120,6 +147,34 @@ mod tests {
         let input = ["lo: 127.0.0.1", "bad\nline", "e1000: 10.0.2.15"];
         assert_eq!(network(input.into_iter().map(String::from)), input[2]);
         assert!(network(std::iter::once("я".repeat(4096))).len() <= 512);
+    }
+
+    #[test]
+    fn validates_slider_ranges_and_gates_actions_on_the_current_page() {
+        let mut state = Preferences::default();
+        state.handle("page", "appearance");
+        for cmd in ["icon_style 2", "cursor_size 16", "cursor_size 64"] {
+            assert_eq!(state.handle("change", cmd), "apply");
+        }
+        for cmd in ["icon_style 3", "cursor_size 15", "cursor_size 65", "open_home 1",
+                    "utc_offset 0", "redact 1", "volume 4294967295"] {
+            assert_eq!(state.handle("change", cmd), "ignored", "{cmd}");
+        }
+        for (n, expected) in [(0.0f32, true), (1., true), (-0.1, false), (1.1, false), (f32::NAN, false)] {
+            assert_eq!(state.allowed(&format!("volume {}", n.to_bits())), expected);
+        }
+        state.handle("page", "language");
+        for n in [0, 45, 720, 1050, 1560] { assert!(state.allowed(&format!("utc_offset {n}"))); }
+        for n in [1, 721, 1575] { assert!(!state.allowed(&format!("utc_offset {n}"))); }
+        state.handle("page", "account");
+        assert!(state.allowed("open_home 1"));
+        for cmd in ["open_home 0", "sync 1", "auto_login 1", "remote 1"] {
+            assert!(!state.allowed(cmd));
+        }
+        state.handle("page", "security");
+        assert!(state.allowed("redact 1"));
+        assert!(!state.allowed("redact 2"));
+        assert_eq!(network(std::iter::empty()), "—");
     }
 
     #[test]

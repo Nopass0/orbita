@@ -75,7 +75,10 @@ jobs:
       - name: Test native Rust std application packages
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --bin calculator --locked
-          for app in about monitor files settings images video terminal editor explorer preferences browser cc elf; do
+          for demo in about monitor files settings; do
+            cargo test --manifest-path "examples/sdk-demos/$demo/Cargo.toml" --locked
+          done
+          for app in images video terminal editor explorer preferences browser cc elf; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
       - name: Check port package fixtures
@@ -335,7 +338,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 17"
+          check "pkg delivery staged 13"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="

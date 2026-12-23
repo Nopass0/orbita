@@ -1401,6 +1401,22 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
+    // Keep explicit file paths and manually installed packages literal. Old
+    // desktop shortcuts launch a full workspace, even on upgraded volumes
+    // that still contain the previous demonstration bundles.
+    let legacy = match name.as_str() {
+        "files" => Some(("explorer", None)),
+        "settings" => Some(("preferences", None)),
+        "monitor" => Some(("preferences", Some("display"))),
+        "about" => Some(("preferences", Some("about"))),
+        _ => None,
+    };
+    if let Some((package, page)) = legacy {
+        let mut launch = Vec::from([String::from(package)]);
+        launch.extend(page.map(String::from));
+        launch.extend(args[1..].iter().cloned());
+        return command_run(env, fs, host, &launch, background);
+    }
     let candidates = [
         direct,
         format!("{PKG_APPS_DIR}/{stem}.orbexec"),
@@ -1868,6 +1884,9 @@ mod file_command_tests {
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
+            if matches!(path, "/apps/preferences.orbpkg" | "/apps/explorer.orbpkg") {
+                return Ok((0, format!("{}:{}", path, args.join("|"))));
+            }
             if matches!(path, "/apps/browser.orbpkg" | "/apps/cc.orbpkg" | "/apps/elf.orbpkg") { return Ok((0, args.join("|"))); }
             Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
@@ -1927,6 +1946,29 @@ mod file_command_tests {
         assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb eject").0, 0);
         assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb status").1.contains("Live"));
         assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync all").1.contains("status|sync"));
+    }
+
+    #[test]
+    fn old_desktop_shortcuts_use_real_workspaces_and_leave_explicit_bundles_alone() {
+        let mut host = ManualTestHost::default();
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        for name in ["preferences", "explorer", "monitor"] {
+            fs.create_file_path(&format!("/apps/{name}.orbpkg"), b"old demo").unwrap();
+        }
+        for (cmd, expected) in [
+            ("bg settings network", "/apps/preferences.orbpkg:network"),
+            ("bg monitor", "/apps/preferences.orbpkg:display"),
+            ("bg about", "/apps/preferences.orbpkg:about"),
+            ("bg files '/home/My notes'", "/apps/explorer.orbpkg:/home/My notes"),
+            ("bg /apps/monitor.orbpkg", "old demo"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!((code, output.trim()), (0, expected), "{cmd}");
+            assert!(!host.background);
+        }
+        host.images.insert(String::from("monitor"), b"installed by user".to_vec());
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg monitor").1.trim(), "installed by user");
     }
 
     #[test]

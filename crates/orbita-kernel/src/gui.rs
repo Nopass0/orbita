@@ -209,6 +209,13 @@ impl SystemPort for KernelPort {
         read_rtc()
     }
 
+    fn ethernet_up(&self) -> Option<bool> {
+        // SAFETY: the BSP owns KernelRefs for this frame. Read the stack
+        // snapshot only, without touching the device or polling the NIC.
+        let net = unsafe { &*self.k.net };
+        net.interfaces.iter().find(|i| i.kind == orbita_net::InterfaceKind::Ethernet).map(|i| i.up)
+    }
+
     fn network(&self) -> String {
         let net = unsafe { &*self.k.net };
         let iface = net

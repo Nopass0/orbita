@@ -8,8 +8,13 @@ widget { height: 64px; padding: 14px; background: var(--surface-raised); border-
 #wallpapers { height: 378px; padding: 8px; background: var(--surface-sunken); }
 #frames { height: 92px; background: var(--accent-soft); }
 #hardware { height: 176px; background: var(--surface-raised); }
-#wired { height: 94px; }
+#wired { height: 164px; }
 #shortcut { height: 82px; }
 #protection { height: 158px; }
-#profile { height: 242px; background: var(--surface-sunken); }
+#profile { height: 136px; background: var(--surface-sunken); }
+#icons { height: 82px; }
+#timezone { height: 82px; }
+#pointer-size { height: 82px; }
+#volume { height: 82px; }
+#redact { height: 82px; }
 #facts { height: 384px; background: var(--surface-base); }

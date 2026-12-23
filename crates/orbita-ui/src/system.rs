@@ -115,6 +115,9 @@ pub trait SystemPort {
     fn clock(&self) -> Option<WallClock>;
     /// Строка состояния сети («e1000 · 10.0.2.15», «нет сети»).
     fn network(&self) -> String;
+    /// Administrative state of the active Ethernet interface, if available.
+    /// Reading the snapshot does not send a packet or wait for link training.
+    fn ethernet_up(&self) -> Option<bool> { None }
 }
 
 /// Объединяет путь каталога и имя.

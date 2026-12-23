@@ -2,7 +2,8 @@
 //! regenerated from clipped, visible controls. Filesystem work starts once,
 //! on release, and goes through the Explorer process when one is involved.
 use super::*;
-use crate::apps::explorer::{file_icon, tags};
+use crate::apps::explorer::{Thumb, file_icon, tags};
+mod preview;
 use crate::geom::Radii;
 use crate::input::MouseButtons;
 use crate::system::{DirEntry, join_path};
@@ -19,6 +20,9 @@ struct Selection {
     owner: Option<u64>,
     from: String,
     names: Vec<String>,
+    primary: usize,
+    icon: Icon,
+    thumbnail: Option<Thumb>,
 }
 
 struct Target {
@@ -34,6 +38,7 @@ pub(crate) struct DragState {
     target: Option<Target>,
     candidate: Option<(String, Option<Move>)>,
     dragging: bool,
+    started: f64,
 }
 
 impl DragState {
@@ -42,15 +47,24 @@ impl DragState {
         let Some(selection) = &self.selection else { return };
         if let Some(mouse) = input.mouse.filter(|_| !input.pressed(Key::Escape)
             && !input.buttons.has(MouseButtons::RIGHT)) {
-            self.dragging |= mouse.sub(selection.origin).length() >= 6.;
+            if !self.dragging && mouse.sub(selection.origin).length() >= 6. {
+                self.dragging = true;
+                self.started = input.time;
+            }
         } else {
             *self = Self::default();
         }
     }
 
-    pub(crate) fn arm(&mut self, origin: Vec2, owner: Option<u64>, dir: &str, names: Vec<String>) {
-        if !names.is_empty() {
-            self.selection = Some(Selection { origin, owner, from: dir.into(), names });
+    pub(crate) fn arm(&mut self, origin: Vec2, owner: Option<u64>, dir: &str, names: Vec<String>,
+                      (name, icon, photo): (&str, Icon, Option<&Thumb>)) {
+        *self = Self::default();
+        if let Some(primary) = names.iter().position(|n| n == name) {
+            // Keep only an Arc to an already visible thumbnail. A drag
+            // never decodes images or reopens the source path.
+            self.selection = Some(Selection {
+                origin, owner, from: dir.into(), names, primary, icon, thumbnail: photo.cloned(),
+            });
         }
     }
 
@@ -152,30 +166,12 @@ impl Desktop {
             let t = self.ui.theme;
             let color = if valid { t.accent } else { t.danger };
             self.ui.cursor = if valid { CursorKind::Move } else { CursorKind::Forbidden };
-            let action = if rearrange { lang.text("Разместить", "Arrange") }
-                else if valid { lang.text("Переместить", "Move") }
-                else { lang.text("Перенос недоступен", "Cannot move here") };
-            let item = if selection.names.len() == 1 { selection.names[0].clone() }
-                else { format!("{} {}", selection.names.len(), lang.text("объектов", "items")) };
-            let mut label = format!("{action} · {item}");
-            if let Some(d) = &target {
-                if d.rect != self.ui.screen() {
-                    self.ui.p.rect_ex(d.rect, Radii::all(radius::LG),
-                        Paint::Solid(color.percent(0.1)), 2., color);
-                }
-                if valid && !rearrange {
-                    label.push_str(" → ");
-                    label.push_str(if d.path == HOME { lang.text("Домашняя", "Home") }
-                        else { d.path.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("/") });
-                }
+            if let Some(d) = &target && d.rect != self.ui.screen() {
+                self.ui.p.rect_ex(d.rect, Radii::all(radius::LG),
+                    Paint::Solid(color.percent(0.1)), 2., color);
             }
-            let screen = self.ui.screen();
-            let width = (self.ui.p.measure(&text::LABEL_13, &label) + 28.).min(self.design.drag_width).min(screen.w);
-            let height = self.design.drag_height;
-            let r = Rect::new((self.ui.mouse.x + 19.).min(screen.right() - width - 6.).max(0.),
-                (self.ui.mouse.y + 20.).min(screen.bottom() - height - 7.).max(0.), width, height);
-            self.ui.p.rect_ex(r, Radii::all(self.design.drag_radius.min(height * 0.5)), Paint::Solid(t.surface_raised), 1.5, color);
-            self.ui.p.text_in(r.inset_xy(10., 0.), &text::LABEL_13, &label, t.ink, 0.5);
+            preview::paint(&mut self.ui, &self.design, selection, lang,
+                preview::Destination::new(target.as_ref(), rearrange, valid), drag.started);
             self.ui.files = drag;
             return;
         }

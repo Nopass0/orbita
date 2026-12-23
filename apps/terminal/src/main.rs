@@ -61,6 +61,7 @@ impl Session {
             "history" => format!("output\n{}", workspace::history::listing(&self.history, args)),
             _ => match line.split_whitespace().next().unwrap_or_default() {
                 "panel" | "launcher" | "sound" | "timezone" | "cursor" | "theme" | "lang" |
+                "icons" | "previews" | "volume" |
                 "wallpaper" | "accent" | "fps" | "vsync" | "blur" | "anim" => "desktop".into(),
                 _ => "interpreter".into(),
             },
@@ -110,6 +111,10 @@ mod tests {
         assert_eq!(s.handle("execute", "open editor /a b"), "launch\neditor /a b");
         assert_eq!(s.handle("execute", "nano  заметки.txt"), "edit\nзаметки.txt");
         assert_eq!(s.handle("execute", "theme\tlight"), "desktop");
+        for command in ["icons tinted", "volume 18", "previews hide"] {
+            assert_eq!(s.handle("execute", command), "desktop");
+        }
+        assert_eq!(s.handle("execute", "echo volume 100"), "interpreter");
         assert_eq!(s.handle("execute", "exit"), "close");
     }
     #[test]

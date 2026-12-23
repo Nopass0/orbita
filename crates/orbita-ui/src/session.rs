@@ -40,6 +40,12 @@ pub fn save(d: &Desktop) -> String {
     out.push_str(&format!("noise={}\n", b(s.look.noise)));
     out.push_str(&format!("anim={}\n", b(s.look.animations)));
     out.push_str(&format!("cursor={}\n", b(s.look.accent_cursor)));
+    out.push_str(&format!("icons={}\n", s.icon_style.key()));
+    out.push_str(&format!("redact={}\n", b(s.redact)));
+    out.push_str(&format!("volume={}\n", s.volume));
+    out.push_str(&format!("sounds={}\n", b(s.sounds)));
+    out.push_str(&format!("pointer={}\n", s.cursor_size));
+    out.push_str(&format!("offset={}\n", s.utc_offset));
     out.push_str(&format!("fps={}\n", b(s.show_fps)));
     out.push_str(&format!("vsync={}\n", b(s.vsync)));
     out.push_str(&format!("dnd={}\n", b(s.dnd)));
@@ -81,6 +87,12 @@ pub fn restore(d: &mut Desktop, text: &str) {
             "noise" => s.look.noise = v == "1",
             "anim" => s.look.animations = v == "1",
             "cursor" => s.look.accent_cursor = v == "1",
+            "redact" => s.redact = v == "1",
+            "sounds" => s.sounds = v == "1",
+            "volume" => if let Some(n) = v.parse::<f32>().ok().filter(|n| (0.0..=1.0).contains(n)) { s.volume = n; },
+            "pointer" => if let Some(n) = v.parse::<f32>().ok().filter(|n| (16.0..=64.0).contains(n)) { s.cursor_size = n; },
+            "offset" => if let Ok(n @ -840..=840) = v.parse() { s.utc_offset = n; },
+            "icons" => if let Some(style) = crate::shell::IconStyle::parse(v) { s.icon_style = style; },
             "fps" => s.show_fps = v == "1",
             "vsync" => s.vsync = v == "1",
             "dnd" => s.dnd = v == "1",

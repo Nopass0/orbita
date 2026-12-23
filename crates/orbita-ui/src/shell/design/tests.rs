@@ -37,20 +37,46 @@ fn popup_fill_and_geometry_are_validated_without_breaking_old_designs() {
 }
 
 #[test]
+fn menus_are_localized_customizable_and_do_not_turn_markup_into_commands() {
+    let stock = ShellDesign::bundled();
+    assert_eq!(stock.menus.len(), 5);
+    assert_eq!(stock.menus[0].title(Language::English), "File");
+    let custom = LAYOUT.replace("data-en=\"File\"", "data-en=\"Project\"");
+    let next = ShellDesign::parse(&custom, &STYLE.replace("264px", "315px")).unwrap();
+    assert_eq!(next.menus[0].title(Language::English), "Project");
+    assert_eq!(next.menu_width, 315.);
+    for bad in [
+        LAYOUT.replace("action=\"new-window\"", "action=\"run\""),
+        LAYOUT.replace("action=\"new-window\"", "action=\"save\""),
+        LAYOUT.replace("menu id=\"view\"", "menu id=\"file\""),
+        LAYOUT.replace("data-ru=\"Вид\"", "data-ru=\"<script>\""),
+        LAYOUT.replace("</menu>", ""),
+    ] {
+        assert!(ShellDesign::parse(&bad, STYLE).is_none());
+    }
+    let (banner, rest) = LAYOUT.split_once("<header").unwrap();
+    let (_, tail) = rest.split_once("</header>").unwrap();
+    let legacy = format!("{banner}<header id=\"panel\"></header>{tail}");
+    let old = ShellDesign::parse(&legacy, STYLE).unwrap();
+    assert_eq!(old.menus.len(), stock.menus.len());
+    assert!(ShellDesign::parse(LAYOUT, &STYLE.replace("264px", "721px")).is_none());
+}
+
+#[test]
 fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
-    assert_eq!(d.shortcuts.len(), 15);
-    assert_eq!(d.shortcuts[9].action.kind, AppKind::Browser);
-    assert_eq!(d.shortcuts[8].action.kind, AppKind::Video);
+    assert_eq!(d.shortcuts.len(), 14);
+    assert_eq!(d.shortcuts[8].action.kind, AppKind::Browser);
+    assert_eq!(d.shortcuts[7].action.kind, AppKind::Video);
     assert_eq!(d.pins, AppKind::DOCK);
     assert_eq!(d.panel_height, super::super::TOPBAR_H);
     assert_eq!(d.title_height, super::super::WINDOW_BAR_H);
     assert_eq!(d.window_radius, 18.);
     assert!(d.dock && d.panel && d.icons);
-    assert_eq!(d.shortcuts[6].action.kind, AppKind::Calculator);
-    assert_eq!(d.shortcuts[7].localized(Language::English), "Photos");
-    assert!(d.shortcuts[7].matches("фото"));
-    assert!(d.shortcuts[7].matches("photos"));
+    assert_eq!(d.shortcuts[5].action.kind, AppKind::Calculator);
+    assert_eq!(d.shortcuts[6].localized(Language::English), "Photos");
+    assert!(d.shortcuts[6].matches("фото"));
+    assert!(d.shortcuts[6].matches("photos"));
 }
 
 #[test]
@@ -101,6 +127,17 @@ fn drag_rule_is_optional_and_validated_for_live_overrides() {
     assert!(ShellDesign::parse(LAYOUT, &css.replace("284px", "20px")).is_none());
     let old = STYLE.lines().filter(|line| !line.starts_with("#drag")).collect::<String>();
     assert_eq!(ShellDesign::parse(LAYOUT, &old).unwrap().drag_width, 350.);
+    assert!(!ShellDesign::parse(LAYOUT, &old).unwrap().drag_preview);
+    let design = ShellDesign::bundled();
+    assert!(design.drag_preview && design.drag_stack);
+    assert_eq!((design.drag_height, design.drag_image), (64., 44.));
+    for (from, to) in [
+        ("width: 44px", "width: 197px"),
+        ("gap: 3px", "gap: 7px"),
+        ("140ms", "1001ms"),
+    ] {
+        assert!(ShellDesign::parse(LAYOUT, &STYLE.replace(from, to)).is_none());
+    }
 }
 
 #[test]
@@ -184,7 +221,7 @@ mod desktop {
         assert!(!d.replace_shell_design(LAYOUT, "invalid"));
         assert!(!d.replace_shell_design("invalid", STYLE));
         assert_eq!(d.design.panel_height, 50.);
-        assert_eq!(d.design.shortcuts[5].localized(Language::Russian), "Текст");
+        assert_eq!(d.design.shortcuts[4].localized(Language::Russian), "Текст");
         assert_eq!(d.focused, Some(editor));
         assert_eq!(d.launcher.search.text, "ред");
         assert!(d.replace_shell_design(LAYOUT, STYLE));
@@ -258,7 +295,7 @@ mod desktop {
         d.settings.look.animations = false;
         let terminal = LAYOUT
             .lines()
-            .find(|l| l.contains("terminal\" data-en"))
+            .find(|l| l.contains("data-action=\"terminal\" data-en"))
             .unwrap();
         let html = LAYOUT.replace(terminal, "").replace(
             "<nav id=\"launcher\">",
@@ -276,4 +313,57 @@ mod desktop {
         assert!(!d.launcher.open);
         assert_eq!(d.windows.last().unwrap().kind(), AppKind::Terminal);
     }
+}
+
+#[test]
+fn custom_application_symbol_keeps_its_registered_action() {
+    let html = LAYOUT.replace(r#"data-en="Browser""#, r#"data-en="Browser" icon="i-folder""#);
+    let design = ShellDesign::parse(&html, STYLE).unwrap();
+    assert_eq!(design.glyph(AppKind::Browser), Icon::IFolder);
+    assert_eq!(design.shortcuts[8].action.kind, AppKind::Browser);
+    assert_eq!(design.shortcuts[8].localized(Language::English), "Browser");
+    assert_ne!(ShellDesign::bundled().glyph(AppKind::Browser), Icon::IFolder);
+    for invalid in ["unknown", "../file", "i-folder\" onclick=\"foo", ""] {
+        assert!(ShellDesign::parse(&html.replace("i-folder", invalid), STYLE).is_none());
+    }
+    for (source, invalid) in [
+        ("padding: 22%", "padding: 88%"),
+        ("var(--accent-text)", "url(bad)"),
+        ("border-radius: 50%", "border-radius: 51%"),
+    ] {
+        assert!(ShellDesign::parse(LAYOUT, &STYLE.replace(source, invalid)).is_none());
+    }
+}
+
+#[test]
+fn settings_replaces_retired_tools_in_the_dock_and_in_sessions() {
+    let old = LAYOUT.replace(r#"data-action="browser"></button>"#, r#"data-action="monitor"></button>"#);
+    let design = ShellDesign::parse(&old, STYLE).unwrap();
+    assert!(!design.pins.contains(&AppKind::Monitor));
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.restore_session("win=monitor|10|20|540|420|0|0|\nwin=about|9|8|512|456|0|1|\n");
+    assert_eq!(d.windows.len(), 2);
+    for (w, key) in d.windows.iter().zip(["display", "about"]) {
+        assert_eq!(w.app.kind(), AppKind::Settings);
+        assert_eq!(w.app.session_arg().as_deref(), Some(key));
+    }
+    assert!(d.windows[1].minimized);
+}
+
+#[test]
+fn desktop_commands_change_only_checked_volume_and_icon_values() {
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    Desktop::shell_command(&mut d.settings, "icons mono").unwrap();
+    Desktop::shell_command(&mut d.settings, "volume 23").unwrap();
+    assert_eq!(d.settings.icon_style.key(), "mono");
+    assert_eq!(d.settings.volume, 0.23);
+    for command in ["icons color extra", "icons custom", "volume 99 more", "volume 101", "volume -1", "volume", "icons"] {
+        Desktop::shell_command(&mut d.settings, command).unwrap();
+        assert_eq!(d.settings.volume, 0.23);
+        assert_eq!(d.settings.icon_style.key(), "mono");
+    }
+    let mut restored = Desktop::new(crate::system::DemoSystem::boxed());
+    restored.restore_session(&d.save_session());
+    restored.restore_session("icons=unknown\n");
+    assert_eq!(restored.settings.icon_style.key(), "mono");
 }

@@ -1,10 +1,18 @@
 #panel { display: flex; height: 40px; }
+#panel menu { padding: 10px; min-width: 264px; }
+#panel .activity { display: flex; }
+#panel .volume { display: flex; }
+#panel .network { display: flex; }
 #panel:fullscreen { background: var(--surface-base); }
 #desktop { display: flex; }
+#icons .tinted { color: var(--accent-text); background: var(--surface-raised); border-radius: 30%; padding: 20%; }
+#icons .mono { color: var(--ink); background: var(--surface-base); border-radius: 50%; padding: 22%; }
 #desktop label { color: #ffffffff; background: #090d1bad; }
 #popup { border-radius: 14px; }
 #popup .surface { opacity: 96%; }
-#drag { max-width: 350px; height: 32px; border-radius: 12px; }
+#drag { max-width: 350px; height: 64px; border-radius: 16px; padding: 10px; transition-duration: 140ms; }
+#drag .preview { display: flex; width: 44px; border-radius: 10px; }
+#drag .stack { display: flex; gap: 3px; }
 #dock { display: flex; gap: 8px; margin-bottom: 12px; border-radius: 22px; }
 #dock button { width: 44px; transition-duration: 165ms; }
 #dock button:hover { margin-bottom: 7px; }

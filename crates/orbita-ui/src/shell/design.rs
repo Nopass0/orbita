@@ -8,6 +8,7 @@ const LAYOUT: &str = include_str!("../../../../assets/ui/shell/layout.html");
 const STYLE: &str = include_str!("../../../../assets/ui/shell/style.css");
 
 /// Neither the package identifier nor a path can be supplied by the markup.
+#[derive(Clone, Copy)]
 pub(super) struct LaunchEntry {
     pub name: &'static str,
     pub kind: AppKind,
@@ -19,8 +20,8 @@ pub(super) struct LaunchEntry {
 const ACTIONS: &[LaunchEntry] = &[
     LaunchEntry {
         name: "about",
-        kind: AppKind::About,
-        arg: None,
+        kind: AppKind::Settings,
+        arg: Some("about"),
         glyph: Icon::IOrbit,
         style: 0,
     },
@@ -40,8 +41,8 @@ const ACTIONS: &[LaunchEntry] = &[
     },
     LaunchEntry {
         name: "monitor",
-        kind: AppKind::Monitor,
-        arg: None,
+        kind: AppKind::Settings,
+        arg: Some("display"),
         glyph: Icon::IDisplay,
         style: 3,
     },
@@ -125,7 +126,7 @@ const ACTIONS: &[LaunchEntry] = &[
 ];
 
 pub(super) struct Shortcut {
-    pub action: &'static LaunchEntry,
+    pub action: LaunchEntry,
     ru: String,
     en: String,
     search: String,
@@ -175,12 +176,21 @@ impl PanelSurface {
 
 pub(super) struct ShellDesign {
     pub icons: bool,
+    pub tinted_tile: super::icon_style::Tile,
+    pub mono_tile: super::icon_style::Tile,
     pub label_ink: Color,
     pub label_background: Color,
     pub popup_surface: crate::ui::PopupSurface,
     pub drag_width: f32,
     pub drag_height: f32,
     pub drag_radius: f32,
+    pub drag_padding: f32,
+    pub drag_duration: f32,
+    pub drag_preview: bool,
+    pub drag_image: f32,
+    pub drag_image_radius: f32,
+    pub drag_stack: bool,
+    pub drag_gap: f32,
     pub panel: bool,
     pub panel_height: f32,
     pub panel_surface: PanelSurface,
@@ -194,6 +204,12 @@ pub(super) struct ShellDesign {
     pub controls: ControlStyle,
     pub launcher_width: f32,
     pub launcher_radius: f32,
+    pub menus: Vec<super::panel::Menu>,
+    pub menu_padding: f32,
+    pub menu_width: f32,
+    pub show_activity: bool,
+    pub show_network: bool,
+    pub show_volume: bool,
     pub shortcuts: Vec<Shortcut>,
     pub pins: Vec<AppKind>,
     pub dock: bool,
@@ -207,7 +223,7 @@ pub(super) struct ShellDesign {
     pub active_indicator: f32,
 }
 
-fn label(text: &str) -> Option<&str> {
+pub(super) fn label(text: &str) -> Option<&str> {
     (!text.trim().is_empty()
         && text.len() <= 64
         && !text
@@ -216,18 +232,27 @@ fn label(text: &str) -> Option<&str> {
     .then_some(text)
 }
 
-fn layout(text: &str) -> Option<(Vec<AppKind>, Vec<Shortcut>)> {
+type Layout = (Vec<AppKind>, Vec<Shortcut>, Vec<super::panel::Menu>);
+
+fn layout(text: &str) -> Option<Layout> {
     if text.len() > 8192 {
         return None;
     }
     let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
     let mut pins = Vec::new();
     let mut shortcuts = Vec::<Shortcut>::new();
-    let mut required = |s| (lines.next()? == s).then_some(());
-    required(r#"<main id="shell" data-version="1">"#)?;
-    required(r#"<header id="panel"></header>"#)?;
-    required(r#"<section id="desktop"></section>"#)?;
-    required(r#"<nav id="dock">"#)?;
+    if lines.next()? != r#"<main id="shell" data-version="1">"# { return None; }
+    let menus = match lines.next()? {
+        r#"<header id="panel">"# => super::panel::parse(&mut lines)?,
+        // Older personal designs had an empty, single-line panel.
+        r#"<header id="panel"></header>"# => {
+            let (_, content) = LAYOUT.split_once(r#"<header id="panel">"#)?;
+            super::panel::parse(&mut content.lines().map(str::trim).filter(|s| !s.is_empty()))?
+        }
+        _ => return None,
+    };
+    if lines.next()? != r#"<section id="desktop"></section>"#
+        || lines.next()? != r#"<nav id="dock">"# { return None; }
     loop {
         let line = lines.next()?;
         if line == "</nav>" {
@@ -236,12 +261,17 @@ fn layout(text: &str) -> Option<(Vec<AppKind>, Vec<Shortcut>)> {
         let name = line
             .strip_prefix("<button data-action=\"")?
             .strip_suffix("\"></button>")?;
-        let kind = AppKind::ALL.into_iter().find(|kind| kind.key() == name)?;
+        let kind = if name == "monitor" {
+            AppKind::Monitor
+        } else {
+            AppKind::ALL.into_iter().find(|kind| kind.key() == name)?
+        };
         if pins.contains(&kind) {
             return None;
         }
         pins.push(kind);
     }
+    pins.retain(|kind| *kind != AppKind::Monitor);
     // A user's persisted dock profile also reserves the first slot for the launcher.
     if pins.first() != Some(&AppKind::About) || lines.next()? != r#"<nav id="launcher">"# {
         return None;
@@ -254,11 +284,17 @@ fn layout(text: &str) -> Option<(Vec<AppKind>, Vec<Shortcut>)> {
         let (name, rest) = line
             .strip_prefix("<button data-action=\"")?
             .split_once("\" data-en=\"")?;
-        let action = ACTIONS.iter().find(|action| action.name == name)?;
+        let mut action = *ACTIONS.iter().find(|action| action.name == name)?;
         if shortcuts.iter().any(|s| s.action.name == name) {
             return None;
         }
         let (en, ru) = rest.strip_suffix("</button>")?.split_once("\">")?;
+        let en = if let Some((text, icon)) = en.split_once("\" icon=\"") {
+            action.glyph = Icon::by_name(icon)?;
+            text
+        } else {
+            en
+        };
         let (en, ru) = (label(en)?, label(ru)?);
         shortcuts.push(Shortcut {
             action,
@@ -274,7 +310,7 @@ fn layout(text: &str) -> Option<(Vec<AppKind>, Vec<Shortcut>)> {
     {
         return None;
     }
-    Some((pins, shortcuts))
+    Some((pins, shortcuts, menus))
 }
 
 impl ShellDesign {
@@ -293,7 +329,7 @@ impl ShellDesign {
     }
 
     fn parse(html: &str, css: &str) -> Option<Self> {
-        let (pins, shortcuts) = layout(html)?;
+        let (pins, shortcuts, menus) = layout(html)?;
         let mut rules = css.trim();
         if css.len() > 8192 {
             return None;
@@ -360,9 +396,17 @@ impl ShellDesign {
         let title_height = px(take("#window header", "height")?, 36, 64)?;
         let design = Self {
             pins,
+            menus,
+            menu_padding: px(take("#panel menu", "padding").unwrap_or("10px"), 4, 20)?,
+            menu_width: px(take("#panel menu", "min-width").unwrap_or("264px"), 188, 520)?,
+            show_activity: display(take("#panel .activity", "display").unwrap_or("flex"))?,
+            show_network: display(take("#panel .network", "display").unwrap_or("flex"))?,
+            show_volume: display(take("#panel .volume", "display").unwrap_or("flex"))?,
             shortcuts,
             panel: display(take("#panel", "display")?)?,
             icons: display(take("#desktop", "display")?)?,
+            tinted_tile: super::icon_style::Tile::parse(&mut take, "#icons .tinted", "var(--accent-text)")?,
+            mono_tile: super::icon_style::Tile::parse(&mut take, "#icons .mono", "var(--ink)")?,
             label_ink: rgba(take("#desktop label", "color")?)?,
             label_background: rgba(take("#desktop label", "background")?)?,
             popup_surface: crate::ui::PopupSurface {
@@ -372,6 +416,13 @@ impl ShellDesign {
             drag_width: px(take("#drag", "max-width").unwrap_or("350px"), 160, 512)?,
             drag_height: px(take("#drag", "height").unwrap_or("32px"), 24, 64)?,
             drag_radius: px(take("#drag", "border-radius").unwrap_or("12px"), 0, 32)?,
+            drag_padding: px(take("#drag", "padding").unwrap_or("10px"), 4, 16)?,
+            drag_duration: duration(take("#drag", "transition-duration").unwrap_or("0ms"))?,
+            drag_preview: display(take("#drag .preview", "display").unwrap_or("none"))?,
+            drag_image: px(take("#drag .preview", "width").unwrap_or("40px"), 16, 56)?,
+            drag_image_radius: px(take("#drag .preview", "border-radius").unwrap_or("8px"), 0, 28)?,
+            drag_stack: display(take("#drag .stack", "display").unwrap_or("none"))?,
+            drag_gap: px(take("#drag .stack", "gap").unwrap_or("3px"), 0, 6)?,
             panel_height: px(take("#panel", "height")?, 34, 64)?,
             panel_surface: match take("#panel:fullscreen", "background").unwrap_or("var(--surface-base)") {
                 "var(--surface-base)" => PanelSurface::Base,
@@ -416,6 +467,7 @@ impl Desktop {
         let Some(candidate) = ShellDesign::parse(layout, css) else {
             return false;
         };
+        super::panel::cancel(self);
         self.dock.apply_design(&candidate.pins, &mut self.ui);
         if !candidate.icons {
             self.marquee = None;

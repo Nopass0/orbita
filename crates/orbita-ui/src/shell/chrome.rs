@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Desktop, Notice, Status, WIFI_LABEL, design::LaunchEntry, status_badge, win_key};
+use super::{Desktop, Notice, Status, design::LaunchEntry, panel, status_badge, win_key};
 use crate::anim::Ease;
 use crate::apps::AppKind;
 use crate::color::Color;
@@ -161,7 +161,9 @@ pub fn desktop_icons(d: &mut Desktop) {
                 open = Some((d.icons[i].path.clone(), d.icons[i].is_dir));
             } else if d.icons[i].selected {
                 let names = d.icons.iter().filter(|i| i.selected).map(|i| i.name.clone()).collect();
-                d.ui.files.arm(d.ui.mouse, None, home, names);
+                let source = &d.icons[i];
+                let photo = d.photos.iter().find(|(path, _)| path == &source.path).map(|(_, img)| img);
+                d.ui.files.arm(d.ui.mouse, None, home, names, (&source.name, source.icon, photo));
             }
         }
         if resp.right_clicked {
@@ -367,7 +369,7 @@ pub fn topbar(d: &mut Desktop) {
             let r = Rect::new(x, cy, 34., 30.);
             let active = fi.is_some_and(|i| d.windows[i].kind() == kind);
             let resp = chip(d, id2(id("task"), id(kind.key())), r, active);
-            crate::apps::draw_app_icon(&mut d.ui, kind, r.center_box(25.,25.), false);
+            d.design.app_icon(&mut d.ui, d.settings.icon_style, kind, r.center_box(25.,25.), false);
             if let Some(window) = d.windows.iter().rev().find(|w| !w.closing && w.kind() == kind) {
                 let wid = window.id;
                 d.ui.p.rect(Rect::new(x+9.,bar.bottom()-3.,16.,2.),1.,Paint::Solid(t.accent));
@@ -386,34 +388,29 @@ pub fn topbar(d: &mut Desktop) {
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
     let w = (d.ui.p.measure(&st_app, app_name) + 20.0).min((screen.w * 0.17).clamp(76., 280.));
     let r = Rect::new(x, cy, w, 30.0);
-    chip(d, id("tb-app"), r, false);
+    if chip(d, id("tb-app"), r, d.ui.popup_open_for(panel::key(5))).clicked {
+        panel::open(d, None, Vec2::new(r.x, bar.bottom() + 4.));
+    }
     d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
-    let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
-    for (mi, name) in menu_names.iter().enumerate() {
-        let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
+    let menu_end = screen.w * 0.5 - 97.;
+    for mi in 0..d.design.menus.len() {
+        let menu = &d.design.menus[mi];
+        if !menu.visible(d) { continue; }
+        let name = menu.title(language);
+        let w = d.ui.p.measure(&text::LABEL_MD, name) + 2. * d.design.menu_padding;
+        if x + w > menu_end { break; }
         let r = Rect::new(x, cy, w, 30.0);
-        let key = id2(id("tb-menu"), mi as u64);
+        let key = panel::key(mi);
         let open = d.ui.popup_open_for(key);
         let resp = chip(d, key, r, open);
+        let name = d.design.menus[mi].title(language);
         d.ui.p.text_in(r, &text::LABEL_MD, name, t.ink, 0.5);
         if resp.clicked {
-            let items = match fi {
-                Some(i) => window_menu(&d.windows[i], mi),
-                None => alloc::vec![
-                    MenuItem::new("Терминал", Some(Icon::ITerminal)),
-                    MenuItem::new("Проводник", Some(Icon::IFolder)),
-                    MenuItem::new("Настройки", Some(Icon::ITune)),
-                ],
-            };
-            d.ui.open_popup(key, Vec2::new(r.x, bar.bottom() + 4.0), 220.0, items);
+            panel::open(d, Some(mi), Vec2::new(r.x, bar.bottom() + 4.0));
         }
-        if let Some(choice) = d.ui.take_popup_result(key) {
-            topbar_menu_action(d, mi, choice, fi.is_some());
-        }
-        x += w + 2.0;
+        x += w + 2.;
     }
-
     }
     // Часы по центру.
     let clock = clock_text(panel_clock(d).map(|c| local_time(c,d.settings.utc_offset)), d.stats.uptime);
@@ -459,21 +456,33 @@ pub fn topbar(d: &mut Desktop) {
         d.ui.p.rect(Rect::new(bell.right() - 13.0, bell.y + 3.0, 7.0, 7.0), 3.5, Paint::Solid(t.accent_text));
     }
     rx = bell.x - 2.0;
-    let bat_text = "87%";
-    let bw = 18.0 + 8.0 + d.ui.p.measure(&text::LABEL_MD, bat_text) + 20.0;
-    let bat = Rect::new(rx - bw, cy, bw, 30.0);
-    chip(d, id("tb-bat"), bat, false);
-    d.ui.icon(Icon::IBattery, Rect::new(bat.x + 10.0, bat.y + 6.0, 18.0, 18.0), t.ink);
-    d.ui.p.text_in(Rect::new(bat.x + 36.0, bat.y, bw - 36.0, 30.0), &text::LABEL_MD, bat_text, t.ink, 0.0);
-    rx = bat.x - 2.0;
-    for (n, icon) in [(1u64, Icon::IVolume), (2, Icon::IWifi)] {
-        let r = Rect::new(rx - 38.0, cy, 38.0, 30.0);
-        if chip(d, id2(id("tb-tray"), n), r, false).clicked {
-            d.center_open = !d.center_open;
+    // Read the in-memory interface snapshot. Never poll a driver from a frame.
+    for (n, icon, show) in [
+        (1u64, Icon::IVolume, d.design.show_volume),
+        (2, Icon::IGlobe, d.design.show_network),
+    ] {
+        if !show || rx < cr.right() + 90. { continue; }
+        let r = Rect::new(rx - 38., cy, 38., 30.);
+        let resp = chip(d, id2(id("tb-tray"), n), r, false);
+        let on = if n == 2 { d.sys.ethernet_up() == Some(true) }
+            else { d.settings.sounds && d.settings.volume > 0. };
+        if resp.clicked {
+            if n == 2 {
+                d.center_open = false;
+                d.launch(AppKind::Settings, Some("network"));
+            } else {
+                d.settings.sounds = !on;
+                if !on && d.settings.volume == 0. { d.settings.volume = 0.25; }
+            }
         }
-        let c = if n == 2 && !d.settings.wifi { t.ink_faint } else { t.ink };
-        d.ui.icon(icon, r.center_box(18.0, 18.0), c);
-        rx = r.x - 2.0;
+        d.ui.icon(icon, r.center_box(18., 18.), if on { t.ink } else { t.ink_muted });
+        if n == 2 && on {
+            d.ui.p.rect(Rect::new(r.right()-11., r.y+19., 6., 6.), 3., Paint::Solid(t.accent));
+        }
+        if n == 1 && !on {
+            d.ui.icon(Icon::IClose, Rect::new(r.right()-14., r.y+4., 11., 11.), t.ink);
+        }
+        rx = r.x - 2.;
     }
     // The language of the shell is not the keyboard layout.
     let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
@@ -526,12 +535,12 @@ pub fn topbar(d: &mut Desktop) {
     rx = layout_rect.x - 2.0;
 
     // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
-    if d.settings.show_fps {
-        let s = format!("{:>4.0} обн/с", d.stats.fps);
+    if d.settings.show_fps && d.design.show_activity && rx > cr.right() + 116. {
+        let s = format!("{:>4.0} {}", d.stats.fps, language.text("обн/с", "upd/s"));
         let w = d.ui.p.measure(&text::MONO_SM, &s) + 20.0;
         let r = Rect::new(rx - w, cy, w, 30.0);
         if chip(d, id("tb-fps"), r, false).clicked {
-            d.launch(AppKind::Monitor, None);
+            d.launch(AppKind::Settings, Some("about"));
         }
         let c = t.accent_text;
         d.ui.p.rect(Rect::new(r.x + 9.0, r.y + 12.0, 6.0, 6.0), 3.0, Paint::Solid(c));
@@ -615,75 +624,6 @@ fn calendar_handles_centuries() {
     assert_eq!([month_days(1900,2),month_days(2000,2),month_days(2026,4)],[28,29,30]);
 }
 
-fn window_menu(window: &super::Window, menu: usize) -> Vec<MenuItem> {
-    let mut menus = window.app.menus();
-    // Keep the action indices stable. Generic SDK windows have no launcher key.
-    if window.kind() == AppKind::Native {
-        menus[0].1[0].disabled = true;
-    }
-    core::mem::take(&mut menus[menu].1)
-}
-
-#[cfg(all(test, feature = "system"))]
-#[test]
-fn file_menu_only_enables_new_window_for_launchable_packages() {
-    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
-    d.open_native("custom-app");
-    let file = window_menu(d.windows.last().unwrap(), 0);
-    assert!(file[0].disabled);
-    assert!(!file[1].disabled && !file[3].disabled);
-    d.open_native("calculator");
-    assert!(!window_menu(d.windows.last().unwrap(), 0)[0].disabled);
-}
-
-fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: bool) {
-    let focused = d.focused;
-    if !has_window {
-        match choice {
-            0 => {
-                d.open(AppKind::Terminal, None);
-            }
-            1 => {
-                d.launch(AppKind::Files, None);
-            }
-            _ => {
-                d.launch(AppKind::Settings, None);
-            }
-        }
-        return;
-    }
-    match (menu, choice) {
-        (0, 0) => {
-            if let Some(i) = d.focused_index() {
-                let k = d.windows[i].kind();
-                d.launch(k, None);
-            }
-        }
-        (0, 1) => {
-            d.launch(AppKind::Files, None);
-        }
-        (0, 3) => {
-            if let Some(f) = focused {
-                d.close(f);
-            }
-        }
-        (2, 0) => {
-            if let Some(f) = focused {
-                d.toggle_maximize(f);
-            }
-        }
-        (2, 1) => {
-            if let Some(f) = focused {
-                d.set_minimized(f, true);
-            }
-        }
-        (2, 3) => {
-            d.open(AppKind::Settings, Some("appearance"));
-        }
-        _ => {}
-    }
-}
-
 /// Draws the dock from the real window inventory and saved favorites.
 pub fn dock(d: &mut Desktop) {
     super::dock::draw(d);
@@ -714,7 +654,7 @@ fn launch_icon(ui: &mut crate::ui::Ui, e: &LaunchEntry, r: Rect) {
     let mut tile = |x:f32,y:f32,w:f32,h:f32,color| {
         ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
     };
-    if e.kind == AppKind::Calculator {
+    if e.kind == AppKind::Calculator && e.glyph == e.kind.glyph() {
         tile(8.,6.,16.,4.,Color::WHITE);
         for col in [8.,14.,20.] {
             for row in [13.,18.,23.] {
@@ -826,7 +766,11 @@ pub fn launcher(d: &mut Desktop) {
         }
         let ir = if list { Rect::new(cell.x+10.,cell.y+7.,32.,32.) }
             else { Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0) };
-        launch_icon(&mut d.ui, e, ir);
+        if let Some(tile) = d.design.tile(d.settings.icon_style) {
+            tile.draw(&mut d.ui, e.glyph, ir);
+        } else {
+            launch_icon(&mut d.ui, &e, ir);
+        }
         let lr = if list { Rect::new(ir.right()+13.,cell.y,cell.w-56.,cell.h) }
             else { Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0) };
         d.ui.p.text_in(lr, &text::LABEL_SM, shortcut.localized(language), t.ink, if list {0.} else {0.5});
@@ -906,11 +850,20 @@ pub fn control_center(d: &mut Desktop) {
     // Плитки 2×2.
     let tw = (inner.w - 8.0) * 0.5;
     let dark = d.settings.mode == ThemeMode::Dark;
+    let language = d.settings.language;
+    let link = d.sys.ethernet_up();
+    let link_text = match link {
+        Some(true) => "Ethernet",
+        Some(false) => language.text("Отключено", "Disabled"),
+        None => language.text("Интерфейсы", "Interfaces"),
+    };
     let tiles: [(Icon, &str, &str, bool); 4] = [
-        (Icon::IWifi, WIFI_LABEL, if d.settings.wifi { "orbita-net" } else { "Выкл" }, d.settings.wifi),
-        (Icon::IBell, "Не беспокоить", if d.settings.dnd { "Вкл" } else { "Выкл" }, d.settings.dnd),
-        (Icon::ILock, "Защита", "Активна", true),
-        (Icon::IDisplay, "Тема", if dark { "Тёмная" } else { "Светлая" }, false),
+        (Icon::IGlobe, language.text("Сеть", "Network"), link_text, link == Some(true)),
+        (Icon::IBell, language.text("Не беспокоить", "Do not disturb"),
+            if d.settings.dnd { language.text("Вкл", "On") } else { language.text("Выкл", "Off") }, d.settings.dnd),
+        (Icon::ITune, language.text("Настройки", "Settings"), language.text("Система", "System"), false),
+        (Icon::IDisplay, language.text("Тема", "Theme"),
+            if dark { language.text("Тёмная", "Dark") } else { language.text("Светлая", "Light") }, false),
     ];
     for (i, (icon, title, sub, on)) in tiles.iter().enumerate() {
         let tr = Rect::new(inner.x + (i % 2) as f32 * (tw + 8.0), y + (i / 2) as f32 * 60.0, tw, 52.0);
@@ -928,10 +881,14 @@ pub fn control_center(d: &mut Desktop) {
         d.ui.p.text(Vec2::new(tr.x + 40.0, tr.y + 27.0), &sm, sub, t.ink_muted.mix(t.on_accent, s));
         if resp.clicked {
             match i {
-                0 => d.settings.wifi = !d.settings.wifi,
+                0 => {
+                    d.center_open = false;
+                    d.launch(AppKind::Settings, Some("network"));
+                }
                 1 => d.settings.dnd = !d.settings.dnd,
                 2 => {
-                    d.open(AppKind::Settings, Some("security"));
+                    d.center_open = false;
+                    d.launch(AppKind::Settings, Some("about"));
                 }
                 _ => d.settings.mode = if dark { ThemeMode::Light } else { ThemeMode::Dark },
             }
@@ -942,6 +899,7 @@ pub fn control_center(d: &mut Desktop) {
     d.ui.icon(Icon::IVolume, Rect::new(inner.x, y + 5.0, 18.0, 18.0), t.ink_muted);
     let mut vol = d.settings.volume;
     d.ui.slider(id("center-vol"), Rect::new(inner.x + 30.0, y + 4.0, inner.w - 34.0, 20.0), &mut vol);
+    if vol != d.settings.volume { d.settings.sounds = vol > 0.; }
     d.settings.volume = vol;
     y += 40.0;
     // Уведомления.
@@ -1137,9 +1095,18 @@ pub fn toasts(d: &mut Desktop) {
         d.ui.p.glass(r, radius::XL, &style, &sh);
         status_badge(&mut d.ui, Rect::new(r.x + 12.0, r.y + 16.0, 40.0, 40.0), n.status, n.icon);
         let tx = r.x + 64.0;
-        d.ui.p.text_in(Rect::new(tx, r.y + 14.0, r.w - 120.0, 20.0), &text::TITLE_SM.with_face(crate::gfx::text::Face::Sans600), &n.title, t.ink, 0.0);
-        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, "сейчас", t.ink_muted);
-        d.ui.p.text_in(Rect::new(tx, r.y + 36.0, r.w - 80.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
+        let lang = d.settings.language;
+        let (title, message) = if d.settings.redact {
+            (lang.text("Новое уведомление", "New notification"), lang.text("Текст скрыт", "Text hidden"))
+        } else {
+            (n.title.as_str(), n.text.as_str())
+        };
+        let title_font = text::TITLE_SM.with_face(crate::gfx::text::Face::Sans600);
+        let title = d.ui.p.ellipsize(&title_font, title, r.w - 128.);
+        let message = d.ui.p.ellipsize(&text::BODY_SM, message, r.w - 84.);
+        d.ui.p.text_in(Rect::new(tx, r.y + 14.0, r.w - 120.0, 20.0), &title_font, &title, t.ink, 0.0);
+        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, lang.text("сейчас", "now"), t.ink_muted);
+        d.ui.p.text_in(Rect::new(tx, r.y + 36.0, r.w - 80.0, 18.0), &text::BODY_SM, &message, t.ink_muted, 0.0);
         // Полоса оставшегося времени.
         let left = 1.0 - math::clamp((age / TOAST_LIFE) as f32, 0.0, 1.0);
         d.ui.p.rect(Rect::new(tx, r.bottom() - 10.0, (r.w - 80.0) * left, 3.0), 1.5, Paint::Solid(t.accent_text.percent(0.6)));

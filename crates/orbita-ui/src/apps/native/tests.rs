@@ -289,9 +289,9 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
             view
         }};
     }
-    check!("apps/about", &["about.refresh", "about.save"],
+    check!("examples/sdk-demos/about", &["about.refresh", "about.save"],
         ["system", "renderer", "cpu", "memory", "network", "status"], "logo",
-        include_bytes!("../../../../../apps/about/assets/logo.png"));
+        include_bytes!("../../../../../examples/sdk-demos/about/assets/logo.png"));
     let mut calculator = check!("apps/calculator", &[
         "calculator.clear", "calculator.backspace", "calculator.group.open", "calculator.group.close",
         "calculator.digit.7", "calculator.digit.8", "calculator.digit.9", "calculator.divide",
@@ -315,9 +315,9 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
         ..Default::default()
     }, 374.);
     assert_eq!(calculator.events, [24, 21, 22, 23, 1]);
-    check!("apps/monitor", &["monitor.refresh", "monitor.toggle", "monitor.save"],
+    check!("examples/sdk-demos/monitor", &["monitor.refresh", "monitor.toggle", "monitor.save"],
         ["uptime", "cpu", "renderer", "memory", "network", "updates", "status", "key-toggle"]);
-    let mut files = check!("apps/files", &["files.home", "files.up", "files.root", "files.refresh",
+    let mut files = check!("examples/sdk-demos/files", &["files.home", "files.up", "files.root", "files.refresh",
         "files.entry.0", "files.entry.1", "files.entry.2", "files.entry.3",
         "files.entry.4", "files.entry.5", "files.entry.6", "files.entry.7", "files.previous", "files.next",
         "files.open", "files.explorer", "files.terminal"],
@@ -335,7 +335,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     }
     assert_eq!(files.take_action(), Some(16));
     assert_eq!(files.take_action(), None);
-    check!("apps/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
+    check!("examples/sdk-demos/settings", &["night", "day", "dock", "bottom", "grid", "list", "white", "accent",
         "on", "off", "audio", "mute", "wall", "all", "language"], ["title"]);
     let photo = NativeView::parse(&packet(include_str!("../../../../../apps/images/ui/layout.html"),
         include_str!("../../../../../apps/images/ui/style.css"), PHOTO_ACTIONS)).unwrap();

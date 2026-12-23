@@ -6,7 +6,7 @@ use core::ops::Range;
 use super::Desktop;
 use crate::{
     anim::Ease,
-    apps::{AppKind, draw_app_icon},
+    apps::AppKind,
     geom::{Rect, Vec2},
     gfx::Paint,
     icons::Icon,
@@ -100,6 +100,7 @@ fn decode_pins(keys: &str) -> Vec<AppKind> {
     let mut pins = alloc::vec![AppKind::About];
     for key in keys.lines() {
         if let Some(kind) = AppKind::from_key(key) {
+            let kind = if kind == AppKind::Monitor { AppKind::Settings } else { kind };
             if !pins.contains(&kind) {
                 pins.push(kind);
             }
@@ -225,7 +226,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
         });
         if !painted {
             let size = 35.0;
-            draw_app_icon(&mut d.ui, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
+            d.design.app_icon(&mut d.ui, d.settings.icon_style, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
         }
         let title = w.app.title_in(d.settings.language);
         let label = if w.minimized { format!("↘ {title}") } else { title };
@@ -331,7 +332,7 @@ pub(super) fn draw(d: &mut Desktop) {
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - d.design.dock_lift * m, size, size);
         let press = d.ui.hover_t(id2(key, 2), resp.down);
         d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
-        draw_app_icon(&mut d.ui, kind, ic, true);
+        d.design.app_icon(&mut d.ui, d.settings.icon_style, kind, ic, true);
         d.ui.p.pop_transform();
         let mut windows = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing);
         let recent = windows.next().map(|w| w.id);

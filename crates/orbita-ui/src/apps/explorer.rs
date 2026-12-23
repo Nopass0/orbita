@@ -545,7 +545,9 @@ impl ExplorerApp {
             if start && self.picked.contains(&i) {
                 let names = self.picked.iter().filter_map(|&j| self.entries.get(j))
                     .map(|e| e.name.clone()).collect();
-                cx.ui.files.arm(cx.ui.mouse, Some(cx.wid), &self.path, names);
+                let entry = &self.entries[i];
+                let source = (&*entry.name, file_icon(&entry.name, entry.is_dir), self.thumbnails[i].get());
+                cx.ui.files.arm(cx.ui.mouse, Some(cx.wid), &self.path, names, source);
             }
         }
         // Клик/правый клик по пустому месту.
