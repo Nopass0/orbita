@@ -7,6 +7,42 @@ use core::ops::Range;
 
 const MIN_AREA: f32 = 48.0 * 1024.0;
 
+/// A software backdrop reads the cached wallpaper, not the windows under
+/// it. When the entire suffix starting at an opaque edge strip is unchanged,
+/// a moving window shadow cannot affect any visible pixel of the strip.
+/// Reject animated, clipped or rounded coverage and reordered overlays.
+pub(super) fn visible_rows(
+    frame: &Frame,
+    background: Option<(usize, usize)>,
+    old: &[u64],
+    new: &[u64],
+    screen: Rect,
+) -> Rect {
+    let Some((0, start)) = background else { return screen };
+    let mut visible = screen;
+    let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b);
+    for ((i, inst), _) in frame.instances.iter().enumerate().skip(start).rev().zip(suffix) {
+        if inst.params[0] != Kind::Backdrop as u32 as f32 || inst.color0[3] != 1. {
+            continue;
+        }
+        let bounds = super::inst_bounds(inst).intersect(&screen);
+        if bounds.x != 0. || bounds.w != screen.w || bounds.is_empty()
+            || !super::fully_covered_rect(inst, bounds)
+            || frame.previews.iter().any(|p| p.position == i)
+        {
+            continue;
+        }
+        if bounds.y == 0. {
+            let top = visible.y.max(bounds.bottom());
+            visible.h = (visible.bottom() - top).max(0.);
+            visible.y = top;
+        } else if bounds.bottom() == screen.bottom() {
+            visible.h = (visible.bottom().min(bounds.y) - visible.y).max(0.);
+        }
+    }
+    visible
+}
+
 /// Pick a split only when at least two large shadowed surfaces overlap the
 /// display list. The shadow marks where to start redrawing the front surface.
 /// Nothing about its opacity, shape, position or content is assumed.
@@ -21,10 +57,15 @@ pub(super) fn stable_prefix(
         Some((0, end)) => end,
         _ => return None,
     };
+    // At 150% scale the dock and wide popups can exceed MIN_AREA. They
+    // are painted after the window and must not become the cache split:
+    // their "stable" prefix would include the moving window itself.
+    let limit = frame.foreground.as_ref().map_or(frame.instances.len(), |r| r.start.saturating_add(1));
     let mut layers = frame
         .instances
         .iter()
         .enumerate()
+        .take(limit)
         .skip(offset)
         .rev()
         .filter(|(_, i)| {
@@ -226,6 +267,55 @@ mod tests {
         tokens::text,
     };
     use alloc::vec;
+
+    #[test]
+    fn only_an_unchanged_wallpaper_backdrop_can_hide_a_moving_lower_layer() {
+        let (w, h) = (440, 240);
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut actual = vec![0; (w * h) as usize];
+        let mut expected = actual.clone();
+        for i in 0..7 {
+            p.begin_frame(w, h, 1., Color::BLACK);
+            p.begin_cached(42);
+            p.rect(Rect::new(0., 0., 440., 240.), 0., Paint::Solid(Color::BLACK));
+            p.end_cached();
+            p.rect(Rect::new(80. + i as f32 * 8., 9., 50., 80.), 0., Paint::Solid(Color::WHITE));
+            if i == 3 || i == 4 { p.push_opacity(0.55); }
+            p.backdrop(Rect::new(0., 0., 440., 38.), if i >= 5 { 8. } else { 0. }, 20., 1.);
+            if i == 3 || i == 4 { p.pop_opacity(); }
+            let x = if i < 2 { 22. } else { 32. };
+            p.rect(Rect::new(x, 12., 16., 16.), 2., Paint::Solid(Color::WHITE));
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.render(frame, atlas, &mut actual, w as usize);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, w as usize);
+            assert!(actual == expected, "frame {i}");
+            assert_eq!(damage.iter().all(|r| r.y >= 38.), i == 1, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn foreground_split_precedes_large_shell_overlays_at_fractional_scale() {
+        let mut p = Painter::new();
+        p.begin_frame(3440, 1440, 1.5, Color::BLACK);
+        let shadow = Shadow::new(0., 5., 20., -1., Color::BLACK);
+        let back = Rect::new(700., 100., 360., 420.);
+        p.shadow(back, 18., shadow);
+        p.rect(back, 18., Paint::Solid(Color::BLACK));
+        let front = Rect::new(370., 68., 360., 420.);
+        let split = p.instance_count();
+        p.shadow(front, 18., shadow);
+        p.rect(front, 18., Paint::Solid(Color::WHITE));
+        p.window_surface(split);
+        let dock = Rect::new(928., 884., 436., 64.);
+        p.shadow(dock, 16., shadow);
+        p.rect(dock, 16., Paint::Solid(Color::BLACK));
+        p.end_frame();
+        let frame = p.frame();
+        let order = vec![0; frame.instances.len()];
+        assert_eq!(stable_prefix(frame, Some((0, 0)), &[], &order), Some((split, split)));
+    }
 
     #[test]
     fn ultrawide_band_caches_follow_heap_budget_without_changing_pixels() {

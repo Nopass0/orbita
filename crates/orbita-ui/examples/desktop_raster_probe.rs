@@ -1,7 +1,8 @@
 //! Reproduce desktop drag and theme composition on the host. Use real OV01
-//! layouts with their default labels, no guest execution or display transfer.
+//! layouts or `--workspaces` for the six desktop windows used by QMP.
+//! DemoSystem provides local data. No guest workers or display transfers run.
 use orbita_ui::{
-    apps::{App, native::NativeView},
+    apps::{App, AppKind, native::NativeView},
     gfx::{
         Painter,
         soft::{RasterScratch, SoftRenderer, parallel_damage},
@@ -19,9 +20,13 @@ fn field(packet: &mut Vec<u8>, contents: &[u8]) {
 }
 
 fn view(name: &str) -> NativeView {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps")
-        .join(name);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let demo = root.join("examples/sdk-demos").join(name);
+    let app = if demo.is_dir() {
+        demo
+    } else {
+        root.join("apps").join(name)
+    };
     let photo = name == "images" && std::env::args().any(|arg| arg == "--photo");
     let html = if name == "images" && !photo {
         "ui/error.html"
@@ -102,19 +107,24 @@ fn probe<const WIDTH: usize, const HEIGHT: usize>(scale: f32) {
     if std::env::args().any(|arg| arg == "--image") {
         assert!(desktop.ui.p.frame().bitmap_background.is_some());
     }
-    for name in [
-        "monitor",
-        "about",
-        "images",
-        "files",
-        "calculator",
-        "settings",
-    ] {
-        desktop.open_native(name);
-        desktop.windows.last_mut().unwrap().app = App::Native(view(name));
+    let workspaces = std::env::args().any(|arg| arg == "--workspaces");
+    if workspaces {
+        desktop.open(AppKind::Terminal, None);
+        desktop.open(AppKind::Files, None);
+        desktop.open(AppKind::Editor, None);
+        for name in ["calculator", "images"] {
+            desktop.open_native(name);
+            desktop.windows.last_mut().unwrap().app = App::Native(view(name));
+        }
+        desktop.open(AppKind::Settings, Some("appearance"));
+    } else {
+        for name in ["monitor", "about", "images", "files", "calculator", "settings"] {
+            desktop.open_native(name);
+            desktop.windows.last_mut().unwrap().app = App::Native(view(name));
+        }
     }
-    if std::env::args().any(|arg| arg == "--bands") {
-        return measure_bands::<WIDTH, HEIGHT>(desktop, scale);
+    if workspaces || std::env::args().any(|arg| arg == "--bands") {
+        return measure_bands::<WIDTH, HEIGHT>(desktop, scale, workspaces);
     }
     let mut target = vec![0; WIDTH * HEIGHT];
     let mut upper = RasterScratch::for_desktop(256 << 20);
@@ -187,7 +197,7 @@ fn probe<const WIDTH: usize, const HEIGHT: usize>(scale: f32) {
 
 // Exercise the same work queue as a four-vCPU guest, including changes
 // outside the moving window and theme switches with both wallpapers ready.
-fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, scale: f32) {
+fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, scale: f32, workspaces: bool) {
     use orbita_ui::{Vec2, gfx::bands::Bands};
     use std::sync::Mutex;
     let input = |time, x| FrameInput {
@@ -214,21 +224,36 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         .collect();
     let mut front = vec![0; WIDTH * HEIGHT];
     let full = orbita_ui::Rect::new(0., 0., WIDTH as f32, HEIGHT as f32);
-    let lower = 533f32.min(HEIGHT as f32 / scale - 436.);
-    for (window, (x, y)) in desktop.windows.iter_mut().zip([
-        (780., lower),
-        (780., 68.),
-        (1200., 68.),
-        (360., lower),
-        (1200., lower),
-        (360., 68.),
-    ]) {
+    let height = HEIGHT as f32 / scale;
+    let positions = if workspaces {
+        [
+            (1100., height - 474.),
+            (550., height - 560.),
+            (520., height - 540.),
+            (860., height - 440.),
+            (1264., 56.),
+            (272., 68.),
+        ]
+    } else {
+        let lower = 533f32.min(height - 436.);
+        [
+            (780., lower),
+            (780., 68.),
+            (1200., 68.),
+            (360., lower),
+            (1200., lower),
+            (360., 68.),
+        ]
+    };
+    assert_eq!(desktop.windows.len(), positions.len());
+    let origin = positions.last().unwrap().0;
+    for (window, (x, y)) in desktop.windows.iter_mut().zip(positions) {
         window.rect.x = x;
         window.rect.y = y;
     }
     use orbita_ui::gfx::soft::SavedScene;
     desktop.settings.mode = ThemeMode::Dark;
-    desktop.frame(&input(10., 456.));
+    desktop.frame(&input(10., origin + 96.));
     let p = &desktop.ui.p;
     let mut current = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
     let (alternate_key, mut other) = if p.frame().bitmap_background.is_some() {
@@ -237,7 +262,7 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         (current.background_key(), scene)
     } else {
         desktop.settings.mode = ThemeMode::Light;
-        desktop.frame(&input(10., 456.));
+        desktop.frame(&input(10., origin + 96.));
         let p = &desktop.ui.p;
         let renderer = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
         (renderer.background_key(), SavedScene::new(renderer))
@@ -272,11 +297,11 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         let mut cursor_only = 0;
         for i in 0..=frames {
             let x = if tablet && name == "drag" {
-                360. + (60 - (i % 120 - 60i32).abs()) as f32 * 2.
+                origin + (60 - (i % 120 - 60i32).abs()) as f32 * 2.
             } else if name == "drag" {
-                360. + (30 - (i % 60 - 30i32).abs()) as f32 * 4.
+                origin + (30 - (i % 60 - 30i32).abs()) as f32 * 4.
             } else {
-                360.
+                origin
             };
             let mut event = input(time, x + 96.);
             if tablet {

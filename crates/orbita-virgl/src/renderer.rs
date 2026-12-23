@@ -75,10 +75,11 @@ const QUAD_WORDS: usize = 4 * VERTEX_WORDS;
 const POSITION_WORDS: usize = 4;
 /// Максимум примитивов за кадр.
 pub const MAX_INSTANCES: usize = 8192;
-/// Вершинных буферов в пуле (≈ 4900 примитивов за кадр).
+/// Число вершинных буферов в пуле упорядоченных порций.
 pub const VB_POOL: usize = 128;
 /// Примитивов в одной порции вершин (4 вершины × 208 байт ≤ 32 КиБ).
 pub const CHUNK_INSTANCES: usize = (32 * 1024) / (4 * VERTEX_BYTES);
+const CHUNK_WORDS: usize = CHUNK_INSTANCES * QUAD_WORDS;
 /// Сторона атласа спрайтов.
 pub const SPRITE_ATLAS: u32 = 2048;
 /// Maximum ordinary sprite scratch storage: 16 Ki pixels / 64 KiB.
@@ -250,7 +251,10 @@ pub struct GpuRenderer {
     res_vbufs: Vec<u32>,
     res_ibuf: u32,
     res_blit: u32,
+    // Mirror each GPU resource independently. A change in batch boundaries
+    // must not associate the tail of one buffer with the next resource.
     vbuf: Vec<u32>,
+    valid_words: [usize; VB_POOL],
     ibuf: Vec<u32>,
     blit: Vec<f32>,
     wall: Vec<u32>,
@@ -284,7 +288,6 @@ impl GpuRenderer {
         let (res_scene, res_cap, res_pyr, res_wall, wall) = (t.scene, t.cap, t.pyr, t.wall_res, t.wall);
         let res_atlas = dev.create_resource(tex(fmt::R8_UNORM, bind::SAMPLER_VIEW, ATLAS_SIZE, ATLAS_SIZE))?;
         let res_sprites = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, bind::SAMPLER_VIEW, SPRITE_ATLAS, SPRITE_ATLAS))?;
-        let vbytes = MAX_INSTANCES * 4 * VERTEX_BYTES;
         let mut res_vbufs = Vec::with_capacity(VB_POOL);
         for _ in 0..VB_POOL {
             res_vbufs.push(dev.create_resource(ResourceDesc {
@@ -299,7 +302,7 @@ impl GpuRenderer {
         let res_ibuf = dev.create_resource(ResourceDesc { target: 0, format: fmt::R8_UNORM, bind: bind::INDEX_BUFFER, width: ibytes as u32, height: 1 })?;
         let res_blit = dev.create_resource(ResourceDesc { target: 0, format: fmt::R8_UNORM, bind: bind::VERTEX_BUFFER, width: 96, height: 1 })?;
 
-        let vbuf = vec![0u32; vbytes / 4];
+        let vbuf = vec![0u32; VB_POOL * CHUNK_WORDS];
         let mut ibuf = vec![0u32; MAX_INSTANCES * 6];
         for i in 0..MAX_INSTANCES {
             let b = (i * 4) as u32;
@@ -355,6 +358,7 @@ impl GpuRenderer {
             res_ibuf,
             res_blit,
             vbuf,
+            valid_words: [0; VB_POOL],
             ibuf,
             blit,
             wall,
@@ -428,6 +432,7 @@ impl GpuRenderer {
         self.res_wall = t.wall_res;
         self.wall = t.wall;
         self.wall_key = 0;
+        self.valid_words.fill(0);
         self.w = w;
         self.h = h;
         Ok(())
@@ -648,10 +653,8 @@ impl GpuRenderer {
         let full = [0.0, 0.0, self.w as f32, self.h as f32];
 
         // 1. Статичный пакет (обои) → текстура, только при смене ключа.
-        let mut skip: Option<(usize, usize)> = None;
         for b in &frame.batches {
             if b.cache_key != 0 {
-                skip = Some((b.start as usize, b.end as usize));
                 if b.cache_key != self.wall_key {
                     rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.wall, self.w, self.h);
                     dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4)?;
@@ -707,23 +710,14 @@ impl GpuRenderer {
             self.ranges.push((start, insts.len(), b.capture != 0));
         }
         self.insts = insts;
-        let _ = skip;
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
         if let Some(d) = self.sprites.dirty.take() {
             dev.upload(self.res_sprites, d[0], d[1], d[2] - d[0], d[3] - d[1], ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64, SPRITE_ATLAS * 4)?;
         }
 
         let t_encode = t();
-        // 4. Четыре угла на примитив; спрайты используют уже сглаженный растр.
-        let n = self.insts.len();
-        let off = n * QUAD_WORDS;
-        for (inst, quad) in self.insts.iter().zip(self.vbuf[..off].chunks_exact_mut(QUAD_WORDS)) {
-            pack_quad(inst, quad);
-        }
-        self.stats.instances = n;
-        self.stats.vertex_bytes = off * 4;
-
-        // 5. Команды: очистка, пакеты (со снимками стекла), показ.
+        // 4. Очистка, пакеты со снимками стекла и показ.
+        self.stats.instances = self.insts.len();
         self.enc.clear();
         self.ui_state();
         self.enc.clear_color(frame.clear);
@@ -734,21 +728,23 @@ impl GpuRenderer {
                 self.capture();
                 self.ui_state();
             }
-            // Вершины — прямо в потоке команд (RESOURCE_INLINE_WRITE) порциями
-            // по 32 КиБ в начало буфера: под QEMU/Windows до GPU доходят только
-            // первые 32 КиБ вершинного буфера (проверено снимками экрана).
-            // Команды исполняются по порядку, поэтому «запись → draw»
-            // порциями даёт любое число примитивов в кадре.
+            // Each resource stays below the 32 KiB QEMU/Windows boundary.
+            // INLINE_WRITE and DRAW execute in order, including when long
+            // frames cycle through the resource pool more than once.
             let mut at = start;
             while at < end {
                 let k = (end - at).min(CHUNK_INSTANCES);
-                if chunk >= self.res_vbufs.len() {
-                    break; // кадр больше пула — остаток не рисуем
-                }
-                let vb = self.res_vbufs[chunk];
+                let slot = chunk % self.res_vbufs.len();
+                let vb = self.res_vbufs[slot];
                 chunk += 1;
-                let words = &self.vbuf[at * QUAD_WORDS..(at + k) * QUAD_WORDS];
-                self.enc.inline_write_words(vb, 0, words);
+                let offset = slot * CHUNK_WORDS;
+                let cached = &mut self.vbuf[offset..offset + k * QUAD_WORDS];
+                let dirty = update_vertices(&self.insts[at..at + k], cached, self.valid_words[slot]);
+                self.valid_words[slot] = cached.len();
+                if !dirty.is_empty() {
+                    self.stats.vertex_bytes += dirty.len() * 4;
+                    self.enc.inline_write_words(vb, (dirty.start * 4) as u32, &cached[dirty]);
+                }
                 self.enc.vertex_buffer(VERTEX_BYTES as u32, 0, vb);
                 self.enc.draw(0, (k * 6) as u32, true);
                 at += k;
@@ -756,17 +752,43 @@ impl GpuRenderer {
         }
         let t_sub = t();
         self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
-        dev.submit(&self.enc.buf)?;
-        dev.present(self.res_scene, self.w, self.h)?;
+        if let Err(error) = dev.submit(&self.enc.buf)
+            .and_then(|()| dev.present(self.res_scene, self.w, self.h))
+        {
+            self.valid_words.fill(0);
+            return Err(error);
+        }
         let _ = (&self.ibuf, &self.blit, self.res_cap);
         let t_finish = t();
         self.stats.queue_ms = ((t_finish - t_sub) * 1000.0) as f32;
         let r = dev.finish();
+        if r.is_err() {
+            self.valid_words.fill(0);
+        }
         let finished = t();
         self.stats.finish_ms = ((finished - t_finish) * 1000.0) as f32;
         self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
         r
     }
+}
+
+/// Return the smallest contiguous range of changed quads for one buffer.
+/// Compare the actual wire bits so signed zero and NaN payloads are exact.
+fn update_vertices(instances: &[Instance], cached: &mut [u32], valid_words: usize) -> core::ops::Range<usize> {
+    debug_assert_eq!(cached.len(), instances.len() * QUAD_WORDS);
+    let mut first = cached.len();
+    let mut end = 0;
+    let mut quad = [0; QUAD_WORDS];
+    for (i, (inst, old)) in instances.iter().zip(cached.chunks_exact_mut(QUAD_WORDS)).enumerate() {
+        pack_quad(inst, &mut quad);
+        let at = i * QUAD_WORDS;
+        if at >= valid_words || old != quad {
+            old.copy_from_slice(&quad);
+            first = first.min(at);
+            end = at + QUAD_WORDS;
+        }
+    }
+    first.min(end)..end
 }
 
 /// Packs one primitive into a slice of exactly [`QUAD_WORDS`] wire words.
@@ -814,12 +836,15 @@ mod tests {
     }
 
     /// Устройство-заглушка: считает вызовы и проверяет поток команд.
+    #[derive(Default)]
     struct Recorder {
         next: u32,
         submits: usize,
         uploads: usize,
         words: usize,
         presents: usize,
+        fail_submit: bool,
+        draws: usize,
     }
 
     impl GpuDevice for Recorder {
@@ -840,9 +865,13 @@ mod tests {
             Ok(())
         }
         fn submit(&mut self, cmds: &[u32]) -> Result<(), String> {
+            if core::mem::take(&mut self.fail_submit) {
+                return Err(String::from("failed submit"));
+            }
             // Заголовки должны точно покрывать поток.
             let mut i = 0;
             while i < cmds.len() {
+                self.draws += usize::from(cmds[i] & 255 == crate::encoder::ccmd::DRAW_VBO);
                 i += 1 + (cmds[i] >> 16) as usize;
             }
             assert_eq!(i, cmds.len());
@@ -924,7 +953,7 @@ mod tests {
 
     #[test]
     fn preview_sprite_reuses_pixels_when_moved() {
-        let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+        let mut dev = Recorder::default();
         let d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
         let mut r = GpuRenderer::new(&mut dev, 640, 400, &d.ui.p.fonts.atlas).unwrap();
         let data = orbita_ui::shell::Wallpaper::ALL.iter().find_map(|w| w.preview_png()).unwrap();
@@ -946,8 +975,54 @@ mod tests {
     }
 
     #[test]
+    fn vertex_updates_track_wire_bits_growth_and_nonzero_offsets() {
+        let mut inst = [Instance::default(); 4];
+        let mut cached = [0; 4 * QUAD_WORDS];
+        let len = cached.len();
+        assert_eq!(update_vertices(&inst, &mut cached, 0), 0..len);
+        assert!(update_vertices(&inst, &mut cached, len).is_empty());
+        inst[2].color0[0] = -0.;
+        assert_eq!(update_vertices(&inst, &mut cached, len), 2 * QUAD_WORDS..3 * QUAD_WORDS);
+        assert_eq!(update_vertices(&inst, &mut cached, 3 * QUAD_WORDS), 3 * QUAD_WORDS..len);
+        inst[1].clip[0] = f32::from_bits(0x7fc0_1111);
+        inst[3].clip[0] = 2.;
+        assert_eq!(update_vertices(&inst, &mut cached, len), QUAD_WORDS..len);
+        assert!(update_vertices(&inst, &mut cached, len).is_empty());
+    }
+
+    #[test]
+    fn pooled_commands_preserve_tail_draws_and_restore_vertices_after_errors() {
+        use orbita_ui::{Color, Rect, gfx::{Painter, Paint}};
+        let mut p = Painter::new();
+        let mut dev = Recorder::default();
+        let mut renderer = GpuRenderer::new(&mut dev, 64, 64, &p.fonts.atlas).unwrap();
+        p.begin_frame(64, 64, 1., Color::BLACK);
+        for i in 0..=VB_POOL * CHUNK_INSTANCES {
+            p.rect(Rect::new((i % 57) as f32, 10., 5., 5.), 0., Paint::Solid(Color::WHITE));
+        }
+        p.end_frame();
+        let mut frame = p.frame().clone();
+        let baseline = dev.draws;
+        renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+        assert_eq!(dev.draws - baseline, VB_POOL + 1);
+        frame.instances.truncate(CHUNK_INSTANCES);
+        frame.batches.last_mut().unwrap().end = CHUNK_INSTANCES as u32;
+        renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+        renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+        assert_eq!(renderer.stats.vertex_bytes, 0);
+        frame.instances[12].color0[0] = 0.5;
+        renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+        assert_eq!(renderer.stats.vertex_bytes, QUAD_WORDS * 4);
+        dev.fail_submit = true;
+        frame.instances[12].color0[0] = 0.9;
+        assert!(renderer.render(&mut dev, &frame, &mut p.fonts.atlas).is_err());
+        renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+        assert_eq!(renderer.stats.vertex_bytes, CHUNK_WORDS * 4);
+    }
+
+    #[test]
     fn renders_desktop_frame() {
-        let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+        let mut dev = Recorder::default();
         let mut d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
         d.open(orbita_ui::apps::AppKind::Terminal, None);
         let input = FrameInput { width: 640, height: 400, scale: 1.0, time: 1.0, ..Default::default() };

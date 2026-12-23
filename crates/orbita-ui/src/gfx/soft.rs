@@ -1064,6 +1064,11 @@ impl SoftRenderer {
                 }
             }
         }
+        let visible = if !self.force_full && !self.blur.is_empty() && !damage.is_empty() {
+            layer::visible_rows(frame, cached_batch, &self.prev_order, &order, screen)
+        } else {
+            screen
+        };
         // Seed the two band caches while painting a new desktop with an
         // explicit foreground. Otherwise the first pointer movement replays
         // every overlapping lower window before the cache can help. A forced
@@ -1087,13 +1092,13 @@ impl SoftRenderer {
             return damage;
         }
         damage.retain_mut(|r| {
-            *r = r.intersect(&screen);
+            *r = r.intersect(&visible);
             !r.is_empty()
         });
         let total: f32 = damage.iter().map(|r| r.w * r.h).sum();
         if total > screen.w * screen.h * 0.6 {
             damage.clear();
-            damage.push(screen);
+            if !visible.is_empty() { damage.push(visible); }
         }
 
         damage
