@@ -41,6 +41,7 @@ pub mod gpu;
 pub mod view;
 pub mod keyboard_layout;
 pub mod localization;
+pub mod package;
 pub mod sys;
 
 /// Entry-point generator: wraps `fn main() -> i32` in the C-ABI

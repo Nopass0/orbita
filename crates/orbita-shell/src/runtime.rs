@@ -420,11 +420,11 @@ impl ShellRuntime {
                 launch.extend(args.iter().cloned());
                 command_run(env, fs, host, &launch, false)
             }
-            "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes"))
-                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node")) => {
+            "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
+                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node" | "zed" | "bun" | "servo")) => {
                 let mut launch = Vec::from([String::from("elf")]);
                 match args[0].as_str() {
-                    "install" | "build" => launch.push(args[0].clone()),
+                    "install" | "build" | "native" => launch.push(args[0].clone()),
                     "runtimes" => launch.push(String::from("list")),
                     _ => {}
                 }
@@ -576,6 +576,8 @@ fn help_text() -> CommandResult {
             "usb status | usb sync | usb eject | usb devices  (Live USB)",
             "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
             "ports build node [--configure | --base] [DIR]",
+            "ports native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec",
+            "ports build {zed snippet | bun test_schedule | servo xpath} [DIR]",
             "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium zed",
             "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
@@ -2022,6 +2024,11 @@ mod file_command_tests {
             ("ports build node --base /home/mirror", "build|node|--base|/home/mirror"),
             ("ports build node --configure", "build|node|--configure"),
             ("ports build node", "build|node"),
+            ("ports native proof.rs -o app.orbexec", "native|proof.rs|-o|app.orbexec"),
+            ("ports native --full 'my test.cc' -o demo.orbexec", "native|--full|my test.cc|-o|demo.orbexec"),
+            ("ports build zed snippet", "build|zed|snippet"),
+            ("ports build bun test_schedule", "build|bun|test_schedule"),
+            ("ports build servo xpath /home/source", "build|servo|xpath|/home/source"),
             ("ports run node-built -v", "node-built|-v"),
             ("ports run tcc-built -version", "tcc-built|-version"),
             ("ports run qjs -e 'two words'", "qjs|-e|two words"),

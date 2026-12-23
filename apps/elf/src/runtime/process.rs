@@ -438,7 +438,10 @@ impl Machine<'_> {
             if addr == 0 {
                 return Ok(result);
             }
-            let s = self.vm.string(addr)?;
+            if i == MAX_ARGUMENTS {
+                return Err(7);
+            }
+            let s = self.vm.argument(addr, *remaining)?;
             *remaining = remaining.checked_sub(s.len() + 1).ok_or(7)?;
             result.push(s);
         }
@@ -542,6 +545,29 @@ mod tests {
         m.exit = Some(0);
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.wait4([child.wrapping_neg(), 0, 0, 0, 0, 0]), Ok(child));
+    }
+
+    #[test]
+    fn execve_accepts_long_ninja_recipes_but_keeps_path_and_env_limits() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let cap = crate::stack::MAX_ARG_STRING;
+        let p = m.vm.allocate((cap + 8192) as u64, 4096, 3).unwrap();
+        // Start unaligned. The first two bytes and the NUL live on different pages.
+        let line = p + 4094;
+        m.vm.put(p, line).unwrap();
+        m.vm.write(line, &vec![b'x'; cap]).unwrap();
+        assert_eq!(m.vm.string(line), Err(36));
+        let mut total = MAX_ARG_BYTES;
+        assert_eq!(m.arguments(p, &mut total), Err(7));
+        m.vm.write(line + cap as u64 - 1, &[0]).unwrap();
+        let mut remaining = cap;
+        assert_eq!(m.arguments(p, &mut remaining).unwrap(), ["x".repeat(cap - 1)]);
+        assert_eq!(remaining, 0);
+        assert_eq!(m.arguments(p, &mut remaining), Err(7));
+        let mut short = cap - 1;
+        assert_eq!(m.arguments(p, &mut short), Err(7));
+        assert_eq!(m.vm.argument(p + cap as u64 + 8192, 128), Err(14));
     }
 
     #[test]

@@ -5,6 +5,8 @@ use crate::{
 };
 
 pub const SIZE: u64 = 8 << 20;
+/// Maximum argument or environment entry in bytes, including its NUL.
+pub(crate) const MAX_ARG_STRING: usize = 128 << 10;
 
 fn push(vm: &mut Memory, low: u64, sp: &mut u64, bytes: &[u8]) -> Result<u64> {
     *sp = sp
@@ -37,7 +39,7 @@ pub fn prepare(
     let mut words = vec![args.len() as u64];
     for list in [args, env] {
         for s in list {
-            if s.len() > 131071 || s.contains('\0') {
+            if s.len() >= MAX_ARG_STRING || s.contains('\0') {
                 return Err(7);
             }
             push(vm, low, &mut sp, &[0])?;

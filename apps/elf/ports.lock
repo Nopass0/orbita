@@ -25,6 +25,12 @@ tcc-libs-static tcc 11383 2aab7f70b8f8918ebe431f9b77193a6f43b72c9206b0e5c7b35fe3
 zlib node,bun,chromium,gcc,python3,rustc 56274 a271d6491037f7037010ac98b40f7d2b81c733f425b20294ee771b6ed7571038 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/zlib-1.4-r0.apk
 zstd-libs node,chromium,gcc,rustc 347800 104620bbdad7095d3849b79c6b3acdff656c4699b83a6fba79adbe26e1cc65b6 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/zstd-libs-1.6.0-r1.apk
 bun bun 73191705 7d0f8c2642f7ccff84c2c71f950a6c2ba9e53762f4d5409781bd0bfea8a52e6b https://registry.npmjs.org/@oven/bun-linux-x64-musl-baseline/-/bun-linux-x64-musl-baseline-1.5.0.tgz
+zed-source zed-source 20169618 0b2cc8c8edd8450d229f25804bd5f7c26043c41dd39985bad0af2f2798d825a7 https://codeload.github.com/zed-industries/zed/tar.gz/3b41dc26161f439597e42a189131869c46775d8c
+bun-source bun-source 134866578 ce826e8ecfd6fe93712f2e09050a361e2ce5cd82e91325f2892e6b201e5b3199 https://codeload.github.com/oven-sh/bun/tar.gz/9749a871ac9f4fec0bc51eea60116890314e5e37
+servo-source servo-source 166100918 6c7655d7721b4ab8717c7c8eee6d055ddcf78784cd98b455b0b9cde2c22ca458 https://codeload.github.com/servo/servo/tar.gz/d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
+crate-log servo-source 54093 5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c https://static.crates.io/crates/log/log-0.4.35.crate
+crate-anyhow zed-source 48819 330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470 https://static.crates.io/crates/anyhow/anyhow-1.0.104.crate
+crate-smallvec zed-source 32694 ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891 https://static.crates.io/crates/smallvec/smallvec-1.16.1.crate
 node-source node-source 52372000 96126a642227a60dc2c2b30d8ded771141da9e126903618e6ce2a6ac6d452102 https://nodejs.org/dist/v22.24.0/node-v22.24.0.tar.xz
 tcc-source tcc-source 975222 fa807a4987e8867435fda584b89f6fa39e8f1ba1c029de97a486365f62f90463 https://distfiles.alpinelinux.org/distfiles/v3.22/tcc-f6385c05308f715bdd2c06336801193a21d69b50.tar.gz
 alsa-lib chromium 467605 adab6ff082d6e2536a27b27b545651a2d24851ba0a4125d812eab392699ac07a https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/alsa-lib-1.2.14-r0.apk
@@ -182,7 +188,7 @@ deb-libvorbis0a servo-media 89960 0465f7f602f7b00965e58e7273b5876060ab7946f0452a
 deb-libvorbisenc2 servo-media 75432 5fbbf06a5b196235aa2753cd12bbe7f843328571d368f15b1c337578e29f73a2 https://deb.debian.org/debian/pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_amd64.deb
 deb-libvpx9 servo-media 1114728 5c2baac5c97a1fe01c4f0a2216743b901dc72437351e7451725a394c08037bcc https://deb.debian.org/debian/pool/main/libv/libvpx/libvpx9_1.15.0-2.1+deb13u1_amd64.deb
 deb-ca-certificates servo 160720 c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54 https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb
-deb-fonts-dejavu-core servo 840460 86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12 https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
+deb-fonts-dejavu-core servo,chromium 840460 86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12 https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
 deb-libbsd0 servo 130968 e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb
 deb-libdrm-amdgpu1 servo 22632 c1d97a5e32e2bc68e833b8abeae026b6306198e87ee4396a7ffecd4779caefbf https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.124-2_amd64.deb
 deb-libdrm-intel1 servo 64104 188ab1fd74c838b3c8055d62107351e16a4bb7a25d39c30bbb9aac30ddd37238 https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-intel1_2.4.124-2_amd64.deb

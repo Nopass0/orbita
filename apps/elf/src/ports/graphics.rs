@@ -46,14 +46,20 @@ fn certificates(tree: &mut Store, digest: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Use only the bundled, architecture-independent fonts in the private
+/// filesystem. No host paths or writable system cache are inherited.
+pub(super) fn fontconfig(tree: &mut Store) {
+    tree.insert("/etc/fonts/fonts.conf", FONT_CONFIG.to_vec());
+    tree.mkdir_all("/tmp/fontconfig");
+}
+
 pub(super) fn prepare(tree: &mut Store) -> Result<(), String> {
     if tree
         .files
         .contains_key("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
     {
         certificates(tree, CA_SHA256)?;
-        tree.insert("/etc/fonts/fonts.conf", FONT_CONFIG.to_vec());
-        tree.mkdir_all("/tmp/fontconfig");
+        fontconfig(tree);
     }
     Ok(())
 }

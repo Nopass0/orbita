@@ -1,4 +1,4 @@
-"""Decode and verify a complete guest-produced Servo frame, using only stdlib."""
+"""Decode bounded PNGs from guest engines and verify Servo's page checks."""
 from __future__ import annotations
 
 import base64
@@ -51,7 +51,7 @@ def serve(*, navigation=False):
             thread.join()
 
 
-def pixels(blob: bytes):
+def pixels(blob: bytes, *, expected=SIZE):
     """Decode bounded non-interlaced RGB8/RGBA8 data. Reject damaged chunks."""
     if len(blob) > LIMIT or not blob.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("invalid PNG signature or size")
@@ -68,8 +68,8 @@ def pixels(blob: bytes):
             if pos != 8 or length != 13:
                 raise ValueError("invalid PNG header")
             width, height, depth, mode, comp, filtering, interlace = struct.unpack(">IIBBBBB", data)
-            if (width, height) != SIZE or depth != 8 or mode not in (2, 6) or comp or filtering or interlace:
-                raise ValueError("invalid Servo image geometry or format")
+            if (width, height) != expected or depth != 8 or mode not in (2, 6) or comp or filtering or interlace:
+                raise ValueError("invalid guest image geometry or format")
             channels = 4 if mode == 6 else 3
         elif not channels:
             raise ValueError("missing PNG header")
@@ -113,18 +113,21 @@ def pixels(blob: bytes):
     return out, channels
 
 
-def verify(log: str, *, live=False, public=False, media=False):
+def read_frame(log: str, engine: str, *, live=False) -> bytes:
     """Reassemble exactly one length- and SHA-checked guest result."""
-    headers = re.findall(r"^\[app\] elf: servo (PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)
+    if engine not in ("servo", "chromium"):
+        raise ValueError("unknown rendering engine")
+    prefix = r"^\[app\] elf: " + engine + " "
+    headers = re.findall(prefix + r"(PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)
     if len(headers) != 1:
-        raise ValueError("expected a single Servo frame")
+        raise ValueError("expected a single guest frame")
     kind, length, digest = headers[0]
     if (kind == "base64") != live:
-        raise ValueError("unexpected Servo image transport")
+        raise ValueError("unexpected image transport")
     if not 0 < int(length) <= LIMIT:
         raise ValueError("invalid frame length")
     blob = bytearray()
-    for index, row in enumerate(re.finditer(r"^\[app\] elf: servo row (\d+) ([\da-f]{2,192})\r?$", log, re.M)):
+    for index, row in enumerate(re.finditer(prefix + r"row (\d+) ([\da-f]{2,192})\r?$", log, re.M)):
         if int(row[1]) != index or len(blob) + len(row[2]) // 2 > int(length):
             raise ValueError("out of order or oversized frame")
         blob.extend(bytes.fromhex(row[2]))
@@ -132,7 +135,13 @@ def verify(log: str, *, live=False, public=False, media=False):
         raise ValueError("damaged or incomplete guest PNG")
     if live:
         blob = base64.b64decode(blob, validate=True)
-    rgb, channels = pixels(bytes(blob))
+    return bytes(blob)
+
+
+def verify(log: str, *, live=False, public=False, media=False):
+    """Check the pixels of a page captured through Servo."""
+    blob = read_frame(log, "servo", live=live)
+    rgb, channels = pixels(blob)
     if media:
         # The guest checks actual dimensions, playing state and two PNGs
         # from different playback positions. Reject an empty video area

@@ -14,6 +14,7 @@ mod domain;
 pub(super) mod driver;
 mod events;
 mod files;
+mod ip;
 mod locks;
 #[cfg(any(test, target_os = "orbita"))]
 mod outbound;
@@ -76,7 +77,7 @@ struct Machine<'a> {
     fs: Root<'a>,
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
-    offline: bool,
+    ip: ip::Policy,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
     locks: locks::Registry,
@@ -110,7 +111,7 @@ impl<'a> Machine<'a> {
             fs,
             driver: None,
             domain: domain::Namespace::default(),
-            offline: false,
+            ip: ip::Policy::Online,
             output: Vec::new(),
             vm: Memory::default(),
             locks: locks::Registry::default(),
@@ -677,7 +678,7 @@ pub(super) fn run_until(
     trace: bool,
     expires: Option<Instant>,
 ) -> std::result::Result<i32, String> {
-    execute(fs, args, trace, expires, false, None)
+    execute(fs, args, trace, expires, ip::Policy::Online, None)
 }
 
 /// Disable IP sockets for the entire ELF family, including after exec.
@@ -687,7 +688,24 @@ pub(super) fn run_offline(
     args: &[String],
     trace: bool,
 ) -> std::result::Result<i32, String> {
-    execute(fs, args, trace, None, true, None)
+    execute(fs, args, trace, None, ip::Policy::Offline, None)
+}
+
+/// Run a boot-time Chromium check with either no IP sockets or just one
+/// fixed TCP destination. An exec or a redirect cannot change the policy.
+pub(super) fn run_chromium_fixture(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    http: bool,
+) -> std::result::Result<i32, String> {
+    let policy = if http {
+        ip::Policy::ChromiumFixture
+    } else {
+        ip::Policy::Offline
+    };
+    let limit = Instant::now() + std::time::Duration::from_secs(180);
+    execute(fs, args, trace, Some(limit), policy, None)
 }
 
 /// Run a local compiler test with fd 1 pointing at a fresh overlay file.
@@ -699,7 +717,7 @@ pub(super) fn run_test(
     stdout: &str,
 ) -> std::result::Result<i32, String> {
     let limit = Instant::now() + std::time::Duration::from_secs(30);
-    execute(fs, args, trace, Some(limit), true, Some(stdout))
+    execute(fs, args, trace, Some(limit), ip::Policy::Offline, Some(stdout))
 }
 
 fn execute(
@@ -707,17 +725,17 @@ fn execute(
     args: &[String],
     trace: bool,
     expires: Option<Instant>,
-    offline: bool,
+    ip: ip::Policy,
     stdout: Option<&str>,
 ) -> std::result::Result<i32, String> {
     let _permit = Permit::enter()?;
     let mut env = environment(fs);
-    if offline {
+    if ip == ip::Policy::Offline {
         env.push("CARGO_NET_OFFLINE=true".into());
     }
     let args = crate::toolchain::direct(fs, args);
     let mut vm = Machine::new(fs, trace);
-    vm.offline = offline;
+    vm.ip = ip;
     if let Some(path) = stdout {
         vm.fs.links.remove(path);
         vm.fs.insert(path, Vec::new());

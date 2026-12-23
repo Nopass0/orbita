@@ -500,14 +500,24 @@ impl Memory {
         self.write(at, &val.to_le_bytes())
     }
     pub fn string(&self, at: u64) -> Result<String> {
+        self.read_c_string(at, 4096, 36)
+    }
+
+    /// Read one NUL-terminated argument without changing the path limit.
+    /// The terminator consumes one byte of both per-string and total budgets.
+    pub(crate) fn argument(&self, at: u64, remaining: usize) -> Result<String> {
+        self.read_c_string(at, remaining.min(crate::stack::MAX_ARG_STRING), 7)
+    }
+
+    fn read_c_string(&self, at: u64, limit: usize, too_long: i32) -> Result<String> {
         let mut s = Vec::new();
-        while s.len() < 4096 {
+        while s.len() < limit {
             let addr = at.checked_add(s.len() as u64).ok_or(EFAULT)?;
             let mut bytes = [0; 128];
             let n = bytes
                 .len()
                 .min((PAGE - addr % PAGE) as usize)
-                .min(4096 - s.len());
+                .min(limit - s.len());
             self.copy_out(addr, &mut bytes[..n])?;
             if let Some(i) = bytes[..n].iter().position(|&b| b == 0) {
                 s.extend_from_slice(&bytes[..i]);
@@ -515,7 +525,7 @@ impl Memory {
             }
             s.extend_from_slice(&bytes[..n]);
         }
-        Err(36)
+        Err(too_long)
     }
 }
 impl Drop for Memory {

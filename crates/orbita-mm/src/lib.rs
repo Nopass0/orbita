@@ -8,7 +8,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 use spin::Mutex;
 
-pub use boot_heap::{try_boot_heap, try_live_boot_heap};
+pub use boot_heap::{try_boot_heap, try_desktop_boot_heap, try_live_boot_heap};
 
 pub const PAGE_SIZE: usize = 4096;
 

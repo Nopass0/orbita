@@ -94,6 +94,39 @@ class PortableFixture(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, good.replace("[app] elf: verified", "unverified"))
 
+    def test_native_sdk_requires_the_three_fresh_processes(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        profiles, commands = fixture["script"]("sdk-native")
+        self.assertEqual(profiles, ["gcc", "rustc"])
+        self.assertEqual(commands, [["@profile", *profiles], ["@sdk-native"]])
+        self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 335 << 20)
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        log = "\n".join(head + runner["REQUIRED"]["sdk-native"])
+        runner["verify"]("sdk-native", log)
+        for name in ["proof-c", "proof-cxx", "proof-rs"]:
+            bad = log.replace(name + " exit=42", name + " exit=0")
+            with self.assertRaises(ValueError):
+                runner["verify"]("sdk-native", bad)
+
+    def test_component_builds_reject_prebuilt_programs_and_wrong_test_suites(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        for suite, (project, part) in fixture["COMPONENTS"].items():
+            profiles, commands = fixture["script"](suite)
+            self.assertEqual(commands[-1], ["@component", project, part])
+            self.assertEqual(profiles, ["rustc", project + "-source"])
+            refs = {p[0] for p in fixture["catalog"](profiles)}
+            self.assertIn(project + "-source", refs)
+            # Leave room for tar headers and the uncompressed DEFLATE blocks.
+            self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 335 << 20)
+            self.assertFalse({"bun", "zed", "servo"} & refs)
+            good = "\n".join(head + runner["REQUIRED"][suite])
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace("upstream tests passed", "incomplete"))
+
     def test_native_build_checks_require_executing_new_outputs(self):
         for name, tool, target in [
             ("gcc", "/usr/bin/gcc", "/tmp/c-proof"),

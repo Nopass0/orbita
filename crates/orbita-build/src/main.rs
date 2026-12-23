@@ -37,16 +37,27 @@ const APP_BASE: u64 = 0x1000_0000;
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
 
-// Only opt-in fixture disks carry large third-party test inputs.
-fn read_elf_fixture(mut input: impl std::io::Read, size: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind};
+// Standalone profile packages keep the smaller bound. Only an explicit
+// boot test may bundle both a compiler and an entire upstream source tree.
+const PROFILE_LIMIT: u64 = 192 << 20;
+const PROBE_LIMIT: u64 = 336 << 20;
+
+fn read_elf_fixture(mut input: impl std::io::Read, size: u64, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
     let invalid = || Error::new(ErrorKind::InvalidData, "invalid ELF fixture");
-    if !(10..=192 * 1024 * 1024).contains(&size) {
+    if !(10..=limit).contains(&size) {
         return Err(invalid());
     }
-    let mut data = vec![0; size as usize];
-    input.read_exact(&mut data)?;
-    if !data.starts_with(&[0x1f, 0x8b, 8]) || input.read(&mut [0; 1])? != 0 {
+    let mut header = [0; 10];
+    input.read_exact(&mut header)?;
+    if !header.starts_with(&[0x1f, 0x8b, 8]) {
+        return Err(invalid());
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(size as usize + 1).map_err(Error::other)?;
+    data.extend_from_slice(&header);
+    input.take(size - header.len() as u64 + 1).read_to_end(&mut data)?;
+    if data.len() as u64 != size {
         return Err(invalid());
     }
     Ok(data)
@@ -472,7 +483,7 @@ fn profile_archive(root: &Path, name: &str, path: &Path) -> std::io::Result<Vec<
     use std::{io::{Error, Write}, process::Stdio};
     let input = fs::File::open(path)?;
     let size = input.metadata()?.len();
-    let bytes = read_elf_fixture(input, size)?;
+    let bytes = read_elf_fixture(input, size, PROFILE_LIMIT)?;
     let mut validator = python_host::command().map_err(Error::other)?
         .arg("-B").arg(root.join("scripts/elf_profile.py")).arg(name)
         .stdin(Stdio::piped()).spawn()?;
@@ -564,7 +575,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             if let Some(path) = archive {
                 let file = fs::File::open(path).expect("open trusted ELF fixture");
                 let size = file.metadata().expect("ELF fixture metadata").len();
-                let bytes = read_elf_fixture(file, size).expect("expected a gzip fixture up to 192 MiB");
+                let bytes = read_elf_fixture(file, size, PROBE_LIMIT).expect("expected a gzip fixture up to 336 MiB");
                 packed_files.push(("fixture.tgz".into(), bytes));
             }
             packed += 1;
@@ -676,7 +687,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 
 #[cfg(test)]
 mod elf_fixture_tests {
-    use super::{profile_names, read_elf_fixture};
+    use super::{PROBE_LIMIT, PROFILE_LIMIT, profile_names, read_elf_fixture};
 
     #[test]
     fn workspace_benchmark_uses_stock_windows_and_a_separate_delivery_image() {
@@ -708,10 +719,24 @@ mod elf_fixture_tests {
     #[test]
     fn large_image_check_precedes_allocation_and_checks_actual_data() {
         let header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0];
-        for size in [0, 10, 12, 192 * 1024 * 1024 + 1, u64::MAX] {
-            assert!(read_elf_fixture(&header[..], size).is_err());
+        for limit in [PROFILE_LIMIT, PROBE_LIMIT] {
+            for size in [0, 10, 12, limit + 1, u64::MAX] {
+                assert!(read_elf_fixture(&header[..], size, limit).is_err());
+            }
+            assert!(read_elf_fixture(&[0; 11][..], 11, limit).is_err());
+            assert_eq!(read_elf_fixture(&header[..], 11, limit).unwrap(), header);
         }
-        assert!(read_elf_fixture(&[0; 11][..], 11).is_err());
-        assert_eq!(read_elf_fixture(&header[..], 11).unwrap(), header);
+    }
+
+    #[test]
+    fn only_probe_can_join_toolchain_and_source_and_read_is_bounded() {
+        use std::io::Cursor;
+        let mut bytes = Cursor::new([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let combined = 326_745_481;
+        assert!(combined <= PROBE_LIMIT);
+        assert!(read_elf_fixture(&mut bytes, combined, PROFILE_LIMIT).is_err());
+        assert_eq!(bytes.position(), 0);
+        assert!(read_elf_fixture(&mut bytes, 10, PROBE_LIMIT).is_err());
+        assert_eq!(bytes.position(), 11);
     }
 }

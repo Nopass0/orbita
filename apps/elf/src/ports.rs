@@ -3,6 +3,7 @@
 use crate::{download, store::Store};
 use sha2::{Digest, Sha256};
 mod graphics;
+mod servo;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Seek, Write},
@@ -52,6 +53,22 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("cargo", "/usr/bin/cargo"),
 ];
 
+pub(super) fn source(profile: &str) -> bool {
+    matches!(profile, "node-source" | "zed-source" | "bun-source" | "servo-source")
+}
+
+pub(super) fn source_root(profile: &str) -> Result<String, String> {
+    let name = match profile {
+        "servo-source" => "servo",
+        "bun-source" => "bun",
+        "zed-source" => "zed",
+        _ => return Err(format!("unknown Rust source profile: {profile}")),
+    };
+    let archive = packages(profile).find(|p| p.id == profile).ok_or("missing source pin")?;
+    let rev = archive.url.rsplit('/').next().ok_or("missing source revision")?;
+    Ok(format!("/{name}-{rev}"))
+}
+
 pub fn entry(profile: &str) -> Option<&'static str> {
     PROGRAMS.iter().find(|p| p.0 == profile).map(|p| p.1)
 }
@@ -94,6 +111,14 @@ impl Artifact {
         let reader = BufReader::with_capacity(65536, source);
         if self.url.ends_with(".deb") {
             crate::debian::unpack(tree, reader)
+        } else if self.url.starts_with("https://codeload.github.com/") {
+            let skip = match self.id {
+                "bun-source" => "test",
+                "servo-source" => "tests",
+                "zed-source" => "",
+                _ => return Err(format!("unknown source archive: {}", self.id)),
+            };
+            tree.sources(reader, source_root(self.id)?.trim_start_matches('/'), skip)
         } else if self.url.ends_with(".tar.xz") {
             // Validate the catalog length and hash before streaming the tar.
             // Keep the dictionary budget independent of the file budget.
@@ -266,7 +291,7 @@ pub fn list() {
 }
 
 pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
-    if !matches!(profile, "tcc-source" | "node-source") {
+    if profile != "tcc-source" && !source(profile) {
         entry(profile).ok_or("unknown profile, use elf list")?;
     }
     fs::create_dir_all(CACHE).map_err(|e| format!("{CACHE}: {e}"))?;
@@ -297,6 +322,9 @@ pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
 }
 
 pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
+    if matches!(profile, "servo" | "servo-media") {
+        return servo::load(fs, profile, false);
+    }
     for p in packages(profile) {
         let file = p
             .validate(&p.file())
@@ -333,6 +361,15 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
             graphics::media(tree)?;
         }
     }
+    if profile == "chromium" {
+        for face in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"] {
+            let key = format!("/usr/share/fonts/truetype/dejavu/{face}");
+            if !tree.files.contains_key(&key) {
+                return Err(format!("missing Chromium font: {key}"));
+            }
+        }
+        graphics::fontconfig(tree);
+    }
     if profile == "zed" && tree.file("/zed.app/libexec/zed-editor").is_err() {
         return Err("missing Zed editor executable".into());
     }
@@ -351,11 +388,11 @@ fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
     let mut selected = Vec::new();
     let mut debian = None;
     for &profile in profiles {
-        if profile != "node-source" && entry(profile).is_none() {
+        if !source(profile) && entry(profile).is_none() {
             return Err(format!("unknown profile: {profile}"));
         }
         let glibc = matches!(profile, "servo" | "servo-media" | "zed");
-        if profile != "node-source" && debian.replace(glibc).is_some_and(|old| old != glibc) {
+        if !source(profile) && debian.replace(glibc).is_some_and(|old| old != glibc) {
             return Err("cannot combine Debian glibc and Alpine musl in one root".into());
         }
         for p in packages(profile) {
@@ -387,7 +424,24 @@ pub(super) fn load_profiles(tree: &mut Store, profiles: &[&str], fixture: bool) 
     Ok(())
 }
 
+/// Create a fresh test root containing only the original checked package
+/// inputs. Never pass the boot archive's home, settings or commands to
+/// the fixed Chromium diagnostic.
+pub(super) fn chromium_fixture(source: &mut Store) -> Result<Store, String> {
+    let mut root = Store::new();
+    for item in packages("chromium") {
+        let key = format!("/archives/{}", item.id);
+        let data = source.files.remove(&key).ok_or_else(|| format!("missing {key}"))?;
+        root.files.insert(key, data);
+    }
+    load_profiles(&mut root, &["chromium"], true)?;
+    Ok(root)
+}
+
 pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String> {
+    if matches!(profile, "servo" | "servo-media") {
+        return servo::load(tree, profile, true);
+    }
     load_profiles(tree, &[profile], true)
 }
 
@@ -420,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn source_profiles_are_pinned_to_revisions_and_keep_tested_binaries_out() {
+        for (src, binary) in [("zed-source", "zed"), ("servo-source", "servo"), ("bun-source", "bun")] {
+            let pkgs = dependency_union(&["rustc", src, src]).unwrap();
+            assert!(!pkgs.iter().any(|entry| entry.id == binary));
+            let archive = pkgs.iter().find(|p| p.id == src).unwrap();
+            let rev = archive.url.rsplit('/').next().unwrap();
+            assert_eq!(rev.len(), 40);
+            assert!(rev.bytes().all(|v| v.is_ascii_hexdigit()));
+            assert!(archive.unpack(&mut Store::new(), &b"bad gzip"[..]).is_err());
+        }
+    }
+
+    #[test]
     fn node_source_pulls_no_existing_node_or_v8_executable() {
         let inputs = dependency_union(&["gcc", "python3", "node-source", "node-source"]).unwrap();
         assert_eq!(inputs.iter().filter(|p| p.id == "node-source").count(), 1);
@@ -445,7 +512,7 @@ mod tests {
             assert!(
                 p.groups
                     .split(',')
-                    .all(|name| matches!(name, "tcc-source" | "node-source") || entry(name).is_some())
+                    .all(|name| name == "tcc-source" || source(name) || entry(name).is_some())
             );
             assert!(seen.insert(p.id));
         }
@@ -459,6 +526,28 @@ mod tests {
         }
         assert_eq!(packages("other").count(), 0);
     }
+    #[test]
+    fn chromium_needs_regular_and_bold_fonts_without_importing_a_second_loader() {
+        let fonts = packages("chromium")
+            .filter(|p| p.url.ends_with(".deb"))
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        assert_eq!(fonts, ["deb-fonts-dejavu-core"]);
+        let mut tree = Store::new();
+        tree.insert(entry("chromium").unwrap(), vec![1]);
+        let path = "/usr/share/fonts/truetype/dejavu";
+        assert!(finish_root(&mut tree, "chromium").is_err());
+        tree.insert(&format!("{path}/DejaVuSans.ttf"), vec![1]);
+        assert!(finish_root(&mut tree, "chromium").is_err());
+        tree.insert(&format!("{path}/DejaVuSans-Bold.ttf"), vec![2]);
+        finish_root(&mut tree, "chromium").unwrap();
+        let config = tree.file("/etc/fonts/fonts.conf").unwrap();
+        let xml = std::str::from_utf8(&config).unwrap();
+        assert!(xml.contains("<dir>/usr/share/fonts</dir>"));
+        assert!(tree.dirs.contains("/tmp/fontconfig"));
+        assert!(!tree.links.contains_key("/lib64"));
+    }
+
     #[test]
     fn media_is_opt_in_and_shares_the_verified_servo_runtime() {
         let ordinary: std::collections::BTreeSet<_> = packages("servo").map(|p| p.id).collect();

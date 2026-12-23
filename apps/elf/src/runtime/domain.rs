@@ -258,7 +258,7 @@ mod tests {
     fn local_filesystem_connection_works_without_ip_or_network_listeners() {
         let mut fs = Store::new();
         let mut vm = Machine::new(&mut fs, false);
-        vm.offline = true;
+        vm.ip = crate::runtime::ip::Policy::Offline;
         let p = vm.vm.allocate(4096, 4096, 3).unwrap();
         let addr = b"\x01\0/tmp/orbita.sock\0";
         let len = addr.len() as u64;

@@ -538,7 +538,7 @@ impl Machine<'_> {
             return Ok(0);
         }
         if n == 41 {
-            if self.offline && matches!(a, 2 | 10) {
+            if !self.ip.socket(a, b, c) {
                 return Err(97);
             }
             return self.add_socket(Socket::new(a, b, c)?, b);
@@ -550,8 +550,12 @@ impl Machine<'_> {
         let mut s = shared.borrow_mut();
         let answer = match n {
             42 | 43 | 49..=52 | 288 if s.named.is_some() => self.named_call(&mut s, n, b, c, d),
+            43 | 49 | 50 | 288 if self.ip != super::ip::Policy::Online => Err(13),
             42 => {
                 let address = parse(&self.vm, b, c)?;
+                if !self.ip.destination(address) {
+                    return Err(13);
+                }
                 let nonblocking = self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 != 0);
                 let result = s.connect(address, nonblocking);
                 if self.trace {
@@ -591,6 +595,9 @@ impl Machine<'_> {
                 } else {
                     Some(parse(&self.vm, e, f)?)
                 };
+                if target.is_some_and(|addr| !self.ip.destination(addr)) {
+                    return Err(13);
+                }
                 if s.udp && c > 65535 {
                     return Err(90);
                 }
@@ -801,7 +808,7 @@ mod tests {
     fn offline_blocks_both_ip_families_before_opening_descriptors_but_keeps_ipc() {
         let mut fs = Store::new();
         let mut vm = Machine::new(&mut fs, false);
-        vm.offline = true;
+        vm.ip = crate::runtime::ip::Policy::Offline;
         for domain in [2, 10] {
             for kind in [1, 2, 0x80801, 0x80802] {
                 assert_eq!(vm.network(41, [domain, kind, 0, 0, 0, 0]), Err(97));

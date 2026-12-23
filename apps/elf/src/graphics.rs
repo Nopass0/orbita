@@ -9,6 +9,7 @@ use std::{
 const MAX_PNG: usize = 4 << 20;
 const OUTPUT: &str = "/home/servo.png";
 const TEST_URL: &str = "file:///home/servo.html";
+mod chromium;
 mod media;
 
 pub(super) fn media_probe(root: &Store, trace: bool) -> Result<(), String> {
@@ -258,13 +259,17 @@ pub(super) fn probe(root: &Store, url: &str, trace: bool) -> Result<(), String> 
 }
 
 fn emit(kind: &str, image: &[u8]) -> Result<(), String> {
+    emit_frame("servo", kind, image)
+}
+
+fn emit_frame(engine: &str, kind: &str, image: &[u8]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
     if image.len() > 256 << 10 {
         return Err("probe frame too large for the serial channel".into());
     }
     println!(
-        "elf: servo {kind} {} {:x}",
+        "elf: {engine} {kind} {} {:x}",
         image.len(),
         Sha256::digest(image)
     );
@@ -274,9 +279,14 @@ fn emit(kind: &str, image: &[u8]) -> Result<(), String> {
         for b in chunk {
             write!(line, "{b:02x}").unwrap();
         }
-        println!("elf: servo row {index} {line}");
+        println!("elf: {engine} row {index} {line}");
     }
     Ok(())
+}
+
+/// Restricted boot diagnostic with no input URL or user profile.
+pub(super) fn chromium_probe(fs: &mut Store, args: &[String], trace: bool) -> Result<(), String> {
+    chromium::run(fs, args, trace)
 }
 
 // The test only needs a UUID and a base64 string. Accept no escapes or

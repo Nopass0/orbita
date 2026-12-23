@@ -23,6 +23,7 @@ SERVO_PAGES = {
     "servo-http": "http://10.0.2.2:18165/servo.html",
 }
 SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
+CHROMIUM_PROBES = ("chromium-dom", "chromium-frame", "chromium-http")
 
 
 def catalog(profiles):
@@ -35,7 +36,7 @@ def catalog(profiles):
         key, groups, length, digest, url = row.split()
         if set(groups.split(",")) & requested:
             parts = urlparse(url)
-            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com", "nodejs.org"}:
+            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com", "nodejs.org", "codeload.github.com", "static.crates.io"}:
                 raise ValueError("unexpected download endpoint")
             yield key, int(length), digest, url
 
@@ -70,7 +71,23 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
     return path
 
 
+COMPONENTS = {
+    "zed-snippet": ("zed", "snippet"),
+    "servo-xpath": ("servo", "xpath"),
+    "bun-schedule": ("bun", "test_schedule"),
+}
+
+
 def script(suite: str):
+    if suite in CHROMIUM_PROBES:
+        return ["chromium"], [["@" + suite]]
+    if suite == "sdk-native":
+        profiles = ["gcc", "rustc"]
+        return profiles, [["@profile", *profiles], ["@sdk-native"]]
+    if suite in COMPONENTS:
+        project, component = COMPONENTS[suite]
+        profiles = ["rustc", project + "-source"]
+        return profiles, [["@profile", *profiles], ["@component", project, component]]
     if suite in ("node-base", "node-build"):
         profiles = ["gcc", "python3", "node-source"]
         return profiles, [["@profile", *profiles], ["@" + suite]]
@@ -240,8 +257,8 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     cache.mkdir(parents=True, exist_ok=True)
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
-    raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS
-           or suite in ("chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build"))
+    raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS or suite in CHROMIUM_PROBES
+           or suite in ("chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -357,7 +374,12 @@ int main(void) {
     close(p[0]);
     if (waitpid(child, &status, WNOHANG) != -1 || errno != ECHILD) return 10;
     puts("fork exec wait pipe result 42");
-    return 0;
+    char line[32768];
+    memset(line, ' ', sizeof(line));
+    strcpy(line + sizeof(line) - sizeof("echo long argv verified"), "echo long argv verified");
+    char *recipe[] = {"sh", "-ec", line, NULL};
+    execve("/bin/sh", recipe, environ);
+    return 11;
 }
 ''')
         if suite == "base":
@@ -478,7 +500,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", *SERVO_PAGES, *SERVO_SESSIONS))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

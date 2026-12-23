@@ -26,6 +26,8 @@ pub fn location(url: &str) -> io::Result<(&str, &str)> {
             | "distfiles.alpinelinux.org"
             | "github.com"
             | "nodejs.org"
+            | "codeload.github.com"
+            | "static.crates.io"
             | "deb.debian.org"
     ) || path.is_empty()
         || path

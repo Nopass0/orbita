@@ -11,15 +11,18 @@ mod node_build;
 mod ports;
 mod project;
 mod runtime;
+mod sdk_build;
 mod stack;
 mod store;
 mod toolchain;
+mod upstream;
 use orbita_sdk::{
     abi::{self, nr},
     context::{self, Registers, Stop},
 };
 
 fn cli(args: &[String]) -> Result<i32, String> {
+    let original = args;
     let mut args = args;
     let mut trace = false;
     let mut offline = false;
@@ -37,6 +40,9 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
                 println!("Outputs: --export FILE --export-from RELATIVE_PATH FILE");
                 println!("elf [--offline] build node [--configure | --base] [DIR]");
+                println!("elf [--offline] build PROJECT COMPONENT [DIR]");
+                println!("Components: zed snippet, bun test_schedule, servo xpath");
+                println!("elf [--offline] native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec");
                 println!("Local compiler tests: elf selftest tcc-built");
                 return Ok(0);
             }
@@ -48,11 +54,30 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 ports::list();
                 return Ok(0);
             }
+            [cmd, rest @ ..] if cmd == "native" => {
+                if !original[..original.len() - args.len()].iter()
+                    .all(|arg| matches!(arg.as_str(), "--trace" | "--offline")) {
+                    return Err("native: use a single source file without an overlay".into());
+                }
+                sdk_build::build(rest, trace, offline)?;
+                return Ok(0);
+            }
             [cmd, name] if cmd == "selftest" && name == "tcc-built" => {
                 let mut tests = store::Store::new();
                 bootstrap::mount(&mut tests)?;
                 ports::load(&mut tests, "tcc-source")?;
                 bootstrap::self_test(&mut tests, trace)?;
+                return Ok(0);
+            }
+            [cmd, name, rest @ ..]
+                if cmd == "build" && matches!(name.as_str(), "zed" | "bun" | "servo") =>
+            {
+                let (part, dir) = match rest {
+                    [part] => (part.as_str(), None),
+                    [part, path] if !path.starts_with('-') => (part.as_str(), Some(std::path::Path::new(path))),
+                    _ => return Err("select a component: zed snippet, bun test_schedule, servo xpath".into()),
+                };
+                upstream::Component::select(name, part)?.build(upstream::Options { mirror: dir, trace, offline })?;
                 return Ok(0);
             }
             [cmd, name, rest @ ..] if cmd == "build" && name == "node" => {
@@ -96,7 +121,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 args = rest;
             }
             [flag, name, rest @ ..] if flag == "--with" => {
-                if name != "node-source" && ports::entry(name).is_none() {
+                if !ports::source(name) && ports::entry(name).is_none() {
                     return Err(format!("unknown tool profile: {name}"));
                 }
                 if !profiles.contains(&name.as_str()) { profiles.push(name.as_str()); }
@@ -253,6 +278,12 @@ pub fn smoke() -> Result<(), String> {
             };
             node_build::compile(&mut fs, goal, fs_trace)?;
             0
+        } else if args[0] == "@sdk-native" && args.len() == 1 {
+            sdk_build::probe(&mut fs, fs_trace)?;
+            0
+        } else if args[0] == "@component" && args.len() == 3 {
+            upstream::Component::select(&args[1], &args[2])?.compile(&mut fs, fs_trace)?;
+            0
         } else if args[0] == "@test-tcc" && args.len() == 1 {
             bootstrap::self_test(&mut fs, fs_trace)?;
             0
@@ -273,6 +304,9 @@ pub fn smoke() -> Result<(), String> {
             && args.len() == 1
         {
             graphics::navigation_probe(&fs, fs_trace, args[0] == "@servo-https")?;
+            0
+        } else if args[0].starts_with("@chromium-") {
+            graphics::chromium_probe(&mut fs, &args, fs_trace)?;
             0
         } else if args[0] == "@offline" && args.len() > 1 {
             runtime::run_offline(&mut fs, &args[1..], fs_trace)?

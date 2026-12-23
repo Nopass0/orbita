@@ -26,7 +26,7 @@ use orbita_hw::{
     install_bootstrap_idt, poll_ps2_data, prepare_lapic_timer, probe_local_apic, probe_smp,
     register_handler,
 };
-use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE, try_boot_heap};
+use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE, try_desktop_boot_heap};
 use orbita_net::{Ipv4Address, NetworkInterface, NetworkStack, NicDriverKind};
 use orbita_process::{OrbExecBuilder, ProcessEngine};
 use orbita_platform as platform;
@@ -127,15 +127,15 @@ fn main() -> Status {
     let reserve_heap = |pages| {
         uefi_boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()
     };
+    let available = uefi_boot::memory_map(MemoryType::LOADER_DATA).map_or(0, |map| {
+        map.entries()
+            .filter(|d| matches!(d.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::BOOT_SERVICES_CODE))
+            .fold(0u64, |sum, d| sum.saturating_add(d.page_count))
+    });
     let heap = if LIVE_USB {
-        let available = uefi_boot::memory_map(MemoryType::LOADER_DATA).map_or(0, |map| {
-            map.entries()
-                .filter(|d| matches!(d.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::BOOT_SERVICES_CODE))
-                .fold(0u64, |sum, d| sum.saturating_add(d.page_count))
-        });
         orbita_mm::try_live_boot_heap(available, reserve_heap)
     } else {
-        try_boot_heap(reserve_heap)
+        try_desktop_boot_heap(available, reserve_heap)
     };
     let (heap_ptr, heap_pages) = heap.unwrap_or_else(|| {
         platform::log_line("Orbita OS: failed to allocate heap pages");
@@ -695,13 +695,19 @@ fn kernel_main(
                         if entry.is_dir {
                             continue;
                         }
-                        if let Ok(bytes) = fat.read_file(&alloc::format!("/pkg/{}", entry.name)) {
-                            let target = alloc::format!("/pkg/{}", entry.name);
-                            // Keep a single immutable allocation from FAT to the
-                            // installed app. Independent inodes detach on write.
-                            if shell_fs.install_version(&target, alloc::sync::Arc::new(bytes)).is_ok() {
-                                staged += 1;
+                        let target = alloc::format!("/pkg/{}", entry.name);
+                        let bytes = match fat.read_file(&target) {
+                            Ok(bytes) => bytes,
+                            Err(e) => {
+                                println!("Orbita OS: package read failed {target} ({} bytes): {e:?}", entry.size);
+                                continue;
                             }
+                        };
+                        // Keep a single immutable allocation from FAT to the
+                        // installed app. Independent inodes detach on write.
+                        match shell_fs.install_version(&target, alloc::sync::Arc::new(bytes)) {
+                            Ok(()) => staged += 1,
+                            Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
                     let source = if LIVE_USB { "embedded live image" } else { "esp" };
@@ -714,6 +720,10 @@ fn kernel_main(
                         let count = entries.entries.len();
                         for (index, entry) in entries.entries.into_iter().enumerate() {
                             splash.advance(&mut framebuffer, 73 + 9 * index / count);
+                            // Auxiliary archives are data. Never consider them for autorun.
+                            if !entry.name.ends_with(".orbpkg") {
+                                continue;
+                            }
                             let path = alloc::format!("/pkg/{}", entry.name);
                             let Ok(bytes) = shell_fs.file_version(&path) else {
                                 println!("Orbita OS: autorun skip {path}: unreadable");

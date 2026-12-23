@@ -15,9 +15,14 @@ import time
 
 helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
+chromium = runpy.run_path(str(Path(__file__).with_name("elf_chromium.py")))
 SERVO_PAGES = ("servo-page", "servo-http")
 SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
 REQUIRED = {
+    "chromium-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
+                     "[app] elf: @chromium-dom exit=0"],
+    **{suite: ["[app] elf: chromium PNG ", f"[app] elf: @{suite} exit=0"]
+       for suite in ("chromium-frame", "chromium-http")},
     **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
                "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
     "servo-live": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
@@ -34,15 +39,16 @@ REQUIRED = {
     "servo-https": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
                     "[app] elf: Servo navigation 1 ready https://example.com/",
                     "[app] elf: @servo-https exit=0"],
-    "servo-media": ["[app] elf: @profile exit=0", "[app] elf: /servo/servoshell exit=0"],
     "probe": ["elf: probe only"],
+    "servo-media": ["[app] elf: @profile exit=0", "[app] elf: /servo/servoshell exit=0"],
     "servo-webm": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
                    "[app] elf: Servo WebM two frames 160x90 ", "[app] elf: @servo-media exit=0"],
     "base": ["[app] Orbita build shell ready", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
              "[app] elf: /tmp/a exit=0"],
     "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
-    "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
+    "process": ["[app] fork exec wait pipe result 42", "[app] long argv verified",
+                "[app] shell child 42"],
     "memory": ["[app] mprotect transitions 2500 elapsed_us ",
                "[app] mprotect boundary and hole verified", "[app] shared mmap aliases and fork verified",
                "[app] shared mmap writeback verified", "[app] elf: @offline exit=0"],
@@ -64,6 +70,15 @@ REQUIRED = {
     "python3": ["[app] Python script 42", "[app] elf: /usr/bin/python3 exit=0"],
     "rustc": ["[app] Rust from source 42", "[app] elf: /tmp/rust-proof exit=0",
               "[app] elf: /usr/bin/cargo exit=0"],
+    "sdk-native": ["[app] elf: @profile exit=0",
+                   "[app] native-sdk: proof-c exit=42", "[app] native-sdk: proof-cxx exit=42",
+                   "[app] native-sdk: proof-rs exit=42", "[app] elf: @sdk-native exit=0"],
+    "zed-snippet": ["[app] elf: @profile exit=0", "test_snippet_with_nested_placeholders ... ok",
+                    "[app] elf: zed-source snippet 9 upstream tests passed", "[app] elf: @component exit=0"],
+    "bun-schedule": ["[app] elf: @profile exit=0", "every_file_ends_once_whatever_the_order_of_events ... ok",
+                     "[app] elf: bun-source test_schedule 11 upstream tests passed", "[app] elf: @component exit=0"],
+    "servo-xpath": ["[app] elf: @profile exit=0", "parse_variable_reference ... ok",
+                    "[app] elf: servo-source xpath 11 upstream tests passed", "[app] elf: @component exit=0"],
     "node-base": ["[app] elf: @profile exit=0", "configure completed successfully",
                   "AR obj/deps/histogram/libhistogram.a", "AR obj/deps/llhttp/libllhttp.a",
                   "AR obj/deps/llhttp/libllhttp_sse42.a",
@@ -126,6 +141,8 @@ def verify(suite, log):
     if suite == "memory" and not re.search(
             r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
         raise ValueError("invalid guest memory timing")
+    if suite in ("chromium-frame", "chromium-http"):
+        return chromium["verify"](log, graphics)
     if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
         return graphics["verify"](log, live=suite in SERVO_SESSIONS,
                                   public=suite == "servo-https", media=suite == "servo-webm")
@@ -221,6 +238,8 @@ def boot(args):
         peer = parallel_server()
     if args.suite in ("servo-http", "servo-navigation"):
         peer = graphics["serve"](navigation=args.suite == "servo-navigation")
+    if args.suite == "chromium-http":
+        peer = chromium["serve"]()
     priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 creationflags=priority) as proc:
@@ -229,7 +248,8 @@ def boot(args):
             log = helper["wait_for"](serial, args.timeout, finished, args.suite)
             png = verify(args.suite, log)
             if png is not None:
-                (out / "servo.png").write_bytes(png)
+                filename = "chromium.png" if args.suite.startswith("chromium-") else "servo.png"
+                (out / filename).write_bytes(png)
         finally:
             if proc.poll() is None:
                 proc.terminate()
