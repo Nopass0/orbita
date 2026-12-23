@@ -83,33 +83,90 @@
       }
     }
   }
-  class MouseEvent extends Event {
+  class UIEvent extends Event {
+    constructor(type,init={}) {
+      super(type,init);this.detail=Number(init.detail)||0;this.view=init.view??null;
+    }
+    initUIEvent(type,bubbles=false,cancelable=false,view=null,detail=0) {
+      if(this.eventPhase)return;
+      this.initEvent(type,bubbles,cancelable);
+      this.view=view;this.detail=Number(detail)||0;
+    }
+  }
+  class FocusEvent extends UIEvent {
+    constructor(type,init={}) {super(type,init);this.relatedTarget=init.relatedTarget??null;}
+  }
+  function modifiers(event,init){
+    for(const key of ["altKey","ctrlKey","metaKey","shiftKey"])event[key]=!!init[key];
+  }
+  function modifier(key){
+    const field={Alt:"altKey",Control:"ctrlKey",Meta:"metaKey",Shift:"shiftKey"}[key];
+    return typeof field==="string" && !!this[field];
+  }
+  class MouseEvent extends UIEvent {
     constructor(type,init={}) {
       super(type,init);
-      this.button=0;
-      this.buttons=0;
-      this.detail=1;
-      this.view=win;
+      for(const field of ["clientX","clientY","screenX","screenY","button","buttons"])
+        this[field]=Number(init[field])||0;
+      this.relatedTarget=init.relatedTarget??null;
+      modifiers(this,init);
     }
+    get x(){return this.clientX;}
+    get y(){return this.clientY;}
+    get pageX(){return this.clientX;}
+    get pageY(){return this.clientY;}
+    initMouseEvent(type,bubbles,cancelable,view,detail,screenX,screenY,clientX,clientY,
+                   ctrlKey,altKey,shiftKey,metaKey,button,relatedTarget){
+      if(this.eventPhase)return;
+      this.initUIEvent(type,bubbles,cancelable,view,detail);
+      for(const [name,value] of Object.entries({screenX,screenY,clientX,clientY,button}))
+        this[name]=Number(value)||0;
+      this.relatedTarget=relatedTarget??null;
+      modifiers(this,{ctrlKey,altKey,shiftKey,metaKey});
+    }
+  }
+  class WheelEvent extends MouseEvent {
+    constructor(type,init={}){
+      super(type,init);
+      for(const key of ["deltaX","deltaY","deltaZ","deltaMode"])this[key]=Number(init[key])||0;
+    }
+  }
+  for(const [key,n] of Object.entries({DOM_DELTA_PIXEL:0,DOM_DELTA_LINE:1,DOM_DELTA_PAGE:2})){
+    Object.defineProperty(WheelEvent,key,{value:n});
+    Object.defineProperty(WheelEvent.prototype,key,{value:n});
   }
   class SubmitEvent extends Event {
     constructor(type,init={}) {super(type,init); this.submitter=init.submitter||null;}
   }
-  class InputEvent extends Event {
+  class InputEvent extends UIEvent {
     constructor(type,init={}) {
       super(type,init); this.data=init.data??null;
       this.inputType=init.inputType||"insertText";this.isComposing=!!init.isComposing;
     }
   }
-  class KeyboardEvent extends Event {
+  class KeyboardEvent extends UIEvent {
     constructor(type,init={}){
       super(type,init);
       this.key=String(init.key||""); this.code=String(init.code||"");
       this.keyCode=Number(init.keyCode)||0; this.which=this.keyCode;
-      for(const key of ["altKey","ctrlKey","metaKey","shiftKey","repeat","isComposing"])
-        this[key]=!!init[key];
+      this.location=Number(init.location)||0;
+      modifiers(this,init);
+      for(const key of ["repeat","isComposing"])this[key]=!!init[key];
     }
   }
+  KeyboardEvent.prototype.getModifierState=MouseEvent.prototype.getModifierState=modifier;
+  const legacyEvents=new Map([
+    ["event",Event],["events",Event],["htmlevents",Event],["customevent",CustomEvent],
+    ["uievent",UIEvent],["uievents",UIEvent],["mouseevent",MouseEvent],["mouseevents",MouseEvent],
+    ["keyboardevent",KeyboardEvent],["focusevent",FocusEvent],["wheelevent",WheelEvent]
+  ]);
+  Document.prototype.createEvent=function(type){
+    const Ctor=legacyEvents.get(String(type).toLowerCase());
+    if(!Ctor)throw new DOMException("Unsupported event interface","NotSupportedError");
+    const event=new Ctor("");
+    event._uninitialized=true;
+    return event;
+  };
   Object.defineProperties(Element.prototype,{
     form:{get(){return this.closest("form");}},
     elements:{get(){return this.querySelectorAll("input,textarea,button,select");}},
@@ -289,7 +346,7 @@
     }catch(error){request.reject(error);}
   };
   Object.assign(win,{URLSearchParams,FormData,Response,Request,Headers,fetch,DOMException,
-    AbortController,AbortSignal,MouseEvent,SubmitEvent,InputEvent,KeyboardEvent});
+    AbortController,AbortSignal,UIEvent,MouseEvent,SubmitEvent,InputEvent,KeyboardEvent,FocusEvent,WheelEvent});
   const loading=[];
   const images=[];
   win.__installImageLoader((node,done)=>{
@@ -371,13 +428,13 @@
         n!==target && n.checked && n.type.toLowerCase()==="radio" && n.name===target.name && n.form===target.form) : [];
       for(const n of others) setChecked.call(n,false);
       setChecked.call(target,kind==="radio" || !old);
-      if(!target.dispatchEvent(new MouseEvent("click",options))) {
+      if(!target.dispatchEvent(new MouseEvent("click",{...options,view:win,detail:1}))) {
         for(const n of others) setChecked.call(n,true);
         setChecked.call(target,old);
       } else if(old!==target.checked && target.isConnected) changed(target);
       return;
     }
-    if(!target.dispatchEvent(new MouseEvent("click",options))) return;
+    if(!target.dispatchEvent(new MouseEvent("click",{...options,view:win,detail:1}))) return;
     if(target.localName==="select" && !target.multiple) {
       const list=choices(target), old=target.selectedIndex;
       for(let i=1;i<=list.length;i++) {

@@ -9,6 +9,8 @@ import {createContext, runInContext} from "node:vm";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dom = readFileSync(resolve(root,"apps/browser/src/dom.js"),"utf8");
+const web = readFileSync(resolve(root,"apps/browser/src/web.js"),"utf8");
+const traversal = readFileSync(resolve(root,"apps/browser/src/traversal.js"),"utf8");
 const messaging = readFileSync(resolve(root,"apps/browser/src/messaging.js"),"utf8");
 function realm(html = "<!doctype html><html><head><title>Start</title></head><body><main id='root'></main></body></html>") {
   const context = createContext({__html:html,__url:"https://example.org/news?page=1#post"},
@@ -20,9 +22,74 @@ function realm(html = "<!doctype html><html><head><title>Start</title></head><bo
     return runInContext(s,context,{filename,timeout:2000});
   };
   run(dom, "dom.js");
+  run(traversal, "traversal.js");
   run(messaging, "messaging.js");
   return run;
 }
+
+test("legacy events must initialize before dispatch and preserve modifiers and cancellation",()=>{
+  const run=realm();
+  run(web,"web.js");
+  run("const target=document.getElementById('root'), event=document.createEvent('MouseEvents')");
+  assert.throws(()=>run("target.dispatchEvent(event)"),/initialized/);
+  run(`
+    event.initMouseEvent("press",true,true,window,2,70,80,40,50,true,false,true,false,1,null);
+    const calls=[];
+    target.addEventListener("press",e=>{
+      calls.push(e instanceof UIEvent,e instanceof MouseEvent,e.clientX,e.pageY,e.button,
+        e.getModifierState("Control"),e.shiftKey,e.detail,e.eventPhase===Event.AT_TARGET);
+      e.initEvent("blocked");
+      e.returnValue=false;
+    },{once:true});
+  `);
+  assert.equal(run("target.dispatchEvent(event)"),false);
+  assert.equal(run("calls.join(',')"),"true,true,40,50,1,true,true,2,true");
+  assert.equal(run("event.type"),"press");
+  run("event.initEvent('change',false,false)");
+  assert.equal(run("event.defaultPrevented || event.target!==null"),false);
+  assert.equal(run("new WheelEvent('wheel',{deltaY:52}).deltaY"),52);
+});
+
+test("error reports include coordinates but never copy queries from stack frames",()=>{
+  const run=realm();
+  run(`
+    let position;
+    const problem=Object.assign(new Error("broken"),{stack:"   at demo (https://test.example/x?secret:27:13)"});
+    onerror=(message,file,line,column)=>{position=[line,column].join(":");};
+    __reportError(problem,"https://test.example/x?secret");
+  `);
+  assert.equal(run("position"),"27:13");
+  const error=run("__readConsole()");
+  assert.match(error,/broken.*:27:13/);
+  assert.doesNotMatch(error,/secret/);
+});
+
+test("TreeWalker skips wrappers, prunes rejected subtrees and sees subsequent edits",()=>{
+  const run=realm("<main><i>A</i><aside><b>hidden</b></aside><div><i>B</i><i>C</i></div><i>D</i></main>");
+  run(`
+    const root=document.querySelector("main"), F=NodeFilter;
+    const w=document.createTreeWalker(root,F.SHOW_ELEMENT,{
+      acceptNode(n){return n.localName==="aside"?F.FILTER_REJECT:
+        n.localName==="div"?F.FILTER_SKIP:F.FILTER_ACCEPT;}
+    });
+  `);
+  assert.equal(run("w.firstChild().textContent"),"A");
+  assert.equal(run("w.nextSibling().textContent"),"B");
+  assert.equal(run("w.nextNode().textContent"),"C");
+  assert.equal(run("w.nextSibling().textContent"),"D");
+  assert.equal(run("w.previousNode().textContent"),"C");
+  assert.equal(run("w.previousSibling().textContent"),"B");
+  assert.equal(run("w.previousSibling().textContent"),"A");
+  assert.equal(run("w.parentNode()===root"),true);
+  assert.equal(run("w.lastChild().textContent"),"D");
+  assert.equal(run("w.nextNode()"),null);
+  run("root.insertAdjacentHTML('beforeend','<b>E</b>')");
+  assert.equal(run("w.nextNode().textContent"),"E");
+  assert.equal(run("document.createTreeWalker(root,F.SHOW_TEXT).nextNode().data"),"A");
+  assert.throws(()=>run("w.currentNode=null"),/Expected a node/);
+  assert.throws(()=>run("const recursive=document.createTreeWalker(root,1,()=>recursive.nextNode());recursive.nextNode()"),/Recursive tree filter/);
+  assert.equal(run("w.currentNode.textContent"),"E");
+});
 
 test("unchanged pages, location and no native bridge",()=>{
   const run=realm();

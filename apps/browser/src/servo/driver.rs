@@ -1,28 +1,40 @@
 //! Bounded WebDriver messages for one private, in-guest browser process.
 //! The workspace can express user input only. Protocol paths, session IDs
 //! and capabilities are never supplied by the page or by UI resources.
-use super::{HEIGHT, MAX_PNG, WIDTH};
+use super::{MAX_PNG, Size};
 use crate::{html, net};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 use url::Url;
 
 const META_LIMIT: usize = 64 * 1024;
 const SCREEN_LIMIT: usize = (MAX_PNG + 2) / 3 * 4 + 1024;
+const READY: &str =
+    "return [location.href,document.readyState,!!document.body,performance.timeOrigin]";
+const MAX_READY_CHECKS: usize = 96;
+// Cold navigation with an instrumented ELF profile can already exceed 11 s.
+const PAGE_WAIT_MS: u64 = 20_000;
 
 pub(super) trait Transport {
     fn request(&mut self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String>;
+    fn advance(&mut self, milliseconds: u32) -> Result<(), String>;
 }
 
 pub(super) struct Driver<T: Transport> {
     transport: T,
     session: String,
+    size: Size,
+    previous: Option<Url>,
+    origin: Option<f64>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub url: Url,
     pub title: String,
     pub png: Vec<u8>,
+    pub size: Size,
 }
 
 pub(super) enum Input<'a> {
@@ -33,7 +45,7 @@ pub(super) enum Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub fn parse(payload: &'a str) -> Option<Self> {
+    pub fn parse(payload: &'a str, size: Size) -> Option<Self> {
         let (kind, data) = payload.split_once('\n')?;
         match kind {
             "text"
@@ -66,7 +78,7 @@ impl<'a> Input<'a> {
                 let mut fields = data.split(' ');
                 let x = fields.next()?.parse().ok()?;
                 let y = fields.next()?.parse().ok()?;
-                if x >= WIDTH || y >= HEIGHT {
+                if x >= size.0 || y >= size.1 {
                     return None;
                 }
                 let event = if kind == "click" {
@@ -133,9 +145,42 @@ fn unpack(status: u16, body: Vec<u8>, max: usize) -> Result<Value, String> {
     Ok(value)
 }
 
+fn screenshot_png(status: u16, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    if body.len() > SCREEN_LIMIT {
+        return Err("Servo response too large".into());
+    }
+    // Servo emits compact JSON. Decode directly from its borrowed Base64
+    // field instead of materializing another string up to 5.3 MiB long.
+    // Escaped, formatted or error responses still take the JSON path.
+    let png = if status == 200
+        && let Some(raw) = body
+            .strip_prefix(b"{\"value\":\"")
+            .and_then(|b| b.strip_suffix(b"\"}"))
+            .filter(|b| !b.contains(&b'\\'))
+    {
+        STANDARD.decode(raw)
+    } else {
+        let value = unpack(status, body, SCREEN_LIMIT)?;
+        STANDARD.decode(value.as_str().ok_or("Missing Servo screenshot")?)
+    }
+    .map_err(|_| "Invalid Servo screenshot")?;
+    if png.len() > MAX_PNG || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid Servo screenshot".into());
+    }
+    Ok(png)
+}
+
 impl<T: Transport> Driver<T> {
-    pub fn connect(mut transport: T) -> Result<Self, String> {
-        let (status, body) = transport.request("POST", "/session", r#"{"capabilities":{}}"#)?;
+    pub fn connect(mut transport: T, size: Size) -> Result<Self, String> {
+        // Waiting for every network resource inside POST /url can prevent a
+        // usable page from ever being painted. Observe readiness separately.
+        // Some Servo builds echo "none" even though they still wait for
+        // document load before each command. Bound that wait independently.
+        let timeouts = json!({"pageLoad":PAGE_WAIT_MS,"script":PAGE_WAIT_MS,"implicit":0});
+        let options = json!({"capabilities":{"alwaysMatch":{
+            "pageLoadStrategy":"none","timeouts":timeouts,"acceptInsecureCerts":false
+        }}});
+        let (status, body) = transport.request("POST", "/session", &options.to_string())?;
         let value = unpack(status, body, META_LIMIT)?;
         let id = value
             .get("sessionId")
@@ -148,10 +193,23 @@ impl<T: Transport> Driver<T> {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             })
             .ok_or("Invalid Servo session id")?;
-        Ok(Self {
+        let mut driver = Self {
             transport,
             session: format!("/session/{id}"),
-        })
+            size,
+            previous: None,
+            origin: None,
+        };
+        let capabilities = &value["capabilities"];
+        if capabilities["acceptInsecureCerts"] == true {
+            return Err("Servo disabled certificate checks".into());
+        }
+        if capabilities["pageLoadStrategy"] != "none"
+            || capabilities["timeouts"]["pageLoad"].as_u64() != Some(PAGE_WAIT_MS)
+        {
+            driver.command("timeouts", Some(timeouts))?;
+        }
+        Ok(driver)
     }
     fn command(&mut self, op: &str, data: Option<Value>) -> Result<Value, String> {
         let method = if data.is_some() { "POST" } else { "GET" };
@@ -161,26 +219,113 @@ impl<T: Transport> Driver<T> {
         }
         let path = format!("{}/{op}", self.session);
         let (status, body) = self.transport.request(method, &path, &payload)?;
+        // A load timeout can arrive after the server has already sent a
+        // usable document. Probe readiness without replaying the navigation.
+        // Never retry clicks, typed text or submissions on a timeout.
+        if status == 500
+            && method == "POST"
+            && matches!(op, "url" | "execute/sync")
+            && body.len() <= META_LIMIT
+            && serde_json::from_slice::<Value>(&body)
+                .is_ok_and(|v| v["value"]["error"] == "timeout")
+        {
+            return Ok(Value::Null);
+        }
         unpack(
             status,
             body,
-            if op == "screenshot" {
-                SCREEN_LIMIT
-            } else {
-                META_LIMIT
+            match op {
+                "source" => 2 << 20,
+                _ => META_LIMIT,
             },
         )
     }
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    pub fn set_size(&mut self, size: Size) -> Result<(), String> {
+        if self.size == size {
+            return Ok(());
+        }
+        let rect = self.command(
+            "window/rect",
+            Some(json!({
+                "width":size.0, "height":size.1, "x":0, "y":0
+            })),
+        )?;
+        if rect["width"].as_f64() != Some(size.0 as f64)
+            || rect["height"].as_f64() != Some(size.1 as f64)
+        {
+            return Err("Servo rejected the requested viewport".into());
+        }
+        self.size = size;
+        Ok(())
+    }
+
     pub fn open(&mut self, url: &Url) -> Result<Snapshot, String> {
         if !net::valid(url) {
             return Err("Invalid Servo address".into());
         }
         self.command("url", Some(json!({"url":url.as_str()})))?;
-        self.snapshot()
+        let previous = self.previous.clone();
+        let since = Instant::now();
+        for check in 0..MAX_READY_CHECKS {
+            // The private ELF event loop runs only inside a request or
+            // advance(). Sleeping on the UI worker would freeze its timers.
+            self.transport.advance(40)?;
+            let state = self.command("execute/sync", Some(json!({"script":READY,"args":[]})))?;
+            let current = state[0]
+                .as_str()
+                .and_then(|s| Url::parse(s).ok())
+                .filter(net::valid);
+            let stamp = state[3].as_f64();
+            let changed = current.is_some()
+                && (current != previous
+                    || stamp.zip(self.origin).is_some_and(|(new, old)| new != old)
+                    || (current.as_ref() == Some(url) && self.origin.is_none()));
+            let ready = matches!(state[1].as_str(), Some("interactive" | "complete"))
+                || (check >= 8 && state[2] == true && since.elapsed() >= Duration::from_secs(2));
+            if changed && ready {
+                // The script is only a readiness hint. The displayed URL
+                // comes from the WebDriver endpoint on both sides of capture.
+                let frame = self.snapshot()?;
+                if Some(&frame.url) == previous.as_ref() && current != previous {
+                    continue;
+                }
+                self.origin = stamp;
+                return Ok(frame);
+            }
+            if since.elapsed() >= Duration::from_secs(25) {
+                break;
+            }
+        }
+        Err("Servo did not commit the requested document".into())
     }
     pub fn input(&mut self, event: Input<'_>) -> Result<Snapshot, String> {
         self.command("actions", Some(event.actions()))?;
+        self.transport.advance(40)?;
         self.snapshot()
+    }
+    pub fn refresh(&mut self) -> Result<Snapshot, String> {
+        self.transport.advance(80)?;
+        self.snapshot()
+    }
+
+    /// Read the current serialized DOM on demand. Never attribute a later
+    /// navigation's DOM to the address of the frame in the inspector.
+    pub fn source(&mut self, expected: &Url) -> Result<String, String> {
+        let stale = "Servo document changed during inspection";
+        if &self.address()? != expected {
+            return Err(stale.into());
+        }
+        let Value::String(source) = self.command("source", None)? else {
+            return Err("Invalid Servo DOM response".into());
+        };
+        if &self.address()? != expected {
+            return Err(stale.into());
+        }
+        Ok(source)
     }
     fn address(&mut self) -> Result<Url, String> {
         self.command("url", None)?
@@ -189,28 +334,29 @@ impl<T: Transport> Driver<T> {
             .filter(net::valid)
             .ok_or_else(|| "Unsupported Servo location".into())
     }
-    pub fn snapshot(&mut self) -> Result<Snapshot, String> {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
         // Never show an old page under a new address if a navigation races
         // the screenshot. Try once more against the final location.
         let mut url = self.address()?;
         for _ in 0..2 {
             let title = self.command("title", None)?;
-            let screenshot = self.command("screenshot", None)?;
+            let path = format!("{}/screenshot", self.session);
+            let (status, body) = self.transport.request("GET", &path, "")?;
             let current = self.address()?;
             if url != current {
                 url = current;
                 continue;
             }
-            let png = STANDARD
-                .decode(screenshot.as_str().ok_or("Missing Servo screenshot")?)
-                .map_err(|_| "Invalid Servo screenshot")?;
-            if png.len() > MAX_PNG || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err("Invalid Servo screenshot".into());
+            let png = screenshot_png(status, body)?;
+            if self.previous.as_ref() != Some(&url) {
+                self.origin = None;
             }
+            self.previous = Some(url.clone());
             return Ok(Snapshot {
                 url,
                 title: html::short(title.as_str().unwrap_or_default(), 512),
                 png,
+                size: self.size,
             });
         }
         Err("Servo location changed repeatedly".into())
@@ -231,9 +377,16 @@ mod tests {
     struct Mock {
         replies: VecDeque<(u16, Value)>,
         log: Rc<RefCell<Vec<(String, String, String)>>>,
+        turns: Rc<RefCell<Vec<u32>>>,
     }
 
     impl Transport for Mock {
+        fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
+            assert!((1..=100).contains(&milliseconds));
+            self.turns.borrow_mut().push(milliseconds);
+            Ok(())
+        }
+
         fn request(
             &mut self,
             method: &str,
@@ -255,7 +408,14 @@ mod tests {
         Mock {
             replies: values.into_iter().map(|v| (200, v)).collect(),
             log: Default::default(),
+            turns: Default::default(),
         }
+    }
+
+    fn session(id: &str) -> Value {
+        json!({"sessionId":id,"capabilities":{
+            "pageLoadStrategy":"none","timeouts":{"pageLoad":PAGE_WAIT_MS},"acceptInsecureCerts":false
+        }})
     }
 
     #[test]
@@ -263,8 +423,10 @@ mod tests {
         let uri = json!("https://example.org/search?q=a%26b");
         let image = json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nexample"));
         let transport = mock(vec![
-            json!({"sessionId":"a-b_c"}),
+            session("a-b_c"),
             Value::Null,
+            json!(["about:blank", "complete", true, 1]),
+            json!([uri, "complete", true, 2]),
             uri.clone(),
             json!("Search"),
             image.clone(),
@@ -277,30 +439,38 @@ mod tests {
             Value::Null,
         ]);
         let log = transport.log.clone();
-        let mut driver = Driver::connect(transport).unwrap();
+        let turns = transport.turns.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
         let url = Url::parse("https://example.org/search?q=a%26b").unwrap();
         let frame = driver.open(&url).unwrap();
         assert_eq!(frame.url, url);
         assert_eq!(frame.title, "Search");
         assert_eq!(frame.png, b"\x89PNG\r\n\x1a\nexample");
         let changed = driver
-            .input(Input::parse("click\n754 604").unwrap())
+            .input(Input::parse("click\n754 604", driver.size()).unwrap())
             .unwrap();
         assert_eq!(changed.title, "Updated");
         drop(driver);
         let log = log.borrow();
         assert_eq!(log[0].0, "POST");
         assert_eq!(log[0].1, "/session");
+        assert_eq!(
+            serde_json::from_str::<Value>(&log[0].2).unwrap()["capabilities"]["alwaysMatch"]["pageLoadStrategy"],
+            "none"
+        );
+        assert_eq!(&*turns.borrow(), &[40, 40, 40]);
         assert_eq!(log[1].1, "/session/a-b_c/url");
         assert_eq!(
             serde_json::from_str::<Value>(&log[1].2).unwrap()["url"],
             url.as_str()
         );
-        assert_eq!(log[4].1, "/session/a-b_c/screenshot");
-        assert_eq!(log[4].0, "GET");
-        assert!(log[4].2.is_empty());
-        assert_eq!(log[6].1, "/session/a-b_c/actions");
-        let event = serde_json::from_str::<Value>(&log[6].2).unwrap();
+        assert_eq!(log[2].1, "/session/a-b_c/execute/sync");
+        assert_eq!(log[3].1, "/session/a-b_c/execute/sync");
+        assert_eq!(log[6].1, "/session/a-b_c/screenshot");
+        assert_eq!(log[6].0, "GET");
+        assert!(log[6].2.is_empty());
+        assert_eq!(log[8].1, "/session/a-b_c/actions");
+        let event = serde_json::from_str::<Value>(&log[8].2).unwrap();
         assert_eq!(event["actions"][0]["actions"][0]["x"], 754);
         assert_eq!(event["actions"][0]["actions"][2]["type"], "pointerUp");
         assert_eq!(log.last().unwrap().0, "DELETE");
@@ -312,7 +482,7 @@ mod tests {
         let next = json!("https://example.org/final");
         let image = json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nnew"));
         let transport = mock(vec![
-            json!({"sessionId":"test"}),
+            session("test"),
             json!("https://example.org/"),
             json!("Old"),
             json!("bad image for old address"),
@@ -322,11 +492,194 @@ mod tests {
             next,
             Value::Null,
         ]);
-        let mut driver = Driver::connect(transport).unwrap();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
         let data = driver.snapshot().unwrap();
         assert_eq!(data.url.path(), "/final");
         assert_eq!(data.title, "Final");
         assert!(data.png.ends_with(b"new"));
+    }
+
+    #[test]
+    fn dom_inspection_is_read_only_and_rejects_a_changed_url() {
+        let current = json!("https://example.org/");
+        let markup = "<main><input id=\"q\"></main>";
+        let transport = mock(vec![
+            session("sample"),
+            current.clone(),
+            json!(markup),
+            current.clone(),
+            current.clone(),
+            json!(markup),
+            json!("https://example.org/next"),
+            Value::Null,
+        ]);
+        let log = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        let url = Url::parse("https://example.org/").unwrap();
+        assert_eq!(driver.source(&url).unwrap(), markup);
+        assert!(driver.source(&url).is_err());
+        let log = log.borrow();
+        assert_eq!(log[2].1, "/session/sample/source");
+        assert!(
+            log[1..]
+                .iter()
+                .all(|(method, _, body)| method == "GET" && body.is_empty())
+        );
+    }
+
+    #[test]
+    fn new_navigation_does_not_publish_blank_or_previous_document_pixels() {
+        let previous = "https://example.org/";
+        let target = Url::parse("https://example.org/search").unwrap();
+        let final_url = "https://example.org/redirect";
+        let image = STANDARD.encode(b"\x89PNG\r\n\x1a\nrendered");
+        let transport = mock(vec![
+            session("nav"),
+            Value::Null,
+            json!([previous, "complete", true, 1]),
+            json!(["about:blank", "complete", true, 2]),
+            json!([target.as_str(), "loading", false, 2]),
+            json!([final_url, "interactive", true, 2]),
+            json!(final_url),
+            json!("After redirect"),
+            json!(image),
+            json!(final_url),
+            Value::Null,
+        ]);
+        let log = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        driver.previous = Some(Url::parse(previous).unwrap());
+        driver.origin = Some(1.);
+        let doc = driver.open(&target).unwrap();
+        assert_eq!(doc.url.as_str(), final_url);
+        assert_eq!(doc.title, "After redirect");
+        let log = log.borrow();
+        assert!(
+            log[2..6]
+                .iter()
+                .all(|(_, path, payload)| path.ends_with("/execute/sync")
+                    && !payload.contains("example.org"))
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|(_, path, _)| path.ends_with("/screenshot"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn repeated_blank_document_stops_at_the_readiness_budget() {
+        let mut values = vec![session("blank"), Value::Null];
+        values.extend((0..MAX_READY_CHECKS).map(|_| json!(["about:blank", "complete", true, 2])));
+        values.push(Value::Null);
+        let transport = mock(values);
+        let calls = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        assert!(
+            driver
+                .open(&Url::parse("https://example.org/").unwrap())
+                .is_err()
+        );
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), MAX_READY_CHECKS + 2);
+        assert!(
+            !calls
+                .iter()
+                .any(|(_, path, _)| path.ends_with("/screenshot"))
+        );
+    }
+
+    #[test]
+    fn accepted_window_rect_changes_pointer_limits_without_reloading() {
+        let transport = mock(vec![
+            session("shape"),
+            json!({"width":1920,"height":993}),
+            json!({"width":1910,"height":993}),
+            Value::Null,
+        ]);
+        let log = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        let wide = Size(1920, 993);
+        assert!(Input::parse("click\n1919 992", driver.size()).is_none());
+        driver.set_size(wide).unwrap();
+        driver.set_size(wide).unwrap();
+        assert!(Input::parse("click\n1919 992", driver.size()).is_some());
+        assert!(Input::parse("click\n1920 992", driver.size()).is_none());
+        assert!(driver.set_size(Size(1155, 720)).is_err());
+        assert_eq!(driver.size(), wide);
+        let log = log.borrow();
+        assert_eq!(log.len(), 3);
+        assert!(
+            log[1..]
+                .iter()
+                .all(|(m, path, _)| m == "POST" && path.ends_with("/window/rect"))
+        );
+    }
+
+    #[test]
+    fn screenshot_uses_identical_limits_for_compact_and_extended_json() {
+        let png = b"\x89PNG\r\n\x1a\n\xff\xff";
+        let compact = json!({"value":STANDARD.encode(png)}).to_string();
+        let formatted = format!("  {{ \"value\": \"{}\" }}\n", STANDARD.encode(png));
+        let escaped = compact.replace('/', r#"\/"#);
+        for value in [compact, formatted, escaped] {
+            assert_eq!(
+                screenshot_png(200, value.clone().into_bytes()).unwrap(),
+                png
+            );
+            assert!(screenshot_png(500, value.into_bytes()).is_err());
+        }
+        assert!(screenshot_png(200, vec![0; SCREEN_LIMIT + 1]).is_err());
+        assert!(screenshot_png(200, br#"{"value":"bad"invalid"}"#.to_vec()).is_err());
+        assert!(screenshot_png(200, br#"{"value":"aGVsbG8="}"#.to_vec()).is_err());
+    }
+
+    #[test]
+    fn page_timeout_can_read_a_committed_document_without_repeating_navigation() {
+        let mut caps = session("slow");
+        caps["capabilities"]["pageLoadStrategy"] = json!("normal");
+        let url = "https://example.org/";
+        let mut transport = mock(vec![
+            caps,
+            Value::Null,
+            json!({"error":"timeout"}),
+            json!({"error":"timeout"}),
+            json!([url, "interactive", true, 1]),
+            json!(url),
+            json!("Search"),
+            json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nrendered")),
+            json!(url),
+            json!({"error":"timeout"}),
+            Value::Null,
+        ]);
+        for i in [2, 3, 9] {
+            transport.replies[i].0 = 500;
+        }
+        let log = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        let frame = driver.open(&Url::parse(url).unwrap()).unwrap();
+        assert_eq!(frame.url.as_str(), url);
+        assert!(driver.input(Input::Key('a')).is_err());
+        let log = log.borrow();
+        assert!(log[1].1.ends_with("/timeouts"));
+        let request = serde_json::from_str::<Value>(&log[1].2).unwrap();
+        assert_eq!(request["pageLoad"], PAGE_WAIT_MS);
+        assert_eq!(
+            log.iter()
+                .filter(|(method, path, _)| method == "POST" && path.ends_with("/url"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            log.iter()
+                .filter(|(_, path, _)| path.ends_with("/actions"))
+                .count(),
+            1
+        );
+        let mut unsafe_caps = session("wrong");
+        unsafe_caps["capabilities"]["acceptInsecureCerts"] = Value::Bool(true);
+        assert!(Driver::connect(mock(vec![unsafe_caps, Value::Null]), Size::default()).is_err());
     }
 
     #[test]
@@ -343,17 +696,23 @@ mod tests {
             "text\nabc\nxyz",
             "javascript\n1",
         ] {
-            assert!(Input::parse(text).is_none(), "{text}");
+            assert!(Input::parse(text, Size::default()).is_none(), "{text}");
         }
-        let actions = Input::parse("text\nЯ\"").unwrap().actions();
+        let actions = Input::parse("text\nЯ\"", Size::default())
+            .unwrap()
+            .actions();
         assert_eq!(actions["actions"][0]["actions"][0]["value"], "Я");
         assert_eq!(actions["actions"][0]["actions"][3]["value"], "\"");
-        let scroll = Input::parse("scroll\n21 34 -23 45").unwrap().actions();
+        let scroll = Input::parse("scroll\n21 34 -23 45", Size::default())
+            .unwrap()
+            .actions();
         assert_eq!(scroll["actions"][0]["actions"][0]["deltaX"], -23);
-        let enter = Input::parse("key\nenter").unwrap().actions();
+        let enter = Input::parse("key\nenter", Size::default())
+            .unwrap()
+            .actions();
         assert_eq!(enter["actions"][0]["actions"][1]["value"], "\u{e007}");
         for id in ["", "../other", "evil?test", "evil\n"] {
-            assert!(Driver::connect(mock(vec![json!({"sessionId":id})])).is_err());
+            assert!(Driver::connect(mock(vec![json!({"sessionId":id})]), Size::default()).is_err());
         }
         assert!(unpack(500, br#"{"value":null}"#.to_vec(), META_LIMIT).is_err());
         assert!(unpack(200, br#"{"value":{"error":"bad"}}"#.to_vec(), META_LIMIT).is_err());

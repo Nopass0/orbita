@@ -65,14 +65,42 @@
       this.type = String(type);
       this.bubbles = !!options.bubbles;
       this.cancelable = !!options.cancelable;
+      this.composed = !!options.composed;
       this.defaultPrevented = false;
+      this.eventPhase = 0;
+      this.target = null;
+      this.currentTarget = null;
+      this.cancelBubble = false;
+      this.timeStamp = win.performance?.now?.() || 0;
+      Object.defineProperty(this,"isTrusted",{value:false,enumerable:true});
     }
+    initEvent(type, bubbles=false, cancelable=false) {
+      if(this.eventPhase)return;
+      this.type=String(type);
+      this.bubbles=!!bubbles;
+      this.cancelable=!!cancelable;
+      this.defaultPrevented=this.cancelBubble=this._stop=this._uninitialized=false;
+      this.target=this.currentTarget=null;
+    }
+    get srcElement(){return this.target;}
+    get returnValue(){return !this.defaultPrevented;}
+    set returnValue(value){if(!value)this.preventDefault();}
+    composedPath(){return [];}
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     stopPropagation() { this.cancelBubble = true; }
     stopImmediatePropagation() { this.stopPropagation(); this._stop = true; }
   }
   class CustomEvent extends Event {
-    constructor(type, opts) { super(type, opts); this.detail = opts?.detail; }
+    constructor(type, opts) { super(type, opts); this.detail = opts?.detail ?? null; }
+    initCustomEvent(type,bubbles=false,cancelable=false,detail=null) {
+      if(this.eventPhase)return;
+      this.initEvent(type,bubbles,cancelable);
+      this.detail=detail;
+    }
+  }
+  for(const [name,n] of Object.entries({NONE:0,CAPTURING_PHASE:1,AT_TARGET:2,BUBBLING_PHASE:3})) {
+    Object.defineProperty(Event,name,{value:n,enumerable:true});
+    Object.defineProperty(Event.prototype,name,{value:n,enumerable:true});
   }
   function invoke(fn, owner, args) {
     try {
@@ -103,6 +131,8 @@
       if (this._events?.get(key)?.delete(listener)) subscriptions--;
     }
     dispatchEvent(e) {
+      if(e._uninitialized || e.eventPhase)
+        throw definitionError("InvalidStateError","Event must be initialized and idle");
       e.target = this;
       const path=[];
       for(let n=this;n && path.length<84;n=n===doc?win:n.parentNode) path.push(n);
@@ -123,7 +153,9 @@
           if (!fn && inline && win.__interactive && inlineHandlers) {
             try { fn=Function("event", inline); } catch (_) { return; }
           }
-          if (invoke(fn,target,[e])===false) e.preventDefault();
+          if(target===win && e.type==="error" && typeof e.message==="string"){
+            if(invoke(fn,target,[e.message,e.filename,e.lineno,e.colno,e.error])===true)e.preventDefault();
+          }else if (invoke(fn,target,[e])===false) e.preventDefault();
         }
       };
       for(let i=path.length-1;i>0 && !e.cancelBubble;i--) dispatch(path[i],true);
@@ -134,6 +166,8 @@
       for(let i=1;e.bubbles && !e.cancelBubble && i<path.length;i++) dispatch(path[i],false);
       e.eventPhase=0;
       e.currentTarget = null;
+      e.cancelBubble=e._stop=false;
+      delete e.composedPath;
       return !e.defaultPrevented;
     }
   }
@@ -1087,8 +1121,19 @@
   win.ErrorEvent=ErrorEvent;
   win.__reportError=(error,filename="")=>{
     const message=describe(error);
-    const event=new ErrorEvent("error",{message,error,filename,cancelable:true});
-    if(win.dispatchEvent(event)) record("error",[message,filename.split(/[?#]/)[0]]);
+    // Report coordinates, not arbitrary stack strings containing query data.
+    let lineno=0,colno=0;
+    try {
+      if(typeof error?.stack==="string")for(const line of error.stack.slice(0,2048).split("\n",6)){
+        const m=line.match(/:(\d{1,8})(?::(\d{1,8}))?\)?\s*$/);
+        if(m){lineno=Number(m[1]);colno=Number(m[2]||0);break;}
+      }
+    }catch(_){}
+    const event=new ErrorEvent("error",{message,error,filename,lineno,colno,cancelable:true});
+    if(win.dispatchEvent(event)){
+      const position=lineno?":"+lineno+(colno?":"+colno:""):"";
+      record("error",[message,String(filename).split(/[?#]/)[0]+position]);
+    }
   };
   win.__readConsole=()=>records.splice(0).join("\x1e");
   // A script can run without changing the DOM. Keep the original tokenizer

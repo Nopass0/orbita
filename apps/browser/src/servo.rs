@@ -1,7 +1,7 @@
 //! Optional Servo surface for an explicitly requested HTTP(S) URL.
 //! Engine startup, PNG validation and conversion all run on the window's
 //! worker. The desktop receives only the bounded SDK frame and page reply.
-use super::{Document, Language, Role, Url, net};
+use super::{Document, Language, Role, Url, css::Viewport, net};
 use elf::graphics::Servo;
 use orbita_sdk::view::media;
 use std::{io::Cursor, time::Instant};
@@ -9,6 +9,10 @@ use std::{io::Cursor, time::Instant};
 mod driver;
 
 impl driver::Transport for elf::graphics::Session {
+    fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
+        self.advance(milliseconds)
+    }
+
     fn request(&mut self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
         self.request(method, path, body)
     }
@@ -17,6 +21,34 @@ impl driver::Transport for elf::graphics::Session {
 const WIDTH: u32 = media::MAX_PICTURE_WIDTH;
 const HEIGHT: u32 = media::MAX_HEIGHT;
 const MAX_PNG: usize = 4 << 20;
+pub(super) const SETTLE_MS: u32 = 240;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Size(u32, u32);
+
+impl Default for Size {
+    fn default() -> Self {
+        Self(WIDTH, HEIGHT)
+    }
+}
+
+impl Size {
+    fn checked(view: Viewport) -> Option<Self> {
+        let (w, h) = (u32::from(view.width), u32::from(view.height));
+        ((16..=media::MAX_BROWSER_WIDTH).contains(&w)
+            && (16..=media::MAX_BROWSER_HEIGHT).contains(&h))
+        .then_some(Self(w, h))
+    }
+
+    fn viewport(self) -> Viewport {
+        Viewport {
+            width: self.0 as u16,
+            height: self.1 as u16,
+            dark: false,
+            reduced_motion: false,
+        }
+    }
+}
 
 pub(super) fn address(value: &str) -> Option<Url> {
     let raw = value.strip_prefix("servo:")?;
@@ -35,12 +67,41 @@ pub(super) struct Session {
     engine: Option<Servo>,
     pub(super) fixture: bool,
     pub(super) interactive: bool,
+    size: Size,
+    pending: Option<String>,
+    last_frame: Option<driver::Snapshot>,
 }
 
 impl Session {
+    /// Let the UI measure the visible area once, before loading any content.
+    /// The second message can only specify dimensions, never a replacement URL.
+    pub(super) fn measure(&mut self, value: &str) -> bool {
+        self.pending = address(value).map(|_| value.to_owned());
+        self.pending.is_some()
+    }
+
+    pub(super) fn measured(&mut self, value: &str) -> Option<String> {
+        let pending = self.pending.take()?;
+        self.size = Size::checked(Viewport::decode(value)?)?;
+        Some(pending)
+    }
+
+    pub(super) fn inspect(&mut self, doc: &mut Document, request: &str) {
+        if !matches!(request.split_once('\n'), Some(("source" | "elements", _)))
+            || !matches!(doc.page.runs.as_slice(),[run] if run.role==Role::Image && run.target=="servo:live")
+        {
+            return;
+        }
+        if let (Some(driver), Some(expected)) = (self.driver.as_mut(), address(&doc.page.url)) {
+            doc.inspector.capture_dom(|| driver.source(&expected));
+        }
+    }
+
     pub(super) fn leave(&mut self) {
+        self.last_frame = None;
         self.driver = None;
         self.engine = None;
+        self.pending = None;
     }
 
     pub(super) fn open(&mut self, address: &str, lang: Language) -> Result<Document, String> {
@@ -57,26 +118,54 @@ impl Session {
                         "Could not load the Servo profile. Install it with elf install servo.")))?);
         }
         let engine = self.engine.as_mut().unwrap();
+        let Size(w, h) = self.size;
         if self.interactive {
             if self.driver.is_none() {
-                self.driver = Some(driver::Driver::connect(engine.start(WIDTH, HEIGHT)?)?);
+                self.driver = Some(driver::Driver::connect(engine.start(w, h)?, self.size)?);
             }
-            let frame = self.driver.as_mut().unwrap().open(&url)?;
-            publish(frame, lang, true, started, media::present)
+            let driver = self.driver.as_mut().unwrap();
+            driver.set_size(self.size)?;
+            let frame = driver.open(&url)?;
+            self.present_live(frame, lang, started, media::present_browser)
         } else {
-            let png = engine.render(url.as_str(), WIDTH, HEIGHT)?;
+            let png = engine.render(url.as_str(), w, h)?;
             publish(
-                driver::Snapshot {
+                &driver::Snapshot {
                     url,
                     title: String::new(),
                     png,
+                    size: self.size,
                 },
                 lang,
                 false,
                 started,
-                media::present,
+                media::present_browser,
             )
         }
+    }
+
+    /// Reflow the live page without repeating the navigation or its form data.
+    pub(super) fn resize(
+        &mut self,
+        view: Viewport,
+        lang: Language,
+    ) -> Result<Option<Document>, String> {
+        let Some(size) = Size::checked(view) else {
+            return Ok(None);
+        };
+        let Some(driver) = self.driver.as_mut() else {
+            return Ok(None);
+        };
+        if driver.size() == size {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        driver.set_size(size)?;
+        self.size = size;
+        let frame = driver.refresh()?;
+        let mut doc = self.present_live(frame, lang, started, media::present_browser)?;
+        doc.page.next_tick = None;
+        Ok(Some(doc))
     }
 
     /// One extra capture gives delayed navigation, fetch and paint callbacks
@@ -90,17 +179,38 @@ impl Session {
         let driver = self.driver.as_mut()?;
         let started = Instant::now();
         let result = if let Some(text) = payload {
-            driver.input(driver::Input::parse(text)?)
+            driver.input(driver::Input::parse(text, driver.size())?)
         } else {
-            driver.snapshot()
+            driver.refresh()
         };
+        if result
+            .as_ref()
+            .is_ok_and(|frame| self.last_frame.as_ref() == Some(frame))
+        {
+            return None;
+        }
         Some(result.and_then(|frame| {
-            let mut doc = publish(frame, lang, true, started, media::present)?;
+            let mut doc = self.present_live(frame, lang, started, media::present_browser)?;
             if payload.is_none() {
                 doc.page.next_tick = None;
             }
             Ok(doc)
         }))
+    }
+
+    /// Retain the single encoded PNG by ownership. On an unchanged tick
+    /// neither the decoder nor VIEW_FRAME nor the compositor needs to run.
+    fn present_live(
+        &mut self,
+        frame: driver::Snapshot,
+        lang: Language,
+        started: Instant,
+        present: impl FnOnce(&[u8], u32, u32) -> bool,
+    ) -> Result<Document, String> {
+        self.last_frame = None;
+        let doc = publish(&frame, lang, true, started, present)?;
+        self.last_frame = Some(frame);
+        Ok(doc)
     }
 }
 
@@ -125,10 +235,11 @@ fn render(
     let started = Instant::now();
     let png = run(url.as_str(), WIDTH, HEIGHT)?;
     publish(
-        driver::Snapshot {
+        &driver::Snapshot {
             url,
             title: String::new(),
             png,
+            size: Size::default(),
         },
         lang,
         false,
@@ -138,13 +249,18 @@ fn render(
 }
 
 fn publish(
-    frame: driver::Snapshot,
+    frame: &driver::Snapshot,
     lang: Language,
     live: bool,
     started: Instant,
     present: impl FnOnce(&[u8], u32, u32) -> bool,
 ) -> Result<Document, String> {
-    let driver::Snapshot { url, title, png } = frame;
+    let driver::Snapshot {
+        url,
+        title,
+        png,
+        size,
+    } = frame;
     let invalid = || {
         lang.text(
             "Servo вернул некорректный кадр.",
@@ -152,22 +268,22 @@ fn publish(
         )
         .to_string()
     };
-    if png.len() > MAX_PNG || !net::valid(&url) || url.as_str().len() > 4090 {
+    if png.len() > MAX_PNG || !net::valid(url) || url.as_str().len() > 4090 {
         return Err(invalid());
     }
-    let mut input = image::ImageReader::with_format(Cursor::new(&png), image::ImageFormat::Png);
+    let mut input = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(WIDTH);
-    limits.max_image_height = Some(HEIGHT);
+    limits.max_image_width = Some(size.0);
+    limits.max_image_height = Some(size.1);
     limits.max_alloc = Some(16 << 20);
     input.limits(limits);
     let frame = input.decode().map_err(|_| invalid())?;
     let (w, h) = (frame.width(), frame.height());
-    if w != WIDTH || h != HEIGHT {
+    if *size != Size(w, h) {
         return Err(invalid());
     }
-    let rgb = frame.into_rgb8();
-    if !present(rgb.as_raw(), w, h) {
+    let rgb = packed_rgb(frame);
+    if !present(&rgb, w, h) {
         return Err(lang
             .text(
                 "Окно не приняло кадр Servo.",
@@ -177,7 +293,8 @@ fn publish(
     }
     let mut doc = Document::default();
     doc.page.url = format!("servo:{url}");
-    doc.page.next_tick = live.then_some(240);
+    doc.page.next_tick = live.then_some(SETTLE_MS);
+    doc.page.appearance.viewport = live.then(|| size.viewport());
     let label = if title.trim().is_empty() {
         url.host_str().unwrap_or_default()
     } else {
@@ -195,6 +312,23 @@ fn publish(
     Ok(doc)
 }
 
+/// Headless Servo has already composited the page. Drop its alpha channel
+/// in the decoder's own buffer, avoiding a second Full HD allocation.
+fn packed_rgb(frame: image::DynamicImage) -> Vec<u8> {
+    if let image::DynamicImage::ImageRgba8(image) = frame {
+        let mut data = image.into_raw();
+        let pixels = data.len() / 4;
+        for i in 0..pixels {
+            let [r, g, b] = [data[4 * i], data[4 * i + 1], data[4 * i + 2]];
+            data[3 * i..3 * i + 3].copy_from_slice(&[r, g, b]);
+        }
+        data.truncate(3 * pixels);
+        data
+    } else {
+        frame.into_rgb8().into_raw()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +339,144 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn measurement_is_single_use_and_rejects_unsolicited_or_out_of_range_sizes() {
+        let mut session = Session::default();
+        assert!(session.measured("1160,714,0,0").is_none());
+        let url = "servo:https://example.org/";
+        for invalid in [
+            "",
+            "0,0,0,0",
+            "16,15,0,0",
+            "1921,1080,0,0",
+            "1920,1081,0,0",
+            url,
+        ] {
+            assert!(session.measure(url));
+            assert!(session.measured(invalid).is_none());
+            assert!(session.measured("1160,714,0,0").is_none());
+        }
+        assert!(session.measure(url));
+        assert_eq!(session.measured("1740,1071,0,0").as_deref(), Some(url));
+        assert_eq!(session.size, Size(1740, 1071));
+        assert!(session.measured("1160,714,0,0").is_none());
+        assert!(session.measure(url));
+        assert!(!session.measure("https://example.org/"));
+        assert!(session.measured("1160,714,0,0").is_none());
+    }
+
+    #[test]
+    fn measuring_never_launches_the_engine_or_replays_a_stale_request() {
+        let mut browser = crate::Browser::new(None, Language::English);
+        assert_eq!(
+            browser.handle("open", "servo:https://example.org/"),
+            "servo-measure"
+        );
+        assert!(browser.servo.driver.is_none() && browser.servo.engine.is_none());
+        assert!(
+            browser
+                .handle("servo-view", "1920,1081,0,0")
+                .starts_with("error\n")
+        );
+        assert!(
+            browser
+                .handle("servo-view", "1920,1080,0,0")
+                .starts_with("error\n")
+        );
+        assert_eq!(
+            browser.handle("open", "servo:https://example.org/"),
+            "servo-measure"
+        );
+        browser.handle("open", "orbita:home");
+        assert!(
+            browser
+                .handle("servo-view", "980,640,0,0")
+                .starts_with("error\n")
+        );
+        assert_eq!(browser.document.page.url, "orbita:home");
+        assert!(browser.servo.driver.is_none() && browser.servo.engine.is_none());
+    }
+
+    #[test]
+    fn frame_cache_compares_pixels_metadata_and_size_and_keeps_only_accepted_images() {
+        let mut session = Session::default();
+        let frame = || driver::Snapshot {
+            url: Url::parse("https://example.org/").unwrap(),
+            title: "Page".into(),
+            size: Size(32, 16),
+            png: png(32, 16),
+        };
+        let original = frame();
+        let ptr = original.png.as_ptr();
+        session
+            .present_live(original, Language::English, Instant::now(), |_, _, _| true)
+            .unwrap();
+        let cached = session.last_frame.as_ref().unwrap();
+        assert_eq!(cached.png.as_ptr(), ptr);
+        assert!(cached == &frame());
+        let mut changed = frame();
+        changed.url.set_fragment(Some("next"));
+        assert!(cached != &changed);
+        let mut changed = frame();
+        changed.title.push('!');
+        assert!(cached != &changed);
+        let mut changed = frame();
+        changed.size = Size(31, 16);
+        assert!(cached != &changed);
+        let mut changed = frame();
+        changed.png[20] ^= 1;
+        assert!(cached != &changed);
+        assert!(
+            session
+                .present_live(frame(), Language::English, Instant::now(), |_, _, _| false)
+                .is_err()
+        );
+        assert!(session.last_frame.is_none());
+        session
+            .present_live(frame(), Language::English, Instant::now(), |_, _, _| true)
+            .unwrap();
+        session.leave();
+        assert!(session.last_frame.is_none());
+    }
+
+    #[test]
+    fn conversion_reuses_the_rgba_buffer_without_changing_rgb_values() {
+        let pixels = vec![1, 2, 3, 255, 4, 5, 6, 0, 7, 8, 9, 180, 10, 11, 12, 255];
+        let ptr = pixels.as_ptr();
+        let frame = image::RgbaImage::from_raw(2, 2, pixels).unwrap();
+        let rgb = packed_rgb(image::DynamicImage::ImageRgba8(frame));
+        assert_eq!(rgb.as_ptr(), ptr);
+        assert_eq!(rgb, (1..=12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn full_hd_rgba_screenshot_fits_the_decoder_budget() {
+        let size = Size(1920, 1080);
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1920, 1080, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let doc = publish(
+            &driver::Snapshot {
+                url: Url::parse("https://example.org/").unwrap(),
+                title: "Full HD".into(),
+                png: bytes.into_inner(),
+                size,
+            },
+            Language::English,
+            true,
+            Instant::now(),
+            |rgb, w, h| {
+                assert_eq!((w, h), (1920, 1080));
+                assert_eq!(rgb.len(), 6_220_800);
+                assert_eq!(&rgb[rgb.len() - 3..], &[1, 2, 3]);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.page.appearance.viewport, Some(size.viewport()));
     }
 
     #[test]
@@ -255,10 +527,11 @@ mod tests {
     #[test]
     fn live_frames_expose_final_address_title_and_a_deferred_paint() {
         let doc = publish(
-            driver::Snapshot {
+            &driver::Snapshot {
                 title: "Search results".into(),
                 url: Url::parse("https://example.org/results").unwrap(),
                 png: png(WIDTH, HEIGHT),
+                size: Size::default(),
             },
             Language::English,
             true,

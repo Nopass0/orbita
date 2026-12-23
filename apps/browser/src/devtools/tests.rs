@@ -19,6 +19,41 @@ fn text(page: &Page) -> String {
         .join("\n")
 }
 
+#[test]
+fn live_dom_is_captured_once_and_element_scanning_is_inert() {
+    let mut snapshot = Snapshot::default();
+    snapshot.capture_dom(||Ok(r#"<main id="stage"><img src="https://example.org/a.png"><script>throw 1;</script></main>"#.into()));
+    snapshot.capture_dom(|| unreachable!());
+    let net = Network::default();
+    let elements = net
+        .inspect(&snapshot, "elements\n0\n", Language::English)
+        .unwrap();
+    let source = net
+        .inspect(&snapshot, "source\n0\n", Language::English)
+        .unwrap();
+    assert!(text(&elements).contains(r#"<main id="stage">"#));
+    assert!(!text(&elements).contains("throw 1"));
+    assert!(text(&source).contains("throw 1"));
+    assert!(
+        elements
+            .runs
+            .iter()
+            .chain(&source.runs)
+            .all(|run| run.target.is_empty())
+    );
+    assert!(net.entries.is_empty());
+    snapshot.invalidate_dom();
+    snapshot.capture_dom(|| Ok("<button id=renamed>Updated</button>".into()));
+    assert!(snapshot.source.contains("renamed"));
+    assert!(!snapshot.source.contains("stage"));
+
+    let mut failed = Snapshot::default();
+    failed.capture_dom(|| Err("document changed".into()));
+    failed.capture_dom(|| unreachable!());
+    assert!(failed.partial_source && failed.partial_tree);
+    assert!(failed.console.contains("document changed"));
+}
+
 fn doc(input: &str, ttl: u32) -> crate::html::Document {
     render(
         net::Response {

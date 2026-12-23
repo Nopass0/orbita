@@ -1339,7 +1339,7 @@ impl Tag {
 /// Preserve the source inspector's token order (no synthetic html/head/body)
 /// and bound DOM work before tree construction. Stop at a token boundary,
 /// never by cutting in the middle of a tag, UTF-8 sequence or URL.
-fn inspect_html(input: &str, snapshot: &mut Snapshot, scripting: bool) -> usize {
+pub(crate) fn inspect_html(input: &str, snapshot: &mut Snapshot, scripting: bool) -> usize {
     enum Boundary {
         Fallback,
         Limit(usize),

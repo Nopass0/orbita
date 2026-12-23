@@ -30,6 +30,36 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// A page may update attributes or listeners without changing any pixels.
+    pub(crate) fn invalidate_dom(&mut self) {
+        self.source.clear();
+        self.partial_source = false;
+        self.reset_elements();
+    }
+
+    /// Cache a renderer's inert DOM for this frame only. Scanning tags
+    /// does not fetch styles, evaluate script or create native actions.
+    pub(crate) fn capture_dom(&mut self, read: impl FnOnce() -> Result<String, String>) {
+        if !self.source.is_empty() || self.partial_source {
+            return;
+        }
+        match read() {
+            Ok(value) if !value.is_empty() => {
+                self.source(&value);
+                self.reset_elements();
+                crate::html::inspect_html(&value[..self.source.len()], self, true);
+            }
+            result => {
+                self.partial_source = true;
+                self.partial_tree = true;
+                self.log(&format!(
+                    "error  {}",
+                    result.err().unwrap_or_else(|| "Empty DOM".into())
+                ));
+            }
+        }
+    }
+
     pub(crate) fn log(&mut self, logs: &str) {
         const LIMIT: usize = 48 * 1024;
         for line in logs.lines().take(128) {

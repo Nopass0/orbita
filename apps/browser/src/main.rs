@@ -559,6 +559,7 @@ impl Browser {
 
     fn handle(&mut self, event: &str, value: &str) -> String {
         if event == "devtools" {
+            self.servo.inspect(&mut self.document, value);
             return self
                 .network
                 .inspect(&self.document.inspector, value, self.lang)
@@ -570,20 +571,49 @@ impl Browser {
                 .preview(value)
                 .unwrap_or_else(|| String::from("unavailable"));
         }
+        if event == "open" && self.servo.measure(value) {
+            return "servo-measure".into();
+        }
+        let measured;
+        let (event, value) = if event == "servo-view" {
+            let Some(url) = self.servo.measured(value) else {
+                return "error\ninvalid Servo viewport".into();
+            };
+            measured = url;
+            ("open", measured.as_str())
+        } else {
+            (event, value)
+        };
+        let servo = matches!(self.document.page.runs.as_slice(), [run]
+            if run.role == Role::Image && run.target == "servo:live");
         if event == "viewport" {
             let Some(size) = css::Viewport::decode(value) else {
                 return "error\ninvalid viewport".into();
             };
-            self.network.viewport = size;
-            if !self
-                .document
-                .resize(self.lang, &mut self.network, &mut self.cache)
-            {
-                return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
+            if servo {
+                match self.servo.resize(size, self.lang) {
+                    Ok(Some(doc)) => {
+                        let navigated = doc.page.url != self.document.page.url;
+                        self.show_document(doc, navigated, navigated);
+                    }
+                    Ok(None) => return "idle\n0".into(),
+                    Err(message) => {
+                        // Keep the last valid pixels on a refused resize.
+                        // A resize must never replay a navigation or form.
+                        self.document.inspector.log(&format!("error  {message}"));
+                        return "idle\n0".into();
+                    }
+                }
+            } else {
+                self.network.viewport = size;
+                if !self
+                    .document
+                    .resize(self.lang, &mut self.network, &mut self.cache)
+                {
+                    return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
+                }
             }
         }
-        let servo = matches!(self.document.page.runs.as_slice(), [run]
-            if run.role == Role::Image && run.target == "servo:live");
         if event == "tick"
             && !servo
             && !self
@@ -611,7 +641,12 @@ impl Browser {
                     return "idle\n0".into();
                 }
                 match self.servo.update(input, self.lang) {
-                    None => return "idle\n0".into(),
+                    None => {
+                        self.document.inspector.invalidate_dom();
+                        let next = input.is_some().then_some(servo::SETTLE_MS);
+                        self.document.page.next_tick = next;
+                        return format!("idle\n{}", next.unwrap_or(0));
+                    }
                     Some(Ok(doc)) => {
                         let navigated = doc.page.url != current;
                         self.show_document(doc, navigated, navigated);

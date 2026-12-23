@@ -20,6 +20,19 @@ FILES = {"/servo.html": "text/html", "/servo.css": "text/css",
 SITES = {"example": "https://example.org/", "example-http": "http://example.org/",
          "google": "https://www.google.com/",
          "youtube": "https://www.youtube.com/"}
+REPORT_SIZE = b"""
+;(() => {
+  let last;
+  const report = () => {
+    const size = innerWidth + 'x' + innerHeight;
+    if (size === last) return;
+    last = size;
+    fetch('/viewport/' + size);
+  };
+  addEventListener('resize', report);
+  report();
+})();
+"""
 INPUT_HTML = """<!doctype html><meta charset="utf-8"><title>Servo input</title>
 <style>
   body{background:#162643;color:white;display:grid;place-items:center;margin:0;height:100vh}
@@ -79,6 +92,16 @@ class Site(http.server.BaseHTTPRequestHandler):
         if self.path in FILES:
             data = (Path(__file__).parent / "fixtures" / "servo" / self.path[1:]).read_bytes()
             mime = FILES[self.path]
+            if self.path == "/servo.js" and self.server.resize:
+                data += REPORT_SIZE
+            if self.path == "/servo.html":
+                self.server.loads += 1
+        elif self.path.startswith("/viewport/") and self.server.resize:
+            w, sep, h = self.path.removeprefix("/viewport/").partition("x")
+            if not (sep and w.isdecimal() and h.isdecimal() and max(len(w), len(h)) <= 5):
+                return self.send_error(400)
+            self.server.sizes.append((int(w), int(h)))
+            data, mime = b"ok", "text/plain"
         elif self.path == "/events.html":
             data, mime = INPUT_ONLY_HTML.encode(), "text/html"
         elif self.path == "/input.html":
@@ -98,6 +121,11 @@ class Site(http.server.BaseHTTPRequestHandler):
 
 
 def exercise(qmp, server, args):
+    display = tuple(map(int, args.resolution.split("x")))
+    scale = 1 if display == (1920, 1080) else 1.5
+    center_x = display[0] // 2 - round(28 * scale)
+    center_y = display[1] // 2 + round(11 * scale)
+
     def keys(*codes):
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
                  **{"hold-time": 35})
@@ -114,14 +142,19 @@ def exercise(qmp, server, args):
             keys(*KEYS.get(char, (char,)))
         keys("ret")
 
-    def capture(name):
+    def screen(name):
         path = (args.output / (name + ".ppm")).resolve()
         qmp.call("screendump", filename=str(path))
         w, h, pixels = ui["read_ppm"](path)
-        assert (w, h) == (1920, 1080)
+        assert (w, h) == display, ((w, h), display)
+        return w, h, pixels
+
+    def capture(name):
+        w, _, pixels = screen(name)
         # Sample only the central document, excluding the title and spinner.
-        return b"".join(pixels[(row*w+370)*3:(row*w+1490)*3]
-                        for row in range(240, 868, 2))
+        dx, dy = round(555 * scale), round(310 * scale)
+        return b"".join(pixels[(row*w+center_x-dx)*3:(row*w+center_x+dx)*3]
+                        for row in range(center_y-dy, center_y+dy, 2))
 
     # Staging the verified 106 MiB Servo archive on the first boot can
     # exceed the ordinary workspace timeout on a busy build host.
@@ -129,19 +162,19 @@ def exercise(qmp, server, args):
     keys("ctrl", "alt", "t")
     wait("desktop: workspace terminal pid=")
     time.sleep(1)
-    if args.interactive:
+    if args.interactive or args.live or args.resize:
         prefix = "--servo-live-fixture " if args.servo_fixture else "--servo-live "
     else:
         prefix = "--servo-fixture " if args.servo_fixture else "servo:"
     base = f"http://10.0.2.2:{server.server_port}"
     form = "/events.html" if args.input_only else "/input.html"
-    url = base + (form if args.form_first else "/servo.html")
+    url = SITES[args.start_site] if args.start_site else base + (form if args.form_first else "/servo.html")
     enter("bg browser " + prefix + url)
     wait("desktop: workspace browser pid=")
     deadline = time.monotonic() + 155
     next_probe = time.monotonic() + 12
-    rgb = b""
-    while not args.form_first:
+    rgb = capture("starting") if args.start_site else b""
+    while not args.form_first and not args.start_site:
         log = ui["read_serial"](args.serial)
         ui["media"]["parallel"]["helpers"]["check_panic"](log)
         assert "desktop job browser exit=" not in log, log[-1200:]
@@ -161,16 +194,65 @@ def exercise(qmp, server, args):
             break
         assert time.monotonic() < deadline, (server.paths, colors, log[-1200:])
         time.sleep(1)
+    if args.resize:
+        def verify_size(name, expected):
+            # Compare JS dimensions with the real background on the GOP
+            # display, accounting for the shared 1920x1080 renderer cap.
+            since = time.monotonic()
+            measured = None
+            while time.monotonic() - since < 85:
+                time.sleep(1)
+                log = ui["read_serial"](args.serial)
+                ui["media"]["parallel"]["helpers"]["check_panic"](log)
+                assert "desktop job browser exit=" not in log, log[-1200:]
+                if not server.sizes or not expected(*server.sizes[-1]):
+                    continue
+                width, height, image = screen(name)
+                marker = bytes.fromhex("101c34") * 8
+                rows = []
+                for y in range(height):
+                    row = image[y*width*3:(y+1)*width*3]
+                    start, end = row.find(marker), row.rfind(marker)
+                    if start != -1 and end-start > 240:
+                        rows.append((y, (end + len(marker) - start) // 3))
+                if not rows:
+                    continue
+                measured = max(w for _, w in rows), rows[-1][0] - rows[0][0] + 1
+                css = server.sizes[-1]
+                fit = min(1., 1920 / measured[0], 1080 / measured[1])
+                if all(abs(a-b*fit) <= 1 for a, b in zip(css, measured)):
+                    print(name, "inner", css, "painted", measured,
+                          "seconds", round(time.monotonic()-since, 1), flush=True)
+                    return css
+            screen(name)
+            raise AssertionError((name, server.sizes, measured))
+
+        original = verify_size("servo-native", lambda w, h:
+                               960 < w / scale < 1400 and 570 < h / scale <= 760)
+        keys("f11")
+        wide = verify_size("servo-max", lambda w, h: w == 1920 and 640 <= h <= 1080)
+        keys("f12")
+        verify_size("servo-inspector", lambda w, h: (w, h) not in (wide, original))
+        keys("f12")
+        verify_size("servo-restored-inspector", lambda w, h: (w, h) == wide)
+        keys("f11")
+        verify_size("servo-restored", lambda w, h: (w, h) == original)
+        assert server.loads == 1, "resizing replayed the page navigation"
+        rgb = capture("servo")
     if args.interactive:
         def ready(path, name, color, timeout=80):
             nonlocal rgb
             started = time.monotonic()
+            next_probe = started + 12
             while True:
                 time.sleep(1)
                 log = ui["read_serial"](args.serial)
                 ui["media"]["parallel"]["helpers"]["check_panic"](log)
                 assert "desktop job browser exit=" not in log, log[-1200:]
+                if path not in server.paths and time.monotonic() < min(next_probe, started + timeout):
+                    continue
                 rgb = capture(name)
+                next_probe = time.monotonic() + 12
                 if path in server.paths and rgb.count(bytes.fromhex(color)) > 1000:
                     print(name, path, round(time.monotonic()-started, 1), flush=True)
                     return
@@ -188,7 +270,8 @@ def exercise(qmp, server, args):
         ready(form, "servo-form", "162643", 155 if args.form_first else 80)
         qmp.call("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
-            for axis, pos, size in [("x", 932, 1920), ("y", 550, 1080)]])
+            for axis, pos, size in [("x", center_x - round(155*scale), display[0]),
+                                    ("y", center_y, display[1])]])
         time.sleep(.2)
         button("left")
         ready("/clicked", "servo-click", "244c53")
@@ -201,20 +284,23 @@ def exercise(qmp, server, args):
         ready("/scrolled", "servo-scroll", "235852")
         action = "submit handler" if args.input_only else "form navigation"
         print(f"Servo pointer, keyboard, {action} and document scrolling passed", flush=True)
-    for site in args.site:
+    sites = ([args.start_site] if args.start_site else []) + args.site
+    for index, site in enumerate(sites):
         # This probe is intentionally opt-in. A client error page may also
         # change pixels, so it cannot certify a successful public navigation.
-        keys("ctrl", "l")
-        enter("servo:" + SITES[site])
+        first = args.start_site and index == 0
+        if not first:
+            keys("ctrl", "l")
+            enter("servo:" + SITES[site])
         started = time.monotonic()
         previous = rgb
-        for _ in range(32):
+        for _ in range(44):
             time.sleep(4)
             log = ui["read_serial"](args.serial)
             ui["media"]["parallel"]["helpers"]["check_panic"](log)
             assert "desktop job browser exit=" not in log, log[-1200:]
             current = capture(site)
-            if current != previous:
+            if current != previous and (not first or time.monotonic() - started > 16):
                 rgb = current
                 break
         print(site, "elapsed", round(time.monotonic()-started, 1),
@@ -228,6 +314,12 @@ def main():
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--servo-fixture", action="store_true")
+    parser.add_argument("--resolution", choices=("1920x1080", "3440x1440"), default="1920x1080")
+    parser.add_argument("--live", action="store_true", help="use a live session without requiring the input test")
+    parser.add_argument("--resize", action="store_true",
+                        help="compare innerWidth and innerHeight with actual pixels across F11 and F12")
+    parser.add_argument("--start-site", choices=tuple(SITES),
+                        help="open a public URL directly in a fresh browser for manual inspection")
     parser.add_argument("--interactive", action="store_true",
                         help="verify real Servo input, navigation and scrolling")
     parser.add_argument("--form-first", action="store_true",
@@ -242,9 +334,16 @@ def main():
         args.form_first = True
     if args.form_first:
         args.interactive = True
+    if args.start_site and (args.interactive or args.resize):
+        parser.error("--start-site skips local checks and cannot be combined with them")
+    if args.form_first and args.resize:
+        parser.error("--resize requires the local CSS/JS page before the input form")
     args.output.mkdir(exist_ok=True, parents=True)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.paths = set()
+        server.resize = args.resize
+        server.sizes = []
+        server.loads = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with subprocess.Popen([*args.qemu, "-qmp", "stdio"],

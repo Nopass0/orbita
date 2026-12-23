@@ -579,6 +579,7 @@ impl Session {
             Script::strict(include_str!("trusted.js")),
             Script::strict(include_str!("dom.js")),
             Script::strict(include_str!("web.js")),
+            Script::strict(include_str!("traversal.js")),
             Script::strict(include_str!("platform.js")),
             Script::strict(include_str!("messaging.js")),
             Script::strict(include_str!("navigation.js")),

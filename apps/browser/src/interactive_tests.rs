@@ -39,6 +39,82 @@ fn index(page: &Page, role: Role) -> String {
 }
 
 #[test]
+fn legacy_dispatch_and_modern_pointer_events_share_the_dom_path() {
+    let b = fixture(
+        r#"<p></p><button>Press</button><script>
+        const out=document.querySelector('p'), button=document.querySelector('button');
+        const log=[], mouse=document.createEvent("MouseEvents");
+        try{button.dispatchEvent(mouse)}catch(e){log.push(e.name)}
+        mouse.initMouseEvent("press",true,true,window,2,70,80,40,50,true,false,true,false,1,null);
+        document.addEventListener("press",e=>{
+          log.push(e.eventPhase===Event.CAPTURING_PHASE,e.target===button,e.composedPath()[0]===button);
+          e.initEvent("should-not-change",false,false);
+        },true);
+        button.addEventListener("press",e=>{
+          log.push(e.type,e instanceof MouseEvent,e instanceof UIEvent,e.detail,e.button,
+            e.getModifierState("Control"),e.shiftKey,e.clientX,e.y,e.view===window,e.isTrusted);
+          e.returnValue=false;
+        });
+        log.push(button.dispatchEvent(mouse),mouse.defaultPrevented,mouse.currentTarget===null);
+        mouse.initEvent("change",false,false);
+        log.push(mouse.type,mouse.defaultPrevented,mouse.target===null);
+        const event=document.createEvent("CustomEvent");
+        event.initCustomEvent("ready",true,false,{answer:42});
+        document.addEventListener("ready",e=>log.push(e.detail.answer),{once:true});
+        button.dispatchEvent(event);button.dispatchEvent(event);
+        const wheel=new WheelEvent("wheel",{deltaY:30,deltaMode:WheelEvent.DOM_DELTA_LINE});
+        log.push(wheel.deltaY,wheel.deltaMode,new KeyboardEvent("keyup",{altKey:true}).getModifierState("Alt"));
+        try{document.createEvent("FakeInterface")}catch(e){log.push(e.name)}
+        out.textContent=log.join("|");
+    </script>"#,
+    );
+    let expected = "InvalidStateError|true|true|true|press|true|true|2|1|true|true|40|50|true|false|false|true|true|change|false|true|42|30|1|true|NotSupportedError";
+    assert!(
+        text(&b.document.page).starts_with(expected),
+        "{:?}",
+        b.document.page
+    );
+}
+
+#[test]
+fn tree_walker_filters_component_templates_and_tracks_new_nodes() {
+    let b = fixture(
+        r#"<output></output><template><span>A</span><aside><span>B</span></aside><div><span>C</span></div></template><script>
+        const root=document.querySelector('template').content;
+        const w=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,{
+          acceptNode(node){return node.localName==="aside"?2:node.localName==="span"?1:3}
+        });
+        const result=[w.firstChild().textContent,w.nextSibling().textContent,w.previousNode().textContent];
+        const extra=document.createElement("span");extra.textContent="D";root.append(extra);
+        result.push(w.nextNode().textContent,w.nextNode().textContent,w.nextNode()===null);
+        w.currentNode=root;
+        result.push(w.lastChild().textContent);
+        document.querySelector("output").textContent=result.join("|");
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "A|C|A|C|D|true|D");
+}
+
+#[test]
+fn window_error_reports_source_coordinates_and_allows_cancellation() {
+    let b = fixture(
+        r#"<p></p><script>
+       window.onerror=(message,filename,line,column,error)=>{
+         document.querySelector('p').textContent=[message.includes("oops"),line>0,column>=0,error instanceof Error].join("|");
+         return true;
+       };
+       throw new Error("oops");
+    </script><script>document.querySelector('p').append("|next");</script>"#,
+    );
+    assert_eq!(text(&b.document.page), "true|true|true|true|next");
+    let report = b
+        .network
+        .inspect(&b.document.inspector, "console\n0\n", Language::English)
+        .unwrap();
+    assert!(!text(&report).contains("oops"));
+}
+
+#[test]
 fn same_document_history_clones_state_and_drives_the_native_arrows() {
     let mut b = fixture(
         r#"<p></p><script>
