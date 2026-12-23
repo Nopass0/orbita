@@ -243,6 +243,12 @@ impl AccentChoice {
 }
 
 impl Theme {
+    /// Resolve the SDK overlay token for a flat control. Unlike a popup it
+    /// has no shadow to separate a white fill from a white window surface.
+    pub(crate) fn control_overlay(&self) -> Color {
+        if self.surface_overlay == self.surface_base { self.surface_raised } else { self.surface_overlay }
+    }
+
     /// Тема по режиму.
     ///
     /// ```

@@ -171,6 +171,12 @@ impl ThemePreview {
             success,
             warning,
             danger,
+            amb_blue,
+            amb_cyan,
+            amb_teal,
+            amb_indigo,
+            amb_rose,
+            amb_amber,
             term_bg,
             term_fg,
             term_dim,
@@ -197,6 +203,10 @@ impl ThemePreview {
         let other_shadows = shadow_colors(to);
         let panel = crate::shell::chrome::panel_tint(from).to_array();
         let other_panel = crate::shell::chrome::panel_tint(to).to_array();
+        let overlay = from.surface_overlay.to_array();
+        let other_control = to.control_overlay().to_array();
+        let muted = from.ink_muted.to_array();
+        let other_muted = to.ink_muted.to_array();
         for inst in &mut self.frame.instances {
             if inst.params[0] == Kind::Shadow as u32 as f32 {
                 if let Some(i) = shadows.iter().position(|&old| old == inst.color0) {
@@ -212,9 +222,17 @@ impl ThemePreview {
             ] {
                 if *color == panel {
                     *color = other_panel;
+                } else if *color == overlay && inst.params[0] == Kind::Rect as u32 as f32
+                    && from.surface_overlay != from.surface_base
+                {
+                    // This is a prediction only. The real frame still tests
+                    // every hash, including custom CSS and popup backgrounds.
+                    *color = other_control;
                 } else if color[3] > 0. {
                     if let Some((_, next)) = tokens.iter().find(|(old, _)| *old == *color) {
                         *color = *next;
+                    } else if color[..3] == muted[..3] {
+                        color[..3].copy_from_slice(&other_muted[..3]);
                     }
                 }
             }
@@ -230,6 +248,32 @@ mod tests {
         gfx::{Paint, Painter},
     };
     use alloc::vec;
+
+    #[test]
+    fn preview_tracks_flat_controls_ambient_gradients_and_faded_ink() {
+        use crate::tokens::{DARK, LIGHT};
+        assert_eq!(DARK.control_overlay(), DARK.surface_overlay);
+        assert_eq!(LIGHT.control_overlay(), LIGHT.surface_raised);
+        let mut p = Painter::new();
+        p.begin_frame(320, 200, 1., DARK.surface_base);
+        for (i, color) in [
+            DARK.control_overlay(), DARK.amb_blue, DARK.amb_cyan, DARK.amb_indigo,
+            DARK.amb_teal, DARK.amb_rose, DARK.amb_amber, DARK.ink_muted.with_alpha(0.42),
+        ].into_iter().enumerate() {
+            p.rect(Rect::new(25. * i as f32, 10., 20., 24.), 3., Paint::Solid(color));
+        }
+        p.end_frame();
+        let mut preview = ThemePreview::capture(p.frame(), &p.fonts.atlas, usize::MAX, true).unwrap();
+        preview.palette = Some((DARK, LIGHT));
+        preview.recolor();
+        let actual: Vec<_> = preview.frame.instances.iter().map(|i| i.color0).collect();
+        let expected = [
+            LIGHT.control_overlay(), LIGHT.amb_blue, LIGHT.amb_cyan, LIGHT.amb_indigo,
+            LIGHT.amb_teal, LIGHT.amb_rose, LIGHT.amb_amber, LIGHT.ink_muted.with_alpha(0.42),
+        ];
+        assert_eq!(actual, expected.map(|c| c.to_array()));
+        assert_eq!(p.frame().instances[0].color0, DARK.surface_overlay.to_array());
+    }
 
     #[test]
     fn ultrawide_preview_accounts_for_missing_bands_and_rejects_oversized_modes() {

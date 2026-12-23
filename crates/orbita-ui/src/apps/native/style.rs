@@ -50,11 +50,7 @@ impl Tint {
             "surface-base" => |t| t.surface_base,
             "surface-raised" => |t| t.surface_raised,
             "surface-sunken" => |t| t.surface_sunken,
-            // Flat controls have no window shadow. On a white theme the
-            // popup fill alone is indistinguishable from the window surface.
-            "surface-overlay" => |t| if t.surface_overlay == t.surface_base {
-                t.surface_raised
-            } else { t.surface_overlay },
+            "surface-overlay" => Theme::control_overlay,
             "danger" => |t| t.danger,
             "warning" => |t| t.warning,
             "success" => |t| t.success,
