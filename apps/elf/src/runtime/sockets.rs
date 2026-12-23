@@ -344,7 +344,7 @@ impl Socket {
             Endpoint::Local(pair) => pair.recv(bytes, peek),
             Endpoint::Client(client) => client.read(bytes, peek),
             #[cfg(target_os = "orbita")]
-            Endpoint::Outbound(stream) => stream.read(bytes, peek),
+            Endpoint::Outbound(stream) => stream.read(bytes, peek, &mut self.stalled.0),
             Endpoint::Stream(s) => if peek { s.peek(bytes) } else { s.read(bytes) }.map_err(errno),
             Endpoint::Datagram(s) => if peek {
                 s.peek_from(bytes)
@@ -401,7 +401,7 @@ impl Socket {
                 pair.recv(&mut buf, peek)?
             }
             #[cfg(target_os = "orbita")]
-            Endpoint::Outbound(stream) => stream.read(&mut buf, peek)?,
+            Endpoint::Outbound(stream) => stream.read(&mut buf, peek, &mut self.stalled.0)?,
             Endpoint::Stream(s) => if peek {
                 s.peek(&mut buf)
             } else {

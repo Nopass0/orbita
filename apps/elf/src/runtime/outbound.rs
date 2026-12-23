@@ -120,6 +120,39 @@ use {
     std::net::{Ipv4Addr, SocketAddr},
 };
 
+// SOCKET_READ consumes at most 16 KiB per ABI transition. Linux callers
+// often submit 64 KiB TLS buffers and interpret a short read as drained
+// readiness. Never conflate the ABI limit with a stalled stream.
+fn receive(
+    bytes: &mut [u8],
+    peek: bool,
+    epoch: &mut u64,
+    mut read: impl FnMut(&mut [u8]) -> Result<usize>,
+) -> Result<usize> {
+    let mut total = 0;
+    let limit = bytes.len().min(64 * 1024);
+    for chunk in bytes[..limit].chunks_mut(16 * 1024) {
+        let n = match read(chunk) {
+            Ok(n) if n <= chunk.len() => n,
+            _ if total != 0 => break,
+            Ok(_) => return Err(5),
+            Err(error) => return Err(error),
+        };
+        total += n;
+        // A second MSG_PEEK would copy the same prefix again.
+        if peek || n < chunk.len() {
+            break;
+        }
+    }
+    // Data can arrive between consuming a prefix and reset_edge's poll.
+    // Notify dup/SCM_RIGHTS watches even if they missed the empty instant.
+    // EPOLLET still requires actual ready data and wakes once per epoch.
+    if total != 0 && !peek {
+        *epoch = epoch.wrapping_add(1);
+    }
+    Ok(total)
+}
+
 #[cfg(target_os = "orbita")]
 pub(super) struct Tcp {
     id: u64,
@@ -222,20 +255,18 @@ impl Tcp {
     fn can_transfer(&mut self) -> Result<()> {
         self.connected().map_err(|e| if e == 115 { 11 } else { e })
     }
-    pub(super) fn read(&mut self, out: &mut [u8], peek: bool) -> Result<usize> {
+    pub(super) fn read(&mut self, out: &mut [u8], peek: bool, epoch: &mut u64) -> Result<usize> {
         self.can_transfer()?;
-        let raw = call(
-            nr::SOCKET_READ,
-            self.id,
-            out.as_mut_ptr() as u64,
-            out.len() as u64,
-            peek as u64,
-        );
-        let n = status(raw)? as usize;
-        if n > out.len() {
-            return Err(5);
-        }
-        Ok(n)
+        receive(out, peek, epoch, |part| {
+            let raw = call(
+                nr::SOCKET_READ,
+                self.id,
+                part.as_mut_ptr() as u64,
+                part.len() as u64,
+                peek as u64,
+            );
+            status(raw).map(|n| n as usize)
+        })
     }
     pub(super) fn write(&mut self, bytes: &[u8]) -> Result<u64> {
         self.can_transfer()?;
@@ -276,6 +307,52 @@ impl Tcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receive_batches_tls_records_and_limits_the_number_of_transitions() {
+        let mut bytes = vec![0; 128 * 1024];
+        let mut calls = 0;
+        let mut epoch = 0;
+        let n = receive(&mut bytes, false, &mut epoch, |part| {
+            calls += 1;
+            part.fill(calls);
+            Ok(part.len())
+        });
+        assert_eq!(n, Ok(65536));
+        assert_eq!((calls, epoch), (4, 1));
+        assert_eq!(
+            (bytes[0], bytes[32768], bytes[65535], bytes[65536]),
+            (1, 3, 4, 0)
+        );
+    }
+
+    #[test]
+    fn partial_tcp_reads_preserve_progress_without_consuming_peeks() {
+        let mut bytes = vec![0; 65536];
+        let mut epoch = 17;
+        let mut replies = [Ok(16384), Err(11), Ok(9)].into_iter();
+        assert_eq!(
+            receive(&mut bytes, false, &mut epoch, |_| replies.next().unwrap()),
+            Ok(16384)
+        );
+        assert_eq!(epoch, 18);
+        assert_eq!(
+            receive(&mut bytes, false, &mut epoch, |_| replies.next().unwrap()),
+            Ok(9)
+        );
+        assert_eq!(epoch, 19);
+        assert_eq!(
+            receive(&mut bytes, true, &mut epoch, |p| Ok(p.len())),
+            Ok(16384)
+        );
+        assert_eq!(receive(&mut bytes, false, &mut epoch, |_| Ok(0)), Ok(0));
+        assert_eq!(receive(&mut bytes, false, &mut epoch, |_| Err(11)), Err(11));
+        assert_eq!(
+            receive(&mut bytes, false, &mut epoch, |p| Ok(p.len() + 1)),
+            Err(5)
+        );
+        assert_eq!(epoch, 19);
+    }
     #[test]
     fn addresses_match_scope_and_reject_global_aaaa_without_a_route() {
         let global = "2001:db8::1".parse::<Ipv6Addr>().unwrap();
