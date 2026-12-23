@@ -5,12 +5,12 @@ use content_security_policy::{
     CheckResult, CspList, Destination, Element, Initiator, InlineCheckType, ParserMetadata,
     PolicyDisposition, PolicySource, Request,
 };
-use std::{borrow::Cow, fmt, rc::Rc};
+use std::{borrow::Cow, fmt, sync::Arc};
 use url::Url;
 
 #[derive(Clone)]
 pub(crate) struct Policy {
-    rules: Rc<CspList>,
+    rules: Arc<CspList>,
     supported: bool,
     names: Vec<String>,
 }
@@ -18,7 +18,7 @@ pub(crate) struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            rules: Rc::new(CspList(Vec::new())),
+            rules: Arc::new(CspList(Vec::new())),
             supported: true,
             names: Vec::new(),
         }
@@ -76,7 +76,7 @@ impl Policy {
             self.supported = false;
             return;
         }
-        Rc::make_mut(&mut self.rules).append(rules);
+        Arc::make_mut(&mut self.rules).append(rules);
     }
 
     pub(crate) fn enabled(&self) -> bool {

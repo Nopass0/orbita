@@ -16,6 +16,7 @@ impl Stream {
         start: Instant,
         config: Option<Arc<ClientConfig>>,
         public: bool,
+        retry: bool,
     ) -> io::Result<Self> {
         let host = url
             .host_str()
@@ -31,10 +32,10 @@ impl Stream {
             let connection = ClientConnection::new(config, name).map_err(io::Error::other)?;
             Ok(Self::Tls(Box::new(StreamOwned::new(
                 connection,
-                connect(host, port, start, public)?,
+                connect(host, port, start, public, retry)?,
             ))))
         } else {
-            Ok(Self::Plain(connect(host, port, start, public)?))
+            Ok(Self::Plain(connect(host, port, start, public, retry)?))
         }
     }
     fn exchange(
@@ -123,18 +124,20 @@ impl Client {
             .iter()
             .position(|item| item.origin == origin && item.public == public)
             .map(|i| self.idle.remove(i).stream);
+        let mut retried = false;
         loop {
             let reused = saved.is_some();
             let mut stream = if let Some(saved) = saved.take() {
                 saved
             } else {
-                Stream::open(&url, start, config.clone(), public)?
+                Stream::open(&url, start, config.clone(), public, retried)?
             };
             let mut started = false;
             match stream.exchange(url.clone(), start, &mut started, initiator, limit) {
                 Ok((mut reply, keep)) => {
                     if let Reply::Page(page) = &mut reply {
                         page.meta.reused = reused;
+                        page.meta.retried = retried;
                     }
                     if keep {
                         if self.idle.len() >= MAX_IDLE {
@@ -149,10 +152,12 @@ impl Client {
                     }
                     return Ok(reply);
                 }
-                // The server can close an otherwise reusable socket between
-                // requests. Retry a GET just once and only before any reply.
+                // A peer can hang up even on a fresh connection. Retry at
+                // most once before the first response byte, retaining the
+                // original deadline, TLS configuration and origin checks.
                 Err(e)
-                    if reused
+                    if !retried
+                        && start.elapsed() < TOTAL_TIME
                         && !started
                         && matches!(
                             e.kind(),
@@ -163,6 +168,7 @@ impl Client {
                                 | io::ErrorKind::NotConnected
                         ) =>
                 {
+                    retried = true;
                     continue;
                 }
                 Err(e) => return Err(e),

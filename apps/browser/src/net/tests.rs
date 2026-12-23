@@ -228,6 +228,35 @@ fn mp4_handoff_budget_is_only_for_direct_video_navigation() {
 }
 
 #[test]
+fn early_hangup_on_a_fresh_get_is_retried_but_never_in_a_loop() {
+    for recover in [true, false] {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/news", socket.local_addr().unwrap())).unwrap();
+        let server = thread::spawn(move || {
+            for attempt in 0..2 {
+                let mut conn = BufReader::new(socket.accept().unwrap().0);
+                get(&mut conn, "/news");
+                if recover && attempt == 1 {
+                    conn.get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .unwrap();
+                }
+            }
+        });
+        let result = Client::default().fetch(url);
+        if recover {
+            let response = result.unwrap();
+            assert!(response.meta.retried);
+            assert!(!response.meta.reused);
+            assert_eq!(response.body, b"ok");
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn closed_cached_socket_retries_once_but_partial_reply_is_never_replayed() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let page = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();

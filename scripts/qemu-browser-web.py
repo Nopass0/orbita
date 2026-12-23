@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in live HTTPS smoke. Only Orbita resolves names, opens TLS and fetches sites."""
+"""Opt-in live web smoke. Only Orbita resolves names, opens TLS and fetches sites."""
 import argparse
 from pathlib import Path
 import re
@@ -10,6 +10,7 @@ import time
 ui = runpy.run_path(str(Path(__file__).with_name("qemu-workspaces.py")))
 SITES = {
     "example": "https://example.org/",
+    "example-http": "http://example.org/",
     "google": "https://www.google.com/",
     "google-search": "https://www.google.com/search?q=orbita",
     "search": "https://html.duckduckgo.com/html/?q=orbita",
@@ -106,7 +107,7 @@ def exercise(qmp, serial, out, sites, capture, summary):
             keys("ctrl", "w")
             wait("desktop job browser exit=0", mark, 150)
         time.sleep(1)
-    assert not failures, ("HTTPS document did not complete with 200", failures)
+    assert not failures, ("Web document did not complete with 200", failures)
     print("HTTP status only. This does not verify login, media playback or complete rendering.")
 
 

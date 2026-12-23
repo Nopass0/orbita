@@ -20,6 +20,25 @@ struct Entry<T> {
     data: T,
 }
 
+struct Asset<'a> {
+    kind: &'a str,
+    key: String,
+    url: Url,
+    integrity: crate::integrity::Integrity,
+    max: usize,
+    start: Instant,
+}
+
+type ScriptPair = (Option<Rc<str>>, Option<Rc<str>>);
+
+fn asset_key(page: &Url, url: &Url, kind: &str, integrity: Option<&str>) -> String {
+    format!(
+        "{kind}:{}:{}:{url}",
+        page.origin().ascii_serialization(),
+        integrity.unwrap_or("")
+    )
+}
+
 struct Pool<T, const ITEMS: usize, const BYTES: usize> {
     items: VecDeque<Entry<T>>,
 }
@@ -123,11 +142,7 @@ impl Cache {
             return None;
         }
         let policy = crate::integrity::Integrity::parse(integrity)?;
-        let key = format!(
-            "{kind}:{}:{}:{url}",
-            page.origin().ascii_serialization(),
-            integrity.unwrap_or("")
-        );
+        let key = asset_key(page, &url, kind, integrity);
         if let Some(entry) = self.assets.take(&key) {
             network.hit(kind, url.as_str());
             let copy = entry.data.clone();
@@ -135,9 +150,96 @@ impl Cache {
             return (copy.len() <= max).then_some(copy);
         }
         let start = Instant::now();
-        let response = network
-            .client
-            .static_file(page, url.clone(), max)
+        let response = network.client.static_file(page, url.clone(), max);
+        self.accept_asset(
+            Asset {
+                kind,
+                key,
+                url,
+                integrity: policy,
+                max,
+                start,
+            },
+            response,
+            network,
+        )
+    }
+
+    /// Overlap adjacent, independent parser requests on separate connections.
+    /// Execution, cache insertion, and inspector entries stay in source order.
+    /// No thread survives the turn or owns any part of the QuickJS realm.
+    pub(crate) fn script_pair(
+        &mut self,
+        page: &Url,
+        first: &Url,
+        second: &Url,
+        max: usize,
+        network: &mut Network,
+    ) -> Option<ScriptPair> {
+        if !net::valid(first)
+            || !net::valid(second)
+            || first.origin() != page.origin()
+            || second.origin() != page.origin()
+            || key(first.as_str()) == key(second.as_str())
+            || max == 0
+        {
+            return None;
+        }
+        let second_key = asset_key(page, second, "script", None);
+        let first_key = asset_key(page, first, "script", None);
+        if self.assets.items.iter().any(|e| {
+            e.expires > Instant::now() && (e.url == key(&first_key) || e.url == key(&second_key))
+        }) {
+            return None;
+        }
+        let doc = page.clone();
+        let url = second.clone();
+        let start = Instant::now();
+        let mut client = std::mem::take(&mut network.parallel);
+        let job = std::thread::Builder::new()
+            .name("browser-get".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let reply = client.static_file(&doc, url, max);
+                (client, reply)
+            })
+            .ok()?;
+        let left = self.asset(page, first.clone(), "script", None, max, network);
+        let Ok((client, response)) = job.join() else {
+            return Some((left, None));
+        };
+        network.parallel = client;
+        let limit = max.saturating_sub(left.as_ref().map_or(0, |s| s.len()));
+        let right = self.accept_asset(
+            Asset {
+                kind: "script",
+                key: second_key,
+                url: second.clone(),
+                integrity: Default::default(),
+                max: limit,
+                start,
+            },
+            response,
+            network,
+        );
+        Some((left, right))
+    }
+
+    fn accept_asset(
+        &mut self,
+        request: Asset<'_>,
+        reply: std::io::Result<net::Response>,
+        network: &mut Network,
+    ) -> Option<Rc<str>> {
+        let Asset {
+            kind,
+            key,
+            url,
+            integrity: policy,
+            max,
+            start,
+        } = request;
+        let response = reply
             .map_err(|err| network.failure(url.as_str(), start, &err))
             .ok()?;
         network.response(&response, kind);

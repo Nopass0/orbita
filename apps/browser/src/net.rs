@@ -93,6 +93,8 @@ pub struct Meta {
     pub elapsed_ms: u64,
     pub protocol: String,
     pub reused: bool,
+    /// The peer closed the first connection before a response byte arrived.
+    pub retried: bool,
 }
 
 #[derive(Default)]
@@ -498,7 +500,7 @@ impl Write for Timed {
     }
 }
 
-fn connect(host: &str, port: u16, start: Instant, public: bool) -> io::Result<Timed> {
+fn connect(host: &str, port: u16, start: Instant, public: bool, retry: bool) -> io::Result<Timed> {
     let mut addresses: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| io::Error::new(e.kind(), format!("DNS lookup for {host} failed ({e})")))?
@@ -514,12 +516,18 @@ fn connect(host: &str, port: u16, start: Instant, public: bool) -> io::Result<Ti
         }
     }
     addresses.sort_by_key(|a| a.is_ipv6());
+    // Prefer another address from the same family after an early close. A
+    // fresh DNS answer still passes the external-resource filter above.
+    if retry && addresses.len() > 1 && addresses[0].is_ipv4() == addresses[1].is_ipv4() {
+        addresses.swap(0, 1);
+    }
     let mut last = io::Error::new(io::ErrorKind::NotFound, "DNS: no address");
     for address in addresses.into_iter().take(4) {
-        if start.elapsed() >= TOTAL_TIME {
+        let remaining = TOTAL_TIME.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        match TcpStream::connect_timeout(&address, Duration::from_secs(6)) {
+        match TcpStream::connect_timeout(&address, remaining.min(Duration::from_secs(6))) {
             Ok(socket) => {
                 socket.set_read_timeout(Some(Duration::from_millis(500)))?;
                 socket.set_write_timeout(Some(Duration::from_secs(10)))?;

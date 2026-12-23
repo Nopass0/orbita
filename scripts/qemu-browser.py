@@ -160,6 +160,14 @@ LEGACY_SEARCH = """<!doctype html><html lang=ru>
 <button>Найти</button></form><script>
 document.forms[0].onsubmit=()=>document.characterSet==="windows-1251";
 </script></body></html>"""
+PARALLEL = """<!doctype html><meta charset=utf-8><title>Parallel scripts</title>
+<a href="/wrong">Continue</a>
+<script>const order = [];</script>
+<script defer id="left" src="/left.js"></script>
+<script defer id="right" src="/right.js"></script>
+<script>document.addEventListener("DOMContentLoaded",()=>{
+    if(order.join("/") === "left/right") document.querySelector("a").href="/parallel-ok";
+});</script>"""
 
 ASSET_CSS = b".invisible { display: none }"
 ASSET_JS = b"document.querySelector('#details').href='/asset-ok'"
@@ -232,6 +240,25 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif path == "/legacy":
             body, mime = LEGACY_SEARCH.encode("cp1251"), "text/html; charset=windows-1251"
         elif path.startswith("/search?"):
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/retry":
+            if self.server.paths.count(path) == 1:
+                # Close after the first fresh GET with no HTTP reply bytes.
+                self.close_connection = True
+                return
+            body, mime = PARALLEL.encode(), "text/html; charset=utf-8"
+        elif path in ("/left.js", "/right.js"):
+            # Neither script can finish before the other connection arrives.
+            # Deliberately deliver the second script first.
+            try:
+                self.server.pair.wait(timeout=7)
+                if path == "/left.js":
+                    time.sleep(.2)
+                body = b"order.push(document.currentScript.id)"
+            except threading.BrokenBarrierError:
+                body = b"order.push('serial')"
+            mime = "text/javascript"
+        elif path == "/parallel-ok":
             body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/styles":
             body, mime = STYLES.encode(), "text/html; charset=utf-8"
@@ -379,6 +406,17 @@ def exercise(qmp, server, serial, out):
         keys("ret")
         received("/search?ie=UTF-8&_charset_=UTF-8&q=%D0%BE%D1%81%D1%8C+%26+1", "search-ok")
         print("Legacy document, UTF-8 form data and input encoding passed")
+    if server.parallel:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/retry")
+        received("/right.js", "parallel")
+        assert server.paths.count("/retry") == 2, server.paths
+        assert server.connections["/left.js"] != server.connections["/right.js"]
+        keys("tab")
+        keys("ret")
+        received("/parallel-ok", "parallel-ok")
+        assert "/wrong" not in server.paths
+        print("Retry before first byte, concurrent GET and ordered deferred scripts passed")
     if server.styles:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/styles")
@@ -507,6 +545,7 @@ def main():
     parser.add_argument("--modules", action="store_true", help="verify modules, timer and console")
     parser.add_argument("--components", action="store_true", help="exercise custom elements and CSP")
     parser.add_argument("--fallback", action="store_true", help="verify noscript and fallback links")
+    parser.add_argument("--parallel", action="store_true", help="verify early retry and overlapping script GETs")
     parser.add_argument("--assets", action="store_true", help="verify SVG, responsive images and SRI")
     parser.add_argument("--styles", action="store_true", help="verify CSS layout and reader toggle")
     parser.add_argument("--zoom", action="store_true", help="also check Ctrl+= and Ctrl+- in the page")
@@ -527,6 +566,8 @@ def main():
         server.modules = args.modules
         server.components = args.components
         server.fallback = args.fallback
+        server.parallel = args.parallel
+        server.pair = threading.Barrier(2)
         server.assets = args.assets
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

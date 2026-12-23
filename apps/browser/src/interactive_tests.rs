@@ -649,6 +649,75 @@ fn server(files: Vec<(&'static str, &'static str, String)>) -> (String, thread::
 }
 
 #[test]
+fn deferred_scripts_overlap_network_io_but_execute_in_source_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let read = || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            stream
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut request).unwrap(), 0);
+            }
+            (
+                request.split_ascii_whitespace().nth(1).unwrap().to_owned(),
+                stream.into_inner(),
+            )
+        };
+        let reply = |mut stream: std::net::TcpStream, kind: &str, body: &str| {
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        };
+        let (path, stream) = read();
+        assert_eq!(path, "/");
+        reply(
+            stream,
+            "text/html",
+            r#"<p></p><script defer id="a" src="/a"></script><script defer id="b" src="/b"></script>"#,
+        );
+        // Withhold the first response until the other GET has arrived.
+        // A serial client cannot pass this barrier.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requests = std::collections::BTreeMap::new();
+        while requests.len() < 2 && Instant::now() < deadline {
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(stream.read_line(&mut request).unwrap(), 0);
+            }
+            requests.insert(
+                request.split_ascii_whitespace().nth(1).unwrap().to_owned(),
+                stream.into_inner(),
+            );
+        }
+        assert_eq!(requests.len(), 2);
+        for path in ["/b", "/a"] {
+            reply(
+                requests.remove(path).unwrap(),
+                "text/javascript",
+                "document.querySelector('p').append(document.currentScript.id);",
+            );
+        }
+    });
+    let mut b = Browser::new(None, Language::English);
+    let output = page(&mut b, "open", &url);
+    server.join().unwrap();
+    assert_eq!(text(&output), "ab");
+}
+
+#[test]
 fn large_script_sets_paint_first_then_load_one_parser_resource_per_turn() {
     let markup = r#"<p>first paint</p>
         <script>const events=[]; document.addEventListener("DOMContentLoaded",()=>{

@@ -85,7 +85,7 @@ pub(crate) fn parse_web(head: &str, input: &str) -> Option<String> {
 
 enum Source {
     Inline(String),
-    Url(Url, Option<String>),
+    Url(Url, Option<String>, bool),
     InlineModule(String),
     Module(Url, Option<String>),
 }
@@ -100,6 +100,7 @@ struct Tag {
     integrity: Option<String>,
     skip: bool,
     defer: bool,
+    asynchronous: bool,
     has_value: bool,
 }
 
@@ -185,6 +186,7 @@ fn checked_sources(
                     "nomodule" => tag.skip = true,
                     "integrity" => tag.integrity = Some(String::new()),
                     "defer" => tag.defer = true,
+                    "async" => tag.asynchronous = true,
                     "src" => tag.source = Some(String::new()),
                     "value" => tag.has_value = true,
                     _ => {}
@@ -266,7 +268,11 @@ fn checked_sources(
                                 if is_module {
                                     Source::Module(url, tag.integrity.take())
                                 } else {
-                                    Source::Url(url, tag.integrity.take())
+                                    Source::Url(
+                                        url,
+                                        tag.integrity.take(),
+                                        tag.defer || tag.asynchronous,
+                                    )
                                 },
                             ));
                         }
@@ -363,8 +369,11 @@ impl Quota {
         log: &mut String,
     ) -> Vec<Prepared> {
         let mut scripts = vec![];
-        for (position, source) in input {
+        let mut input = input.into_iter().peekable();
+        let mut following = None;
+        while let Some((position, source)) = input.next() {
             let module = matches!(source, Source::InlineModule(_) | Source::Module(..));
+            let independent = matches!(source, Source::Url(_, None, true));
             let (text, label) = match source {
                 Source::Inline(s) | Source::InlineModule(s) => {
                     let mut url = page.clone();
@@ -373,19 +382,32 @@ impl Quota {
                     }
                     (Rc::<str>::from(s), url.to_string())
                 }
-                Source::Url(src, integrity) | Source::Module(src, integrity) => {
+                Source::Url(src, integrity, _) | Source::Module(src, integrity) => {
                     if self.external == 0 || self.bytes == 0 {
                         continue;
                     }
                     self.external -= 1;
-                    let Some(text) = cache.asset(
-                        page,
-                        src.clone(),
-                        "script",
-                        integrity.as_deref(),
-                        self.bytes,
-                        network,
-                    ) else {
+                    let fetched = if let Some(ready) = following.take() {
+                        ready
+                    } else if independent
+                        && self.external > 0
+                        && let Some((_, Source::Url(other, None, true))) = input.peek()
+                        && let Some((first, second)) =
+                            cache.script_pair(page, &src, other, self.bytes, network)
+                    {
+                        following = Some(second);
+                        first
+                    } else {
+                        cache.asset(
+                            page,
+                            src.clone(),
+                            "script",
+                            integrity.as_deref(),
+                            self.bytes,
+                            network,
+                        )
+                    };
+                    let Some(text) = fetched else {
                         let _ = writeln!(
                             log,
                             "error  Script unavailable  {}",
@@ -447,6 +469,16 @@ impl Pending {
     }
 
     fn next(&mut self) -> Vec<(usize, Source)> {
+        if self
+            .scripts
+            .iter()
+            .take(2)
+            .filter(|(_, source)| matches!(source, Source::Url(_, None, true)))
+            .count()
+            == 2
+        {
+            return self.scripts.drain(..2).collect();
+        }
         let mut group = vec![];
         let mut total = 0usize;
         while let Some((_, source)) = self.scripts.front() {
@@ -974,7 +1006,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&src[0],Source::Inline(s) if s == "let x=2<3;"));
-        assert!(matches!(&src[1],Source::Url(u,_) if u.path() == "/b.js"));
+        assert!(matches!(&src[1],Source::Url(u,..) if u.path() == "/b.js"));
     }
     #[test]
     fn inline_code_updates_the_dom_in_a_fresh_context() {

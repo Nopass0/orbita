@@ -100,6 +100,7 @@ impl Snapshot {
 #[derive(Default)]
 pub(crate) struct Network {
     pub(crate) client: net::Client,
+    parallel: net::Client,
     pub(crate) viewport: crate::css::Viewport,
     entries: VecDeque<String>,
     bytes: usize,
@@ -139,6 +140,9 @@ impl Network {
         );
         if meta.reused {
             row.push_str("\n  connection: reused");
+        }
+        if meta.retried {
+            row.push_str("\n  connection: retried before response");
         }
         for (name, value) in &meta.headers {
             if row.len() >= 8192 {
