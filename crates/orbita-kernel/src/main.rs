@@ -1277,7 +1277,7 @@ fn kernel_main(
                     .unwrap_or_default();
                 println!("Orbita OS: dhcp6 bound ok ({global})");
             }
-            nic.send_queued(&mut net_stack.pending_tx);
+            net_stack.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
         }
 
         // Drain the whole PS/2 queue each iteration so typed characters
@@ -1548,7 +1548,7 @@ fn transmit_live_batch(stack: &mut orbita_net::NetworkStack) {
     }
     // SAFETY: single-threaded boot; the NIC lives for the whole run and is
     // not accessed by the desktop loop while the application is running.
-    unsafe { (*nic).send_queued(&mut stack.pending_tx); }
+    stack.dispatch_tx(|frames, recycle| unsafe { (*nic).send_queued_recycling(frames, recycle) });
 }
 
 /// Drains received NIC frames during a syscall so ARP replies and TCP

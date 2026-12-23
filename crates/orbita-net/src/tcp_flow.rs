@@ -21,7 +21,9 @@ pub(crate) struct Flow {
 impl Default for Flow {
     fn default() -> Self {
         Self {
-            receive_limit: 8192,
+            // Advertise the full unscaled receive window. Storage remains
+            // empty until in-order payload arrives; see prepare_receive().
+            receive_limit: u16::MAX,
             peer_window: 0,
             nodelay: false,
             reset: false,

@@ -194,6 +194,10 @@ struct PendingArp {
 // Backpressure can now return a suffix from the NIC's DMA and retry
 // queues. Bound extra storage to two complete 128-frame RX rounds.
 const MAX_PENDING_TX: usize = 256;
+// One receive burst of Ethernet + IPv6 + TCP headers. Shorter IPv4
+// acknowledgments reuse the same storage. Never retain payload-sized buffers.
+const CONTROL_BYTES: usize = 14 + 40 + crate::tcp::HEADER_LEN;
+const CONTROL_BUFFERS: usize = 128;
 
 /// The kernel network stack.
 #[derive(Debug)]
@@ -202,6 +206,7 @@ pub struct NetworkStack {
     pub arp: ArpCache,
     /// Ordered Ethernet frames waiting for the NIC or its retry FIFO.
     pub pending_tx: VecDeque<Vec<u8>>,
+    control_buffers: Vec<Vec<u8>>,
     /// IPv4 packets held until their next hop answers ARP.
     pending_arp: Vec<PendingArp>,
     /// TCP endpoints (connections + listeners), stage D.2.
@@ -241,6 +246,7 @@ impl NetworkStack {
             interfaces: Vec::new(),
             arp: ArpCache::new(),
             pending_tx: VecDeque::new(),
+            control_buffers: Vec::new(),
             pending_arp: Vec::new(),
             tcp: Vec::new(),
             udp: Vec::new(),
@@ -645,6 +651,41 @@ impl NetworkStack {
         true
     }
 
+    fn enqueue_bytes(&mut self, bytes: &[u8]) -> bool {
+        if self.pending_tx.len() >= MAX_PENDING_TX || self.pending_tx.try_reserve(1).is_err() {
+            return false;
+        }
+        let mut frame = if bytes.len() <= CONTROL_BYTES {
+            self.control_buffers.pop().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if frame.try_reserve_exact(bytes.len().max(CONTROL_BYTES)).is_err() { return false; }
+        frame.extend_from_slice(bytes);
+        self.pending_tx.push_back(frame);
+        true
+    }
+
+    /// Send queued frames in FIFO order through a driver. The second
+    /// argument recycles buffers only after the driver copied their bytes.
+    /// Leave unaccepted frames queued. A blocked frame owned by the driver's
+    /// retry FIFO must not be handed to the recycler.
+    pub fn dispatch_tx(
+        &mut self,
+        send: impl FnOnce(&mut VecDeque<Vec<u8>>, &mut dyn FnMut(Vec<u8>)),
+    ) {
+        if self.pending_tx.is_empty() { return; }
+        let buffers = &mut self.control_buffers;
+        send(&mut self.pending_tx, &mut |mut frame| {
+            if frame.capacity() == CONTROL_BYTES && buffers.len() < CONTROL_BUFFERS
+                && buffers.try_reserve(1).is_ok()
+            {
+                frame.clear();
+                buffers.push(frame);
+            }
+        });
+    }
+
     /// Take one queued TX frame (caller transmits it through the NIC).
     pub fn take_tx_frame(&mut self) -> Option<Vec<u8>> {
         self.pending_tx.pop_front()
@@ -710,7 +751,7 @@ impl NetworkStack {
         );
         let in_order = segment.sequence == endpoint.cb.rcv_nxt;
         if (receiving || previous == TcpState::SynReceived) && in_order
-            && !segment.flags.has(TcpFlags::RST) && segment.payload.len() > endpoint.window() as usize {
+            && !segment.flags.has(TcpFlags::RST) && !endpoint.prepare_receive(segment.payload.len()) {
             // Do not advance RCV.NXT past data we cannot retain.
             let plan = endpoint.ack_plan();
             self.emit_endpoint(index, plan, &[]);
@@ -868,18 +909,15 @@ impl NetworkStack {
             }
         };
         let end = 14 + ip_len + tcp_len;
-        let packet = frame_buf[14..end].to_vec();
-        let Some(total) =
-            EthernetFrame::build(dst_mac, src_mac, EtherType::Ipv4, &packet, &mut frame_buf)
-        else {
+        // The payload is already in place. Fill just the Ethernet header.
+        if EthernetFrame::build(dst_mac, src_mac, EtherType::Ipv4, &[], &mut frame_buf[..14]).is_none() {
             return false;
-        };
-        let frame = frame_buf[..total].to_vec();
+        }
         if loopback {
-            self.loopback_rx.push(frame);
+            self.loopback_rx.push(frame_buf[..end].to_vec());
             true
         } else {
-            self.enqueue_tx(frame)
+            self.enqueue_bytes(&frame_buf[..end])
         }
     }
 
@@ -1429,8 +1467,8 @@ impl NetworkStack {
         }
         let ep = &mut self.tcp[id];
         ep.cb.state = TcpState::Closed;
-        ep.rx.clear();
-        ep.flow.pending.clear();
+        ep.rx = Vec::new();
+        ep.flow.pending = Vec::new();
         ep.timers = Default::default();
         self.network_changed = true;
         true
@@ -1843,6 +1881,54 @@ impl NetworkStack {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn warmed_ack_burst_reuses_every_buffer_and_keeps_sequence_window_and_flags() {
+        let mut stack = stack_with_nic();
+        let local = Ipv4Address::new([10, 0, 2, 15]);
+        let peer = Ipv4Address::new([10, 0, 2, 2]);
+        let gateway = MacAddress::new([2, 1, 2, 3, 4, 5]);
+        stack.arp.insert(peer.0, gateway);
+        let mut buffers = Vec::new();
+        for round in 0..3 {
+            for i in 0..CONTROL_BUFFERS {
+                let plan = SendPlan {
+                    sequence: 700 + round,
+                    acknowledgment: 12_345 + i as u32,
+                    flags: TcpFlags(TcpFlags::ACK),
+                };
+                assert!(stack.tcp_emit(local, 5123, peer, 443, plan, &[], 64, (49152 - i) as u16));
+                let bytes = stack.pending_tx.back().unwrap();
+                if round == 0 {
+                    buffers.push(bytes.as_ptr());
+                } else {
+                    assert!(buffers.contains(&bytes.as_ptr()));
+                }
+                let frame = EthernetFrame::parse(bytes).unwrap();
+                assert_eq!(frame.destination, gateway);
+                let tcp = TcpSegment::parse(&frame.payload[20..], local, peer).unwrap();
+                assert_eq!(tcp.sequence, plan.sequence);
+                assert_eq!(tcp.acknowledgment, plan.acknowledgment);
+                assert_eq!(tcp.flags, plan.flags);
+                assert_eq!(tcp.window, (49152 - i) as u16);
+                assert!(tcp.payload.is_empty());
+            }
+            assert!(stack.control_buffers.is_empty());
+            stack.dispatch_tx(|queue, recycle| {
+                for _ in 0..3 { recycle(queue.pop_front().unwrap()); }
+            });
+            assert_eq!(stack.pending_tx.len(), CONTROL_BUFFERS - 3);
+            assert_eq!(stack.control_buffers.len(), 3);
+            stack.dispatch_tx(|queue, recycle| {
+                while let Some(bytes) = queue.pop_front() { recycle(bytes); }
+            });
+            assert_eq!(stack.control_buffers.len(), CONTROL_BUFFERS);
+        }
+        assert!(stack.enqueue_bytes(&[0x5a; 512]));
+        stack.dispatch_tx(|queue, recycle| recycle(queue.pop_front().unwrap()));
+        assert_eq!(stack.control_buffers.len(), CONTROL_BUFFERS);
+        assert!(stack.control_buffers.iter().all(|v| v.capacity() == CONTROL_BYTES && v.is_empty()));
+    }
 
     #[test]
     fn nic_backpressure_bounds_new_work_and_preserves_the_entire_accepted_prefix() {
@@ -2310,6 +2396,79 @@ mod tests {
             assert_eq!(stack.loopback_rx.len(), if nodelay { 2 } else { 1 });
             stack.tcp_pump();
             assert_eq!(stack.tcp_take_rx(peer), b"ab");
+        }
+    }
+
+    #[test]
+    fn parallel_streams_hold_no_receive_storage_until_data_and_release_their_peak() {
+        const STREAMS: usize = 32;
+        for limit in [8192usize, u16::MAX as usize] {
+            let mut stack = NetworkStack::new();
+            let listener = stack.tcp_listen(47610);
+            assert!(stack.tcp_receive_limit(listener, limit as u16));
+            let mut peers = Vec::new();
+            for _ in 0..STREAMS {
+                let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47610).unwrap();
+                stack.tcp_pump();
+                let peer = stack.tcp_accept(listener).unwrap();
+                assert_eq!(stack.tcp[client].rx.capacity(), 0);
+                assert_eq!(stack.tcp[peer].rx.capacity(), 0);
+                peers.push(peer);
+            }
+            for &id in &peers {
+                let ep = &mut stack.tcp[id];
+                // Simulate Ethernet-sized in-order chunks after handshake.
+                while ep.window() != 0 {
+                    let len = (ep.window() as usize).min(1440);
+                    assert!(ep.prepare_receive(len));
+                    ep.rx.resize(ep.rx.len() + len, 1);
+                }
+            }
+            let held = |s: &NetworkStack| s.tcp.iter().map(|ep| ep.rx.capacity()).sum::<usize>();
+            assert_eq!(held(&stack), STREAMS * limit);
+            for id in peers {
+                assert!(stack.tcp_shutdown(id, true, false));
+                assert!(stack.tcp[id].prepare_receive(1440));
+            }
+            assert_eq!(held(&stack), 0);
+        }
+    }
+
+    #[test]
+    fn bulk_stream_lazily_fills_the_unscaled_window_and_frees_it_on_release() {
+        for limit in [8192usize, u16::MAX as usize] {
+            let mut stack = NetworkStack::new();
+            let listener = stack.tcp_listen(47789);
+            if limit != u16::MAX as usize {
+                assert!(stack.tcp_receive_limit(listener, limit as u16));
+            }
+            let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+            stack.tcp_pump();
+            let peer = stack.tcp_accept(listener).unwrap();
+            assert_eq!(stack.tcp[client].flow.peer_window as usize, limit);
+            assert_eq!(stack.tcp[client].rx.capacity(), 0);
+            assert_eq!(stack.tcp[peer].rx.capacity(), 0);
+            let content = (0..limit).map(|i| (i / 89) as u8).collect::<Vec<_>>();
+            for block in content.chunks(512) {
+                assert!(stack.tcp_send(client, block));
+                stack.tcp_pump();
+                assert!(stack.tcp[peer].rx.capacity() <= limit);
+            }
+            assert_eq!(stack.tcp[client].rx.capacity(), 0);
+            assert_eq!(stack.tcp_send_space(client), 0);
+            assert!(!stack.tcp[peer].prepare_receive(1));
+            let mut prefix = [0; 4079];
+            assert_eq!(stack.tcp_read(peer, &mut prefix), prefix.len());
+            assert_eq!(prefix, content[..prefix.len()]);
+            stack.tcp_pump();
+            assert_eq!(stack.tcp[client].flow.peer_window as usize, prefix.len());
+            assert_eq!(stack.tcp[peer].rx, content[prefix.len()..]);
+            if limit == 8192 {
+                assert!(stack.tcp_abort(peer));
+            } else {
+                assert!(stack.tcp_release(peer));
+            }
+            assert_eq!(stack.tcp[peer].rx.capacity(), 0);
         }
     }
 

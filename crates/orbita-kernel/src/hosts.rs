@@ -246,5 +246,5 @@ impl KernelShellHost<'_> {
 
 /// Push every queued TX frame through the NIC.
 fn flush_tx(net_stack: &mut NetworkStack, nic: &mut orbita_hw::network::NetworkDevice) {
-    nic.send_queued(&mut net_stack.pending_tx);
+    net_stack.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
 }

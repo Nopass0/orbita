@@ -126,13 +126,14 @@ struct TxQueue(VecDeque<Vec<u8>>);
 impl TxQueue {
     // Move a blocked frame directly into the retry FIFO. If both the NIC
     // and the FIFO are full, leave the rest in the caller's queue in order.
-    fn drain(&mut self, frames: &mut VecDeque<Vec<u8>>, mut send: impl FnMut(&[u8]) -> bool) {
-        self.flush(&mut send);
+    fn drain(&mut self, frames: &mut VecDeque<Vec<u8>>, mut send: impl FnMut(&[u8]) -> bool,
+             mut recycle: impl FnMut(Vec<u8>)) {
+        self.flush_recycling(&mut send, &mut recycle);
         while let Some(frame) = frames.front() {
             if !(14..=FRAME_MAX).contains(&frame.len()) {
                 frames.pop_front();
             } else if self.0.is_empty() && send(frame) {
-                frames.pop_front();
+                recycle(frames.pop_front().unwrap());
             } else if self.0.len() < BACKLOG {
                 self.0.push_back(frames.pop_front().unwrap());
             } else {
@@ -141,12 +142,16 @@ impl TxQueue {
         }
     }
 
-    fn flush(&mut self, mut send: impl FnMut(&[u8]) -> bool) {
+    fn flush(&mut self, send: impl FnMut(&[u8]) -> bool) {
+        self.flush_recycling(send, drop);
+    }
+
+    fn flush_recycling(&mut self, mut send: impl FnMut(&[u8]) -> bool, mut recycle: impl FnMut(Vec<u8>)) {
         while let Some(frame) = self.0.front() {
             if !send(frame) {
                 break;
             }
-            self.0.pop_front();
+            recycle(self.0.pop_front().unwrap());
         }
     }
 
@@ -357,14 +362,21 @@ impl NetworkDevice {
     /// A full ring and full retry FIFO leave the remaining frames in `frames`.
     /// Invalid frame lengths and traffic for a lost link are discarded.
     pub fn send_queued(&mut self, frames: &mut VecDeque<Vec<u8>>) {
+        self.send_queued_recycling(frames, drop);
+    }
+
+    /// Like [Self::send_queued], returning each buffer to the caller
+    /// after a successful copy to NIC-owned storage. A failed submission
+    /// stays in the retry FIFO or at the head of the original queue.
+    pub fn send_queued_recycling(&mut self, frames: &mut VecDeque<Vec<u8>>, recycle: impl FnMut(Vec<u8>)) {
         if frames.is_empty() { return; }
         if !self.link_up() {
             frames.clear();
             return;
         }
         match &mut *self.controller {
-            Controller::Intel(nic) => nic.send_burst(|send| self.tx.drain(frames, send)),
-            nic => self.tx.drain(frames, |frame| nic.send(frame)),
+            Controller::Intel(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
+            nic => self.tx.drain(frames, |frame| nic.send(frame), recycle),
         }
     }
 
@@ -416,17 +428,20 @@ mod tests {
         }
         let expected: Vec<_> = frames.iter().skip(2).cloned().collect();
         let mut wire = Vec::new();
+        let mut returned = Vec::new();
         queue.drain(&mut frames, |packet| {
             if wire.len() == 3 { return false; }
             wire.push(packet.to_vec());
             true
-        });
+        }, |v| returned.push(v));
+        assert_eq!(returned, wire);
         assert_eq!(queue.0.len(), BACKLOG);
         assert_eq!(frames.len(), 3);
         assert_eq!(frames.front(), Some(&expected[BACKLOG + 3]));
-        queue.drain(&mut frames, |_| false);
+        queue.drain(&mut frames, |_| false, |_| panic!("still blocked"));
         assert_eq!(frames.len(), 3);
-        queue.drain(&mut frames, |packet| { wire.push(packet.to_vec()); true });
+        queue.drain(&mut frames, |packet| { wire.push(packet.to_vec()); true }, |v| returned.push(v));
+        assert_eq!(returned, expected);
         assert_eq!(wire, expected);
         assert!(frames.is_empty() && queue.0.is_empty());
     }

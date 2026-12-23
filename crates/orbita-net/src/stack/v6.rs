@@ -748,7 +748,7 @@ fn emit_ipv6(
         stack.loopback_rx.push(frame[..total].to_vec());
         true
     } else {
-        stack.enqueue_tx(frame[..total].to_vec())
+        stack.enqueue_bytes(&frame[..total])
     }
 }
 
