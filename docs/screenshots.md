@@ -756,3 +756,14 @@ QEMU q35, WHPX, четыре виртуальных CPU, GOP 1920×1080, 1×. Д
 параметрами. В [реальном ответе Google](media/orbita-browser-google-search.png)
 видна русская ссылка для ручного продолжения. Получение результатов поиска
 Google этот кадр не подтверждает. [Сценарии и проверенные переходы](browser.md#проверка-поисковых-страниц-23-декабря-2026-года).
+
+## 23 декабря 2026 · Внешняя страница в окне Servo
+
+[example.org](media/orbita-browser-servo-https.png) открыт по HTTPS из гостя.
+QEMU WHPX, q35, 4 vCPU, 2560 МиБ, e1000, Software/GOP 1920×1080 при
+100%, тёмная тема. В `scripts/qemu-browser-servo.py` использованы
+`--servo-fixture --site example --site google --site youtube`.
+После локальной страницы первое изменение кадра для example.org
+зафиксировано спустя 8,1 с. Для ряда символов нет глифов. Google
+и YouTube превысили срок исполнения. Ввод проверялся в отдельном
+[интерактивном сценарии](browser-servo.md).

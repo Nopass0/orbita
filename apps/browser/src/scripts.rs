@@ -502,6 +502,8 @@ pub(crate) struct Session {
     quota: Quota,
     realm: Realm,
     page: Url,
+    back: bool,
+    forward: bool,
     policy: crate::policy::Policy,
     remaining: usize,
     imports: usize,
@@ -511,10 +513,15 @@ pub(crate) struct Session {
     pub log: String,
 }
 
+pub(crate) struct Destination {
+    pub url: Url,
+    pub replace: bool,
+}
+
 pub(crate) enum Outcome {
     Page(String),
     Idle,
-    Navigate(Url),
+    Navigate(Destination),
 }
 
 impl Session {
@@ -574,6 +581,7 @@ impl Session {
             Script::strict(include_str!("web.js")),
             Script::strict(include_str!("platform.js")),
             Script::strict(include_str!("messaging.js")),
+            Script::strict(include_str!("navigation.js")),
             Script::strict(include_str!("encoding.js")),
             Script::strict(include_str!("xhr.js")),
         ];
@@ -595,6 +603,8 @@ impl Session {
             realm: Realm::new(mib)
                 .ok_or("error  Could not allocate the document JavaScript runtime")?,
             page: page.clone(),
+            back: false,
+            forward: false,
             policy: policy.clone(),
             remaining: 32,
             imports: 24,
@@ -625,6 +635,59 @@ impl Session {
         let mut code = format!("globalThis.__input({id},");
         quoted(text, &mut code);
         code.push_str(");");
+        self.turn(vec![Script::strict(&code)], network, cache)
+    }
+
+    pub(crate) fn current_url(&self) -> &str {
+        self.page.as_str()
+    }
+
+    pub(crate) fn can_traverse(&self, forward: bool) -> bool {
+        if forward { self.forward } else { self.back }
+    }
+
+    // This is supplied by a page-owned realm. Verify the entire record in
+    // Rust before using it for browser chrome, bookmarks or relative links.
+    fn route(&mut self, record: &str) -> Option<()> {
+        let (directions, value) = record.split_once(' ')?;
+        let [back @ (b'0' | b'1'), forward @ (b'0' | b'1')] = directions.as_bytes() else {
+            return None;
+        };
+        if value.len() > 4096 || value.chars().any(char::is_control) {
+            return None;
+        }
+        let url = Url::parse(value).ok()?;
+        if !net::valid(&url) || url.origin() != self.page.origin() {
+            return None;
+        }
+        self.page = url;
+        self.back = *back == b'1';
+        self.forward = *forward == b'1';
+        Some(())
+    }
+
+    pub(crate) fn traverse(
+        &mut self,
+        forward: bool,
+        network: &mut Network,
+        cache: &mut Cache,
+    ) -> Option<Outcome> {
+        let code = if forward {
+            "globalThis.__traverse(1)"
+        } else {
+            "globalThis.__traverse(-1)"
+        };
+        self.turn(vec![Script::strict(code)], network, cache)
+    }
+
+    pub(crate) fn fragment(
+        &mut self,
+        fragment: &str,
+        network: &mut Network,
+        cache: &mut Cache,
+    ) -> Option<Outcome> {
+        let mut code = String::from("globalThis.location.hash=");
+        quoted(fragment, &mut code);
         self.turn(vec![Script::strict(&code)], network, cache)
     }
 
@@ -804,6 +867,8 @@ impl Session {
             match kind {
                 "page" => {
                     let (delay, rest) = payload.split_once('\n')?;
+                    let (route, rest) = rest.split_once('\n')?;
+                    self.route(route)?;
                     let (log, html) = rest.split_once('\n')?;
                     let delay = delay.parse::<u32>().ok()?;
                     self.next_tick = (delay != 0).then_some(delay.clamp(16, 3_600_000));
@@ -814,7 +879,12 @@ impl Session {
                         Outcome::Page(html.into())
                     });
                 }
-                "go" => return Some(Outcome::Navigate(net::link(&self.page, payload)?)),
+                "go" | "replace" => {
+                    return Some(Outcome::Navigate(Destination {
+                        url: net::link(&self.page, payload)?,
+                        replace: kind == "replace",
+                    }));
+                }
                 "script" if request < BURST => {
                     let downloaded = self.load_script(payload, network, cache);
                     let mut batch = Vec::with_capacity(3);

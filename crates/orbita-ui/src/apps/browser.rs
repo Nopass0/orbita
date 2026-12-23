@@ -16,6 +16,7 @@ use orbita_sdk::view::workspace::document::{self, Page, Role};
 mod flow;
 mod home;
 mod inspector;
+mod surface;
 #[cfg(test)]
 mod tests;
 
@@ -154,6 +155,7 @@ pub struct BrowserApp {
     pictures: Pictures,
     pending_frame: Option<Arc<BitmapWallpaper>>,
     frame: Option<Arc<BitmapWallpaper>>,
+    surface: surface::Queue,
     page: Page,
     flow: Flow,
     language: Option<Language>,
@@ -194,6 +196,7 @@ impl BrowserApp {
             pictures: BTreeMap::new(),
             pending_frame: None,
             frame: None,
+            surface: surface::Queue::default(),
             page: Page::default(),
             flow: Flow::default(),
             language: None,
@@ -247,10 +250,13 @@ impl BrowserApp {
     fn uses_surface(page: &Page) -> bool {
         (page.url.starts_with("servo:https://") || page.url.starts_with("servo:http://"))
             && matches!(page.runs.as_slice(), [run]
-                if run.role == Role::Image && run.target == "servo:surface")
+                if run.role == Role::Image && matches!(run.target.as_str(), "servo:surface" | "servo:live"))
     }
 
     fn command(&mut self, command: String) {
+        if command != "bookmark" {
+            self.surface.clear();
+        }
         if let Some(channel) = &mut self.remote {
             // A link/form index belongs to the document the user clicked.
             // It must never be replayed against the next URL in the queue.
@@ -385,8 +391,10 @@ impl BrowserApp {
             .strip_prefix("input\n")
             .and_then(|s| s.split_once('\n'))
             .and_then(|(i, value)| Some((i.parse::<usize>().ok()?, value)));
-        let background =
-            request == "tick" || request.starts_with("viewport\n") || editing.is_some();
+        let background = request == "tick"
+            || request.starts_with("viewport\n")
+            || request.starts_with("servo\n")
+            || editing.is_some();
         if background && let Some(ms) = value.strip_prefix("idle\n") {
             if let Some(view) = request.strip_prefix("viewport\n") {
                 self.page.appearance.viewport = document::Viewport::decode(view);
@@ -405,6 +413,9 @@ impl BrowserApp {
         };
         // Never paint a previous URL's frame under the new address, even if
         // a malformed page, failed navigation or stale worker omitted pixels.
+        if page.url != self.page.url || !Self::interactive_surface(&page) {
+            self.surface.clear();
+        }
         if Self::uses_surface(&page) {
             if pending_frame.is_some() || request != "bookmark" || self.page.url != page.url {
                 self.frame = pending_frame;
@@ -569,6 +580,14 @@ impl BrowserApp {
             return;
         }
         let input = &cx.ui.input;
+        if (input.pressed(Key::Tab) || input.pressed(Key::Escape))
+            && Self::interactive_surface(&self.page)
+            && cx.ui.focus == Some(cx.id("browser.surface"))
+            && self.search.is_none()
+            && !self.inspector.open
+        {
+            return;
+        }
         let action = if input.pressed(Key::F(12)) || (input.ctrl('i') && input.mods.shift) {
             Action::Tools
         } else if input.ctrl('j') && input.mods.shift {
@@ -684,7 +703,7 @@ impl BrowserApp {
         self.panel
             .enabled("forward", self.page.forward && !self.busy);
         self.panel
-            .enabled("star", !self.busy && self.page.url.starts_with("http"));
+            .enabled("star", !self.busy && (self.page.url.starts_with("http") || Self::uses_surface(&self.page)));
         self.panel.enabled("reload", !self.busy);
         self.panel.active("star", self.page.saved);
         self.panel.active("reader", self.reader);
@@ -805,7 +824,9 @@ impl BrowserApp {
         } else {
             String::new()
         };
-        self.document_keys(cx, rect.h);
+        if !Self::uses_surface(&self.page) {
+            self.document_keys(cx, rect.h);
+        }
         cx.ui.push_clip(rect, radius);
         if Self::uses_surface(&self.page) {
             if let Some(frame) = &self.frame {
@@ -818,6 +839,7 @@ impl BrowserApp {
                     bg,
                     (Arc::as_ptr(frame) as usize, frame.clone()),
                 );
+                self.surface_input(cx, bounds, (w, h));
             }
             self.idle(cx, rect);
             self.overlay(cx, rect, status);

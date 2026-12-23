@@ -168,6 +168,23 @@ PARALLEL = """<!doctype html><meta charset=utf-8><title>Parallel scripts</title>
 <script>document.addEventListener("DOMContentLoaded",()=>{
     if(order.join("/") === "left/right") document.querySelector("a").href="/parallel-ok";
 });</script>"""
+HISTORY = """<!doctype html><meta charset=utf-8><title>Local route</title>
+<button>Open a section</button><p id=label>Start</p>
+<script>
+history.replaceState({step:1}, "", "/history#start");
+const label=document.querySelector("#label");
+document.querySelector("button").onclick=()=>{
+    history.pushState({step:2}, "", "/chapter#end");
+    label.textContent=location.href;
+};
+let previous=false;
+addEventListener("popstate",event=>{
+    if(event.state.step===1 && location.hash==="#start") previous=true;
+    if(previous && event.state.step===2 && location.pathname==="/chapter"){
+        document.body.innerHTML="<a href='/history-ok'>Route restored</a>";
+    }
+});
+</script>"""
 
 ASSET_CSS = b".invisible { display: none }"
 ASSET_JS = b"document.querySelector('#details').href='/asset-ok'"
@@ -259,6 +276,10 @@ class Site(http.server.BaseHTTPRequestHandler):
                 body = b"order.push('serial')"
             mime = "text/javascript"
         elif path == "/parallel-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/history":
+            body, mime = HISTORY.encode(), "text/html; charset=utf-8"
+        elif path == "/history-ok":
             body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/styles":
             body, mime = STYLES.encode(), "text/html; charset=utf-8"
@@ -434,6 +455,23 @@ def exercise(qmp, server, serial, out):
         received("/parallel-ok", "parallel-ok")
         assert "/wrong" not in server.paths
         print("Retry before first byte, concurrent GET and ordered deferred scripts passed")
+    if server.history:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/history")
+        received("/history", "history")
+        keys("tab")
+        keys("ret")
+        shot("history-pushed")
+        keys("alt", "left")
+        shot("history-back")
+        keys("alt", "right")
+        shot("history-forward")
+        keys("tab")
+        keys("ret")
+        received("/history-ok", "history-ok")
+        assert "/chapter" not in server.paths
+        assert server.paths.count("/history") == 1
+        print("History, location and back/forward navigation passed without reloading")
     if server.styles:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/styles")
@@ -563,6 +601,7 @@ def main():
     parser.add_argument("--components", action="store_true", help="exercise custom elements and CSP")
     parser.add_argument("--fallback", action="store_true", help="verify noscript and fallback links")
     parser.add_argument("--parallel", action="store_true", help="verify early retry and overlapping script GETs")
+    parser.add_argument("--history", action="store_true", help="verify same-document navigation")
     parser.add_argument("--assets", action="store_true", help="verify SVG, responsive images and SRI")
     parser.add_argument("--styles", action="store_true", help="verify CSS layout and reader toggle")
     parser.add_argument("--zoom", action="store_true", help="also check Ctrl+= and Ctrl+- in the page")
@@ -584,6 +623,7 @@ def main():
         server.components = args.components
         server.fallback = args.fallback
         server.parallel = args.parallel
+        server.history = args.history
         server.completed = set()
         server.pair = threading.Barrier(2)
         server.assets = args.assets

@@ -326,6 +326,11 @@
   // Keys survive mutations and changes of run index, but not navigation.
   const keys=new WeakMap(), targets=new Map();
   let next=1, navigation=null, interactive=false, published=false;
+  let activated=false, lastRoute="";
+  win.__requestLocation=(url,replace)=>{
+    if (activated) navigation={url,replace};
+    else console.warn("Location change requires a user action");
+  };
   win.__mark=n=>{
     if(n.localName==="select" && n.multiple) return;
     if(!["input","textarea","button","a","select"].includes(n.localName) && n.getAttribute("role")!=="button" && !n.hasAttribute("onclick")) return;
@@ -419,6 +424,7 @@
     win.__advance();
     const target=targets.get(id);
     if (!target?.isConnected || disabled(target)) return;
+    activated=true;
     for (const [key,text] of fields) {
       const n=targets.get(key);
       if(!n?.isConnected)continue;
@@ -442,10 +448,12 @@
     activate(target);
   };
   win.__tick=(pollNetwork=true)=>{
+    activated=false;
     if(navigation!=null) {
       const next=navigation;
       navigation=null;
-      return "go\n"+next;
+      if (typeof next==="string") return "go\n"+next;
+      return (next.replace?"replace\n":"go\n")+next.url;
     }
     if(pollNetwork && requests.length){
       requests[0].sent=true;
@@ -467,11 +475,13 @@
         return toggles.includes(type) || (textTypes.includes(type) &&
           (n.hasAttribute("value") || !["","text","search"].includes(type)));
       });
-    const changed=!published || previous!==interactive || win.__dirty();
+    const route=win.__historyInfo(), moved=published && route!==lastRoute;
+    lastRoute=route;
+    const changed=!published || previous!==interactive || moved || win.__dirty();
     if (changed) targets.clear();
-    const html=changed?win.__render(interactive):"";
+    const html=changed?win.__render(interactive || moved):"";
     published=true;
     const delay=requests.length || loading.length || images.length ? 1 : win.__nextDelay();
-    return "page\n"+delay+"\n"+win.__readConsole()+"\n"+html;
+    return "page\n"+delay+"\n"+route+"\n"+win.__readConsole()+"\n"+html;
   };
 })();

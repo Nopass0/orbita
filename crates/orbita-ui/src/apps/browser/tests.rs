@@ -107,6 +107,43 @@ fn servo_frame_is_paired_with_its_reply_and_never_painted_for_another_document()
 }
 
 #[test]
+fn servo_surface_routes_input_and_drops_pending_text_on_navigation() {
+    let mut page = Page {
+        url: "servo:https://example.org/".into(),
+        runs: alloc::vec![Run {
+            role: Role::Image,
+            target: "servo:live".into(),
+            text: "Servo".into(),
+        }],
+        ..Page::default()
+    };
+    let mut app = BrowserApp::connect(Some(&page.url));
+    let mut ui = Ui::new();
+    let image = Arc::new(BitmapWallpaper::from_rgb24(640, 360, &alloc::vec![83; 640*360*3]).unwrap());
+    assert!(app.remote.as_mut().unwrap().take().is_some());
+    assert!(app.present_frame(image.clone()));
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    click(&mut app, &mut ui, 490., 55.);
+    assert!(app.remote.as_mut().unwrap().idle(), "letterbox is not clickable");
+    click(&mut app, &mut ui, 490., 360.);
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"servo\nclick\n320 180");
+    for text in ["Пр", "ивет"] {
+        frame(&mut app, &mut ui, FrameInput { text: text.into(), ..FrameInput::default() });
+    }
+    assert!(app.present_frame(image.clone()));
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), "servo\ntext\nПривет".as_bytes());
+    frame(&mut app, &mut ui, FrameInput { text: "old".into(), ..FrameInput::default() });
+    page.url.push_str("next");
+    assert!(app.present_frame(image));
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.remote.as_mut().unwrap().idle(), "input never crosses navigation");
+}
+
+#[test]
 fn inspector_mouse_tabs_copy_filter_pagination_and_close_preserve_document() {
     let (mut app, mut ui) = with_page(alloc::vec![
         Run {

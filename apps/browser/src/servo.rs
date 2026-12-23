@@ -6,6 +6,14 @@ use elf::graphics::Servo;
 use orbita_sdk::view::media;
 use std::{io::Cursor, time::Instant};
 
+mod driver;
+
+impl driver::Transport for elf::graphics::Session {
+    fn request(&mut self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+        self.request(method, path, body)
+    }
+}
+
 const WIDTH: u32 = media::MAX_PICTURE_WIDTH;
 const HEIGHT: u32 = media::MAX_HEIGHT;
 const MAX_PNG: usize = 4 << 20;
@@ -19,56 +27,124 @@ pub(super) fn address(value: &str) -> Option<Url> {
     (net::valid(&url) && url.as_str().len() <= 4090).then_some(url)
 }
 
-/// Keep one verified profile while navigating inside Servo. Every loaded
-/// document still gets an independent renderer from the ELF runtime.
+/// One verified profile per browser. Interactive pages share one private
+/// renderer and its navigation state until the user leaves Servo.
 #[derive(Default)]
 pub(super) struct Session {
+    driver: Option<driver::Driver<elf::graphics::Session>>,
     engine: Option<Servo>,
     pub(super) fixture: bool,
+    pub(super) interactive: bool,
 }
 
 impl Session {
     pub(super) fn leave(&mut self) {
+        self.driver = None;
         self.engine = None;
     }
 
     pub(super) fn open(&mut self, address: &str, lang: Language) -> Result<Document, String> {
-        render(
-            address,
-            lang,
-            |url, width, height| {
-                if self.engine.is_none() {
-                    let engine = if self.fixture {
-                        Servo::from_fixture()
-                    } else {
-                        Servo::new()
-                    };
-                    self.engine = Some(engine.map_err(|e| format!("{} {e}",
+        let url = web_url(address, lang)?;
+        let started = Instant::now();
+        if self.engine.is_none() {
+            let engine = if self.fixture {
+                Servo::from_fixture()
+            } else {
+                Servo::new()
+            };
+            self.engine = Some(engine.map_err(|e| format!("{} {e}",
                     lang.text("Не удалось открыть профиль Servo. Установите его командой elf install servo.",
                         "Could not load the Servo profile. Install it with elf install servo.")))?);
-                }
-                self.engine.as_mut().unwrap().render(url, width, height)
-            },
-            media::present,
-        )
+        }
+        let engine = self.engine.as_mut().unwrap();
+        if self.interactive {
+            if self.driver.is_none() {
+                self.driver = Some(driver::Driver::connect(engine.start(WIDTH, HEIGHT)?)?);
+            }
+            let frame = self.driver.as_mut().unwrap().open(&url)?;
+            publish(frame, lang, true, started, media::present)
+        } else {
+            let png = engine.render(url.as_str(), WIDTH, HEIGHT)?;
+            publish(
+                driver::Snapshot {
+                    url,
+                    title: String::new(),
+                    png,
+                },
+                lang,
+                false,
+                started,
+                media::present,
+            )
+        }
+    }
+
+    /// One extra capture gives delayed navigation, fetch and paint callbacks
+    /// a turn after an action. The UI only requests this for an idle,
+    /// foreground window. A refresh never schedules another one.
+    pub(super) fn update(
+        &mut self,
+        payload: Option<&str>,
+        lang: Language,
+    ) -> Option<Result<Document, String>> {
+        let driver = self.driver.as_mut()?;
+        let started = Instant::now();
+        let result = if let Some(text) = payload {
+            driver.input(driver::Input::parse(text)?)
+        } else {
+            driver.snapshot()
+        };
+        Some(result.and_then(|frame| {
+            let mut doc = publish(frame, lang, true, started, media::present)?;
+            if payload.is_none() {
+                doc.page.next_tick = None;
+            }
+            Ok(doc)
+        }))
     }
 }
 
+fn web_url(value: &str, lang: Language) -> Result<Url, String> {
+    address(value).ok_or_else(|| {
+        lang.text(
+            "Укажите адрес servo:https://example.org/",
+            "Enter an address like servo:https://example.org/",
+        )
+        .to_owned()
+    })
+}
+
+#[cfg(test)]
 fn render(
     value: &str,
     lang: Language,
     run: impl FnOnce(&str, u32, u32) -> Result<Vec<u8>, String>,
     present: impl FnOnce(&[u8], u32, u32) -> bool,
 ) -> Result<Document, String> {
-    let url = address(value).ok_or_else(|| {
-        lang.text(
-            "Укажите адрес servo:https://example.org/",
-            "Enter an address like servo:https://example.org/",
-        )
-        .to_owned()
-    })?;
+    let url = web_url(value, lang)?;
     let started = Instant::now();
     let png = run(url.as_str(), WIDTH, HEIGHT)?;
+    publish(
+        driver::Snapshot {
+            url,
+            title: String::new(),
+            png,
+        },
+        lang,
+        false,
+        started,
+        present,
+    )
+}
+
+fn publish(
+    frame: driver::Snapshot,
+    lang: Language,
+    live: bool,
+    started: Instant,
+    present: impl FnOnce(&[u8], u32, u32) -> bool,
+) -> Result<Document, String> {
+    let driver::Snapshot { url, title, png } = frame;
     let invalid = || {
         lang.text(
             "Servo вернул некорректный кадр.",
@@ -76,7 +152,7 @@ fn render(
         )
         .to_string()
     };
-    if png.len() > MAX_PNG {
+    if png.len() > MAX_PNG || !net::valid(&url) || url.as_str().len() > 4090 {
         return Err(invalid());
     }
     let mut input = image::ImageReader::with_format(Cursor::new(&png), image::ImageFormat::Png);
@@ -101,11 +177,21 @@ fn render(
     }
     let mut doc = Document::default();
     doc.page.url = format!("servo:{url}");
-    doc.page.title = format!("{} · Servo", url.host_str().unwrap_or_default());
+    doc.page.next_tick = live.then_some(240);
+    let label = if title.trim().is_empty() {
+        url.host_str().unwrap_or_default()
+    } else {
+        title.trim()
+    };
+    doc.page.title = format!("{label} · Servo");
     // The renderer can also paint an error page. The frame alone does not
     // establish HTTP status, a final URL, or successful certificate checks.
     doc.page.status = format!("Servo · {w}×{h} · {} ms", started.elapsed().as_millis());
-    doc.push(Role::Image, "Servo", "servo:surface");
+    doc.push(
+        Role::Image,
+        "Servo",
+        if live { "servo:live" } else { "servo:surface" },
+    );
     Ok(doc)
 }
 
@@ -164,6 +250,28 @@ mod tests {
         assert_eq!(doc.page.runs[0].target, "servo:surface");
         assert!(!doc.page.secure);
         assert!(doc.page.encode().unwrap().len() < 1024);
+    }
+
+    #[test]
+    fn live_frames_expose_final_address_title_and_a_deferred_paint() {
+        let doc = publish(
+            driver::Snapshot {
+                title: "Search results".into(),
+                url: Url::parse("https://example.org/results").unwrap(),
+                png: png(WIDTH, HEIGHT),
+            },
+            Language::English,
+            true,
+            Instant::now(),
+            |_, _, _| true,
+        )
+        .unwrap();
+        assert_eq!(doc.page.title, "Search results · Servo");
+        assert_eq!(doc.page.url, "servo:https://example.org/results");
+        assert_eq!(doc.page.runs[0].target, "servo:live");
+        assert_eq!(doc.page.next_tick, Some(240));
+        assert!(!doc.page.secure);
+        assert!(doc.page.encode().is_some());
     }
 
     #[test]

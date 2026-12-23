@@ -4,7 +4,7 @@ use crate::{
     css::{Computed, Display, MAX_SHEETS, Sheet, Visibility},
     devtools::{Cache, Snapshot},
     net,
-    scripts::{Outcome, Session},
+    scripts::{Destination, Outcome, Session},
 };
 use ego_tree::iter::Edge;
 use encoding_rs::{Encoding, UTF_8};
@@ -112,7 +112,7 @@ impl Document {
         lang: Language,
         network: &mut crate::devtools::Network,
         cache: &mut Cache,
-    ) -> Option<Url> {
+    ) -> Option<Destination> {
         let node = *self.controls.get(&index)?;
         if data.len() > 32768 {
             return None;
@@ -128,12 +128,47 @@ impl Document {
         }
         let mut live = self.live.take()?;
         let result = live.event(node, &fields, network, cache);
-        let url = self.accept(live, result, lang, network, cache)?;
+        let destination = self.accept(live, result, lang, network, cache)?;
+        let url = &destination.url;
         let page = Url::parse(&self.page.url).ok()?;
         let clicked = self.page.runs.get(index)?;
         (url.origin() == page.origin()
             || (clicked.role == Role::Link && clicked.target == url.as_str()))
-        .then_some(url)
+        .then_some(destination)
+    }
+
+    pub(crate) fn can_traverse(&self, forward: bool) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.can_traverse(forward))
+    }
+
+    /// A route change inside the active document cannot silently escape
+    /// its origin or acquire activation for a second, external navigation.
+    pub(crate) fn traverse(
+        &mut self,
+        forward: bool,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) {
+        if let Some(mut live) = self.live.take() {
+            let outcome = live.traverse(forward, network, cache);
+            self.accept(live, outcome, lang, network, cache);
+        }
+    }
+
+    pub(crate) fn fragment(
+        &mut self,
+        fragment: &str,
+        lang: Language,
+        network: &mut crate::devtools::Network,
+        cache: &mut Cache,
+    ) {
+        if let Some(mut live) = self.live.take() {
+            let outcome = live.fragment(fragment, network, cache);
+            self.accept(live, outcome, lang, network, cache);
+        }
     }
 
     /// A text edit may update the DOM but cannot submit a form or navigate.
@@ -244,6 +279,9 @@ impl Document {
     }
 
     fn install(&mut self, mut live: Session) {
+        if self.page.url != live.current_url() {
+            self.page.url = live.current_url().to_owned();
+        }
         self.page.next_tick = live.next_tick;
         self.inspector.log(&live.log);
         live.log.clear();
@@ -257,7 +295,7 @@ impl Document {
         lang: Language,
         network: &mut crate::devtools::Network,
         cache: &mut Cache,
-    ) -> Option<Url> {
+    ) -> Option<Destination> {
         let Some(result) = result else {
             self.inspector.log(&live.log);
             self.inspector.log(live.failure());
@@ -276,7 +314,7 @@ impl Document {
         };
         self.install(live);
         match result {
-            Outcome::Navigate(url) => Some(url),
+            Outcome::Navigate(destination) => Some(destination),
             Outcome::Idle => None,
             Outcome::Page(html) => {
                 self.rebuild(&html, true, lang, network, cache);
@@ -1490,8 +1528,12 @@ pub fn render_page(
                 }
                 None
             };
+            let address = doc
+                .live
+                .as_ref()
+                .and_then(|live| Url::parse(live.current_url()).ok());
             doc.read_html(
-                &url,
+                address.as_ref().unwrap_or(&url),
                 rendered.as_deref().unwrap_or(&input),
                 lang,
                 external,

@@ -393,7 +393,7 @@ impl Browser {
         if !value.starts_with("servo:") {
             self.servo.leave();
         }
-        let mut next = match value {
+        let next = match value {
             HOME | SAVED | HISTORY => self.local(value),
             _ if value.starts_with("servo:") => {
                 self.document.live.take();
@@ -402,7 +402,10 @@ impl Browser {
                         web = true;
                         page
                     }
-                    Err(message) => self.error(value, &message),
+                    Err(message) => {
+                        self.servo.leave();
+                        self.error(value, &message)
+                    }
                 }
             }
             _ => match net::address(value) {
@@ -411,6 +414,16 @@ impl Browser {
                         && current.split('#').next() == Some(&url[..url::Position::AfterQuery])
                         && !self.document.page.runs.is_empty()
                     {
+                        if push && self.document.live.is_some() {
+                            self.future.clear();
+                            self.document.fragment(
+                                url.fragment().unwrap_or_default(),
+                                self.lang,
+                                &mut self.network,
+                                &mut self.cache,
+                            );
+                            return;
+                        }
                         if push {
                             remember(&mut self.past, current);
                             self.future.clear();
@@ -459,6 +472,11 @@ impl Browser {
                 ),
             },
         };
+        self.show_document(next, push, web);
+    }
+
+    fn show_document(&mut self, mut next: Document, push: bool, web: bool) {
+        let current = &self.document.page.url;
         if push && next.page.url != *current {
             remember(&mut self.past, current);
             self.future.clear();
@@ -564,7 +582,10 @@ impl Browser {
                 return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
             }
         }
+        let servo = matches!(self.document.page.runs.as_slice(), [run]
+            if run.role == Role::Image && run.target == "servo:live");
         if event == "tick"
+            && !servo
             && !self
                 .document
                 .tick(self.lang, &mut self.network, &mut self.cache)
@@ -574,7 +595,7 @@ impl Browser {
         if self.root.is_some()
             && !matches!(
                 event,
-                "event" | "link" | "submit" | "tick" | "viewport" | "input"
+                "event" | "link" | "submit" | "tick" | "viewport" | "input" | "servo"
             )
         {
             self.bookmarks = read_list(self.root.as_ref(), BOOK_FILE);
@@ -584,6 +605,24 @@ impl Browser {
         }
         let current = self.document.page.url.clone();
         match event {
+            "servo" | "tick" if servo => {
+                let input = (event == "servo").then_some(value);
+                if input.is_none() && self.document.page.next_tick.is_none() {
+                    return "idle\n0".into();
+                }
+                match self.servo.update(input, self.lang) {
+                    None => return "idle\n0".into(),
+                    Some(Ok(doc)) => {
+                        let navigated = doc.page.url != current;
+                        self.show_document(doc, navigated, navigated);
+                    }
+                    Some(Err(message)) => {
+                        self.servo.leave();
+                        self.document = self.error(&current, &message);
+                    }
+                }
+            }
+            "servo" => return "idle\n0".into(),
             "input" => {
                 if let Some((index, text)) = value.split_once('\n')
                     && let Ok(index) = index.parse::<usize>()
@@ -599,6 +638,14 @@ impl Browser {
             }
             "language" if matches!(current.as_str(), HOME | SAVED | HISTORY) => {
                 self.navigate(&current, false)
+            }
+            "back" | "forward" if self.document.can_traverse(event == "forward") => {
+                self.document.traverse(
+                    event == "forward",
+                    self.lang,
+                    &mut self.network,
+                    &mut self.cache,
+                );
             }
             "back" => {
                 if let Some(url) = self.past.pop() {
@@ -618,14 +665,14 @@ impl Browser {
                 if let Ok(index) = index.parse::<usize>()
                     && self.document.interactive(index)
                 {
-                    if let Some(url) = self.document.event(
+                    if let Some(destination) = self.document.event(
                         index,
                         data,
                         self.lang,
                         &mut self.network,
                         &mut self.cache,
                     ) {
-                        self.navigate(url.as_str(), true);
+                        self.navigate(destination.url.as_str(), !destination.replace);
                     }
                 } else if event == "link" {
                     if let Some(run) = value
@@ -688,9 +735,11 @@ impl Browser {
             }
             _ => {}
         }
+        let back = !self.past.is_empty() || self.document.can_traverse(false);
+        let forward = !self.future.is_empty() || self.document.can_traverse(true);
         let page = &mut self.document.page;
-        page.back = !self.past.is_empty();
-        page.forward = !self.future.is_empty();
+        page.back = back;
+        page.forward = forward;
         page.saved = self.bookmarks.iter().any(|(url, _)| url == &page.url);
         page.scroll_to = page.url.split_once('#').and_then(|(_, fragment)| {
             let name = percent_encoding::percent_decode_str(fragment)
@@ -848,13 +897,17 @@ fn main() {
     }
     let mut browser = Browser::new(Some("/home/user".into()), lang);
     let mut initial = None;
-    if first == "--servo-fixture" {
+    if matches!(
+        first.as_str(),
+        "--servo-fixture" | "--servo-live-fixture" | "--servo-live"
+    ) {
         let value = format!("servo:{}", args.next().unwrap_or_default());
         if servo::address(&value).is_none() || args.next().is_some() {
-            println!("browser --servo-fixture http://host/path");
+            println!("browser {first} http://host/path");
             std::process::exit(2);
         }
-        browser.servo.fixture = true;
+        browser.servo.fixture = first.ends_with("-fixture");
+        browser.servo.interactive = first.starts_with("--servo-live");
         initial = Some(value);
     }
     workspace::run(|event, value| {

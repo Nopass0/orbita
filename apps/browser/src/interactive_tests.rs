@@ -39,6 +39,119 @@ fn index(page: &Page, role: Role) -> String {
 }
 
 #[test]
+fn same_document_history_clones_state_and_drives_the_native_arrows() {
+    let mut b = fixture(
+        r#"<p></p><script>
+        const report=event=>document.querySelector('p').textContent=[
+          event?.state?.id||history.state.id, location.pathname, location.hash,
+          history.length, document.URL===location.href, document.documentURI===String(location)
+        ].join('|');
+        const data={id:1};
+        history.replaceState(data,'','/article/start#first');
+        data.id=99;
+        history.state.id=80;
+        history.pushState({id:2},'','final#last');
+        addEventListener('popstate',report);
+        report();
+    </script>"#,
+    );
+    assert_eq!(
+        b.document.page.url,
+        "https://example.org/article/final#last"
+    );
+    assert_eq!(text(&b.document.page), "2|/article/final|#last|2|true|true");
+    let first = page(&mut b, "back", "");
+    assert_eq!(first.url, "https://example.org/article/start#first");
+    assert_eq!(text(&first), "1|/article/start|#first|2|true|true");
+    assert!(first.forward && !first.back);
+    let second = page(&mut b, "forward", "");
+    assert_eq!(text(&second), "2|/article/final|#last|2|true|true");
+    assert!(second.back && !second.forward);
+    assert!(b.history.is_empty() && b.future.is_empty() && b.past.is_empty());
+}
+
+#[test]
+fn history_and_location_refuse_foreign_state_and_privileged_schemes() {
+    let b = fixture(
+        r#"<p></p><script>
+        let denied=0;
+        for(const url of ['https://other.invalid/','http://example.org/','https://me@example.org/',
+            'file:///tmp/private','servo:https://example.org/', 'orbita:history']) {
+            try { history.pushState(null,'',url); } catch(error) {
+                if(error.name==='SecurityError') denied++;
+            }
+        }
+        try { location.assign('orbita:history'); } catch(e) {if(e.name==='SecurityError') denied++;}
+        try { history.pushState(()=>0,'','/x'); } catch(e) {if(e.name==='DataCloneError') denied++;}
+        location.replace('/no-user-action');
+        document.querySelector('p').textContent=[
+          denied,history.length,location.port,origin,location instanceof Location,
+          history instanceof History,document.location===window.location].join('|');
+    </script>"#,
+    );
+    assert_eq!(b.document.page.url, "https://example.org/demo");
+    assert_eq!(
+        text(&b.document.page),
+        "8|1||https://example.org|true|true|true"
+    );
+    let forged = fixture(
+        r#"<p>original</p><script>
+        window.__historyInfo=()=>'11 https://other.invalid/';
+        document.querySelector('p').textContent='changed';
+    </script>"#,
+    );
+    assert_eq!(forged.document.page.url, "https://example.org/demo");
+    assert_eq!(text(&forged.document.page), "original");
+}
+
+#[test]
+fn fragment_events_update_the_displayed_address_without_a_network_request() {
+    let mut b = fixture(
+        r#"<p></p><button>jump</button><script>
+        const output=document.querySelector('p');
+        document.querySelector('button').onclick=()=>location.hash='top';
+        addEventListener('hashchange',e=>{
+            output.textContent=new URL(e.oldURL).hash+'->'+new URL(e.newURL).hash;
+        });
+    </script>"#,
+    );
+    let button = index(&b.document.page, Role::Submit);
+    let top = page(&mut b, "event", &button);
+    assert_eq!(top.url, "https://example.org/demo#top");
+    assert!(text(&top).contains("->#top"));
+    let prev = page(&mut b, "back", "");
+    assert_eq!(prev.url, "https://example.org/demo");
+    assert!(text(&prev).contains("#top->"));
+    let typed = page(&mut b, "open", "https://example.org/demo#direct");
+    assert_eq!(typed.url, "https://example.org/demo#direct");
+    assert!(text(&typed).contains("->#direct"));
+    assert!(!typed.forward);
+}
+
+#[test]
+fn location_assign_and_replace_deliver_a_checked_user_navigation() {
+    for (code, replace) in [
+        ("location.assign('results?term=1')", false),
+        ("document.location='/results?term=1'", false),
+        ("window.location.href='/results?term=1'", false),
+        ("location.replace('/results?term=1')", true),
+    ] {
+        let mut b = fixture(&format!(
+            r#"<button>Go</button><script>
+            document.querySelector('button').onclick=()=>{{{code}}};
+        </script>"#
+        ));
+        let i = index(&b.document.page, Role::Submit).parse().unwrap();
+        let target = b
+            .document
+            .event(i, "", Language::English, &mut b.network, &mut b.cache)
+            .unwrap();
+        assert_eq!(target.url.as_str(), "https://example.org/results?term=1");
+        assert_eq!(target.replace, replace);
+    }
+}
+
+#[test]
 fn enforced_header_checks_nonce_trusted_values_and_current_script() {
     let mut meta = net::Meta::default();
     meta.policy.header("base-uri 'self'; object-src 'none'; script-src 'nonce-Ym91bmRlZA==' 'strict-dynamic' 'unsafe-inline' 'unsafe-eval' https:; require-trusted-types-for 'script'; report-uri /report");
@@ -511,6 +624,7 @@ fn legacy_search_forms_advertise_the_encoding_of_the_submitted_bytes() {
                 &mut devtools::Network::default(),
                 &mut devtools::Cache::default(),
             )
+            .map(|destination| destination.url)
         } else {
             doc.forms[0].submit("0\tось & 1")
         };
