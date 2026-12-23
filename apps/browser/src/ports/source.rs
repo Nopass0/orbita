@@ -66,6 +66,17 @@ pub(super) const CHROMIUM: Recipe = Recipe {
     hash: "b2a1b3566351452a7398cb55a12bbe956800d002d189c1cde7765c708c92b771",
 };
 
+pub(super) const ZED: Recipe = Recipe {
+    revision: "3b41dc26161f439597e42a189131869c46775d8c",
+    files: &[
+        "crates/zed/Cargo.toml",
+        "crates/zed/src/main.rs",
+        "rust-toolchain.toml",
+        "LICENSE-GPL",
+    ],
+    hash: "61d135897e0e3056ddeccf68e2fd09f73e5a03767afc5a434b9c45dfedd1e7f0",
+};
+
 pub(super) struct Snapshot {
     pub revision: String,
     pub files: Vec<(&'static str, String)>,

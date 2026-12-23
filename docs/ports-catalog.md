@@ -17,6 +17,9 @@ cat /home/user/ports/node/snapshot.txt
 cat /home/user/ports/node/BUILDING.md
 ports --wait source node
 ports verify node
+ports --wait get zed
+ports --wait source zed
+ports verify zed
 cat /home/user/ports/node/source/active.txt
 ports --wait build node-libs --offline
 ports test node-libs
@@ -38,6 +41,7 @@ ports test node-libs
 | `bun` | [Bun, package.json](https://raw.githubusercontent.com/oven-sh/bun/main/package.json) | [LICENSE.md](https://raw.githubusercontent.com/oven-sh/bun/main/LICENSE.md) |
 | `servo` | [Servo, Cargo.toml](https://raw.githubusercontent.com/servo/servo/main/Cargo.toml) | [LICENSE](https://raw.githubusercontent.com/servo/servo/main/LICENSE) |
 | `v8` | [V8, v8-version.h](https://raw.githubusercontent.com/v8/v8/main/include/v8-version.h) | [LICENSE](https://raw.githubusercontent.com/v8/v8/main/LICENSE) |
+| `zed` | [Zed, манифест редактора](https://raw.githubusercontent.com/zed-industries/zed/main/crates/zed/Cargo.toml) | [Версия Rust](https://raw.githubusercontent.com/zed-industries/zed/main/rust-toolchain.toml) |
 | `chromium` | [Chromium, VERSION](https://raw.githubusercontent.com/chromium/chromium/main/chrome/VERSION) | [LICENSE](https://raw.githubusercontent.com/chromium/chromium/main/LICENSE) |
 
 `check` записывает в `check.txt` числовую версию ветки разработки,
@@ -68,6 +72,7 @@ GET один раз. Для смены формата манифеста мож�
 | [Bun](https://github.com/oven-sh/bun/tree/17e422faab768e31eebbcbdb6902a9cf4fbd71c2/src/js/node) | `path.ts`, `util.ts` и `querystring.ts` из `src/js/node`, `LICENSE.md` | 67 755 |
 | [Servo](https://github.com/servo/servo/tree/875075355c13ed501ee9018ed0ba992d526addb6/components/servo) | `lib.rs`, `webview.rs` и `Cargo.toml` из `components/servo`, `LICENSE` | 86 524 |
 | [V8](https://github.com/v8/v8/tree/0811b5a8edf89deb60ec03e29784b35c605d9a52) | `src/base/strings.cc`, `src/base/strings.h`, `include/v8.h` и `LICENSE` | 9 248 |
+| [Zed 1.33.0](https://github.com/zed-industries/zed/tree/3b41dc26161f439597e42a189131869c46775d8c) | `crates/zed/Cargo.toml`, `crates/zed/src/main.rs`, `rust-toolchain.toml`, `LICENSE-GPL` | 137 095 |
 | [Chromium](https://github.com/chromium/chromium/tree/9a452273828e08511997164d9b4d875656e808c2/base/strings) | `string_util.cc`, `string_util.h` и `string_split.cc` из `base/strings`, `LICENSE` | 53 535 |
 
 Команда `ports source node <коммит>` принимает 40 шестнадцатеричных
@@ -86,6 +91,6 @@ GET один раз. Для смены формата манифеста мож�
 
 У Node.js доступна [сборка трёх JS-библиотек](web-ports.md). Остальные
 компоненты можно изучать как исходные тексты. Для полной сборки
-пяти проектов нужны исходные деревья, зависимости и портирование под Orbita.
+шести проектов нужны исходные деревья, зависимости и портирование под Orbita.
 [Проверенные исполняемые выпуски](elf-runtime.md) устанавливаются через
 `ports install`, отдельно от каталога исходников.

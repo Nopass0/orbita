@@ -65,6 +65,14 @@ const PROJECTS: &[Project] = &[
         marker: "Chromium Authors",
         source: source::CHROMIUM,
     },
+    Project {
+        name: "zed",
+        repo: "zed-industries/zed",
+        version: "crates/zed/Cargo.toml",
+        document: "rust-toolchain.toml",
+        marker: "[toolchain]",
+        source: source::ZED,
+    },
 ];
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -136,6 +144,24 @@ fn version(project: &str, text: &str) -> Option<String> {
             } else {
                 None
             };
+        }
+        "zed" => {
+            let mut lines = text.lines().map(str::trim);
+            lines.find(|&l| l == "[package]")?;
+            let mut name = None;
+            let mut release = None;
+            for (key, value) in lines
+                .take_while(|s| !s.starts_with('['))
+                .filter_map(|s| s.split_once('='))
+            {
+                match key.trim() {
+                    "name" if name.is_none() => name = Some(value.trim()),
+                    "version" if release.is_none() => release = Some(triple(value.trim())?),
+                    "version" | "name" => return None,
+                    _ => {}
+                }
+            }
+            return release.filter(|_| name == Some("\"zed\""));
         }
         "servo" => {
             let mut lines = text.lines().map(str::trim);
@@ -315,7 +341,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> bool {
     {
         println!("browser --ports list | check [NAME] | get NAME");
         println!("browser --ports source NAME [commit] | verify NAME");
-        println!("NAME: node bun servo v8 chromium all");
+        println!("NAME: node bun servo v8 chromium zed all");
         println!("browser --ports build node-libs [main|commit|--offline] | test node-libs");
         return false;
     }
@@ -497,6 +523,25 @@ mod tests {
             None
         );
         assert_eq!(triple("\"1.0.1; echo bad\""), None);
+    }
+
+    #[test]
+    fn zed_version_belongs_to_the_editor_not_a_workspace_or_dependency() {
+        let manifest = "[package]\nname = \"zed\"\nversion = \"1.33.0\"\n";
+        assert_eq!(version("zed", manifest).as_deref(), Some("1.33.0"));
+        for bad in [
+            manifest.replace("\"zed\"", "\"gpui\""),
+            manifest.replace("[package]", "[workspace.package]"),
+            manifest.replace("version", "[dependencies]\nversion"),
+            format!("{manifest}version = \"1.35.0\""),
+            manifest.replace("1.33.0", "latest"),
+        ] {
+            assert_eq!(version("zed", &bad), None);
+        }
+        let zed = PROJECTS.iter().find(|p| p.name == "zed").unwrap();
+        assert_eq!(zed.version, "crates/zed/Cargo.toml");
+        assert!(zed.source.files.contains(&zed.version));
+        assert!(zed.source.files.contains(&zed.document));
     }
 
     #[test]
