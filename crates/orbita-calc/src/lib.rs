@@ -1,8 +1,11 @@
 #![no_std]
-//! Allocation-free standard-mode arithmetic for the Orbita calculator.
+//! Allocation-free exact decimal and scientific arithmetic for the Orbita calculator.
 
 mod decimal;
 pub mod editor;
+mod scientific;
+
+pub use scientific::{Mode, Number};
 
 pub use decimal::{Decimal, evaluate_decimal};
 
@@ -22,6 +25,8 @@ pub enum CalcError {
     GroupDepth,
     /// The divisor was zero.
     DivisionByZero,
+    /// A function or operation has no real value for these operands.
+    Domain,
     /// A literal or intermediate result did not fit the selected precision.
     Overflow,
 }

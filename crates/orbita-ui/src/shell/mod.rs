@@ -39,6 +39,14 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
 mod dock;
+mod install;
+mod actions;
+pub(crate) mod locale;
+mod phone;
+mod zoom;
+pub(crate) use zoom::fits_scale;
+pub mod profile;
+pub mod sound;
 mod window_controls;
 pub mod logo;
 pub mod wallpaper;
@@ -81,7 +89,14 @@ pub struct Settings {
     pub vsync: bool,
     /// «Не беспокоить» — тосты не показываются.
     pub dnd: bool,
-    /// Громкость (демо-контрол центра управления).
+    /// Quiet app channels (Files, Terminal, Editor, Browser and Video).
+    /// Their events remain visible in notification history.
+    pub quiet_apps: u8,
+    /// Confirmed logical display scaling in percent. Zero follows the host.
+    pub ui_percent: u8,
+    /// Desktop application channels and output mute.
+    pub mixer: sound::Mixer,
+    /// PCM master volume, shared with Control Center.
     pub volume: f32,
     /// Single taskbar layout instead of floating dock.
     pub bottom: bool,
@@ -93,8 +108,18 @@ pub struct Settings {
     pub sounds: bool,
     /// Displayed UTC offset of the local RTC in minutes.
     pub utc_offset: i16,
-    /// Wi‑Fi включён (демо).
-    pub wifi: bool,
+    /// Animation rate in frames per second. Input is delivered immediately.
+    pub animation_hz: u8,
+    /// Night light warmth in percent, zero disables the filter.
+    pub warmth: u8,
+    /// Logical dock tile size in pixels.
+    pub dock_size: u8,
+    /// Magnify neighboring dock items on hover.
+    pub magnify: bool,
+    /// Automatically hide a floating dock behind maximized windows.
+    pub auto_hide: bool,
+    /// Use the user-selected image instead of the preset.
+    pub custom_wallpaper: bool,
 }
 
 impl Default for Settings {
@@ -109,10 +134,11 @@ impl Default for Settings {
             look: Look::default(),
             show_fps: true,
             vsync: false,
-            dnd: false,
+            dnd: false, quiet_apps: 0, ui_percent: 0,
             volume: 0.62,
+            mixer: sound::Mixer::default(),
             bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0,
-            wifi: true,
+            animation_hz: 60, warmth: 0, dock_size: 44, magnify: true, auto_hide: true, custom_wallpaper: false,
         }
     }
 }
@@ -160,6 +186,11 @@ pub struct Notice {
     /// Уникальный номер (заполняет оболочка).
     pub id: u64,
     capture: Option<crate::clipboard::CaptureKey>,
+    file: Option<String>,
+    progress: Option<u8>,
+    transfer: Option<(u64, u64)>,
+    indeterminate: bool,
+    sender: Option<AppKind>,
 }
 
 impl Notice {
@@ -177,7 +208,22 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None }
+    }
+
+    /// Attribute a background notice to the same mixer as its foreground app.
+    pub(crate) fn from_app(mut self, kind: AppKind) -> Self {
+        self.sender = Some(kind);
+        self
+    }
+
+    /// Offer a trusted file path for opening in the editor or revealing in Files.
+    /// This never interprets a path as a command.
+    pub fn with_file(mut self, path: &str) -> Self {
+        if path.starts_with('/') && !path.contains(char::is_control) && path.len() <= 1024 {
+            self.file = Some(path.into());
+        }
+        self
     }
 
     /// Associate this notice with one exact screenshot clipboard entry.
@@ -240,6 +286,9 @@ pub struct LauncherState {
     pub open: bool,
     /// Поле поиска.
     pub search: crate::ui::TextEdit,
+    selected: usize,
+    scroll: f32,
+    query: String,
 }
 
 /// Иконка на рабочем столе.
@@ -264,8 +313,12 @@ pub struct Desktop {
     pub sys: Box<dyn SystemPort>,
     /// Настройки.
     pub settings: Settings,
+    /// Stereo PCM producer for an attached audio driver.
+    pub audio: sound::Audio,
     defer_wallpaper: bool,
     bitmap_wallpaper: wallpaper::BitmapCache,
+    custom: Option<profile::Background>,
+    palette: profile::Palette,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
     /// Whether the trusted host supplies explicit selection persistence.
@@ -279,6 +332,8 @@ pub struct Desktop {
     pub focused: Option<u64>,
     /// Лаунчер.
     pub launcher: LauncherState,
+    phone: Option<phone::Phone>,
+    scale_trial: Option<zoom::Trial>,
     /// Центр управления открыт.
     pub center_open: bool,
     calendar: bool,
@@ -290,6 +345,8 @@ pub struct Desktop {
     pub notices: Vec<Notice>,
     /// Активные тосты (номера уведомлений).
     pub toasts: Vec<u64>,
+    install: Option<install::Job>,
+    notice_scroll: f32,
     next_notice: u64,
     screenshot_notice_save: bool,
     pending_screenshot_save: Option<u64>,
@@ -357,12 +414,16 @@ impl Desktop {
             }
             icons.push(DesktopIcon {name:e.name,path,icon:Icon::FiImg,is_dir:false,selected:false});
         }
+        let mut ui = Ui::new();
+        ui.app_icons.restore(sys.as_mut());
         Desktop {
-            ui: Ui::new(),
+            ui,
             sys,
             settings: Settings::default(),
+            audio: sound::Audio::default(),
             defer_wallpaper: false,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
+            custom: None, palette: profile::Palette::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
             wanted_installed_preference: None,
@@ -370,12 +431,14 @@ impl Desktop {
             next_id: 1,
             dock: dock::Dock::default(),
             focused: None,
-            launcher: LauncherState { open: false, search: crate::ui::TextEdit::default() },
+            phone: None, scale_trial: None,
+            launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, scroll: 0., query: String::new() },
             center_open: false,
             calendar: false, last_cursor: CursorKind::Arrow,
             photos, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
             toasts: Vec::new(),
+            install: None, notice_scroll: 0.,
             next_notice: 1,
             screenshot_notice_save: false,
             pending_screenshot_save: None,
@@ -393,11 +456,27 @@ impl Desktop {
         }
     }
 
-    /// Открывает приложение в новом окне (с анимацией `ob-win`).
+    /// Открывает приложение. Файлы редактора используют новое или существующее окно.
     ///
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if let (AppKind::Editor, Some(path)) = (kind, arg) {
+            for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
+                if let App::Editor(editor) = &mut w.app {
+                    if editor.open_tab(Some(path), self.sys.as_mut()) {
+                        let id = w.id;
+                        self.set_minimized(id, false);
+                        return id;
+                    }
+                    break;
+                }
+            }
+        }
+        self.open_window(kind, arg)
+    }
+
+    fn open_window(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let app = App::new(kind, arg, self.sys.as_mut());
@@ -427,7 +506,7 @@ impl Desktop {
 
     /// Открывает окно с заданным прямоугольником (восстановление сессии).
     pub fn open_at(&mut self, kind: AppKind, arg: Option<&str>, rect: Rect, maximized: bool) -> u64 {
-        let id = self.open(kind, arg);
+        let id = self.open_window(kind, arg);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.rect = rect;
             w.maximized = maximized;
@@ -453,6 +532,16 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             if !w.closing {
+                if let App::Editor(editor) = &mut w.app {
+                    if !editor.request_window_close() {
+                        w.minimized = false;
+                        self.focus_pending(id);
+                        return;
+                    }
+                }
+                if let App::Browser(browser) = &mut w.app { browser.cancel(self.sys.as_mut()); }
+                if let App::Video(video) = &mut w.app { video.suspend(true); }
+                self.audio.video(win_key(id, 0), None);
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
                 self.ui.anims.start(win_key(id, 1), cur, 0.0, motion::BASE, Ease::Soft, now);
@@ -468,6 +557,10 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = min;
+            if let App::Video(video) = &mut w.app {
+                video.suspend(min || w.closing);
+                if min { self.audio.video(win_key(id, 0), None); }
+            }
             let _ = self.ui.anims.to(win_key(id, 3), if min { 1.0 } else { 0.0 }, motion::WINDOW, Ease::Out, now);
         }
         if min {
@@ -554,10 +647,15 @@ impl Desktop {
     /// four newer popups keep their entrance animations alive; replaced
     /// popups are not replayed and their history entries are unaffected.
     pub fn notify(&mut self, mut n: Notice) {
+        let source = n.sender.map(sound::Source::app).unwrap_or(sound::Source::System);
+        let quiet = source != sound::Source::System
+            && self.settings.quiet_apps & (1 << (source as u8 - 1)) != 0;
+        if !quiet { self.audio.notice(&self.settings, &n); }
+        self.notice_scroll = 0.;
         n.time = self.ui.now;
         n.id = self.next_notice;
         self.next_notice += 1;
-        if !self.settings.dnd {
+        if !self.settings.dnd && !quiet {
             if self.toasts.len() == MAX_ACTIVE_TOASTS {
                 let replaced = self.toasts.remove(0);
                 self.ui.anims.remove(id2(id("toast"), replaced));
@@ -567,7 +665,13 @@ impl Desktop {
             self.ui.anims.start(id2(id("toast"), n.id), 0.0, 1.0, motion::TOAST, Ease::Out, now);
         }
         self.notices.insert(0, n);
-        self.notices.truncate(MAX_NOTICE_HISTORY);
+        if self.notices.len() > MAX_NOTICE_HISTORY {
+            // A live job may have no remaining window. Preserve its Cancel action.
+            let index = self.notices.iter().rposition(|entry| entry.progress.is_none())
+                .unwrap_or(MAX_NOTICE_HISTORY);
+            let removed = self.notices.remove(index);
+            self.dismiss_toast(removed.id);
+        }
     }
 
     /// Remove a popup and its animation without deleting its history entry.
@@ -584,9 +688,10 @@ impl Desktop {
     }
 
     /// Применяет тему/акцент из настроек к UI.
-    fn apply_settings(&mut self) {
-        let base = tokens::Theme::for_mode(self.settings.mode);
-        self.ui.theme = base.with_accent(self.settings.accent);
+    fn apply_settings(&mut self, now: f64) {
+        let target = tokens::Theme::for_mode(self.settings.mode).with_accent(self.settings.accent);
+        self.ui.theme = self.palette.sample(target, now, self.settings.look.animations);
+        if self.ui.theme != target { self.ui.anims.mark_active(); }
         self.ui.look = self.settings.look;
     }
 
@@ -620,7 +725,7 @@ impl Desktop {
     }
 
     fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
-        self.apply_settings();
+        self.apply_settings(input.time);
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
         }
@@ -635,8 +740,9 @@ impl Desktop {
         if let Some(r) = self.raise.take() {
             self.focus(r);
         }
-        self.ui.begin(input);
+        self.begin_scaled(input);
         self.ui.route_popup_keyboard();
+        self.poll_browsers();
         let screen = self.ui.screen();
 
         if !self.welcomed {
@@ -652,7 +758,8 @@ impl Desktop {
         self.global_shortcuts();
 
         // 1. Обои — статичный кэшируемый пакет.
-        let theme = self.ui.theme;
+        // Rebuild a procedural background at most once per theme change.
+        let theme = tokens::Theme::for_mode(self.settings.mode);
         let mut current = self.committed_wallpaper();
         let bitmap = if core::mem::take(&mut self.defer_wallpaper) {
             self.bitmap_wallpaper.select(&mut current)
@@ -661,6 +768,10 @@ impl Desktop {
         };
         let current = self.committed_wallpaper();
         let key = wallpaper::cache_key(&theme, current, input.width, input.height, self.settings.look.noise);
+        let (key, bitmap) = match self.custom.as_ref().filter(|_| self.settings.custom_wallpaper) {
+            Some(custom) => (custom.key ^ input.width.rotate_left(9) ^ input.height.rotate_left(19), Some(custom.image.clone())),
+            None => (key, bitmap),
+        };
         self.ui.p.begin_cached(key);
         if let Some(image) = bitmap {
             self.ui.p.bitmap_background(image);
@@ -669,6 +780,9 @@ impl Desktop {
         }
         self.ui.p.end_cached();
 
+        if self.phone.is_some() {
+            self.draw_phone();
+        } else {
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
         self.ui.layer(1, screen);
         chrome::desktop_icons(self);
@@ -683,11 +797,13 @@ impl Desktop {
 
         // 5. Оверлеи.
         chrome::launcher(self);
+        }
         chrome::control_center(self);
         chrome::toasts(self);
+        self.scale_banner();
         self.ui.draw_popup();
         self.ui.draw_tooltip();
-        chrome::intro(self);
+        if self.phone.is_none() { chrome::intro(self); }
 
         // 6. Запросы приложений.
         let reqs = core::mem::take(&mut self.requests);
@@ -709,9 +825,47 @@ impl Desktop {
                         self.close(f);
                     }
                 }
+                Request::Saved(path) => self.reload_saved(&path),
+                Request::ViewDesign { edit } => self.design_action(edit),
+                Request::Icon(kind, path) => {
+                    match self.ui.app_icons.install(self.sys.as_mut(), kind, &path) {
+                        Ok(()) => {
+                            self.settings.look.icon_style = 2;
+                            self.notify(Notice::new("Значок установлен", kind.title(), Status::Success));
+                        }
+                        Err(error) => self.notify(Notice::new("Значки", &error, Status::Danger)),
+                    }
+                }
+                Request::Locale(args) => self.apply_locale_command(&args),
+                Request::Layout(args) => self.apply_layout_command(&args),
+                Request::Wallpaper(path) => {
+                    match self.choose_background(&path) {
+                        Ok(()) => self.notify(Notice::new("Фон рабочего стола", &path, Status::Success)),
+                        Err(err) => self.notify(Notice::new("Обои", &err, Status::Danger)),
+                    }
+                }
+                Request::DisplayScale(n) => self.preview_scale(n),
+                Request::RefreshPackages => self.refresh_packages(),
+                Request::Installing(owner, name) => self.track_install(owner, name),
+                Request::Play(source, path) => self.play(source, path),
+                Request::VideoAudio { owner, track } => {
+                    if self.settings.mixer.pcm && self.windows.iter().any(|w|
+                        !w.closing && !w.minimized && (self.phone.is_none() || self.focused == Some(w.id))
+                            && win_key(w.id, 0) == owner && matches!(&w.app, App::Video(_))
+                    ) {
+                        self.audio.video(owner, track);
+                    }
+                }
+                Request::CancelInstall(owner) => {
+                    if let Some(job) = self.install.as_mut().filter(|job| job.owner == owner) {
+                        job.cancel = true;
+                    }
+                }
                 Request::Notify(n) => self.notify(n),
             }
         }
+
+        self.sync_video_visibility();
 
         // 7. Удаляем закрытые окна после анимации.
         let now = self.ui.now;
@@ -730,6 +884,11 @@ impl Desktop {
             }
         }
 
+        let warmth = self.ui.anim(id("night-light"), f32::from(self.settings.warmth) / 100., motion::SLOW, Ease::Soft);
+        if warmth > 0.001 {
+            self.ui.p.rect(screen, 0., Paint::Solid(Color::rgb_hex(0xff8a30).with_alpha(warmth * 0.28)));
+        }
+
         // 8. Курсор — последним, поверх всего.
         if draw_cursor {
             chrome::cursor(self);
@@ -741,12 +900,38 @@ impl Desktop {
         self.ui.p.frame()
     }
 
+    fn apply_layout_command(&mut self, args: &str) {
+        use crate::input::layout_shortcut::KeyboardLayout;
+        let title = self.settings.language.text("Раскладка", "Keyboard layout");
+        match self.session_keyboard_layout.command(args, self.sys.as_mut()) {
+            Ok(Some(path)) => {
+                self.open(AppKind::Editor, Some(&path));
+            }
+            Ok(None) => {
+                let mut parts = args.split_whitespace();
+                match (parts.next(), parts.next()) {
+                    (Some("use"), Some("en")) => self.settings.keyboard_layout = KeyboardLayout::English,
+                    (Some("use"), Some("ru")) => self.settings.keyboard_layout = KeyboardLayout::Russian,
+                    _ => {}
+                }
+                let current = self.session_keyboard_layout.active()
+                    .map_or(self.settings.keyboard_layout.label(), |layout| layout.label());
+                self.notify(Notice::new(title, current, Status::Success));
+            }
+            Err(error) => self.notify(Notice::new(title, &error, Status::Danger)),
+        }
+    }
+
     fn global_shortcuts(&mut self) {
         let input = self.ui.input.clone();
         for k in &input.keys {
             if !k.down {
                 continue;
             }
+            let tabbed_app = self.windows.iter().any(|w| {
+                Some(w.id) == self.focused && (matches!(w.app, App::Editor(_))
+                    || matches!(&w.app, App::Browser(b) if b.multiple_tabs()))
+            });
             match k.key {
                 Key::Super => self.toggle_launcher(),
                 // Ctrl+Shift+Space is a separate chord even when the layout
@@ -771,7 +956,7 @@ impl Desktop {
                         });
                     self.open(AppKind::Terminal, cwd.as_deref());
                 }
-                Key::Char('w') if k.mods.ctrl => {
+                Key::Char('w') if k.mods.ctrl && !tabbed_app => {
                     if let Some(f) = self.focused {
                         self.close(f);
                     }
@@ -784,7 +969,7 @@ impl Desktop {
                         self.toggle_maximize(f);
                     }
                 }
-                Key::Tab if k.mods.alt || k.mods.ctrl => {
+                Key::Tab if k.mods.alt || (k.mods.ctrl && !tabbed_app) => {
                     // Перебор окон: нижнее видимое окно поднимается наверх.
                     if let Some(w) = self.windows.iter().find(|w| !w.closing).map(|w| w.id) {
                         self.set_minimized(w, false);
@@ -801,6 +986,9 @@ impl Desktop {
         self.center_open = false;
         if self.launcher.open {
             self.launcher.search = crate::ui::TextEdit::default();
+            self.launcher.selected = 0;
+            self.launcher.scroll = 0.;
+            self.launcher.query.clear();
             self.ui.focus = Some(id("launcher-search"));
         }
     }
@@ -883,7 +1071,7 @@ impl Desktop {
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
-        let title = self.windows[idx].app.title_in(self.settings.language);
+        let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
         let kind = self.windows[idx].app.kind();
         let mut tx = bar.x + 16.0;
         self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
@@ -998,6 +1186,7 @@ impl Desktop {
         // Тело окна — приложение.
         self.ui.push_clip(r, rad);
         let mut requests = core::mem::take(&mut self.requests);
+        let first = requests.len();
         {
             let Desktop { ui, sys, settings, stats, windows, .. } = self;
             let mut cx = AppCx {
@@ -1013,6 +1202,11 @@ impl Desktop {
                 windows[idx].app.title_bar(&mut cx, e);
             }
             windows[idx].app.ui(&mut cx, body);
+        }
+        for request in &mut requests[first..] {
+            if let Request::Notify(notice) = request {
+                notice.sender = Some(self.windows[idx].app.kind());
+            }
         }
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {
@@ -1053,8 +1247,55 @@ impl Desktop {
         let cmd = parts.next()?;
         let arg = parts.next().unwrap_or("");
         let out = match cmd {
-            "panel" => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
-            "launcher" => { settings.list_launcher = arg == "list"; format!("launcher {arg}") }
+            "panel" if matches!(arg, "bottom" | "dock") => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
+            "icons" => {
+                match arg {
+                    "default" => settings.look.icon_style = 0,
+                    "accent" => settings.look.icon_style = 1,
+                    "custom" => settings.look.icon_style = 2,
+                    _ => return Some(alloc::vec!["icons default|accent|custom".into()]),
+                }
+                format!("icons {arg}")
+            }
+            "dock" => {
+                match arg {
+                    "auto" | "always" => settings.auto_hide = arg == "auto",
+                    "zoom" | "fixed" => settings.magnify = arg == "zoom",
+                    _ => if let Ok(n @ 32..=64) = arg.parse() { settings.dock_size = n; },
+                }
+                format!("dock {}px · auto={} zoom={}", settings.dock_size, settings.auto_hide, settings.magnify)
+            }
+            "night" => {
+                if let Ok(v @ 0..=100) = arg.parse() { settings.warmth = v; }
+                format!("night {}%", settings.warmth)
+            }
+            "rate" => {
+                if let Ok(v @ (30 | 60 | 90 | 120)) = arg.parse() { settings.animation_hz = v; }
+                format!("{} Hz", settings.animation_hz)
+            }
+            "dnd" => {
+                if matches!(arg, "on" | "off") { settings.dnd = arg == "on"; }
+                format!("dnd {}", settings.dnd)
+            }
+            "alerts" => {
+                let Some(i) = ["files", "terminal", "editor", "browser", "video"].iter().position(|key| *key == arg) else {
+                    return Some(alloc::vec!["alerts files|terminal|editor|browser|video [on|off]".into()]);
+                };
+                let bit = 1 << i;
+                match (parts.next(), parts.next()) {
+                    (Some("on"), None) => settings.quiet_apps &= !bit,
+                    (Some("off"), None) => settings.quiet_apps |= bit,
+                    (None, None) => {}
+                    _ => return Some(alloc::vec!["alerts <app> [on|off]".into()]),
+                }
+                format!("alerts {arg} {}", if settings.quiet_apps & bit == 0 {"on"} else {"off"})
+            }
+            "launcher" if matches!(arg, "list" | "grid") => { settings.list_launcher = arg == "list"; format!("launcher {arg}") }
+            "mixer" => {
+                let value = parts.next().unwrap_or("");
+                if parts.next().is_some() { return Some(alloc::vec!["mixer <app> <value>".into()]); }
+                sound::command(settings, arg, value)
+            }
             "sound" => { settings.sounds = arg != "off"; format!("sound {arg}") }
             "timezone" => {
                 if let Ok(n @ -720..=840) = arg.parse() { settings.utc_offset = n; }
@@ -1087,7 +1328,9 @@ impl Desktop {
                 }
                 format!("language: {}", settings.language.key())
             }
+            "wallpaper" if arg.starts_with('/') => return None,
             "wallpaper" => {
+                settings.custom_wallpaper = false;
                 settings.wallpaper = Wallpaper::from_key(arg).unwrap_or_else(|| {
                     Wallpaper::from_index(arg.parse::<usize>().ok().unwrap_or(
                         (settings.wallpaper.index() + 1) % Wallpaper::ALL.len()))
@@ -1109,7 +1352,7 @@ impl Desktop {
             }
             "blur" => {
                 let v = arg.parse::<f32>().ok().unwrap_or(1.0);
-                settings.look.blur = math::clamp(v, 0.0, 1.5);
+                if v.is_finite() { settings.look.blur = math::clamp(v, 0.0, 1.5); }
                 format!("блюр: {}%", (settings.look.blur * 100.0) as u32)
             }
             "anim" => {
@@ -1153,6 +1396,48 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
     use super::*;
+
+    #[test]
+    fn desktop_layout_requests_open_editor_switch_and_keep_the_last_valid_mapping() {
+        use crate::input::layout_shortcut::KeyboardLayout;
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        for (index, command) in ["new custom", "load custom", "load missing", "use ru", "use custom", "use en"]
+            .into_iter().enumerate()
+        {
+            desktop.requests.push(Request::Layout(command.into()));
+            desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1., time: index as f64 + 1., ..Default::default() });
+            assert_eq!(desktop.windows.len(), 1);
+            assert_eq!(desktop.windows[0].app.session_arg().as_deref(), Some("/home/user/Layouts/custom.orblayout"));
+            let active = desktop.session_keyboard_layout.active().map(|layout| layout.id());
+            match index {
+                0 => assert_eq!(active, None),
+                1 | 2 | 4 => assert_eq!(active, Some("custom")),
+                _ => {
+                    assert_eq!(active, None);
+                    assert_eq!(desktop.settings.keyboard_layout, if index == 3 { KeyboardLayout::Russian } else { KeyboardLayout::English });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn real_desktop_double_press_opens_folder_and_document_once() {
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        let mut event = |time, y, buttons| {
+            desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1., time, mouse: Some(Vec2::new(64., y)),
+                buttons: crate::input::MouseButtons(buttons), ..Default::default() });
+        };
+        event(1., 88., 0);
+        for (start, y) in [(2., 88.), (4., 298.)] {
+            for (i, state) in [1,0,1,0].into_iter().enumerate() {
+                event(start + i as f64 * 0.12, y, state);
+            }
+        }
+        assert_eq!(desktop.windows.len(), 2);
+        assert_eq!(desktop.windows[0].app.kind(), AppKind::Files);
+        assert_eq!(desktop.windows[1].app.session_arg().as_deref(), Some("/home/user/readme.md"));
+    }
 
     #[test]
     fn capture_frame_omits_only_the_final_cursor_and_does_not_latch() {
@@ -1284,6 +1569,18 @@ mod focus_tests {
         assert!(desktop.toasts.iter().all(|&id_num| {
             desktop.ui.anims.get(id2(id("toast"), id_num), desktop.ui.now).is_some()
         }));
+    }
+
+    #[test]
+    fn quiet_application_notices_keep_actions_without_muting_the_system() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        Desktop::shell_command(&mut d.settings, "alerts browser off");
+        assert_eq!(d.settings.quiet_apps,1 << (sound::Source::Browser as u8 - 1));
+        d.notify(Notice::new("saved","doc",Status::Success).with_file("/home/user/doc").from_app(AppKind::Browser));
+        assert!(d.toasts.is_empty());
+        assert_eq!(d.notices[0].file.as_deref(),Some("/home/user/doc"));
+        d.notify(Notice::new("system","message",Status::Info));
+        assert_eq!(d.toasts.len(),1);
     }
 
     #[test]

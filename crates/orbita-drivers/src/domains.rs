@@ -98,8 +98,8 @@ pub const fn builtin_sound_drivers() -> &'static [DriverDescriptor] {
             name: "ac97",
             class: DeviceClass::Sound,
             backend: "pci",
-            maturity: DriverMaturity::Contract,
-            notes: "Legacy virtual audio backend.",
+            maturity: DriverMaturity::Experimental,
+            notes: "Intel 82801AA PCM output, 48 kHz stereo (QEMU).",
         },
     ]
 }

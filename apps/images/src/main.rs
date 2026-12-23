@@ -1,56 +1,112 @@
-//! Decode image files in the application address space. The compositor sees
-//! only the bounded RGB canvas.
-use image::{ImageReader, ImageFormat, RgbImage};
-use orbita_sdk::view::View;
-use std::io::Cursor;
+//! Orbita image viewer. Keep the decoded source in this process. The
+//! compositor receives only an opaque RGB preview after explicit actions.
+mod photo;
 
-fn preview(bytes: &[u8], path: &str) -> Option<(Vec<u8>, String)> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    if reader.format().is_none() { reader.set_format(ImageFormat::from_path(path).ok()?); }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
-    let caption = format!("{} × {}", img.width(), img.height());
-    let thumb = img.thumbnail(320, 208).to_rgba8();
-    let mut canvas = RgbImage::from_pixel(320, 208, image::Rgb([26, 30, 37]));
-    for (x, y, px) in thumb.enumerate_pixels() {
-        let dst = canvas.get_pixel_mut(x + (320 - thumb.width()) / 2, y + (208 - thumb.height()) / 2);
-        let alpha = u32::from(px[3]);
-        for c in 0..3 {
-            dst[c] = ((u32::from(px[c]) * alpha + u32::from(dst[c]) * (255 - alpha)) / 255) as u8;
-        }
+use orbita_sdk::{
+    sys::appearance::{Appearance, Theme, Watch},
+    view::{View, WaitEvent},
+};
+use photo::{Photo, Transform};
+
+const LAYOUT: &str = include_str!("../ui/layout.html");
+const ERROR: &str = include_str!("../ui/error.html");
+const ACTIONS: &[&str] = &["close", "photo.less", "photo.more", "photo.fit", "photo.rotate", "photo.toggle"];
+
+fn publish(
+    file: &str,
+    image: Option<(&Photo, &[u8])>,
+    transform: Transform,
+    appearance: Appearance,
+) -> Option<View<'static>> {
+    let lang = appearance.language;
+    let light = appearance.theme == Theme::Light;
+    let mut css = String::from(include_str!("../ui/style.css"));
+    if light {
+        css.push_str(include_str!("../ui/surface-light.css"));
     }
-    let mut out = Cursor::new(Vec::new());
-    canvas.write_to(&mut out, ImageFormat::Png).ok()?;
-    Some((out.into_inner(), caption))
+    let title = lang.text("Изображения", "Photos");
+    let view = if let Some((source, png)) = image {
+        css.push_str(include_str!("../ui/controls.css"));
+        if light {
+            css.push_str(include_str!("../ui/light.css"));
+        }
+        let view = View::show(title, LAYOUT, &css, ACTIONS, &[("photo", png)])?;
+        let hint = if transform.zoom() == 4 {
+            lang.text("Двойной клик для сброса", "Double-click to fit")
+        } else {
+            lang.text("Двойной клик для 4×", "Double-click for 4×")
+        };
+        view.text(
+            "size",
+            &format!("{} × {}   ·   {}×   ·   {hint}", source.width, source.height, transform.zoom()),
+        );
+        view.text("fit", lang.text("Целиком", "Fit"));
+        view
+    } else {
+        let view = View::show(title, ERROR, &css, &["close"], &[])?;
+        view.text("photo", lang.text("Нет доступного предпросмотра", "No preview available"));
+        view.text("size", lang.text("Проверьте формат и размер файла", "Check the file format and size"));
+        view
+    };
+    view.text("close", lang.text("Закрыть", "Close"));
+    view.text("name", file);
+    Some(view)
 }
 
 fn main() {
     let path = std::env::args().nth(1).unwrap_or_else(|| "/home/user/Alpine.png".into());
-    let file = std::fs::metadata(&path).ok().filter(|m| m.len() <= 8 * 1024 * 1024)
-        .and_then(|_| std::fs::read(&path).ok());
-    let result = file.as_deref().and_then(|bytes| preview(bytes, &path));
-    let (layout, assets, caption) = match &result {
-        Some((png, text)) => (include_str!("../ui/layout.html"), vec![("photo", &png[..])], text.as_str()),
-        None => (include_str!("../ui/error.html"), vec![], "Не удалось открыть изображение"),
-    };
-    if let Some(view) = View::show("Изображения", layout, include_str!("../ui/style.css"), &["close"], &assets) {
-        view.text("name", &path.rsplit('/').next().unwrap_or("").chars().take(48).collect::<String>());
-        view.text("size", caption);
-        view.next_action();
+    let file: String = path.rsplit('/').next().unwrap_or("").chars().take(48).collect();
+    let mut watch = Watch::new(Appearance::default());
+    watch.poll();
+    let source = Photo::open(&path);
+    let mut state = Transform::default();
+    let mut preview = source.as_ref().and_then(|src| src.preview(state));
+    let mut appearance = watch.effective();
+    let image = source.as_ref().zip(preview.as_deref());
+    let Some(mut view) = publish(&file, image, state, appearance) else { return };
+    loop {
+        let next = match view.wait(750) {
+            WaitEvent::Closed | WaitEvent::Action("close") => return,
+            WaitEvent::Action(action) => state.changed(action),
+            WaitEvent::Idle => state,
+        };
+        watch.poll();
+        if next == state && watch.effective() == appearance {
+            continue;
+        }
+        // Never decode the source twice. Keep the last good state and view
+        // if a replacement preview or SDK submission fails.
+        let update = if next != state {
+            let Some(png) = source.as_ref().and_then(|src| src.preview(next)) else { continue };
+            Some(png)
+        } else {
+            None
+        };
+        let image = source.as_ref().zip(update.as_deref().or(preview.as_deref()));
+        if let Some(replacement) = publish(&file, image, next, watch.effective()) {
+            if update.is_some() {
+                preview = update;
+            }
+            view = replacement;
+            state = next;
+            appearance = watch.effective();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn opaque_rgb_canvas_and_invalid_input() {
-        let (bytes, size) = super::preview(include_bytes!("../../../assets/wallpapers/previews/alpine.png"), "x.png").unwrap();
-        assert_eq!(size, "96 × 60");
-        assert_eq!(bytes[25], 2);
-        assert!(super::preview(b"not png", "x.png").is_none());
+    fn all_registered_actions_have_controls_and_the_error_view_can_only_close() {
+        for name in ACTIONS {
+            assert!(
+                LAYOUT.contains(&format!("data-action=\"{name}\""))
+                    || LAYOUT.contains(&format!("ondblclick=\"{name}()\""))
+            );
+        }
+        assert_eq!(ERROR.matches("data-action=").count(), 1);
+        assert!(ERROR.contains(r#"data-action="close""#));
     }
 }

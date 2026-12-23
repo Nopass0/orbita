@@ -7,6 +7,16 @@ use orbita_process::{ProcessEngine, ProcessHost};
 use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
 
+/// Resolve a configured IPv4 name server once per download. Without a
+/// usable entry the stack chooses the DHCP option or gateway.
+pub(crate) fn fetch_dns(fs: &mut orbita_fs::MemoryVolume) -> Option<(Ipv4Address, u16)> {
+    let path = "/etc/resolv.conf";
+    fs.stat_path(path).ok().filter(|m| m.size_bytes <= 4096)
+        .and_then(|_| fs.read_file_path(path).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|s| orbita_net::resolver::parse_resolv_conf(&s).first().copied())
+}
+
 /// The kernel side of the process API: the shell process consumes stdin
 /// lines (commands) and answers on stdout. Everything the process can do
 /// goes through this trait implementation — it has no other access to
@@ -104,6 +114,74 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             .unwrap_or_default()
     }
 
+    fn fetch(&mut self, fs: &mut orbita_fs::MemoryVolume, command: orbita_shell::FetchCommand<'_>)
+        -> Result<String, String>
+    {
+        use orbita_shell::FetchCommand;
+        use orbita_net::stack::FetchProgress;
+        match command {
+            FetchCommand::Start(url) => {
+                self.net_stack.shell_fetch_start(url, fetch_dns(fs))?;
+                Ok(String::from("HTTP download started"))
+            }
+            FetchCommand::Cancel => {
+                if !self.net_stack.shell_fetch_clear() { return Err(String::from("no download")); }
+                Ok(String::from("HTTP download cleared"))
+            }
+            FetchCommand::Poll | FetchCommand::Save(_) => {
+                let progress = self.net_stack.shell_fetch_status().ok_or("no download")??;
+                match (command, progress) {
+                    (FetchCommand::Save(path), FetchProgress::Complete { status, body, .. }) => {
+                        if !(200..300).contains(status) { return Err(format!("HTTP {status}")); }
+                        if !matches!(fs.stat_path_nofollow(&path), Err(orbita_fs::FsError::NotFound)) {
+                            return Err(String::from("choose a new path"));
+                        }
+                        fs.replace_file_path(&path, body).map_err(|error| format!("{path}: {error:?}"))?;
+                        let bytes = body.len();
+                        self.net_stack.shell_fetch_clear();
+                        Ok(format!("HTTP saved {bytes} bytes to {path}"))
+                    }
+                    (FetchCommand::Save(_), _) => Err(String::from("download pending")),
+                    (_, FetchProgress::Complete { status, body, .. }) => {
+                        Ok(format!("HTTP {status} ready bytes={}", body.len()))
+                    }
+                    (_, FetchProgress::Receiving { received, total }) => {
+                        let total = total.map_or_else(|| String::from("?"), |n| format!("{n}"));
+                        Ok(format!("HTTP receiving {received}/{total}"))
+                    }
+                }
+            }
+        }
+    }
+
+    fn server(&mut self, fs: &mut orbita_fs::MemoryVolume, command: orbita_shell::ServerCommand)
+        -> Result<String, String>
+    {
+        use orbita_shell::ServerCommand;
+        match command {
+            ServerCommand::Start { port, lan } => self.net_stack.http_start(port, lan)?,
+            ServerCommand::Stop if !self.net_stack.http_stop() => return Err(String::from("not running")),
+            ServerCommand::Publish(path) => {
+                let metadata = fs.stat_path(&path).map_err(|err| format!("{path}: {err:?}"))?;
+                if metadata.is_directory() || metadata.size_bytes > orbita_net::stack::MAX_HTTP_DOCUMENT as u64 {
+                    return Err(String::from("expected a regular file up to 64 KiB"));
+                }
+                let bytes = fs.read_file_path(&path).map_err(|err| format!("{path}: {err:?}"))?;
+                let html = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html"));
+                self.net_stack.http_publish(&bytes, html)?;
+            }
+            ServerCommand::Stop | ServerCommand::Status => {}
+        }
+        Ok(match self.net_stack.http_status() {
+            Some(status) => format!(
+                "HTTP http://{}:{}/ bytes={} active={} responses={} timeouts={}",
+                status.address.text(), status.port, status.document_bytes,
+                status.active, status.responses, status.timeouts,
+            ),
+            None => String::from("HTTP stopped"),
+        })
+    }
+
     fn ping(&mut self, target: &str) -> String {
         self.ping_once(target)
     }
@@ -117,7 +195,7 @@ impl KernelShellHost<'_> {
     }
 
     /// Check size, ORBEXEC format and identity without granting root privileges.
-    fn parse_manual(name: PackageName<'_>, bytes: &[u8]) -> Result<orbita_process::OrbExec, String> {
+    pub(crate) fn parse_manual(name: PackageName<'_>, bytes: &[u8]) -> Result<orbita_process::OrbExec, String> {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err(String::from("manual package has invalid length"));
         }

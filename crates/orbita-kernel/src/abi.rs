@@ -1030,7 +1030,7 @@ fn dns_cache_put_negative(name: &str, qtype: u16, nxdomain: bool, ttl_seconds: u
 }
 
 /// Resolver configuration: /etc/resolv.conf, otherwise DNS servers learned
-/// from DHCPv6/RA RDNSS followed by the IPv4 interface gateway.
+/// from DHCPv6/RA and DHCPv4, falling back to the IPv4 interface gateway.
 fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::resolver::ResolverConfig {
     use orbita_net::resolver::NameServer;
     let mut config = orbita_net::resolver::ResolverConfig { ndots: 1, ..Default::default() };
@@ -1045,8 +1045,8 @@ fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::reso
         for address in &interface.ipv6_dns {
             config.servers.push(NameServer::V6(*address, 53));
         }
-        if let Some(gateway) = interface.gateway {
-            config.servers.push(NameServer::V4(gateway, 53));
+        if let Some(address) = interface.ipv4_dns.or(interface.gateway) {
+            config.servers.push(NameServer::V4(address, 53));
         }
     }
     config
@@ -1798,6 +1798,28 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // syscall. All request fields accept every bit pattern. Take a local
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
+    // HTTP slots belong to the kernel. Reject private and not-yet-allocated
+    // ids before a syscall can pump the network and allocate a new child.
+    let tcp_handle = matches!(nr, op::SOCKET_SHUTDOWN | op::SOCKET_TCP_CONTROL
+        | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE
+        | op::SOCKET_READ | op::SOCKET_SEND | op::SOCKET_RECV | op::SOCKET_CLOSE
+        | op::SOCKET_STATE | op::SOCKET_TCP_POLL | op::SOCKET_ACCEPT | op::SOCKET_PEER
+        | op::SOCKET_LOCAL | op::SOCKET_SET_TTL | op::SOCKET_GET_TTL | op::SOCKET_PEEK);
+    let udp_handle = matches!(nr, op::SOCKET_UDP_POLL | op::SOCKET_UDP_CONNECT
+        | op::SOCKET_UDP_SEND | op::SOCKET_UDP_RECV | op::SOCKET_UDP_PEEK
+        | op::SOCKET_UDP_CLOSE | op::SOCKET_UDP_SET_TTL | op::SOCKET_UDP_GET_TTL
+        | op::SOCKET_JOIN_MULTICAST | op::SOCKET_LEAVE_MULTICAST
+        | op::SOCKET_SET_MULTICAST_LOOP | op::SOCKET_GET_MULTICAST_LOOP);
+    let id = req.a1 as usize;
+    if (tcp_handle || udp_handle) && net_stack().is_some_and(|stack| {
+        (tcp_handle && (id >= stack.tcp.len() || stack.http_owns_tcp(id))) ||
+        (udp_handle && stack.http_owns_udp(id))
+    }) {
+        return match nr {
+            op::SOCKET_CLOSE | op::SOCKET_STATE | op::SOCKET_GET_TTL | op::SOCKET_UDP_GET_TTL => 0,
+            _ => (-(AbiStatus::BadDescriptor as i64)) as u64,
+        };
+    }
     match nr {
         op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE => {
             background::view_request(nr, req)

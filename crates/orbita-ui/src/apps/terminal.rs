@@ -3,7 +3,7 @@
 //! Команды выполняет [`SystemPort::exec`] —
 //! тот же интерпретатор, что и в консоли ядра (пайпы, перенаправления,
 //! переменные, `if/for/while`, `sh script.sh`, `pkg`, `ping`). Дополнительно
-//! терминал понимает команды оболочки: `theme`, `wallpaper`, `accent`,
+//! терминал понимает команды оболочки: `theme`, `wallpaper`, `layout`, `accent`,
 //! `blur`, `anim`, `fps`, `vsync`, `open <приложение>`, `notify <текст>`,
 //! `exit`.
 
@@ -88,6 +88,8 @@ pub struct TerminalApp {
     pub lines: Vec<Line>,
     /// Строка ввода.
     pub input: TextEdit,
+    owner: Option<u64>,
+    pub(crate) installing: Option<u8>,
     history: History,
     search: Option<HistorySearch>,
     search_enter_held: bool,
@@ -113,7 +115,7 @@ impl TerminalApp {
         let mut lines = Vec::new();
         let mut push = |t: &str, tone: Tone| lines.push(Line { text: String::from(t), tone, cwd: String::new() });
         push(&format!("{} — {}", info.os, info.machine), Tone::Dim);
-        push("Введите help — список команд shell'а. Команды оболочки: theme, wallpaper, accent, blur, fps, vsync, open, notify.", Tone::Dim);
+        push("Введите help — список команд shell'а. Команды оболочки: theme, wallpaper, accent, blur, fps, vsync, open, notify, layout, locale.", Tone::Dim);
         push("", Tone::Normal);
         let cwd = match path {
             Some(p) if p.starts_with('/') && sys.list_dir(p).is_ok() => String::from(p),
@@ -126,6 +128,7 @@ impl TerminalApp {
         TerminalApp {
             lines,
             input: TextEdit::default(),
+            owner: None, installing: None,
             history: History::default(),
             search: None,
             search_enter_held: false,
@@ -183,6 +186,19 @@ impl TerminalApp {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "play" => {
+                if rest.is_empty() {
+                    self.lines.push(Line { text: "play <file.wav>|stop".into(), tone: Tone::Error, cwd: String::new() });
+                    return;
+                }
+                let path = (rest != "stop").then(|| if rest.starts_with('/') {
+                    String::from(rest)
+                } else {
+                    crate::system::join_path(&self.cwd, rest)
+                });
+                requests.push(Request::Play(crate::shell::sound::Source::Terminal, path));
+                return;
+            }
             "exit" => {
                 requests.push(Request::CloseSelf);
                 return;
@@ -195,11 +211,67 @@ impl TerminalApp {
                         self.lines.push(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
                     }
                     None => self.lines.push(Line {
-                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, about)"),
+                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, browser, video, packages, about)"),
                         tone: Tone::Error,
                         cwd: String::new(),
                     }),
                 }
+                return;
+            }
+            "scale" => {
+                match rest {
+                    "auto" => requests.push(Request::DisplayScale(0)),
+                    "100" | "125" | "150" | "175" | "200" => requests.push(Request::DisplayScale(rest.parse().unwrap_or_default())),
+                    _ => self.lines.push(Line {text:"scale auto|100|125|150|175|200".into(),tone:Tone::Dim,cwd:String::new()}),
+                }
+                return;
+            }
+            "ui" => {
+                match rest {
+                    "edit" | "reload" => requests.push(Request::ViewDesign { edit: rest == "edit" }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload".into(), tone: Tone::Error, cwd: String::new() }),
+                }
+                return;
+            }
+            "icon" => {
+                if let Some((name, path)) = rest.split_once(' ') {
+                    if let Some(kind) = AppKind::from_key(name) {
+                        requests.push(Request::Icon(kind, path.trim().into()));
+                        return;
+                    }
+                }
+                self.lines.push(Line { text: "icon <app> /home/user/file.png".into(), tone: Tone::Error, cwd: String::new() });
+                return;
+            }
+            "locale" => {
+                if matches!(rest, "" | "help") {
+                    for command in [
+                        "locale new de-DE   ·   locale edit de-DE",
+                        "locale load de-DE  ·   locale use builtin",
+                    ] {
+                        self.lines.push(Line { text: command.into(), tone: Tone::Dim, cwd: String::new() });
+                    }
+                } else {
+                    requests.push(Request::Locale(rest.into()));
+                }
+                return;
+            }
+            "layout" => {
+                if matches!(rest, "" | "help") {
+                    for command in [
+                        "layout new <id>   ·   layout edit <id>   ·   layout load <id>",
+                        "layout import /home/user/demo.orblayout",
+                        "layout use <id>   ·   layout use en   ·   layout use ru",
+                    ] {
+                        self.lines.push(Line { text: command.into(), tone: Tone::Dim, cwd: String::new() });
+                    }
+                } else {
+                    requests.push(Request::Layout(rest.into()));
+                }
+                return;
+            }
+            "wallpaper" if rest.starts_with('/') => {
+                requests.push(Request::Wallpaper(String::from(rest)));
                 return;
             }
             "notify" => {
@@ -213,6 +285,18 @@ impl TerminalApp {
                 return;
             }
             _ => {}
+        }
+        if let Some(owner) = self.owner {
+            if let Some(start) = cx_sys.begin_install(trimmed) {
+                match start {
+                    Ok(name) => {
+                        self.installing = Some(0);
+                        requests.push(Request::Installing(owner, name));
+                    }
+                    Err(error) => self.lines.push(Line { text: error, tone: Tone::Error, cwd: String::new() }),
+                }
+                return;
+            }
         }
         let out = cx_sys.exec_at(&mut self.cwd, trimmed);
         if out.clear {
@@ -318,12 +402,34 @@ impl TerminalApp {
         }
     }
 
+    pub(crate) fn install_result(&mut self, text: String, success: bool) {
+        self.installing = None;
+        self.lines.push(Line { text, tone: if success { Tone::Ok } else { Tone::Error }, cwd: String::new() });
+        self.trim_scrollback();
+        self.follow = true;
+    }
+
     /// Рисует терминал.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
         let style = text::MONO_MD;
         // `.ob-term`: padding 8 20 20, без жёстких границ с окном.
-        let area = Rect::new(body.x + 20.0, body.y + 4.0, body.w - 40.0, body.h - 24.0);
+        self.owner = Some(cx.wid);
+        let mut area = Rect::new(body.x + 20.0, body.y + 4.0, body.w - 40.0, body.h - 24.0);
+        if let Some(percent) = self.installing {
+            area.h -= 38.;
+            let track = Rect::new(area.x, area.bottom()+9., area.w, 4.);
+            cx.ui.p.rect(track, 2., crate::gfx::Paint::Solid(t.stroke_default));
+            cx.ui.p.rect(Rect { w: track.w * f32::from(percent) / 100., ..track }, 2., crate::gfx::Paint::Solid(t.accent_text));
+            let label = cx.settings.language.text("Установка", "Installing");
+            cx.ui.p.text(Vec2::new(area.x, track.bottom()+6.), &text::MONO_SM,
+                &format!("{label}  {percent}%    Ctrl+C"), t.term_fg);
+            if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() && cx.ui.input.ctrl('c')
+                && self.input.anchor == self.input.cursor && self.output_selection.is_none() {
+                cx.requests.push(Request::CancelInstall(cx.wid));
+                cx.ui.keys_taken = true;
+            }
+        }
         let line_h = style.line;
         // Ввод.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
@@ -487,7 +593,7 @@ impl TerminalApp {
         let cx_ = area.x + (cur % cols) as f32 * char_w;
         if cx.focused {
             let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
+            // The idle heartbeat is sufficient for a 550 ms caret blink.
             if blink {
                 cx.ui.p.rect(Rect::new(cx_, cy + 3.0, char_w, line_h - 5.0), 1.0, Paint::Solid(t.term_cursor));
                 if let Some(ch) = input.text.chars().nth(input.cursor) {
@@ -727,6 +833,33 @@ mod tests {
         assert_eq!(term.lines.len(), MAX_SCROLL_LINES);
         assert!(matches!(reqs.last(), Some(Request::Open(AppKind::Calculator, _))));
         assert!(term.lines.last().unwrap().text.contains("открыто"));
+    }
+
+    #[test]
+    fn locale_preserves_tag_case_and_does_not_change_the_keyboard() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let layout = settings.keyboard_layout;
+        let mut requests = Vec::new();
+        term.run("locale help", &mut sys, &mut settings, &mut requests);
+        assert!(requests.is_empty());
+        term.run("locale load de-DE", &mut sys, &mut settings, &mut requests);
+        assert_eq!(requests, [Request::Locale("load de-DE".into())]);
+        assert_eq!(settings.keyboard_layout, layout);
+    }
+
+    #[test]
+    fn layout_help_stays_local_and_import_keeps_spaces_in_path() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        term.run("layout help", &mut sys, &mut settings, &mut requests);
+        assert!(requests.is_empty());
+        assert!(term.lines.iter().any(|l| l.text.contains("layout new <id>")));
+        term.run("layout import /home/user/my keys.orblayout", &mut sys, &mut settings, &mut requests);
+        assert_eq!(requests, [Request::Layout("import /home/user/my keys.orblayout".into())]);
     }
 
     #[test]

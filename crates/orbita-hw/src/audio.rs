@@ -1,4 +1,5 @@
 //! Non-blocking system cues. PIT channel 2 is independent of the scheduler timer.
+pub mod ac97;
 use orbita_arch_x86_64::io::Port;
 
 /// Frequencies in Hz paired with exclusive end times in milliseconds.

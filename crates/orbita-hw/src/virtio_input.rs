@@ -49,7 +49,7 @@ pub struct VirtioTablet {
     head_to_buf: Vec<u16>,
     max_x: f32,
     max_y: f32,
-    state: PointerState,
+    pending: PointerReports,
 }
 
 unsafe impl Send for VirtioTablet {}
@@ -86,7 +86,7 @@ impl VirtioTablet {
             head_to_buf,
             max_x,
             max_y,
-            state: PointerState { x: 0.5, y: 0.5, ..Default::default() },
+            pending: PointerReports::default(),
         })
     }
 
@@ -94,54 +94,144 @@ impl VirtioTablet {
     ///
     /// Поле `wheel` и флаг `moved` сбрасываются после чтения.
     pub fn poll(&mut self) -> PointerState {
-        let mut requeue = Vec::new();
-        while let Some((head, _len)) = self.eventq.pop_used() {
+        if let Some(report) = self.pending.reports.pop_front() {
+            return report;
+        }
+        // A single batch can contain several complete clicks. Drain at most
+        // one ring, returning its descriptors only after collecting the batch.
+        let mut requeue = [0usize; EVENT_BUFFERS];
+        let mut count = 0;
+        while count < EVENT_BUFFERS {
+            let Some((head, len)) = self.eventq.pop_used() else {
+                break;
+            };
             let bi = self.head_to_buf[head as usize] as usize;
             let b = self.buffers[bi];
-            let ty = u16::from_le_bytes([b[0], b[1]]);
-            let code = u16::from_le_bytes([b[2], b[3]]);
-            let value = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-            match ty {
-                EV_ABS if code == ABS_X => {
-                    self.state.x = value as f32 / self.max_x;
-                    self.state.moved = true;
-                }
-                EV_ABS if code == ABS_Y => {
-                    self.state.y = value as f32 / self.max_y;
-                    self.state.moved = true;
-                }
-                EV_KEY => {
-                    let bit = match code {
-                        BTN_LEFT => 1,
-                        BTN_RIGHT => 2,
-                        BTN_MIDDLE => 4,
-                        _ => 0,
-                    };
-                    if value != 0 {
-                        self.state.buttons |= bit;
-                    } else {
-                        self.state.buttons &= !bit;
-                    }
-                    self.state.moved = true;
-                }
-                EV_REL if code == REL_WHEEL => {
-                    self.state.wheel += value;
-                    self.state.moved = true;
-                }
-                EV_SYN | _ => {}
+            if len == 8 {
+                self.pending.feed(
+                    u16::from_le_bytes([b[0], b[1]]),
+                    u16::from_le_bytes([b[2], b[3]]),
+                    i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+                    self.max_x,
+                    self.max_y,
+                );
             }
-            requeue.push(bi);
+            requeue[count] = bi;
+            count += 1;
         }
-        for bi in requeue {
+        for &bi in &requeue[..count] {
             let addr = self.buffers[bi].as_mut_ptr() as u64;
             if let Ok(head) = self.eventq.push(&[], &[(addr, 8)]) {
                 self.head_to_buf[head as usize] = bi as u16;
             }
         }
-        self.eventq.kick();
-        let s = self.state;
-        self.state.wheel = 0;
-        self.state.moved = false;
-        s
+        if count != 0 {
+            self.eventq.kick();
+        }
+        self.pending
+            .reports
+            .pop_front()
+            .unwrap_or(self.pending.committed)
+    }
+}
+
+/// Only expose complete SYN_REPORT packets. Coalesce motion but preserve
+/// every button edge, including paired down/up reports from one slow frame.
+struct PointerReports {
+    current: PointerState,
+    committed: PointerState,
+    last_edge: bool,
+    reports: alloc::collections::VecDeque<PointerState>,
+}
+
+impl Default for PointerReports {
+    fn default() -> Self {
+        let initial = PointerState {
+            x: 0.5,
+            y: 0.5,
+            ..Default::default()
+        };
+        Self {
+            current: initial,
+            committed: initial,
+            last_edge: false,
+            reports: Default::default(),
+        }
+    }
+}
+
+impl PointerReports {
+    fn feed(&mut self, ty: u16, code: u16, value: i32, max_x: f32, max_y: f32) {
+        let s = &mut self.current;
+        match (ty, code) {
+            (EV_ABS, ABS_X) => s.x = (value as f32 / max_x).clamp(0., 1.),
+            (EV_ABS, ABS_Y) => s.y = (value as f32 / max_y).clamp(0., 1.),
+            (EV_KEY, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) => {
+                let bit = 1 << (code - BTN_LEFT);
+                if value != 0 {
+                    s.buttons |= bit;
+                } else {
+                    s.buttons &= !bit;
+                }
+            }
+            (EV_REL, REL_WHEEL) => s.wheel = s.wheel.saturating_add(value),
+            (EV_SYN, 0) => {
+                if s.moved {
+                    if let Some(last) = self
+                        .reports
+                        .back_mut()
+                        .filter(|p| p.buttons == 0 && s.buttons == 0 && !self.last_edge)
+                    {
+                        // Only combine pure unpressed motion, never drag endpoints.
+                        let wheel = last.wheel.saturating_add(s.wheel);
+                        *last = PointerState { wheel, ..*s };
+                    } else {
+                        self.reports.push_back(*s);
+                    }
+                    self.last_edge = self.committed.buttons != s.buttons;
+                    s.wheel = 0;
+                    s.moved = false;
+                    self.committed = *s;
+                }
+                return;
+            }
+            _ => return,
+        }
+        s.moved = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_double_click_survives_one_poll_batch() {
+        let mut queue = PointerReports::default();
+        for value in [1, 0, 1, 0] {
+            queue.feed(EV_KEY, BTN_LEFT, value, 1., 1.);
+            queue.feed(EV_SYN, 0, 0, 1., 1.);
+        }
+        assert_eq!(
+            queue.reports.iter().map(|s| s.buttons).collect::<Vec<_>>(),
+            [1, 0, 1, 0]
+        );
+        assert_eq!(queue.committed.buttons, 0);
+        assert!(!queue.committed.moved);
+    }
+
+    #[test]
+    fn motion_waits_for_sync_and_wheel_is_consumed_once() {
+        let mut queue = PointerReports::default();
+        for value in 1..=3 {
+            queue.feed(EV_ABS, ABS_X, value, 4., 4.);
+            assert_ne!(queue.committed.x, value as f32 / 4.);
+            queue.feed(EV_REL, REL_WHEEL, 1, 4., 4.);
+            queue.feed(EV_SYN, 0, 0, 4., 4.);
+        }
+        let report = queue.reports.pop_front().unwrap();
+        assert_eq!((report.x, report.wheel), (0.75, 3));
+        assert_eq!(queue.committed.wheel, 0);
+        assert!(queue.reports.is_empty());
     }
 }

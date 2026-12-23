@@ -75,10 +75,41 @@ pub struct WallClock {
     pub month: u8,
 }
 
+/// Bounded response from the cooperative HTTP transport.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HttpProgress {
+    /// Payload bytes seen so far. A missing length is not zero.
+    Receiving {
+        /// Number of payload bytes received.
+        received: usize,
+        /// Declared payload length, when known.
+        total: Option<usize>,
+    },
+    /// Final status and bounded response body.
+    Complete {
+        /// HTTP response status code.
+        status: u16,
+        /// Media type reported by the peer.
+        content_type: String,
+        /// Received body without the HTTP headers.
+        body: Vec<u8>,
+    },
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
+    /// Queue one GET without blocking the frame loop.
+    fn http_start(&mut self, _url: &str) -> Result<u64, String> {
+        Err(String::from("HTTP unavailable"))
+    }
+    /// Advance a request. Completion and failure both consume the ticket.
+    fn http_poll(&mut self, _ticket: u64) -> Result<HttpProgress, String> {
+        Err(String::from("HTTP unavailable"))
+    }
+    /// Release a pending request on navigation or window close.
+    fn http_cancel(&mut self, _ticket: u64) {}
     /// Выполнить строку shell'а.
     fn exec(&mut self, line: &str) -> ExecOutput;
     /// Execute `line` in the absolute working directory `cwd` of one window.
@@ -87,6 +118,24 @@ pub trait SystemPort {
     /// `cd`), and the system's default directory is unchanged. Output and
     /// exit status are returned even for a failed command.
     fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput;
+    /// Start only plain, interactive installs. Return None to run the shell
+    /// normally (including scripts, compounds and volatile volumes).
+    fn begin_install(&mut self, _line: &str) -> Option<Result<String, String>> { None }
+    /// Inspect a local package and return its canonical app ID and declared version.
+    /// No program is executed. The host must validate again on installation.
+    fn inspect_package(&self, _bytes: &[u8]) -> Result<(String, String), String> {
+        Err(String::from("ORBEXEC unavailable"))
+    }
+    /// Transfer the same reviewed snapshot into the cooperative installation queue.
+    fn install_file(&mut self, _bytes: Vec<u8>) -> Result<String, String> {
+        Err(String::from("Persistent installation unavailable"))
+    }
+    /// Explicitly installed apps, distinct from bundled packages.
+    fn installed_apps(&mut self) -> Option<Vec<String>> { None }
+    /// Advance one bounded slice. Values below 100 indicate work remaining.
+    fn poll_install(&mut self, _cancel: bool) -> Result<u8, String> {
+        Err(String::from("install unavailable"))
+    }
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
     /// Содержимое каталога.

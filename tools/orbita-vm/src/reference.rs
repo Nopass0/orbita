@@ -15,15 +15,49 @@ mod boot_log;
 #[cfg(any(windows, test))]
 mod windows_temp;
 
-use self::boot_log::{BootLog, GUI_MARKER};
+use self::boot_log::{BootLog, GUI_MARKER, PHONE_MARKER};
 
 const MIB: u64 = 1024 * 1024;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const BOOT_LOG_LIMIT: u64 = 2 * MIB;
-const EFI: &str = "target/x86_64-orbita-uefi/release/orbita-kernel.efi";
+const EFI: &str = "x86_64-orbita-uefi/release/orbita-kernel.efi";
+const PHONE_TARGET: &str = "target/orbita-vm-phone";
 const PKG: &str = "target/orbita-pkg.img";
 const QEMU_TEMP: &str = "qemu-temp";
 static SESSION_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Both profiles use the x86-64 software renderer. The phone shell has
+/// its own build tree so selecting it cannot replace a desktop EFI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Guest {
+    #[default]
+    Desktop,
+    Phone,
+}
+
+impl Guest {
+    fn kernel_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Desktop => &["kernel", "--locked"],
+            Self::Phone => &["kernel", "--locked", "--features", "phone", "--target-dir", PHONE_TARGET],
+        }
+    }
+
+    fn efi(self, root: &Path) -> PathBuf {
+        let target = match self {
+            Self::Desktop => "target",
+            Self::Phone => PHONE_TARGET,
+        };
+        root.join(target).join(EFI)
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Desktop => GUI_MARKER,
+            Self::Phone => PHONE_MARKER,
+        }
+    }
+}
 
 /// Reserves a uniquely owned temporary directory; never reuses an existing one.
 struct Session(PathBuf);
@@ -166,10 +200,10 @@ fn executable(root: &Path) -> PathBuf {
 
 /// Builds only the two artifacts used by the reference runner in the repository.
 /// It does not invoke the dev manager hot-reload route or use its disk.
-fn build(root: &Path) -> Result<(), String> {
+fn build(root: &Path, guest: Guest) -> Result<(), String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     for args in [
-        &["kernel", "--locked"][..],
+        guest.kernel_args(),
         &[
             "run",
             "--release",
@@ -196,7 +230,7 @@ fn build(root: &Path) -> Result<(), String> {
 
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
-fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, smoke: bool) -> Command {
+fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: Guest, smoke: bool) -> Command {
     let mut child = Command::new(executable(root));
     // The whole directory belongs to Session and is reclaimed after Emulator
     // has waited for the child. Never sweep the parent's shared TEMP directory.
@@ -210,7 +244,10 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, smoke: 
     child
         .args([
             "-name",
-            "Orbita VM reference (QEMU TCG)",
+            match guest {
+                Guest::Desktop => "Orbita VM reference (QEMU TCG)",
+                Guest::Phone => "Orbita Phone (QEMU TCG)",
+            },
             "-machine",
             "q35",
             "-accel",
@@ -249,6 +286,13 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, smoke: 
             "-drive",
             "format=raw,file=fat:rw:esp",
         ]);
+    if guest == Guest::Phone {
+        // The guest maps a single absolute pointer to the portrait viewport.
+        child.args([
+            "-fw_cfg", "opt/ovmf/XResolution,string=1920",
+            "-fw_cfg", "opt/ovmf/YResolution,string=1080",
+        ]);
+    }
     if smoke {
         child.args(["-display", "none", "-serial", "file:serial.log"]);
     } else {
@@ -269,13 +313,13 @@ impl Drop for Emulator {
     }
 }
 
-/// Polls a bounded serial capture until the software desktop produces a frame.
+/// Polls a bounded serial capture until the chosen software shell draws a frame.
 /// On error the caller-owned process guard terminates the emulator.
-fn verify_boot(emulator: &mut Emulator, log: &Path) -> Result<(), String> {
+fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), String> {
     let start = Instant::now();
-    let mut scan = BootLog::default();
+    let mut scan = BootLog::new(guest);
     while start.elapsed() < BOOT_TIMEOUT {
-        let frame_seen = match fs::File::open(log) {
+        let ready = match fs::File::open(log) {
             Ok(mut file) => {
                 let bytes = file.metadata().map_err(|error| error.to_string())?.len();
                 scan.poll(&mut file, bytes, BOOT_LOG_LIMIT)
@@ -286,28 +330,28 @@ fn verify_boot(emulator: &mut Emulator, log: &Path) -> Result<(), String> {
         };
         // An already observed backend failure cannot be hidden by a marker
         // emitted before the emulator exited.
-        if let Some(status) = emulator.0.try_wait().map_err(|error| error.to_string())? {
-            if !status.success() || !frame_seen {
-                let phase = if frame_seen { "after" } else { "before" };
-                return Err(format!("QEMU exited {phase} the guest marker: {status}"));
-            }
+        if let Some(status) = emulator.0.try_wait().map_err(|error| error.to_string())?
+            && (!status.success() || !ready)
+        {
+            let phase = if ready { "after" } else { "before" };
+            return Err(format!("QEMU exited {phase} the guest marker: {status}"));
         }
-        if frame_seen {
-            println!("guest confirmed: {GUI_MARKER}");
+        if ready {
+            println!("guest confirmed: {}", guest.marker());
             return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
     Err(format!(
-        "Orbita desktop marker did not arrive within {} seconds",
-        BOOT_TIMEOUT.as_secs()
+        "Orbita boot not confirmed within {} seconds (expected {})",
+        BOOT_TIMEOUT.as_secs(), guest.marker()
     ))
 }
 
 /// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
 /// `build_first` refreshes the artifacts, `smoke` stops after one software frame.
 /// No host disk, networking, GPU passthrough or native Orbita VMM is used.
-pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(), String> {
+pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
     let temp =
@@ -316,7 +360,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
         stage_file(&root.join(source), &temp.0.join(target), 32 * MIB)?;
     }
     if build_first {
-        build(&root)?;
+        build(&root, guest)?;
     }
     let child_temp = temp.0.join(QEMU_TEMP);
     fs::create_dir(&child_temp)
@@ -327,7 +371,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
         .map_err(|error| format!("could not prepare Windows QEMU temporary path: {error}"))?;
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
-    stage_file(&root.join(EFI), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
+    stage_file(&guest.efi(&root), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
     stage_file(&root.join(PKG), &temp.0.join("packages.img"), 512 * MIB)?;
     let disk = temp.0.join("disk.img");
     let image = DiskImage::create_new(&disk, plan.disk_bytes)
@@ -338,16 +382,19 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, smoke: bool) -> Result<(),
         plan.ram_bytes / MIB,
         image.capacity()
     );
+    if guest == Guest::Phone {
+        println!("profile=phone input=virtio-tablet-pci");
+    }
     drop(image);
     {
-        let child = command(&root, &temp.0, &child_temp, plan, smoke)
+        let child = command(&root, &temp.0, &child_temp, plan, guest, smoke)
             .spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
             })?;
         let mut emulator = Emulator(child);
         if smoke {
-            verify_boot(&mut emulator, &temp.0.join("serial.log"))?;
+            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest)?;
         } else {
             let status = emulator.0.wait().map_err(|error| error.to_string())?;
             if !status.success() {
@@ -375,7 +422,7 @@ mod tests {
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
         let scratch = session.join(QEMU_TEMP);
-        let c = command(&root, &session, &scratch, plan, true);
+        let c = command(&root, &session, &scratch, plan, Guest::Desktop, true);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -403,6 +450,33 @@ mod tests {
         assert!(drives.iter().any(|s| s.starts_with("file=disk.img,")));
         assert!(drives.iter().any(|s| s.starts_with("file=packages.img,")));
         assert!(drives.iter().all(|s| !s.contains("with spaces")));
+    }
+
+    #[test]
+    fn phone_uses_a_separate_kernel_and_single_absolute_pointer() {
+        let guest = Guest::Phone;
+        let root = Path::new("repo");
+        let session = Path::new("session");
+        let plan = VmPlan::new(CpuBackend::Software, 2, 512, 32).unwrap();
+        assert_eq!(Guest::Desktop.efi(root), root.join("target").join(EFI));
+        assert_eq!(guest.efi(root), root.join(PHONE_TARGET).join(EFI));
+        assert!(guest.kernel_args().windows(2).any(|p| p == ["--features", "phone"]));
+        assert!(guest.kernel_args().windows(2).any(|p| p == ["--target-dir", PHONE_TARGET]));
+        for smoke in [true, false] {
+            let c = command(root, session, &session.join(QEMU_TEMP), plan, guest, smoke);
+            let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
+            for pair in [
+                ["-device", "virtio-tablet-pci"],
+                ["-fw_cfg", "opt/ovmf/XResolution,string=1920"],
+                ["-fw_cfg", "opt/ovmf/YResolution,string=1080"],
+                ["-net", "none"],
+                ["-serial", if smoke { "file:serial.log" } else { "stdio" }],
+            ] {
+                assert_eq!(args.windows(2).filter(|w| *w == pair).count(), 1);
+            }
+            assert_eq!(args.windows(2).any(|p| p == ["-display", "none"]), smoke);
+            assert_eq!(c.get_current_dir(), Some(session));
+        }
     }
 
     #[test]
@@ -441,8 +515,8 @@ mod tests {
             assert_eq!(child.0.wait().unwrap().code(), Some(code));
             fs::write(&log, if marker { GUI_MARKER } else { "booting" }).unwrap();
             match expected {
-                Some(message) => assert!(verify_boot(&mut child, &log).unwrap_err().contains(message)),
-                None => verify_boot(&mut child, &log).unwrap(),
+                Some(message) => assert!(verify_boot(&mut child, &log, Guest::Desktop).unwrap_err().contains(message)),
+                None => verify_boot(&mut child, &log, Guest::Desktop).unwrap(),
             }
         }
     }

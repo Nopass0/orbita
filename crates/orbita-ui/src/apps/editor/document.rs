@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::EditorApp;
+use super::{DOCUMENTS, Document};
 use crate::clipboard::{Clipboard, MAX_TEXT_BYTES, TextTooLarge};
 use crate::input::Key;
 use crate::system::SystemPort;
@@ -43,7 +43,7 @@ pub(super) fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-impl EditorApp {
+impl Document {
     /// Число скалярных значений Unicode в строке `l`.
     pub(super) fn line_len(&self, l: usize) -> usize {
         self.lines[l].chars().count()
@@ -56,7 +56,8 @@ impl EditorApp {
 
     /// Упорядоченные границы непустого выделения.
     pub(super) fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
-        self.anchor.filter(|&anchor| anchor != self.cur)
+        self.anchor
+            .filter(|&anchor| anchor != self.cur)
             .map(|anchor| (anchor.min(self.cur), anchor.max(self.cur)))
     }
 
@@ -71,8 +72,8 @@ impl EditorApp {
     }
 
     /// Удаляет выделение, соединяя начало и конец разных строк.
-    fn delete_selection(&mut self) -> bool {
-        let Some(((first, from), (last, to))) = self.selection() else { return false };
+    fn delete_selection(&mut self) {
+        let Some(((first, from), (last, to))) = self.selection() else { return };
         let from_byte = self.byte(first, from);
         let to_byte = self.byte(last, to);
         if first == last {
@@ -84,20 +85,17 @@ impl EditorApp {
             self.lines.drain(first + 1..=last);
         }
         self.move_to((first, from), false);
-        self.dirty = true;
-        true
     }
 
-    /// Копирует выделение в общий буфер; при отсутствии выделения — ничего.
-    /// Если `cut` задан, удаление выполняется только после успешного копирования.
-    pub(super) fn copy_selection(&mut self, clipboard: &mut Clipboard, cut: bool) -> Result<(), TextTooLarge> {
-        let Some(((first, from), (last, to))) = self.selection() else { return Ok(()) };
+    /// Extracts a bounded copy for clipboard or undo history.
+    pub(super) fn selected_text(&self, limit: usize) -> Result<String, TextTooLarge> {
+        let Some(((first, from), (last, to))) = self.selection() else { return Ok(String::new()) };
         let mut text = String::new();
         for line in first..=last {
             let lo = if line == first { self.byte(first, from) } else { 0 };
             let hi = if line == last { self.byte(last, to) } else { self.lines[line].len() };
             let piece = &self.lines[line][lo..hi];
-            if text.len().saturating_add(piece.len()).saturating_add(usize::from(line != first)) > MAX_TEXT_BYTES {
+            if text.len().saturating_add(piece.len()).saturating_add(usize::from(line != first)) > limit {
                 return Err(TextTooLarge);
             }
             if line != first {
@@ -105,9 +103,21 @@ impl EditorApp {
             }
             text.push_str(piece);
         }
-        clipboard.set_text(&text)?;
-        if cut {
-            self.delete_selection();
+        Ok(text)
+    }
+
+    /// Вырезание меняет текст только после успешного копирования.
+    pub(super) fn copy_selection(
+        &mut self,
+        clipboard: &mut Clipboard,
+        cut: bool,
+    ) -> Result<(), TextTooLarge> {
+        if self.selection().is_none() {
+            return Ok(());
+        }
+        clipboard.set_text(&self.selected_text(MAX_TEXT_BYTES)?)?;
+        if cut && !self.read_only {
+            self.replace(String::new());
         }
         Ok(())
     }
@@ -133,6 +143,11 @@ impl EditorApp {
         if text.is_empty() {
             return;
         }
+        self.replace(text);
+    }
+
+    /// Applies a normalized replacement without recording a second undo entry.
+    pub(super) fn apply(&mut self, text: &str) {
         self.delete_selection();
         let (line, col) = self.cur;
         let byte = self.byte(line, col);
@@ -146,54 +161,25 @@ impl EditorApp {
             last.push_str(&tail);
             self.lines.splice(line + 1..line + 1, inserted);
         } else {
-            self.lines[line].insert_str(byte, &text);
+            self.lines[line].insert_str(byte, text);
             self.cur.1 += text.chars().count();
         }
         self.anchor = None;
-        self.dirty = true;
+        self.message = None;
+        self.reveal_cursor = true;
     }
 
-    /// Удаляет выделение или символ перед курсором, объединяя строки на границе.
-    pub(super) fn backspace(&mut self) {
-        if self.read_only || self.delete_selection() {
+    /// Backspace и Delete сводятся к той же операции, что замена выделения.
+    pub(super) fn erase(&mut self, backward: bool) {
+        if self.read_only {
             return;
         }
-        let (l, c) = self.cur;
-        if c > 0 {
-            let b0 = self.byte(l, c - 1);
-            let b1 = self.byte(l, c);
-            self.lines[l].replace_range(b0..b1, "");
-            self.cur.1 -= 1;
-        } else if l > 0 {
-            let line = self.lines.remove(l);
-            let len = self.line_len(l - 1);
-            self.lines[l - 1].push_str(&line);
-            self.cur = (l - 1, len);
-        } else {
-            return;
+        if self.selection().is_none() {
+            self.navigate(if backward { Key::Left } else { Key::Right }, true, false);
         }
-        self.anchor = None;
-        self.dirty = true;
-    }
-
-    /// Удаляет выделение или символ под курсором, объединяя строки на границе.
-    pub(super) fn delete(&mut self) {
-        if self.read_only || self.delete_selection() {
-            return;
+        if self.selection().is_some() {
+            self.replace(String::new());
         }
-        let (l, c) = self.cur;
-        if c < self.line_len(l) {
-            let b0 = self.byte(l, c);
-            let b1 = self.byte(l, c + 1);
-            self.lines[l].replace_range(b0..b1, "");
-        } else if l + 1 < self.lines.len() {
-            let next = self.lines.remove(l + 1);
-            self.lines[l].push_str(&next);
-        } else {
-            return;
-        }
-        self.anchor = None;
-        self.dirty = true;
     }
 
     /// Обрабатывает перемещение курсора; стрелки без Shift снимают выделение.
@@ -203,10 +189,22 @@ impl EditorApp {
         let last = self.lines.len() - 1;
         let to = match key {
             Key::Left => old.map(|(start, _)| start).unwrap_or_else(|| {
-                if col > 0 { (line, col - 1) } else if line > 0 { (line - 1, self.line_len(line - 1)) } else { self.cur }
+                if col > 0 {
+                    (line, col - 1)
+                } else if line > 0 {
+                    (line - 1, self.line_len(line - 1))
+                } else {
+                    self.cur
+                }
             }),
             Key::Right => old.map(|(_, end)| end).unwrap_or_else(|| {
-                if col < self.line_len(line) { (line, col + 1) } else if line < last { (line + 1, 0) } else { self.cur }
+                if col < self.line_len(line) {
+                    (line, col + 1)
+                } else if line < last {
+                    (line + 1, 0)
+                } else {
+                    self.cur
+                }
             }),
             Key::Up if line > 0 => (line - 1, col.min(self.line_len(line - 1))),
             Key::Down if line < last => (line + 1, col.min(self.line_len(line + 1))),
@@ -222,28 +220,41 @@ impl EditorApp {
     /// Сохраняет в текущий путь или в незанятое имя каталога документов.
     /// Меняет путь и признак изменений только после успешной записи.
     pub(super) fn save_document(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
-        if self.read_only {
-            return Err(String::from("этот файл нельзя сохранять как текст UTF-8"));
+        if self.pending_creation
+            && let Some(path) = &self.path
+            && !super::available(sys, path)?
+        {
+            return Err(String::from("файл уже существует"));
         }
-        const FOLDER: &str = "/home/user/Документы";
         let path = match &self.path {
             Some(p) => p.clone(),
             None => {
-                let entries = sys.list_dir(FOLDER)?;
+                let entries = sys.list_dir(DOCUMENTS)?;
                 let names: BTreeSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
                 let name = if !names.contains("без имени.txt") {
                     String::from("без имени.txt")
                 } else {
-                    (2..=names.len() + 1).map(|i| format!("без имени {i}.txt"))
+                    (2..=names.len() + 1)
+                        .map(|i| format!("без имени {i}.txt"))
                         .find(|name| !names.contains(name.as_str()))
                         .ok_or_else(|| String::from("нет свободного имени"))?
                 };
-                crate::system::join_path(FOLDER, &name)
+                crate::system::join_path(DOCUMENTS, &name)
             }
         };
+        self.write_to(sys, path)
+    }
+
+    /// Commits the name and dirty state only after the entire write succeeds.
+    pub(super) fn write_to(&mut self, sys: &mut dyn SystemPort, path: String) -> Result<(), String> {
+        if self.read_only {
+            return Err(String::from("этот файл нельзя сохранять как текст UTF-8"));
+        }
         let text = self.lines.join(self.newline.separator());
         sys.write_file(&path, text.as_bytes())?;
         self.path = Some(path);
+        self.pending_creation = false;
+        self.history.mark_saved();
         self.dirty = false;
         Ok(())
     }

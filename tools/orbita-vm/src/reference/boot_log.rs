@@ -1,18 +1,28 @@
 //! Incremental recognition of the boot marker in a session-owned log.
 
+use super::Guest;
 use std::io::{self, Read, Seek, SeekFrom};
 
 const CHUNK: usize = 4096;
 pub(super) const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
+pub(super) const PHONE_MARKER: &str = "Orbita OS: phone shell ready";
+const _: () = assert!(GUI_MARKER.len() >= PHONE_MARKER.len());
 const OVERLAP: usize = GUI_MARKER.len() - 1;
 
 #[derive(Default)]
 pub(super) struct BootLog {
+    guest: Guest,
+    saw_frame: bool,
+    saw_phone: bool,
     consumed: u64,
     tail: Option<([u8; OVERLAP], usize)>,
 }
 
 impl BootLog {
+    pub(super) fn new(guest: Guest) -> Self {
+        Self { guest, ..Self::default() }
+    }
+
     /// Scan only new bytes up to this poll's observed file length.
     ///
     /// An incomplete marker may span chunks or writes. Truncation and a
@@ -40,13 +50,16 @@ impl BootLog {
             carried = *count;
             buf[..carried].copy_from_slice(&tail[..carried]);
         }
-        let mut found = false;
         while self.consumed < length {
             let incoming = (length - self.consumed).min(CHUNK as u64) as usize;
             let end = carried + incoming;
             reader.read_exact(&mut buf[carried..end])?;
-            found |= buf[..end].windows(GUI_MARKER.len())
+            self.saw_frame |= buf[..end].windows(GUI_MARKER.len())
                 .any(|text| text == GUI_MARKER.as_bytes());
+            if self.guest == Guest::Phone {
+                self.saw_phone |= buf[..end].windows(PHONE_MARKER.len())
+                    .any(|text| text == PHONE_MARKER.as_bytes());
+            }
             carried = OVERLAP.min(end);
             buf.copy_within(end - carried..end, 0);
             self.consumed += incoming as u64;
@@ -54,7 +67,7 @@ impl BootLog {
         let mut tail = [0; OVERLAP];
         tail[..carried].copy_from_slice(&buf[..carried]);
         self.tail = Some((tail, carried));
-        Ok(found)
+        Ok(self.saw_frame && (self.guest == Guest::Desktop || self.saw_phone))
     }
 }
 
@@ -73,6 +86,20 @@ mod tests {
         assert!(!scan.poll(&mut reader, CHUNK as u64, 16384).unwrap());
         assert!(scan.poll(&mut reader, source.len() as u64, 16384).unwrap());
         assert_eq!(scan.consumed, source.len() as u64);
+    }
+
+    #[test]
+    fn phone_requires_both_frame_and_ready_even_when_split_or_reordered() {
+        for (first, second) in [(GUI_MARKER, PHONE_MARKER), (PHONE_MARKER, GUI_MARKER)] {
+            let mut log = first.as_bytes().to_vec();
+            log.resize(CHUNK - 6, b'.');
+            log.extend_from_slice(second.as_bytes());
+            let mut reader = Cursor::new(&log);
+            let mut scan = BootLog::new(Guest::Phone);
+            assert!(!scan.poll(&mut reader, first.len() as u64, 16384).unwrap());
+            assert!(!scan.poll(&mut reader, CHUNK as u64, 16384).unwrap());
+            assert!(scan.poll(&mut reader, log.len() as u64, 16384).unwrap());
+        }
     }
 
     #[test]

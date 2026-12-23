@@ -17,6 +17,17 @@ pub fn init_early_console() {
     SERIAL.lock().init();
 }
 
+/// Poll the local serial console without waiting. A UART error indicates
+/// that the current command can no longer be trusted as complete.
+pub fn poll_console() -> Result<Option<u8>, orbita_arch_x86_64::serial::SerialInputError> {
+    SERIAL.lock().try_read()
+}
+
+/// Echo one input byte, including a single byte of UTF-8.
+pub fn echo_byte(byte: u8) {
+    SERIAL.lock().write_byte(byte);
+}
+
 /// Write `message` without a line break.
 pub fn log(message: &str) {
     let _ = SERIAL.lock().write_str(message);

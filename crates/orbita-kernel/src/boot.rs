@@ -42,11 +42,51 @@ pub(crate) fn application_processors() -> ([u8; 7], usize) {
     (ids, used)
 }
 
+/// Consult only the boot image's filesystem while boot services are active.
+/// One extra byte distinguishes a full valid record from a truncated prefix.
+#[cfg(not(any(feature = "phone", feature = "server")))]
+fn requested_mode() -> Option<(usize, usize)> {
+    use orbita_video::boot_mode;
+    use uefi::proto::media::file::{File, FileAttribute, FileMode};
+
+    let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
+    let mut root = fs.open_volume().ok()?;
+    let mut file = root
+        .open(cstr16!("orbita-mode.txt"), FileMode::Read, FileAttribute::empty())
+        .ok()?
+        .into_regular_file()?;
+    let mut record = [0; boot_mode::MAX_BYTES + 1];
+    let mut used = 0;
+    while used < record.len() {
+        let count = file.read(&mut record[used..]).ok()?;
+        if count == 0 {
+            break;
+        }
+        used += count;
+    }
+    boot_mode::parse(&record[..used])
+}
+
 pub(crate) fn select_best_mode(gop: &mut GraphicsOutput) {
     log_gop_modes(gop);
 
     let current = gop.current_mode_info().resolution();
     let current_aspect = aspect_ratio(current.0, current.1);
+
+    #[cfg(not(any(feature = "phone", feature = "server")))]
+    if let Some((width, height)) = requested_mode() {
+        let requested = gop.modes().find(|mode| {
+            is_direct_framebuffer_mode(mode) && mode.info().resolution() == (width, height)
+        });
+        if let Some(mode) = requested
+            && gop.set_mode(&mode).is_ok()
+            && gop.current_mode_info().resolution() == (width, height)
+        {
+            println!("Orbita OS: selected GOP mode {}x{} (orbita-mode.txt)", width, height);
+            return;
+        }
+        println!("Orbita OS: requested GOP mode {}x{} unavailable, using auto", width, height);
+    }
 
     let best_mode = gop
         .modes()

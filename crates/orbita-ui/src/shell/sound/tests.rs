@@ -1,0 +1,419 @@
+use super::*;
+use crate::{gfx::bitmap::crc32, shell::profile};
+use alloc::vec::Vec;
+
+fn fixture(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+    let mut file = Vec::from(&b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0"[..]);
+    file.extend(channels.to_le_bytes());
+    file.extend(rate.to_le_bytes());
+    file.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    file.extend((channels * 2).to_le_bytes());
+    file.extend(16u16.to_le_bytes());
+    file.extend(b"JUNK\x01\0\0\0x\0data");
+    file.extend((samples.len() as u32 * 2).to_le_bytes());
+    file.extend(samples.iter().flat_map(|v| v.to_le_bytes()));
+    let size = (file.len() - 8) as u32;
+    file[4..8].copy_from_slice(&size.to_le_bytes());
+    file
+}
+
+fn pcm() -> Settings {
+    let mut settings = Settings::default();
+    settings.mixer.pcm = true;
+    settings.sounds = false;
+    settings.volume = 1.;
+    settings
+}
+
+#[test]
+fn wave_validates_declared_size_stride_byte_rate_and_partial_frames() {
+    let f = fixture(44100, 2, &[1, -1, 3, -3]);
+    assert!(Wave::parse(f.clone()).is_some());
+    for end in 0..f.len() {
+        assert!(Wave::parse(f[..end].to_vec()).is_none());
+    }
+    for index in [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 40, 46, 50] {
+        let mut corrupt = f.clone();
+        corrupt[index] ^= 255;
+        assert!(Wave::parse(corrupt).is_none(), "field {index}");
+    }
+    assert!(Wave::parse(fixture(48000, 2, &[1, 2, 3])).is_none());
+    assert!(Wave::parse(fixture(48000, 2, &[])).is_none());
+    assert!(Wave::parse(fixture(7999, 1, &[0])).is_none());
+    assert!(Wave::parse(fixture(96001, 1, &[0])).is_none());
+}
+
+#[test]
+fn mono_interpolates_without_copying_a_second_clip_and_stereo_keeps_channels() {
+    let mut mono = Wave::parse(fixture(24000, 1, &[-30000, 30000])).unwrap();
+    for sample in [-30000, 0, 30000, 30000] {
+        assert_eq!(mono.next(), Some([sample, sample]));
+    }
+    assert_eq!(mono.next(), None);
+    let mut stereo = Wave::parse(fixture(96000, 2, &[1, 2, 3, 4, 5, 6, 7, 8])).unwrap();
+    assert_eq!(stereo.next(), Some([1, 2]));
+    assert_eq!(stereo.next(), Some([5, 6]));
+    assert_eq!(stereo.next(), None);
+}
+
+#[test]
+fn two_live_streams_mix_then_saturate_and_muted_channels_advance() {
+    let mut audio = Audio::default();
+    let mut s = pcm();
+    audio.voices[Source::Terminal as usize].clip =
+        Wave::parse(fixture(48000, 2, &[30000, -30000].repeat(6)));
+    audio.voices[Source::Files as usize].clip =
+        Wave::parse(fixture(48000, 1, &[20000, -20000, 4000, 2000, 3000, 1000]));
+    let mut frame = [0; 2];
+    let mut check = |s: &mut Settings, expected| {
+        assert!(audio.render(s, &mut frame));
+        assert_eq!(frame, expected);
+    };
+    check(&mut s, [32767, -10000]);
+    check(&mut s, [10000, -32768]);
+    Desktop::shell_command(&mut s, "mixer master 50");
+    Desktop::shell_command(&mut s, "mixer terminal 10");
+    check(&mut s, [3500, 500]);
+    Desktop::shell_command(&mut s, "mixer terminal mute");
+    check(&mut s, [1000, 1000]);
+    Desktop::shell_command(&mut s, "mixer master mute");
+    check(&mut s, [0, 0]);
+    Desktop::shell_command(&mut s, "mixer terminal unmute");
+    Desktop::shell_command(&mut s, "mixer master unmute");
+    check(&mut s, [2000, -1000]);
+    assert!(!audio.render(&mut s, &mut frame));
+    assert!(!audio.prepare(&mut s));
+}
+
+#[test]
+fn invalid_commands_cannot_change_state_and_pit_has_no_fake_volume() {
+    let mut s = Settings::default();
+    let initial = s;
+    for command in ["mixer terminal mute", "mixer master 22", "mixer files test"] {
+        Desktop::shell_command(&mut s, command);
+        assert_eq!(s, initial);
+    }
+    let mut s = pcm();
+    let initial = s;
+    for command in [
+        "mixer master 101",
+        "mixer editor -2",
+        "mixer foo test",
+        "mixer files mute extra",
+    ] {
+        Desktop::shell_command(&mut s, command);
+        assert_eq!(s, initial);
+    }
+}
+
+#[test]
+fn v1_defaults_to_unity_and_v2_restores_gains_without_forging_hardware() {
+    let mut s = pcm();
+    Desktop::shell_command(&mut s, "mixer video 23");
+    Desktop::shell_command(&mut s, "mixer terminal mute");
+    Desktop::shell_command(&mut s, "mixer master mute");
+    let record = profile::encode(&s);
+    let mut restored = Settings::default();
+    assert!(profile::restore(&mut restored, &record));
+    assert_eq!(restored.mixer.levels, s.mixer.levels);
+    assert!(!restored.mixer.pcm);
+    assert!(restored.mixer.muted);
+    let mut bad = record;
+    bad[18] = 129 + 100;
+    let checksum = crc32(&bad[..24]);
+    bad[24..].copy_from_slice(&checksum.to_le_bytes());
+    let before = restored;
+    assert!(!profile::restore(&mut restored, &bad));
+    assert_eq!(restored, before);
+    let mut old = [0; 24];
+    old[..17].copy_from_slice(&record[..17]);
+    old[4] = 1;
+    let checksum = crc32(&old[..20]);
+    old[20..].copy_from_slice(&checksum.to_le_bytes());
+    assert!(profile::restore(&mut restored, &old));
+    assert_eq!(restored.mixer, Mixer::default());
+}
+
+#[test]
+fn video_obeys_its_own_gain_and_only_the_owning_window_can_stop_it() {
+    let mut audio = Audio::default();
+    let mut settings = pcm();
+    Desktop::shell_command(&mut settings, "mixer video 25");
+    audio.video(1, Some(AudioTrack::test_track()));
+    audio.video(2, Some(AudioTrack::test_track()));
+    audio.video(1, None);
+    let mut block = [0; 96];
+    assert!(audio.prepare(&mut settings));
+    assert!(audio.render(&mut settings, &mut block));
+    assert_eq!(block, [256; 96]);
+    audio.video(2, None);
+    assert!(!audio.prepare(&mut settings));
+}
+
+#[test]
+fn cue_timing_is_in_samples_and_inactive_output_leaves_the_buffer_untouched() {
+    let mut audio = Audio::default();
+    let mut settings = pcm();
+    settings.sounds = true;
+    assert!(audio.prepare(&mut settings));
+    let mut block = [0; 960];
+    let mut blocks = 0;
+    while audio.render(&mut settings, &mut block) {
+        assert!(block.iter().any(|s| *s != 0));
+        blocks += 1;
+    }
+    assert_eq!(blocks, 43);
+    assert!(block[192..].iter().all(|s| *s == 0));
+    assert!(!audio.prepare(&mut settings));
+    assert!(!audio.render(&mut settings, &mut block));
+    let mut check = [12; 3];
+    assert!(!audio.render(&mut settings, &mut check));
+    assert_eq!(check, [12; 3]);
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn playback_accepts_literal_paths_and_keeps_old_clip_on_failed_replacement() {
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    let path = "/home/user/тест 1.wav";
+    d.sys
+        .write_file(path, &fixture(48000, 1, &[30, 60]))
+        .unwrap();
+    d.play(Source::Files, Some(path.into()));
+    assert_eq!(d.notices[0].status, Status::Warning);
+    d.settings = pcm();
+    d.play(Source::Files, Some(path.into()));
+    d.play(Source::Files, Some("/home/user/missing.wav".into()));
+    assert_eq!(d.notices.len(), 2);
+    let mut samples = [0; 4];
+    assert!(d.audio.render(&mut d.settings, &mut samples));
+    assert_eq!(samples, [30, 30, 60, 60]);
+    d.play(Source::Files, None);
+    assert!(!d.audio.prepare(&mut d.settings));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn do_not_disturb_suppresses_app_cues_and_progress_is_silent() {
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.settings = pcm();
+    d.settings.sounds = true;
+    d.audio.audible = Some(true);
+    let notice = Notice::new("Saved", "file.md", Status::Success).from_app(AppKind::Editor);
+    d.settings.dnd = true;
+    d.notify(notice.clone());
+    assert!(!d.audio.prepare(&mut d.settings));
+    d.settings.dnd = false;
+    let mut progress = notice.clone();
+    progress.progress = Some(5);
+    d.notify(progress);
+    assert!(!d.audio.prepare(&mut d.settings));
+    d.notify(notice);
+    assert!(d.audio.prepare(&mut d.settings));
+    assert!(d.audio.voices[Source::Editor as usize].cue.is_some());
+    assert!(d.audio.voices[Source::Terminal as usize].cue.is_none());
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn closing_video_window_releases_only_the_current_owner() {
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.settings = pcm();
+    let first = d.open(AppKind::Video, None);
+    let second = d.open(AppKind::Video, None);
+    d.audio.video(
+        crate::shell::win_key(second, 0),
+        Some(AudioTrack::test_track()),
+    );
+    d.close(first);
+    assert!(d.audio.prepare(&mut d.settings));
+    d.close(second);
+    assert!(!d.audio.prepare(&mut d.settings));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn settings_controls_update_shared_master_and_only_the_target_row() {
+    use crate::{
+        FrameInput,
+        apps::{AppCx, settings::SettingsApp},
+        geom::{Rect, Vec2},
+        input::MouseButtons,
+        shell::Stats,
+        tokens::ThemeMode,
+        ui::Ui,
+    };
+    for (mode, lang) in [
+        (ThemeMode::Dark, Language::Russian),
+        (ThemeMode::Light, Language::English),
+    ] {
+        let mut ui = Ui::new();
+        let mut sys = crate::system::DemoSystem::boxed();
+        let mut app = SettingsApp::new(Some("sound"));
+        let mut s = pcm();
+        s.mode = mode;
+        s.language = lang;
+        let mut click = |settings: &mut Settings, x, y| {
+            for button in [0, MouseButtons::LEFT, 0] {
+                let input = FrameInput {
+                    width: 1024,
+                    height: 768,
+                    scale: 1.,
+                    time: ui.now + 0.1,
+                    mouse: Some(Vec2::new(x, y)),
+                    buttons: MouseButtons(button),
+                    ..Default::default()
+                };
+                ui.begin(&input);
+                ui.layer(1, ui.screen());
+                app.ui(
+                    &mut AppCx {
+                        ui: &mut ui,
+                        sys: sys.as_mut(),
+                        settings,
+                        stats: &Stats::default(),
+                        requests: &mut Vec::new(),
+                        focused: true,
+                        wid: 21,
+                    },
+                    Rect::new(0., 0., 900., 630.),
+                );
+                ui.end();
+            }
+        };
+        click(&mut s, 507., 86.);
+        assert!((s.volume - 0.5).abs() < 0.01);
+        click(&mut s, 507., 286.);
+        assert_eq!(s.mixer.gain(Source::Terminal), 50);
+        click(&mut s, 822., 286.);
+        assert_eq!(s.mixer.gain(Source::Terminal), 0);
+        assert_eq!(s.mixer.gain(Source::Files), 100);
+        click(&mut s, 822., 286.);
+        assert_eq!(s.mixer.gain(Source::Terminal), 50);
+        click(&mut s, 738., 286.);
+        assert_ne!(s.mixer.pending_test, 0);
+    }
+}
+
+#[test]
+fn pc_speaker_respects_master_system_and_channel_mutes_after_pcm_disappears() {
+    let mut s = pcm();
+    s.sounds = true;
+    Desktop::shell_command(&mut s, "mixer system 35");
+    Desktop::shell_command(&mut s, "mixer system mute");
+    // PCM master remains enabled for media. PIT only has the system channel.
+    assert!(s.output_enabled());
+    s.mixer.pcm = false;
+    assert!(!s.output_enabled());
+    Desktop::shell_command(&mut s, "mixer master unmute");
+    assert!(s.output_enabled());
+    assert_eq!(s.mixer.gain(Source::System), 35);
+    Desktop::shell_command(&mut s, "mixer master mute");
+    assert!(!s.output_enabled());
+    Desktop::shell_command(&mut s, "sound on");
+    assert!(!s.output_enabled());
+    s.volume = 0.;
+    s.set_output_enabled(true);
+    assert!(s.output_enabled());
+    Desktop::shell_command(&mut s, "sound off");
+    assert!(!s.output_enabled());
+    s.mixer.levels[Source::System as usize] = 0;
+    s.set_output_enabled(true);
+    assert!(s.output_enabled());
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn minimized_and_closed_video_reject_stale_requests_and_restore_only_live_playback() {
+    use crate::{FrameInput, apps::Request, shell::win_key};
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.settings = pcm();
+    let id = d.open(AppKind::Video, None);
+    let owner = win_key(id, 0);
+    let frame = |d: &mut Desktop, time| {
+        d.frame(&FrameInput {
+            width: 1280,
+            height: 800,
+            scale: 1.,
+            time,
+            ..Default::default()
+        });
+    };
+    frame(&mut d, 1.);
+    let initial = d.audio.video.clone().expect("demo audio started");
+    assert_eq!(initial.0, owner);
+    let late = Request::VideoAudio {
+        owner,
+        track: Some(AudioTrack::test_track()),
+    };
+    d.set_minimized(id, true);
+    assert!(d.audio.video.is_none());
+    d.requests.push(late.clone());
+    frame(&mut d, 1.025);
+    frame(&mut d, 15.);
+    assert!(d.audio.video.is_none());
+    d.set_minimized(id, false);
+    frame(&mut d, 16.);
+    assert_eq!(d.audio.video, Some(initial));
+    d.frame(&FrameInput {
+        width: 1280,
+        height: 800,
+        scale: 1.,
+        time: 16.15,
+        keys: alloc::vec![crate::input::KeyEvent {
+            key: crate::input::Key::Space,
+            down: true,
+            mods: Default::default()
+        }],
+        ..Default::default()
+    });
+    assert!(d.audio.video.is_none());
+    d.set_minimized(id, true);
+    frame(&mut d, 18.);
+    d.set_minimized(id, false);
+    frame(&mut d, 30.);
+    assert!(
+        d.audio.video.is_none(),
+        "explicit pause must survive restore"
+    );
+    d.close(id);
+    d.requests.push(late);
+    frame(&mut d, 30.01);
+    assert!(d.audio.video.is_none());
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn phone_swipe_home_and_recents_cancel_audio_without_advancing_the_hidden_movie() {
+    use crate::{FrameInput, geom::Vec2, input::MouseButtons};
+    for hold in [0.2, 0.8] {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.enable_phone();
+        d.settings = pcm();
+        let movie = d.open(AppKind::Video, None);
+        let draw = |d: &mut Desktop, y, down, dt| {
+            d.frame(&FrameInput {
+                width: 600,
+                height: 1024,
+                scale: 1.,
+                time: d.ui.now + dt,
+                mouse: Some(Vec2::new(300., y)),
+                buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+                ..Default::default()
+            });
+        };
+        draw(&mut d, 990., false, 1.);
+        draw(&mut d, 990., true, 0.1);
+        assert!(d.audio.video.is_some());
+        draw(&mut d, 720., false, hold);
+        assert!(d.focused.is_none());
+        assert!(d.audio.video.is_none());
+        draw(&mut d, 720., false, 12.);
+        d.set_minimized(movie, false);
+        draw(&mut d, 720., false, 0.1);
+        assert!(d.audio.video.is_some());
+        d.open(AppKind::Settings, None);
+        draw(&mut d, 720., false, 0.2);
+        assert!(d.audio.video.is_none());
+    }
+}

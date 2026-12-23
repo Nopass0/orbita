@@ -28,7 +28,7 @@ pub const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 ///
 /// `validate_capacity(MIN_DISK_BYTES)` succeeds; adding a single byte fails.
 pub fn validate_capacity(capacity: u64) -> io::Result<()> {
-    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity) || capacity % SECTOR_BYTES != 0 {
+    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity) || !capacity.is_multiple_of(SECTOR_BYTES) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "disk capacity must be sector-aligned and between 1 MiB and 64 GiB",
@@ -147,7 +147,7 @@ impl DiskImage {
     fn validate_range(&self, offset: u64, len: usize) -> io::Result<()> {
         let length = u64::try_from(len)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid disk I/O length"))?;
-        if offset % SECTOR_BYTES != 0
+        if !offset.is_multiple_of(SECTOR_BYTES)
             || length % SECTOR_BYTES != 0
             || offset
                 .checked_add(length)

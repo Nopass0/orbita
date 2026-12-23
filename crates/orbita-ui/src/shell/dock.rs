@@ -205,7 +205,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
             let size = 35.0;
             draw_app_icon(&mut d.ui, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
         }
-        let title = w.app.title_in(d.settings.language);
+        let title = d.ui.locale.window(&w.app, d.settings.language);
         let label = if w.minimized { format!("↘ {title}") } else { title };
         let label_rect = Rect::new(card.x + 5.0, image.bottom() + 1.0, card.w - 10.0, 24.0);
         d.ui.push_clip(label_rect, 0.0);
@@ -227,10 +227,10 @@ pub(super) fn draw(d: &mut Desktop) {
     kinds[pinned..].sort_by_key(|k| k.key());
     let n = kinds.len() as f32;
     let gap = if screen.w < 450.0 { 4.0 } else { 10.0 };
-    let item = 44.0_f32.min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
+    let item = f32::from(d.settings.dock_size).min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
     let w = n * item + (n - 1.0) * gap + 28.0;
     let h = item + 20.0;
-    let hide = d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
+    let hide = d.settings.auto_hide && d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
     let near_bottom = d.ui.mouse.y > screen.h - 12.0;
     let hidden = d.ui.anim(id("dock-hide"), if hide && !near_bottom && d.dock.hover.is_none() && d.dock.menu.is_none() { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
     let rise = d.ui.anim(id("dock-rise"), 1.0, motion::SLOW, Ease::Out);
@@ -247,7 +247,7 @@ pub(super) fn draw(d: &mut Desktop) {
         let key = id2(id("dock"), id(kind.key()));
         let resp = d.ui.interact(key, cell);
         let dist = math::abs(d.ui.mouse.x - cell.center().x) / (item + gap);
-        let target = if over && dist < 0.5 { 1.0 } else if over && dist < 1.5 { 0.42 } else { 0.0 };
+        let target = if !d.settings.magnify { 0.0 } else if over && dist < 0.5 { 1.0 } else if over && dist < 1.5 { 0.42 } else { 0.0 };
         let m = d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out);
         let size = item * (1.0 + 0.16 * m);
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - 8.0 * m, size, size);
@@ -269,7 +269,7 @@ pub(super) fn draw(d: &mut Desktop) {
             d.ui.cursor = CursorKind::Hand;
             if running == 0 {
                 d.dock.hover = None;
-                d.ui.show_tooltip(kind.title_in(d.settings.language), ic);
+                d.ui.show_tooltip(d.ui.locale.clone().app(kind, d.settings.language), ic);
             } else if d.dock.hover != Some(kind) {
                 d.dock.hover = Some(kind);
                 d.dock.hover_since = d.ui.now;

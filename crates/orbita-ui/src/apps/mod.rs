@@ -23,6 +23,8 @@ use crate::system::SystemPort;
 use crate::ui::Ui;
 
 pub mod about;
+pub mod browser;
+pub(crate) mod icon_pack;
 pub mod calculator;
 pub mod editor;
 pub mod explorer;
@@ -30,6 +32,8 @@ pub mod monitor;
 pub mod native;
 pub mod settings;
 pub mod terminal;
+pub mod video;
+pub mod packages;
 
 /// Вид приложения.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,14 +52,20 @@ pub enum AppKind {
     Settings,
     /// Оконный калькулятор.
     Calculator,
+    /// Local text and HTML documents, and plain HTTP.
+    Browser,
+    /// Native MJPEG AVI player.
+    Video,
+    /// Manage and inspect native bundles.
+    Packages,
     /// A live view supplied by a native process.
     Native,
 }
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 7] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator];
+    pub const ALL: [AppKind; 10] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 6] =
@@ -75,6 +85,9 @@ impl AppKind {
             AppKind::Monitor => "Монитор",
             AppKind::Settings => "Настройки",
             AppKind::Calculator => "Калькулятор",
+            AppKind::Browser => "Браузер",
+            AppKind::Video => "Видео",
+            AppKind::Packages => "Приложения",
             AppKind::Native => "Приложение",
         }
     }
@@ -91,6 +104,9 @@ impl AppKind {
             Self::Monitor => "Monitor",
             Self::Settings => "Settings",
             Self::Calculator => "Calculator",
+            Self::Browser => "Browser",
+            Self::Video => "Video",
+            Self::Packages => "Packages",
             Self::Native => "Application",
         }
     }
@@ -105,6 +121,9 @@ impl AppKind {
             AppKind::Monitor => Icon::IDisplay,
             AppKind::Settings => Icon::ITune,
             AppKind::Calculator => Icon::IPlus,
+            AppKind::Browser => Icon::IGlobe,
+            AppKind::Video => Icon::IDisplay,
+            AppKind::Packages => Icon::IArchive,
             AppKind::Native => Icon::IOrbit,
         }
     }
@@ -119,7 +138,21 @@ impl AppKind {
             AppKind::Monitor => "monitor",
             AppKind::Settings => "settings",
             AppKind::Calculator => "calculator",
+            AppKind::Browser => "browser",
+            AppKind::Video => "video",
+            AppKind::Packages => "packages",
             AppKind::Native => "native",
+        }
+    }
+
+    /// Local file associations never execute code implicitly.
+    pub fn document(path: &str) -> Self {
+        match path.rsplit_once('.').map(|(_,ext)| ext) {
+            Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "msi", "apk", "deb", "appimage"].iter()
+                .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
+            Some(ext) if ext.eq_ignore_ascii_case("avi") => Self::Video,
+            Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => Self::Browser,
+            _ => Self::Editor,
         }
     }
 
@@ -145,6 +178,9 @@ impl AppKind {
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
             AppKind::Calculator => (380.0, 400.0),
+            AppKind::Browser => (900., 620.),
+            AppKind::Video => (520., 410.),
+            AppKind::Packages => (640., 536.),
             AppKind::Native => (360.0, 420.0),
         }
     }
@@ -157,6 +193,7 @@ impl AppKind {
 /// (в доке радиус 14px, шум слабее, глиф 21px).
 pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
     let t = ui.theme;
+    if icon_pack::paint(ui, kind, r, kind.glyph()) { return; }
     let rad = if dock { 14.0 * r.w / 44.0 } else { r.w * 0.3 };
     let paint = match kind {
         AppKind::About => Paint::Radial {
@@ -175,6 +212,9 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Editor => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
         AppKind::Monitor => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
         AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
+        AppKind::Packages => Paint::linear(145., t.amb_teal, t.accent_deep),
+        AppKind::Video => Paint::linear(145., t.amb_rose, t.amb_indigo),
+        AppKind::Browser => Paint::linear(145., t.amb_teal, t.amb_indigo),
         AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
     };
     let shadow = if dock {
@@ -205,6 +245,36 @@ pub enum Request {
         cwd: String,
         /// One command prepared by the requesting UI action.
         line: String,
+    },
+    /// Export or reload the layout of the frontmost native process window.
+    ViewDesign { /// Open the exported HTML and CSS in the editor.
+        edit: bool },
+    /// A successful local text editor save, never a network download.
+    Saved(String),
+    /// Set one application icon using an explicit local file.
+    Icon(AppKind, String),
+    /// Load a bounded PNG or JPEG from a literal user path.
+    Wallpaper(String),
+    /// Manage keyboard mappings for this desktop session.
+    Layout(String),
+    /// Edit or switch a session translation catalog.
+    Locale(String),
+    /// Start a reversible logical scale preview in percent. Zero means automatic.
+    DisplayScale(u8),
+    /// A package was removed in another window.
+    RefreshPackages,
+    /// Track a cooperative package install for the initiating terminal.
+    Installing(u64, String),
+    /// Cancel the pending installation from its initiating terminal.
+    CancelInstall(u64),
+    /// Play a literal local WAV file, or stop playback on one desktop channel.
+    Play(crate::shell::sound::Source, Option<String>),
+    /// Start or stop the soundtrack of one video window.
+    VideoAudio {
+        /// Source window identity as supplied in AppCx.
+        owner: u64,
+        /// A positioned stream, or None to pause only this owner's playback.
+        track: Option<video::AudioTrack>,
     },
     /// Закрыть текущее окно.
     CloseSelf,
@@ -258,6 +328,12 @@ pub enum App {
     Settings(settings::SettingsApp),
     /// Оконный калькулятор.
     Calculator(calculator::CalculatorApp),
+    /// Built-in browser window with an independent navigation history.
+    Browser(browser::BrowserApp),
+    /// Local motion JPEG player.
+    Video(video::VideoApp),
+    /// Package catalog and local installation review.
+    Packages(packages::Packages),
     /// An external application window.
     Native(native::NativeView),
 }
@@ -275,6 +351,9 @@ impl App {
             AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
+            AppKind::Packages => App::Packages(packages::Packages::new(arg, sys)),
+            AppKind::Video => App::Video(video::VideoApp::new(arg, sys)),
+            AppKind::Browser => App::Browser(browser::BrowserApp::new(arg, sys)),
             AppKind::Native => App::Native(native::NativeView::default()),
         }
     }
@@ -289,6 +368,9 @@ impl App {
             App::Monitor(_) => AppKind::Monitor,
             App::Settings(_) => AppKind::Settings,
             App::Calculator(_) => AppKind::Calculator,
+            App::Browser(_) => AppKind::Browser,
+            App::Video(_) => AppKind::Video,
+            App::Packages(_) => AppKind::Packages,
             App::Native(_) => AppKind::Native,
         }
     }
@@ -351,6 +433,9 @@ impl App {
             App::Monitor(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),
             App::Calculator(a) => a.ui(cx, body),
+            App::Browser(a) => a.ui(cx, body),
+            App::Video(a) => a.ui(cx, body),
+            App::Packages(a) => a.ui(cx, body),
             App::Native(a) => a.draw(cx, body),
         }
     }

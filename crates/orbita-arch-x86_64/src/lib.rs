@@ -431,6 +431,10 @@ pub mod serial {
         base: u16,
     }
 
+    /// Data was lost or damaged in the UART receive FIFO.
+    #[derive(Debug, Clone, Copy)]
+    pub struct SerialInputError;
+
     impl SerialPort {
         pub const fn com1() -> Self {
             Self { base: COM1_BASE }
@@ -446,6 +450,16 @@ pub mod serial {
                 out8(FIFO_CONTROL, 0xC7);
                 out8(MODEM_CONTROL, 0x0B);
             }
+        }
+
+        /// Poll COM1 without waiting. Err indicates overrun, parity, framing
+        /// or break, so the caller must discard the damaged input line.
+        pub fn try_read(&mut self) -> Result<Option<u8>, SerialInputError> {
+            // SAFETY: this serial port owns the UART registers at CPL 0.
+            let status = unsafe { in8(LINE_STATUS) };
+            if status == 0xff { return Ok(None); } // absent port
+            let byte = (status & 1 != 0).then(|| unsafe { in8(self.base) });
+            if status & 0x1e != 0 { Err(SerialInputError) } else { Ok(byte) }
         }
 
         pub fn write_byte(&mut self, byte: u8) {

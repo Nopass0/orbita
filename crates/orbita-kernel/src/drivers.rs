@@ -18,6 +18,10 @@ use orbita_platform as platform;
 
 use crate::disk::AhciSectorDisk;
 
+#[path = "drivers_audio.rs"]
+mod audio;
+pub(crate) use audio::AudioDriver;
+
 /// PCI storage driver: claims the dedicated SATA/AHCI controller and
 /// brings its disks online — port 0 carries the persistent OrbitaFS
 /// disk, port 1 the firmware ESP (FAT delivery channel for `/pkg`).
@@ -279,6 +283,9 @@ pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) 
     }
     manager.register(orbita_std::Box::new(Ps2KeyboardDriver::new()));
     manager.register(orbita_std::Box::new(E1000NetDriver::new()));
+    if probes.iter().any(AudioDriver::matches) {
+        manager.register(orbita_std::Box::new(AudioDriver::default()));
+    }
     let report = manager.bind_all(probes);
     (manager, report)
 }

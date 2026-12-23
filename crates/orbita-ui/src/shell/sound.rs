@@ -1,0 +1,443 @@
+//! Desktop sound: one channel for system cues, five built-in app channels.
+//! Volume changes affect the next PCM block. Pausing a producer is distinct
+//! from muting its output: muted voices continue to advance their clocks.
+mod wave;
+
+use super::{AppKind, Desktop, Notice, Settings, Status};
+use crate::{apps::video::AudioTrack, system::parent_path};
+use alloc::{format, string::String};
+use orbita_abi::appearance::Language;
+use wave::Wave;
+
+const RATE: u64 = 48_000;
+const CHANNELS: usize = 6;
+
+/// Audio sources owned by the desktop. Other apps cannot impersonate them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Source {
+    /// Startup and system sounds.
+    System,
+    /// File playback and Explorer notices.
+    Files,
+    /// Terminal commands and notices.
+    Terminal,
+    /// Document saves and errors.
+    Editor,
+    /// Browser downloads and alerts.
+    Browser,
+    /// PCM soundtrack of the active video.
+    Video,
+}
+
+impl Source {
+    pub(crate) const ALL: [Self; CHANNELS] = [
+        Self::System,
+        Self::Files,
+        Self::Terminal,
+        Self::Editor,
+        Self::Browser,
+        Self::Video,
+    ];
+
+    pub(super) fn app(kind: AppKind) -> Self {
+        match kind {
+            AppKind::Files => Self::Files,
+            AppKind::Terminal => Self::Terminal,
+            AppKind::Editor => Self::Editor,
+            AppKind::Browser => Self::Browser,
+            AppKind::Video => Self::Video,
+            _ => Self::System,
+        }
+    }
+
+    pub(crate) fn title(self, lang: Language) -> &'static str {
+        match self {
+            Self::System => lang.text("Система", "System"),
+            Self::Files => AppKind::Files.title_in(lang),
+            Self::Terminal => AppKind::Terminal.title_in(lang),
+            Self::Editor => AppKind::Editor.title_in(lang),
+            Self::Browser => AppKind::Browser.title_in(lang),
+            Self::Video => AppKind::Video.title_in(lang),
+        }
+    }
+    fn key(self) -> &'static str {
+        ["system", "files", "terminal", "editor", "browser", "video"][self as usize]
+    }
+}
+
+/// Persisted percentage and mute bit for each source. Output availability and
+/// playing bits are supplied by the current machine and are never serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mixer {
+    /// True only while an actual PCM sink is attached.
+    pub pcm: bool,
+    /// Mute without overwriting the master slider.
+    pub muted: bool,
+    pub(crate) levels: [u8; CHANNELS],
+    pub(crate) playing: u8,
+    pending_test: u8,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            pcm: false,
+            muted: false,
+            levels: [100; CHANNELS],
+            playing: 0,
+            pending_test: 0,
+        }
+    }
+}
+
+impl Settings {
+    /// Whether the current master output is enabled. In speaker mode there
+    /// is only one channel and no independent volume control.
+    pub fn output_enabled(&self) -> bool {
+        !self.mixer.muted
+            && self.volume > 0.
+            && (self.mixer.pcm || (self.sounds && self.mixer.gain(Source::System) > 0))
+    }
+
+    pub(crate) fn set_output_enabled(&mut self, on: bool) {
+        self.mixer.muted = !on;
+        if on && self.volume == 0. {
+            self.volume = 0.62;
+        }
+        if on && !self.mixer.pcm {
+            self.sounds = true;
+            let level = &mut self.mixer.levels[Source::System as usize];
+            *level &= 127;
+            if *level == 0 {
+                *level = 100;
+            }
+        }
+    }
+}
+
+impl Mixer {
+    /// Hardware-specific caption. The fallback supports only on/off cues.
+    pub fn device(self, lang: Language) -> &'static str {
+        if self.pcm {
+            "AC’97 · 48 kHz"
+        } else {
+            lang.text("Динамик ПК", "PC speaker")
+        }
+    }
+    /// Current channel gain in percent, zero while muted.
+    pub fn gain(self, source: Source) -> u8 {
+        let value = self.levels[source as usize];
+        if self.muted || value & 128 != 0 {
+            0
+        } else {
+            value
+        }
+    }
+    pub(crate) fn test(&mut self, source: Source) {
+        self.pending_test |= 1 << source as usize;
+    }
+}
+
+pub(super) fn command(settings: &mut Settings, key: &str, value: &str) -> String {
+    let lang = settings.language;
+    let mixer = &mut settings.mixer;
+    let help = "mixer master|system|files|terminal|editor|browser|video [0..100|mute|unmute|test]";
+    if key.is_empty() {
+        return format!("{} · {help}", mixer.device(lang));
+    }
+    let master = key == "master";
+    if !mixer.pcm && (!master || !matches!(value, "" | "mute" | "unmute")) {
+        return lang
+            .text(
+                "Динамик ПК · mixer master mute|unmute",
+                "PC speaker · mixer master mute|unmute",
+            )
+            .into();
+    }
+    if !mixer.pcm {
+        if !value.is_empty() {
+            settings.set_output_enabled(value == "unmute");
+        }
+        return format!(
+            "master {}",
+            if settings.output_enabled() {
+                "on"
+            } else {
+                "muted"
+            }
+        );
+    }
+    let source = if master {
+        Source::System
+    } else {
+        let Some(s) = Source::ALL.into_iter().find(|s| s.key() == key) else {
+            return help.into();
+        };
+        s
+    };
+    let raw = mixer.levels[source as usize];
+    let mut volume = if master {
+        libm::roundf(settings.volume * 100.) as u8
+    } else {
+        raw & 127
+    };
+    let mut muted = if master { mixer.muted } else { raw & 128 != 0 };
+    match value {
+        "" => {}
+        "test" => mixer.test(source),
+        "mute" => muted = true,
+        "unmute" => muted = false,
+        _ => {
+            let Ok(n @ 0..=100) = value.parse::<u8>() else {
+                return help.into();
+            };
+            volume = n;
+        }
+    }
+    if master {
+        settings.volume = volume as f32 / 100.;
+        mixer.muted = muted;
+    } else {
+        mixer.levels[source as usize] = volume | (u8::from(muted) << 7);
+    }
+    format!("{key} {volume}% · {}", if muted { "muted" } else { "on" })
+}
+
+const STARTUP: &[(u16, u64)] = &[(523, 84), (659, 166), (784, 266), (1047, 422)];
+const CONFIRM: &[(u16, u64)] = &[(784, 55), (1047, 135)];
+const ALERT: &[(u16, u64)] = &[(659, 85), (494, 180)];
+
+struct Cue {
+    notes: &'static [(u16, u64)],
+    frame: u64,
+}
+
+impl Cue {
+    fn next(&mut self) -> Option<i32> {
+        let mut start = 0;
+        for &(hz, end_ms) in self.notes {
+            let end = end_ms * (RATE / 1000);
+            if self.frame < end {
+                let age = self.frame - start;
+                let ramp = age.min(end - self.frame).min(240) as i32;
+                self.frame += 1;
+                // Triangle, five milliseconds of attack and release per note.
+                let phase = (age * hz as u64 % RATE) as i32;
+                return Some(((phase - 24000).abs() - 12000) * ramp / 480);
+            }
+            start = end;
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct Voice {
+    clip: Option<Wave>,
+    cue: Option<Cue>,
+}
+
+/// PCM producer owned by the desktop. File reads occur only on explicit
+/// requests, never in the refill callback.
+#[derive(Default)]
+pub struct Audio {
+    voices: [Voice; CHANNELS],
+    audible: Option<bool>,
+    video: Option<(u64, AudioTrack)>,
+}
+
+impl Audio {
+    pub(super) fn video(&mut self, owner: u64, track: Option<AudioTrack>) {
+        if let Some(track) = track {
+            self.video = Some((owner, track));
+        } else if self.video.as_ref().is_some_and(|v| v.0 == owner) {
+            self.video = None;
+        }
+    }
+
+    fn cue(&mut self, source: Source, notes: &'static [(u16, u64)]) {
+        self.voices[source as usize].cue = Some(Cue { notes, frame: 0 });
+    }
+
+    pub(super) fn notice(&mut self, settings: &Settings, notice: &Notice) {
+        if settings.mixer.pcm && settings.sounds && !settings.dnd && notice.progress.is_none() {
+            if let Some(kind) = notice.sender {
+                let notes = if matches!(notice.status, Status::Warning | Status::Danger) {
+                    ALERT
+                } else {
+                    CONFIRM
+                };
+                self.cue(Source::app(kind), notes);
+            }
+        }
+    }
+
+    /// Poll before refilling the PCM sink. Detects changes to the system
+    /// sounds switch, and plays explicit tests even when notifications are off.
+    pub fn prepare(&mut self, settings: &mut Settings) -> bool {
+        if !settings.mixer.pcm {
+            return false;
+        }
+        if self.audible != Some(settings.sounds) {
+            if settings.sounds {
+                self.cue(
+                    Source::System,
+                    if self.audible.is_none() {
+                        STARTUP
+                    } else {
+                        CONFIRM
+                    },
+                );
+            } else {
+                for voice in &mut self.voices {
+                    voice.cue = None;
+                }
+            }
+            self.audible = Some(settings.sounds);
+        }
+        let tests = core::mem::take(&mut settings.mixer.pending_test);
+        for source in Source::ALL {
+            if tests & (1 << source as usize) != 0 {
+                self.cue(source, STARTUP);
+            }
+        }
+        self.video.is_some()
+            || self
+                .voices
+                .iter()
+                .any(|v| v.clip.is_some() || v.cue.is_some())
+    }
+
+    /// Fill signed 16-bit interleaved stereo at 48 kHz. Saturate once after
+    /// summing channels. Returns false without writing when no source is live.
+    pub fn render(&mut self, settings: &mut Settings, out: &mut [i16]) -> bool {
+        if out.is_empty() || out.len() % 2 != 0 || !settings.mixer.pcm {
+            return false;
+        }
+        let master = libm::roundf(settings.volume.clamp(0., 1.) * 100.) as i64;
+        let gain = Source::ALL.map(|s| i64::from(settings.mixer.gain(s)) * master);
+        let mut started = false;
+        for pair in out.chunks_exact_mut(2) {
+            let mut mix = [0i64; 2];
+            if let Some((_, track)) = &mut self.video {
+                if let Some([l, r]) = track.next_sample() {
+                    let level = gain[Source::Video as usize];
+                    mix = [i64::from(l) * level, i64::from(r) * level];
+                    started = true;
+                } else {
+                    self.video = None;
+                }
+            }
+            for (i, voice) in self.voices.iter_mut().enumerate() {
+                if let Some(clip) = &mut voice.clip {
+                    if let Some([l, r]) = clip.next() {
+                        mix[0] += l as i64 * gain[i];
+                        mix[1] += r as i64 * gain[i];
+                        started = true;
+                    } else {
+                        voice.clip = None;
+                        settings.mixer.playing &= !(1 << i);
+                    }
+                }
+                if let Some(cue) = &mut voice.cue {
+                    if let Some(value) = cue.next() {
+                        mix[0] += value as i64 * gain[i];
+                        mix[1] += value as i64 * gain[i];
+                        started = true;
+                    } else {
+                        voice.cue = None;
+                    }
+                }
+            }
+            if !started {
+                return false;
+            }
+            for (sample, value) in pair.iter_mut().zip(mix) {
+                *sample = (value / 10000).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            }
+        }
+        true
+    }
+}
+
+impl Desktop {
+    /// Reconcile after gestures, app requests and dock transitions. A phone
+    /// keeps its windows alive on Home, but only the visible app can play.
+    pub(super) fn sync_video_visibility(&mut self) {
+        for window in &mut self.windows {
+            let super::App::Video(video) = &mut window.app else {
+                continue;
+            };
+            let hidden = window.minimized
+                || window.closing
+                || (self.phone.is_some() && self.focused != Some(window.id));
+            let changed = video.suspend(hidden);
+            if hidden {
+                self.audio.video(super::win_key(window.id, 0), None);
+            } else if changed {
+                self.ui.anims.mark_active();
+            }
+        }
+    }
+
+    fn read_wave(&mut self, path: &str) -> Result<Wave, String> {
+        let lang = self.settings.language;
+        if !self.settings.mixer.pcm {
+            return Err(lang
+                .text("Для WAV нужен выход AC’97", "WAV requires AC’97 output")
+                .into());
+        }
+        let error = lang.text(
+            "Нужен WAV PCM 16 бит, моно или стерео до 4 МиБ",
+            "Choose a 16-bit mono or stereo PCM WAV up to 4 MiB",
+        );
+        if path.len() > 1024
+            || !path.starts_with('/')
+            || path.chars().any(char::is_control)
+            || path
+                .split('/')
+                .skip(1)
+                .any(|s| matches!(s, "" | "." | ".."))
+        {
+            return Err(error.into());
+        }
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if !self
+            .sys
+            .list_dir(&parent_path(path))?
+            .iter()
+            .any(|e| e.name == name && !e.is_dir && e.size <= wave::LIMIT as u64)
+        {
+            return Err(error.into());
+        }
+        Wave::parse(self.sys.read_file(path)?).ok_or_else(|| error.into())
+    }
+
+    pub(super) fn play(&mut self, source: Source, path: Option<String>) {
+        let clip = if let Some(path) = path {
+            match self.read_wave(&path) {
+                Ok(clip) => Some(clip),
+                Err(error) => {
+                    self.notify(Notice::new(
+                        source.title(self.settings.language),
+                        &error,
+                        Status::Warning,
+                    ));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let mask = 1 << source as usize;
+        if clip.is_some() {
+            self.settings.mixer.playing |= mask;
+        } else {
+            self.settings.mixer.playing &= !mask;
+        }
+        self.audio.voices[source as usize].clip = clip;
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -206,7 +206,12 @@ pub(crate) fn sync_window(desktop: &mut Desktop, finished: bool) -> bool {
         let _ = Desktop::shell_command(&mut desktop.settings, &pref);
         orbita_platform::log_line_fmt(format_args!("desktop: preference {pref}"));
     }
-    if let Some(update) = b.view.take() { *view = update; }
+    if let Some(mut update) = b.view.take() {
+        // User designs are versioned by the original layout and action table.
+        // Missing or malformed overrides always fall back to this new view.
+        let _ = update.reload(desktop.sys.as_mut());
+        *view = update;
+    }
     for (key, label) in b.labels.drain(..) {
         #[cfg(any(
             feature = "desktop-job-smoke",

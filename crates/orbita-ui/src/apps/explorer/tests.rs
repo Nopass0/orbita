@@ -29,6 +29,7 @@ mod frames {
     struct CountingSystem {
         inner: alloc::boxed::Box<dyn SystemPort>,
         calls: Rc<Cell<(usize, usize)>>,
+        image_reads: Rc<Cell<usize>>,
     }
 
     impl SystemPort for CountingSystem {
@@ -41,7 +42,10 @@ mod frames {
             self.calls.set((list + 1, usage));
             self.inner.list_dir(path)
         }
-        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> { self.inner.read_file(path) }
+        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+            if image_path(path) { self.image_reads.set(self.image_reads.get() + 1); }
+            self.inner.read_file(path)
+        }
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> { self.inner.write_file(path, data) }
         fn remove(&mut self, path: &str) -> Result<(), String> { self.inner.remove(path) }
         fn mkdir(&mut self, path: &str) -> Result<(), String> { self.inner.mkdir(path) }
@@ -59,6 +63,7 @@ mod frames {
         sys: alloc::boxed::Box<dyn SystemPort>,
         ui: Ui,
         calls: Rc<Cell<(usize, usize)>>,
+        image_reads: Rc<Cell<usize>>,
     }
 
     impl Harness {
@@ -68,9 +73,12 @@ mod frames {
             sys.mkdir("/home/user/Буквально $тест").unwrap();
             sys.write_file("/home/user/файл.txt", b"unchanged").unwrap();
             let calls = Rc::new(Cell::new((0, 0)));
-            let mut sys = alloc::boxed::Box::new(CountingSystem { inner: sys, calls: calls.clone() });
+            let image_reads = Rc::new(Cell::new(0));
+            let mut sys = alloc::boxed::Box::new(CountingSystem {
+                inner: sys, calls: calls.clone(), image_reads: image_reads.clone(),
+            });
             let app = ExplorerApp::new("/home/user", sys.as_mut());
-            Self { app, sys, ui: Ui::new(), calls }
+            Self { app, sys, ui: Ui::new(), calls, image_reads }
         }
 
         fn frame(&mut self, keys: &[(Key, bool)], text: &str, focused: bool) -> Vec<Request> {
@@ -232,5 +240,89 @@ mod frames {
         }, Rect::new(20.0, 60.0, 800.0, 500.0));
         h.ui.end();
         assert_eq!(h.sys.read_file("/home/user/файл.txt").unwrap(), b"unchanged!");
+    }
+
+    #[test]
+    fn previews_only_read_visible_images_once_and_skip_input_frames() {
+        let mut h = Harness::new();
+        let dir = "/home/user/pictures";
+        h.sys.mkdir(dir).unwrap();
+        let photo = include_bytes!("../../../../../assets/wallpapers/previews/alpine.png");
+        h.sys.write_file("/home/user/pictures/000.png", photo).unwrap();
+        for i in 1..120 {
+            h.sys.write_file(&format!("{dir}/{i:03}.PNG"), b"not png").unwrap();
+        }
+        h.app.go(dir, h.sys.as_mut());
+        assert_eq!(h.image_reads.get(), 0);
+        h.frame(&[(Key::Down, false)], "", true);
+        assert_eq!(h.image_reads.get(), 0);
+        h.frame(&[], "", true);
+        assert_eq!(h.image_reads.get(), 1);
+        assert!(h.app.thumbnails.get(0).is_some());
+        for _ in 0..40 { h.frame(&[], "", true); }
+        assert_eq!(h.image_reads.get(), 12, "3 columns, 4 visible rows including partial row");
+        h.app.reveal("/home/user/pictures/119.PNG");
+        h.frame(&[], "", true);
+        assert!(h.app.scroll > 3000.0);
+        assert_eq!(h.app.selected, Some(119));
+        for _ in 0..20 { h.frame(&[], "", true); }
+        assert_eq!(h.image_reads.get(), 24);
+        h.sys.write_file("/home/user/pictures/119.PNG", photo).unwrap();
+        h.frame(&[(Key::F(5), false)], "", true);
+        h.frame(&[], "", true);
+        assert_eq!(h.image_reads.get(), 25);
+        assert!(h.app.thumbnails.get(119).is_some(), "selected preview wins after F5");
+    }
+
+    #[test]
+    fn right_click_tag_menu_uses_twenty_icons_and_persists_the_chosen_icon() {
+        let mut h = Harness::new();
+        let mut input = FrameInput {
+            width: 900, height: 600, scale: 1.0, time: 1.0,
+            mouse: Some(Vec2::new(65.0, 356.0)),
+            buttons: crate::MouseButtons(crate::MouseButtons::RIGHT), ..Default::default()
+        };
+        h.draw(&input, true);
+        let popup = h.ui.popup.as_ref().unwrap();
+        assert_eq!(h.app.icon_target, Some(Tag::Work));
+        assert_eq!(popup.items.len(), 20);
+        assert_eq!(popup.items[2].icon, Some(Icon::IStar));
+        input.buttons = crate::MouseButtons(0);
+        for key in [Key::Down, Key::Down, Key::Enter] {
+            input.time += 0.2;
+            input.keys = alloc::vec![KeyEvent { key, mods: Modifiers::default(), down: true }];
+            h.ui.begin(&input);
+            h.ui.route_popup_keyboard();
+            h.ui.end();
+        }
+        h.frame(&[], "", true);
+        assert_eq!(h.app.tags.icon(Tag::Work), Icon::IStar);
+        let tags = Tags::decode(&h.sys.read_file(tags::FILE).unwrap());
+        assert_eq!(tags.icon(Tag::Work), Icon::IStar);
+    }
+
+    #[test]
+    fn filename_search_wraps_uses_the_cached_listing_and_opens_only_a_match() {
+        let mut h = Harness::new();
+        h.sys.write_file("/home/user/второй ФАЙЛ.txt", b"two").unwrap();
+        h.app.reload(h.sys.as_mut());
+        h.calls.set((0, 0));
+        h.frame(&[(Key::Char('f'), true)], "", true);
+        h.frame(&[], "фаЙЛ", true);
+        let first = h.app.selected.unwrap();
+        assert!(h.app.entries[first].name.to_lowercase().contains("файл"));
+        h.frame(&[(Key::Down, false)], "", true);
+        assert_ne!(h.app.selected, Some(first));
+        h.frame(&[(Key::Up, false)], "", true);
+        assert_eq!(h.app.selected, Some(first));
+        let opened = h.frame(&[(Key::Enter, false)], "", true);
+        assert!(matches!(&opened[..], [Request::Open(AppKind::Editor, Some(p))] if p.contains("txt")));
+        assert!(h.app.find.is_none());
+        h.frame(&[(Key::Char('f'), true)], "nonexistent", true);
+        assert!(h.app.selected.is_none());
+        assert!(h.frame(&[(Key::Enter, false)], "", true).is_empty());
+        h.frame(&[(Key::Escape, false)], "", true);
+        assert!(h.app.find.is_none());
+        assert_eq!(h.calls.get(), (0, 0));
     }
 }

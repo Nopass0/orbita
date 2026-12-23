@@ -177,6 +177,9 @@ dependencies = [
 [[package]]
 name = "orbita-calc"
 version = "0.1.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "orbita-core"

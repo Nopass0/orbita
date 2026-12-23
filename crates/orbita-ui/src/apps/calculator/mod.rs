@@ -4,6 +4,9 @@ mod history;
 mod state;
 
 use alloc::string::String;
+use core::fmt::Write;
+use orbita_abi::appearance::Language;
+use orbita_calc::Mode;
 
 use self::state::State;
 use super::AppCx;
@@ -13,9 +16,9 @@ use crate::geom::{Rect, Vec2};
 use crate::gfx::{Paint, Shadow};
 use crate::math;
 use crate::tokens::{self, radius, text};
-use crate::ui::{ButtonKind, ButtonSize, CursorKind, Ui, id2};
+use crate::ui::{CursorKind, Ui, id2};
 
-const DESCRIPTION: &str = "Точный десятичный калькулятор · 24 знака после запятой";
+const DESCRIPTION: &str = "24 знака";
 
 const ANIM_CARD: u64 = 0x201;
 const ANIM_RESULT: u64 = 0x202;
@@ -27,6 +30,7 @@ enum Action {
     Activate(&'static str),
     Older,
     Newer,
+    Shift,
 }
 
 #[derive(Clone, Copy)]
@@ -34,10 +38,12 @@ enum KeyStyle {
     Digit,
     Operator,
     Utility,
+    Function,
     Danger,
     Primary,
 }
 
+#[derive(Clone, Copy)]
 struct Key {
     label: &'static str,
     action: Action,
@@ -53,15 +59,15 @@ const KEYS: [Key; 24] = [
     Key { label: "7", action: Action::Activate("7"), style: KeyStyle::Digit },
     Key { label: "8", action: Action::Activate("8"), style: KeyStyle::Digit },
     Key { label: "9", action: Action::Activate("9"), style: KeyStyle::Digit },
-    Key { label: "/", action: Action::Activate("/"), style: KeyStyle::Operator },
+    Key { label: "÷", action: Action::Activate("/"), style: KeyStyle::Operator },
     Key { label: "4", action: Action::Activate("4"), style: KeyStyle::Digit },
     Key { label: "5", action: Action::Activate("5"), style: KeyStyle::Digit },
     Key { label: "6", action: Action::Activate("6"), style: KeyStyle::Digit },
-    Key { label: "*", action: Action::Activate("*"), style: KeyStyle::Operator },
+    Key { label: "×", action: Action::Activate("*"), style: KeyStyle::Operator },
     Key { label: "1", action: Action::Activate("1"), style: KeyStyle::Digit },
     Key { label: "2", action: Action::Activate("2"), style: KeyStyle::Digit },
     Key { label: "3", action: Action::Activate("3"), style: KeyStyle::Digit },
-    Key { label: "-", action: Action::Activate("-"), style: KeyStyle::Operator },
+    Key { label: "−", action: Action::Activate("-"), style: KeyStyle::Operator },
     Key { label: "0", action: Action::Activate("0"), style: KeyStyle::Digit },
     Key { label: ",", action: Action::Activate(","), style: KeyStyle::Operator },
     Key { label: ".", action: Action::Activate("."), style: KeyStyle::Operator },
@@ -72,10 +78,36 @@ const KEYS: [Key; 24] = [
     Key { label: "=", action: Action::Activate("="), style: KeyStyle::Primary },
 ];
 
-/// Standard-mode desktop calculator. Arithmetic stays in `orbita_calc`.
+/// Two function columns at the leading edge of the scientific keypad.
+fn functions(shift: bool) -> [Key; 12] {
+    let key = |label, token| Key { label, action: Action::Activate(token), style: KeyStyle::Function };
+    let shift_key = Key {
+        label: if shift { "1st" } else { "2nd" },
+        action: Action::Shift,
+        style: if shift { KeyStyle::Primary } else { KeyStyle::Operator },
+    };
+    [
+        shift_key, key("x^y", "^"),
+        if shift { key("asin", "asin(") } else { key("sin", "sin(") },
+        if shift { key("acos", "acos(") } else { key("cos", "cos(") },
+        if shift { key("atan", "atan(") } else { key("tan", "tan(") },
+        key("π", "pi"),
+        if shift { key("exp", "exp(") } else { key("ln", "ln(") },
+        if shift { key("abs", "abs(") } else { key("log", "log(") },
+        if shift { key("cbrt", "cbrt(") } else { key("sqrt", "sqrt(") },
+        key("x!", "!"),
+        if shift { key("1/x", "^(-1)") } else { key("x²", "^2") },
+        key("e", "e"),
+    ]
+}
+
+/// Desktop calculator with exact decimal and scientific modes.
 #[derive(Default)]
 pub struct CalculatorApp {
     state: State,
+    shift: bool,
+    history_len: usize,
+    history_badge: String,
     last_display: String,
     last_failed: bool,
     last_scope: u64,
@@ -105,29 +137,19 @@ impl CalculatorApp {
             return;
         }
 
-        let wide = content.w >= 300.0;
-        let full = wide && content.h >= 200.0;
-        let header = if full {
-            (content.h * 0.34).clamp(108.0, 124.0)
-        } else {
-            (content.h * 0.26).clamp(44.0, 84.0)
-        };
-        let (display, keypad) = content.split_top(header + 8.0);
+        let lang = cx.settings.language;
+        let full = content.w >= 300.0 && content.h >= 230.0;
+        let bar_height = if full { 30.0 } else { 24.0 };
+        let (bar, rest) = content.split_top(bar_height + 6.0);
+        let bar = Rect::new(bar.x, bar.y, bar.w, bar_height);
+        let mode = mode_bar(ui, scope, bar, self.state.mode(), lang);
+        self.state.set_mode(mode);
+        let scientific = mode != Mode::Decimal;
+        let header = (rest.h * 0.25).clamp(if full { 64.0 } else { 32.0 }, 88.0);
+        let (display, keypad) = rest.split_top(header + 6.0);
         let display = Rect::new(display.x, display.y, display.w, header);
-        if display.w <= 0.0 || keypad.w <= 0.0 || keypad.h <= 0.0 {
-            return;
-        }
-
-        let expression = String::from(self.state.expression());
-        let (value, failed) = {
-            let (displayed, is_error) = self.state.display();
-            (String::from(displayed), is_error)
-        };
-        let history_len = self.state.history_len();
-        let history_capacity = self.state.history_capacity();
-        let has_older = self.state.has_older();
-        let has_newer = self.state.has_newer();
-        let can_copy = !expression.is_empty();
+        let expression = self.state.expression();
+        let (value, failed) = self.state.display_in(lang);
 
         // (a) Appear animation for the display card and pulse for a new result.
         let scope_changed = !self.seen || self.last_scope != scope;
@@ -139,7 +161,7 @@ impl CalculatorApp {
         if scope_changed || self.last_display != value || self.last_failed != failed {
             ui.anims.start(id2(scope, ANIM_RESULT), 0.0, 1.0, 0.200, Ease::Out, ui.now);
             self.last_display.clear();
-            self.last_display.push_str(&value);
+            self.last_display.push_str(value);
             self.last_failed = failed;
         }
         let card_key = id2(scope, ANIM_CARD);
@@ -170,74 +192,31 @@ impl CalculatorApp {
         let pad_x = if full { 10.0 } else { 8.0 };
         let result_color = t.ink.mix(t.success, 0.30 * ok_k).mix(t.danger, err_k);
 
-        if full {
-            let caption = Rect::new(display.x + pad_x, display.y + 6.0, display.w - 2.0 * pad_x, 16.0);
-            ui.p.text_in(caption, &text::LABEL_SM, DESCRIPTION, t.ink_faint, 0.0);
-
-            let expression_rect = Rect::new(display.x + pad_x, display.y + 24.0, display.w - 2.0 * pad_x, 18.0);
-            draw_expression(ui, &expression, expression_rect, t.ink_muted);
-
-            let result_rect = Rect::new(
-                display.x + pad_x,
-                display.y + 44.0,
-                display.w - 2.0 * pad_x,
-                (header - 44.0 - 34.0).max(12.0),
-            );
-            draw_result(ui, &value, failed, result_rect, result_color, result_t);
-
-            let row_y = display.y + header - 32.0;
-            let button_h = 22.0;
-            let button_y = row_y + (28.0 - button_h) * 0.5;
-            let inner_x = display.x + pad_x;
-            let mut right = display.right() - pad_x;
-
-            let copy_w = ui.p.measure(&text::LABEL_SM, "Копия") + 24.0;
-            let copy_rect = Rect::new(right - copy_w, button_y, copy_w, button_h);
-            right -= copy_w + 4.0;
-            if can_copy {
-                if ui.button(id2(scope, 24), copy_rect, "Копия", ButtonKind::Neutral, ButtonSize::Sm, None).clicked {
-                    self.state.activate("Копия", &mut ui.clipboard);
+        let inner = display.inset_xy(pad_x, 5.0);
+        if value.is_empty() {
+            // While typing the large readout is the input, including its newest
+            // digits. A separate line only appears after a submission.
+            if full {
+                let count = self.state.history_len();
+                if count != self.history_len || self.history_badge.is_empty() {
+                    self.history_len = count;
+                    self.history_badge.clear();
+                    let _ = write!(self.history_badge, "{count}/{}", self.state.history_capacity());
                 }
-            } else {
-                draw_disabled_button(ui, copy_rect, "Копия");
+                let (hint, badge) = inner.split_top(16.0).0.split_right(62.0);
+                ui.p.text_in(hint, &text::LABEL_SM, lang.text("История", "History"), t.ink_muted, 0.0);
+                ui.p.text_in(badge, &text::LABEL_SM, &self.history_badge, t.ink_muted, 1.0);
             }
-
-            let newer_w = ui.p.measure(&text::LABEL_SM, "Вперёд") + 24.0;
-            let newer_rect = Rect::new(right - newer_w, button_y, newer_w, button_h);
-            right -= newer_w + 4.0;
-            if has_newer {
-                if ui.button(id2(scope, 23), newer_rect, "Вперёд", ButtonKind::Neutral, ButtonSize::Sm, None).clicked {
-                    self.state.recall(false);
-                }
-            } else {
-                draw_disabled_button(ui, newer_rect, "Вперёд");
-            }
-
-            let older_w = ui.p.measure(&text::LABEL_SM, "Назад") + 24.0;
-            let older_rect = Rect::new(right - older_w, button_y, older_w, button_h);
-            right -= older_w + 6.0;
-            if has_older {
-                if ui.button(id2(scope, 22), older_rect, "Назад", ButtonKind::Neutral, ButtonSize::Sm, None).clicked {
-                    self.state.recall(true);
-                }
-            } else {
-                draw_disabled_button(ui, older_rect, "Назад");
-            }
-
-            let status_rect = Rect::new(inner_x, button_y, (right - inner_x).max(0.0), button_h);
-            if status_rect.w >= 24.0 {
-                draw_status(ui, status_rect, history_len, history_capacity, failed, &value, ok_k, err_k);
-            }
+            let entry = if full { inner.split_top(16.0).1 } else { inner };
+            draw_expression(ui, expression, entry, t.ink, true);
         } else {
-            let expression_rect = Rect::new(display.x + pad_x, display.y + 6.0, display.w - 2.0 * pad_x, 18.0);
-            draw_expression(ui, &expression, expression_rect, t.ink_muted);
-            let result_rect = Rect::new(
-                display.x + pad_x,
-                display.y + 24.0,
-                display.w - 2.0 * pad_x,
-                (header - 30.0).max(10.0),
-            );
-            draw_result(ui, &value, failed, result_rect, result_color, result_t);
+            let (expression_rect, result_rect) = if inner.h >= 38.0 {
+                inner.split_top(18.0)
+            } else {
+                inner.split_top(0.0)
+            };
+            draw_expression(ui, expression, expression_rect, t.ink_muted, false);
+            draw_result(ui, value, failed, result_rect, result_color, result_t);
         }
         ui.p.pop_transform();
         ui.p.pop_opacity();
@@ -249,26 +228,49 @@ impl CalculatorApp {
         } else {
             5.0
         };
-        let button_w = (keypad.w - 3.0 * gap) / 4.0;
-        let button_h = (keypad.h - 5.0 * gap) / 6.0;
+        let function_keys = functions(self.shift);
+        let columns = if scientific { 6 } else { 4 };
+        let button_w = (keypad.w + gap) / columns as f32 - gap;
+        let button_h = (keypad.h + gap) / 6.0 - gap;
         if button_w <= 1.0 || button_h <= 1.0 {
             return;
         }
-        for (i, key) in KEYS.iter().enumerate() {
+        let reveal = ui.anim(id2(scope, 0x220), if scientific { 1.0 } else { 0.0 }, 0.15, Ease::Out);
+        for (i, &base) in KEYS.iter().chain(function_keys.iter()).enumerate() {
+            let scientific_key = i >= KEYS.len();
+            if scientific_key && !scientific { break; }
+            let (row, col) = if scientific_key {
+                let slot = i - KEYS.len();
+                (slot / 2, slot % 2)
+            } else {
+                (i / 4, i % 4 + columns - 4)
+            };
             let r = Rect::new(
-                keypad.x + (i % 4) as f32 * (button_w + gap),
-                keypad.y + (i / 4) as f32 * (button_h + gap),
+                keypad.x + col as f32 * (button_w + gap),
+                keypad.y + row as f32 * (button_h + gap),
                 button_w,
                 button_h,
             );
+            let mut key = base;
+            key.label = match key.action {
+                Action::Older => lang.text("Назад", "Back"),
+                Action::Newer => lang.text(if button_w < 52.0 { "Далее" } else { "Вперёд" }, "Next"),
+                Action::Activate("Копия") => lang.text("Копия", "Copy"),
+                Action::Activate("⌫") => lang.text("Стер.", "Del"),
+                _ => base.label,
+            };
             let enabled = match key.action {
                 Action::Older => self.state.has_older(),
                 Action::Newer => self.state.has_newer(),
                 Action::Activate("Копия") => !self.state.expression().is_empty(),
-                Action::Activate(_) => true,
+                Action::Activate(_) | Action::Shift => true,
             };
-            if draw_key(ui, id2(scope, 100 + i as u64), r, key, enabled) {
+            if scientific_key { ui.p.push_opacity(0.4 + 0.6 * reveal); }
+            let clicked = draw_key(ui, id2(scope, 100 + i as u64), r, &key, enabled);
+            if scientific_key { ui.p.pop_opacity(); }
+            if clicked {
                 match key.action {
+                    Action::Shift => self.shift = !self.shift,
                     Action::Older => self.state.recall(true),
                     Action::Newer => self.state.recall(false),
                     Action::Activate(action) => self.state.activate(action, &mut ui.clipboard),
@@ -278,15 +280,38 @@ impl CalculatorApp {
     }
 }
 
-/// Draws the expression right-aligned in monospace, keeping the newest tail.
-fn draw_expression(ui: &mut Ui, expression: &str, rect: Rect, color: Color) {
+/// A compact single selector keeps both angle modes accessible in small windows.
+fn mode_bar(ui: &mut Ui, scope: u64, bar: Rect, mode: Mode, lang: Language) -> Mode {
+    if bar.w < 300.0 {
+        let modes = [Mode::Decimal, Mode::Degrees, Mode::Radians];
+        let mut choice = modes.iter().position(|&m| m == mode).unwrap_or_default();
+        ui.segmented(id2(scope, 40), bar, &["DEC", "DEG", "RAD"], &mut choice);
+        return modes[choice];
+    }
+    let mut scientific = usize::from(mode != Mode::Decimal);
+    let (tabs, options) = bar.split_left((bar.w - 98.0).min(252.0));
+    let labels = [lang.text("Обычный", "Standard"), lang.text("Инженерный", "Scientific")];
+    ui.segmented(id2(scope, 41), tabs, &labels, &mut scientific);
+    if scientific == 0 {
+        ui.p.text_in(options.inset_xy(6.0, 0.0), &text::LABEL_SM, lang.text(DESCRIPTION, "24 places"), ui.theme.ink_muted, 1.0);
+        Mode::Decimal
+    } else {
+        let mut rad = usize::from(mode == Mode::Radians);
+        ui.segmented(id2(scope, 42), options.split_right(92.0).1, &["DEG", "RAD"], &mut rad);
+        if rad == 0 { Mode::Degrees } else { Mode::Radians }
+    }
+}
+
+/// Draws right-aligned ASCII input, always keeping its newest characters.
+fn draw_expression(ui: &mut Ui, expression: &str, rect: Rect, color: Color, primary: bool) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
     }
-    let style = text::MONO_SM;
-    if expression.is_empty() {
-        ui.p.text_in(rect, &style, "0", color, 1.0);
-        return;
+    let expression = if expression.is_empty() { "0" } else { expression };
+    let mut style = text::MONO_SM;
+    if primary {
+        style.size = (rect.w / (0.61 * expression.len() as f32)).clamp(12.0, 25.0).min(rect.h * 0.82);
+        style.line = rect.h;
     }
     let char_width = ui.p.measure(&style, "0").max(1.0);
     let max_chars = math::floor(rect.w / char_width) as usize;
@@ -340,49 +365,6 @@ fn draw_result(ui: &mut Ui, value: &str, failed: bool, rect: Rect, color: Color,
     ui.p.pop_opacity();
 }
 
-/// Draws the animated status/history capsule in the wide display card.
-fn draw_status(ui: &mut Ui, rect: Rect, history_len: usize, history_capacity: usize, failed: bool, value: &str, ok_k: f32, err_k: f32) {
-    let t = ui.theme;
-    let state_label = if failed {
-        "ошибка"
-    } else if value.is_empty() {
-        "ввод"
-    } else {
-        "готово"
-    };
-    let caption = alloc::format!("История {}/{} · {}", history_len, history_capacity, state_label);
-    let base = t.surface_sunken.mix(t.surface_raised, 0.35);
-    let fill = base.mix(t.success, 0.12 * ok_k).mix(t.danger, 0.16 * err_k);
-    let border = t
-        .stroke_subtle
-        .mix(t.success.with_alpha(0.35), 0.35 * ok_k)
-        .mix(t.danger.with_alpha(0.50), 0.60 * err_k);
-    ui.p.rect_ex(rect, radius::PILL.into(), Paint::Solid(fill), 1.0, border);
-    let dot_color = t.ink_faint.mix(t.success, ok_k).mix(t.danger, err_k);
-    let dot = Rect::new(rect.x + 8.0, rect.center().y - 3.0, 6.0, 6.0);
-    ui.p.rect(dot, 3.0, Paint::Solid(dot_color));
-    let text_rect = Rect::new(rect.x + 19.0, rect.y, (rect.w - 27.0).max(0.0), rect.h);
-    if text_rect.w > 8.0 {
-        let fg = t.ink_muted.mix(t.success, 0.9 * ok_k).mix(t.danger, err_k);
-        ui.p.text_in(text_rect, &text::LABEL_SM, &caption, fg, 0.0);
-    }
-}
-
-/// Renders a muted, non-interactive service button.
-fn draw_disabled_button(ui: &mut Ui, rect: Rect, label: &str) {
-    let t = ui.theme;
-    ui.p.push_opacity(0.45);
-    ui.p.rect_ex(
-        rect,
-        radius::SM.into(),
-        Paint::Solid(t.surface_sunken.mix(t.stroke_subtle, 0.35)),
-        1.0,
-        t.stroke_subtle,
-    );
-    ui.p.text_in(rect, &text::LABEL_SM, label, t.ink_faint, 0.5);
-    ui.p.pop_opacity();
-}
-
 /// Draws one keypad key with gradient, shadow, smooth hover and press.
 fn draw_key(ui: &mut Ui, id: u64, rect: Rect, key: &Key, enabled: bool) -> bool {
     let t = ui.theme;
@@ -410,6 +392,10 @@ fn draw_key(ui: &mut Ui, id: u64, rect: Rect, key: &Key, enabled: bool) -> bool 
                 .mix(t.stroke_default, 0.25 + 0.55 * hover)
                 .mix(t.accent_line, 0.55 * press);
             (top, bottom, t.ink, border, t.shadow.with_alpha(0.26 + 0.06 * hover))
+        }
+        KeyStyle::Function => {
+            let base = t.surface_sunken.mix(t.accent, 0.06 + 0.08 * hover + 0.12 * press);
+            (base, base, t.accent_text, t.stroke_subtle, Color::TRANSPARENT)
         }
         KeyStyle::Utility => {
             let top = t.surface_raised.mix(t.ink, 0.02 + 0.045 * hover).mix(t.accent, 0.09 * press);
@@ -462,7 +448,7 @@ fn draw_key(ui: &mut Ui, id: u64, rect: Rect, key: &Key, enabled: bool) -> bool 
     if !enabled {
         ui.p.push_opacity(0.45);
     }
-    if enabled && rect.w >= 14.0 && rect.h >= 14.0 {
+    if enabled && matches!(key.style, KeyStyle::Primary) && rect.w >= 14.0 && rect.h >= 14.0 {
         let dy = 2.0 - 1.5 * press;
         let blur = 5.0 + 2.0 * hover - 2.0 * press;
         ui.p.shadow(
@@ -474,7 +460,11 @@ fn draw_key(ui: &mut Ui, id: u64, rect: Rect, key: &Key, enabled: bool) -> bool 
     ui.p.push_transform(rect.center(), 1.0 - 0.02 * press, Vec2::new(0.0, 0.8 * press));
     ui.p.rect_ex(rect, corner.into(), Paint::linear(180.0, top, bottom), 1.0, border);
     ui.p.inset_highlight(rect, corner, t.glass_highlight.fade(0.35 * (1.0 - press)));
-    let style = if rect.h < 30.0 || rect.w < 58.0 || key.label.chars().count() > 2 {
+    let style = if rect.h < 19.0 {
+        tokens::TextStyle { size: (rect.h - 3.0).clamp(8.0, 11.0), line: rect.h, ..text::LABEL_SM }
+    } else if key.label.chars().count() == 1 && rect.h >= 26.0 {
+        text::TITLE_SM
+    } else if rect.h < 30.0 || rect.w < 58.0 || key.label.chars().count() > 2 {
         text::LABEL_SM
     } else {
         text::LABEL_MD
@@ -509,7 +499,22 @@ mod tests {
             if let Action::Activate(action) = key.action {
                 state.activate("C", &mut clipboard);
                 state.activate(action, &mut clipboard);
-                assert!(!state.display().1 || action == "=", "unexpected error for {action}");
+                assert!(!state.display_in(Language::Russian).1 || action == "=", "unexpected error for {action}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_scientific_key_pages_produce_accepted_edits() {
+        let mut state = State::default();
+        let mut clipboard = Clipboard::default();
+        state.set_mode(Mode::Degrees);
+        for key in functions(false).into_iter().chain(functions(true)) {
+            if let Action::Activate(token) = key.action {
+                state.activate("C", &mut clipboard);
+                state.activate(token, &mut clipboard);
+                assert_eq!(state.expression(), token);
+                assert!(!state.display_in(Language::English).1);
             }
         }
     }

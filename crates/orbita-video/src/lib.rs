@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod backend;
+pub mod boot_mode;
 mod color;
 pub mod edid;
 mod font;

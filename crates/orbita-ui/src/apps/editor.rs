@@ -1,57 +1,66 @@
-//! Редактор: многострочный текст, выделение, буфер обмена и сохранение.
+//! Вкладки редактора с независимыми текстом, выделением, прокруткой и сохранением.
 
-extern crate alloc;
+use alloc::{format, string::String, vec, vec::Vec};
+use core::ops::{Deref, DerefMut};
+use orbita_abi::appearance::Language;
 
-use alloc::format;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use super::AppCx;
-use crate::geom::{Radii, Rect, Vec2};
-use crate::gfx::Paint;
+use super::{AppCx, Request};
+use crate::geom::Rect;
 use crate::input::Key;
-use crate::math;
 use crate::shell::{Notice, Status};
-use crate::system::SystemPort;
-use crate::tokens::{radius, text};
-use crate::ui::{ButtonKind, ButtonSize, CursorKind, FloatExt};
+use crate::system::{SystemPort, join_path, parent_path};
+use crate::ui::TextEdit;
 
 mod document;
+mod history;
+mod view;
 use document::{Newline, normalize_newlines};
 
-/// Состояние редактора.
-pub struct EditorApp {
-    /// Путь файла (`None` — новый документ).
+const DOCUMENTS: &str = "/home/user/Документы";
+
+/// Состояние одной вкладки. Позиции в тексте считаются в символах Unicode.
+pub struct Document {
+    /// Путь файла, если он уже задан.
     pub path: Option<String>,
-    /// Строки текста.
+    /// Строки текста без разделителей.
     pub lines: Vec<String>,
-    /// Курсор: (строка, символ).
+    /// Курсор (строка, столбец).
     pub cur: (usize, usize),
     anchor: Option<(usize, usize)>,
     newline: Newline,
     read_only: bool,
     dirty: bool,
     scroll: f32,
+    reveal_cursor: bool,
+    first_column: usize,
     message: Option<String>,
+    number: u64,
+    history: history::History,
+    pending_creation: bool,
 }
 
-impl EditorApp {
-    /// Открывает файл (или пустой документ).
-    pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> EditorApp {
+impl Document {
+    fn new(path: Option<&str>, number: u64, sys: &mut dyn SystemPort) -> Self {
         let mut message = None;
         let mut read_only = false;
+        let mut pending_creation = false;
         let text = match path {
             Some(p) => match sys.read_file(p) {
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(text) if !text.contains('\0') => text,
                     _ => {
-                        message = Some(String::from("не текст UTF-8; запись отключена"));
                         read_only = true;
                         String::new()
                     }
                 },
                 Err(e) => {
-                    message = Some(format!("новый файл ({e})"));
+                    // `edit name` can create a new file. Failure to read an
+                    // existing entry must never turn it into an empty draft.
+                    pending_creation = available(sys, p).unwrap_or(false);
+                    if !pending_creation {
+                        message = Some(e);
+                        read_only = true;
+                    }
                     String::new()
                 }
             },
@@ -59,171 +68,305 @@ impl EditorApp {
         };
         let newline = Newline::detect(&text);
         let lines = normalize_newlines(&text).split('\n').map(String::from).collect();
-        EditorApp { path: path.map(String::from), lines, cur: (0, 0), anchor: None, newline, read_only, dirty: false, scroll: 0.0, message }
+        Self {
+            path: path.map(String::from),
+            lines,
+            cur: (0, 0),
+            anchor: None,
+            newline,
+            read_only,
+            dirty: false,
+            scroll: 0.0,
+            reveal_cursor: false,
+            first_column: 0,
+            message,
+            number,
+            pending_creation,
+            history: history::History::default(),
+        }
     }
 
-    /// Заголовок окна: имя файла и признак изменений.
+    fn name(&self, language: Language) -> String {
+        match self.path.as_deref().and_then(|p| p.rsplit('/').next()) {
+            Some(name) => String::from(name),
+            None => format!("{} {}", language.text("Без имени", "Untitled"), self.number),
+        }
+    }
+}
+
+// SystemPort directory listings exclude hidden entries. Never infer that a
+// dotfile is absent from its omission in such a listing.
+fn available(sys: &mut dyn SystemPort, path: &str) -> Result<bool, String> {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    Ok(!name.is_empty()
+        && !name.starts_with('.')
+        && !sys.list_dir(&parent_path(path))?.iter().any(|e| e.name == name))
+}
+
+enum Prompt {
+    Path { save_as: bool, edit: TextEdit },
+    Close { window: bool },
+}
+
+/// Состояние окна. Поля и методы документа относятся к активной вкладке.
+pub struct EditorApp {
+    tabs: Vec<Document>,
+    active: usize,
+    next_number: u64,
+    prompt: Option<Prompt>,
+}
+
+impl Deref for EditorApp {
+    type Target = Document;
+    fn deref(&self) -> &Document {
+        &self.tabs[self.active]
+    }
+}
+
+impl DerefMut for EditorApp {
+    fn deref_mut(&mut self) -> &mut Document {
+        &mut self.tabs[self.active]
+    }
+}
+
+impl EditorApp {
+    /// Открывает файл или пустой документ в первом окне.
+    pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self { tabs: vec![Document::new(path, 1, sys)], active: 0, next_number: 2, prompt: None }
+    }
+
+    /// Открывает вкладку без потери несохранённых правок. Возвращает false,
+    /// пока пользователь отвечает на вопрос или вводит путь.
+    pub(crate) fn open_tab(&mut self, path: Option<&str>, sys: &mut dyn SystemPort) -> bool {
+        if self.prompt.is_some() {
+            return false;
+        }
+        if path.is_some()
+            && let Some(index) = self.tabs.iter().position(|tab| tab.path.as_deref() == path)
+        {
+            self.active = index;
+            return true;
+        }
+        self.active = self.tabs.len();
+        self.tabs.push(Document::new(path, self.next_number, sys));
+        self.next_number += 1;
+        true
+    }
+
+    fn cycle(&mut self, reverse: bool) {
+        self.active = (self.active + if reverse { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
+    }
+
+    /// Подтверждение закрытия всего окна относится к каждому изменённому
+    /// документу отдельно, включая фоновые вкладки.
+    pub(crate) fn request_window_close(&mut self) -> bool {
+        if !self.dirty {
+            let Some(index) = self.tabs.iter().position(|tab| tab.dirty) else { return true };
+            self.active = index;
+        }
+        self.prompt = Some(Prompt::Close { window: true });
+        false
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut AppCx) {
+        if self.tabs[index].dirty {
+            self.active = index;
+            self.prompt = Some(Prompt::Close { window: false });
+        } else if self.tabs.len() == 1 {
+            cx.requests.push(Request::CloseSelf);
+        } else {
+            self.tabs.remove(index);
+            if index < self.active || self.active == self.tabs.len() {
+                self.active -= 1;
+            }
+        }
+    }
+
+    fn confirm_close(&mut self, cx: &mut AppCx, discard: bool) {
+        let Some(Prompt::Close { window }) = self.prompt else { return };
+        if !discard && !self.save(cx, None) {
+            return;
+        }
+        self.prompt = None;
+        self.dirty = false;
+        if !window || discard {
+            let last = self.tabs.len() == 1;
+            self.close_tab(self.active, cx);
+            if !window || last {
+                return;
+            }
+        }
+        if self.request_window_close() {
+            cx.requests.push(Request::CloseSelf);
+        }
+    }
+
+    /// Заголовок окна с именем активного документа и признаком изменений.
     pub fn title(&self) -> String {
-        self.title_in(orbita_abi::appearance::Language::Russian)
+        self.title_in(Language::Russian)
     }
 
-    /// Localize the caption without modifying the document name or dirty state.
-    pub fn title_in(&self, language: orbita_abi::appearance::Language) -> String {
-        let name = self.path.as_deref().and_then(|p| p.rsplit('/').next())
-            .unwrap_or_else(|| language.text("Без имени", "Untitled"));
-        format!("{}{} — {}", name, if self.dirty { " •" } else { "" },
-                language.text("Редактор", "Editor"))
+    /// Локализует заголовок без изменения имени файла.
+    pub fn title_in(&self, language: Language) -> String {
+        format!(
+            "{}{} — {}",
+            self.name(language),
+            if self.dirty { " •" } else { "" },
+            language.text("Редактор", "Editor")
+        )
     }
 
-    /// Сохраняет документ и показывает результат на панели и в уведомлении.
-    fn save(&mut self, cx: &mut AppCx) {
-        match self.save_document(cx.sys) {
+    fn begin_path(&mut self, save_as: bool) {
+        let name =
+            if save_as { self.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("") } else { "" };
+        let mut edit = TextEdit::new(name);
+        edit.anchor = 0;
+        self.prompt = Some(Prompt::Path { save_as, edit });
+    }
+
+    fn directory(&self) -> String {
+        self.path.as_deref().map(parent_path).unwrap_or_else(|| String::from(DOCUMENTS))
+    }
+
+    fn submit_path(&mut self, cx: &mut AppCx) {
+        let Some(Prompt::Path { edit, save_as }) = &self.prompt else { return };
+        let language = cx.settings.language;
+        let value = edit.text.as_str();
+        if value.chars().any(char::is_control)
+            || value.trim().is_empty()
+            || value.strip_prefix('/').unwrap_or(value).split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            self.message = Some(String::from(language.text("Проверьте путь к файлу", "Check the file path")));
+            return;
+        }
+        let path =
+            if value.starts_with('/') { String::from(value) } else { join_path(&self.directory(), value) };
+        if *save_as {
+            if self.save(cx, Some(path)) {
+                self.prompt = None;
+            }
+        } else {
+            self.prompt = None;
+            self.open_tab(Some(&path), cx.sys);
+        }
+    }
+
+    fn save(&mut self, cx: &mut AppCx, new_path: Option<String>) -> bool {
+        let lang = cx.settings.language;
+        let result = if self.read_only {
+            Err(String::from(lang.text("Файл доступен только для чтения", "Read-only file")))
+        } else if let Some(path) = new_path.filter(|p| Some(p) != self.path.as_ref()) {
+            if self.tabs.iter().any(|tab| tab.path.as_ref() == Some(&path)) {
+                Err(String::from(lang.text("Файл уже открыт", "File already open")))
+            } else {
+                available(cx.sys, &path).and_then(|free| {
+                    if !free {
+                        return Err(String::from(lang.text("Выберите другое имя", "Choose another name")));
+                    }
+                    self.write_to(cx.sys, path)
+                })
+            }
+        } else {
+            self.save_document(cx.sys)
+        };
+        match result {
             Ok(()) => {
-                self.message = Some(String::from("сохранено"));
-                cx.notify(Notice::new("Файл сохранён", self.path.as_deref().unwrap_or_default(), Status::Success));
+                self.message = None;
+                let path = self.path.as_deref().unwrap_or_default();
+                cx.notify(
+                    Notice::new(lang.text("Файл сохранён", "File saved"), path, Status::Success)
+                        .with_file(path),
+                );
+                cx.requests.push(super::Request::Saved(path.into()));
+                true
             }
             Err(e) => {
-                self.message = Some(format!("error: {e}"));
-                cx.notify(Notice::new("Не удалось сохранить", &e, Status::Danger));
+                cx.notify(Notice::new(
+                    lang.text("Не удалось сохранить", "Could not save"),
+                    &e,
+                    Status::Danger,
+                ));
+                self.message = Some(e);
+                false
             }
         }
     }
 
-    /// Рисует редактор.
+    fn keyboard(&mut self, cx: &mut AppCx) {
+        if !cx.focused || cx.ui.keys_taken || cx.ui.popup.is_some() {
+            return;
+        }
+        cx.ui.keys_taken = true;
+        let mut command = None;
+        for k in cx.ui.input.keys.iter().filter(|k| k.down && !k.mods.alt) {
+            if k.mods.ctrl && matches!(k.key, Key::Char('s' | 'n' | 't' | 'o' | 'w') | Key::Tab) {
+                command = Some(*k);
+                break;
+            }
+            match k.key {
+                Key::Char('a') if k.mods.ctrl => {
+                    let last = self.lines.len() - 1;
+                    self.anchor = Some((0, 0));
+                    self.cur = (last, self.line_len(last));
+                }
+                Key::Char('z') if k.mods.ctrl && !k.mods.shift => self.undo(),
+                Key::Char('y' | 'z') if k.mods.ctrl => self.redo(),
+                Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
+                Key::Char('c' | 'x') if k.mods.ctrl => {
+                    if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
+                        self.message = Some(String::from(
+                            cx.settings.language.text("Выделение больше 64 КиБ", "Selection exceeds 64 KiB"),
+                        ));
+                    }
+                }
+                Key::Enter => self.insert("\n"),
+                Key::Tab => self.insert("    "),
+                Key::Backspace => self.erase(true),
+                Key::Delete => self.erase(false),
+                Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
+                    self.navigate(k.key, k.mods.shift, k.mods.ctrl);
+                }
+                _ => continue,
+            }
+            self.reveal_cursor = true;
+        }
+        // Text already went through the platform's modifier filtering. Keep
+        // letters delivered alongside Ctrl+S / Ctrl+W in the source document.
+        if !cx.ui.input.text.is_empty() {
+            let typed: String = cx.ui.input.text.chars().filter(|c| !c.is_control()).collect();
+            self.insert(&typed);
+            self.reveal_cursor = true;
+        }
+        if let Some(k) = command {
+            match k.key {
+                Key::Char('s') if !k.mods.shift => {
+                    self.save(cx, None);
+                }
+                Key::Char('s' | 'o') => self.begin_path(k.key == Key::Char('s')),
+                Key::Char('t' | 'n') => {
+                    self.open_tab(None, cx.sys);
+                }
+                Key::Char('w') => self.close_tab(self.active, cx),
+                Key::Tab => self.cycle(k.mods.shift),
+                _ => {}
+            }
+        }
+    }
+
+    /// Рисует редактор и обрабатывает ввод активной вкладки.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        let t = cx.ui.theme;
-        let style = text::MONO_MD;
-        let (main, status) = body.split_bottom(30.0);
-        // Панель инструментов.
-        let tb = Rect::new(main.x + 16.0, main.y + 2.0, main.w - 32.0, 36.0);
-        let bw = cx.ui.button_width("Сохранить", ButtonSize::Sm, false);
-        if cx.ui.button(cx.id("save"), Rect::new(tb.right() - bw, tb.y + 4.0, bw, 28.0), "Сохранить", ButtonKind::Primary, ButtonSize::Sm, None).clicked {
-            self.save(cx);
+        let (bar, content) = body.inset_xy(12.0, 0.0).split_top(76.0);
+        let (area, status) = content.split_bottom(30.0);
+        if self.prompt.is_none() {
+            self.keyboard(cx);
         }
-        let path = self.path.clone().unwrap_or_else(|| String::from("новый документ"));
-        cx.ui.p.text_in(Rect::new(tb.x, tb.y, tb.w - bw - 16.0, tb.h), &text::MONO_SM, &crate::apps::terminal::short_path(&path), t.ink_muted, 0.0);
-
-        let area = Rect::new(main.x + 12.0, tb.bottom() + 6.0, main.w - 24.0, main.bottom() - tb.bottom() - 12.0);
-        cx.ui.p.rect(area, radius::LG, Paint::Solid(t.surface_sunken.percent(0.5)));
-        let gutter = 52.0;
-        let text_area = Rect::new(area.x + gutter, area.y + 8.0, area.w - gutter - 12.0, area.h - 16.0);
-        let line_h = style.line;
-        let char_w = cx.ui.p.measure(&style, "M");
-
-        // Клавиатура.
-        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
-            let input = cx.ui.input.clone();
-            let mut save_requested = false;
-            for k in input.keys.iter().filter(|k| k.down) {
-                match k.key {
-                    Key::Char('s') if k.mods.ctrl => save_requested = true,
-                    Key::Char('a') if k.mods.ctrl => {
-                        let last = self.lines.len() - 1;
-                        self.anchor = Some((0, 0));
-                        self.cur = (last, self.line_len(last));
-                    }
-                    Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
-                    Key::Char('c' | 'x') if k.mods.ctrl => {
-                        if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
-                            self.message = Some(String::from("выделение больше 64 КиБ"));
-                        }
-                    }
-                    Key::Enter => self.insert("\n"),
-                    Key::Tab if !k.mods.alt && !k.mods.ctrl => self.insert("    "),
-                    Key::Backspace => self.backspace(),
-                    Key::Delete => self.delete(),
-                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
-                        self.navigate(k.key, k.mods.shift, k.mods.ctrl);
-                    }
-                    _ => {}
-                }
-            }
-            // The platform has already filtered text when it was typed. The
-            // frame can end with Ctrl held after collecting ordinary letters.
-            if !input.text.is_empty() {
-                let typed: String = input.text.chars().filter(|c| !c.is_control()).collect();
-                if !typed.is_empty() {
-                    self.insert(&typed);
-                }
-            }
-            if save_requested {
-                self.save(cx);
-            }
-            cx.ui.keys_taken = true;
+        if self.prompt.is_some() {
+            self.prompt_ui(cx, bar);
+        } else {
+            self.toolbar(cx, bar);
         }
-
-        // Клик ставит курсор.
-        let tid = cx.id("text");
-        let resp = cx.ui.interact(tid, area);
-        if resp.hovered {
-            cx.ui.cursor = CursorKind::Text;
-        }
-        let content_h = self.lines.len() as f32 * line_h + 8.0;
-        let sid = cx.id("scroll");
-        // Прокрутка к курсору.
-        let cy = self.cur.0 as f32 * line_h;
-        if cy < self.scroll {
-            self.scroll = cy;
-        } else if cy + line_h > self.scroll + text_area.h {
-            self.scroll = cy + line_h - text_area.h;
-        }
-        let off = cx.ui.scroll(sid, text_area, content_h, &mut self.scroll);
-        if resp.pressed || resp.down {
-            let m = cx.ui.mouse;
-            let l = math::clamp(((m.y - text_area.y + off) / line_h) as f32, 0.0, (self.lines.len() - 1) as f32) as usize;
-            let c = math::max(0.0, math::round((m.x - text_area.x) / char_w)) as usize;
-            self.move_to((l, c.min(self.line_len(l))), !resp.pressed || cx.ui.input.mods.shift);
-        }
-
-        cx.ui.push_clip(area, radius::LG);
-        let first = (off / line_h) as usize;
-        let visible = (text_area.h / line_h) as usize + 2;
-        let selection = self.selection();
-        for (i, line) in self.lines.iter().enumerate().skip(first).take(visible) {
-            let y = text_area.y + i as f32 * line_h - off;
-            let is_cur = i == self.cur.0;
-            if is_cur && cx.focused {
-                cx.ui.p.rect(Rect::new(area.x, y, area.w, line_h), Radii::ZERO, Paint::Solid(t.accent_soft.percent(0.45)));
-            }
-            if let Some(((first, from), (last, to))) = selection {
-                if i >= first && i <= last {
-                    let lo = if first == i { from } else { 0 };
-                    let hi = if last == i { to } else { line.chars().count() + 1 };
-                    if lo < hi {
-                        let x = text_area.x + lo as f32 * char_w;
-                        cx.ui.p.rect(Rect::new(x, y, (hi - lo) as f32 * char_w, line_h),
-                            Radii::ZERO, Paint::Solid(t.accent_soft.percent(0.95)));
-                    }
-                }
-            }
-            let num = format!("{}", i + 1);
-            let nc = if is_cur { t.ink } else { t.ink_faint };
-            cx.ui.p.text_in(Rect::new(area.x, y, gutter - 14.0, line_h), &text::MONO_SM, &num, nc, 1.0);
-            cx.ui.p.text(Vec2::new(text_area.x, y), &style, line, t.ink);
-        }
-        if cx.focused {
-            let blink = (cx.ui.now / 1.1).fract_f() < 0.56 || !cx.ui.look.animations;
-            cx.ui.anims.mark_active();
-            if blink {
-                let x = text_area.x + self.cur.1 as f32 * char_w;
-                let y = text_area.y + self.cur.0 as f32 * line_h - off;
-                cx.ui.p.rect(Rect::new(x, y + 2.0, 2.0, line_h - 4.0), 1.0, Paint::Solid(t.accent_text));
-            }
-        }
-        cx.ui.pop_clip();
-
-        // Строка состояния.
-        let st = format!(
-            "строка {}, столбец {} · {} строк · UTF-8{}",
-            self.cur.0 + 1,
-            self.cur.1 + 1,
-            self.lines.len(),
-            match &self.message {
-                Some(m) => format!(" · {m}"),
-                None => String::new(),
-            }
-        );
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &st, t.ink_muted, 0.0);
+        self.canvas(cx, area);
+        self.status(cx, status);
     }
 }
 

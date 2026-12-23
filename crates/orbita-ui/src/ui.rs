@@ -394,11 +394,13 @@ pub struct Look {
     pub animations: bool,
     /// Акцентный набор курсоров.
     pub accent_cursor: bool,
+    /// 0 for the original palette, 1 for accent tiles, 2 for installed PNGs.
+    pub icon_style: u8,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.0, noise: true, animations: true, accent_cursor: false }
+        Look { blur: 1.0, noise: true, animations: true, accent_cursor: false, icon_style: 0 }
     }
 }
 
@@ -420,6 +422,8 @@ pub struct Ui {
     pub input: FrameInput,
     /// Указатель (логические px); далеко за экраном, если мыши нет.
     pub mouse: Vec2,
+    pub(crate) locale: crate::shell::locale::Locale,
+    pub(crate) app_icons: crate::apps::icon_pack::Icons,
     prev_buttons: MouseButtons,
     /// Элемент под курсором в этом кадре.
     pub hot: Option<Id>,
@@ -434,13 +438,15 @@ pub struct Ui {
     layers_prev: Vec<(u32, Rect)>,
     layers_cur: Vec<(u32, Rect)>,
     hit_clip: Vec<Rect>,
-    last_click: (f64, Vec2),
-    double: bool,
+    last_click: Option<(Id, f64, Vec2)>,
+    previous_click: Option<(Id, f64, Vec2)>,
     /// Внутренний буфер обмена.
     pub clipboard: Clipboard,
     /// Открытое всплывающее меню.
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
+    popup_scroll: f32,
+    popup_reveal: bool,
     popup_keyboard_row: Option<usize>,
     popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
@@ -464,6 +470,8 @@ impl Ui {
             dt: 1.0 / 60.0,
             input: FrameInput::default(),
             mouse: Vec2::new(-1e6, -1e6),
+            locale: Default::default(),
+            app_icons: Default::default(),
             prev_buttons: MouseButtons(0),
             hot: None,
             active: None,
@@ -474,11 +482,12 @@ impl Ui {
             layers_prev: Vec::new(),
             layers_cur: Vec::new(),
             hit_clip: Vec::new(),
-            last_click: (-10.0, Vec2::ZERO),
-            double: false,
+            last_click: None,
+            previous_click: None,
             clipboard: Clipboard::default(),
             popup: None,
             popup_result: None,
+            popup_scroll: 0., popup_reveal: false,
             popup_keyboard_row: None,
             popup_consumed_until_release: 0,
             keys_taken: false,
@@ -507,16 +516,17 @@ impl Ui {
         }
         self.layer = 0;
         self.hit_clip.clear();
-        // Двойной клик: два нажатия за 400 мс рядом.
-        self.double = false;
-        if self.left_pressed() {
-            let (t, p) = self.last_click;
-            if self.now - t < 0.4 && p.sub(self.mouse).length() < 6.0 {
-                self.double = true;
-                self.last_click = (-10.0, Vec2::ZERO);
-            } else {
-                self.last_click = (self.now, self.mouse);
-            }
+        // A previous press is eligible only for the next press on the
+        // same widget. Cancel on right click, drag or a click on empty space.
+        self.previous_click = None;
+        if self.right_pressed() {
+            self.last_click = None;
+        } else if self.left_pressed() {
+            self.previous_click = self.last_click.take();
+        } else if (self.input.buttons.has(MouseButtons::LEFT) || self.left_released())
+            && self.last_click.is_some_and(|(_, _, p)| p.sub(self.mouse).length() > 8.0)
+        {
+            self.last_click = None;
         }
         if !self.input.buttons.has(MouseButtons::LEFT) && !self.left_released() {
             self.active = None;
@@ -616,7 +626,13 @@ impl Ui {
         if hovered && self.left_pressed() {
             self.active = Some(id);
             resp.pressed = true;
-            resp.double_clicked = self.double;
+            resp.double_clicked = self.previous_click.take().is_some_and(|(previous, time, point)| {
+                previous == id && (0.0..=0.50).contains(&(self.now - time))
+                    && point.sub(self.mouse).length() <= 8.0
+            });
+            if !resp.double_clicked {
+                self.last_click = Some((id, self.now, self.mouse));
+            }
         }
         if hovered && self.right_pressed() {
             resp.right_clicked = true;
@@ -670,6 +686,9 @@ impl Ui {
     pub fn open_popup(&mut self, owner: Id, at: Vec2, min_w: f32, items: Vec<MenuItem>) {
         let now = self.now;
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
+        self.popup_scroll = 0.;
+        self.popup_reveal = true;
+        self.anims.remove(id2(id2(owner, 0x78), 0x5c));
         self.popup = Some(Popup { owner, at, min_w, items, opened: now });
         self.popup_keyboard_row = None;
     }
@@ -708,7 +727,7 @@ impl Ui {
                     let next = (1..=n).map(|step| {
                         if ev.key == Key::Down { (row + step) % n } else { (row + n - step) % n }
                     }).find(|&idx| !popup.items[idx].disabled && !popup.items[idx].separator);
-                    if let Some(next) = next { row = next; }
+                    if let Some(next) = next { row = next; self.popup_reveal = true; }
                 }
                 Key::Enter | Key::Escape => {
                     if ev.key == Key::Enter { choice = Some((popup.owner, row)); }
@@ -1138,7 +1157,7 @@ impl Ui {
                 .enumerate()
                 .map(|(i, o)| MenuItem::new(o, None).checked(i == selected))
                 .collect();
-            self.open_popup(id, Vec2::new(r.x, r.bottom() + 6.0), r.w, items);
+            self.open_keyboard_popup(id, Vec2::new(r.x, r.bottom() + 6.0), r.w, items);
         }
         self.take_popup_result(id)
     }
@@ -1201,7 +1220,7 @@ impl Ui {
         let st_kbd = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
         let mut label_w: f32 = 0.0;
         let mut kbd_w: f32 = 0.0;
-        let mut h = 12.0;
+        let mut h: f32 = 12.0;
         for it in &popup.items {
             if it.separator {
                 h += 9.0;
@@ -1214,7 +1233,9 @@ impl Ui {
                 kbd_w = math::max(kbd_w, self.p.measure(&st_kbd, k));
             }
         }
-        let w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0));
+        let content_h = h - 12.;
+        h = h.min(408.).min((screen.h - 16.).max(12.));
+        let w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0)).min((screen.w-16.).max(0.));
         let mut x = popup.at.x;
         let mut y = popup.at.y;
         if x + w > screen.right() - 8.0 {
@@ -1235,9 +1256,25 @@ impl Ui {
         let style = self.menu_style();
         let shadow = self.menu_shadow();
         self.p.glass(r, radius::LG, &style, &shadow);
-        let mut yy = r.y + 6.0;
+        let viewport = r.inset(6.);
+        let mut target = self.popup_scroll;
+        if core::mem::take(&mut self.popup_reveal) {
+            if let Some(index) = self.popup_keyboard_row {
+                let top: f32 = popup.items[..index].iter().map(|it| if it.separator { 9. } else { 36. }).sum();
+                target = target.min(top).max(top + 36. - viewport.h);
+            }
+        }
+        let offset = self.scroll(id2(popup.owner, 0x78), viewport, content_h, &mut target);
+        self.popup_scroll = target;
+        self.push_clip(viewport, 0.);
+        let mut yy = r.y + 6.0 - offset;
         let mut chosen = None;
         for (i, it) in popup.items.iter().enumerate() {
+            if yy > viewport.bottom() { break; }
+            if yy + 36. < viewport.y {
+                yy += if it.separator { 9. } else { 36. };
+                continue;
+            }
             if it.separator {
                 self.p.rect(Rect::new(r.x + 12.0, yy + 4.0, r.w - 24.0, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
                 yy += 9.0;
@@ -1249,6 +1286,7 @@ impl Ui {
             }
             yy += 36.0;
         }
+        self.pop_clip();
         self.p.pop_transform();
         self.p.pop_opacity();
         if let Some(i) = chosen {
@@ -1276,7 +1314,7 @@ impl Ui {
             *target += self.input.wheel.y;
         }
         *target = math::clamp(*target, 0.0, max);
-        let v = self.anim(id2(id, 0x5c), *target, motion::BASE, Ease::Out);
+        let v = self.anim(id2(id, 0x5c), *target, motion::BASE, Ease::Out).min(max);
         // Полоса прокрутки — тонкая капсула, появляется только когда есть что крутить.
         if max > 0.5 {
             let t = self.theme;
@@ -1367,6 +1405,56 @@ mod tests {
 
     fn frame_input(mouse: Vec2, buttons: u8, time: f64) -> FrameInput {
         FrameInput { width: 400, height: 300, scale: 1.0, time, mouse: Some(mouse), buttons: MouseButtons(buttons), ..Default::default() }
+    }
+
+    #[test]
+    fn long_popups_show_the_checked_row_then_scroll_and_wrap_with_keyboard() {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        let mouse = Vec2::new(60., 60.);
+        ui.begin(&frame_input(mouse, 0, 1.));
+        let items = (0..32).map(|i| MenuItem::new("Region", None).checked(i == 31)).collect();
+        ui.open_keyboard_popup(id("region"), Vec2::new(10., 20.), 210., items);
+        ui.draw_popup();
+        let last = ui.popup_scroll;
+        assert!(last > 800.);
+        ui.end();
+        let mut input = frame_input(mouse, 0, 2.);
+        input.wheel.y = -48.;
+        ui.begin(&input);
+        ui.draw_popup();
+        assert_eq!(ui.popup_scroll, last-48.);
+        ui.end();
+        let mut input = frame_input(mouse, 0, 3.);
+        input.keys.push(KeyEvent { key: Key::Down, down: true, mods: Modifiers::default() });
+        ui.begin(&input);
+        ui.route_popup_keyboard();
+        ui.draw_popup();
+        assert_eq!(ui.popup_keyboard_row, Some(0));
+        assert_eq!(ui.popup_scroll, 0.);
+    }
+
+    #[test]
+    fn double_click_is_scoped_to_widget_and_cancelled_on_drag() {
+        let mut ui = Ui::new();
+        let mut frame = |at, key, x, buttons| {
+            ui.begin(&frame_input(Vec2::new(x, 10.), buttons, at));
+            ui.layer(1, ui.screen());
+            let double = ui.interact(id(key), ui.screen()).double_clicked;
+            ui.end();
+            double
+        };
+        frame(0., "a", 20., 0);
+        assert!(!frame(1., "a", 20., 1));
+        frame(1.02, "a", 20., 0);
+        assert!(!frame(1.10, "b", 20., 1));
+        frame(1.12, "b", 35., 1);
+        frame(1.15, "b", 20., 0);
+        assert!(!frame(1.20, "b", 20., 1));
+        frame(1.22, "b", 20., 0);
+        assert!(frame(1.35, "b", 22., 1));
+        frame(1.4, "b", 22., 0);
+        assert!(!frame(1.5, "b", 22., 1));
     }
 
     #[test]

@@ -50,6 +50,14 @@ impl BitmapWallpaper {
 
     /// Decode a bounded image for file listings and reduce it to a fixed card.
     pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Self> {
+        let source = Self::picture(bytes)?;
+        let mut pixels = vec![0; 96 * 60];
+        source.fill_cover(&mut pixels,96,60);
+        Some(Self {width:96,height:60,pixels})
+    }
+
+    pub(crate) fn picture(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_PNG_BYTES { return None; }
         let source = if bytes.starts_with(&[255, 216]) {
             use zune_core::{bytestream::ZCursor, options::DecoderOptions, colorspace::ColorSpace};
             let options = DecoderOptions::default().set_max_width(1920).set_max_height(1080)
@@ -62,9 +70,7 @@ impl BitmapWallpaper {
             let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
             Self {width,height,pixels}
         } else { Self::decode(bytes, true).ok()? };
-        let mut pixels = vec![0; 96 * 60];
-        source.fill_cover(&mut pixels,96,60);
-        Some(Self {width:96,height:60,pixels})
+        Some(source)
     }
 
     fn decode(png: &[u8], allow_alpha: bool) -> Result<Self, PngError> {

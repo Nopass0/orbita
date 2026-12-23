@@ -131,3 +131,16 @@ pub(crate) fn wait(stack: &mut NetworkStack, until: u64, check_only: bool) -> i6
     }
     1
 }
+
+/// Idle for at most a millisecond when COM1 must be polled. Only use HLT
+/// after the boot probe has proven the BSP timer and NIC interrupt path.
+pub(crate) fn idle_serial(nic: Option<&E1000>) {
+    let rate = TICKS_MS.load(Ordering::Acquire);
+    if rate != 0 && nic.is_some_and(|n| !n.rx_pending()) {
+        // SAFETY: called on the BSP with IF clear and the same installed
+        // IRQ gates as wait(). The LAPIC deadline also wakes for UART input.
+        unsafe { user_timer::sleep_irq(rate); }
+    } else {
+        core::hint::spin_loop();
+    }
+}

@@ -22,6 +22,8 @@ use crate::ui::{ButtonKind, ButtonSize, CursorKind, id2};
 
 pub(crate) mod actions;
 mod location;
+mod find;
+mod previews;
 pub(crate) mod tags;
 #[cfg(test)]
 mod tests;
@@ -56,8 +58,12 @@ pub struct ExplorerApp {
     context: Target,
     tag: Option<Tag>,
     tags: Tags,
-    thumbnails: Vec<Option<Thumb>>,
+    thumbnails: previews::Previews,
+    reveal_selection: bool,
+    sidebar_scroll: f32,
+    icon_target: Option<Tag>,
     location: Option<Location>,
+    find: Option<crate::ui::TextEdit>,
 }
 
 /// Файловая иконка по имени/типу (`fi-*`).
@@ -74,7 +80,8 @@ pub fn file_icon(name: &str, is_dir: bool) -> Icon {
     }
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" => Icon::FiImg,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "pnm" | "ppm" | "pgm" | "pbm" | "tga" | "qoi" => Icon::FiImg,
+        "wav" => Icon::IVolume,
         "zip" | "tar" | "gz" | "7z" | "orbpkg" | "img" => Icon::FiZip,
         "rs" | "sh" | "toml" | "json" | "js" | "py" | "c" | "h" | "css" | "html" => Icon::FiCode,
         _ => Icon::FiDoc,
@@ -88,6 +95,7 @@ fn kind_text(e: &DirEntry) -> &'static str {
     }
     match file_icon(&e.name, false) {
         Icon::FiImg => "Изображение",
+        Icon::IVolume => "WAV",
         Icon::FiZip => "Архив",
         Icon::FiCode => "Исходный код",
         _ => "Документ",
@@ -112,8 +120,12 @@ impl ExplorerApp {
             context: Target::Background,
             tag: None,
             tags: Tags::default(),
-            thumbnails: Vec::new(),
+            thumbnails: previews::Previews::default(),
+            reveal_selection: false,
+            sidebar_scroll: 0.0,
+            icon_target: None,
             location: None,
+            find: None,
         };
         e.reload(sys);
         e
@@ -147,15 +159,18 @@ impl ExplorerApp {
                 self.error = Some(err);
             }
         }
-        let mut budget = 4 * 1024 * 1024;
-        self.thumbnails = self.entries.iter().map(|e| {
-            if e.is_dir || !image_path(&e.name) || e.size > budget { return None; }
-            budget -= e.size;
-            thumbnail(sys, &join_path(&self.path, &e.name))
-        }).collect();
+        // Indices only identify entries within one fresh listing.
+        self.thumbnails = previews::Previews::default();
         self.usage = sys.disk_usage();
         let index = previous.and_then(|n| self.entries.iter().position(|e| e.name == n));
         self.select_one(index);
+    }
+
+    pub(crate) fn reveal(&mut self, path: &str) {
+        let leaf = path.rsplit('/').next().unwrap_or_default();
+        let index = self.entries.iter().position(|e| e.name == leaf && join_path(&self.path, leaf) == path);
+        self.select_one(index);
+        self.reveal_selection = true;
     }
 
     fn select_one(&mut self, index: Option<usize>) {
@@ -204,10 +219,12 @@ impl ExplorerApp {
         let full = join_path(&self.path, &e.name);
         if e.is_dir {
             self.go(&full, cx.sys);
+        } else if wave_path(&full) {
+            cx.requests.push(Request::Play(crate::shell::sound::Source::Files, Some(full)));
         } else if image_path(&full) {
             launch_image(cx.sys, &full, cx.requests);
         } else {
-            cx.requests.push(Request::Open(AppKind::Editor, Some(full)));
+            cx.requests.push(Request::Open(AppKind::document(&full), Some(full)));
         }
     }
 
@@ -248,21 +265,30 @@ impl ExplorerApp {
         }
         // `ob-crumbs`.
         let cr = Rect::new(x + 4.0, area.y, area.right() - x - 4.0 - 72.0, area.h);
-        if cr.w > 8.0 && !self.location_bar(cx, cr) {
+        let vx = cr.right() + 6.0;
+        let (cr, search) = cr.split_right(if cr.w > 132.0 { 34.0 } else { 0.0 });
+        let clicked = if search.w > 0.0 {
+            let button = cx.ui.icon_button(cx.id("find-button"), search.center_box(30., 30.), Icon::ISearch, false);
+            if button.hovered {
+                cx.ui.show_tooltip(cx.settings.language.text("Найти · Ctrl+F", "Find · Ctrl+F"), search);
+            }
+            button.clicked
+        } else { false };
+        if cr.w > 8.0 && !self.find_bar(cx, cr, clicked) && !self.location_bar(cx, cr) {
             cx.ui.p.rect(cr, radius::SM, Paint::Solid(t.stroke_subtle));
             let mut cxp = cr.x + 10.0;
             cx.ui.icon(Icon::IHome, Rect::new(cxp, cr.y + (cr.h - 14.0) * 0.5, 14.0, 14.0), t.ink_faint);
             cxp += 20.0;
-            let parts: Vec<String> = self.path.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+            let parts = self.path.split('/').filter(|s| !s.is_empty());
             let mut acc = String::new();
             let style = text::LABEL_13;
             cx.ui.push_clip(cr, radius::SM);
-            let n = parts.len();
+            let n = parts.clone().count();
             let mut target = None;
-            for (i, part) in parts.iter().enumerate() {
+            for (i, part) in parts.enumerate() {
                 acc.push('/');
                 acc.push_str(part);
-                let label = if part == "user" && i == 1 { "Домашняя" } else { part.as_str() };
+                let label = if part == "user" && i == 1 { cx.settings.language.text("Домашняя", "Home") } else { part };
                 let w = cx.ui.p.measure(&style, label) + 10.0;
                 let r = Rect::new(cxp, cr.y + 4.0, w, cr.h - 8.0);
                 let id = id2(cx.id("crumb"), i as u64);
@@ -290,7 +316,6 @@ impl ExplorerApp {
             }
         }
         // Переключатель вида.
-        let vx = cr.right() + 6.0;
         for (n, (icon, v)) in [(Icon::IGrid, View::Grid), (Icon::IList, View::List)].iter().enumerate() {
             let r = Rect::new(vx + n as f32 * 32.0, area.y + (area.h - 30.0) * 0.5, 30.0, 30.0);
             let on = self.view == *v;
@@ -299,7 +324,7 @@ impl ExplorerApp {
             }
             let id = id2(cx.id("view"), n as u64);
             if cx.ui.icon_button(id, r, *icon, false).clicked {
-                if self.view != *v { self.scroll = 0.0; }
+                if self.view != *v { self.scroll = 0.0; self.reveal_selection = true; }
                 self.view = *v;
             }
         }
@@ -315,41 +340,75 @@ impl ExplorerApp {
 
         // Боковая панель (`ob-window__side`, sunken 26%).
         cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
-        let mut y = side.y + 8.0;
+        let lang = cx.settings.language;
+        let (navigation, _) = side.split_bottom(if self.usage.1 > 0 { 70.0 } else { 8.0 });
+        let height = 280.0 + Tag::ALL.len() as f32 * 34.0;
+        let offset = cx.ui.scroll(cx.id("sidebar"), navigation, height, &mut self.sidebar_scroll);
+        cx.ui.push_clip(navigation, 0.0);
+        let mut y = side.y + 8.0 - offset;
         let sx = side.x + 12.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "БЫСТРЫЙ ДОСТУП", t.ink_muted);
+        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, lang.text("БЫСТРЫЙ ДОСТУП", "QUICK ACCESS"), t.ink_muted);
         y += 24.0;
         let places = [
-            (Icon::IHome, "Домашняя", "/home/user"),
-            (Icon::IFolder, "Проекты", "/home/user/Проекты"),
-            (Icon::IDownload, "Загрузки", "/home/user/Загрузки"),
-            (Icon::IImage, "Изображения", "/home/user/Изображения"),
-            (Icon::IFile, "Документы", "/home/user/Документы"),
-            (Icon::IDrive, "Корень", "/"),
+            (Icon::IHome, lang.text("Домашняя", "Home"), "/home/user"),
+            (Icon::IFolder, lang.text("Проекты", "Projects"), "/home/user/Проекты"),
+            (Icon::IDownload, lang.text("Загрузки", "Downloads"), "/home/user/Загрузки"),
+            (Icon::IImage, lang.text("Изображения", "Pictures"), "/home/user/Изображения"),
+            (Icon::IFile, lang.text("Документы", "Documents"), "/home/user/Документы"),
+            (Icon::IDrive, lang.text("Корень", "Root"), "/"),
         ];
         let mut go_to = None;
         for (i, (icon, label, path)) in places.iter().enumerate() {
             let r = Rect::new(sx, y, side.w - 24.0, 34.0);
-            if cx.ui.nav_item(id2(cx.id("place"), i as u64), r, Some(*icon), label, self.path == *path).clicked {
+            if cx.ui.nav_item(id2(cx.id("place"), i as u64), r, Some(*icon), label, self.path == *path && self.tag.is_none()).clicked {
                 go_to = Some(*path);
             }
             y += 36.0;
         }
         y += 8.0;
-        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, "ТЕГИ", t.ink_muted);
+        cx.ui.p.text(Vec2::new(sx + 8.0, y + 4.0), &text::OVERLINE, lang.text("ТЕГИ", "TAGS"), t.ink_muted);
         y += 24.0;
         let mut tag_click = None;
-        for (i, (tag, c)) in [(Tag::Work, t.accent_text), (Tag::Archive, t.amb_teal)].iter().enumerate() {
+        let icon_popup = cx.id("tag-icon");
+        for (i, tag) in Tag::ALL.into_iter().enumerate() {
             let r = Rect::new(sx, y, side.w - 24.0, 32.0);
             let id = id2(cx.id("tag"), i as u64);
             let resp = cx.ui.interact(id, r);
             let h = cx.ui.hover_t(id, resp.hovered);
-            if resp.clicked { tag_click = Some(*tag); }
-            let h = if self.tag == Some(*tag) { 1.0 } else { h };
+            if resp.clicked { tag_click = Some(tag); }
+            if resp.hovered { cx.ui.cursor = CursorKind::Hand; }
+            if resp.right_clicked {
+                self.icon_target = Some(tag);
+                let items = tags::ICONS.iter().map(|&(_, icon, ru, en)| {
+                    crate::ui::MenuItem::new(lang.text(ru, en), Some(icon)).checked(icon == self.tags.icon(tag))
+                }).collect();
+                cx.ui.open_keyboard_popup(icon_popup, cx.ui.mouse, 222.0, items);
+            }
+            let h = if self.tag == Some(tag) { 1.0 } else { h };
             cx.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
-            cx.ui.p.rect(Rect::new(r.x + 16.0, r.y + 12.0, 8.0, 8.0), 4.0, Paint::Solid(*c));
-            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, tag.title(), t.ink, 0.0);
+            let color = match tag {
+                Tag::Work | Tag::Code => t.accent_text,
+                Tag::Archive | Tag::Media => t.success,
+                Tag::Urgent | Tag::Design => t.danger,
+                Tag::Favorite | Tag::Personal => t.warning,
+            };
+            let badge = Rect::new(r.x + 8.0, r.y + 4.0, 24.0, 24.0);
+            cx.ui.p.rect(badge, radius::SM, Paint::Solid(color.fade(0.12)));
+            cx.ui.icon(self.tags.icon(tag), badge.center_box(16.0, 16.0), color);
+            cx.ui.p.text_in(Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h), &text::LABEL_MD, tag.title(lang), t.ink, 0.0);
             y += 34.0;
+        }
+        cx.ui.pop_clip();
+        if let Some(index) = cx.ui.take_popup_result(icon_popup)
+            && let Some(tag) = self.icon_target.take() {
+            let tags = Tags::decode(&cx.sys.read_file(tags::FILE).unwrap_or_default());
+            let result = tags.icon_serialized(tag, index)
+                .ok_or_else(|| String::from(lang.text("Проверьте файл меток", "Check the tag file")))
+                .and_then(|s| cx.sys.write_file(tags::FILE, s.as_bytes()).map(|_| s));
+            match result {
+                Ok(s) => self.tags = Tags::decode(s.as_bytes()),
+                Err(e) => cx.notify(Notice::new(lang.text("Значок не сохранён", "Icon not saved"), &e, Status::Danger)),
+            }
         }
         if let Some(tag) = tag_click {
             self.tag = if self.tag == Some(tag) { None } else { Some(tag) };
@@ -360,8 +419,9 @@ impl ExplorerApp {
         let (used, total) = self.usage;
         let dy = side.bottom() - 62.0;
         if total > 0 {
-            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, "Системный", t.ink_muted);
-            let s = format!("занято {} из {}", format_size(used), format_size(total));
+            cx.ui.p.text(Vec2::new(sx + 8.0, dy), &text::BODY_SM, lang.text("Системный", "System"), t.ink_muted);
+            let s = format!("{} {} {} {}", lang.text("занято", "used"), format_size(used),
+                lang.text("из", "of"), format_size(total));
             cx.ui.p.text_in(Rect::new(sx + 8.0, dy + 18.0, side.w - 40.0, 18.0), &text::BODY_SM, &s, t.ink_muted, 0.0);
             let m = Rect::new(sx + 8.0, dy + 42.0, side.w - 40.0, 6.0);
             cx.ui.p.rect(m, 3.0, Paint::Solid(t.stroke_default));
@@ -369,7 +429,13 @@ impl ExplorerApp {
             cx.ui.p.rect(Rect::new(m.x, m.y, m.w * frac, 6.0), 3.0, Paint::linear(90.0, t.amb_blue, t.amb_cyan));
         }
         if let Some(p) = go_to {
-            self.go(p, cx.sys);
+            if self.path == p && self.tag.is_some() {
+                self.tag = None;
+                self.scroll = 0.0;
+                self.reload(cx.sys);
+            } else {
+                self.go(p, cx.sys);
+            }
         }
 
         // Клавиатура: стрелки, Enter, Backspace, Delete.
@@ -377,6 +443,9 @@ impl ExplorerApp {
             let keys = cx.ui.input.keys.clone();
             for k in keys.iter().filter(|k| k.down) {
                 let n = self.entries.len();
+                if matches!(k.key, Key::Up | Key::Down | Key::Left | Key::Right) {
+                    self.reveal_selection = true;
+                }
                 match k.key {
                     Key::Right | Key::Down if n > 0 => self.pick(self.selected.map(|s| (s + 1).min(n - 1)).unwrap_or(0), false, k.mods.shift),
                     Key::Left | Key::Up if n > 0 => self.pick(self.selected.map(|s| s.saturating_sub(1)).unwrap_or(0), false, k.mods.shift),
@@ -417,12 +486,11 @@ impl ExplorerApp {
                 let tile_h = 112.0;
                 let gap = 12.0;
                 let cols = math::max(1.0, math::floor((inner.w + gap) / (tile_w + gap))) as usize;
-                let rows = self.entries.len().div_ceil(cols);
-                let content_h = rows as f32 * (tile_h + gap);
                 let sid = cx.id("grid-scroll");
-                let off = cx.ui.scroll(sid, inner, content_h, &mut self.scroll);
+                let (off, cells) = self.viewport(cx, sid, inner, cols, tile_h + gap);
                 cx.ui.push_clip(inner.inset(-4.0), 0.0);
-                for (i, e) in self.entries.iter().enumerate() {
+                for i in cells {
+                    let e = &self.entries[i];
                     let col = i % cols;
                     let row = i / cols;
                     let r = Rect::new(inner.x + col as f32 * (tile_w + gap), inner.y + row as f32 * (tile_h + gap) - off, tile_w, tile_h);
@@ -439,7 +507,14 @@ impl ExplorerApp {
                     let bg = t.stroke_subtle.mix(t.accent_soft, math::max(h, s));
                     cx.ui.p.rect_ex(r, Radii::all(radius::LG), Paint::Solid(bg), 1.5, t.accent_line.fade(s));
                     let ic = Rect::new(r.center().x - 24.0, r.y + 14.0, 48.0, 48.0);
-                    draw_file(cx.ui, e, ic, t.ink, self.thumbnails.get(i).and_then(Option::as_ref));
+                    draw_file(cx.ui, e, ic, t.ink, self.thumbnails.get(i));
+                    if self.tags.any() {
+                        let path = join_path(&self.path, &e.name);
+                        for (slot, tag) in Tag::ALL.iter().copied().filter(|&tag| self.tags.has(tag, &path)).take(2).enumerate() {
+                            let badge = Rect::new(r.right() - 23.0, r.y + 6.0 + slot as f32 * 19.0, 16.0, 16.0);
+                            cx.ui.icon(self.tags.icon(tag), badge, t.accent_text);
+                        }
+                    }
                     let st = if sel { text::BODY_SM.with_face(crate::gfx::text::Face::Sans600) } else { text::BODY_SM };
                     cx.ui.p.text_in(Rect::new(r.x + 6.0, ic.bottom() + 8.0, r.w - 12.0, 18.0), &st, &e.name, t.ink, 0.5);
                     let meta = if e.is_dir { String::from("папка") } else { format_size(e.size) };
@@ -469,11 +544,11 @@ impl ExplorerApp {
                 if c2 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - c2 - 12.0, head.y, c2, 28.0), &text::OVERLINE, "ТИП", t.ink_muted, 0.0); }
                 if c3 > 0.0 { cx.ui.p.text_in(Rect::new(head.right() - c3 - 12.0, head.y, c3, 28.0), &text::OVERLINE, "РАЗМЕР", t.ink_muted, 1.0); }
                 let list = Rect::new(inner.x, inner.y + 32.0, inner.w, inner.h - 32.0);
-                let content_h = self.entries.len() as f32 * 38.0;
                 let sid = cx.id("list-scroll");
-                let off = cx.ui.scroll(sid, list, content_h, &mut self.scroll);
+                let (off, cells) = self.viewport(cx, sid, list, 1, 38.0);
                 cx.ui.push_clip(list, 0.0);
-                for (i, e) in self.entries.iter().enumerate() {
+                for i in cells {
+                    let e = &self.entries[i];
                     let r = Rect::new(list.x, list.y + i as f32 * 38.0 - off, list.w - 8.0, 36.0);
                     if r.bottom() < list.y || r.y > list.bottom() {
                         continue;
@@ -488,7 +563,7 @@ impl ExplorerApp {
                     cx.ui.p.rect(r, if sel { radius::LG } else { radius::SM }, Paint::Solid(bg));
                     let fg = if focus_sel { t.on_accent } else { t.ink };
                     let mg = if focus_sel { t.on_accent } else { t.ink_muted };
-                    draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,self.thumbnails.get(i).and_then(Option::as_ref));
+                    draw_file(cx.ui,e,Rect::new(r.x + 10.0,r.y+6.,24.,24.),fg,self.thumbnails.get(i));
                     cx.ui.p.text_in(Rect::new(r.x + 44.0, r.y, (r.w - c2 - c3 - 58.0).max(0.0), r.h), &text::BODY_MD, &e.name, fg, 0.0);
                     if c2 > 0.0 { cx.ui.p.text_in(Rect::new(r.right() - c3 - c2 - 4.0, r.y, c2, r.h), &text::BODY_SM, kind_text(e), mg, 0.0); }
                     let size = if e.is_dir { String::from("—") } else { format_size(e.size) };
@@ -518,7 +593,7 @@ impl ExplorerApp {
         if let Some(target) = ctx_for {
             self.context = target.and_then(|i| self.entries.get(i))
                 .map_or(Target::Background, |e| Target::entry(join_path(&self.path, &e.name), e));
-            cx.ui.open_popup(ctx_id, cx.ui.mouse, 254.0, self.context.items(&self.tags));
+            cx.ui.open_keyboard_popup(ctx_id, cx.ui.mouse, 254.0, self.context.items_in(&self.tags, lang));
         }
         if let Some(choice) = cx.ui.take_popup_result(ctx_id) {
             self.context_action(choice, cx);
@@ -534,7 +609,7 @@ impl ExplorerApp {
                     let pane = info.inset_xy(0.0, 12.0).split_left(info.w - 16.0).0;
                     cx.ui.p.rect(pane, radius::LG, Paint::Solid(t.stroke_subtle));
                     let ic = Rect::new(pane.center().x - 36.0, pane.y + 24.0, 72.0, 72.0);
-                    cx.ui.icon(file_icon(&e.name, e.is_dir), ic, t.ink);
+                    draw_file(cx.ui, &e, ic, t.ink, self.thumbnails.get(i));
                     cx.ui.p.text_in(Rect::new(pane.x + 12.0, ic.bottom() + 12.0, pane.w - 24.0, 24.0), &text::TITLE_SM, &e.name, t.ink, 0.5);
                     let mut yy = ic.bottom() + 48.0;
                     let rows = [
@@ -548,7 +623,7 @@ impl ExplorerApp {
                         yy += 26.0;
                     }
                     let bw = pane.w - 32.0;
-                    let label = if e.is_dir { "Открыть" } else { "Открыть в редакторе" };
+                    let label = if e.is_dir || image_path(&e.name) || wave_path(&e.name) { "Открыть" } else { "Открыть в редакторе" };
                     if cx.ui.button(cx.id("info-open"), Rect::new(pane.x + 16.0, yy + 8.0, bw, 36.0), label, ButtonKind::Primary, ButtonSize::Md, None).clicked {
                         self.open_entry(i, cx);
                     }
@@ -561,8 +636,14 @@ impl ExplorerApp {
             else { format!("выбрано {}", self.picked.len()) };
         let s = self.location_error().map(String::from)
             .unwrap_or_else(|| format!("{} объектов · {}", self.entries.len(), sel));
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &s, t.ink_muted, 0.0);
-        cx.ui.p.text_in(Rect::new(status.x + 16.0, status.y, status.w - 32.0, status.h), &text::MONO_SM, &self.path, t.ink_faint, 1.0);
+        let status = status.inset_xy(16.0, 0.0);
+        if self.find_status(cx, status) { return; }
+        let path_width = if status.w >= 310.0 { status.w * 0.42 } else { 0.0 };
+        let (summary, path) = status.split_right(path_width);
+        cx.ui.p.text_in(summary, &text::MONO_SM, &s, t.ink_muted, 0.0);
+        if path_width > 0.0 {
+            cx.ui.p.text_in(path.inset_xy(6.0, 0.0), &text::MONO_SM, &self.path, t.ink_faint, 1.0);
+        }
     }
 
     fn delete_selected(&mut self, cx: &mut AppCx) {
@@ -584,9 +665,14 @@ impl ExplorerApp {
         match target.choice(choice) {
             Some(Action::Open) => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
+                Target::File { path, .. } if wave_path(&path) =>
+                    cx.requests.push(Request::Play(crate::shell::sound::Source::Files, Some(path))),
                 Target::File { path, .. } if image_path(&path) => launch_image(cx.sys, &path, cx.requests),
-                Target::File { path, .. } => cx.requests.push(Request::Open(AppKind::Editor, Some(path))),
+                Target::File { path, .. } => cx.requests.push(Request::Open(AppKind::document(&path), Some(path))),
                 Target::Background => {}
+            },
+            Some(Action::Wallpaper) => if let Some(path) = target.path() {
+                cx.requests.push(Request::Wallpaper(path.into()));
             },
             Some(Action::Run) => {
                 if let Some(path) = target.path() {
@@ -653,6 +739,10 @@ impl ExplorerApp {
 }
 
 pub(crate) type Thumb = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
+
+pub(crate) fn wave_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("wav"))
+}
 
 pub(crate) fn image_path(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(),

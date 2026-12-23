@@ -6,21 +6,30 @@
 //! through the standard filesystem.
 
 use calculator::{
-    CalcError,
+    CalcError, Mode,
     controls::{Effect, Input, route},
     editor::EditError,
     session::{Display, Session},
 };
-use orbita_sdk::view::View;
+use orbita_sdk::{
+    sys::appearance::{Appearance, Theme, Watch},
+    view::{View, WaitEvent},
+};
 
 const LAYOUT: &str = include_str!("../ui/layout.html");
 const STYLE: &str = include_str!("../ui/style.css");
+const LIGHT_STYLE: &str = concat!(include_str!("../ui/style.css"), include_str!("../ui/light.css"));
 
 /// File written when the user presses the copy button.
 const COPY_PATH: &str = "/home/calculator-copy.txt";
 
 /// Registered action identifiers, in the order declared to the view.
-const ACTIONS: [&str; 24] = [
+const ACTIONS: [&str; 29] = [
+    "calculator.mode",
+    "calculator.fn1",
+    "calculator.fn2",
+    "calculator.fn3",
+    "calculator.functions",
     "calculator.clear",
     "calculator.backspace",
     "calculator.group.open",
@@ -53,6 +62,9 @@ struct Labels {
     expression: String,
     result: String,
     status: String,
+    mode: &'static str,
+    functions: [&'static str; 3],
+    page: String,
 }
 
 /// One-shot feedback produced by the action that just ran.
@@ -76,6 +88,7 @@ fn error_message(error: CalcError) -> &'static str {
         CalcError::UnclosedGroup => "Не закрыта скобка",
         CalcError::GroupDepth => "Слишком много скобок",
         CalcError::DivisionByZero => "Деление на ноль",
+        CalcError::Domain => "Вне области определения",
         CalcError::Overflow => "Переполнение",
     }
 }
@@ -141,7 +154,15 @@ fn labels_for(session: &Session, feedback: Feedback<'_>) -> Labels {
             status_text(session, state)
         }
     };
+    let (page, count) = session.function_page();
     Labels {
+        mode: match session.mode() {
+            Mode::Decimal => "Точно",
+            Mode::Degrees => "DEG",
+            Mode::Radians => "RAD",
+        },
+        page: format!("{page}/{count} ›"),
+        functions: session.functions().map(|s| s.trim_end_matches('(')),
         expression,
         result,
         status,
@@ -158,6 +179,11 @@ fn publish(view: &View<'_>, labels: &Labels) {
     view.text("expression", &labels.expression);
     view.text("result", &labels.result);
     view.text("status", &labels.status);
+    view.text("mode", labels.mode);
+    view.text("functions", &labels.page);
+    for (key, label) in ["fn1", "fn2", "fn3"].into_iter().zip(labels.functions) {
+        view.text(key, label);
+    }
 }
 
 /// Recomputes labels and updates the view after one action.
@@ -165,18 +191,39 @@ fn refresh(view: &View<'_>, session: &Session, feedback: Feedback<'_>) {
     publish(view, &labels_for(session, feedback));
 }
 
+fn show(theme: Theme) -> Option<View<'static>> {
+    let style = if theme == Theme::Light { LIGHT_STYLE } else { STYLE };
+    View::show("Калькулятор", LAYOUT, style, &ACTIONS, &[])
+}
+
 /// Opens the calculator window and serves actions until it is closed.
 ///
 /// Returns `None` when no window could be shown so `main` can keep its CLI
 /// fallback, or `Some(0)` after the window closes.
 pub(super) fn run() -> Option<i32> {
-    let Some(view) = View::show("Калькулятор", LAYOUT, STYLE, &ACTIONS, &[]) else {
-        return None;
-    };
+    let mut appearance = Watch::new(Appearance::default());
+    appearance.poll();
+    let mut theme = appearance.effective().theme;
+    let mut view = show(theme)?;
     let mut session = Session::default();
     publish(&view, &initial_labels());
 
-    while let Some(action) = view.next_action() {
+    loop {
+        let event = view.wait(250);
+        if matches!(event, WaitEvent::Closed) {
+            return Some(0);
+        }
+        // The process parks between events. Only an actual theme change
+        // replaces the retained view, keeping history and the current draft.
+        if let Some(update) = appearance.poll()
+            && update.theme != theme
+            && let Some(replacement) = show(update.theme)
+        {
+            theme = update.theme;
+            view = replacement;
+            refresh(&view, &session, Feedback::None);
+        }
+        let WaitEvent::Action(action) = event else { continue };
         match route(&mut session, Input::Control(action)) {
             Ok(Effect::None) => refresh(&view, &session, Feedback::None),
             Ok(Effect::Copy(payload)) => {
@@ -190,7 +237,6 @@ pub(super) fn run() -> Option<i32> {
             Err(_) => refresh(&view, &session, Feedback::Rejected),
         }
     }
-    Some(0)
 }
 
 #[cfg(test)]
@@ -199,10 +245,14 @@ mod tests {
     use calculator::session::{Action, Outcome};
 
     #[test]
-    fn actions_are_exactly_twenty_four_unique_registered_names() {
-        assert_eq!(ACTIONS.len(), 24);
+    fn markup_and_registered_actions_agree_with_native_view_limits() {
+        assert!(LAYOUT.len() <= 8192 && LIGHT_STYLE.len() <= 8192);
+        assert_eq!(ACTIONS.len() + 3, 32);
+        assert_eq!(LAYOUT.matches("<button ").count(), ACTIONS.len());
         let mut names = std::collections::BTreeSet::new();
         for action in ACTIONS {
+            assert!(LAYOUT.contains(&format!("data-action=\"{action}\"")));
+            assert!(route(&mut Session::default(), Input::Control(action)).is_ok());
             assert!(names.insert(action), "duplicate action {action}");
             assert!(action.starts_with("calculator."), "unexpected prefix {action}");
         }
@@ -276,6 +326,7 @@ mod tests {
             (CalcError::UnclosedGroup, "Не закрыта скобка"),
             (CalcError::GroupDepth, "Слишком много скобок"),
             (CalcError::DivisionByZero, "Деление на ноль"),
+            (CalcError::Domain, "Вне области определения"),
             (CalcError::Overflow, "Переполнение"),
         ];
         for (error, expected) in cases {

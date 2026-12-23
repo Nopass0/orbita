@@ -1,4 +1,4 @@
-#name { height: 26px; font-size: 17px; }
-#photo { height: 208px; border-radius: 12px; background: #1a1e25; }
-#size { height: 20px; font-size: 13px; }
-#close { height: 34px; background: #285fba; color: #ffffff; border-radius: 10px; transition-duration: 140ms; }
+#name { height: 26px; font-size: 17px; text-align: left; padding: 2px; }
+#photo { height: 208px; border-radius: 12px; background: #191d26; transition-duration: 160ms; }
+#size { height: 20px; font-size: 13px; transition-duration: 140ms; }
+#close { height: 34px; font-size: 12px; background: #285fba; color: #ffffff; border-radius: 10px; transition-duration: 140ms; }

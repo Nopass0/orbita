@@ -292,7 +292,7 @@ impl Anims {
     pub fn to(&mut self, key: u64, target: f32, duration: f32, ease: Ease, now: f64) -> f32 {
         let dur = duration * self.speed;
         let tr = self.tracks.entry(key).or_insert_with(|| Tween::fixed(target));
-        tr.retarget(target, now, dur, ease);
+        if dur <= 0. { *tr = Tween::fixed(target); } else { tr.retarget(target, now, dur, ease); }
         if !tr.done(now) {
             self.active = true;
         }
@@ -385,8 +385,13 @@ pub struct FramePacer {
 impl FramePacer {
     /// Decide whether to compose at monotonic time in seconds.
     pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
+        self.due_at(now, input, animating, 60)
+    }
+
+    /// Choose the active animation cadence without throttling input or idle sleep.
+    pub fn due_at(&mut self, now: f64, input: bool, animating: bool, hz: u8) -> bool {
         if input { self.active_until = now + 0.3; }
-        let period = if animating || now < self.active_until { 1.0 / 60.0 } else { 0.125 };
+        let period = if animating || now < self.active_until { 1.0 / f64::from(hz.clamp(30, 120)) } else { 0.125 };
         if !input && self.last.is_some_and(|last| now >= last && now - last < period) {
             return false;
         }
@@ -398,6 +403,15 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn configured_rate_limits_motion_but_never_delays_input() {
+        let mut clock = FramePacer::default();
+        assert!(clock.due_at(1.0, false, true, 30));
+        assert!(!clock.due_at(1.02, false, true, 30));
+        assert!(clock.due_at(1.02, false, true, 120));
+        assert!(clock.due_at(1.021, true, true, 30));
+    }
 
     #[test]
     fn idle_frames_skip_work_but_input_and_animation_do_not_wait_for_heartbeat() {

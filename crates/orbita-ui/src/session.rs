@@ -12,7 +12,7 @@ use alloc::string::String;
 
 use crate::apps::AppKind;
 use crate::geom::Rect;
-use crate::shell::{Desktop, Wallpaper};
+use crate::shell::{Desktop, Wallpaper, profile};
 use crate::tokens::{AccentChoice, ThemeMode};
 
 /// Сериализует сессию.
@@ -43,6 +43,12 @@ pub fn save(d: &Desktop) -> String {
     out.push_str(&format!("fps={}\n", b(s.show_fps)));
     out.push_str(&format!("vsync={}\n", b(s.vsync)));
     out.push_str(&format!("dnd={}\n", b(s.dnd)));
+    out.push_str("profile=");
+    for byte in profile::encode(s) {
+        use core::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('\n');
     for w in &d.windows {
         if w.closing {
             continue;
@@ -84,6 +90,14 @@ pub fn restore(d: &mut Desktop, text: &str) {
             "fps" => s.show_fps = v == "1",
             "vsync" => s.vsync = v == "1",
             "dnd" => s.dnd = v == "1",
+            "profile" if v.len() == profile::SIZE * 2 && v.is_ascii() => {
+                let mut bytes = [0; profile::SIZE];
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    let Ok(n) = u8::from_str_radix(&v[2*i..2*i+2],16) else { break };
+                    *byte = n;
+                }
+                profile::restore(s,&bytes);
+            }
             "win" => {
                 let f: alloc::vec::Vec<&str> = v.split('|').collect();
                 if f.len() < 8 {
@@ -107,6 +121,20 @@ pub fn restore(d: &mut Desktop, text: &str) {
 mod appearance_tests {
     use super::*;
     use orbita_abi::appearance::{Appearance, Language, Theme};
+
+    #[test]
+    fn hot_reload_restores_desktop_controls_and_ignores_bad_profile() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.dock_size = 61;
+        d.settings.warmth = 42;
+        d.settings.utc_offset = 330;
+        let session = save(&d);
+        let mut fresh = Desktop::new(crate::system::DemoSystem::boxed());
+        restore(&mut fresh,&session);
+        assert_eq!(profile::encode(&fresh.settings),profile::encode(&d.settings));
+        restore(&mut fresh,"profile=ошибка");
+        assert_eq!(fresh.settings.warmth,42);
+    }
 
     #[test]
     fn session_round_trip_preserves_language_theme_and_open_document() {

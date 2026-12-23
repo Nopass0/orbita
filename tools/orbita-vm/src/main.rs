@@ -5,7 +5,7 @@ mod reference;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
+const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone] [--smoke]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -39,6 +39,20 @@ fn run(args: Vec<OsString>) -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     run_text(&text)
+}
+
+/// Accept the two independent switches in either order, at most once.
+fn launch_flags(args: &[String]) -> Result<(reference::Guest, bool), String> {
+    let mut guest = reference::Guest::Desktop;
+    let mut smoke = false;
+    for arg in args {
+        match arg.as_str() {
+            "--phone" if guest == reference::Guest::Desktop => guest = reference::Guest::Phone,
+            "--smoke" if !smoke => smoke = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok((guest, smoke))
 }
 
 /// Runs a subcommand whose arguments are required to be Unicode text.
@@ -86,13 +100,9 @@ fn run_text(args: &[String]) -> Result<(), String> {
             if backend != "qemu" {
                 return Err("only explicit reference backend qemu can boot; native KVM/WHP are not implemented".into());
             }
-            let smoke = match rest {
-                [] => false,
-                [flag] if flag == "--smoke" => true,
-                _ => return Err(USAGE.into()),
-            };
+            let (guest, smoke) = launch_flags(rest)?;
             let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
-            reference::launch(plan, cmd == "build-run", smoke)
+            reference::launch(plan, cmd == "build-run", guest, smoke)
         }
         [cmd] if cmd == "--help" || cmd == "-h" => {
             println!("{USAGE}");
@@ -123,6 +133,22 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{launch_flags, reference::Guest};
+
+    #[test]
+    fn phone_and_smoke_are_orthogonal_and_duplicates_are_errors() {
+        assert_eq!(launch_flags(&[]), Ok((Guest::Desktop, false)));
+        assert_eq!(launch_flags(&["--smoke".into()]), Ok((Guest::Desktop, true)));
+        assert_eq!(launch_flags(&["--phone".into()]), Ok((Guest::Phone, false)));
+        for (a, b) in [("--phone", "--smoke"), ("--smoke", "--phone")] {
+            assert_eq!(launch_flags(&[a.into(), b.into()]), Ok((Guest::Phone, true)));
+            assert!(launch_flags(&[a.into(), a.into()]).is_err());
         }
     }
 }

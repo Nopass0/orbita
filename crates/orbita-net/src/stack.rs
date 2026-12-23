@@ -6,6 +6,10 @@
 //! packets returned by build helpers are the driver's to transmit.
 
 mod v6;
+mod http;
+mod fetch;
+pub use fetch::FetchProgress;
+pub use http::{HttpStatus, MAX_HTTP_DOCUMENT};
 
 use crate::arp::{ArpCache, ArpOperation, ArpPacket};
 use crate::ethernet::{EthernetFrame, EtherType, MacAddress};
@@ -54,6 +58,8 @@ pub struct NetworkInterface {
     pub mac: MacAddress,
     pub address: Ipv4Address,
     pub gateway: Option<Ipv4Address>,
+    /// IPv4 resolver advertised by the active DHCP lease.
+    pub ipv4_dns: Option<Ipv4Address>,
     pub prefix: u8,
     pub up: bool,
     pub link_local: Option<Ipv6Addr>,
@@ -74,6 +80,7 @@ impl NetworkInterface {
             mac: MacAddress::ZERO,
             address: Ipv4Address::LOCALHOST,
             gateway: None,
+            ipv4_dns: None,
             prefix: 8,
             up: true,
             link_local: None,
@@ -96,6 +103,7 @@ impl NetworkInterface {
             mac: nic.mac,
             address,
             gateway,
+            ipv4_dns: None,
             prefix,
             up: nic.status.is_up(),
             link_local: link_local_from_mac(nic.mac),
@@ -223,6 +231,8 @@ pub struct NetworkStack {
     tcp_now: u64,
     network_changed: bool,
     v6: v6::State,
+    http: http::Service,
+    fetch: fetch::Fetches,
 }
 
 impl NetworkStack {
@@ -249,6 +259,8 @@ impl NetworkStack {
             tcp_now: 0,
             network_changed: false,
             v6: Default::default(),
+            http: Default::default(),
+            fetch: Default::default(),
         };
         stack.interfaces.push(NetworkInterface::loopback());
         stack
@@ -312,6 +324,10 @@ impl NetworkStack {
     /// Feeds one received Ethernet frame in; returns generated events and
     /// queues any replies in `pending_tx`.
     pub fn receive(&mut self, frame_data: &[u8]) -> Vec<StackEvent> {
+        self.receive_frame(frame_data, false)
+    }
+
+    fn receive_frame(&mut self, frame_data: &[u8], loopback: bool) -> Vec<StackEvent> {
         self.network_changed = true;
         let mut events = Vec::new();
         let frame = match EthernetFrame::parse(frame_data) {
@@ -324,7 +340,7 @@ impl NetworkStack {
 
         match frame.ether_type {
             EtherType::Arp => self.receive_arp(frame.payload, &mut events),
-            EtherType::Ipv4 => self.receive_ipv4(frame.payload, &mut events),
+            EtherType::Ipv4 => self.receive_ipv4(frame.payload, &mut events, loopback),
             EtherType::Ipv6 => {
                 if !self.input6(&frame, false) {
                     events.push(StackEvent::FrameDropped { reason: "ipv6-invalid-or-unsupported" });
@@ -380,7 +396,7 @@ impl NetworkStack {
         }
     }
 
-    fn receive_ipv4(&mut self, payload: &[u8], events: &mut Vec<StackEvent>) {
+    fn receive_ipv4(&mut self, payload: &[u8], events: &mut Vec<StackEvent>, loopback: bool) {
         let header = match Ipv4Header::parse(payload) {
             Some(header) => header,
             None => {
@@ -388,6 +404,10 @@ impl NetworkStack {
                 return;
             }
         };
+        if !loopback && (header.destination.is_loopback() || header.source.is_loopback()) {
+            events.push(StackEvent::FrameDropped { reason: "loopback-on-wire" });
+            return;
+        }
         let is_local = self
             .interfaces
             .iter()
@@ -431,7 +451,7 @@ impl NetworkStack {
                     });
                     // Deliver to a bound endpoint (exact address, broadcast,
                     // or a joined multicast group).
-                    for endpoint in self.udp.iter_mut() {
+                    for (id, endpoint) in self.udp.iter_mut().enumerate() {
                         if !endpoint.open || endpoint.local_port != datagram.destination_port {
                             continue;
                         }
@@ -445,6 +465,9 @@ impl NetworkStack {
                                 || endpoint.local_ip == header.destination);
                         if !(direct || group) {
                             continue;
+                        }
+                        if self.fetch.udp.contains(&id) && (endpoint.rx.len() >= 4 || datagram.payload.len() > 1472) {
+                            break;
                         }
                         endpoint.rx.push(UdpReceived {
                             source_ip: header.source,
@@ -686,8 +709,13 @@ impl NetworkStack {
             };
             child.urgent.inline = self.tcp[index].urgent.inline;
             child.cb.snd_isn = isn;
-            index = self.tcp.len();
-            self.tcp.push(child);
+            if self.http.listening_on(index) {
+                let Some(id) = self.http.admit(&mut self.tcp, child, self.tcp_now) else { return };
+                index = id;
+            } else {
+                index = self.tcp.len();
+                self.tcp.push(child);
+            }
         }
 
         let endpoint = &mut self.tcp[index];
@@ -908,7 +936,7 @@ impl NetworkStack {
                 self.udp_broadcast_frame(crate::dhcp::CLIENT_PORT, crate::dhcp::SERVER_PORT, &reply);
                 self.dhcp = Some(client);
             }
-            crate::dhcp::DhcpAction::Bound { address, router, subnet_mask, .. } => {
+            crate::dhcp::DhcpAction::Bound { address, router, dns, subnet_mask, .. } => {
                 self.dhcp = Some(client);
                 self.dhcp_bound = true;
                 // Configure the requesting interface with the lease.
@@ -922,6 +950,7 @@ impl NetworkStack {
                 {
                     interface.address = address;
                     interface.gateway = router;
+                    interface.ipv4_dns = dns;
                     interface.prefix = prefix;
                 }
             }
@@ -1114,7 +1143,7 @@ impl NetworkStack {
                 self.network_changed = true;
                 self.input6(&ip6, true);
             } else {
-                let _ = self.receive(&frame);
+                let _ = self.receive_frame(&frame, true);
             }
             steps += 1;
         }
@@ -1507,7 +1536,7 @@ impl NetworkStack {
         self.tcp.iter().filter(|ep| ep.cb.state != TcpState::Closed).flat_map(|ep| {
             ep.timers.next_deadline(ep.cb.state).into_iter()
                 .chain(ep.flow.persist.filter(|_| ep.cb.state == TcpState::Established))
-        }).min()
+        }).chain(self.http.deadline()).min()
     }
 
     /// Consume the activity latch when entering a blocking network wait.
@@ -1553,6 +1582,8 @@ impl NetworkStack {
             }
         }
         self.dhcp6_tick(self.tcp_now);
+        self.http_tick();
+        self.reap_fetches();
     }
 
     /// Whether the connection exhausted its retransmission budget.

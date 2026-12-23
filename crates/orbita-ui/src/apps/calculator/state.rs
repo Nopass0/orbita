@@ -1,7 +1,8 @@
 use alloc::string::String;
 use core::fmt::Write;
 
-use orbita_calc::{CalcError, Decimal, editor::{EditError, Editor}};
+use orbita_abi::appearance::Language;
+use orbita_calc::{CalcError, Mode, Number, editor::{EditError, Editor}};
 
 use super::history::History;
 
@@ -17,6 +18,18 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn mode(&self) -> Mode {
+        self.editor.mode()
+    }
+
+    pub(super) fn set_mode(&mut self, mode: Mode) {
+        if mode != self.mode() {
+            self.editor.set_mode(mode);
+            self.history.detach();
+            self.edit_error = None;
+        }
+    }
+
     /// Returns the current bounded, ASCII expression as a borrowed `&str`.
     pub(super) fn expression(&self) -> &str {
         self.editor.expression()
@@ -24,22 +37,23 @@ impl State {
 
     /// Returns `(&str, bool)`: cached result or localized error, and whether
     /// to apply error styling. A new expression without a result uses an empty string.
-    pub(super) fn display(&self) -> (&str, bool) {
+    pub(super) fn display_in(&self, lang: Language) -> (&str, bool) {
         if let Some(err) = self.edit_error {
             return (match err {
-                EditError::Full => "Выражение слишком длинное",
-                EditError::UnsupportedInput => "Недопустимый символ",
+                EditError::Full => lang.text("Выражение слишком длинное", "Expression too long"),
+                EditError::UnsupportedInput => lang.text("Недопустимый символ", "Invalid character"),
             }, true);
         }
-        match self.editor.decimal_result() {
+        match self.editor.value() {
             Some(Ok(_)) => (&self.value, false),
             Some(Err(err)) => (match err {
-                CalcError::ExpectedNumber => "Ожидается число",
-                CalcError::UnexpectedToken => "Лишний символ",
-                CalcError::UnclosedGroup => "Не закрыта скобка",
-                CalcError::GroupDepth => "Слишком много скобок",
-                CalcError::DivisionByZero => "Деление на ноль",
-                CalcError::Overflow => "Переполнение",
+                CalcError::ExpectedNumber => lang.text("Ожидается число", "Expected a number"),
+                CalcError::UnexpectedToken => lang.text("Лишний символ", "Unexpected token"),
+                CalcError::UnclosedGroup => lang.text("Не закрыта скобка", "Missing closing parenthesis"),
+                CalcError::GroupDepth => lang.text("Слишком много скобок", "Too many nested operations"),
+                CalcError::DivisionByZero => lang.text("Деление на ноль", "Division by zero"),
+                CalcError::Domain => lang.text("Вне области определения", "Domain error"),
+                CalcError::Overflow => lang.text("Переполнение", "Overflow"),
             }, true),
             None => ("", false),
         }
@@ -72,14 +86,14 @@ impl State {
         if let Some(editor) = next {
             self.editor = editor;
             self.edit_error = None;
-            if let Some(Ok(number)) = self.editor.decimal_result() {
+            if let Some(Ok(number)) = self.editor.value() {
                 self.set_value(number);
             }
         }
     }
 
-    /// Formats `number: Decimal` into the reused display buffer and returns `()`.
-    fn set_value(&mut self, number: Decimal) {
+    /// Formats `number: Number` into the reused display buffer and returns `()`.
+    fn set_value(&mut self, number: Number) {
         self.value.clear();
         let _ = write!(self.value, "{number}");
     }
@@ -110,13 +124,13 @@ impl State {
                 }
             }
             "=" => {
-                if let Ok(number) = self.editor.submit_decimal() {
+                if let Ok(number) = self.editor.submit_value() {
                     self.history.record(&self.editor);
                     self.set_value(number);
                 }
             }
             "Копия" | "Копировать" => {
-                let copy = if matches!(self.editor.decimal_result(), Some(Ok(_))) {
+                let copy = if matches!(self.editor.value(), Some(Ok(_))) {
                     self.value.as_str()
                 } else { self.editor.expression() };
                 let _ = clipboard.set_text(copy);
@@ -140,7 +154,9 @@ impl State {
                 return;
             }
         }
-        if input.ctrl('v') {
+        if input.ctrl('m') {
+            self.set_mode(self.mode().next());
+        } else if input.ctrl('v') {
             self.append(clipboard.text().trim());
         } else if !input.mods.ctrl && !input.mods.alt && !input.mods.logo && !input.text.is_empty() {
             self.append(input.text.trim_end_matches('='));
@@ -181,7 +197,7 @@ mod tests {
             ..Default::default()
         }, &mut clipboard);
         state.activate("=", &mut clipboard);
-        assert_eq!(state.display(), ("0.223456789012345678901234", false));
+        assert_eq!(state.display_in(Language::Russian), ("0.223456789012345678901234", false));
         state.activate("Копия", &mut clipboard);
         assert_eq!(clipboard.text(), "0.223456789012345678901234");
     }
@@ -194,7 +210,7 @@ mod tests {
         let mut input = FrameInput { text: "4)*2".into(), ..Default::default() };
         input.keys.push(KeyEvent { key: Key::Enter, down: true, mods: Modifiers::default() });
         state.keyboard(&input, &mut clip);
-        assert_eq!(state.display(), ("-14", false));
+        assert_eq!(state.display_in(Language::Russian), ("-14", false));
         state.activate("Копия", &mut clip);
         assert_eq!(clip.text(), "-14");
         state.activate("C", &mut clip);
@@ -207,7 +223,7 @@ mod tests {
         clip.set_text("не число").unwrap();
         state.keyboard(&pasted, &mut clip);
         assert_eq!(state.expression(), "-14");
-        assert!(state.display().1);
+        assert!(state.display_in(Language::Russian).1);
     }
 
     #[test]
@@ -226,6 +242,32 @@ mod tests {
         assert_eq!(state.history_capacity(), 16);
         assert!(state.has_older());
         assert!(!state.has_newer());
+    }
+
+    #[test]
+    fn mode_shortcut_scientific_input_copy_and_draft_recall() {
+        let mut state = State::default();
+        let mut clipboard = Clipboard::default();
+        let mods = Modifiers { ctrl: true, ..Default::default() };
+        let toggle = FrameInput {
+            keys: alloc::vec![KeyEvent { key: Key::Char('m'), down: true, mods }],
+            mods,
+            ..Default::default()
+        };
+        state.keyboard(&toggle, &mut clipboard);
+        state.keyboard(&FrameInput { text: "sin(30)+sqrt(9)=".into(), ..Default::default() }, &mut clipboard);
+        state.activate("Копия", &mut clipboard);
+        assert_eq!(clipboard.text(), "3.5");
+        state.keyboard(&toggle, &mut clipboard);
+        assert_eq!(state.display_in(Language::English), ("", false));
+        state.activate("C", &mut clipboard);
+        state.activate("cos(", &mut clipboard);
+        state.recall(true);
+        assert_eq!(state.mode(), Mode::Degrees);
+        assert_eq!(state.display_in(Language::English), ("3.5", false));
+        state.recall(false);
+        assert_eq!(state.mode(), Mode::Radians);
+        assert_eq!(state.expression(), "cos(");
     }
 
     #[test]

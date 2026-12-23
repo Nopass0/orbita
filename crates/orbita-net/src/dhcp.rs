@@ -69,6 +69,8 @@ pub struct DhcpMessage {
     pub lease_seconds: Option<u32>,
     /// Router (option 3).
     pub router: Option<Ipv4Address>,
+    /// First IPv4 name server (option 6).
+    pub dns: Option<Ipv4Address>,
     /// Subnet mask (option 1).
     pub subnet_mask: Option<Ipv4Address>,
 }
@@ -145,6 +147,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
     let mut lease = None;
     let mut router = None;
     let mut mask = None;
+    let mut dns = None;
     let mut at = 240usize;
     while at + 1 < data.len() {
         let (kind, len) = (data[at], data[at + 1] as usize);
@@ -163,6 +166,9 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
                 lease = Some(u32::from_be_bytes([value[0], value[1], value[2], value[3]]))
             }
             (3, 4) => router = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]])),
+            (6, n) if n >= 4 && n % 4 == 0 && dns.is_none() => {
+                dns = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]]));
+            }
             (1, 4) => mask = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]])),
             _ => {}
         }
@@ -174,6 +180,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
         server_id,
         lease_seconds: lease,
         router,
+        dns,
         subnet_mask: mask,
     })
 }
@@ -202,6 +209,7 @@ pub enum DhcpAction {
     Bound {
         address: Ipv4Address,
         router: Option<Ipv4Address>,
+        dns: Option<Ipv4Address>,
         subnet_mask: Option<Ipv4Address>,
         lease_seconds: Option<u32>,
     },
@@ -272,6 +280,7 @@ impl DhcpClient {
                 DhcpAction::Bound {
                     address: message.your_address,
                     router: message.router,
+                    dns: message.dns,
                     subnet_mask: message.subnet_mask,
                     lease_seconds: message.lease_seconds,
                 }
@@ -325,7 +334,8 @@ mod tests {
         data[at] = 1; // subnet mask
         data[at + 1] = 4;
         data[at + 2..at + 6].copy_from_slice(&[255, 255, 255, 0]);
-        data[at + 6] = 255; // end
+        data[at + 6..at + 16].copy_from_slice(&[6, 8, 10, 0, 2, 3, 10, 0, 2, 4]);
+        data[at + 16] = 255; // end
         data
     }
 
@@ -358,13 +368,14 @@ mod tests {
 
         // ACK completes the lease.
         let ack = server_reply(DhcpOp::Ack, 7, [10, 0, 2, 15], [10, 0, 2, 2]);
-        let DhcpAction::Bound { address, lease_seconds, subnet_mask, .. } = client.on_packet(&ack)
+        let DhcpAction::Bound { address, lease_seconds, subnet_mask, dns, .. } = client.on_packet(&ack)
         else {
             panic!("expected bound")
         };
         assert_eq!(client.state, DhcpState::Bound);
         assert_eq!(address, Ipv4Address::new([10, 0, 2, 15]));
         assert_eq!(lease_seconds, Some(3600));
+        assert_eq!(dns, Some(Ipv4Address::new([10, 0, 2, 3])));
         assert_eq!(subnet_mask, Some(Ipv4Address::new([255, 255, 255, 0])));
     }
 

@@ -34,6 +34,11 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
+      - name: Test standalone desktop applications and bundle packaging
+        run: |
+          cargo test --locked --manifest-path apps/calculator/Cargo.toml
+          cargo test --locked --manifest-path apps/images/Cargo.toml
+          python3 scripts/test_package_uefi.py
       - name: Exercise upstream library workload on the host
         run: cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries
 
@@ -224,6 +229,54 @@ jobs:
             target/native-ui-*/serial.log
             target/native-ui-*/*-result.json
             target/native-ui-*/*.ppm
+
+  qemu-profiles:
+    name: QEMU server, phone and portable bundle
+    runs-on: ubuntu-24.04
+    needs: [kernel-build, apps-build]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-kernel-efi
+          path: kernel
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-pkg-image
+          path: packages
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi
+          components: rust-src
+      - name: Install QEMU and OVMF
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Build profiles and assemble the archive
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+          cargo build --locked --release -p orbita-kernel --features server --target x86_64-unknown-uefi
+          python3 scripts/package-uefi.py --out dist/Orbita-UEFI-x86_64.zip \
+            --desktop kernel/orbita-kernel.efi --packages packages/orbita-pkg.img \
+            --phone target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi \
+            --server target/x86_64-unknown-uefi/release/orbita-kernel.efi
+      - name: Test the unpacked guest images
+        run: |
+          python3 -m zipfile -e dist/Orbita-UEFI-x86_64.zip target/bundle
+          python3 target/bundle/run.py desktop --resolution 1280x720 --smoke
+          python3 scripts/qemu-server.py --efi target/bundle/server/EFI/BOOT/BOOTX64.EFI \
+            --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+            --out target/server-check
+          python3 scripts/qemu-phone.py --efi target/bundle/phone/EFI/BOOT/BOOTX64.EFI --out target/phone-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-uefi-x86_64
+          path: dist/Orbita-UEFI-x86_64.zip
+          compression-level: 0
 
   qemu-smoke:
     name: QEMU boot and desktop workflow

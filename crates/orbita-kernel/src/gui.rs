@@ -45,6 +45,7 @@ use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 mod raster;
+mod playback;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
@@ -137,6 +138,88 @@ impl SystemPort for KernelPort {
         output
     }
 
+    fn begin_install(&mut self, line: &str) -> Option<Result<String, String>> {
+        use orbita_fs::diskfs::manual_packages::ManualPackageStore;
+        if cfg!(feature = "live-usb") { return None; }
+        let name = orbita_shell::interactive_install(line)?;
+        // SAFETY: KernelRefs belong to the GUI thread. No alias escapes the call.
+        let (fs, disk, _) = unsafe { &mut *self.k.disk }.as_mut()?;
+        let mut start = || {
+            let key = name.as_str();
+            let path = format!("/pkg/{key}.orbpkg");
+            // SAFETY: the GUI loop exclusively owns the in-memory volume here.
+            let ram = unsafe { &mut *self.k.fs };
+            let meta = ram.stat_path(&path).map_err(|_| format!("pkg install: {key} not in /pkg"))?;
+            if meta.is_directory() || !(1..=orbita_fs::diskfs::manual_packages::MAX_IMAGE_BYTES as u64).contains(&meta.size_bytes) {
+                return Err(format!("pkg install: invalid length for {key}"));
+            }
+            let bytes = ram.read_file_path(&path).map_err(|_| format!("pkg install: cannot read {key}"))?;
+            KernelShellHost::parse_manual(name, &bytes)?;
+            ManualPackageStore::new(fs, disk).begin_install(name, bytes)
+                .map_err(|e| format!("pkg install: {e:?}"))?;
+            println!("Orbita OS: pkg install started {key}");
+            Ok(String::from(key))
+        };
+        let result = start();
+        if result.is_err() { unsafe { (*self.k.env).set_last_status(1) }; }
+        Some(result)
+    }
+
+    fn inspect_package(&self, bytes: &[u8]) -> Result<(String,String),String> {
+        use orbita_fs::diskfs::manual_packages::{MAX_IMAGE_BYTES,PackageName};
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { return Err("Invalid package length".into()); }
+        let binary = orbita_process::OrbExec::parse(bytes).map_err(|_| "Invalid ORBEXEC")?;
+        let name = binary.manifest().get("name").filter(|n| PackageName::parse(n).is_some())
+            .ok_or("Invalid package name")?;
+        if binary.requires_root() || binary.payload().is_empty() {
+            return Err("Root packages and empty images cannot be installed".into());
+        }
+        let version = binary.manifest().get("version").filter(|v| v.len()<=32 && !v.chars().any(char::is_control))
+            .map_or("—",String::as_str);
+        Ok((name.clone(),version.into()))
+    }
+
+    fn install_file(&mut self, bytes: Vec<u8>) -> Result<String,String> {
+        use orbita_fs::diskfs::manual_packages::{ManualPackageStore,PackageName};
+        if cfg!(feature = "live-usb") { return Err("Live USB".into()); }
+        let (name,_) = self.inspect_package(&bytes)?;
+        let key = PackageName::parse(&name).ok_or("Invalid package name")?;
+        // SAFETY: the desktop owns the volume throughout this synchronous handoff.
+        let (fs,disk,_) = unsafe { &mut *self.k.disk }.as_mut().ok_or("No system volume")?;
+        ManualPackageStore::new(fs,disk).begin_install(key,bytes)
+            .map_err(|e| format!("pkg install: {e:?}"))?;
+        println!("Orbita OS: pkg install started {name}");
+        Ok(name)
+    }
+
+    fn installed_apps(&mut self) -> Option<Vec<String>> {
+        if cfg!(feature = "live-usb") {return None;}
+        // SAFETY: the single GUI loop is the only user of the volume here.
+        let (fs,disk,_) = unsafe { &mut *self.k.disk }.as_mut()?;
+        Some(orbita_fs::diskfs::manual_packages::ManualPackageStore::new(fs,disk).names())
+    }
+
+    fn poll_install(&mut self, cancel: bool) -> Result<u8, String> {
+        use orbita_fs::diskfs::manual_packages::{ManualPackageStore, Progress};
+        // SAFETY: a single GUI loop services the same mounted volume between frames.
+        let (fs, disk, _) = unsafe { &mut *self.k.disk }.as_mut()
+            .ok_or_else(|| String::from("system volume unavailable"))?;
+        let mut store = ManualPackageStore::new(fs, disk);
+        let result = if cancel {
+            if store.cancel_install() { Err(String::from("Отменено")) }
+            else { Err(String::from("Не удалось освободить место")) }
+        } else {
+            match store.poll_install(8) {
+                Ok(Progress::Writing(percent)) => return Ok(percent),
+                Ok(Progress::Installed) => Ok(100),
+                Err(e) => Err(format!("pkg install: {e:?}")),
+            }
+        };
+        println!("Orbita OS: pkg install finished {result:?}");
+        unsafe { (*self.k.env).set_last_status(if cancel { 130 } else { u32::from(result.is_err()) }) };
+        result
+    }
+
     fn cwd(&self) -> String {
         unsafe { String::from((*self.k.env).cwd()) }
     }
@@ -178,6 +261,31 @@ impl SystemPort for KernelPort {
 
     fn clock(&self) -> Option<WallClock> {
         Some(read_rtc())
+    }
+
+    fn http_start(&mut self, url: &str) -> Result<u64, String> {
+        // SAFETY: the single GUI loop owns the volume and stack for this call.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        let dns = crate::hosts::fetch_dns(fs);
+        net.fetch_start(url, dns).map_err(String::from)
+    }
+
+    fn http_poll(&mut self, ticket: u64) -> Result<orbita_ui::system::HttpProgress, String> {
+        use orbita_net::stack::FetchProgress;
+        use orbita_ui::system::HttpProgress;
+        // SAFETY: no overlapping network borrow during an app frame.
+        let net = unsafe { &mut *self.k.net };
+        Ok(match net.fetch_poll(ticket)? {
+            FetchProgress::Receiving { received, total } => HttpProgress::Receiving { received, total },
+            FetchProgress::Complete { status, content_type, body } => {
+                HttpProgress::Complete { status, content_type, body }
+            }
+        })
+    }
+
+    fn http_cancel(&mut self, ticket: u64) {
+        // SAFETY: same GUI ownership contract as http_poll.
+        unsafe { (&mut *self.k.net).fetch_cancel(ticket); }
     }
 
     fn network(&self) -> String {
@@ -611,7 +719,11 @@ fn service_network(
     dhcp6_logged: &mut bool,
 ) {
     let (net, nic) = unsafe { (&mut *k.net, &mut *k.nic) };
-    let Some(nic) = nic.as_mut() else { return };
+    let Some(nic) = nic.as_mut() else {
+        net.tcp_tick((now_s() * 1000.0) as u64);
+        crate::tcp_echo_service(net);
+        return;
+    };
     if !*dhcp_started {
         *dhcp_started = net.dhcp_start();
     }
@@ -641,6 +753,7 @@ fn service_network(
 /// Запускает графический рабочий стол. Не возвращается.
 pub(crate) fn run(
     k: KernelRefs,
+    output: Option<orbita_hw::audio::ac97::Ac97>,
     pci: &PciInventory,
     framebuffer: &mut Framebuffer,
     quantum_hz: u64,
@@ -654,7 +767,23 @@ pub(crate) fn run(
     println!("Orbita OS: tsc {} MHz", (tsc_hz / 1.0e6) as u64);
     let now = || rdtsc() as f64 / tsc_hz;
 
-    let virgl = init_virgl(pci);
+    // A portrait viewport of the actual GOP surface. Keep the firmware pitch.
+    // The tablet still reports normalized coordinates of the full display.
+    let full = (framebuffer.width(), framebuffer.height());
+    let origin = if cfg!(feature = "phone") {
+        framebuffer.clear();
+        let w = full.0.min(600);
+        let h = full.1.min(1024);
+        let origin = ((full.0-w)/2,(full.1-h)/2);
+        let info = &mut framebuffer.info;
+        let offset = (origin.1*info.stride + origin.0) * info.bytes_per_pixel;
+        info.base = info.base.wrapping_add(offset);
+        info.size_bytes -= offset;
+        info.width = w;
+        info.height = h;
+        origin
+    } else { (0,0) };
+    let virgl = if cfg!(feature = "phone") { None } else { init_virgl(pci) };
     let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
     let virgl_active = Rc::new(Cell::new(false));
     let info = SysInfo {
@@ -676,6 +805,7 @@ pub(crate) fn run(
     }
     let mut desktop = Desktop::new(Box::new(port));
     desktop.session_keyboard_layout = session_layout;
+    if cfg!(feature = "phone") { desktop.enable_phone(); }
     #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
     {
         desktop.installed_layout_persistence = true;
@@ -684,10 +814,18 @@ pub(crate) fn run(
     desktop.settings.set_appearance(persisted_appearance);
 
     use orbita_ui::shell::wallpaper::preference as wallpaper_preference;
+    use orbita_ui::shell::profile;
+    let mut persisted_profile = profile::encode(&desktop.settings);
     let mut persisted_wallpaper = None;
     if !cfg!(feature = "live-usb") {
         // Like keyboard restore below, before any other disk use by the desktop.
         if let Some((diskfs, disk, _)) = unsafe { (*k.disk).as_mut() } {
+            if let Some(raw) = diskfs.read_file_limited(disk, crate::disk::PROFILE_PATH, profile::SIZE) {
+                if profile::restore(&mut desktop.settings, &raw) {
+                    persisted_profile = profile::encode(&desktop.settings);
+                    println!("Orbita OS: desktop profile restored");
+                }
+            }
             if let Some(wallpaper) = diskfs
                 .read_file_limited(disk, crate::disk::WALLPAPER_PATH, wallpaper_preference::RECORD_BYTES)
                 .and_then(|bytes| wallpaper_preference::decode(&bytes))
@@ -701,6 +839,7 @@ pub(crate) fn run(
 
     // SAFETY: no other user of KernelRefs holds a reference to the disk
     // during desktop setup. Live boots have no persistent storage.
+    desktop.restore_background();
     let restored_layout = if cfg!(feature = "live-usb") {
         None
     } else {
@@ -785,10 +924,7 @@ pub(crate) fn run(
     let mut animating = true;
     let mut pipeline = raster::Pipeline::start(&mut soft, &mut back);
     let mut rendered = false;
-    use orbita_hw::audio;
-    let mut player = audio::Player::default();
-    let mut audible = None;
-    let mut player_active = false;
+    let mut playback = playback::Output::new(output, &mut desktop);
     #[cfg(feature = "desktop-job-smoke")]
     {
         let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
@@ -826,22 +962,11 @@ pub(crate) fn run(
     }
 
     loop {
-        let enabled = desktop.settings.sounds && desktop.settings.volume > 0.;
-        if audible != Some(enabled) || player_active {
-            let ms = (now() * 1000.) as u64;
-            if enabled && audible != Some(true) {
-                player.play(ms, if audible.is_none() { audio::STARTUP } else { audio::CONFIRM });
-            }
-            audible = Some(enabled);
-            if let Some(hz) = player.tick(ms, enabled) {
-                player_active = hz != 0;
-                // SAFETY: only this BSP loop owns the speaker and PIT2.
-                unsafe { audio::speaker(hz); }
-            }
-        }
+        if logged_first { playback.poll(&mut desktop, (now() * 1000.) as u64); }
         if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
             if !logged_first {
                 println!("Orbita OS: gui first frame (software) async AP");
+                if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
                 logged_first = true;
             }
             gpu_ms = elapsed;
@@ -888,7 +1013,12 @@ pub(crate) fn run(
         if let Some(t) = tablet.as_mut() {
             let s = t.poll();
             // Указатель — в логических пикселях интерфейса.
-            input.mouse = Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale));
+            input.mouse = Some(if cfg!(feature = "phone") {
+                Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
+                          (s.y * full.1 as f32 - origin.1 as f32)/scale)
+            } else {
+                Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale)
+            });
             input.buttons = MouseButtons(s.buttons);
             input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
         } else {
@@ -943,10 +1073,11 @@ pub(crate) fn run(
         let completed = unsafe { crate::abi::poll_background(&mut *k.fs) };
         let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
         let state = (input.mouse, input.buttons.0, width, height);
-        let changed = window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
+        let installed = desktop.service_install();
+        let changed = installed || window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
             || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
         pointer = Some(state);
-        if !pacer.due(now(), changed, animating) {
+        if !pacer.due_at(now(), changed, animating, desktop.settings.animation_hz) {
             core::hint::spin_loop();
             continue;
         }
@@ -1058,6 +1189,7 @@ pub(crate) fn run(
                 if !logged_first {
                     logged_first = true;
                     println!("Orbita OS: gui first frame (software)");
+                    if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
                 }
                 !dmg.is_empty()
             }
@@ -1105,6 +1237,12 @@ pub(crate) fn run(
                     {
                         persisted_wallpaper = Some(committed_wallpaper);
                         println!("Orbita OS: wallpaper saved={}", committed_wallpaper.key());
+                    }
+                    let profile = profile::encode(&desktop.settings);
+                    if !cfg!(feature = "live-usb") && profile != persisted_profile
+                        && diskfs.write_file(disk, crate::disk::PROFILE_PATH, &profile) {
+                        persisted_profile = profile;
+                        println!("Orbita OS: desktop profile saved");
                     }
                     let value = desktop.settings.appearance();
                     if value != persisted_appearance

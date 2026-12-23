@@ -1,0 +1,160 @@
+//! Preview a logical desktop scale without switching firmware video modes.
+use super::*;
+use crate::ui::{ButtonKind, ButtonSize};
+
+pub(super) struct Trial {
+    percent: u8,
+    deadline: f64,
+}
+
+pub(crate) fn fits_scale(w: u32, h: u32, percent: u8) -> bool {
+    percent == 0
+        || (matches!(percent, 100 | 125 | 150 | 175 | 200)
+            && w.saturating_mul(100) >= 960 * u32::from(percent)
+            && h.saturating_mul(100) >= 600 * u32::from(percent))
+}
+
+impl Desktop {
+    pub(super) fn preview_scale(&mut self, percent: u8) {
+        let lang = self.settings.language;
+        if self.phone.is_some() || !fits_scale(self.ui.input.width, self.ui.input.height, percent) {
+            self.notify(Notice::new(
+                lang.text("Масштаб", "Scale"),
+                lang.text(
+                    "Недостаточно места на экране",
+                    "Viewport would be too small",
+                ),
+                Status::Warning,
+            ));
+            return;
+        }
+        self.scale_trial = (percent != self.settings.ui_percent).then_some(Trial {
+            percent,
+            deadline: self.ui.now + 15.,
+        });
+    }
+
+    pub(super) fn begin_scaled(&mut self, input: &FrameInput) {
+        if self.scale_trial.as_ref().is_some_and(|trial| {
+            input.time >= trial.deadline
+                || input.pressed(Key::Escape)
+                || !fits_scale(input.width, input.height, trial.percent)
+        }) {
+            self.scale_trial = None;
+        }
+        let percent = self
+            .scale_trial
+            .as_ref()
+            .map_or(self.settings.ui_percent, |trial| trial.percent);
+        if percent == 0 || self.phone.is_some() || !fits_scale(input.width, input.height, percent) {
+            self.ui.begin(input);
+            return;
+        }
+        let scale = f32::from(percent) / 100.;
+        let factor = input.scale / scale;
+        let mut adjusted = input.clone();
+        adjusted.scale = scale;
+        adjusted.mouse = input.mouse.map(|mouse| mouse.scale(factor));
+        self.ui.begin(&adjusted);
+    }
+
+    pub(super) fn scale_banner(&mut self) {
+        let Some(trial) = &self.scale_trial else {
+            return;
+        };
+        let t = self.ui.theme;
+        let lang = self.settings.language;
+        let seconds = libm::ceil(trial.deadline - self.ui.now) as u8;
+        let r = Rect::new((self.ui.screen().w - 520.) * 0.5, 54., 520., 68.);
+        self.ui.layer(87_000, r);
+        self.ui.p.rect_ex(
+            r,
+            crate::geom::Radii::all(16.),
+            Paint::Solid(t.surface_base),
+            1.,
+            t.accent_line,
+        );
+        let label = lang.text("Оставить масштаб?", "Keep this scale?");
+        self.ui.p.text_in(
+            Rect::new(r.x + 18., r.y, 238., r.h),
+            &text::TITLE_SM,
+            &format!("{label}  ·  {seconds}"),
+            t.ink,
+            0.,
+        );
+        let revert = self.ui.button(
+            id("scale-no"),
+            Rect::new(r.x + 252., r.y + 16., 116., 36.),
+            lang.text("Вернуть", "Revert"),
+            ButtonKind::Neutral,
+            ButtonSize::Md,
+            None,
+        );
+        let keep = self.ui.button(
+            id("scale-yes"),
+            Rect::new(r.x + 376., r.y + 16., 128., 36.),
+            lang.text("Оставить", "Keep"),
+            ButtonKind::Primary,
+            ButtonSize::Md,
+            None,
+        );
+        if keep.clicked {
+            self.settings.ui_percent = trial.percent;
+            self.scale_trial = None;
+            let work = self.work_area();
+            for w in &mut self.windows {
+                w.rect.w = w.rect.w.min(work.w);
+                w.rect.h = w.rect.h.min(work.h);
+                w.rect.x = w
+                    .rect
+                    .x
+                    .clamp(work.x, (work.right() - w.rect.w).max(work.x));
+                w.rect.y = w
+                    .rect
+                    .y
+                    .clamp(work.y, (work.bottom() - w.rect.h).max(work.y));
+            }
+        } else if revert.clicked {
+            self.scale_trial = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::MouseButtons;
+    fn frame(d: &mut Desktop, time: f64, down: bool) {
+        d.frame(&FrameInput {
+            width: 1920,
+            height: 1080,
+            time,
+            scale: 1.,
+            mouse: Some(Vec2::new(1230., 132.)),
+            buttons: MouseButtons(u8::from(down)),
+            ..Default::default()
+        });
+    }
+    #[test]
+    fn scaling_tracks_pointer_commits_only_on_click_and_times_out() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        frame(&mut d, 1., false);
+        d.preview_scale(150);
+        frame(&mut d, 2., false);
+        assert_eq!(d.ui.screen().w, 1280.);
+        assert_eq!(d.ui.mouse, Vec2::new(820., 88.));
+        assert_eq!(d.settings.ui_percent, 0);
+        frame(&mut d, 17., false);
+        assert_eq!(d.ui.screen().w, 1920.);
+        d.preview_scale(150);
+        frame(&mut d, 18., false);
+        frame(&mut d, 18.1, true);
+        frame(&mut d, 18.2, false);
+        assert_eq!(d.settings.ui_percent, 150);
+        assert!(d.scale_trial.is_none());
+        d.preview_scale(200);
+        assert!(d.scale_trial.is_none());
+        assert!(!fits_scale(1024, 768, 125));
+        assert!(fits_scale(3840, 2160, 200));
+    }
+}

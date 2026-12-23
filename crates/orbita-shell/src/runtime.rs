@@ -160,6 +160,37 @@ pub enum ManualRemoval {
     ReclaimDeferred,
 }
 
+/// Cooperative download control. Ticket identifiers are private to the host.
+#[derive(Debug, Eq, PartialEq)]
+pub enum FetchCommand<'a> {
+    /// Start a download of the supplied HTTP URL.
+    Start(&'a str),
+    /// Report progress without consuming the result.
+    Poll,
+    /// Save a completed 2xx response at an absolute path.
+    Save(String),
+    /// Cancel the shell download or clear the previous response.
+    Cancel,
+}
+
+/// Explicit operations on the machine's built-in HTTP listener.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ServerCommand {
+    /// Listen on loopback unless the Ethernet interface is explicitly selected.
+    Start {
+        /// Non-zero TCP port.
+        port: u16,
+        /// Bind the active Ethernet address.
+        lan: bool,
+    },
+    /// Stop the service and discard the published file.
+    Stop,
+    /// Query live state and traffic counters.
+    Status,
+    /// Snapshot one file identified by its resolved absolute path.
+    Publish(String),
+}
+
 /// Kernel-side services the shell can invoke.
 ///
 /// Implemented by the kernel terminal host: native application execution
@@ -192,6 +223,14 @@ pub trait ShellHost {
     ) -> Result<Option<(i32, String)>, String> { Ok(None) }
     /// Snapshot of the process table (pid, name, state) for `ps`.
     fn process_rows(&mut self) -> Vec<(u32, String, String)>;
+    /// Control only the shell download, never another application's ticket.
+    fn fetch(&mut self, _fs: &mut MemoryVolume, _command: FetchCommand<'_>) -> Result<String, String> {
+        Err(String::from("HTTP client unavailable"))
+    }
+    /// Control the built-in HTTP service without starting an application.
+    fn server(&mut self, _fs: &mut MemoryVolume, _command: ServerCommand) -> Result<String, String> {
+        Err(String::from("HTTP service unavailable"))
+    }
     /// Send one ICMP echo request and return a human-readable result line.
     fn ping(&mut self, target: &str) -> String;
 }
@@ -385,6 +424,8 @@ impl ShellRuntime {
             "toolchains" => command_config_file(fs, "/etc/toolchains.toml", "toolchains"),
             "netcfg" => command_netcfg(fs),
             "ping" => command_ping(host, &args),
+            "fetch" => command_fetch(env, fs, host, &args),
+            "server" => command_server(env, fs, host, &args),
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
@@ -491,6 +532,8 @@ fn help_text() -> CommandResult {
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
+            "fetch start <url> | poll | save <new-file> | cancel",
+            "server start [port] [lan] | publish <file> | status | stop",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
@@ -1083,7 +1126,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
-        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping",
+        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ps", "which", "type", "motd",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
@@ -1108,6 +1151,33 @@ fn package_stem(name: &str) -> String {
         }
     }
     stem.to_string()
+}
+
+/// Recognize only an isolated literal single-package install for cooperative
+/// GUI execution. All shell syntax, including expansions, belongs to the interpreter.
+pub fn interactive_install(line: &str) -> Option<PackageName<'_>> {
+    if line.contains(['\n', '\r']) { return None; }
+    let mut words = line.split_ascii_whitespace();
+    let manager = words.next()?;
+    let verb = words.next()?;
+    if !matches!(manager, "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf")
+        || !(matches!(verb, "install" | "add") || (manager == "pacman" && verb == "-S")) {
+        return None;
+    }
+    let name = words.next()?;
+    if words.next().is_some() { return None; }
+    PackageName::parse(name.strip_suffix(".orbpkg").or_else(|| name.strip_suffix(".orbexec")).unwrap_or(name))
+}
+
+#[test]
+fn only_plain_installs_leave_the_synchronous_interpreter() {
+    for line in ["pkg install test.orbpkg", "pacman -S test", "apt-get install test", "apk add test"] {
+        assert_eq!(interactive_install(line).unwrap().as_str(), "test");
+    }
+    for line in ["pkg install $x", "pkg install a;b", "pkg install a b", "pkg install a > b",
+        "pkg install a && run a", "pkg install ../test", "pkg install a\ntrue", "pkg remove a"] {
+        assert_eq!(interactive_install(line), None);
+    }
 }
 
 fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, manager: &str, args: &[String]) -> CommandResult {
@@ -1366,6 +1436,61 @@ fn command_ps(host: &mut dyn ShellHost) -> CommandResult {
         lines.push(format!("{:<4} {:<20} {}", pid, name, state));
     }
     CommandResult::ok(lines.join("\n"), Some(String::from("ok")))
+}
+
+fn command_fetch(
+    env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    args: &[String],
+) -> CommandResult {
+    let action = match args {
+        [cmd, url] if cmd == "start" && !url.is_empty() => FetchCommand::Start(url),
+        [cmd, path] if cmd == "save" && !path.is_empty() => FetchCommand::Save(resolve_path(env.cwd(), path)),
+        [] => FetchCommand::Poll,
+        [cmd] if cmd == "poll" => FetchCommand::Poll,
+        [cmd] if cmd == "cancel" => FetchCommand::Cancel,
+        _ => return CommandResult::err("fetch: usage fetch start <url> | poll | save <new-file> | cancel", None),
+    };
+    match host.fetch(fs, action) {
+        Ok(line) => CommandResult::ok(line, None),
+        Err(error) => CommandResult::err(&format!("fetch: {error}"), None),
+    }
+}
+
+fn command_server(
+    env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    args: &[String],
+) -> CommandResult {
+    let action = match args {
+        [] => ServerCommand::Status,
+        [cmd] if cmd == "status" => ServerCommand::Status,
+        [cmd] if cmd == "stop" => ServerCommand::Stop,
+        [cmd, path] if cmd == "publish" && !path.is_empty() => {
+            ServerCommand::Publish(resolve_path(env.cwd(), path))
+        }
+        [cmd, rest @ ..] if cmd == "start" => {
+            let lan = rest.last().is_some_and(|s| s == "lan");
+            let port = match &rest[..rest.len() - usize::from(lan)] {
+                [] => Some(8080),
+                [n] if n.bytes().all(|c| c.is_ascii_digit()) => n.parse::<u16>().ok(),
+                _ => None,
+            };
+            let Some(port @ 1..) = port else {
+                return CommandResult::err("server: expected start [1-65535] [lan]", None);
+            };
+            ServerCommand::Start { port, lan }
+        }
+        _ => return CommandResult::err(
+            "server: usage server start [port] [lan] | publish <file> | status | stop", None,
+        ),
+    };
+    match host.server(fs, action) {
+        Ok(line) => CommandResult::ok(line, None),
+        Err(error) => CommandResult::err(&format!("server: {error}"), None),
+    }
 }
 
 fn command_ping(host: &mut dyn ShellHost, args: &[String]) -> CommandResult {
@@ -1770,6 +1895,12 @@ mod file_command_tests {
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
         fn ping(&mut self, _: &str) -> String { String::new() }
+        fn fetch(&mut self, _: &mut MemoryVolume, command: FetchCommand<'_>) -> Result<String, String> {
+            Ok(format!("{command:?}"))
+        }
+        fn server(&mut self, _: &mut MemoryVolume, command: ServerCommand) -> Result<String, String> {
+            Ok(format!("{command:?}"))
+        }
         fn manual_packages(&mut self) -> Option<Vec<String>> {
             Some(self.images.keys().cloned().collect())
         }
@@ -1785,6 +1916,37 @@ mod file_command_tests {
             if self.fail { return Err(String::from("test storage error")); }
             Ok(self.images.get(name.as_str()).map(|bytes| (0, String::from_utf8_lossy(bytes).into_owned())))
         }
+    }
+
+    #[test]
+    fn fetch_has_no_public_ticket_argument_and_saves_relative_to_cwd() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let mut command = |s| run_with_host(&mut fs, &mut host, s);
+        assert!(command("fetch start http://localhost:8080/").1.contains("http://localhost:8080/"));
+        assert!(command("fetch poll").1.contains("Poll"));
+        assert!(command("fetch save 'index 1.html'").1.contains("/work/index 1.html"));
+        assert!(command("fetch cancel").1.contains("Cancel"));
+        for line in ["fetch poll 1", "fetch cancel 2", "fetch save", "fetch start", "fetch save 3 file"] {
+            assert_ne!(command(line).0, 0, "{line}");
+        }
+    }
+
+    #[test]
+    fn server_uses_explicit_bind_and_resolves_file_in_this_shell() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let mut command = |s| run_with_host(&mut fs, &mut host, s);
+        assert!(command("server start").1.contains("port: 8080, lan: false"));
+        assert!(command("server start 8010 lan").1.contains("port: 8010, lan: true"));
+        assert!(command("server publish 'a b.html'").1.contains("/work/a b.html"));
+        assert!(command("server").1.contains("Status"));
+        assert!(command("server stop").1.contains("Stop"));
+        for line in ["server start 0", "server start 65536", "server start -1", "server start 88 xyz",
+            "server start lan 88", "server publish", "server status 3", "server stop now"] {
+            assert_ne!(command(line).0, 0, "{line}");
+        }
+        assert_ne!(run(&mut fs, "server start").0, 0);
     }
 
     #[test]

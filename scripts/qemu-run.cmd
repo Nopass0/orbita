@@ -46,7 +46,7 @@ for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
 )
 
 if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
-"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
+"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -device AC97,audiodev=chord -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
   -rtc base=utc ^
   -vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y% -display %ORBITA_DISPLAY% ^
   -device virtio-tablet-pci ^

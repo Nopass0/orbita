@@ -208,16 +208,22 @@ pub enum AccentChoice {
     Indigo,
     /// Розовый.
     Rose,
+    /// Тёплый янтарный.
+    Amber,
+    /// Пурпурный.
+    Violet,
 }
 
 impl AccentChoice {
     /// Все варианты в порядке свотчей.
-    pub const ALL: [AccentChoice; 5] = [
+    pub const ALL: [AccentChoice; 7] = [
         AccentChoice::Blue,
         AccentChoice::Cyan,
         AccentChoice::Teal,
         AccentChoice::Indigo,
         AccentChoice::Rose,
+        AccentChoice::Amber,
+        AccentChoice::Violet,
     ];
 
     /// Индекс варианта (для сохранения сессии).
@@ -238,11 +244,72 @@ impl AccentChoice {
             AccentChoice::Teal => theme.amb_teal,
             AccentChoice::Indigo => theme.amb_indigo,
             AccentChoice::Rose => theme.amb_rose,
+            AccentChoice::Amber => theme.amb_amber,
+            AccentChoice::Violet => rgb(0x8b5cf6),
         }
     }
 }
 
 impl Theme {
+    /// Interpolate the complete palette, preserving exact endpoints.
+    pub(crate) fn blend(self, next: Self, k: f32) -> Self {
+        if k <= 0. { return self; }
+        if k >= 1. { return next; }
+        Self {
+            mode: if k < 0.5 { self.mode } else { next.mode },
+            amb_strength: crate::math::lerp(self.amb_strength, next.amb_strength, k),
+            surface_base: self.surface_base.mix(next.surface_base, k),
+            surface_raised: self.surface_raised.mix(next.surface_raised, k),
+            surface_sunken: self.surface_sunken.mix(next.surface_sunken, k),
+            surface_overlay: self.surface_overlay.mix(next.surface_overlay, k),
+            glass_fill: self.glass_fill.mix(next.glass_fill, k),
+            glass_fill_strong: self.glass_fill_strong.mix(next.glass_fill_strong, k),
+            glass_fill_accent: self.glass_fill_accent.mix(next.glass_fill_accent, k),
+            glass_border: self.glass_border.mix(next.glass_border, k),
+            glass_highlight: self.glass_highlight.mix(next.glass_highlight, k),
+            stroke_subtle: self.stroke_subtle.mix(next.stroke_subtle, k),
+            stroke_default: self.stroke_default.mix(next.stroke_default, k),
+            stroke_strong: self.stroke_strong.mix(next.stroke_strong, k),
+            ink: self.ink.mix(next.ink, k),
+            ink_muted: self.ink_muted.mix(next.ink_muted, k),
+            ink_faint: self.ink_faint.mix(next.ink_faint, k),
+            on_accent: self.on_accent.mix(next.on_accent, k),
+            accent: self.accent.mix(next.accent, k),
+            accent_hover: self.accent_hover.mix(next.accent_hover, k),
+            accent_pressed: self.accent_pressed.mix(next.accent_pressed, k),
+            accent_deep: self.accent_deep.mix(next.accent_deep, k),
+            accent_text: self.accent_text.mix(next.accent_text, k),
+            accent_soft: self.accent_soft.mix(next.accent_soft, k),
+            accent_line: self.accent_line.mix(next.accent_line, k),
+            focus_ring: self.focus_ring.mix(next.focus_ring, k),
+            selection_bg: self.selection_bg.mix(next.selection_bg, k),
+            success: self.success.mix(next.success, k),
+            warning: self.warning.mix(next.warning, k),
+            danger: self.danger.mix(next.danger, k),
+            amb_blue: self.amb_blue.mix(next.amb_blue, k),
+            amb_cyan: self.amb_cyan.mix(next.amb_cyan, k),
+            amb_teal: self.amb_teal.mix(next.amb_teal, k),
+            amb_indigo: self.amb_indigo.mix(next.amb_indigo, k),
+            amb_rose: self.amb_rose.mix(next.amb_rose, k),
+            amb_amber: self.amb_amber.mix(next.amb_amber, k),
+            term_bg: self.term_bg.mix(next.term_bg, k),
+            term_fg: self.term_fg.mix(next.term_fg, k),
+            term_dim: self.term_dim.mix(next.term_dim, k),
+            term_red: self.term_red.mix(next.term_red, k),
+            term_green: self.term_green.mix(next.term_green, k),
+            term_yellow: self.term_yellow.mix(next.term_yellow, k),
+            term_blue: self.term_blue.mix(next.term_blue, k),
+            term_magenta: self.term_magenta.mix(next.term_magenta, k),
+            term_cyan: self.term_cyan.mix(next.term_cyan, k),
+            term_selection: self.term_selection.mix(next.term_selection, k),
+            term_cursor: self.term_cursor.mix(next.term_cursor, k),
+            cursor_fill: self.cursor_fill.mix(next.cursor_fill, k),
+            cursor_outline: self.cursor_outline.mix(next.cursor_outline, k),
+            cursor_accent_fill: self.cursor_accent_fill.mix(next.cursor_accent_fill, k),
+            shadow: self.shadow.mix(next.shadow, k),
+        }
+    }
+
     /// Тема по режиму.
     ///
     /// ```
@@ -280,6 +347,11 @@ impl Theme {
         t.cursor_accent_fill = base;
         match self.mode {
             ThemeMode::Dark => {
+                if matches!(choice, AccentChoice::Teal | AccentChoice::Cyan | AccentChoice::Amber | AccentChoice::Rose) {
+                    t.on_accent = rgb(0x101323);
+                    t.accent_hover = base.mix(Color::WHITE, 0.10);
+                    t.accent_pressed = base.mix(Color::WHITE, 0.20);
+                }
                 t.accent_text = base.mix(Color::WHITE, 0.45);
                 t.accent_line = base.mix(Color::WHITE, 0.25);
                 t.focus_ring = base.mix(Color::WHITE, 0.5);
@@ -290,7 +362,17 @@ impl Theme {
                 t.term_selection = base.with_alpha(0.4);
             }
             ThemeMode::Light => {
-                let deep = base.mix(Color::BLACK, 0.2);
+                // Bright swatches need a darker fill under white button labels.
+                let deep = match choice {
+                    AccentChoice::Cyan => rgb(0x006c91),
+                    AccentChoice::Teal => rgb(0x007569),
+                    AccentChoice::Rose => rgb(0xb12161),
+                    AccentChoice::Amber => rgb(0x924500),
+                    AccentChoice::Violet => rgb(0x7136cb),
+                    _ => base.mix(Color::BLACK, 0.2),
+                };
+                t.accent_hover = deep.mix(Color::BLACK, 0.10);
+                t.accent_pressed = deep.mix(Color::BLACK, 0.22);
                 t.accent = deep;
                 t.accent_text = deep;
                 t.accent_line = deep;
